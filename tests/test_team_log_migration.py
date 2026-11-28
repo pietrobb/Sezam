@@ -44,7 +44,8 @@ def _approved(url, admin_client, path, name, monkeypatch):
 
 
 @pytest.fixture
-def org(team, server, tmp_path, monkeypatch):  # noqa: F811
+def org(before_s6, team, server, tmp_path, monkeypatch):  # noqa: F811
+    """A pre-S6 organisation: members approved and shared with before any team log."""
     url, _ = server
     db, admin, admin_client, bob, bob_client = team
     carol = _approved(url, admin_client, tmp_path / "carol", "carol", monkeypatch)

@@ -3,6 +3,8 @@ import sys
 
 import pytest
 
+from tests.legacy_org import before_s6  # noqa: F401  (fixture: a pre-S6 organisation)
+
 # A modal Qt dialog nobody closes is failed after this long (idea #10).
 MODAL_LIMIT_SECONDS = 10.0
 
