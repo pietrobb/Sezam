@@ -255,7 +255,10 @@ def reseal_envelopes_for_rotation(
             # The trusted log, not that cache or known_keys, defines recipients.
             dek_mgr._team_key_state(dek_id)
             if not teamlog.may_seal(team, folder):
-                raise RuntimeError("The team folder needs a re-key before identity rotation")
+                raise RuntimeError(
+                    "The team folder needs a re-key before identity rotation: "
+                    "sync first ('sezam push' re-keys it), then rotate."
+                )
             recipients = [r for r in teamlog.key_recipients(team, folder) if r[0] != user_id]
             if dek_id in foreign:
                 # R15 #441 (stateful run): a key the admin holds only by an

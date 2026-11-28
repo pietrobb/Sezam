@@ -6,6 +6,11 @@ the laptop. The laptop then rotated its identity: the rotation re-seals every
 envelope it made, Bob's included. The server refuses a live envelope for a
 revoked user, and with it the whole atomic rotation, on every sync. The
 refused envelope now stays local and the rotation goes out without it.
+
+Since S6 the laptop holds the phone's member.remove in its log: the rotation
+is refused until the folder is re-keyed ("sync first"), and the laptop's own
+push re-keys it, so no envelope for Bob is re-sealed. The phone's batch is
+superseded and settles after it takes the rotated keys over.
 """
 
 from __future__ import annotations
@@ -45,6 +50,11 @@ def test_rotation_goes_out_without_the_envelope_of_a_removed_member(
     assert _status(db, bob_id) == "revoked"
     assert (pending_states.rekey_batch(phone.db) or None)
 
+    laptop_client.prepare_key_change()
+    with pytest.raises(RuntimeError, match="sync first"):
+        laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    assert revocation.push_with_queued_revocations(laptop, laptop_client)["rekeyed"] == {bob_id: 1}
+    assert not _bob_envelopes_live(db, bob_id)
     laptop_client.prepare_key_change()
     proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
     proof[:] = b"\x00" * len(proof)
