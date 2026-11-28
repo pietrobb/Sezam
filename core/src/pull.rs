@@ -163,6 +163,20 @@ pub fn against_held(held: Option<&Held>, pulled: &Version, gc_floor_seq: i64) ->
     HeldDecision::Same
 }
 
+/// Review c02cc47 R17-R9s: what every client tells the user when the server
+/// served versions it holds with other signed content (`Equivocation`
+/// above); only the desktop logged it. The ids sorted, so a repeat of the
+/// same answer reads the same.
+pub fn equivocation_warning(mut ids: Vec<String>) -> String {
+    ids.sort();
+    format!(
+        "EQUIVOCATION: the server served {} item(s) at a version this device holds, \
+         signed with other content; the copy held was kept. The server is not to be trusted: {}",
+        ids.len(),
+        ids.join(", ")
+    )
+}
+
 /// A key archive of the batch and the key that replaces it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -324,6 +338,17 @@ mod tests {
         assert_eq!(
             against_held(Some(&h), &v(3, "x"), 0),
             HeldDecision::Equivocation
+        );
+    }
+
+    #[test]
+    fn every_client_tells_an_equivocation_in_the_same_words() {
+        // The words the desktop, the page and the phone each wrote before.
+        assert_eq!(
+            equivocation_warning(vec!["B".into(), "A".into()]),
+            "EQUIVOCATION: the server served 2 item(s) at a version this device holds, \
+             signed with other content; the copy held was kept. The server is not to be \
+             trusted: A, B"
         );
     }
 

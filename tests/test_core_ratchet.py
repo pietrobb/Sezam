@@ -160,6 +160,9 @@ def test_the_core_has_its_operations():
         "team_log_rotated_seals",
         "key_ring",  # capability review 716
         "key_ring_checks",
+        "team_log_head_check",  # #480 port: R17 T4
+        "team_log_none_held",  # R17 T2
+        "equivocation_warning",
     ):
         assert op in ops, op
 

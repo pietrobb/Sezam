@@ -345,13 +345,8 @@ def equivocation_warning(ids: list[str]) -> str:
     """Review c02cc47 R17-R9s: what every client tells the user when the
     server served a version it holds with other signed content (core
     pull::against_held "equivocation"); only the desktop logged it.
-    webEquivocationWarning in app.js, equivocationWarning in
-    database_service.dart: the same words."""
-    return (
-        f"EQUIVOCATION: the server served {len(ids)} item(s) at a version this device holds, "
-        f"signed with other content; the copy held was kept. The server is not to be trusted: "
-        f"{', '.join(sorted(ids))}"
-    )
+    The words are the core's (core/src/pull.rs), as on the web and the phone."""
+    return sync_core.call("equivocation_warning", ids=list(ids))
 
 
 def pull_warnings(result: dict) -> list[str]:

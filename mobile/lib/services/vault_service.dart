@@ -882,14 +882,18 @@ class VaultService {
       if (raw == null &&
           pins.isEmpty &&
           (confirmed == null || (await _db.getAllObjects()).isEmpty)) {
-        if (leftOne != null) {
-          // Review c02cc47 R17-R9s T2 (Q2): after forgetTeamLogPin the phone
-          // holds no log; read as "no log ever", the server's is_admin and
-          // member list decided again until the team's new log was followed.
+        // Review c02cc47 R17-R9s T2 (Q2): after forgetTeamLogPin the phone
+        // holds no log; read as "no log ever", the server's is_admin and
+        // member list decided again until the team's new log was followed.
+        // Whether and why is the core's (core/src/teamlog/local.rs none_held).
+        final left = syncCore('team_log_none_held', {
+          'forgotten': forgotten ?? const <String>[],
+          'who': 'this phone',
+        });
+        if (left is Map) {
           throw TeamLogMismatch(
-            "this phone holds none and left an earlier team log: it waits for the team's "
-                'new log (the admin founds it) and its confirmed founder',
-            'left_earlier_log',
+            left['detail'] as String,
+            left['cause'] as String,
           );
         }
         return null;

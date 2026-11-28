@@ -454,3 +454,17 @@ končí na `\r\n`).
 
 Rozpracovaný stav #480 je odložený v `git stash` na `r17-l`
 („R17 #480 WIP before unification pause“) a v `%TEMP%\r17_480_wip.patch`.
+
+Port #480 na jadro (vetva `port480`): pravidlá z WIP, ktoré klienti písali
+každý zvlášť, sú v jadre, nie späť v klientoch:
+- T4 chybný head pullu: `team_log_head_check` (`core/src/teamlog/follow.rs`,
+  `malformed_head`); `team_log_follow_plan` ho pýta sám. Vektory
+  `tests/vectors/team_log_mismatch.json` (160 prípadov).
+- T2 zariadenie bez logu, ktoré jeden opustilo: `team_log_none_held`
+  (`core/src/teamlog/local.rs`, `left_earlier_log`, `forget: false`); pýta
+  sa desktop (`no_log_held`, aj priame čítanie `_local_team_state`) a
+  telefón (`_loadTeamLog`). Zakladanie nového logu je cesta von: klient sa
+  vtedy nepýta. Čakanie na nový log je jeden text (`WAITS_FOR_NEW_LOG`),
+  rovnaký v pulli. Test `core/tests/team_log_none_held.rs`.
+- Upozornenie na equivocation: `equivocation_warning` (`core/src/pull.rs`),
+  slová, ktoré desktop, web a telefón písali každý sám.

@@ -77,12 +77,6 @@ LOST_LOG_HINT = (
 )
 
 
-LEFT_EARLIER_LOG = (
-    "This device holds no team log and left an earlier one: it waits for the team's new log "
-    "('sezam team-log found' on the admin's device, then 'sezam pull') and its confirmed founder."
-)
-
-
 class TeamLogMismatch(RuntimeError):
     """The server's team log is not a continuation of this device's copy.
 
@@ -240,9 +234,15 @@ def no_log_held(db) -> None:
     """None for a device that holds no team log; refused (left_earlier_log)
     when it left one. Review c02cc47 R17-R9s T2: read as "no log ever", every
     team operation after forget-pin went the pre-log way (the server's member
-    list, envelopes outside any log) until the team's new log was followed."""
-    if forgotten_genesis(db):
-        raise TeamLogMismatch(LEFT_EARLIER_LOG, "left_earlier_log")
+    list, envelopes outside any log) until the team's new log was followed.
+    Whether and why is the core's (core/src/teamlog/local.rs none_held)."""
+    refused = sync_core.call("team_log_none_held", forgotten=forgotten_genesis(db), who="this device")
+    if refused is not None:
+        detail = refused["detail"]
+        raise TeamLogMismatch(
+            f"{detail[0].upper()}{detail[1:]} ('sezam team-log found' on the admin's device, then 'sezam pull').",
+            refused["cause"],
+        )
     return None
 
 
@@ -286,6 +286,8 @@ def _local_team_state(db) -> Optional[teamlog.TeamState]:
                 "The account keys name another team log than the one this device holds or pins.", "anchor_conflict"
             )
         raise TeamLogMismatch(refusal["detail"], refusal["cause"])
+    if not rows:
+        return no_log_held(db)
     if state is None:
         return None
     if fresh:

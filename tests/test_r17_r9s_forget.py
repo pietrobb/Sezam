@@ -50,15 +50,15 @@ def test_a_device_that_left_a_log_grants_nothing_the_pre_log_way(team, monkeypat
         client.pull()
     forget_team_log_pin(admin, old, client)
 
-    with pytest.raises(TeamLogMismatch, match="left an earlier one"):
+    with pytest.raises(TeamLogMismatch, match="left an earlier team log"):
         client.team_state()
     before = _envelopes(db)
-    with pytest.raises(TeamLogMismatch, match="left an earlier one"):
+    with pytest.raises(TeamLogMismatch, match="left an earlier team log"):
         grant_member(admin, client, bob.db.get_meta("user_id"), folder, confirm_fingerprint=lambda _fp: True)
     assert _envelopes(db) == before
     # The personal tree still goes out; the push names the wait (INV-7).
     entry = admin.create_entry(mine, "written", [{"key": "password", "value": "x"}])
-    with pytest.raises(TeamLogMismatch, match="personal change.s. went out.*left an earlier one"):
+    with pytest.raises(TeamLogMismatch, match="personal change.s. went out.*left an earlier team log"):
         client.push()
     assert any(r["id"] == entry for r in db._storage["vault_objects"])
 

@@ -2580,11 +2580,9 @@ function webPulledIsStale(held, pulled, gcFloorSeq) {
 }
 
 // Review c02cc47 R17-R9s: told to the user as on the desktop
-// (sync_common.equivocation_warning) and the phone, in the same words.
+// and the phone: the words are the core's (core/src/pull.rs).
 function webEquivocationWarning(ids) {
-    return `EQUIVOCATION: the server served ${ids.length} item(s) at a version this device holds, ` +
-        'signed with other content; the copy held was kept. The server is not to be trusted: ' +
-        [...ids].sort().join(', ');
+    return globalThis.SezamSyncCore.call('equivocation_warning', { ids: [...ids] });
 }
 
 // The shared core's decision on a pulled copy against the one held:

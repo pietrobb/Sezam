@@ -154,11 +154,9 @@ bool pulledIsStale(
 }
 
 /// Review c02cc47 R17-R9s: told to the user as on the desktop
-/// (sync_common.equivocation_warning) and the web, in the same words.
+/// and the web: the words are the core's (core/src/pull.rs).
 String equivocationWarning(List<String> ids) =>
-    'EQUIVOCATION: the server served ${ids.length} item(s) at a version this '
-    'device holds, signed with other content; the copy held was kept. The '
-    'server is not to be trusted: ${([...ids]..sort()).join(', ')}';
+    syncCore('equivocation_warning', {'ids': ids}) as String;
 
 /// The shared core's decision on a pulled copy against the one held:
 /// 'apply', 'keep_held' or 'equivocation' (another copy of the version held).

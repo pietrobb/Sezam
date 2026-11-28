@@ -55,7 +55,6 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     readable_forgotten_genesis,
     local_team_state,
     no_log_held,
-    LEFT_EARLIER_LOG,
     held_team_head,
     team_key_ids,
     team_folder_at_or_above,

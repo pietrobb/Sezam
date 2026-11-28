@@ -193,8 +193,8 @@ pub fn plan(i: PlanIn) -> Value {
             return refused(
                 "left_earlier_log",
                 format!(
-                    "is missing, and {who} left an earlier team log: it waits for the team's \
-                     new log (the admin founds it) and its confirmed founder"
+                    "is missing, and {who} left an earlier team log: {}",
+                    super::local::WAITS_FOR_NEW_LOG
                 ),
             );
         }

@@ -99,6 +99,35 @@ pub fn refusal_of(i: LocalIn) -> Value {
     Value::Null
 }
 
+/// What a device that left a log waits for, in every message that says so.
+pub const WAITS_FOR_NEW_LOG: &str =
+    "it waits for the team's new log (the admin founds it) and its confirmed founder";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoneHeldIn {
+    /// the logs this device left
+    #[serde(default)]
+    pub forgotten: Vec<String>,
+    /// how the message names the device ("this browser", "this phone")
+    pub who: Option<String>,
+}
+
+/// Null, or `{cause: left_earlier_log, what: none, detail, forget}` for a
+/// device that holds no team log (review c02cc47 R17-R9s T2): one that left
+/// a log does not go back to the rules from before any log (the server's
+/// member list, envelopes outside any log) until it follows the team's new
+/// one. Founding that log is the way out: the client does not ask then.
+pub fn none_held(i: NoneHeldIn) -> Value {
+    if i.forgotten.is_empty() {
+        return Value::Null;
+    }
+    let who = i.who.unwrap_or_else(|| "this device".into());
+    let detail =
+        format!("{who} holds no team log and left an earlier team log: {WAITS_FOR_NEW_LOG}");
+    refusal("left_earlier_log", "none", Some(&detail))
+}
+
 /// `{note, pin, conflict}` for the genesis the account keys name (`anchor`)
 /// at unlock or import (capability run 709): `note` is the anchor the device
 /// records (none when the keys name none or one this device left); `pin`

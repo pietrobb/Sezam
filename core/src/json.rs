@@ -101,6 +101,12 @@ struct HeldIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct IdsIn {
+    ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SuccessorIn {
     archives: Vec<Archive>,
     keys: HashSet<String>,
@@ -168,6 +174,10 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
                 .iter()
                 .map(|x| pull::against_held(x.held.as_ref(), &x.pulled, i.gc_floor_seq))
                 .collect::<Vec<_>>())
+        }
+        "equivocation_warning" => {
+            let i: IdsIn = parse(input)?;
+            json!(pull::equivocation_warning(i.ids))
         }
         "missing_successor" => {
             let i: SuccessorIn = parse(input)?;
@@ -396,6 +406,7 @@ mod tests {
                 json!({"rows": [{"id": "E", "object_type": "entry"}]}),
             ),
             ("against_held", json!({"items": []})),
+            ("equivocation_warning", json!({})),
         ] {
             let error = refused(op, input);
             assert!(error.contains("missing field"), "{op}: {error}");
