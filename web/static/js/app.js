@@ -8326,6 +8326,9 @@ function teamLogMismatch(detail, cause) {
         : ''));
     err.teamLogCause = cause;
     err.teamLogLost = lost;
+    // R17-R9c W2: the write gate throws this refusal itself; every caller
+    // that sets a refused write aside reads teamLogRefused.
+    err.teamLogRefused = true;
     return err;
 }
 
@@ -8337,6 +8340,7 @@ function teamLogUnreachable(what) {
         'the team waits for the next sync, the personal tree is open');
     refusal.teamLogCause = 'unreachable';
     refusal.teamLogLost = false;
+    refusal.teamLogRefused = true;  // as teamLogMismatch's (R17-R9c W2)
     return refusal;
 }
 
@@ -8385,6 +8389,18 @@ function webPersonalTree(nodes, syncObjects) {
         signer: syncObjects[id]?.signer ?? null, dek_id: node.dekId || null,
         personal: !!node.personal, opened: !node._undecryptable,
     }));
+    // R17-R9c W2: a folder deleted below a personal root is still on the way
+    // to it, as the desktop walks its deleted folders (in_personal_tree); it
+    // is never a root itself (personal_root_ids takes live ones only).
+    for (const [id, rec] of Object.entries(syncObjects || {})) {
+        if (rec?.object_type !== 'node' || !rec.is_deleted || Object.hasOwn(nodes, id)) continue;
+        const trashed = trashedNode(id, syncObjects);
+        if (!trashed) continue;
+        objects.push({
+            id, object_type: 'node', parent_ref: trashed.parent_ref || null,
+            signer: rec.signer ?? null, dek_id: trashed.dekId || null, personal: false, opened: true,
+        });
+    }
     return globalThis.SezamSyncCore.call('authority_personal_tree', {objects, own_user_id: state.userId ?? null});
 }
 
@@ -9588,12 +9604,13 @@ function addFieldRow(e, key, value, sensitive) {
  * is read at every version below, as desktop sealed.py and the page's own
  * reviveFoldersOfUnsentWork do.
  */
-function trashedNode(nodeId) {
-    const obj = state.syncObjects?.[nodeId];
+function trashedNode(nodeId, objects = state.syncObjects) {
+    const obj = objects?.[nodeId];
     if (!obj || obj.object_type !== 'node' || !obj.is_deleted || !state.sodium) return null;
     const payloadBytes = base64ToBytes(obj.payload || '');
     if (!isEncryptedEnvelope(payloadBytes)) return null;
     const dekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
+    if (!state.deks?.[dekId]) return null;  // nothing to open it with: no 256 tries
     const top = Number(obj.version);
     const versions = [top - 1, top];
     for (let v = top - 2; v >= 0 && v > top - 256; v--) versions.push(v);

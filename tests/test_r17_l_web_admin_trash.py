@@ -30,7 +30,7 @@ const BLOB_KIND = { NODE_META: 1 };
 
 def _trashed(signer: str):
     state = {
-        "userId": ME, "kekDekIds": [""], "deks": {}, "sodium": True,
+        "userId": ME, "kekDekIds": [""], "deks": {"": "the key"}, "sodium": True,
         "syncObjects": {"F": {"id": "F", "object_type": "node", "is_deleted": True, "version": 3,
                               "parent_ref": None, "payload": "", "owner_id": ME,
                               "signature_user_id": signer}},
