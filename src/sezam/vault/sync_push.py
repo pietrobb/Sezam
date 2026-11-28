@@ -274,6 +274,8 @@ class PushMixin:
         if getattr(self, "_org_recovery_superseded", False):
             self._org_recovery_superseded = False
             result = {**result, "org_recovery_superseded": True}
+        if getattr(self, "_reseal_waits", None):
+            result = {**result, "reseal_waits": dict(self._reseal_waits)}
         return result
 
     def _push_once(self) -> dict:
@@ -320,7 +322,7 @@ class PushMixin:
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
         password_rewrap_pending = key_epoch > last_pushed_key_epoch
-        self._reseal_under_successors()
+        waits = self._reseal_under_successors()
         # Stateful test SM34: a change made after the last pull to an item below
         # a folder deleted elsewhere was refused ('parent folder is deleted');
         # in an atomic re-key batch that failed the whole push. The pull revives
@@ -328,6 +330,9 @@ class PushMixin:
         with self._db.transaction():
             self._revive_folders_of_unsent()
         objects = self._collect_dirty_objects()
+        # Review 9 E3: an item waiting for its folder's new key stays here;
+        # the rest goes out (it went under the key a removed member reads).
+        objects = [obj for obj in objects if obj["id"] not in waits]
         atomic_batch = bool(pending_rekey) or password_rewrap_pending
         required_ids = set(pending_rekey.get("object_ids", []))
         if password_rewrap_pending:

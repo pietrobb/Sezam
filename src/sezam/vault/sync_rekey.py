@@ -35,6 +35,10 @@ ROTATION_SEALED_META = "team_rotation_sealed_seq"
 HELD_IDS_PER_REQUEST = 200
 
 
+class FolderKeyNotHeld(RuntimeError):
+    """An item's folder has a key this device does not hold yet: it waits."""
+
+
 class RekeyMixin:
     """SyncClient methods: member re-key batches: close, rebase and reseal after removals."""
 
@@ -683,7 +687,7 @@ class RekeyMixin:
             raise
         return changed
 
-    def _reseal_under_successors(self) -> None:
+    def _reseal_under_successors(self) -> dict[str, str]:
         """Seal unsent items again under the key their folder has now.
 
         Stateful test SM26: the laptop created a folder in a shared folder,
@@ -698,16 +702,21 @@ class RekeyMixin:
         that the server holds under a retired DEK is sealed again one version
         up and sent as a change: by the writer, and by the folder's owner for
         any writer's item (capability review run 134).
+
+        Review 9 E3: an item whose folder has a key this device does not hold
+        yet waits, alone: it is returned (id -> why) and left out of the push
+        (``_reseal_waits``). Before, its error failed every push and pull.
         """
+        self._reseal_waits: dict[str, str] = {}
         if self._dek_mgr is None:
-            return
+            return self._reseal_waits
         retired = {
             row["id"] for row in self._db.fetchall(
                 "SELECT id FROM deks WHERE scope = 'folder' AND node_id IS NULL"
             )
         }
         if not retired:
-            return
+            return self._reseal_waits
 
         def retired_dek(blob: bytes) -> Optional[bytes]:
             try:
@@ -787,6 +796,13 @@ class RekeyMixin:
                 # of theirs (unbound here). Nothing of this device's is under it.
                 return None
 
+        def waits_or_due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
+            try:
+                return due(row, blob, folder_id)
+            except FolderKeyNotHeld as exc:
+                self._reseal_waits[row["id"]] = str(exc)
+                return None
+
         def trashed(row) -> int:
             # Stateful test SecondAdminMachine@41: another device's item landed
             # in a folder before a device that never saw it deleted the folder;
@@ -828,7 +844,7 @@ class RekeyMixin:
                 for row in nodes:
                     blob = bytes(row["encrypted_meta"])
                     # A folder's name is sealed with its parent's key (a root's with its own).
-                    found = due(row, blob, row["parent_id"] or row["id"])
+                    found = waits_or_due(row, blob, row["parent_id"] or row["id"])
                     if found is None:
                         continue
                     old_id, new_id, new = found
@@ -844,7 +860,7 @@ class RekeyMixin:
                     resealed.append(row["id"])
                 for row in entries:
                     meta = bytes(row["encrypted_meta"])
-                    found = due(row, meta, row["node_id"])
+                    found = waits_or_due(row, meta, row["node_id"])
                     if found is None:
                         continue
                     old_id, new_id, new = found
@@ -875,6 +891,7 @@ class RekeyMixin:
             raise
         for object_id in resealed:
             self._push_cache.pop(object_id, None)
+        return self._reseal_waits
 
     def _rotation_envelopes_on_successors(self) -> None:
         """R16-Z SM20 (deep stateful run): an unsent identity rotation re-sealed
@@ -1199,7 +1216,7 @@ class RekeyMixin:
                 if to["send"] == "wait" or (to["send"] == "reseal" and to["key"] != current_id):
                     # Review c78fd19: this went out under the retired key, which
                     # the removed member still reads.
-                    out[pair] = RuntimeError(
+                    out[pair] = FolderKeyNotHeld(
                         f"Folder {pair[1]} has a new key this device does not hold yet; "
                         "the change waits. Sync again."
                     )

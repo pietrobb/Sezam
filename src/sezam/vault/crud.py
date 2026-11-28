@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import json
 import time
+from contextlib import ExitStack
 from hmac import compare_digest
 from pathlib import Path
 from typing import Callable, Optional
@@ -77,6 +78,9 @@ from .sync_limits import (
 )
 
 logger = logging.getLogger(__name__)
+# Review 9 E3: how long an unlock waits for another program's sync (INV-7:
+# never long, and never refused for it).
+UNLOCK_SYNC_WAIT = 10.0
 
 # The snapshot a password change took; removed once the new password opened the vault.
 KEY_CHANGE_SNAPSHOT_META = "key_change_snapshot"
@@ -768,6 +772,29 @@ class Vault:
             return (form, kek) if with_form else kek
         return None
 
+    def _record_account_anchor(self) -> None:
+        with self._db.transaction(immediate=True):
+            record_account_anchor(self._db, self._keypair)
+
+    def _under_sync_lock(self, what: str, settle) -> None:
+        """Review 9 E3: the unlock pinned the account anchor and folded
+        personal folder keys with the write lock alone. A sync of another
+        Sezam program waiting for the server (its write lock given up) then
+        saw its pins and keys change under it. Both take the sync lock now.
+        INV-7: the unlock never waits long for it nor fails on it; while
+        another program syncs, ``what`` stays as it was until the next unlock."""
+        path = getattr(self._db, "path", None)
+        if path is None:
+            settle()
+            return
+        with ExitStack() as held:
+            try:
+                held.enter_context(oplock.exclusive(path, timeout=UNLOCK_SYNC_WAIT))
+            except oplock.VaultBusy:
+                logger.warning("Another Sezam program is syncing; %s is settled at the next unlock", what)
+                return
+            settle()
+
     def _unlock_kek(self, kek: bytearray) -> None:
         # What is read below is this process's generation of the vault (H10).
         self._db.pin_generation()
@@ -792,8 +819,7 @@ class Vault:
 
         try:
             self._keypair = KeyPair.from_private_bytes(kp_data, signing_pk, encryption_pk)
-            with self._db.transaction(immediate=True):
-                record_account_anchor(self._db, self._keypair)  # INV-7: never refuses the unlock
+            self._under_sync_lock("the account anchor", self._record_account_anchor)
         except Exception:
             kek[:] = bytes(len(kek))
             self.lock()
@@ -808,7 +834,9 @@ class Vault:
         self._audit = AuditLog(self._db)
         self._unlocked = True
         try:
-            fold_personal_tree_keys(self._db, self._dek_mgr)
+            self._under_sync_lock(
+                "personal folder keys", lambda: fold_personal_tree_keys(self._db, self._dek_mgr)
+            )
         except Exception:
             logger.warning("A personal folder stays on a key the server lacks", exc_info=True)
 
@@ -2895,8 +2923,7 @@ class Vault:
             anchored = publishable_anchor(self._db, self._db.get_meta("user_id"), self._keypair) is not None
             if anchored and password_reopens_pre_anchor(new_password, recovered_pre_anchor):
                 raise ValueError(PRE_ANCHOR_PASSWORD_REFUSED)  # capability runs 269, 273
-            with self._db.transaction(immediate=True):
-                record_account_anchor(self._db, self._keypair)  # INV-7: never refuses the unlock
+            self._under_sync_lock("the account anchor", self._record_account_anchor)
         except Exception:
             kek[:] = bytes(len(kek))
             recovery_key[:] = bytes(len(recovery_key))

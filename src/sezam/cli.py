@@ -1628,11 +1628,6 @@ def _setup_reset_way_out(vault: Vault) -> str:
     return "another admin's 'sezam allow-key-reset'"
 
 
-_ORG_RECOVERY_REWRAP_WARNING = (
-    "Warning: the server still holds the org recovery blob of the old password, so "
-    "the shares do not work there (web) yet. The next 'sezam push' sends the new one; "
-    "'sezam status' shows it while it waits."
-)
 
 
 @main.command("org-recovery")
@@ -1706,7 +1701,9 @@ def org_recovery(share_inputs: tuple):
             result = client.push()
             click.echo("The new password was sent to the server.")
             if result.get("org_recovery_rewrap_pending"):
-                click.echo(_ORG_RECOVERY_REWRAP_WARNING, err=True)
+                from .vault.revocation import ORG_RECOVERY_REWRAP_WARNING
+
+                click.echo(ORG_RECOVERY_REWRAP_WARNING, err=True)
         except RuntimeError as e:
             hint = "The next 'sezam push' sends the new password."
             from .vault.sync_common import KEY_CHANGE_NEEDS_PROOF, server_error
@@ -2882,7 +2879,7 @@ def push(server: Optional[str]):
         vault.lock()
         sys.exit(1)
 
-    from .vault.revocation import blocked_message, push_with_queued_revocations
+    from .vault.revocation import push_report, push_with_queued_revocations
     from .vault.sync_client import KeyEpochStale, SyncClient
     client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
     client.set_dek_manager(vault.dek_mgr)
@@ -2898,47 +2895,16 @@ def push(server: Optional[str]):
         except KeyEpochStale:
             _adopt_rotation_prompt(client, vault)
             result = push_with_queued_revocations(vault, client)
-        rekeyed, blocked, too_large = result["rekeyed"], result["blocked"], result["too_large"]
+        blocked = result["blocked"]
         accepted = len(result.get("accepted", []))
         conflicts = len(result.get("conflicts", []))
         click.echo(f"Push: {accepted} accepted, {conflicts} conflicts.")
-        if result.get("rollback_warning"):
-            # Review 7c10379 Y7: nothing was sent and the push said only that.
-            _echo_pull_warnings({"rollback_warning": result["rollback_warning"]})
-        if result.get("org_recovery_rewrap_pending"):
-            click.echo(_ORG_RECOVERY_REWRAP_WARNING, err=True)
-        if result.get("org_recovery_superseded"):
-            from .vault.org_recovery_server import SUPERSEDED_NOTE
-
-            click.echo(f"Warning: {SUPERSEDED_NOTE}", err=True)
-        from .vault.personal_root import PERSONAL_ROOTS_WAITING_META
-
-        if vault.db.get_meta_json(PERSONAL_ROOTS_WAITING_META):
-            # Review 4acfdde R11 (low): a server older than this app.
-            click.echo(
-                "Warning: your personal folder(s) stay on this device: the server is older than "
-                "this app and takes no personal folder of a member yet ('sezam status').",
-                err=True,
-            )
-        for reason in dict.fromkeys((result.get("team_log_refused"), result.get("queue_refused"))):
-            if reason:
-                click.echo(f"Warning: the team's changes wait for the team log: {reason}", err=True)
-        for user_id, object_ids in blocked.items():
-            click.echo(f"Warning: {blocked_message(user_id, object_ids)}", err=True)
+        for warning, line in push_report(vault, result):
+            click.echo(line, err=warning)
         if blocked:
             click.echo(
                 "Settle them with 'sezam conflicts resolve ID --keep local|server'.", err=True
             )
-        if result.get("rekey_waits"):
-            click.echo(f"Warning: {result['rekey_waits']['message']}", err=True)
-        if result.get("rekey_too_large") and not too_large:
-            click.echo(f"Warning: {result['rekey_too_large']}", err=True)
-        for user_id, reason in too_large.items():
-            click.echo(f"Warning: the re-key of revoked user {user_id} waits: {reason}", err=True)
-        for user_id, count in rekeyed.items():
-            click.echo(f"Re-keyed {count} folder(s) after revoking user {user_id}.")
-        for user_id, count in result["handover_rekeyed"].items():
-            click.echo(f"Re-keyed {count} folder(s) the former admin {user_id} held.")
         if conflicts:
             for c in result["conflicts"]:
                 click.echo(f"  Conflict: {c['id']} — {c.get('error', '')}", err=True)

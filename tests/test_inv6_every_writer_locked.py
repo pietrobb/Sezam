@@ -340,6 +340,9 @@ LOCK_SITES = {
     ("sezam/vault/crud.py", "Vault.rekey_after_revocation", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.setup_org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.update_entry", "@oplock.writes"),  # R16-M1
+    # R17-R9c E3: the unlock pins and folds under the sync lock, never refused
+    # by it (INV-7); test_r17_r9c_desktop_e3.py.
+    ("sezam/vault/crud.py", "Vault._under_sync_lock", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._ordered", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._settle_transaction", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._upgrade_sync_columns", "oplock.exclusive"),
@@ -371,6 +374,8 @@ LOCK_SITES = {
     # caed6b9 (R14-M1): the push before it, the envelopes and the role records
     # under one hold; test_review14_handover_m1.py.
     ("sezam/vault/team_migration.py", "hand_over_admin", "@oplock.held"),
+    # R17-R9c E3: the check and the drop of the pin under one hold.
+    ("sezam/vault/team_log_forget.py", "forget_team_log_pin", "oplock.exclusive"),
     ("sezam/vault/team_log_local.py", "TeamLogMixin.append_team_log", "@oplock.held"),
     ("sezam/vault/team_log_local.py", "TeamLogMixin._refresh_team_log", "@oplock.held"),  # R17-L 2dec4d5
     ("sezam/vault/team_log_local.py", "TeamLogMixin._sync_team_log", "@oplock.held"),  # R17-L 2dec4d5

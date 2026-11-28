@@ -10,6 +10,7 @@ from . import oplock, outbox, pending_states, sync_core
 from .crud import RekeyBlockedByConflicts
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
+from .sync_common import confirm_member_keys
 from .sync_limits import SyncUnitTooLarge
 from .sync_common import ServerError, queued_for_removal, server_error
 from .team_log_local import (
@@ -103,8 +104,7 @@ def grant_member(
                 # this device as a key change.
                 client.unpin_member_key(user_id)
             raise MemberKeyUnconfirmed(user_id, fingerprint)
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
     with vault.db.transaction(immediate=True):
         envelope_id = vault.grant_folder_access(node_id, user_id, encryption_pk, access_level)
         # A log founded before this push lands makes it a team grant (log_pre_log_grants).
@@ -526,6 +526,66 @@ def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
     result["blocked"] = blocked
     result["too_large"] = too_large
     return result
+
+
+ORG_RECOVERY_REWRAP_WARNING = (
+    "Warning: the server still holds the org recovery blob of the old password, so "
+    "the shares do not work there (web) yet. The next 'sezam push' sends the new one; "
+    "'sezam status' shows it while it waits."
+)
+
+
+def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
+    """What ``push_with_queued_revocations`` did and what waits, as
+    (is_warning, line): one list for 'sezam push' and the GUI's Finish
+    Re-keys (review 9 E3: the GUI dropped the handover re-keys, the re-key
+    waits, the rollback and org recovery warnings 'sezam push' shows)."""
+    from .org_recovery_server import SUPERSEDED_NOTE
+    from .personal_root import PERSONAL_ROOTS_WAITING_META
+    from .sync_client import pull_warnings
+
+    lines: list[tuple[bool, str]] = []
+    if result.get("rollback_warning"):
+        # Review 7c10379 Y7: nothing was sent and the push said only that.
+        lines += [(True, w) for w in pull_warnings({"rollback_warning": result["rollback_warning"]})]
+    if result.get("org_recovery_rewrap_pending"):
+        lines.append((True, ORG_RECOVERY_REWRAP_WARNING))
+    if result.get("org_recovery_superseded"):
+        lines.append((True, f"Warning: {SUPERSEDED_NOTE}"))
+    if vault.db.get_meta_json(PERSONAL_ROOTS_WAITING_META):
+        # Review 4acfdde R11 (low): a server older than this app.
+        lines.append((True,
+            "Warning: your personal folder(s) stay on this device: the server is older than "
+            "this app and takes no personal folder of a member yet ('sezam status')."
+        ))
+    # R17-N4: the personal tree went out; the team's part waits.
+    for reason in dict.fromkeys((result.get("team_log_refused"), result.get("queue_refused"))):
+        if reason:
+            lines.append((True, f"Warning: the team's changes wait for the team log: {reason}"))
+    blocked, too_large = result.get("blocked") or {}, result.get("too_large") or {}
+    lines += [(True, f"Warning: {blocked_message(user_id, ids)}") for user_id, ids in blocked.items()]
+    if result.get("rekey_waits"):
+        lines.append((True, f"Warning: {result['rekey_waits']['message']}"))
+    if result.get("reseal_waits"):
+        lines.append((True,
+            f"Warning: {len(result['reseal_waits'])} change(s) wait for their folder's new key, "
+            "which this device does not hold yet; they go out with a later sync."
+        ))
+    if result.get("rekey_too_large") and not too_large:
+        lines.append((True, f"Warning: {result['rekey_too_large']}"))
+    lines += [
+        (True, f"Warning: the re-key of revoked user {user_id} waits: {reason}")
+        for user_id, reason in too_large.items()
+    ]
+    lines += [
+        (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")
+        for user_id, count in (result.get("rekeyed") or {}).items()
+    ]
+    lines += [
+        (False, f"Re-keyed {count} folder(s) the former admin {user_id} held.")
+        for user_id, count in (result.get("handover_rekeyed") or {}).items()
+    ]
+    return lines
 
 
 def blocked_message(user_id: str, object_ids: list[str]) -> str:

@@ -42,6 +42,21 @@ FULL_RESYNC_HINT = (
 )
 
 
+def confirm_member_keys(db, fingerprints: dict[str, str]) -> None:
+    """Record member fingerprints confirmed out of band (review 9 E3).
+
+    Callers read the list, asked the user and the server, then wrote their
+    whole copy back: what another Sezam program confirmed in between was
+    lost. Read and written here in one transaction, only these members change.
+    """
+    if not fingerprints:
+        return
+    with db.transaction(immediate=True):
+        confirmed = dict(db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+        confirmed.update(fingerprints)
+        db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+
+
 def queued_for_removal(db) -> set[str]:
     """Members this account revoked whose removal re-key has not been made yet.
 

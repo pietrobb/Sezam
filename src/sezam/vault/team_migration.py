@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from .. import teamlog
 from ..models import new_ulid
 from . import oplock
-from .sync_common import CONFIRMED_MEMBER_KEYS_META, vouched_access_level
+from .sync_common import CONFIRMED_MEMBER_KEYS_META, confirm_member_keys, vouched_access_level
 from .team_log_local import unlogged_folder_keys
 
 if TYPE_CHECKING:
@@ -107,6 +107,7 @@ def plan_team_log(
     })]
 
     confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+    newly_confirmed: dict[str, str] = {}
     members: set[str] = set()
     for user in sorted(client.list_users(), key=lambda u: u.get("id", "")):
         user_id = user.get("id")
@@ -117,13 +118,13 @@ def plan_team_log(
             if confirm_fingerprint is None or not confirm_fingerprint(user_id, fingerprint):
                 result.unconfirmed.append(user_id)
                 continue
-            confirmed[user_id] = fingerprint
+            newly_confirmed[user_id] = fingerprint
         changes.append(("member.add", {
             "user_id": user_id, "signing_pk": signing_pk, "encryption_pk": encryption_pk, "role": "member",
         }))
         members.add(user_id)
         result.members.append(user_id)
-    vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+    confirm_member_keys(vault.db, newly_confirmed)
 
     # Each folder's current own key, and every envelope sealed for someone else.
     own_keys = {
@@ -233,8 +234,7 @@ def add_member(
     if confirmed.get(user_id) != fingerprint:
         if confirm_fingerprint is None or not confirm_fingerprint(fingerprint):
             raise ValueError(f"The key fingerprint of {user_id} was not confirmed: {fingerprint}")
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
     client.append_team_log([("member.add", {
         "user_id": user_id, "signing_pk": signing_pk, "encryption_pk": encryption_pk, "role": "member",
     })])
@@ -310,8 +310,7 @@ def hand_over_admin(
     if confirmed.get(user_id) != fingerprint:
         if confirm_fingerprint is None or not confirm_fingerprint(fingerprint):
             raise ValueError(f"The key fingerprint of {user_id} was not confirmed: {fingerprint}")
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
 
     push_with_queued_revocations(vault, client)
     waiting = unsent_work(vault.db)
@@ -418,9 +417,7 @@ def readmit_member(
             raise ValueError(f"The new key fingerprint of {user_id} was not confirmed: {fingerprint}")
         if change is not None:
             client.confirm_tofu_key_change(change, fingerprint)
-        confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
         levels = {f: a[user_id] for f, a in sorted(state.access.items()) if user_id in a}
         pending[user_id] = levels
         vault.db.set_meta_json(READMIT_META, pending)

@@ -41,6 +41,7 @@ from .sync_common import (
     COMMIT_ANCHOR_META,
     compute_state_hash,
     CONFIRMED_MEMBER_KEYS_META,
+    confirm_member_keys,
     FULL_RESYNC_HINT,
     IDENTITY_KEY_ROTATED,
     KDF_REPORTED_META_KEY,
@@ -934,9 +935,7 @@ class SyncClient(
             ),
         )
         # The caller verified this fingerprint, so sharing needs no second ask.
-        confirmed = dict(self._db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-        confirmed[change.user_id] = change.new_fingerprint
-        self._db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(self._db, {change.user_id: change.new_fingerprint})
         self._tofu_checked_user_ids.add(change.user_id)
         ring = change.signing_key_ring
         if not ring or ring[0] != change.signing_pk:

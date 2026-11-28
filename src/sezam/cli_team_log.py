@@ -85,7 +85,7 @@ def team_log_status():
 @click.argument("fingerprint")
 def team_log_confirm_founder(fingerprint: str):
     """Trust the log once its founder's FINGERPRINT matches the one their device shows."""
-    from .vault.sync_common import CONFIRMED_MEMBER_KEYS_META
+    from .vault.sync_common import confirm_member_keys
 
     vault = cli._open_vault()
     cli._unlock_vault_fresh(vault)
@@ -100,9 +100,7 @@ def team_log_confirm_founder(fingerprint: str):
             raise click.ClickException(
                 "The fingerprint is not linked to the founder's genesis identity. Nothing was confirmed."
             )
-        confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-        confirmed[founder_id] = actual
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {founder_id: actual})
         click.echo("The team log is trusted on this device.")
     finally:
         vault.lock()
