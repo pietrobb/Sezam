@@ -38,7 +38,6 @@ def test_a_queued_web_write_opens_after_its_folder_is_rekeyed(server, tmp_path, 
     desk = _client(laptop, url)
     member = _member(url, tmp_path, laptop, desk)
     revocation.grant_member(laptop, desk, member, folder, "read", confirm_fingerprint=lambda _fp: True)
-    found_team_log(laptop, desk, lambda _uid, _fp: True)
     old_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
 
     tab = WebTab(url, tmp_path / "tab.log")

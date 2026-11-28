@@ -10,13 +10,15 @@ An account the log does not name gets nothing, whatever /api/users says.
 from __future__ import annotations
 
 import json
+import urllib.error
 
 import pytest
 
 from sezam import cli, teamlog
 from sezam.models import new_ulid
 from sezam.vault import revocation
-from tests.test_integration_client_server import PASSWORD, _client, _vault
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+from tests.test_integration_client_server import PASSWORD, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_revoke_member_review8 import _bob_envelopes_live, _status
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)
@@ -101,10 +103,13 @@ def test_grant_goes_into_the_log_and_the_member_reads(team, server):  # noqa: F8
     assert _reads(url, "bob", bob_id, state.genesis_hash) == {"vpn": "ops-pw"}
 
 
-def test_an_account_the_log_does_not_name_gets_nothing(team):
+@pytest.mark.usefixtures("before_s6")  # founds the log over an older server's member
+def test_an_account_the_log_does_not_name_gets_nothing(team):  # noqa: F811
     db, admin, admin_client, bob, bob_client = team
     admin_client.found_team_log(new_ulid())  # Bob is approved on the server, not in the log
-    with pytest.raises(ValueError, match="member of the team log"):
+    # S6.1: a grant adds an account the log does not name only once the
+    # admin has confirmed its key; unconfirmed, it gets nothing.
+    with pytest.raises(revocation.MemberKeyUnconfirmed):
         revocation.grant_member(admin, admin_client, bob.db.get_meta("user_id"), _ops(admin), "read")
     assert _bob_envelopes_live(db, bob.db.get_meta("user_id")) == []
     assert admin_client.team_state().head_seq == 0
@@ -146,7 +151,7 @@ def test_removal_is_signed_and_rekeys_to_the_next_generation_for_the_log_members
     carol.lock()
 
 
-def test_removal_that_cannot_be_sent_now_goes_with_the_next_push(team, monkeypatch):
+def test_removal_that_cannot_be_sent_now_goes_with_the_next_push(team, monkeypatch):  # noqa: F811
     db, admin, admin_client, bob, bob_client = team
     bob_id = bob.db.get_meta("user_id")
     _found_with_bob(admin_client, bob)
@@ -158,7 +163,7 @@ def test_removal_that_cannot_be_sent_now_goes_with_the_next_push(team, monkeypat
 
     def offline(method, path, *a, **k):
         if path.startswith("/api/team-log") or path.startswith("/api/sync"):
-            raise RuntimeError("Network error: connection refused")
+            raise urllib.error.URLError("connection refused")  # what urlopen raises offline
         return real(method, path, *a, **k)
 
     monkeypatch.setattr(admin_client, "_request", offline)

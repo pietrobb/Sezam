@@ -33,6 +33,7 @@ def test_web_org_recovery_with_a_colleague_on_the_server(server, tmp_path, monke
     )
     bob_id = bob.db.get_meta("user_id")
     admin_client.approve_user(bob_id)
+    _client(bob, url).pull()  # S6: the pinned log first
     bob.create_entry(bob.create_node("Mine"), "home", [{"key": "password", "value": "b", "sensitive": True}])
     assert _client(bob, url).push()["accepted"]
     bob.lock()

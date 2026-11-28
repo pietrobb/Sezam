@@ -30,6 +30,7 @@ def test_member_full_resync_keeps_the_own_root(server, tmp_path, monkeypatch):  
     bob.unlock(PASSWORD)
     try:
         root = bob.db.get_meta("root_node_id")
+        _client(bob, url).pull()  # S6: the pinned log first
         mine = bob.create_node("Mine")
         _client(bob, url).full_resync(confirmed=True)
 

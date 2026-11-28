@@ -117,7 +117,6 @@ def test_a_folder_a_retired_key_put_below_a_team_folder_is_not_folded(
     url, db, admin, admin_client, bob_id, folders = team
     admin_client.approve_user(bob_id)
     grant_member(admin, admin_client, bob_id, folders["Ops"], confirm_fingerprint=_yes)
-    found_team_log(admin, admin_client, confirm_fingerprint=_yes)
     admin_client.pull()
     hr, ops = folders["HR"], folders["Ops"]
     own_key = admin.dek_mgr.get_dek_for_node(hr)[0]

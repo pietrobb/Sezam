@@ -2725,10 +2725,15 @@ class TestDesktopTeamDashboard:
         return Path(__file__).resolve().parents[1]
 
     def test_sync_client_admin_operations_use_authenticated_server_routes(self):
+        from types import SimpleNamespace
+
         from sezam.vault.sync_client import SyncClient
+        from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
 
         class MetaDB:
             def get_meta(self, key):
+                if key == CONFIRMED_GENESIS_META:
+                    return "00" * 32  # the held log below is trusted
                 return "admin" if key == "username" else None
 
             def get_meta_json(self, key):
@@ -2746,6 +2751,9 @@ class TestDesktopTeamDashboard:
             return [] if path in ("/api/users", "/api/shares") else {"status": "ok"}
 
         client._request = fake_request
+        # S6 (c8af65a): an invitation needs the team log; this device holds
+        # one here (founding it is tested in test_s6_members_need_team_log.py).
+        client.team_state = lambda: SimpleNamespace(genesis_hash="00" * 32)
         client.list_users()
         client.create_invitation()
         client.approve_user("user-1")

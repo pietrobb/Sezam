@@ -651,8 +651,12 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
         # without the envelopes the re-key cannot withdraw them (SM23). An
         # envelope of this account's to a member already removed that the
         # pull refused is queued for its re-key, which withdraws it (R16-N8).
-        client.pull()
-        queue_revoked_holders(vault, client)
+        # Offline the removal is decided on the local log and queued below.
+        try:
+            client.pull()
+            queue_revoked_holders(vault, client)
+        except OSError as exc:  # the server is out of reach
+            logger.warning("Removal of %s decided without a pull: %s", user_id, exc)
         team = local_team_state(vault.db)
         member = team.members.get(user_id) if team is not None else None
         if member is not None and member.active:
