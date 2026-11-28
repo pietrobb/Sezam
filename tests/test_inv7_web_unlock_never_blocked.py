@@ -13,6 +13,9 @@ user reached none of their own secrets:
 * anchor_damaged: the confirmed anchor this browser holds does not open
   (local_damaged). Way out: confirming the founder again replaces it.
   Before, "Invalid encrypted team anchor" on every sign-in, for good.
+* checkpoint_damaged: the sync checkpoint this browser holds (with its team
+  log pin) does not open. Same cause and way out as anchor_damaged; review 9
+  (R17-R9c): before, "Invalid encrypted sync checkpoint" on every sign-in.
 * server_went_back: the server serves a log shorter than this browser saw (a
   lying or restored server; never forgotten). Way out: once the server serves
   the log again, the next pull follows it.
@@ -32,7 +35,8 @@ from tests.test_review_web import pytestmark  # noqa: F401
 from tests.test_team_log_desktop import _forget_server_cache, _found_with_bob, team  # noqa: F401
 from tests.web_tab import WebTab
 
-STATES = ("anchor_names_other", "anchor_damaged", "server_went_back")
+STATES = ("anchor_names_other", "anchor_damaged", "checkpoint_damaged", "server_went_back")
+DAMAGED = ("anchor_damaged", "checkpoint_damaged")
 OTHER_GENESIS = "ab" * 32
 
 
@@ -79,13 +83,14 @@ def _enter(state, db, bob, genesis, profile):
             bob.keypair.serialize_private(), OTHER_GENESIS, bob.current_kek,
             bob.db.get_meta("kek_dek_id").encode(), user["id"].encode())
         return None
-    if state == "anchor_damaged":
+    if state in DAMAGED:
         import json
-        anchor_id = f"confirmed_team_genesis:{bob.db.get_meta('user_id')}"
-        row = next(r for r in profile["keys"] if r["id"] == anchor_id)
+        record, field = (("confirmed_team_genesis", "encrypted_genesis") if state == "anchor_damaged"
+                         else ("sync_checkpoint", "encrypted_checkpoint"))
+        row = next(r for r in profile["keys"] if r["id"] == f"{record}:{bob.db.get_meta('user_id')}")
         stored = json.loads(row["__json"])
-        flipped = "0" if stored["encrypted_genesis"][-1] != "0" else "1"
-        stored["encrypted_genesis"] = stored["encrypted_genesis"][:-1] + flipped
+        flipped = "0" if stored[field][-1] != "0" else "1"
+        stored[field] = stored[field][:-1] + flipped
         row["__json"] = json.dumps(stored)
         return None
     honest = list(db._storage["team_log"])
@@ -110,7 +115,7 @@ def test_the_web_vault_opens_and_only_the_team_waits(team, server, tmp_path, sta
         assert not _readable(login["view"], "team-only"), login
         refusal = next(a for a in login["alerts"] if a.startswith("TEAM LOG MISMATCH"))
         assert ("RISK:" in refusal) is (state == "anchor_names_other"), refusal
-        if state == "anchor_damaged":
+        if state in DAMAGED:
             assert "confirming the team's founder again" in refusal, refusal
 
         # The personal tree takes writes; the team refuses them, naming why.
@@ -135,7 +140,7 @@ def test_the_web_vault_opens_and_only_the_team_waits(team, server, tmp_path, sta
             left = tab.do("forget_pin", typed=both, password=PASSWORD, confirm=True)
             assert not _readable(left["view"], "team-only"), left
             out = tab.do("founder", open=True, fingerprint=fingerprint)
-        elif state == "anchor_damaged":
+        elif state in DAMAGED:
             out = tab.do("founder", open=True, fingerprint=fingerprint)
         else:
             undo()

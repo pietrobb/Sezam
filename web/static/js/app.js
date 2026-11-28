@@ -3637,11 +3637,20 @@ async function loadWebLocalStateLocked(session, _sodium) {
             damaged = teamLogMismatch(`anchor held in this browser cannot be read (${err.message}); ` +
                 'confirming the team\'s founder again (Team trust) replaces it', 'local_damaged');
         }
+        // R17-R9c: so does a checkpoint that does not open; it holds the team
+        // log pin. The next pull writes a new one, as after a first sign-in.
+        let checkpoint = null;
+        try {
+            checkpoint = await loadSyncCheckpoint(_sodium);
+        } catch (err) {
+            damaged ??= teamLogMismatch(`sync checkpoint held in this browser cannot be read (${err.message}); ` +
+                'confirming the team\'s founder again (Team trust) replaces its team log pin', 'local_damaged');
+        }
         ended();
         state.confirmedTeamGenesis = confirmedGenesis;
         state.forgottenTeamGenesis = forgottenGenesis;
         state.teamLogDamaged = damaged;
-        state.syncCheckpoint = await loadSyncCheckpoint(_sodium);
+        state.syncCheckpoint = checkpoint;
         state.syncCheckpointLoaded = true;
     }
     if (!state.outboxLoaded) {
@@ -7897,13 +7906,14 @@ async function saveConfirmedTeamGenesis(genesis, _sodium) {
     const session = state.sessionSerial;
     // INV-7: an anchor that does not open (local_damaged) is replaced by this confirmation.
     const damaged = !!state.teamLogDamaged;
-    const prior = damaged ? null : await loadConfirmedTeamGenesis(_sodium);
+    // A readable anchor still binds, also when only the checkpoint was damaged.
+    const prior = await loadConfirmedTeamGenesis(_sodium).catch(err => { if (damaged) return null; throw err; });
     if (userId !== state.userId || session !== state.sessionSerial) throw new Error('The anchor session has ended');
     const observed = state.teamLog?.team.genesisHash || state.syncCheckpoint?.team_log?.genesis_hash;
     if ((prior && prior !== genesis) || (observed && observed !== genesis)) {
         throw new Error('TEAM LOG MISMATCH: the invitation conflicts with this browser\'s team anchor');
     }
-    if (prior === genesis) return;  // already confirmed: the stored record stays as it is
+    if (prior === genesis && !damaged) return;  // already confirmed: the stored record stays as it is
     const key = await syncCheckpointKey('device-v2', _sodium, true);
     if (userId !== state.userId || session !== state.sessionSerial) throw new Error('The anchor session has ended');
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
