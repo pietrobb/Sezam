@@ -17,6 +17,7 @@ from sezam.vault import pending_states
 from sezam.vault import revocation
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live
+from tests.legacy_org import allow_members_without_log, legacy_grant
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
@@ -30,10 +31,10 @@ def granted_twice_then_revoked(server, tmp_path, monkeypatch):  # noqa: F811
     laptop.create_entry(folder, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
     laptop_client.push()
     phone_client.pull()
+    allow_members_without_log(monkeypatch)  # an organisation of an older server (S6)
     bob_id = invite_bob(url, laptop_client, tmp_path, monkeypatch)
-    yes = lambda _fp: True  # noqa: E731
-    revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=yes)
-    revocation.grant_member(phone, phone_client, bob_id, folder, "write", confirm_fingerprint=yes)
+    legacy_grant(laptop, laptop_client, bob_id, folder)
+    legacy_grant(phone, phone_client, bob_id, folder, "write")
     assert len(_bob_envelopes_live(db, bob_id)) == 2
 
     assert revocation.revoke_member(laptop, laptop_client, bob_id) == 1

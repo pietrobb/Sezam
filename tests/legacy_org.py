@@ -28,6 +28,20 @@ def allow_members_without_log(monkeypatch) -> None:
     monkeypatch.setattr(SyncClient, "create_invitation", older_client_invitation)
 
 
+def legacy_grant(vault, client, user_id: str, node_id: str, access_level: str = "read") -> str:
+    """A share an older desktop made without a team log (S6.2 removed that
+    path from grant_member): the bare envelope, pushed alone."""
+    from sezam.vault.sync_common import confirm_member_keys
+
+    encryption_pk = client.verified_encryption_pk(user_id)
+    fingerprint = vault.db.fetchone("SELECT fingerprint FROM known_keys WHERE user_id = ?", (user_id,))["fingerprint"]
+    confirm_member_keys(vault.db, {user_id: fingerprint})
+    with vault.db.transaction(immediate=True):
+        envelope_id = vault.grant_folder_access(node_id, user_id, encryption_pk, access_level)
+    client.push()
+    return envelope_id
+
+
 @pytest.fixture
 def before_s6(monkeypatch):
     allow_members_without_log(monkeypatch)

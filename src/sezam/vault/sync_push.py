@@ -94,9 +94,8 @@ class PushMixin:
             rollback = meet_server(self)
             if rollback:
                 return {"accepted": [], "conflicts": [], "rollback_warning": rollback}
-        withdrawn = self.log_pre_log_grants()
         resp = self._push_checked()
-        refused = withdrawn + self._push_team_grants()
+        refused = self._push_team_grants()
         if refused:
             resp = {**resp, "conflicts": list(resp.get("conflicts") or []) + refused}
         return resp

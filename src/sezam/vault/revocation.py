@@ -10,11 +10,9 @@ from . import oplock, outbox, pending_states, sync_core
 from .crud import RekeyBlockedByConflicts
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
-from .sync_common import confirm_member_keys
 from .sync_limits import SyncUnitTooLarge
 from .sync_common import ServerError, queued_for_removal, server_error
 from .team_log_local import (
-    PRE_LOG_GRANTS_META,
     TeamLogMismatch,
     local_team_state,
     projected_team_state,
@@ -84,33 +82,12 @@ def grant_member(
     team = local_team_state(vault.db)
     if team is not None:
         return _grant_in_team_log(vault, client, team, user_id, node_id, access_level, confirm_fingerprint)
-    member = next((u for u in client.list_users() if u.get("id") == user_id), None)
-    if member is None or member.get("status") != "active":
-        raise ValueError("Only an approved member can be given access to a folder")
-    pinned_before = vault.db.fetchone(
-        "SELECT 1 FROM known_keys WHERE user_id = ?", (user_id,)
-    ) is not None
-    encryption_pk = client.verified_encryption_pk(user_id)
-    fingerprint = vault.db.fetchone(
-        "SELECT fingerprint FROM known_keys WHERE user_id = ?", (user_id,)
-    )["fingerprint"]
-    confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-    if confirmed.get(user_id) != fingerprint:
-        if confirm_fingerprint is None or not confirm_fingerprint(fingerprint):
-            if not pinned_before:
-                # Review 7c10379: the key this grant pinned was not confirmed
-                # as the member's. Kept, a key the server swapped in stayed
-                # pinned, and the member's real one then failed every pull of
-                # this device as a key change.
-                client.unpin_member_key(user_id)
-            raise MemberKeyUnconfirmed(user_id, fingerprint)
-        confirm_member_keys(vault.db, {user_id: fingerprint})
-    with vault.db.transaction(immediate=True):
-        envelope_id = vault.grant_folder_access(node_id, user_id, encryption_pk, access_level)
-        # A log founded before this push lands makes it a team grant (log_pre_log_grants).
-        marked = list(vault.db.get_meta_json(PRE_LOG_GRANTS_META) or [])
-        vault.db.set_meta_json(PRE_LOG_GRANTS_META, marked + [envelope_id])
-    return _push_grant(vault, client, envelope_id)
+    # ROOT_CAUSE_PLAN S6.2 (INV-9): no grant outside the team log. Before, a
+    # share sealed without a log went to the server as a bare envelope and a
+    # later log had to adopt or withdraw it.
+    raise RuntimeError(
+        "The organisation has no team log yet: start it ('sezam team-log init') before sharing a folder."
+    )
 
 
 def _push_grant(vault: Vault, client: SyncClient, envelope_id: str) -> str:

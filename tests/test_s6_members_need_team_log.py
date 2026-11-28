@@ -88,6 +88,35 @@ def test_the_desktop_does_not_found_a_log_over_other_accounts(server, tmp_path, 
     admin.lock()
 
 
+def test_no_share_without_a_team_log(server, tmp_path, monkeypatch):  # noqa: F811
+    """S6.2: a grant is an access.set in the team log. Without a log (an
+    organisation of an older server) nothing is sealed and nothing goes out;
+    before, the bare envelope went to the server and a later log had to adopt
+    or withdraw it (log_pre_log_grants)."""
+    from sezam import cli
+    from sezam.vault.revocation import grant_member
+    from sezam.vault.sync_client import SyncClient
+
+    from tests.legacy_org import allow_members_without_log
+    from tests.test_revoke_unseen_grant_sm23 import invite_bob
+
+    url, _db = server
+    admin = _vault(tmp_path / "admin", "admin")
+    cli._server_connect_flow(url, admin, PASSWORD)
+    client = _client(admin, url)
+    allow_members_without_log(monkeypatch)  # an organisation of an older server
+    bob_id = invite_bob(url, client, tmp_path, monkeypatch)
+    assert client.team_state() is None
+    folder = admin.create_node("Ops")
+    pushes = []
+    monkeypatch.setattr(SyncClient, "push", lambda self: pushes.append(1) or {"conflicts": []})
+    before = admin.db.fetchone("SELECT COUNT(*) AS n FROM access_envelopes")["n"]
+    with pytest.raises(RuntimeError, match="team-log init"):
+        grant_member(admin, client, bob_id, folder, confirm_fingerprint=lambda fp: True)
+    assert admin.db.fetchone("SELECT COUNT(*) AS n FROM access_envelopes")["n"] == before
+    assert pushes == []
+    admin.lock()
+
 
 def test_a_member_who_pastes_the_invitation_link_pins_its_genesis(server, tmp_path, monkeypatch):  # noqa: F811
     """INV-9: the member's first pull must meet the founder the admin named

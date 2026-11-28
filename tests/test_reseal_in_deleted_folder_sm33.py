@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from sezam.vault import revocation
 from tests.test_integration_client_server import _client, server  # noqa: F401
+from tests.legacy_org import allow_members_without_log, legacy_grant
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
@@ -27,8 +28,9 @@ def test_resealed_entry_in_a_folder_deleted_elsewhere_goes_out(
     laptop.create_entry(folder, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
     laptop_client.push()
     phone_client.pull()
+    allow_members_without_log(monkeypatch)  # an organisation of an older server (S6)
     bob_id = invite_bob(url, laptop_client, tmp_path, monkeypatch)
-    revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
+    legacy_grant(laptop, laptop_client, bob_id, folder)
     laptop.delete_node(folder)
 
     entry = phone.create_entry(folder, "new", [{"key": "password", "value": "x", "sensitive": True}])
