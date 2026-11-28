@@ -14,6 +14,7 @@ check. A test for a hang must bound it itself (test_r15_rotation_cycle.py).
 
     python scripts/mutants.py                 # all, in a scratch worktree of HEAD
     python scripts/mutants.py --only R1 R2    # some
+    python scripts/mutants.py --pr            # the pull request subset (PR)
     python scripts/mutants.py --list
 """
 from __future__ import annotations
@@ -178,7 +179,10 @@ MUTANTS = (
         "O2", "open", SERVER,
         "            if not (material and material[0]):\n",
         "            if material is None:\n",
-        INV2 + SERVER_TL, "a revoked account re-added by a restore with empty key material",
+        # Review 10 section 6: it survived (no test had a revoked account whose
+        # row is there but its key material empty).
+        INV2 + SERVER_TL + ("tests/test_r17_proc_o2_readd_without_material.py",),
+        "a revoked account re-added by a restore with empty key material",
     ),
     Mutant(
         "O3", "open", SERVER,
@@ -259,7 +263,47 @@ MUTANTS = (
         ("tests/test_team_log_server.py", "tests/test_r15_append_own_records.py"),
         "an append mixing the uploader's records with another author's",
     ),
+    # Review 10 section 7 point 5: the web's identity, the core's tombstone,
+    # the personal tree's rules ---------------------------------------------
+    Mutant(
+        "W1", "revert", "web/static/js/app.js",
+        "    if (!authResp || !keypairUserId || authResp.user_id !== keypairUserId) {\n"
+        "        throw new Error(t('error.identity_mismatch'));\n"
+        "    }\n"
+        "    return keypairUserId;\n",
+        "    if (!authResp || !keypairUserId) {\n"
+        "        throw new Error(t('error.identity_mismatch'));\n"
+        "    }\n"
+        "    return authResp.user_id;\n",
+        ("tests/test_inv3_web_verify_user_id.py",),
+        "83daa9e (R15-F1-S4): the web takes its identity from its keys, not the verify reply",
+    ),
+    Mutant(
+        "T1", "revert", "core/src/authority.rs",
+        "            if rec.is_deleted { copy } else { held },\n",
+        "            held,\n",
+        ("authority_tombstone",),
+        "f30b363 (U9): a tombstone over one held deleted is judged by that copy's key",
+    ),
+    Mutant(
+        "P1", "open", "core/src/authority.rs",
+        "            && o.dek_id.as_ref().is_some_and(|k| !team_keys.contains(k))\n",
+        "            && o.dek_id.is_some()\n",
+        ("personal_tree_vectors",),
+        "a top-level folder sealed with a team key counts as a personal root",
+    ),
+    Mutant(
+        "P2", "open", "core/src/authority.rs",
+        "rec.is_deleted && (self.team.is_none() || author.as_deref() == Some(owner));\n",
+        "rec.is_deleted;\n",
+        ("authority_tombstone",),
+        "with a log, another member removes from a member's personal tree",
+    ),
 )
+
+# Review 10 section 7 point 5: these run on every pull request too (the
+# whole list nightly). The ones this review asked for plus the vouchers'.
+PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2")
 
 
 def _apply(work: Path, mutant: Mutant) -> str:
@@ -320,12 +364,15 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", nargs="*", default=None)
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--pr", action="store_true", help="only the pull request subset (PR)")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--here", action="store_true", help="mutate this checkout (CI), not a scratch worktree")
     args = parser.parse_args(argv)
     names = [m.name for m in MUTANTS]
     assert len(names) == len(set(names)), f"two mutants share a name: {names}"
-    chosen = [m for m in MUTANTS if args.only is None or m.name in args.only]
+    assert set(PR) <= set(names), f"PR names a mutant that is not here: {set(PR) - set(names)}"
+    only = PR if args.pr else args.only
+    chosen = [m for m in MUTANTS if only is None or m.name in only]
     if args.list:
         for m in chosen:
             print(f"{m.name:4} {m.kind:6} {m.path}: {m.why}")

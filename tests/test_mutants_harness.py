@@ -6,6 +6,7 @@ mutant whose tests were merely slow was reported caught.
 
 from __future__ import annotations
 
+from scripts import mutants as mutants_module
 from scripts.mutants import MUTANTS, ROOT, Mutant, check
 
 
@@ -45,3 +46,17 @@ def test_every_mutant_still_fits_the_code():
                 assert (ROOT / "core" / "tests" / f"{test}.rs").is_file(), f"{mutant.name}: {test}"
             else:
                 assert (ROOT / test.split("::")[0]).is_file(), f"{mutant.name}: {test}"
+
+
+def test_the_pull_request_subset_has_what_review_10_asked_for():
+    """Review 10 section 7 point 5: O2, the vouchers' binding, the web's
+    identity from the verify reply, the core's tombstone and the personal
+    tree's rules are mutants here, and these run on every pull request."""
+    names = {m.name: m for m in MUTANTS}
+    pr = getattr(mutants_module, "PR", ())
+    assert {"O2", "R13", "R14", "W1", "T1", "P1", "P2"} <= set(pr) <= set(names)
+    assert "tests/test_r17_proc_o2_readd_without_material.py" in names["O2"].tests
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    job = workflow.split("\n  mutants-pr:\n", 1)[-1].split("\n\n  ", 1)[0]
+    assert "if: github.event_name == 'pull_request'" in job
+    assert "python scripts/mutants.py --here --pr" in job
