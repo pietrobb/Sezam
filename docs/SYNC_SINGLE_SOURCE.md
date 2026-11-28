@@ -398,7 +398,10 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
   `core/` and checks that the web and desktop bindings answer every
   operation alike. To rebuild: `rustup target add wasm32-unknown-unknown`,
   `cargo install wasm-bindgen-cli` at the version `core/wasm/Cargo.toml`
-  pins, then `python core/build_web.py`. Switched in `app.js`: the pull gate
+  pins, then `python core/build_web.py`. The module does not depend on the
+  checkout's path (review c02cc47, R17): `core/wasm` is a member of core's
+  workspace, and CI builds it a second time at `--at /elsewhere/checkout`
+  and compares. Switched in `app.js`: the pull gate
   (`gate`; a head behind the checkpoint now takes the same early path as a
   reissued commit, before the audit check), the state check
   (`checkPulledStateAgainstCheckpoint` → `check_state`, with the web's
