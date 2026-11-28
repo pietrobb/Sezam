@@ -7,6 +7,10 @@ superseded: the entry took the server's copy (the delete) and the held edit,
 taken for a delete made here, went to the entry's history with no conflict.
 It now comes back as a conflict with the server's delete, as SM41 does for a
 folder.
+Since S6 the phone removes Bob by a member.remove in the team log; the laptop,
+same account, holds no re-key of its own for him, so its push is a plain push
+that the server refuses for the edited object. The edit stays local and the
+next pull brings it back as the conflict.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ def test_edit_of_an_entry_deleted_elsewhere_survives_a_dropped_rekey(
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
 
     revocation.push_with_queued_revocations(laptop, laptop_client)
+    laptop_client.pull()
     assert not (pending_states.rekey_batch(laptop.db) or None)
     conflicts = {c["id"]: c for c in laptop_client.get_pull_conflicts()}
     assert entry in conflicts, "the edit went to the history without a conflict"
@@ -67,6 +72,7 @@ def test_rename_of_a_folder_deleted_elsewhere_survives_a_dropped_rekey(
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
 
     revocation.push_with_queued_revocations(laptop, laptop_client)
+    laptop_client.pull()
     assert not (pending_states.rekey_batch(laptop.db) or None)
     assert sub in {c["id"] for c in laptop_client.get_pull_conflicts()}
     laptop_client.resolve_conflict(sub, "local")
