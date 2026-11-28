@@ -3512,11 +3512,12 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     await saveSyncCheckpoint(withheld
         ? { ...nextCheckpoint, state_hash: null, live_state_hash: null } : nextCheckpoint, _sodium);
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    for (const id of refusedTeamKeys) {
-        if (state.deks[id]) _sodium.memzero(state.deks[id]);
-    }
-    for (const [id, key] of Object.entries(state.supersededDeks || {})) {
-        if (candidateSuperseded[id] !== key) _sodium.memzero(key);
+    // R17-R9c (review 9): every key buffer this pull lets go of is wiped, not
+    // only the team keys a refused log withdrew; a full pull opens all of
+    // them again into new buffers.
+    const keptKeys = new Set([...Object.values(candidateDeks), ...Object.values(candidateSuperseded)]);
+    for (const key of [...Object.values(state.deks || {}), ...Object.values(state.supersededDeks || {})]) {
+        if (!keptKeys.has(key)) _sodium.memzero(key);
     }
     state.deks = candidateDeks;
     state.supersededDeks = candidateSuperseded;

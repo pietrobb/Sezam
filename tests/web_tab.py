@@ -191,6 +191,20 @@ const tabActions = {
     return shown.length ? null : 'no key change to accept';
   },
   async view() { return null; },
+  // The key buffers the page holds now; keys_left later names those the page
+  // let go of without wiping them (still in memory, unreferenced by it).
+  async keys_mark() {
+    const state = page('state');
+    context.__markedKeys = [...Object.entries(state.deks || {}), ...Object.entries(state.supersededDeks || {})];
+    return null;
+  },
+  async keys_left() {
+    const state = page('state');
+    const held = new Set([...Object.values(state.deks || {}), ...Object.values(state.supersededDeks || {})]);
+    const left = (context.__markedKeys || [])
+      .filter(([, key]) => !held.has(key) && key.some(b => b !== 0)).map(([id]) => id);
+    return left.length ? `not wiped: ${left.join(', ')}` : null;
+  },
   async select_entry(step) {
     page('renderEntry')(page('state').entries[step.id]);
     return null;
