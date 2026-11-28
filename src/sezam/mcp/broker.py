@@ -298,14 +298,19 @@ class MCPBroker:
             return True
 
     def _close_connections(self) -> None:
-        """Every SSH session, every running FTP transfer and HTTP request."""
+        """Every SSH session, every running FTP transfer and HTTP request,
+        and every question to the owner (review 10 A3: after 'ai off' the
+        approval dialogs were still shown and could still be answered)."""
         try:
-            self._ssh.close_all()
+            self._approval.cancel_pending()
         finally:
             try:
-                self._ftp.close_all()
+                self._ssh.close_all()
             finally:
-                self._http.close_all()
+                try:
+                    self._ftp.close_all()
+                finally:
+                    self._http.close_all()
 
     def enforce_kill_switch(self) -> bool:
         """Periodic backstop: if AI access is off (in memory or persisted),
@@ -523,11 +528,19 @@ class MCPBroker:
         )
         start = time.time()
         while time.time() - start < APPROVAL_TIMEOUT:
+            self._cut_waiting_question()
             result = self._approval.check_and_consume(request_id)
             if result in ("approved", "denied", "expired"):
                 return result, result == "approved" and request.granted
             time.sleep(0.1)
         return "timeout", False
+
+    def _cut_waiting_question(self) -> None:
+        """Review 10 A3: the switch went off (also from another process,
+        which only the saved state shows) or the vault locked while the owner
+        was asked: the question is withdrawn, its dialog closed."""
+        if self._cut_requested():
+            self._close_connections()
 
     def _audit_decision(self, entry: dict, action: str, agent_name: str, result: str) -> None:
         """Record the owner's answer (or a policy refusal) for ``sezam ai log``.
@@ -711,6 +724,7 @@ class MCPBroker:
         # Wait for approval (blocking, with timeout)
         start = time.time()
         while time.time() - start < APPROVAL_TIMEOUT:
+            self._cut_waiting_question()
             result = self._approval.check_and_consume(request_id)
             if result == "approved":
                 self._audit_decision(entry, "read_secret", agent_name, result)
