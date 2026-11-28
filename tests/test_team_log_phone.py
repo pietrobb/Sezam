@@ -10,6 +10,8 @@ reads it.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from sezam import teamlog
@@ -24,7 +26,7 @@ from tests.test_team_log_desktop_pull import _entry_payload, _lying_server, _pus
 PHONE_TEST = "test/phone_team_log_test.dart"
 
 
-@pytest.mark.parametrize("case", ["kek-unconfirmed", "kek-honest", "kek-withdrawn", "kek-cached-withdrawn",
+@pytest.mark.parametrize("case", ["kek-unconfirmed", "kek-honest", "kek-withdrawn", "kek-cached-withdrawn", "kek-conflict",
                                   "box-unconfirmed", "box-honest", "box-rotated-honest", "member-rotated-honest", "founder-honest", "founder-rotated-honest", "portable-honest", "portable-foreign", "portable-storage", "portable-conflict", "portable-backup-honest", "portable-backup-crash-honest", "portable-connect-honest", "portable-connect-crash-honest"])
 def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_path, case):  # noqa: F811
     from sezam.crypto.aead import encrypt_dek_wrap
@@ -41,7 +43,7 @@ def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_p
     bob_id = bob.db.get_meta("user_id")
     revocation.grant_member(admin, client, bob_id, ops, "read")
     key = teamlog.current_key(client.team_state(), ops)
-    if case.startswith("kek-"):
+    if case.startswith("kek-") and case != "kek-conflict":
         row = next(o for o in db._storage["vault_objects"] if o["id"] == key)
         payload = encrypt_dek_wrap(admin.dek_mgr.unlock_dek(key), bob.dek_mgr._kek,
                                    ulid_to_bytes(bob.dek_mgr.kek_dek_id), ulid_to_bytes(key),
@@ -52,6 +54,16 @@ def test_phone_team_key_receipt_requires_confirmed_authority(team, server, tmp_p
         envelope = next(o for o in db._storage["vault_objects"]
                         if o["object_type"] == "envelope" and o["parent_ref"] == key)
         envelope["access_level"] = "write"  # The box cannot mask a failed KEK path.
+    if case == "kek-conflict":
+        # Review 9 Q3: a KEK wrap and the admin's box name two different keys
+        # for one folder key. Before, the phone's vault did not open at all.
+        row = next(o for o in db._storage["vault_objects"] if o["id"] == key)
+        payload = encrypt_dek_wrap(bytearray(os.urandom(32)), bob.dek_mgr._kek,
+                                   ulid_to_bytes(bob.dek_mgr.kek_dek_id), ulid_to_bytes(key),
+                                   version=row["version"])
+        signed = client._make_sync_object(key, "dek", payload, parent_ref=ops, version=row["version"])
+        row.update(payload=payload, payload_hash=signed["payload_hash"],
+                   client_signature=bytes.fromhex(signed["signature"]))
 
     backup = None
     if case.startswith("portable-backup"):

@@ -518,10 +518,16 @@ class VaultService {
         _encryptionSecretKey != null &&
         _encryptionPublicKey != null &&
         await readConfirmedTeamGenesis(_userId!) == team.genesisHash) {
+      // Review 9 Q3: a box that names another key than the one this phone
+      // holds for the same folder key locked the whole vault. Neither copy is
+      // trusted: that key is held back (its folder stays unreadable and is
+      // never written under it), the rest of the vault opens.
+      final contested = <String>{};
       for (final row in await _db.getObjectsByType('envelope')) {
         final dekId = row['parent_ref'] as String?;
         final signer = row['signer_id'] as String? ?? '';
         if (dekId == null ||
+            contested.contains(dekId) ||
             row['target_user_id'] != _userId ||
             !TeamLog.envelopeValid(
               team,
@@ -563,13 +569,14 @@ class VaultService {
               difference |= held[i] ^ key[i];
             }
             _crypto.zeroize(key);
-            if (difference != 0)
-              throw TeamLogMismatch('conflicting access envelope');
+            if (difference != 0) {
+              _crypto.zeroize(_deks.remove(dekId)!);
+              contested.add(dekId);
+              if (_rootDekId == dekId) _rootDekId = null;
+            }
           } else {
             _deks[dekId] = key;
           }
-        } on TeamLogMismatch {
-          rethrow;
         } catch (_) {
           // A damaged or old-identity envelope supplies no key.
         }

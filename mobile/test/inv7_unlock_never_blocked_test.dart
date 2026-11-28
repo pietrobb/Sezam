@@ -225,7 +225,11 @@ void main() {
           await forgetConfirmedTeamGenesis(b, [genesis, otherGenesis]);
           await db.deleteSetting(teamLogRecordsSetting);
           await vault.reloadData();
-          expect(vault.teamLogRefusal, isNull);
+          // R17-R9s T2 (Q2): a phone that left the log holds none and waits
+          // for the team's new one; it is never back to the rules before a log.
+          expect(vault.teamLogRefusal?.cause, 'left_earlier_log');
+          expect(vault.teamLogRefusal!.offersForget, isFalse);
+          expect(vault.isUnlocked, isTrue);
           expect(await readAccountTeamGenesis(b), isNull, reason: 'a left anchor names nothing');
         }
       } finally {
