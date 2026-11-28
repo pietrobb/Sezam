@@ -115,8 +115,8 @@ def team_log_confirm_genesis(anchor: str):
     import re
     from urllib.parse import parse_qs, urlsplit
     from .vault.team_log_local import (
-        CONFIRMED_GENESIS_META, FORGOTTEN_GENESIS_META, GENESIS_META, forgotten_genesis, local_team_state,
-        readable_forgotten_genesis,
+        CONFIRMED_GENESIS_META, FORGOTTEN_GENESIS_META, GENESIS_META, TeamLogMismatch, forgotten_genesis,
+        local_team_state, readable_forgotten_genesis,
     )
 
     if "://" in anchor:
@@ -131,7 +131,12 @@ def team_log_confirm_genesis(anchor: str):
             if readable_forgotten_genesis(vault.db) is None:
                 # INV-7 (capability run 411): the way out of an unreadable list.
                 vault.db.execute("DELETE FROM vault_meta WHERE key = ?", (FORGOTTEN_GENESIS_META,))
-            state = local_team_state(vault.db)
+            try:
+                state = local_team_state(vault.db)
+            except TeamLogMismatch as exc:
+                if exc.cause != "left_earlier_log":
+                    raise
+                state = None  # confirming the team's genesis is a way out of it
             pins = [vault.db.get_meta(CONFIRMED_GENESIS_META), vault.db.get_meta(GENESIS_META),
                     state.genesis_hash if state is not None else None]
             if any(pin is not None and pin != anchor for pin in pins):

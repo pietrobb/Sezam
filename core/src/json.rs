@@ -192,10 +192,11 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
         "reseal_targets" => {
             let i: ResealIn = parse(input)?;
             let index = i.team.as_ref().map(Team::index);
+            let ends = reseal::chain_ends(&i.successors);
             json!(i
                 .keys
                 .iter()
-                .map(|k| reseal::reseal_target(index.as_ref(), &i.successors, &i.held, k))
+                .map(|k| reseal::reseal_target(index.as_ref(), &ends, &i.held, k))
                 .collect::<Vec<_>>())
         }
         "rekey_due" => {

@@ -54,6 +54,8 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     forgotten_genesis,
     readable_forgotten_genesis,
     local_team_state,
+    no_log_held,
+    LEFT_EARLIER_LOG,
     held_team_head,
     team_key_ids,
     team_folder_at_or_above,
@@ -98,7 +100,8 @@ class TeamLogMixin:
     def team_state(self) -> Optional[teamlog.TeamState]:
         """The replayed local log, or None while this device holds none."""
         if self._db.fetchone("SELECT 1 FROM team_log LIMIT 1") is None:
-            return None
+            # Founding the new log is the way out of left_earlier_log.
+            return None if self._founding_team_log else no_log_held(self._db)
         return local_team_state(self._db)
 
     def _named_by_team_log(self, keypair) -> bool:
@@ -372,13 +375,17 @@ class TeamLogMixin:
         (``held``), at whose seq the server's record must be the one stored.
         """
         held = None
+        _raise_refused(sync_core.call("team_log_head_check", head=server_head) or {})
         forgotten_genesis(self._db)  # unreadable: no fetch mends it (FORGOTTEN_DAMAGED_WAY_OUT)
         try:
             local = self.team_state()
         except TeamLogMismatch as exc:
-            if exc.cause != "local_damaged":
+            if exc.cause == "left_earlier_log":
+                local = None  # the team's new log is followed below
+            elif exc.cause != "local_damaged":
                 raise
-            local, held = None, held_team_head(self._db)
+            else:
+                local, held = None, held_team_head(self._db)
         pinned = self._db.get_meta(GENESIS_META)
         confirmed = self._db.get_meta(CONFIRMED_GENESIS_META)
         if local is not None and (server_head is None or server_head.get("seq", -1) < local.head_seq):
@@ -480,6 +487,8 @@ class TeamLogMixin:
         password change waiting to go out first is authorized by the recovery
         key the lost records name; without them it was refused for good.
         """
+        if sync_core.call("team_log_head_check", head=server_head) is not None:
+            return  # refused by _sync_team_log (malformed_head)
         local = self.team_state()
         if local is not None and (server_head is None or server_head.get("seq", -1) < local.head_seq):
             self._restore_server_team_log(local, server_head)

@@ -341,6 +341,19 @@ def legacy_state_hash(objects) -> str:
     return _state_hash(objects, True)
 
 
+def equivocation_warning(ids: list[str]) -> str:
+    """Review c02cc47 R17-R9s: what every client tells the user when the
+    server served a version it holds with other signed content (core
+    pull::against_held "equivocation"); only the desktop logged it.
+    webEquivocationWarning in app.js, equivocationWarning in
+    database_service.dart: the same words."""
+    return (
+        f"EQUIVOCATION: the server served {len(ids)} item(s) at a version this device holds, "
+        f"signed with other content; the copy held was kept. The server is not to be trusted: "
+        f"{', '.join(sorted(ids))}"
+    )
+
+
 def pull_warnings(result: dict) -> list[str]:
     """Security warnings of a pull/full-resync result that the user must see."""
     warnings = []
@@ -355,6 +368,8 @@ def pull_warnings(result: dict) -> list[str]:
             f"{warning['user_id']} (old {warning['old_fingerprint']}, "
             f"new {warning['new_fingerprint']}). Verify the new fingerprint."
         )
+    if result.get("equivocations"):
+        warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
     if result.get("conflicts"):
         warnings.append(
             f"SYNC CONFLICT: {len(result['conflicts'])} item(s) were changed both here "

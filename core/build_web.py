@@ -12,8 +12,10 @@ run this after every change under core/ (Docker needed):
 Reproducible (review c78fd19): CI builds it again from source and refuses a
 committed file that differs byte for byte. The build runs in the official
 image of the compiler core/rust-toolchain.toml pins, with the wasm-bindgen
-core/wasm/Cargo.toml pins, at fixed paths: the checkout's own path changed
-the crates' hashes and so the module (two clones built two modules).
+core/wasm/Cargo.toml pins. The module does not depend on where the checkout
+lies (review c02cc47): core/wasm is a member of core's workspace, so cargo
+hashes the crates' paths relative to it, and absolute paths in panic
+locations are remapped.
 """
 
 import base64
@@ -32,7 +34,7 @@ DIGEST_MARK = "// source-sha256: "
 
 def source_files() -> list[Path]:
     files = [CORE / "rust-toolchain.toml", CORE / "Cargo.toml", CORE / "Cargo.lock",
-             CORE / "wasm" / "Cargo.toml", CORE / "wasm" / "Cargo.lock"]
+             CORE / "wasm" / "Cargo.toml"]
     files += sorted((CORE / "src").rglob("*.rs")) + sorted((CORE / "wasm" / "src").rglob("*.rs"))
     return files
 
@@ -74,12 +76,14 @@ def pinned(path: Path, pattern: str) -> str:
     return re.search(pattern, path.read_text(encoding="utf-8"), re.M).group(1)
 
 
-def in_container() -> None:
-    """Run this script again (`--here`) in the pinned toolchain's image."""
+def in_container(at: str = "/src") -> None:
+    """Run this script again (`--here`) in the pinned toolchain's image, the
+    checkout mounted at `at` (CI builds at a second path, `--at`, to show
+    the module does not depend on it)."""
     rust = pinned(CORE / "rust-toolchain.toml", r'^channel = "([^"]+)"')
     bindgen = pinned(CORE / "wasm" / "Cargo.toml", r'^wasm-bindgen = "=([^"]+)"')
     subprocess.run(
-        ["docker", "run", "--rm", "-v", f"{ROOT}:/src", "-w", "/src/core",
+        ["docker", "run", "--rm", "-v", f"{ROOT}:{at}", "-w", f"{at}/core",
          "-e", "CARGO_TARGET_DIR=/tmp/target", f"rust:{rust}", "sh", "-c",
          f"cargo install -q wasm-bindgen-cli --locked --version {bindgen} && python3 build_web.py --here"],
         check=True,
@@ -92,7 +96,7 @@ def main() -> None:
         ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown"],
         cwd=wasm_crate, check=True, env=remapped_env(),
     )
-    target = Path(os.environ.get("CARGO_TARGET_DIR") or wasm_crate / "target")
+    target = Path(os.environ.get("CARGO_TARGET_DIR") or CORE / "target")
     subprocess.run(
         ["wasm-bindgen", "--target", "no-modules", "--no-typescript", "--out-dir",
          str(target / "bindgen"), str(target / "wasm32-unknown-unknown" / "release" / "sezam_sync_core_wasm.wasm")],
@@ -144,4 +148,10 @@ def integrity() -> str:
 
 
 if __name__ == "__main__":
-    main() if "--here" in sys.argv[1:] else in_container()
+    args = sys.argv[1:]
+    if "--here" in args:
+        main()
+    elif "--at" in args:
+        in_container(args[args.index("--at") + 1])
+    else:
+        in_container()

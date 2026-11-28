@@ -226,6 +226,9 @@ jobs:
       # for byte (in the pinned toolchain's container, as build_web.py runs).
       - run: python3 build_web.py
       - run: git diff --exit-code -- ../web/static/js/vendor/sezam-sync-core.js ../web/templates/index.html
+      # ... and does not depend on where the checkout lies.
+      - run: python3 build_web.py --at /elsewhere/checkout
+      - run: git diff --exit-code -- ../web/static/js/vendor/sezam-sync-core.js ../web/templates/index.html
       - run: cargo fmt --check --manifest-path ffi/Cargo.toml
       - run: cargo clippy --all-targets --locked --manifest-path ffi/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path ffi/Cargo.toml

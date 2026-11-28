@@ -518,7 +518,7 @@ LocalTeamLog verifiedTeamLogCopy(
 /// organisation has no log. [fetchPage] returns the records after a seq.
 Future<LocalTeamLog?> syncTeamLog({
   required TeamLog log,
-  required Map<String, dynamic>? head,
+  required Object? head,
   required LocalTeamLog? local,
   required Map<String, dynamic>? pin,
   String? confirmedGenesis,
@@ -542,12 +542,16 @@ Future<LocalTeamLog?> syncTeamLog({
     }
   }
 
+  // Review c02cc47 R17-R9s T4: a head of another type was "no log" here.
+  final malformed = syncCore('team_log_head_check', {'head': head});
+  if (malformed != null) refuse(malformed);
+  var announced = head == null ? null : Map<String, dynamic>.from(head as Map);
   if (restore != null && local != null) {
     // R9-E: a server restored from a backup lost records this phone
     // accepted. It puts them back onto a prefix of its copy; any other
     // server log (fork, another genesis, a refused upload) stays a
     // mismatch below.
-    head = await _restoreTeamLog(head, local, pin, restore);
+    announced = await _restoreTeamLog(announced, local, pin, restore);
   }
   // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
   final pins = [
@@ -559,7 +563,7 @@ Future<LocalTeamLog?> syncTeamLog({
   ];
   final plan =
       syncCore('team_log_follow_plan', {
-            'head': head,
+            'head': announced,
             'local': local == null
                 ? null
                 : {
@@ -589,7 +593,7 @@ Future<LocalTeamLog?> syncTeamLog({
     refuse(
       syncCore('team_log_follow_served', {
         'check': plan['check_served'],
-        'head_shown': head != null,
+        'head_shown': announced != null,
         'first': first,
       }),
     );
@@ -602,7 +606,7 @@ Future<LocalTeamLog?> syncTeamLog({
     if (plan['same'] == true) return local;
     return await _catchUpTeamLog(
       log,
-      head!,
+      announced!,
       local,
       pins,
       plan['fetch'] as Map,
@@ -618,7 +622,7 @@ Future<LocalTeamLog?> syncTeamLog({
     try {
       followed = await _followFork(
         log,
-        head!,
+        announced!,
         local,
         pin,
         ownUserId,

@@ -140,8 +140,40 @@ bool pulledIsStale(
   String? targetUserId,
   bool isDeleted = false,
 }) {
-  if (held == null || held['queued'] == 1) return false;
-  if (objectType != 'node' && objectType != 'entry') return false;
+  final decision = heldDecision(
+    held,
+    objectType: objectType,
+    version: version,
+    hash: hash,
+    gcFloor: gcFloor,
+    parentRef: parentRef,
+    targetUserId: targetUserId,
+    isDeleted: isDeleted,
+  );
+  return decision == 'keep_held' || decision == 'equivocation';
+}
+
+/// Review c02cc47 R17-R9s: told to the user as on the desktop
+/// (sync_common.equivocation_warning) and the web, in the same words.
+String equivocationWarning(List<String> ids) =>
+    'EQUIVOCATION: the server served ${ids.length} item(s) at a version this '
+    'device holds, signed with other content; the copy held was kept. The '
+    'server is not to be trusted: ${([...ids]..sort()).join(', ')}';
+
+/// The shared core's decision on a pulled copy against the one held:
+/// 'apply', 'keep_held' or 'equivocation' (another copy of the version held).
+String heldDecision(
+  Map<String, dynamic>? held, {
+  required String objectType,
+  required int version,
+  required String? hash,
+  required int gcFloor,
+  String? parentRef,
+  String? targetUserId,
+  bool isDeleted = false,
+}) {
+  if (held == null || held['queued'] == 1) return 'apply';
+  if (objectType != 'node' && objectType != 'entry') return 'apply';
   final seq = held['commit_seq'];
   final decision =
       (syncCore('against_held', {
@@ -176,7 +208,7 @@ bool pulledIsStale(
               })
               as List)
           .first;
-  return decision == 'keep_held' || decision == 'equivocation';
+  return decision as String;
 }
 
 /// The verified server row behind a conflict shadow (payload is stored in

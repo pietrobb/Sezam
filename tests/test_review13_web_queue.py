@@ -193,7 +193,7 @@ def test_a_delta_pull_never_takes_an_object_back():
         True, True, False, False, False, False, True, True, True, True, True,
     ]
     pull = _function("pullAndBuildTreeLocked")
-    guard = pull.index("webPulledIsStale(held, obj, gcFloorSeq)")
+    guard = pull.index("webHeldDecision(held, obj, gcFloorSeq)")
     assert pull.rindex("if (heldCopies) {", 0, guard) > pull.index("verifiedObjects.push(obj);")
     assert guard < pull.index("reconcileWebDirtyState(")
 

@@ -882,6 +882,16 @@ class VaultService {
       if (raw == null &&
           pins.isEmpty &&
           (confirmed == null || (await _db.getAllObjects()).isEmpty)) {
+        if (leftOne != null) {
+          // Review c02cc47 R17-R9s T2 (Q2): after forgetTeamLogPin the phone
+          // holds no log; read as "no log ever", the server's is_admin and
+          // member list decided again until the team's new log was followed.
+          throw TeamLogMismatch(
+            "this phone holds none and left an earlier team log: it waits for the team's "
+                'new log (the admin founds it) and its confirmed founder',
+            'left_earlier_log',
+          );
+        }
         return null;
       }
       return verifiedTeamLogCopy(raw, confirmed, pins, verifyEd25519);

@@ -35,6 +35,7 @@ pub const CAUSES: &[(&str, bool)] = &[
     ("short_of_head", false), // the records do not reach the announced head
     ("head_genesis", false),  // the records start with another genesis than the head names
     ("refused_at_head", false), // TL7: a head the server must refuse
+    ("malformed_head", false), // the pull's head is no head (head_problem)
     ("local_damaged", false), // the device's own copy does not replay or fails its pins
     ("anchor_conflict", true), // the account keys name another log than the device holds or pins
 ];
@@ -81,6 +82,46 @@ pub struct Check {
     pub who: String,
 }
 
+fn is_hex64(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// What makes the pull's unsigned `team_log_head` no head, or None (null is
+/// "no log"). Review c02cc47 R17-R9s T4: the clients answered 15 of 101 such
+/// heads differently (a head of another type was "no log" on the phone, a
+/// crash on the desktop); tests/vectors/team_log_mismatch.json "malformed_head/*".
+pub fn head_problem(head: &Value) -> Option<&'static str> {
+    if head.is_null() {
+        return None;
+    }
+    if !head.is_object() {
+        return Some("is not an object");
+    }
+    if !is_hex64(head.get("genesis_hash")) {
+        return Some("has no valid genesis_hash");
+    }
+    if !is_hex64(head.get("hash")) {
+        return Some("has no valid hash");
+    }
+    match head.get("seq").and_then(Value::as_u64) {
+        Some(seq) if seq <= crate::teamlog::MAX_INT => None,
+        _ => Some("has no valid seq"),
+    }
+}
+
+/// `team_log_head_check`: refused (malformed_head) or null. Clients ask it
+/// before they use the head at all (a restore reads it before the plan).
+pub fn head_check(head: &Value) -> Value {
+    match head_problem(head) {
+        Some(p) => refused("malformed_head", format!("announces a head that {p}")),
+        None => Value::Null,
+    }
+}
+
 fn head_field<'a>(head: &'a Value, key: &str) -> Option<&'a str> {
     head.get(key).and_then(Value::as_str)
 }
@@ -109,6 +150,10 @@ pub struct PlanIn {
 }
 
 pub fn plan(i: PlanIn) -> Value {
+    let malformed = head_check(&i.head);
+    if !malformed.is_null() {
+        return malformed;
+    }
     let who = who_or_default(i.who);
     let check = |genesis: Option<&str>, cause: &str, detail: String| {
         json!({"check_served": Check {

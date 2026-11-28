@@ -146,6 +146,12 @@ struct BodyIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HeadIn {
+    head: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RecordIn {
     body: String,
     sig: String,
@@ -453,6 +459,10 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                     return Err("a record body is ASCII text".to_string());
                 }
                 json!(super::to_hex(&replay::sig_message(&i.body)))
+            }
+            "team_log_head_check" => {
+                let i: HeadIn = parse(input)?;
+                super::follow::head_check(&i.head)
             }
             "team_log_follow_plan" => super::follow::plan(parse(input)?),
             "team_log_follow_served" => super::follow::served(parse(input)?),

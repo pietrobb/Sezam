@@ -77,6 +77,12 @@ LOST_LOG_HINT = (
 )
 
 
+LEFT_EARLIER_LOG = (
+    "This device holds no team log and left an earlier one: it waits for the team's new log "
+    "('sezam team-log found' on the admin's device, then 'sezam pull') and its confirmed founder."
+)
+
+
 class TeamLogMismatch(RuntimeError):
     """The server's team log is not a continuation of this device's copy.
 
@@ -228,6 +234,16 @@ def local_team_state(db) -> Optional[teamlog.TeamState]:
     refused (INV-7): a copy that conflicts with the account keys or is damaged.
     """
     return _read_once(db, "state", lambda: _local_team_state(db))
+
+
+def no_log_held(db) -> None:
+    """None for a device that holds no team log; refused (left_earlier_log)
+    when it left one. Review c02cc47 R17-R9s T2: read as "no log ever", every
+    team operation after forget-pin went the pre-log way (the server's member
+    list, envelopes outside any log) until the team's new log was followed."""
+    if forgotten_genesis(db):
+        raise TeamLogMismatch(LEFT_EARLIER_LOG, "left_earlier_log")
+    return None
 
 
 def _local_team_state(db) -> Optional[teamlog.TeamState]:

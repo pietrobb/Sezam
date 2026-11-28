@@ -492,15 +492,16 @@ def found_team_log(
 
     if not client._token:
         client.authenticate()
+    # Held through the genesis: founding is the way out of left_earlier_log.
     client._founding_team_log = True
     try:
         _pull_current(client)
+        if client.team_state() is not None or vault.db.get_meta(GENESIS_META):
+            raise RuntimeError("This organisation already has a team log.")
+        changes, result = plan_team_log(vault, client, org_id or new_ulid(), confirm_fingerprint)
+        if confirm_plan is not None and not confirm_plan(result):
+            raise RuntimeError("The members and rights were not confirmed; nothing was signed.")
+        client.append_team_log(changes)
     finally:
         client._founding_team_log = False
-    if client.team_state() is not None or vault.db.get_meta(GENESIS_META):
-        raise RuntimeError("This organisation already has a team log.")
-    changes, result = plan_team_log(vault, client, org_id or new_ulid(), confirm_fingerprint)
-    if confirm_plan is not None and not confirm_plan(result):
-        raise RuntimeError("The members and rights were not confirmed; nothing was signed.")
-    client.append_team_log(changes)
     return result

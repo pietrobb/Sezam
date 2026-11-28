@@ -14,7 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -2318,6 +2318,7 @@ class SyncService {
       }
     }
 
+    final equivocations = <String>[];
     if (!fullResync) {
       // Review c78fd19: an older copy (or another one of the version held)
       // does not replace the server copy this phone holds.
@@ -2325,9 +2326,9 @@ class SyncService {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
       };
       final floor = data['gc_floor_seq'];
-      final stale = {
+      final decisions = {
         for (final item in verified)
-          if (pulledIsStale(
+          (item['object'] as PullObject).id: heldDecision(
             held[(item['object'] as PullObject).id],
             objectType: (item['object'] as PullObject).objectType,
             version: (item['object'] as PullObject).version,
@@ -2336,9 +2337,16 @@ class SyncService {
             parentRef: (item['object'] as PullObject).parentRef,
             targetUserId: (item['object'] as PullObject).targetUserId,
             isDeleted: (item['object'] as PullObject).isDeleted == 1,
-          ))
-            (item['object'] as PullObject).id,
+          ),
       };
+      final stale = {
+        for (final e in decisions.entries)
+          if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
+      };
+      equivocations.addAll([
+        for (final e in decisions.entries)
+          if (e.value == 'equivocation') e.key,
+      ]);
       verified.removeWhere(
         (item) => stale.contains((item['object'] as PullObject).id),
       );
@@ -2512,10 +2520,14 @@ class SyncService {
     }
     await _rememberRetiredKeysSeen(authorKeys);
 
+    if (equivocations.isNotEmpty) {
+      debugPrint(equivocationWarning(equivocations));
+    }
     return PullResult(
       newObjects: verified.length - conflicts.length,
       maxCommitSeq: maxSeq,
       conflicts: conflicts,
+      equivocations: equivocations,
     );
   }
 
@@ -2538,7 +2550,7 @@ class SyncService {
     try {
       return await syncTeamLog(
         log: TeamLog(_vault.verifyEd25519),
-        head: head is Map<String, dynamic> ? head : null,
+        head: head, // R17-R9s T4: no longer "no log" when it is no map
         local: _vault.teamLog,
         pin: checkpoint?['team_log'] as Map<String, dynamic>?,
         confirmedGenesis: await readConfirmedTeamGenesis(_vault.userId!),
@@ -2787,7 +2799,7 @@ class SyncService {
     final first = await page(-1);
     final verified = await syncTeamLog(
       log: TeamLog(_vault.verifyEd25519),
-      head: first['head'] as Map<String, dynamic>?,
+      head: first['head'],
       local: null,
       pin: pin,
       confirmedGenesis: genesis,
@@ -3256,10 +3268,15 @@ class PullResult {
   final int maxCommitSeq;
   final List<PullConflict> conflicts;
 
+  /// Ids the server served at a version held with other signed content
+  /// (equivocationWarning tells the user, as the desktop and the web do).
+  final List<String> equivocations;
+
   const PullResult({
     required this.newObjects,
     required this.maxCommitSeq,
     required this.conflicts,
+    this.equivocations = const [],
   });
 }
 

@@ -14,3 +14,18 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 unicode-normalization = "0.1"
+
+# The web binding is a member (review c02cc47, R17): as a workspace of its
+# own it reached this crate by a path outside itself, cargo hashed that path
+# whole into the crates' symbols, and a checkout anywhere but /src built
+# another module. Inside one workspace the path is relative.
+[workspace]
+members = ["wasm"]
+exclude = ["ffi", "py"]
+
+# The web module's (profiles apply from the workspace root only).
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

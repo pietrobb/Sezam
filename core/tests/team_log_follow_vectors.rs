@@ -150,7 +150,7 @@ fn follow(case: &Value) -> Value {
 fn every_mismatch_case_gives_the_oracles_answer() {
     let file = vectors("team_log_mismatch.json");
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 65);
+    assert_eq!(cases.len(), 160);
     for case in cases {
         let mut want = case["expect"].clone();
         want.as_object_mut().unwrap().remove("risk");
@@ -166,20 +166,21 @@ fn the_causes_are_the_vectors() {
 
 #[test]
 fn pins_and_withdrawn_records_are_held_to() {
-    let head = json!({"genesis_hash": "g", "seq": 3, "hash": "h3"});
+    let (g, h3) = ("a".repeat(64), "3".repeat(64));
+    let head = json!({"genesis_hash": g, "seq": 3, "hash": h3});
     let plan = call(
         "team_log_follow_plan",
         json!({"head": head, "local": null, "pins": [{"seq": 3, "hashes": ["other"]}],
-               "pinned_genesis": "g", "confirmed_genesis": null, "who": "this phone"}),
+               "pinned_genesis": g, "confirmed_genesis": null, "who": "this phone"}),
     );
     assert_eq!(plan["refused"]["cause"], "differs", "{plan}");
     let plan = call(
         "team_log_follow_plan",
-        json!({"head": {"genesis_hash": "g", "seq": 1.5, "hash": "h"}, "local": null,
-               "pinned_genesis": "g", "confirmed_genesis": null}),
+        json!({"head": {"genesis_hash": g, "seq": 5, "hash": h3}, "local": null,
+               "pins": [{"seq": 6, "hashes": [h3]}], "pinned_genesis": g, "confirmed_genesis": null}),
     );
     assert_eq!(plan["refused"]["cause"], "went_back", "{plan}");
-    let state = json!({"seq": 3, "hash": "h3", "genesis_hash": "g"});
+    let state = json!({"seq": 3, "hash": h3, "genesis_hash": g});
     let judged = |pins: Value, withdrawn: Value| {
         call(
             "team_log_follow_caught_up",

@@ -11,6 +11,7 @@ import '../widgets/search_bar.dart';
 import '../widgets/team_log_errors.dart';
 import '../widgets/unsent_changes_dialog.dart';
 import '../models/vault_models.dart';
+import '../services/database_service.dart' show equivocationWarning;
 import '../services/vault_service.dart';
 import '../services/sync_service.dart';
 import '../services/sync_limits.dart';
@@ -151,6 +152,21 @@ class _VaultScreenState extends State<VaultScreen>
           ),
         );
       }
+      if (mounted && result.equivocations.isNotEmpty) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Server not to be trusted'),
+            content: Text(equivocationWarning(result.equivocations)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
       if (mounted && result.conflicts.isNotEmpty) {
         await _resolveConflicts(result.conflicts);
       }
@@ -196,7 +212,10 @@ class _VaultScreenState extends State<VaultScreen>
         while (mounted && rejoined.usernameTaken) {
           final name = await _askNewUsername(rejoined.error ?? '');
           if (name == null || name.isEmpty) break;
-          rejoined = await _auth.rejoinServer(password: password, newUsername: name);
+          rejoined = await _auth.rejoinServer(
+            password: password,
+            newUsername: name,
+          );
         }
         if (mounted) {
           if (rejoined.success) {
@@ -304,7 +323,9 @@ class _VaultScreenState extends State<VaultScreen>
     if (!mounted) return null;
     return showPasswordPrompt(
       context,
-      title: reason == null ? 'Password changed' : 'Account missing on the server',
+      title: reason == null
+          ? 'Password changed'
+          : 'Account missing on the server',
       message:
           reason ??
           'The server has another master password (changed on another '

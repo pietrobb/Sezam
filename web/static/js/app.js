@@ -31,6 +31,7 @@ let state = {
     syncObjects: null,      // raw ciphertext objects keyed by id; null until a full snapshot exists
     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
+    equivocationWarning: null,  // the EQUIVOCATION last told (webEquivocationWarning)
     teamLogDamaged: null,   // INV-7: local_damaged, the anchor held here does not open
     confirmedTeamGenesis: null, // external anchor, never inferred from the server checkpoint
     teamTrustReview: null,      // account/session/genesis displayed by the confirmation form
@@ -2496,6 +2497,7 @@ function resetSession() {
     state.fullPullHeld = null;
     state.teamLog = null;
     state.teamLogRefusal = null;
+    state.equivocationWarning = null;
     state.teamLogDamaged = null;
     state.confirmedTeamGenesis = null;
     state.forgottenTeamGenesis = [];
@@ -2574,7 +2576,21 @@ function heldCopyKey(obj) {
 // (core/src/pull.rs against_held); only a tombstone the server collected
 // below its GC floor may come back (stateful test SM8).
 function webPulledIsStale(held, pulled, gcFloorSeq) {
-    if (!held || !['node', 'entry'].includes(pulled.object_type)) return false;
+    return ['keep_held', 'equivocation'].includes(webHeldDecision(held, pulled, gcFloorSeq));
+}
+
+// Review c02cc47 R17-R9s: told to the user as on the desktop
+// (sync_common.equivocation_warning) and the phone, in the same words.
+function webEquivocationWarning(ids) {
+    return `EQUIVOCATION: the server served ${ids.length} item(s) at a version this device holds, ` +
+        'signed with other content; the copy held was kept. The server is not to be trusted: ' +
+        [...ids].sort().join(', ');
+}
+
+// The shared core's decision on a pulled copy against the one held:
+// 'apply', 'keep_held' or 'equivocation' (another copy of the version held).
+function webHeldDecision(held, pulled, gcFloorSeq) {
+    if (!held || !['node', 'entry'].includes(pulled.object_type)) return 'apply';
     const seq = Number(held.commit_seq);
     const [decision] = globalThis.SezamSyncCore.call('against_held', {
         items: [{
@@ -2589,7 +2605,7 @@ function webPulledIsStale(held, pulled, gcFloorSeq) {
         }],
         gc_floor_seq: gcFloorSeq,
     });
-    return decision === 'keep_held' || decision === 'equivocation';
+    return decision;
 }
 
 // What this browser sent of an object while it waited in the queue (version,
@@ -2964,7 +2980,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // Review 1141a20 (R9-G): the last page's head, as on the desktop. Objects
     // of a later page can need log records the first page's head has not
     // reached yet (a team folder shared while the pages were fetched).
-    const teamLogHead = data.team_log_head || null;
+    const teamLogHead = data.team_log_head ?? null;  // R17-R9s T4: a falsy head is no "no log"
 
     const responseSeq = Number(data.max_commit_seq ?? sinceSeq);
     if (!Number.isSafeInteger(responseSeq) || responseSeq < 0) {
@@ -3147,6 +3163,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // does; only a restore the user accepted takes the server's state.
     const heldCopies = isFullPull ? (restoredDetail ? null : state.syncObjects || state.fullPullHeld) : state.syncObjects;
     const keptHeld = {};
+    const equivocated = [];
     if (heldCopies) {
         const gcFloor = Number(data.gc_floor_seq);
         const gcFloorSeq = Number.isSafeInteger(gcFloor) ? gcFloor : 0;
@@ -3154,7 +3171,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             const obj = verifiedObjects[i];
             const held = heldCopies[obj.id];
             // A queued change meets every copy in the shared core's decision.
-            if (!state.outbox[obj.id] && webPulledIsStale(held, obj, gcFloorSeq)) {
+            const decision = state.outbox[obj.id] ? 'apply' : webHeldDecision(held, obj, gcFloorSeq);
+            if (decision === 'equivocation') equivocated.push(obj.id);
+            if (decision === 'keep_held' || decision === 'equivocation') {
                 console.warn(`Kept ${obj.id} v${held.version}: the server sent v${obj.version}`);
                 if (isFullPull) {
                     keptHeld[obj.id] = held;  // decrypted below as the copy held
@@ -3164,6 +3183,13 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
                 }
             }
         }
+    }
+    if (equivocated.length) {
+        const warning = webEquivocationWarning(equivocated);
+        console.error(warning);
+        // Told once per set, as a refused team log: auto-sync pulls again.
+        if (warning !== state.equivocationWarning) alert(warning);
+        state.equivocationWarning = warning;
     }
 
     const reconciledDirtyState = reconcileWebDirtyState(
@@ -8001,7 +8027,7 @@ async function webTeamLogRefusal(_sodium) {
     const local = state.teamLog || null;
     const resp = await apiFetch(`/api/team-log?since=${local ? local.team.headSeq : -1}`);
     try {
-        await syncWebTeamLog(resp.head || null, local, state.syncCheckpoint?.team_log || null, _sodium);
+        await syncWebTeamLog(resp?.head ?? null, local, state.syncCheckpoint?.team_log || null, _sodium);
     } catch (err) {
         if (err.teamLogCause) return err;
         throw err;
@@ -8376,6 +8402,8 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
     const refuse = answer => {
         if (answer.refused) throw teamLogMismatch(answer.refused.detail, answer.refused.cause);
     };
+    // R17-R9s T4: a head that is no head is refused before it is used at all.
+    refuse(core.call('team_log_head_check', { head: head ?? null }) || {});
     if (local && (!head || head.seq < local.team.headSeq)) {
         // R9-E: a server restored from a backup lost records this browser
         // accepted. It puts them back onto a prefix of its own copy; any
@@ -8387,7 +8415,7 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
     // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const plan = core.call('team_log_follow_plan', {
-        head: head || null,
+        head: head ?? null,
         local: local ? { seq: local.team.headSeq, hash: local.team.headHash, genesis_hash: local.team.genesisHash } : null,
         pins, pinned_genesis: pin?.genesis_hash || null, confirmed_genesis: state.confirmedTeamGenesis || null,
         left_earlier_log: !!state.forgottenTeamGenesis?.length, who: 'this browser',
