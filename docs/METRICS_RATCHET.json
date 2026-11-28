@@ -1,7 +1,7 @@
 {
   "except_exception": {
     "what": "Python handlers for every exception (except Exception / BaseException)",
-    "baseline": 195,
+    "baseline": 194,
     "exceptions": []
   },
   "swallowing_catch_js": {
@@ -21,7 +21,7 @@
   },
   "no_log_and_pre_log": {
     "what": "references to the no-log mode and pre-log grants (S6 narrows them)",
-    "baseline": 17,
+    "baseline": 7,
     "exceptions": []
   },
   "team_log_replays_outside_core": {
