@@ -5760,6 +5760,10 @@ async function retryAllWebDirtyObjects() {
     let waiting = [];
     let waitingForLog = [];
     const sent = new Set();
+    // Review 9 W2: a conflict stays queued and named; the rest still goes out
+    // (head of line: the first conflict ended the Retry, as the desktop's
+    // push never did).
+    const conflicted = new Map();
     for (;;) {  // at most twice: the second pass runs on a pull
         waiting = [];
         waitingForLog = [];
@@ -5767,7 +5771,7 @@ async function retryAllWebDirtyObjects() {
         let refusedByLastPull = false;
         const pending = webPushOrder(Object.values(state.outbox));
         for (const object of pending) {
-            if (oversized.includes(object) || sent.has(object.id)) continue;
+            if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)) continue;
             const resealed = await resealUnderFolderSuccessor(object, object.version, context);
             if (['dek', 'dek_archive'].includes(object.object_type)) context = {};  // the keys may change
             if (!resealed) {
@@ -5781,6 +5785,10 @@ async function retryAllWebDirtyObjects() {
                 // A team write waits for the log; the personal ones still go out.
                 if (state.teamLogRefusal && err === state.teamLogRefusal) {
                     waitingForLog.push(object.id);
+                    continue;
+                }
+                if (err.isSyncConflict) {
+                    conflicted.set(object.id, err.message);
                     continue;
                 }
                 // R16-Z SM17: the rule refused it by the log of this page's last
@@ -5798,6 +5806,7 @@ async function retryAllWebDirtyObjects() {
         oversized = oversizedQueuedObjects();
     }
     await pullAndBuildTree();
+    problems.push(...conflicted.values());
     if (waiting.length) {
         problems.push(t('sync.queued_waits_for_key', { count: waiting.length, ids: waiting.join(', ') }));
     }

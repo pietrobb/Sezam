@@ -2731,6 +2731,9 @@ class TestDesktopTeamDashboard:
             def get_meta(self, key):
                 return "admin" if key == "username" else None
 
+            def get_meta_json(self, key):
+                return None  # this device left no team log (#480: none_held)
+
             def fetchone(self, query, params=()):
                 return None
 
@@ -3244,6 +3247,8 @@ console.log(JSON.stringify({{
         helpers += "\nfunction webPinnedTeamGenesis" + src.split(
             "function webPinnedTeamGenesis", 1
         )[1].split("\n}\n", 1)[0] + "\n}\n"
+        # This browser holds no log and left none (the core's answer, #480).
+        helpers += "\nfunction webLocalTeamLogRefusal() { return null; }\n"
         harness = f"""
 let state = {{
   isAdmin: false,
