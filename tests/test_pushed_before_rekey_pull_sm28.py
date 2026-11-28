@@ -6,6 +6,10 @@ the server took both as new objects, sealed with the DEK Bob holds, and SM26
 (unsent items only) never saw them again. After a pull, this device's own
 write held by the server under a retired folder DEK is sealed again one
 version up and sent as a change.
+
+Since S6 the server itself refuses a write sealed under a folder key the team
+log retired ("sealed with an old key generation"), so nothing is stored under
+the key Bob holds; after the pull the same items are sealed on the new key.
 """
 
 from __future__ import annotations
@@ -34,8 +38,11 @@ def test_own_writes_the_server_took_under_a_retired_key_are_sealed_again(
     entry = laptop.create_entry(folder, "new", [{"key": "password", "value": "after", "sensitive": True}])
     sub = laptop.create_node("Sub", parent_id=folder)
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
-    assert not laptop_client.push()["conflicts"]
-    assert _sealed_with(db, entry) == old_dek
+    refused = laptop_client.push()["conflicts"]
+    assert {c["id"]: c["error"] for c in refused} == {
+        entry: "sealed with an old key generation", sub: "sealed with an old key generation"
+    }
+    assert not [o for o in db._storage["vault_objects"] if o["id"] in (entry, sub)]
 
     laptop_client.pull()
     new_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]

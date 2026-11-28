@@ -43,6 +43,9 @@ def test_handover_rekey_lands_past_a_collected_folder_in_the_trash(team, server)
     assert admin_client.push()["conflicts"] == []
     assert [o["is_deleted"] for o in db._storage["vault_objects"] if o["id"] == gone] == [1]
     bob_client.pull()
+    # Collected only once every device pulled the delete (as the retention
+    # window ensures); a device behind it would need a full resync (410).
+    admin_client.pull()
     for obj in db._storage["vault_objects"]:
         if obj.get("is_deleted"):
             obj["modified_at"] = 0
