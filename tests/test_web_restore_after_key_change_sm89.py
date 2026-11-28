@@ -71,7 +71,9 @@ def test_web_notices_a_restore_after_a_password_change_elsewhere(server, tmp_pat
         accepted = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True)
         assert accepted["error"] is None, accepted
         assert any("rollback_confirm" in c for c in accepted["confirms"]), accepted
-        assert _names(accepted["view"]) == {"db01"}
+        # R17-R9c (review 9): what only this page sent is queued again.
+        assert _names(accepted["view"]) == {"db01", "web01"}
+        assert accepted["view"]["dirty"], accepted["view"]
     finally:
         tab.kill()
     laptop.lock()

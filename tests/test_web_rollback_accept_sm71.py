@@ -76,7 +76,12 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         assert accepted["error"] is None, accepted
         assert not accepted["rejections"], accepted
         assert any("rollback_confirm" in c for c in accepted["confirms"]), accepted
-        assert accepted["view"]["unlocked"] and _names(accepted["view"]) == {"db01"}
+        # R17-R9c (review 9): the sign-in holds what the last pull held, so
+        # what only this page sent and the restored server lost is queued
+        # again, as in the open page below (before, it was gone).
+        assert accepted["view"]["unlocked"] and _names(accepted["view"]) == {"db01", "web01"}
+        web01 = next(e["id"] for e in accepted["view"]["entries"] if e["name"] == "web01")
+        assert web01 in accepted["view"]["dirty"], accepted["view"]["dirty"]
 
         # Accepted in the open page (a delta pull): without a reload. The page
         # still holds what it sent and the restored server lost (sync redesign
@@ -88,7 +93,7 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         _restore(db, backup)
         pulled = tab.do("refresh", confirm=True)
         assert pulled["error"] is None, pulled
-        assert _names(pulled["view"]) == {"db01", "web02"}
+        assert _names(pulled["view"]) == {"db01", "web01", "web02"}
         web02 = next(e["id"] for e in pulled["view"]["entries"] if e["name"] == "web02")
         assert web02 in pulled["view"]["dirty"], pulled["view"]["dirty"]
 
@@ -96,7 +101,7 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         tab = _reload(tab, url, log)
         again = tab.do("login", username="admin", password=PASSWORD)
         assert again["error"] is None and not again["confirms"], again
-        assert _names(again["view"]) == {"db01", "web02"}
+        assert _names(again["view"]) == {"db01", "web01", "web02"}
         assert tab.do("retry")["error"] is None
         assert not tab.do("refresh")["view"]["dirty"]
 
@@ -116,12 +121,12 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         assert "web03" in _names(declined["view"])
         pulled = tab.do("refresh", confirm=True)
         assert pulled["error"] is None, pulled
-        assert _names(pulled["view"]) == {"db01", "web02", "web03"} | added
+        assert _names(pulled["view"]) == {"db01", "web01", "web02", "web03"} | added
         assert tab.do("retry")["error"] is None
         assert not tab.do("refresh")["view"]["dirty"]
     finally:
         tab.kill()
     # What the page sent again reached the server: the laptop has it.
     _client(laptop, url).pull()
-    assert {e["name"] for e in laptop.list_entries(folder)} == {"db01", "web02", "web03"} | added
+    assert {e["name"] for e in laptop.list_entries(folder)} == {"db01", "web01", "web02", "web03"} | added
     laptop.lock()

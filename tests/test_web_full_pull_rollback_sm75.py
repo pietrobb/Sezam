@@ -82,7 +82,11 @@ def test_web_full_pull_notices_a_restored_server(server, tmp_path):  # noqa: F81
         signed_in = tab.do("login", username="admin", password=PASSWORD, confirm=True)
         assert signed_in["error"] is None and not signed_in["rejections"], signed_in
         assert any("rollback_confirm" in c for c in signed_in["confirms"]), signed_in
-        assert _names(signed_in["view"]) == {"db01"} | added | more
+        # R17-R9c (review 9): the sign-in holds what the last pull held; what
+        # only this page sent and the restored server lost is queued again.
+        assert _names(signed_in["view"]) == {"db01", "web03"} | added | more
+        web03 = next(e["id"] for e in signed_in["view"]["entries"] if e["name"] == "web03")
+        assert web03 in signed_in["view"]["dirty"], signed_in["view"]["dirty"]
     finally:
         tab.kill()
     laptop.lock()

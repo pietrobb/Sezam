@@ -3495,6 +3495,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         // A refused log keeps the pin it is held to: no log a refused pull
         // saw becomes this browser's pin (its seq floor does, below).
         team_log: teamLogRefusal ? state.syncCheckpoint?.team_log || null : teamLogPin(teamLog?.team),
+        // R17-R9c (review 9): the copies held here, as the desktop's
+        // sync_objects table; a sign-in's full pull meets them (M7).
+        held: candidateSyncObjects,
         timestamp: Date.now(),
     };
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
@@ -3651,6 +3654,8 @@ async function loadWebLocalStateLocked(session, _sodium) {
         state.forgottenTeamGenesis = forgottenGenesis;
         state.teamLogDamaged = damaged;
         state.syncCheckpoint = checkpoint;
+        // R17-R9c: a sign-in's full pull meets the copies the last one held (M7).
+        if (state.syncObjects === null) state.fullPullHeld ??= checkpoint?.held || null;
         state.syncCheckpointLoaded = true;
     }
     if (!state.outboxLoaded) {
@@ -5426,6 +5431,9 @@ async function loadSyncCheckpoint(_sodium) {
                     !Number.isSafeInteger(checkpoint.team_log.seq) || checkpoint.team_log.seq < 0 ||
                     !/^[0-9a-f]{64}$/.test(checkpoint.team_log.hash || '') ||
                     !/^[0-9a-f]{64}$/.test(checkpoint.team_log.genesis_hash || ''))) ||
+                (checkpoint.held != null && (typeof checkpoint.held !== 'object' || Array.isArray(checkpoint.held) ||
+                    !Object.entries(checkpoint.held).every(([id, obj]) => obj?.id === id &&
+                        typeof obj.object_type === 'string' && Number.isSafeInteger(Number(obj.version))))) ||
                 !Number.isSafeInteger(checkpoint.timestamp)) {
             throw new Error('Checkpoint fields are invalid');
         }

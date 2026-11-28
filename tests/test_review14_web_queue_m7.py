@@ -107,6 +107,32 @@ def test_a_full_pull_keeps_a_newer_version_than_the_server_serves(server, tmp_pa
     laptop.lock()
 
 
+def test_a_sign_in_keeps_a_newer_version_than_the_server_serves(server, tmp_path):  # noqa: F811
+    # Review c02cc47 R17-R9c (review 9): M7 held only within a session; the
+    # first pull of a new sign-in started from nothing and took the replay.
+    url, db = server
+    laptop, _folder, _entry, other = _setup(url, tmp_path)
+    rows = db._storage["vault_objects"]
+    old = copy.deepcopy(next(o for o in rows if o["id"] == other))
+    tab = WebTab(url, tmp_path / "before.log")
+    try:
+        _ok(tab.do("login", username="admin", password=PASSWORD))
+        saved = _ok(tab.do("save_object", mode="entry", id=other, fields=[{"key": "password", "value": "o2"}]))
+        assert saved["view"]["dirty"] == [] and _password(saved, other) == "o2", saved["view"]
+        profile = tab.close()
+    finally:
+        tab.kill()
+    row = next(o for o in rows if o["id"] == other)
+    row.update({**copy.deepcopy(old), "commit_seq": max(o["commit_seq"] for o in rows) + 1})
+    tab = WebTab(url, tmp_path / "after.log", idb=profile)
+    try:
+        after = _ok(tab.do("login", username="admin", password=PASSWORD))
+        assert _password(after, other) == "o2", "the sign-in took an older version back"
+    finally:
+        tab.kill()
+    laptop.lock()
+
+
 PUSH = [
     "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
     "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "renumberedAboveBase", "webBase",
