@@ -30,6 +30,7 @@ from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+HAS_QT = importlib.util.find_spec("PySide6") is not None
 NOT_AUTH = {"get_db", "get_config", "get_jwt_manager"}
 SQL_WRITE = re.compile(r"\b(INSERT\s+(IGNORE\s+)?INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|REPLACE\s+INTO)\b", re.I)
 
@@ -335,7 +336,14 @@ CLIENT_ENTRIES = [
 @pytest.mark.parametrize("section,key", CLIENT_ENTRIES, ids=[f"{s} {k}" for s, k in CLIENT_ENTRIES])
 def test_client_entry_matches_the_code(section, key):
     entry = getattr(client_authority, section)[key]
-    obj = _client_object(section, key)
+    try:
+        obj = _client_object(section, key)
+    except ModuleNotFoundError as exc:
+        # Review 10 section 5: without the 'gui' extra a GUI module does not
+        # import; that is a missing install, not a wrong map (CI has PySide6).
+        if HAS_QT or not (exc.name or "").startswith("PySide6"):
+            raise
+        pytest.skip(f"{key}: PySide6 (extra 'gui') is not installed")
     assert entry.who, key
     for route in entry.decided_by:
         assert route == client_authority.LOCAL or route in server_authority.ROUTES, f"{key}: no route {route}"

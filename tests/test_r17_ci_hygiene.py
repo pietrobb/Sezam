@@ -1,0 +1,134 @@
+"""Review 10 (c02cc47) section 5: CI and public repository hygiene.
+
+What a pushed commit runs and what compose deploys must be what was
+reviewed, byte for byte:
+
+* every action is pinned to a commit SHA (a tag can be moved), including the
+  third-party subosito/flutter-action;
+* no installer is piped into a shell (Rust came from 'curl | sh');
+* Python packages come from uv.lock with their hashes, the phone's from
+  pubspec.lock (--enforce-lockfile);
+* cargo-audit and pip-audit run;
+* the MariaDB image is pinned by digest, the same in CI and compose, and
+  Dependabot watches compose.yaml;
+* compose passes SEZAM_BOOTSTRAP_DISABLED on to the server;
+* the web page loads no fonts from Google;
+* the README says the server serves the web client's JavaScript.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+TESTS = ROOT / ".github" / "workflows" / "tests.yml"
+
+
+def _lines(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines()
+
+
+def _runs(path: Path) -> list[str]:
+    """Every shell command of a workflow, one-line and block ``run:`` alike."""
+    out, block, indent = [], None, 0
+    for line in _lines(path):
+        stripped = line.strip()
+        if block is not None:
+            if stripped and len(line) - len(line.lstrip()) <= indent:
+                out.extend(block)
+                block = None
+            else:
+                block.append(stripped)
+                continue
+        match = re.match(r"^(\s*)(?:- )?run: ?(.*)$", line)
+        if match:
+            if match.group(2) in ("|", ">-", ">"):
+                block, indent = [], len(match.group(1))
+            else:
+                out.append(match.group(2))
+    if block:
+        out.extend(block)
+    return out
+
+
+def test_every_action_is_pinned_to_a_commit():
+    for path in WORKFLOWS:
+        for line in _lines(path):
+            match = re.match(r"^\s*(?:- )?uses:\s*(\S+)", line)
+            if match:
+                assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", match.group(1)), (
+                    f"{path.name}: {match.group(1)} is not pinned to a commit"
+                )
+
+
+def test_no_installer_is_piped_into_a_shell():
+    for path in WORKFLOWS:
+        for run in _runs(path):
+            assert not re.search(r"\|\s*(sudo\s+)?(ba|z|da)?sh\b", run), f"{path.name}: {run}"
+
+
+def test_rustup_is_checked_against_its_hash():
+    runs = " ".join(_runs(TESTS))
+    if "rustup-init" in runs:
+        assert re.search(r"[0-9a-f]{64}\s+\*?\.?/?rustup-init\" \| sha256sum -c", runs)
+
+
+def test_python_packages_come_from_the_lock_with_hashes():
+    for path in WORKFLOWS:
+        for run in _runs(path):
+            if "pip install" not in run:
+                continue
+            if "--require-hashes" in run:
+                assert "-r " in run, run
+                continue
+            # Only this repository's own packages, without their dependencies.
+            assert "--no-deps" in run, f"{path.name}: {run}"
+            targets = [t for t in run.split("pip install", 1)[1].split() if not t.startswith("-")]
+            assert targets and all(t in ("./core/py", ".") for t in targets), run
+    exports = [r for r in _runs(TESTS) if r.startswith("uv export")]
+    assert exports and all("--locked" in r for r in exports)
+
+
+def test_the_phone_packages_come_from_its_lock():
+    gets = [r for path in WORKFLOWS for r in _runs(path) if "pub get" in r]
+    assert gets and all("--enforce-lockfile" in r for r in gets)
+
+
+def test_dependencies_are_audited():
+    runs = _runs(TESTS)
+    for lock in ("Cargo.lock", "py/Cargo.lock", "ffi/Cargo.lock"):
+        assert (ROOT / "core" / lock).exists()
+        assert any(r.startswith("cargo audit") and f"--file {lock}" in r for r in runs), lock
+    assert any("pip_audit" in r and "--require-hashes" in r for r in runs)
+
+
+def _image(text: str) -> str:
+    return re.search(r"image:\s*(mariadb:\S+)", text).group(1)
+
+
+def test_mariadb_is_pinned_by_digest_and_watched():
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert re.fullmatch(r"mariadb:[\w.]+@sha256:[0-9a-f]{64}", _image(compose))
+    assert _image(TESTS.read_text(encoding="utf-8")) == _image(compose)
+    dependabot = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    assert '- package-ecosystem: "docker-compose"' in dependabot
+
+
+def test_compose_passes_the_bootstrap_switch_on():
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    api = compose[compose.index("\n  sezam-api:\n"):]
+    assert re.search(r"\n      SEZAM_BOOTSTRAP_DISABLED: \$\{SEZAM_BOOTSTRAP_DISABLED:-\S*\}\n", api)
+
+
+def test_the_page_loads_no_font_from_google():
+    for path in [ROOT / "server" / "app" / "main.py", *(ROOT / "web").rglob("*.html"),
+                 *(ROOT / "web").rglob("*.css")]:
+        text = path.read_text(encoding="utf-8")
+        assert "fonts.googleapis.com" not in text and "fonts.gstatic.com" not in text, path
+
+
+def test_the_readme_says_who_serves_the_web_client():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "web/static/js" in readme and "the sync server serves" in readme

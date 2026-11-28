@@ -5,7 +5,7 @@ Every commit after FLOOR carries in its message:
 * the checklist of section 6: a line ``Checklist (docs/ROOT_CAUSE_PLAN.md
   section 6)`` followed by answers numbered 1. to 9.;
 * either a reproducible red line ``Red on <sha>: <command>`` (the command
-  fails on <sha>, the commit before the fix; text after `` -> `` is a note),
+  fails on <sha>, the commit's parent; text after `` -> `` is a note),
   or ``No fix: <reason>`` for a commit that fixes nothing (docs, tooling).
 
 Modes:
@@ -38,6 +38,10 @@ NO_FIX = re.compile(r"^No fix: \S", re.M)
 SKIP_SUBJECT = re.compile(r"^(Merge |Revert \")")
 # pytest options whose value is the next argument.
 VALUE_OPTIONS = {"-k", "-m", "-p", "-n", "-o", "-c", "-W", "--deselect", "--timeout", "--rootdir"}
+# Review 10 section 5: <sha> is the commit's parent, the code right before
+# the fix; on an older ancestor the test can fail for another reason. Only
+# commits whose parent's copy of this script has the marker are held to it.
+RED_ON_PARENT = "red-on-parent"
 
 
 def check_message(text: str) -> list[str]:
@@ -110,6 +114,24 @@ def commits(base: str, head: str, repo: Path) -> list[str]:
     return [c for c in listed if c not in old]
 
 
+def red_sha_problem(commit: str, sha: str, repo: Path) -> str:
+    """'' when ``sha`` is ``commit``'s parent (or the rule is newer than it)."""
+    try:
+        parent = _git("rev-parse", "--verify", f"{commit}^", cwd=repo).strip()
+        before = _git("show", f"{parent}:scripts/commit_discipline.py", cwd=repo)
+    except subprocess.CalledProcessError:
+        return ""  # a root commit, or no rule before it
+    if RED_ON_PARENT not in before:
+        return ""
+    try:
+        full = _git("rev-parse", "--verify", f"{sha}^{{commit}}", cwd=repo).strip()
+    except subprocess.CalledProcessError:
+        return f"red sha {sha} is not a commit here"
+    if full != parent:
+        return f"red sha {sha} is not the commit's parent {parent[:12]}"
+    return ""
+
+
 def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) -> str:
     """'' when ``command`` fails on ``sha`` with the test files as of ``commit``."""
     try:
@@ -163,12 +185,14 @@ def check_range(base: str, head: str, repo: Path, verify: bool, timeout: int) ->
         subject = text.splitlines()[0] if text else ""
         for problem in check_message(text):
             problems.append(f"{commit[:12]} {subject[:60]}: {problem}")
-        if verify:
-            for sha, command in red_lines(text):
-                if command_problem(command):
-                    continue  # check_message named it
-                if why := verify_red(commit, sha, command, repo, timeout):
-                    problems.append(f"{commit[:12]} {subject[:60]}: {why}")
+        for sha, command in red_lines(text):
+            if command_problem(command):
+                continue  # check_message named it
+            why = red_sha_problem(commit, sha, repo)
+            if not why and verify:
+                why = verify_red(commit, sha, command, repo, timeout)
+            if why:
+                problems.append(f"{commit[:12]} {subject[:60]}: {why}")
     return problems
 
 

@@ -144,6 +144,30 @@ def test_ci_refuses_a_red_sha_that_is_not_an_ancestor(repo):
 
 
 @needs_git
+def test_the_red_sha_is_the_parent(repo):
+    """Review 10 section 5: a red line on an older ancestor proved nothing about
+    the code right before the fix. Commits from before the rule keep theirs."""
+    base = _head(repo)
+    (repo / "tests" / "test_calc.py").write_text("def test_x():\n    assert False\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_calc.py")).returncode == 0
+    parent = _head(repo)
+    (repo / "tests" / "test_more.py").write_text("def test_y():\n    assert False\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_more.py")).returncode == 0
+    problems = cd.check_range(parent, _head(repo), repo, verify=False, timeout=120)
+    assert len(problems) == 1 and f"not the commit's parent {parent[:12]}" in problems[0], problems
+    assert cd.check_range(base, parent, repo, verify=False, timeout=120) == []
+
+    script = repo / "scripts" / "commit_discipline.py"
+    script.write_text(script.read_text().replace(cd.RED_ON_PARENT, "older-rule"))
+    _git(repo, "add", "scripts")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "a script from before the rule")
+    old = _head(repo)
+    (repo / "tests" / "test_old.py").write_text("def test_z():\n    assert False\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_old.py")).returncode == 0
+    assert cd.check_range(old, _head(repo), repo, verify=False, timeout=120) == []
+
+
+@needs_git
 def test_a_red_line_of_a_core_change_runs_on_the_core_before_it(repo):
     """R15 #428 (43dc4cb): CI installs the head's sync core, so a fix in core/
     ran its red line on the fixed core and passed on the commit before. A

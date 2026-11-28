@@ -17,6 +17,9 @@ from nacl.signing import SigningKey
 
 # Shortest tombstone retention the server starts with (SEZAM_TOMBSTONE_GC_DAYS).
 MIN_TOMBSTONE_GC_DAYS = 7
+# Review 10 section 5: the HMAC hashes client IPs and derives the fake salts of
+# unknown usernames; a short key can be brute-forced from them.
+MIN_HMAC_SECRET_BYTES = 32
 
 
 @dataclass
@@ -102,6 +105,8 @@ class ServerConfig:
         hmac_server_secret = os.getenv("SEZAM_HMAC_SECRET", "").strip()
         if not hmac_server_secret:
             raise ValueError("SEZAM_HMAC_SECRET must be set and non-empty")
+        if len(hmac_server_secret.encode("utf-8")) < MIN_HMAC_SECRET_BYTES:
+            raise ValueError(f"SEZAM_HMAC_SECRET must be at least {MIN_HMAC_SECRET_BYTES} bytes")
         from .auth import legacy_bare_signature_until
 
         legacy_bare_signature_until()  # a malformed date fails at startup

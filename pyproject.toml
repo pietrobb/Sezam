@@ -33,6 +33,15 @@ gui = [
 import = [
     "pykeepass==4.1.1.post1",
 ]
+# CI installs from uv.lock with hashes (review 10 section 5), so what it adds
+# on top of dev is locked too. pytest-qt only with a Qt binding (gui): without
+# one it fails at pytest configure.
+qt-test = [
+    "pytest-qt==4.5.0",
+]
+audit = [
+    "pip-audit==2.10.1",
+]
 # Everything `pytest tests` and `ruff check` need on a fresh checkout: the
 # async server tests (pytest-asyncio, httpx ASGI transport) import the server
 # app, so its pins from server/requirements.in are repeated here

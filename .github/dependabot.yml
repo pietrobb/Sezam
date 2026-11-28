@@ -66,6 +66,20 @@ updates:
       # The server targets Python 3.11; only 3.11.x patch images are wanted.
       - dependency-name: "python"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  # compose.yaml pins MariaDB by digest; CI's service image must follow it
+  # (tests/test_r17_ci_hygiene.py checks both are the same).
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      compose:
+        patterns: ["*"]
+    ignore:
+      # 11.8 is the LTS line compose and CI test; only its patch releases.
+      - dependency-name: "mariadb"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

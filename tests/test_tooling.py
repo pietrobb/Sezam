@@ -100,7 +100,7 @@ def test_the_commit_check_has_flutter_for_phone_red_lines():
     pytest exited 0 and the check reported a red line that passes."""
     commits, python = _job("commits"), _job("python")
     version = re.search(r"flutter-version: (\S+)", python).group(1)
-    assert "uses: subosito/flutter-action@v2" in commits
+    assert "uses: subosito/flutter-action@" in commits
     assert f"flutter-version: {version}" in commits
     assert "libsodium-dev libsqlite3-dev" in commits  # the phone harness loads them directly
 

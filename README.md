@@ -17,7 +17,10 @@ APIs stored in the vault without ever seeing a password, private key or token.
   signed objects. Folders are shared through per-folder keys wrapped for each
   member; revoking a user re-keys what they could read.
 - **Web client** (`web/`) and **mobile app** (`mobile/`, Flutter) speak the same
-  formats, checked by shared golden test vectors.
+  formats, checked by shared golden test vectors. The web client's JavaScript
+  (`web/static/js`) is what the sync server serves: whoever runs or controls
+  the server can change the code that handles the master password in the
+  browser. Where that matters, use the desktop app or the mobile app.
 - **Recovery:** `.sezam-key` key backups, organisational recovery with Shamir
   shares, automatic encrypted vault snapshots and `sezam server reseed` to
   rebuild a lost server from a local copy.
