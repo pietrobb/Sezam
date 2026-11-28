@@ -205,7 +205,8 @@ _OPERATOR_SCRIPT = (
 def _sshd_settings(ca_file: str) -> list[tuple[str, str]]:
     """The account's sshd settings: written in its Match block and checked
     with 'sshd -T' as applied (review 10 A2: AuthorizedKeysCommand none, so
-    no key lookup program lets in a key the AI added; DisableForwarding)."""
+    no key lookup program lets in a key the AI added; DisableForwarding;
+    A4: MaxSessions 1)."""
     return [
         ("TrustedUserCAKeys", ca_file),
         ("AuthorizedKeysFile", "none"),
@@ -221,6 +222,9 @@ def _sshd_settings(ca_file: str) -> list[tuple[str, str]]:
         ("X11Forwarding", "no"),
         ("PermitTunnel", "no"),
         ("PermitUserRC", "no"),
+        # Review 10 A4: one session per connection, so a ControlMaster
+        # connection opens no new shell after 'ai off' (each needs a signature).
+        ("MaxSessions", "1"),
     ]
 
 

@@ -860,6 +860,24 @@ class BrakeResult:
     # Why the 'off' is not anchored on the sync server; None when it is, or
     # when nothing needs it (no server, or a running broker anchors it).
     unanchored: Optional[str] = None
+    # (target, outcome) of each login the agent signed since 'ai on', from
+    # end_agent_logins; None when the vault was locked and nothing was ended.
+    agent_logins: Optional[tuple[tuple[str, str], ...]] = None
+
+
+def end_agent_logins(vault) -> Optional[tuple[tuple[str, str], ...]]:
+    """Review 10 A4: every 'off' with the vault unlocked ends the shells the
+    AI opened through 'sezam ssh-agent' (each plain-key account's other
+    sessions are killed; a certificate login is ended by the host's reaper).
+    None when the vault is locked: then nothing can log in to end them."""
+    from . import agent_sessions
+
+    if not vault.is_unlocked:
+        return None
+    return tuple(
+        (login.target, agent_sessions.terminate(vault, login))
+        for login in agent_sessions.agent_logins(vault)
+    )
 
 
 def pull_brake(vault, source: str) -> BrakeResult:

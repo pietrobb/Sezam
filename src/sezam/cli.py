@@ -4025,9 +4025,10 @@ def ai_group():
 @ai_group.command("off")
 @click.option(
     "--terminate-remote", is_flag=True,
-    help="Also kill the sessions the AI opened through 'sezam ssh-agent' "
-         "(every other session of that server account; asks for the master "
-         "password after the brake if no CLI session is open).",
+    help="Ask for the master password after the brake if no CLI session is "
+         "open, so the sessions the AI opened through 'sezam ssh-agent' are "
+         "killed (every other session of that server account); with a CLI "
+         "session they are killed anyway.",
 )
 def ai_off(terminate_remote: bool):
     """Turn AI access off at once. Needs no password."""
@@ -4070,7 +4071,8 @@ def ai_off(terminate_remote: bool):
                 _unlock_vault(vault)  # only after the brake: it never waits on a prompt
             # Review c02cc47 R17-L: the AI's logins are ended before the anchor,
             # whose requests wait up to 30 s each on a slow sync server.
-            remote = _ai_off_remote_logins(vault, terminate_remote) if vault.is_unlocked else None
+            # Review 10 A4: any unlocked vault ends them; the flag only asks for the password.
+            remote = control.end_agent_logins(vault)
         except (oplock.VaultBusy, click.ClickException) as exc:
             remote_error = exc  # the switch is off; say so before the error
         result = control.anchor_after_brake(vault, result, None)
@@ -4103,8 +4105,8 @@ def ai_off(terminate_remote: bool):
     if remote is None:
         click.echo(
             "SSH logins the AI made through 'sezam ssh-agent' are not ended by this; "
-            "with a CLI session open (sezam unlock) 'sezam ai off' lists them and "
-            "'--terminate-remote' ends them.",
+            "with a CLI session open (sezam unlock) 'sezam ai off' ends them, and "
+            "'--terminate-remote' asks for the master password to end them.",
             err=True,
         )
     elif remote:
@@ -4125,22 +4127,6 @@ def _unlock_to_anchor(vault: Vault) -> None:
     if not password:
         raise RuntimeError("no master password given")
     vault.unlock(password)
-
-
-def _ai_off_remote_logins(vault: Vault, terminate: bool) -> list[tuple[str, str]]:
-    """Review d615826: a shell the AI opened through the agent outlives the brake."""
-    from .mcp import agent_sessions
-
-    out = []
-    for login in agent_sessions.agent_logins(vault):
-        if terminate:
-            outcome = agent_sessions.terminate(vault, login)
-        elif login.certificate:
-            outcome = "may still be open (certificate: the host's reaper ends it when it expires)"
-        else:
-            outcome = "may still be open ('sezam ai off --terminate-remote' kills it)"
-        out.append((login.target, outcome))
-    return out
 
 
 @ai_group.command("on")
