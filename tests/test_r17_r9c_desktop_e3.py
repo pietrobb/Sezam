@@ -14,6 +14,8 @@ without the sync lock or as a stale read-modify-write.
 
 from __future__ import annotations
 
+import pytest
+
 from sezam.vault import oplock, personal_root, team_log_forget
 from sezam.vault import crud as crud_module
 from sezam.vault.sync_common import CONFIRMED_MEMBER_KEYS_META
@@ -23,6 +25,7 @@ from sezam.vault.db import VaultDB
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
 from tests.test_review13_forget_pin import _reseed_server
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
+from tests.legacy_org import before_s6  # noqa: F401
 from tests.test_team_log_migration import org  # noqa: F401
 
 
@@ -52,6 +55,7 @@ def test_forget_pin_checks_and_drops_under_the_sync_lock(team, monkeypatch):  # 
     assert held == {"checked": True, "asked": True}
 
 
+@pytest.mark.usefixtures("before_s6")  # the org fixture is a pre-S6 organisation
 def test_a_member_confirmed_meanwhile_elsewhere_is_kept(org):  # noqa: F811
     """sync_common.confirm_member_keys reads and writes the list in one transaction."""
     _db, admin, admin_client, _bob, _bob_client, _carol, _ids, _ops, _dan = org

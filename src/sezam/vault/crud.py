@@ -80,7 +80,7 @@ from .sync_limits import (
 logger = logging.getLogger(__name__)
 # Review 9 E3: how long an unlock waits for another program's sync (INV-7:
 # never long, and never refused for it).
-UNLOCK_SYNC_WAIT = 10.0
+UNLOCK_SYNC_WAIT = 2.0
 
 # The snapshot a password change took; removed once the new password opened the vault.
 KEY_CHANGE_SNAPSHOT_META = "key_change_snapshot"
@@ -776,24 +776,30 @@ class Vault:
         with self._db.transaction(immediate=True):
             record_account_anchor(self._db, self._keypair)
 
-    def _under_sync_lock(self, what: str, settle) -> None:
+    def _under_sync_lock(self, what: str, settle, wait: bool = True) -> bool:
         """Review 9 E3: the unlock pinned the account anchor and folded
         personal folder keys with the write lock alone. A sync of another
         Sezam program waiting for the server (its write lock given up) then
         saw its pins and keys change under it. Both take the sync lock now.
         INV-7: the unlock never waits long for it nor fails on it; while
-        another program syncs, ``what`` stays as it was until the next unlock."""
+        another program syncs, ``what`` stays as it was until the next unlock.
+        The wait is the shorter of UNLOCK_SYNC_WAIT and the caller's lock
+        timeout, and none when ``wait`` is off (an earlier step of the same
+        unlock found the lock busy: the waits did not add up, R17 #500).
+        Returns whether ``settle`` ran."""
         path = getattr(self._db, "path", None)
         if path is None:
             settle()
-            return
+            return True
+        timeout = min(UNLOCK_SYNC_WAIT, oplock.DEFAULT_TIMEOUT) if wait else 0.0
         with ExitStack() as held:
             try:
-                held.enter_context(oplock.exclusive(path, timeout=UNLOCK_SYNC_WAIT))
+                held.enter_context(oplock.exclusive(path, timeout=timeout))
             except oplock.VaultBusy:
                 logger.warning("Another Sezam program is syncing; %s is settled at the next unlock", what)
-                return
+                return False
             settle()
+        return True
 
     def _unlock_kek(self, kek: bytearray) -> None:
         # What is read below is this process's generation of the vault (H10).
@@ -819,7 +825,7 @@ class Vault:
 
         try:
             self._keypair = KeyPair.from_private_bytes(kp_data, signing_pk, encryption_pk)
-            self._under_sync_lock("the account anchor", self._record_account_anchor)
+            synced = self._under_sync_lock("the account anchor", self._record_account_anchor)
         except Exception:
             kek[:] = bytes(len(kek))
             self.lock()
@@ -835,7 +841,9 @@ class Vault:
         self._unlocked = True
         try:
             self._under_sync_lock(
-                "personal folder keys", lambda: fold_personal_tree_keys(self._db, self._dek_mgr)
+                "personal folder keys",
+                lambda: fold_personal_tree_keys(self._db, self._dek_mgr),
+                wait=synced,
             )
         except Exception:
             logger.warning("A personal folder stays on a key the server lacks", exc_info=True)
