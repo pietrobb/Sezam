@@ -126,3 +126,28 @@ def _keep_pytest_dumpable(monkeypatch):
     from sezam.mcp import hardening
 
     monkeypatch.setattr(hardening, "_LINUX", False)
+
+
+# Review 10 section 7 point 7: the kill switch's acceptance tests run on every
+# push; with SEZAM_REQUIRE_ACCEPTANCE=1 their skips fail (tests/acceptance.py).
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    from tests import acceptance
+
+    outcome = yield
+    report = outcome.get_result()
+    if report.skipped and acceptance.required(collector.path):
+        report.outcome = "failed"
+        report.longrepr = f"acceptance file skipped: {report.longrepr}"
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    from tests import acceptance
+
+    outcome = yield
+    report = outcome.get_result()
+    chosen = any(True for _ in item.iter_markers("skipif"))
+    if report.skipped and not chosen and acceptance.required(item.path):
+        report.outcome = "failed"
+        report.longrepr = f"acceptance test skipped: {report.longrepr}"

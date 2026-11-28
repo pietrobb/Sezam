@@ -81,6 +81,8 @@ jobs:
       # X3 (desktop/web -> phone) runs `flutter test` against the test server;
       # a missing flutter fails instead of skipping.
       SEZAM_REQUIRE_FLUTTER: "1"
+      # Review 10 section 7 point 7: the kill switch's tests do not skip (tests/acceptance.py).
+      SEZAM_REQUIRE_ACCEPTANCE: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
