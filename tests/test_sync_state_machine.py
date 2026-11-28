@@ -85,10 +85,15 @@ from tests import property_seeds
 from tests import server_field_lies as field_lies
 from tests.server_admin_lie import users_row_deciding
 from tests.node_support import fetchable_socket, node_problem
+from tests.phone_device import PhoneDevice, flutter
 from tests.web_tab import WebTab
 
 NODE = node_problem() is None  # the web tab needs Node >= 24.7
 WEB = "W"
+# The phone: one `flutter test` per example that opens it, so only where asked
+# (the nightly job's phone run, the scripted tests below).
+PHONE = flutter() is not None and os.environ.get("SEZAM_SM_PHONE") == "1"
+PHONE_DEVICE = "P"
 DEEP = int(os.environ.get("SEZAM_STATEFUL_EXAMPLES", "0"))
 MAX_DEVICES = 3
 MAX_MEMBERS = 2
@@ -406,6 +411,13 @@ class SyncMachine(RuleBasedStateMachine):
         self.web_view: dict = {}
         self.web_ended = False
         self.web_password: str | None = None  # what the tab last signed in with
+        # The phone: its app (or None), what it shows, whether it ever signed
+        # in (a vault on the phone), and what it last wrote per object.
+        self.phone: PhoneDevice | None = None
+        self.phone_view: dict = {}
+        self.phone_signed_in_once = False
+        self.phone_password: str | None = None  # the one its vault opens with
+        self.phone_wrote: dict[str, tuple] = {}
         self.log: list[str] = []
         # Every object a pull ever received: id -> version -> wire object,
         # what a malicious server can replay (validly signed, just old).
@@ -441,6 +453,8 @@ class SyncMachine(RuleBasedStateMachine):
         finally:
             if self.web is not None:
                 self.web.kill()
+            if self.phone is not None:
+                self.phone.close()
             for vault in [d.vault for d in self.devices.values()] + list(self.second.values()) + [
                 m.vault for m in self.members.values() if m.vault is not None
             ]:
@@ -2405,6 +2419,212 @@ class SyncMachine(RuleBasedStateMachine):
                         f" -> {'; '.join(outcomes)}")
         self._web_reload()
 
+    # ── the phone (tests/phone_device.py: the unmodified app services) ──
+    #
+    # Review 10 section 6: the phone as a device of the machine. It writes
+    # locally and sends with the app's Sync (push, pull, the conflict
+    # dialog); its view holds live objects only. A refusal is the phone's to
+    # make; a programming error ('threw:') fails the run.
+
+    def _phone_snap(self, view: dict) -> dict[str, tuple]:
+        return {item["id"]: (True, item["name"], item["parent"])
+                for item in view.get("nodes", []) + view.get("entries", [])}
+
+    def _phone_do(self, action: str, label: str, **step) -> dict:
+        result = self.phone.do(action, **step)
+        self.phone_view = result["view"]
+        error = result["error"]
+        self.log.append(f"P: {label}" + (f" -> {error.splitlines()[0][:160]}" if error else ""))
+        if error and not error.startswith(("refused:", "offline", "push:")):
+            raise AssertionError(f"P: {label} failed: {error}\n" + self._trace())
+        return result
+
+    def _phone_sign_in(self) -> None:
+        """The app's lock screen: the account password, the server asked."""
+        password = self._account_password()
+        if self.phone_view.get("unlocked"):
+            self._phone_do("lock", "lock")
+        first = not self.phone_signed_in_once
+        # The lock screen asks for the previous password once when the
+        # password changed on another device; the user knows it.
+        previous = {} if first or self.phone_password in (None, password) else {"previous": self.phone_password}
+        result = self._phone_do("connect" if first else "unlock", f"sign in ({password})",
+                                username="admin", password=password, **previous)
+        assert result["error"] is None and self.phone_view["unlocked"] and self.phone_view["session"], (
+            f"P: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace())
+        self.phone_signed_in_once = True
+        self.phone_password = password
+        self._phone_pulled(result, pulled=True)
+
+    def _phone_ready(self) -> None:
+        if not (self.phone_view.get("unlocked") and self.phone_view.get("session")):
+            self._phone_sign_in()
+
+    def _phone_pulled(self, result: dict, pulled: bool, before_dirty: set = frozenset()) -> None:
+        """What the phone shows: learnt. A send took what it held unsent
+        before and not after; after a pull, what it holds sent is the
+        server's."""
+        snap = self._phone_snap(result["view"])
+        self._learn(PHONE_DEVICE, snap)
+        unsent = set(result["view"].get("dirty") or []) | set(result["view"].get("conflicts") or [])
+        for obj in before_dirty - unsent:
+            self._sent(PHONE_DEVICE, obj)
+            state = snap.get(obj, self.phone_wrote.get(obj))
+            if state is not None:
+                self.server_known[obj] = self._closure(obj, state, sent_only=True)
+        if pulled:
+            for obj, state in snap.items():
+                if obj not in unsent:
+                    self.server_known[obj] = self._closure(obj, state, sent_only=True)
+
+    def _phone_sync(self, keep: str = "server") -> None:
+        self._phone_ready()
+        before = set(self.phone_view.get("dirty") or [])
+        known_before = set(self.knowledge[PHONE_DEVICE])
+        result = self._phone_do("sync", f"sync (conflicts: {keep})", keep=keep)
+        after = self._phone_snap(result["view"])
+        if keep == "server":
+            self._learn(PHONE_DEVICE, after)
+        for obj in result.get("resolved") or []:
+            # The conflict dialog, as _resolve on a desktop.
+            if keep == "server":
+                lost = {e for e in known_before if self.events[e].obj == obj}
+                self.traced |= lost - self._kept_server_copy(obj, after.get(obj))
+            else:
+                server = self.server_known.get(obj, set())
+                self.traced |= {e for e in server if self.events[e].obj == obj} - known_before
+                self.knowledge[PHONE_DEVICE] |= server
+                state = after.get(obj) or self.phone_wrote.get(obj)
+                if state is not None:
+                    self._event(PHONE_DEVICE, obj, state, "write")
+        # A push error names the objects the server did not take (they stay
+        # unsent); the rest went out and the pull ran.
+        if result["error"] is None or result["error"].startswith("push:"):
+            self._phone_pulled(result, pulled=True, before_dirty=before)
+        else:
+            self._learn(PHONE_DEVICE, after)
+            if "FullResyncRequiredException" in result["error"]:
+                # The app's dialog: export, full resync, the unsent put back.
+                coverage_event("the phone asks for a full resync")
+                resynced = self._phone_do("full_resync", "full resync")
+                if resynced["error"] is None:
+                    self._phone_pulled(resynced, pulled=True)
+                    return
+            # Refused (keys changed elsewhere, the session ended): the user
+            # signs in again, as the app's lock screen asks.
+            self.phone_view["session"] = False
+
+    def _phone_folders(self) -> list[str]:
+        return [n["id"] for n in self.phone_view.get("nodes", [])]
+
+    def _phone_entries(self) -> list[str]:
+        return [e["id"] for e in self.phone_view.get("entries", [])]
+
+    def _phone_write(self, obj: str | None, state: tuple, label: str, action: str, **step) -> None:
+        """A write on the phone, made with what it knew; the Sync sends it."""
+        self._phone_ready()
+        before = self._phone_snap(self.phone_view)
+        result = self._phone_do(action, label, **step)
+        if result["error"] is not None:
+            return
+        after = self._phone_snap(result["view"])
+        if obj is None:  # a new object: the one the phone shows now
+            obj = next((o for o in after if o not in before), None)
+            assert obj is not None, f"P: {label} shows nothing new\n" + self._trace()
+        if before.get(obj) != state:
+            self._event(PHONE_DEVICE, obj, state, "write")
+            self.phone_wrote[obj] = state
+        self._learn(PHONE_DEVICE, {o: s for o, s in after.items() if o != obj})
+
+    @precondition(lambda self: PHONE and self.phone is None)
+    @rule()
+    def open_phone(self):
+        self.knowledge[PHONE_DEVICE] = set()
+        self.phone = PhoneDevice(self.url, self.tmp / "phone")
+        self.phone_view = self.phone.first["view"]
+        self.log.append("P: open the phone app")
+        self._phone_sign_in()
+
+    @precondition(lambda self: self.phone is not None)
+    @rule(data=st.data())
+    def phone_create_entry(self, data):
+        self._phone_ready()
+        folder = self._pick(data, self._phone_folders(), "folder")
+        if folder is None:
+            return
+        name = self._token("E")
+        self._phone_write(None, (True, name, folder), f"create entry {name} in {folder}", "create_entry",
+                          parent=folder, name=name, value=name)
+
+    @precondition(lambda self: self.phone is not None)
+    @rule(data=st.data())
+    def phone_create_folder(self, data):
+        self._phone_ready()
+        parent = self._pick(data, self._phone_folders() + ["ROOT"], "parent")
+        name = self._token("F")
+        self._phone_write(None, (True, name, parent), f"create folder {name} under {parent}", "create_folder",
+                          parent=parent, name=name)
+
+    @precondition(lambda self: self.phone is not None)
+    @rule(data=st.data())
+    def phone_edit_entry(self, data):
+        self._phone_ready()
+        entry = self._pick(data, self._phone_entries(), "entry")
+        if entry is None:
+            return
+        name = self._token("E")
+        parent = self._phone_snap(self.phone_view)[entry][2]
+        self._phone_write(entry, (True, name, parent), f"edit entry {entry} -> {name}", "edit_entry",
+                          id=entry, name=name, value=name)
+
+    @precondition(lambda self: self.phone is not None)
+    @rule(data=st.data())
+    def phone_delete_entry(self, data):
+        self._phone_ready()
+        entry = self._pick(data, self._phone_entries(), "entry")
+        if entry is None:
+            return
+        _alive, name, parent = self._phone_snap(self.phone_view)[entry]
+        self._phone_write(entry, (False, name, parent), f"delete entry {entry}", "delete_entry", id=entry)
+
+    @precondition(lambda self: self.phone is not None)
+    @rule(keep=st.sampled_from(["server", "mine"]))
+    def phone_sync(self, keep):
+        self._phone_sync(keep)
+
+    @precondition(lambda self: self.phone is not None)
+    @rule(key=st.sampled_from(field_lies.CLIENT_GENERIC["mobile"]), how=st.integers(0, 2))
+    def server_lies_to_the_phone_in_a_field(self, key, how):
+        """Review 10 section 7 point 4 (INV-3): the server lies in one hint of
+        the register's mobile entries through the phone's sign-in and Sync.
+        The phone may refuse or open offline; it must not throw, and after an
+        honest sign-in the settle finds nothing forged or lost. What it showed
+        meanwhile is not learnt."""
+        lied: list[str] = []
+        if self.phone_view.get("unlocked"):
+            self._phone_do("lock", "lock")
+        self.server.liar.lie = (key, how, lied)
+        outcomes = []
+        try:
+            for action, step in (("unlock" if self.phone_signed_in_once else "connect",
+                                  {"username": "admin", "password": self._account_password()}),
+                                 ("sync", {"keep": "server"})):
+                result = self.phone.do(action, **step)
+                self.phone_view = result["view"]
+                error = result["error"] or ""
+                outcomes.append(f"{action} {'-> ' + error.splitlines()[0][:80] if error else 'ok'}")
+                if error.startswith("threw:"):
+                    raise AssertionError(f"P: a lie in {key} broke its {action}: {error}\n" + self._trace())
+        finally:
+            self.server.liar.lie = None
+        coverage_event(f"server lies to the phone in {key}" if lied else "server lies to the phone in a field it did not send")
+        self.log.append(f"server: lies in {key} ({how}) to P at {sorted(set(lied)) or 'nothing'} -> {'; '.join(outcomes)}")
+        self.phone_signed_in_once = True
+        self._phone_sign_in()
+
+    def _phone_quiet(self) -> bool:
+        return self.phone is None or not (self.phone_view.get("dirty") or self.phone_view.get("conflicts"))
+
     # ── a malicious server: one lying reply, then honest again ──
 
     def _lie(self, data, lie: str, epoch: int, db=None):
@@ -3165,13 +3385,18 @@ class SyncMachine(RuleBasedStateMachine):
                 self._discard_changes_for_departed_members(device)
             if self.web is not None:
                 self._web_settle()
+            if self.phone is not None:
+                self._phone_sync("server")
             for device in sorted(self.devices):
                 self._pull(device)
             if self.web is not None and not self.web_ended:
                 self._web_pulled(self._web_do("refresh", "refresh", confirm=True))
+            if self.phone is not None:
+                self._phone_sync("server")
             # Quiet only when the one pending-state module lists nothing: the
             # machine knows every password, so each state has its way out here.
-            quiet = not self.resync_due and not self._waiting_members() and self._web_quiet() and all(
+            quiet = (not self.resync_due and not self._waiting_members() and self._web_quiet()
+                     and self._phone_quiet()) and all(
                 not _dirty_ids(dev.vault)
                 and dev.client.dirty_object_count() == 0
                 and not [s for s in pending_states(dev.vault) if s.key not in self.ADVISORY]
@@ -3181,6 +3406,8 @@ class SyncMachine(RuleBasedStateMachine):
             views = {name: _live(snapshot(dev.vault)) for name, dev in self.devices.items()}
             if self.web is not None and not self.web_ended:
                 views[WEB] = self._web_snap(self.web_view)
+            if self.phone is not None:
+                views[PHONE_DEVICE] = self._phone_snap(self.phone_view)
             if quiet and len({repr(sorted(v.items())) for v in views.values()}) == 1:
                 break
         else:
@@ -3196,6 +3423,8 @@ class SyncMachine(RuleBasedStateMachine):
             if self.web is not None:
                 details[WEB] = {"session ended": self.web_ended, "dirty": self.web_view.get("dirty"),
                                 "conflicts": self.web_view.get("conflicts")}
+            if self.phone is not None:
+                details[PHONE_DEVICE] = {k: self.phone_view.get(k) for k in ("session", "dirty", "conflicts")}
             raise AssertionError(
                 f"sync did not settle in {SETTLE_ROUNDS} rounds: {details}\n"
                 + _diff_views(views) + "\n" + self._trace()
@@ -4019,6 +4248,63 @@ class TeamLogMachine(SyncMachine):
         if race is not None and self._member_desktops():
             self.member_forges_a_restore_of_the_lost_log(data, race, path)
 
+    @rule(data=st.data())
+    def operator_loses_the_server_and_a_device_reseeds(self, data):
+        """Review 10 section 6: the reseed. The server's database is gone with
+        no backup; one of the admin's devices holding the team log rebuilds it
+        ('sezam server reseed': the account with its id and keys, everything
+        it holds, the log put back on its closing pull), the other devices
+        take the full resync their pull asks for (and put back the log records
+        they hold), and each member desktop the log names comes back ('sezam
+        server rejoin'). The settle finds
+        nothing a device held lost, nothing made up, one log everywhere."""
+        from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
+
+        holders = [d for d in sorted(self.devices)
+                   if self.devices[d].vault.db.fetchall("SELECT seq FROM team_log LIMIT 1")]
+        if not holders:
+            return
+        device = data.draw(st.sampled_from(holders), label="reseeder")
+        self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
+            teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
+        self.db = self.server.reset()
+        self.server_known = {}
+        self.backup = None  # the operator had none
+        self.log.append("server: database lost")
+        vault = self.devices[device].vault
+        before = set(snapshot(vault))
+        result = reseed_server(vault, self.url, self._account_password())
+        coverage_event("reseed" + (" with conflicts" if result["conflicts"] else ""))
+        self.log.append(f"{device}: server reseed -> {result['pushed']} pushed, conflicts {result['conflicts']}")
+        assert not result["conflicts"], f"{device}: the reseed of an empty server met conflicts\n" + self._trace()
+        self._note_pushed(device, before)
+        # The admin's other devices first: the reseeder's log may lack records
+        # they hold (a member's admission), and the server takes a rejoin only
+        # for the keys its log names.
+        for other in sorted(set(self.devices) - {device}):
+            self._full_resync(other)
+        for user_id, member in sorted(self.members.items()):
+            if member.vault is None:
+                continue
+            mine = set(self._member_snap(member))
+            try:
+                rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+            except ReseedError as exc:
+                # The log names it no more (removed): nothing to rejoin.
+                assert user_id in self.revoked, (
+                    f"{member.name}: the rejoin of a current member was refused: {exc}\n" + self._trace())
+                self.log.append(f"{member.name}: server rejoin refused, {exc}")
+                continue
+            coverage_event("member rejoins a reseeded server")
+            self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
+            assert not rejoined["conflicts"], (
+                f"{member.name}: the rejoin met conflicts {rejoined['conflicts']}\n" + self._trace())
+            snap = self._learn(member.name, self._member_snap(member))
+            for obj in mine - _dirty_ids(member.vault):
+                if obj in snap:
+                    self._sent(member.name, obj)
+                    self.server_known[obj] = self._closure(obj, snap[obj], sent_only=True)
+
     @precondition(lambda self: self._server_log() and self._member_desktops())
     @rule(data=st.data(), chain=st.booleans(), unsent=st.booleans())
     def yield_the_admin_role_and_take_it_back(self, data, chain, unsent):
@@ -4598,6 +4884,47 @@ def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, m
                 machine.create_entry(_Scripted(device="A", folder=folder))
                 machine.push(_Scripted(device="A"), None)
             machine.server_lies_to_the_web_in_a_field(key, n % 3)
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+def _phone_or_skip() -> None:
+    if flutter() is None:
+        if os.environ.get("SEZAM_REQUIRE_FLUTTER") == "1":
+            pytest.fail("flutter is not installed but SEZAM_REQUIRE_FLUTTER=1")
+        pytest.skip("flutter is not installed")
+
+
+def test_sync_state_machine_phone_device(loopback_server, monkeypatch):
+    """Review 10 section 6: the phone as a device of the machine. It writes
+    while A writes; an entry edited on both is a conflict the phone's Sync
+    dialog resolves, once with the server's copy and once with its own; the
+    server lies to it in hints of the register's mobile entries; A changes
+    the password. The settle converges with nothing lost or made up."""
+    _phone_or_skip()
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        folder = machine._folders("A")[0]
+        machine.push(_Scripted(device="A"), None)
+        machine.open_phone()
+        machine.phone_create_entry(_Scripted(folder=folder))
+        machine.phone_create_folder(_Scripted(parent="ROOT"))
+        machine.phone_sync("server")
+        for keep in ("server", "mine"):
+            entry = sorted(set(machine._entries("A")) & set(machine._phone_entries()))[0]
+            machine.edit_entry(_Scripted(device="A", entry=entry))
+            machine.push(_Scripted(device="A"), None)
+            machine.phone_edit_entry(_Scripted(entry=entry))
+            machine.phone_sync(keep)
+        machine.phone_delete_entry(_Scripted(entry=machine._phone_entries()[-1]))
+        keys = field_lies.CLIENT_GENERIC["mobile"]
+        for n, key in enumerate(keys[:: max(1, len(keys) // 6)]):
+            machine.server_lies_to_the_phone_in_a_field(key, n % 3)
+        machine.change_password(_Scripted(device="A"), None)
+        machine.phone_sync("server")
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()
@@ -6329,6 +6656,40 @@ def test_sync_state_machine_team_log_lost_grant_to_a_removed_member(loopback_ser
         b = machine.devices["B"].client
         assert not b.set_aside_team_changes() and not b.pending_team_changes(), machine._trace()
         assert not b.pending_team_grants(), machine._trace()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("reseeder", ["A", "B"])
+def test_sync_state_machine_team_log_server_lost_and_reseeded(loopback_server, monkeypatch, reseeder):
+    """Review 10 section 6: the reseed in the machine. A folder shared with
+    the member, B's edit it sent and one it has not, the member's own write;
+    the server's database is lost, a device reseeds it (one that pulled B's
+    sent edit, or B itself), the member rejoins, the other devices take the
+    full resync. Nothing any of them held is lost and every device ends on
+    the one log."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        member = machine._active_members()[0]
+        folder = machine._folders("A")[0]
+        machine._grant("A", member, folder, "write")
+        machine._member_sync(member)
+        machine.member_write(_Scripted(member=member), "add folder")
+        machine._member_sync(member)
+        for _ in range(2):
+            entry = machine._entries("B")[0]
+            machine.edit_entry(_Scripted(device="B", entry=entry))
+            if _ == 0:
+                machine.push(_Scripted(device="B"), None)
+        machine.pull(_Scripted(device="A"), None)
+        machine.track_member_keys()  # an invariant: Hypothesis runs it, a script does not
+        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder=reseeder))
+        machine.track_member_keys()
+        machine._settle(lambda _obj: "server")
+        assert machine._server_log(), machine._trace()
+        assert member in machine._active_members(), machine._trace()
     finally:
         machine.teardown()
 

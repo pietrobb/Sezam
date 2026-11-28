@@ -856,6 +856,11 @@ def server_reseed(server_url: Optional[str]):
             "run 'sezam server reseed' again to retry them."
         )
     click.echo(f"Server reseeded: {result['pushed']} objects pushed.")
+    if result.get("waiting_for_rejoin"):
+        click.echo(
+            f"{len(result['waiting_for_rejoin'])} member(s) of the team log have no account here yet: "
+            "each runs 'sezam server rejoin' on their device; their access goes with your next push."
+        )
 
 
 @server_group.command("rejoin")
