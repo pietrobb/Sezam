@@ -45,11 +45,11 @@ def test_revoke_from_a_device_that_missed_the_grant_rekeys_on_the_granting_one(
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
     assert _bob_envelopes_live(db, bob_id)
 
-    assert revocation.revoke_member(phone, phone_client, bob_id) == 0
+    assert revocation.revoke_member(phone, phone_client, bob_id) == 1  # S6: it pulls the grant first
     assert _status(db, bob_id) == "revoked"
 
     result = revocation.push_with_queued_revocations(laptop, laptop_client)
-    assert result["rekeyed"] == {bob_id: 1}, result
+    assert not result["rekeyed"].get(bob_id), result  # the phone re-keyed it (S6)
     assert not _bob_envelopes_live(db, bob_id)
     assert not revocation.queued_revocations(laptop)
     laptop.lock()

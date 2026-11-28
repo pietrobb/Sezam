@@ -34,7 +34,7 @@ def test_rekey_pulled_while_own_password_change_waits_stays_readable(
     bob_id = invite_bob(url, laptop_client, tmp_path, monkeypatch)
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
 
-    assert revocation.revoke_member(phone, phone_client, bob_id) == 0
+    assert revocation.revoke_member(phone, phone_client, bob_id) == 1  # S6: it pulls the grant first
     phone_client.prepare_key_change()
     phone.change_password(PASSWORD, "phone-pw-sm31!")
     phone_client = _client(phone, url)
@@ -48,7 +48,7 @@ def test_rekey_pulled_while_own_password_change_waits_stays_readable(
     assert phone_client.has_pending_key_change()
 
     result = revocation.push_with_queued_revocations(laptop, laptop_client)
-    assert result["rekeyed"] == {bob_id: 1}, result
+    assert not result["rekeyed"].get(bob_id), result  # the phone re-keyed it (S6)
     phone_client.pull()
     assert "ops-pw" in str(phone.read_entry(entry))
 

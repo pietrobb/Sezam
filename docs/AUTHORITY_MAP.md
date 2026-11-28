@@ -267,7 +267,7 @@ The client side of every route; the team log's records are checked against the l
 | `retry_org_recovery_rewrap` | re-stores the recovery blob (signed by the recovery key) | the team admin in the local team log; the server takes only records the log allows | `POST /api/org-recovery/store` | run by `SyncClient.push` |
 | `retry_set_aside_team_changes` | queues set-aside team changes again | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_team_queue.py |
 | `revoke_share` | deletes a share link | its creator, or an admin on the server (users.is_admin) | `DELETE /api/share/{share_id}` | test_crypto.py |
-| `revoke_user` | revokes an account on the server | an admin on the server (users.is_admin) | `DELETE /api/users/{user_id}` | test_revocation_queue_not_stuck_s4.py |
+| `revoke_user` | revokes an account on the server | an admin on the server (users.is_admin) | `DELETE /api/users/{user_id}` | test_vault.py |
 | `send_handover` | the member.role records and the next admin's envelopes, one atomic request | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | run by `sezam.vault.team_migration:hand_over_admin` |
 | `server_org_recovery_stale` | — | — | — | run by `sezam.cli:change_password` |
 | `set_aside_refused_team_changes` | sets aside a queued change the log no longer takes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.queue_team_grant` |

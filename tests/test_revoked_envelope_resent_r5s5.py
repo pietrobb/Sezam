@@ -33,7 +33,9 @@ def test_server_refuses_a_revoked_members_envelope_after_its_tombstone_is_gone(
     url, db = server
     admin, bob_id, _carol_id = _admin_with_two_members(url, db, tmp_path, monkeypatch)
     client = _client(admin, url)
-    client.revoke_user(bob_id)
+    # S6: a logged member is revoked on the server by a signed member.remove.
+    client.queue_team_changes([("member.remove", {"user_id": bob_id})])
+    client.flush_team_log()
     envelope_id = _bob_envelope(db, bob_id)["id"]
     # What GC of its tombstone left: the envelope is gone from the server.
     db._storage["vault_objects"] = [

@@ -25,6 +25,7 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     app_client,
     mock_db,
 )
+from tests.test_server_spec import team_log_exists  # noqa: F401  (fixture)
 
 
 def _with_known_proof(user_row: dict) -> bytes:
@@ -258,6 +259,7 @@ async def test_owner_who_logged_in_from_a_network_recovers_under_a_wide_attack(
     assert owner_statuses == [200] * 5
 
 
+@pytest.mark.usefixtures("team_log_exists")
 @pytest.mark.asyncio
 async def test_registration_network_skips_the_ration(app_client, mock_db):
     """Run 88: a new account had no network past the ration until its first

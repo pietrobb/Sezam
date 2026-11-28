@@ -32,7 +32,7 @@ def test_rekey_rebase_keeps_an_edit_of_an_entry_moved_under_another_key(
     phone_client.pull()
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
 
-    assert revocation.revoke_member(phone, phone_client, bob_id) == 0
+    assert revocation.revoke_member(phone, phone_client, bob_id) == 1  # S6: it pulls the grant first
     laptop.update_entry(entry, name="vpn-laptop")
     phone.move_entry(entry, sub)
     assert not phone_client.push()["conflicts"]

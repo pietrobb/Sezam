@@ -9,15 +9,12 @@ that could not be sent stays pending and goes with the next push.
 
 from __future__ import annotations
 
-import os
 
 from click.testing import CliRunner
 
-from sezam.vault import pending_states
+from sezam.vault import pending_states, revocation
 from sezam import cli
-from sezam.models import new_ulid
 from sezam.vault.sync_client import SyncClient
-from sezam.vault import outbox
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -43,15 +40,8 @@ def _admin_with_member(url, db, tmp_path, monkeypatch):
     admin_client.approve_user(bob_id)
     bob.lock()
 
-    dek_id = admin.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
-    admin.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (new_ulid(), dek_id, bob_id, admin.db.get_meta("user_id"), os.urandom(72)),
-    )
-    outbox.queue_write(admin.db, folder)
-    assert admin_client.push()["conflicts"] == []
+    # S6: a member gets a key only with the log's access.set.
+    revocation.grant_member(admin, admin_client, bob_id, folder, "read", confirm_fingerprint=lambda _fp: True)
     return admin, bob_id
 
 

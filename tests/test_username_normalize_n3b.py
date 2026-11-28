@@ -26,6 +26,7 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     app_client,
     mock_db,
 )
+from tests.test_server_spec import team_log_exists  # noqa: F401  (fixture)
 from tests.test_username_trim_review_n3 import _Cursor, _register
 from tests.node_support import requires_node
 
@@ -82,6 +83,7 @@ def test_phone_normalizes_like_the_server():
     assert "_usernameEdge" not in dart
 
 
+@pytest.mark.usefixtures("team_log_exists")
 @pytest.mark.asyncio
 async def test_nfd_name_is_the_nfc_account(app_client, mock_db):
     from tests.test_username_trim_review_n3 import _create_admin_user

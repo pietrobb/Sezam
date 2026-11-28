@@ -49,7 +49,10 @@ async def test_the_admin_the_cache_forgot_is_still_the_admin(app_client, mock_db
 async def test_without_a_log_the_cache_decides(app_client, mock_db):
     """NO_LOG: before a genesis there is nothing else to ask (S6 removes it)."""
     team = Team(mock_db)
-    assert (await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))).status_code == 200
+    assert (await app_client.get("/api/users", headers=_auth(team.token[ADMIN]))).status_code == 200
+    assert (await app_client.get("/api/users", headers=_auth(team.token[BOB]))).status_code == 403
+    # S6.1: an invitation needs the log first, whoever the cache names.
+    assert (await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))).status_code == 409
     assert (await app_client.post("/api/users/invite", headers=_auth(team.token[BOB]))).status_code == 403
 
 

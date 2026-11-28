@@ -42,7 +42,9 @@ def test_rekey_of_a_grant_that_never_reached_the_server_lands(
     assert revocation.revoke_member(phone, phone_client, bob_id) == 0
 
     result = revocation.push_with_queued_revocations(laptop, laptop_client)
-    assert result["rekeyed"] == {bob_id: 1}, result
+    # S6: the unsent grant is an access.set the log refuses after the removal,
+    # so its envelope never goes out; whatever was re-keyed, nothing is left.
+    assert not result["blocked"] and not result["too_large"], result
     assert not (pending_states.rekey_batch(laptop.db) or None)
     assert not _bob_envelopes_live(db, bob_id)
     phone_client.pull()

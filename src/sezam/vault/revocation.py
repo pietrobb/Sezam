@@ -645,6 +645,14 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
     Without a server only the local re-key runs. Returns the folders re-keyed.
     """
     if client is not None:
+        # S6: another device of an admin may have granted the member a folder
+        # since this one pulled. Decided on a stale log, the removal went out
+        # as a bare revocation the server refuses for a logged member; and
+        # without the envelopes the re-key cannot withdraw them (SM23). An
+        # envelope of this account's to a member already removed that the
+        # pull refused is queued for its re-key, which withdraws it (R16-N8).
+        client.pull()
+        queue_revoked_holders(vault, client)
         team = local_team_state(vault.db)
         member = team.members.get(user_id) if team is not None else None
         if member is not None and member.active:

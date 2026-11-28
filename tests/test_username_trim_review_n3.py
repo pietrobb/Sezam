@@ -27,6 +27,7 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     app_client,
     mock_db,
 )
+from tests.test_server_spec import team_log_exists  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
 ADMIN_ID = "ADMIN000000000000000000001"
@@ -53,6 +54,7 @@ async def _register(client, username: str):
 # ── server ──
 
 
+@pytest.mark.usefixtures("team_log_exists")
 @pytest.mark.asyncio
 async def test_padded_name_registers_the_trimmed_account_once(app_client, mock_db):
     _create_admin_user(mock_db._storage)

@@ -210,7 +210,7 @@ SYNC: dict[str, Op] = {
     "revoke_share": Op("deletes a share link", "its creator, or " + SERVER_ADMIN, ("DELETE /api/share/{share_id}",),
                        ("/api/share/",), ("tests/test_crypto.py",)),
     "revoke_user": Op("revokes an account on the server", SERVER_ADMIN, ("DELETE /api/users/{user_id}",),
-                      ("/api/users/",), ("tests/test_revocation_queue_not_stuck_s4.py",)),
+                      ("/api/users/",), ("tests/test_vault.py",)),
     "server_org_recovery_stale": read(part_of=("sezam.cli:change_password",), calls=("/api/org-recovery/status",)),
     "set_aside_refused_team_changes": local("sets aside a queued change the log no longer takes",
                                             part_of=("SyncClient.queue_team_grant",)),
