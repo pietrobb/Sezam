@@ -68,6 +68,17 @@ dev = [
     "pydantic==2.12.5",
 ]
 
+# The build tools of this repository's own two packages ([build-system] here
+# and in core/py), locked with their hashes like everything else: CI installs
+# them from uv.lock and builds both without build isolation, so pip fetches
+# nothing unhashed (review 10 section 5, capability run 728).
+[dependency-groups]
+build = [
+    "maturin==1.16.0",
+    "setuptools==83.0.0",
+    "setuptools-scm==10.2.1",
+]
+
 [project.scripts]
 sezam = "sezam.cli:main"
 sezam-gui = "sezam.gui.app:run_gui"

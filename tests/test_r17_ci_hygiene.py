@@ -83,12 +83,28 @@ def test_python_packages_come_from_the_lock_with_hashes():
             if "--require-hashes" in run:
                 assert "-r " in run, run
                 continue
-            # Only this repository's own packages, without their dependencies.
+            # Only this repository's own packages, without their dependencies,
+            # and with the build tools the locked install put there: build
+            # isolation would fetch maturin and setuptools unhashed (run 728).
             assert "--no-deps" in run, f"{path.name}: {run}"
+            assert "--no-build-isolation" in run, f"{path.name}: {run}"
             targets = [t for t in run.split("pip install", 1)[1].split() if not t.startswith("-")]
             assert targets and all(t in ("./core/py", ".") for t in targets), run
     exports = [r for r in _runs(TESTS) if r.startswith("uv export")]
-    assert exports and all("--locked" in r for r in exports)
+    assert exports and all("--locked" in r and "--group build" in r for r in exports)
+
+
+def test_the_build_tools_are_the_locked_ones():
+    """What [build-system] asks for is exactly what the build group locks."""
+    import tomllib
+
+    group = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["dependency-groups"]["build"]
+    lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
+    for project in (ROOT / "pyproject.toml", ROOT / "core" / "py" / "pyproject.toml"):
+        for req in tomllib.loads(project.read_text(encoding="utf-8"))["build-system"]["requires"]:
+            assert re.fullmatch(r"[\w.-]+==[\w.]+", req) and req in group, f"{project}: {req}"
+            name, version = req.split("==")
+            assert f'name = "{name}"\nversion = "{version}"' in lock, req
 
 
 def test_the_phone_packages_come_from_its_lock():

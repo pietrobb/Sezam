@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.15,<2"]
+requires = ["maturin==1.16.0"]  # the same as the build group of ../../pyproject.toml
 build-backend = "maturin"
 
 [project]

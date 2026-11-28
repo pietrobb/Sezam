@@ -43,10 +43,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.24"
-      - run: uv export --locked --no-emit-project --no-emit-package sezam-sync-core --extra dev --extra import -o requirements-ci.txt
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev --extra import -o requirements-ci.txt
       - run: python -m pip install --require-hashes -r requirements-ci.txt
-      - run: python -m pip install --no-deps ./core/py
-      - run: python -m pip install --no-deps -e .
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - name: commit messages and red lines
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
@@ -110,10 +110,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.24"
-      - run: uv export --locked --no-emit-project --no-emit-package sezam-sync-core --extra dev --extra import --extra gui --extra qt-test --extra audit -o requirements-ci.txt
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev --extra import --extra gui --extra qt-test --extra audit -o requirements-ci.txt
       - run: python -m pip install --require-hashes -r requirements-ci.txt
-      - run: python -m pip install --no-deps ./core/py
-      - run: python -m pip install --no-deps -e .
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: python -m pip_audit --require-hashes --disable-pip -r requirements-ci.txt
       - run: python -m ruff check
       # Syntax of every first-party web script (vendored bundles excluded).
@@ -152,10 +152,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.24"
-      - run: uv export --locked --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
       - run: python -m pip install --require-hashes -r requirements-ci.txt
-      - run: python -m pip install --no-deps ./core/py
-      - run: python -m pip install --no-deps -e .
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: python -m pytest -q -rs tests/test_review7_terminate_remote_openssh.py tests/test_ai_s3b_host_setup.py
 
   # R17-N2: c02cc47's image never booted (a copied core file imported a name
@@ -201,10 +201,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.24"
-      - run: uv export --locked --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
       - run: python -m pip install --require-hashes -r requirements-ci.txt
-      - run: python -m pip install --no-deps ./core/py
-      - run: python -m pip install --no-deps -e .
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       # A failure prints @reproduce_failure('<version>', b'<blob>'); the log is
       # kept, and the blob goes into tests/property_seeds.txt (every push
       # replays it from then on).
@@ -240,10 +240,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.24"
-      - run: uv export --locked --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
       - run: python -m pip install --require-hashes -r requirements-ci.txt
-      - run: python -m pip install --no-deps ./core/py
-      - run: python -m pip install --no-deps -e .
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: python scripts/mutants.py --here
 
   # Review 10 section 7 point 5: a subset of them on every pull request.
@@ -262,10 +262,10 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.9.24"
-      - run: uv export --locked --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
       - run: python -m pip install --require-hashes -r requirements-ci.txt
-      - run: python -m pip install --no-deps ./core/py
-      - run: python -m pip install --no-deps -e .
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: python scripts/mutants.py --here --pr
 
   # The shared sync core (docs/SYNC_SINGLE_SOURCE.md point 4b).
