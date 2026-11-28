@@ -328,7 +328,10 @@ def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True):
     else:
         command = [sys.executable, "-m", "pytest", "-q", *(["-x"] if first_failure else []),
                    "-p", "no:cacheprovider", *tests]
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(work / "src"), str(work)]))
+    # The tree's own code first; then the caller's path (a core binding built
+    # outside site-packages).
+    paths = [str(work / "src"), str(work), *filter(None, [os.environ.get("PYTHONPATH")])]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
     return subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
 
 
