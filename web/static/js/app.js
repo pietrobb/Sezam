@@ -5764,6 +5764,10 @@ async function retryAllWebDirtyObjects() {
     // (head of line: the first conflict ended the Retry, as the desktop's
     // push never did).
     const conflicted = new Map();
+    // Capability review 725: so is a write the log still refuses after the
+    // re-pull (the account lost the folder offline); the server refuses that
+    // one write of the desktop's push, not the rest.
+    const refusedByLog = new Map();
     for (;;) {  // at most twice: the second pass runs on a pull
         waiting = [];
         waitingForLog = [];
@@ -5771,7 +5775,8 @@ async function retryAllWebDirtyObjects() {
         let refusedByLastPull = false;
         const pending = webPushOrder(Object.values(state.outbox));
         for (const object of pending) {
-            if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)) continue;
+            if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)
+                || refusedByLog.has(object.id)) continue;
             const resealed = await resealUnderFolderSuccessor(object, object.version, context);
             if (['dek', 'dek_archive'].includes(object.object_type)) context = {};  // the keys may change
             if (!resealed) {
@@ -5795,7 +5800,11 @@ async function retryAllWebDirtyObjects() {
                 // pull (a folder waiting for a re-key another device has made
                 // since). The server's log decides, as the desktop's push reads
                 // it again: pulled, the write is resealed under the new key.
-                if (!err.teamLogRefused || pulled) throw err;
+                if (!err.teamLogRefused) throw err;
+                if (pulled) {
+                    refusedByLog.set(object.id, `${object.id}: ${err.message}`);
+                    continue;
+                }
                 refusedByLastPull = true;
                 break;
             }
@@ -5806,7 +5815,7 @@ async function retryAllWebDirtyObjects() {
         oversized = oversizedQueuedObjects();
     }
     await pullAndBuildTree();
-    problems.push(...conflicted.values());
+    problems.push(...conflicted.values(), ...refusedByLog.values());
     if (waiting.length) {
         problems.push(t('sync.queued_waits_for_key', { count: waiting.length, ids: waiting.join(', ') }));
     }
