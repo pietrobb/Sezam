@@ -168,6 +168,45 @@ def test_the_red_sha_is_the_parent(repo):
 
 
 @needs_git
+def test_loosening_the_oracle_names_the_invariant_and_a_mutant(repo):
+    """Review 10 section 8.5: a commit that only loosened the state machine's
+    oracle went through like any other."""
+    oracle = repo / "tests" / "test_sync_state_machine.py"
+    oracle.write_text("def check(x):\n    assert x > 0\n    assert x < 9\n")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "oracle")
+    base = _head(repo)
+    oracle.write_text("def check(x):\n    assert x > 0\n")
+    red = f"Red on {base[:9]}: python -m pytest -q tests/test_sync_state_machine.py"
+    assert _commit(repo, _message(red=red)).returncode == 0
+    problems = cd.check_range(base, _head(repo), repo, verify=False, timeout=120)
+    assert len(problems) == 1 and "Oracle narrowed: INV-" in problems[0], problems
+
+    _git(repo, "reset", "-q", "--soft", base)
+    note = "Oracle narrowed: INV-6 a write after a re-key may wait\n"
+    assert _commit(repo, _message(red=note + red)).returncode == 0
+    problems = cd.check_range(base, _head(repo), repo, verify=False, timeout=120)
+    assert len(problems) == 1 and "without 'Mutant:" in problems[0], problems
+
+    _git(repo, "reset", "-q", "--soft", base)
+    assert _commit(repo, _message(red=note + "Mutant: O99\n" + red)).returncode == 0
+    problems = cd.check_range(base, _head(repo), repo, verify=False, timeout=120)
+    assert len(problems) == 1 and "O99 is not in scripts/mutants.py" in problems[0], problems
+
+    _git(repo, "reset", "-q", "--soft", base)
+    (repo / "scripts" / "mutants.py").write_text('MUTANTS = (Mutant(\n    "O99", "open", "src/x.py",),)\n')
+    _git(repo, "add", "scripts")
+    assert _commit(repo, _message(red=note + "Mutant: O99\n" + red)).returncode == 0
+    assert cd.check_range(base, _head(repo), repo, verify=False, timeout=120) == []
+
+    oracle.write_text("def check(x):\n    assert x > 0\n    assert x < 9  # tighter elsewhere\n    assert x != 4\n")
+    tightened = _head(repo)
+    assert _commit(repo, _message(red=f"Red on {tightened[:9]}: python -m pytest -q tests/test_sync_state_machine.py")
+                   ).returncode == 0
+    assert cd.check_range(tightened, _head(repo), repo, verify=False, timeout=120) == []
+
+
+@needs_git
 def test_a_red_line_of_a_core_change_runs_on_the_core_before_it(repo):
     """R15 #428 (43dc4cb): CI installs the head's sync core, so a fix in core/
     ran its red line on the fixed core and passed on the commit before. A
