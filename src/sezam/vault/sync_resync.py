@@ -237,19 +237,27 @@ class ResyncMixin:
         )
         return keep
 
-    def _own_writes_on_retired_keys(self, objects: list[dict], refused: set[str]) -> set[str]:
-        """Refused server copies that are this device's own write as it sent
-        it, sealed with a team key the log has since replaced.
+    def _writes_to_reseal_on_retired_keys(self, objects: list[dict], refused: set[str]) -> set[str]:
+        """Refused server copies sealed with a team key the log has since
+        replaced that this device seals again: its own write as it sent it,
+        or, holding the folder's current key, a write by an account the log
+        still lets write there.
 
         R16-N21 (stateful TeamLogMachine@37/@38): the write landed before
         another device's re-key of its folder, which did not hold it. Every
         client refuses such a copy ('sealed with an old key generation'), so
         the snapshot dropped it here too and nobody ever sealed it again: lost
         to the team and open to the removed member. Taken as it is, the re-seal
-        after the resync sends it one version up under the current key (SM28).
+        after the pull sends it one version up under the current key (SM28).
+
+        Capability run 134 under S6 (every organisation has a log): the writer
+        can lose its record of the write (a web tab signed in again, a device
+        never used again); the folder's owner then refused the copy too and
+        could not finish the re-key for it. A removed member's copy stays
+        refused: the log no longer lets them write.
         """
         from .. import teamlog
-        from .sync_writers import _sealing_dek_id
+        from .sync_writers import IGNORED_WRITES_META, REFUSED_COPIES_META, _sealing_dek_id
 
         team = self.team_state()
         if team is None or not refused:
@@ -258,18 +266,33 @@ class ResyncMixin:
             row["object_id"]: (row["version"], row["payload_hash"])
             for row in self._db.fetchall("SELECT object_id, version, payload_hash FROM object_sent_version")
         }
+        held = {row["id"] for row in self._db.fetchall("SELECT id FROM deks")}
         taken = set()
         for obj in objects:
             if (
                 obj["id"] not in refused or obj.get("object_type") not in ("node", "entry")
-                or obj.get("is_deleted") or self._signer_id(obj) != self._user_id
-                or sent.get(obj["id"]) != (int(obj.get("version") or 0), obj.get("payload_hash"))
+                or obj.get("is_deleted")
             ):
                 continue
             dek_id = _sealing_dek_id(obj)
             found = team.dek_index.get(dek_id) if dek_id else None
-            if found is not None and teamlog.key_generation(team, found[0], dek_id)[0] != "current":
+            if found is None or teamlog.key_generation(team, found[0], dek_id)[0] == "current":
+                continue
+            signer = self._signer_id(obj)
+            own = signer == self._user_id and sent.get(obj["id"]) == (
+                int(obj.get("version") or 0), obj.get("payload_hash")
+            )
+            finished_here = (
+                signer is not None and dek_id in held
+                and teamlog.current_key(team, found[0]) in held
+                and teamlog.may_write(team, found[0], signer)
+            )
+            if own or finished_here:
                 taken.add(obj["id"])
+        if taken:
+            for key in (IGNORED_WRITES_META, REFUSED_COPIES_META):
+                kept = dict(self._db.get_meta_json(key) or {})
+                self._db.set_meta_json(key, {k: v for k, v in kept.items() if k not in taken})
         return taken
 
     def _rebind_nodes_of_pruned_deks(self) -> None:
@@ -566,7 +589,7 @@ class ResyncMixin:
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             unauthorized = self._unauthorized_writes(objects, full=True)
-            unauthorized -= self._own_writes_on_retired_keys(objects, unauthorized)
+            unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
             # Capability run 174: a copy applied before this check (an older
             # client) goes as well, not only the server's.
             for obj_id in unauthorized:

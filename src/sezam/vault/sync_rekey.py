@@ -1009,8 +1009,10 @@ class RekeyMixin:
         # references unknown DEK'), so sent it would wait forever.
         def drop_unsent(env_id: str) -> None:
             if outbox.is_pending(self._db, outbox.ENVELOPE, env_id):
-                # The outbox row goes with it (schema trigger).
+                # The outbox row goes with it (schema trigger); its grant's
+                # queued log records too (not a trigger: a kept grant moves).
                 self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env_id,))
+                outbox.sent(self._db, outbox.TEAM_GRANT, env_id)
 
         candidates = []
         settled = []
@@ -1062,18 +1064,30 @@ class RekeyMixin:
                 ):
                     drop_unsent(env["id"])
                     continue
+                new_id = new_ulid()
                 self._db.execute(
                     "INSERT INTO access_envelopes "
                     "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (
-                        new_ulid(), current, env["user_id"], self._user_id, env["access_level"],
+                        new_id, current, env["user_id"], self._user_id, env["access_level"],
                         create_envelope(
                             self._dek_mgr.unlock_dek(current), own_sk, bytes(key_row["encryption_pk"])
                         ),
                     ),
                 )
+                grant = outbox.body(self._db, outbox.TEAM_GRANT, env["id"])
                 drop_unsent(env["id"])
+                if grant is not None:
+                    # A grant still waiting with its log records (S6: every
+                    # grant) stays one on the new key: its access.set goes in
+                    # the new envelope's atomic request. Sent bare, the server
+                    # refused it ('team log gives this account no access') and
+                    # the member never got the folder. A first folder.key of
+                    # the retired key has no place after the re-key's.
+                    kept = [change for change in grant if change[0] != "folder.key"]
+                    if kept:
+                        outbox.put(self._db, outbox.TEAM_GRANT, kept, new_id)
                 # Envelopes are pushed with their folder.
                 outbox.queue_writes(
                     self._db, "nodes", "id = (SELECT node_id FROM deks WHERE id = ?)", (current,)

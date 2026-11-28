@@ -266,6 +266,7 @@ class PullMixin:
             self._new_unbound_dek_ids: set[str] = set()
             objects = self._with_held_back_writes(objects)
             unauthorized = self._unauthorized_writes(objects)
+            unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
             served = 0  # applied from what the server sent now, not re-judged here
             for obj in self._order_pulled_objects(objects):
                 if obj["id"] in unauthorized and obj.get("object_type") in ("node", "entry"):
