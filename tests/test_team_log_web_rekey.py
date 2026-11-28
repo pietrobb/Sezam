@@ -696,17 +696,22 @@ def test_web_invitation_uses_verified_local_genesis_not_server_response():
         ensureSodium = async () => sodium;
         let link = null;
         showInviteModal = (_token, value) => { link = value; };
-        alert = message => { throw new Error(message); };
-        apiFetch = async () => ({ invitation_token: 'a&b', genesis_hash: 'f'.repeat(64) });
+        let refused = null, issued = 0;
+        t = (key, args) => args?.error || key;
+        alert = message => { refused = message; };
+        apiFetch = async () => { issued += 1; return { invitation_token: 'a&b', genesis_hash: 'f'.repeat(64) }; };
         const want = state.teamLog.team.genesisHash;
         await handleInviteUser();
         const anchored = link;
+        link = null;
         state.teamLog = null;
         await handleInviteUser();
-        return { anchored, legacy: link, want };
+        return { anchored, without_log: link, refused, issued, want };
     })()""", Log().genesis())
     assert result["anchored"] == f"https://sync.invalid/?invite=a%26b#g={result['want']}"
-    assert result["legacy"] == "https://sync.invalid/?invite=a%26b"
+    # ROOT_CAUSE_PLAN S6: without a team log there is no invitation (no link without #g).
+    assert result["without_log"] is None and result["issued"] == 1
+    assert result["refused"] == "team.log_required"
 
 
 def test_web_invitation_refuses_unconfirmed_log_before_issuing_token():

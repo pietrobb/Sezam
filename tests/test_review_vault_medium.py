@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import base64
 import hashlib
 import os
@@ -49,6 +51,10 @@ class _MetaDB:
 
     def set_meta(self, key, value):
         self._meta[key] = value
+
+    def get_meta_json(self, key):
+        value = self._meta.get(key)
+        return None if value is None else json.loads(value)
 
     def fetchall(self, *a, **k):
         return []

@@ -644,6 +644,13 @@ class RekeyMixin:
                     "WHERE dek_id = ? AND created_by = ? ORDER BY id",
                     (new_dek_id, self._user_id),
                 ):
+                    if outbox.body(self._db, outbox.TEAM_GRANT, row["id"]) is not None:
+                        # R17 #500: a grant made under the new key while the
+                        # re-key waited is not in the batch; its access.set is
+                        # queued with it (_push_team_grants, after the batch).
+                        # Taken for a stale batch envelope it was deleted and
+                        # the grant, reported done, never reached the member.
+                        continue
                     target = want.get(row["user_id"])
                     current = False
                     if target is not None and target[1] == row["access_level"] and row["user_id"] not in have:

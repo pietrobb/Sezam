@@ -18,8 +18,7 @@ import struct
 
 from sezam import cli
 from sezam.crypto.aead import parse_envelope
-from sezam.crypto.envelope_crypto import create_envelope
-from sezam.models import bytes_to_ulid, new_ulid
+from sezam.models import bytes_to_ulid
 from tests.test_cross_client_password_change import _web, _web_login
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -29,7 +28,6 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 from tests.test_review_web import pytestmark  # noqa: F401
-from sezam.vault import outbox
 
 PERSONAL_FOLDERS = ("Private", "Deep", "Deeper")
 PERSONAL_ENTRIES = {"p-top": "Private", "p-deep": "Deep", "p-deeper": "Deeper"}
@@ -52,22 +50,14 @@ def _encryption_pk(db, user_id: str) -> bytes:
 
 
 def _share_folder_with(admin, db, url: str, folder_id: str, member_id: str) -> str:
-    """The admin's desktop gives the member the folder's DEK in a real
-    crypto_box access envelope (no desktop UI makes one yet, idea #7)."""
-    dek_id, dek = admin.dek_mgr.get_dek_for_node(folder_id)
-    admin.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (
-            new_ulid(), dek_id, member_id, admin.db.get_meta("user_id"),
-            create_envelope(
-                dek, admin.keypair.to_nacl_private_key().encode(), _encryption_pk(db, member_id)
-            ),
-        ),
-    )
-    outbox.queue_write(admin.db, folder_id)
-    assert _client(admin, url).push()["conflicts"] == []
+    """The admin's desktop shares the folder with the member: a real access
+    envelope with its access.set (ROOT_CAUSE_PLAN S6: the invitation founded
+    the team log, so no envelope goes without one)."""
+    from sezam.vault import revocation
+
+    dek_id, _dek = admin.dek_mgr.get_dek_for_node(folder_id)
+    revocation.grant_member(admin, _client(admin, url), member_id, folder_id, "read",
+                            confirm_fingerprint=lambda _fp: True)
     assert any(
         o["object_type"] == "envelope" and o.get("target_user_id") == member_id
         and o["parent_ref"] == dek_id and not o["is_deleted"]
@@ -146,8 +136,11 @@ def test_personal_branch_on_web_stays_private_to_members_and_admins(
         by_name[n]["id"] for n in PERSONAL_ENTRIES
     }
 
-    # An admin is no different: the flag grants no key.
-    _user(db, bob_id)["is_admin"] = 1
+    # An admin is no different: the role grants no key (INV-1: the team log
+    # names the admin; the server's flag follows it).
+    admin_client.append_team_log([("member.role", {"user_id": bob_id, "role": "admin"}),
+                                  ("member.role", {"user_id": admin_id, "role": "member"})])
+    assert _user(db, bob_id)["is_admin"]
     as_admin = _web_login(url, "bob", PASSWORD, {})
     assert as_admin["error"] is None, as_admin
     assert _readable(as_admin) == _readable(member)

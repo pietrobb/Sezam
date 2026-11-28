@@ -3994,11 +3994,12 @@ async function handleInviteUser() {
     try {
         const _sodium = await ensureSodium();
         if (state.teamLogRefusal) throw state.teamLogRefusal;
-        // ROOT_CAUSE_PLAN S6: no member joins an organisation without a team log.
-        if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
-        if (!webTeamLogTrusted(_sodium)) {
+        if ((state.teamLog || state.confirmedTeamGenesis) && !webTeamLogTrusted(_sodium)) {
             throw teamLogRefusedError('the founder is not confirmed on this device');
         }
+        // ROOT_CAUSE_PLAN S6: no member joins an organisation without a team log
+        // (checked after the trust, as the desktop's create_invitation).
+        if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
         const genesis = state.teamLog.team.genesisHash;
         const resp = await apiFetch('/api/users/invite', { method: 'POST' });
         const token = resp.invitation_token || resp.token;
