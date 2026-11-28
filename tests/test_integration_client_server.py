@@ -840,12 +840,17 @@ def test_new_device_adopts_its_own_root_among_several_accounts(server, tmp_path,
     bob = _vault(tmp_path / "bob", "bob")
     bob.create_node("Mine")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     admin_client.approve_user(bob_id)
-    # A second admin (no API for it: the operator sets the flag).
-    next(u for u in db._storage["users"] if u["id"] == bob_id)["is_admin"] = 1
+    # Bob made admin: S6 (INV-1), by the team log (one admin: a handover),
+    # not a server flag.
+    admin_client.append_team_log([("member.add", {
+        "user_id": bob_id, "signing_pk": bytes(bob.keypair.signing_pk).hex(),
+        "encryption_pk": bytes(bob.keypair.encryption_pk).hex(), "role": "member",
+    }), ("member.role", {"user_id": bob_id, "role": "admin"}),
+        ("member.role", {"user_id": admin.db.get_meta("user_id"), "role": "member"})])
     bob_client = _client(bob, url)
     bob_client.pull()
     assert bob_client.push()["conflicts"] == []
@@ -877,7 +882,7 @@ def test_team_member_completes_the_epoch_push_of_a_password_change(
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     admin_client.approve_user(bob_id)
@@ -911,7 +916,7 @@ def test_invited_user_cannot_sync_until_admin_approves(server, tmp_path, monkeyp
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     pending = SyncClient(bob.db, url, bob.keypair, bob_id)

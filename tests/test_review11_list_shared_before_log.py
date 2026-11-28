@@ -15,6 +15,11 @@ from sezam.vault import revocation, team_migration
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _ops
+import pytest
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def _list(vault, monkeypatch) -> str:

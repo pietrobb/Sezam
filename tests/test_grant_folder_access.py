@@ -17,7 +17,7 @@ from click.testing import CliRunner
 
 from sezam import cli
 from sezam.vault.revocation import grant_member
-from sezam.vault.sync_client import SyncClient, TofuKeyChangeError
+from sezam.vault.sync_client import SyncClient
 from tests.test_cross_client_password_change import _web_login
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -63,7 +63,7 @@ def team(server, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     bob.lock()
@@ -125,8 +125,10 @@ def test_grant_refuses_private_keys_and_a_swapped_member_key(team):
 
     grant_member(admin, admin_client, bob_id, folders["Ops"], "write", confirm_fingerprint=_yes)
     assert [e["access_level"] for e in _envelopes(db, bob_id)] == ["write"]
-    with pytest.raises(ValueError, match="already has write access"):
-        grant_member(admin, admin_client, bob_id, folders["Ops"], "read", confirm_fingerprint=_yes)
+    # S6: every grant is in the team log, where a lower level is a downgrade
+    # (R16-N6) the re-key seals at 'read', not an error.
+    grant_member(admin, admin_client, bob_id, folders["Ops"], "read", confirm_fingerprint=_yes)
+    assert admin_client.team_state().access[folders["Ops"]][bob_id] == "read"
 
     # The server swaps the member's encryption key: the pinned key wins and
     # no DEK is sealed for the new one.
@@ -134,13 +136,12 @@ def test_grant_refuses_private_keys_and_a_swapped_member_key(team):
     user["encryption_pk"] = bytes(32).hex() if isinstance(user["encryption_pk"], str) else bytes(32)
     fresh = SyncClient(admin.db, url, admin.keypair, admin.db.get_meta("user_id"))
     fresh.set_dek_manager(admin.dek_mgr)
-    with pytest.raises(TofuKeyChangeError):
-        grant_member(admin, fresh, bob_id, folders["HR"], confirm_fingerprint=_yes)
-    assert admin.db.fetchall(
-        "SELECT 1 FROM access_envelopes WHERE user_id = ? AND dek_id = ?",
-        (bob_id, admin.dek_mgr.get_dek_for_node(folders["HR"])[0]),
-    ) == []
-    assert len(_envelopes(db, bob_id)) == 1
+    # S6: the member's key comes from the team log, never from /api/users.
+    logged = fresh.team_state().members[bob_id].encryption_pk
+    assert logged != bytes(32).hex()
+    grant_member(admin, fresh, bob_id, folders["HR"], confirm_fingerprint=_yes)
+    assert fresh.team_state().members[bob_id].encryption_pk == logged
+    assert len(_envelopes(db, bob_id)) == 2
 
 
 def test_cli_grant_access_survives_an_offline_push(team, monkeypatch):

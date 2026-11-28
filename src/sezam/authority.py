@@ -212,7 +212,7 @@ SYNC: dict[str, Op] = {
     "revoke_share": Op("deletes a share link", "its creator, or " + SERVER_ADMIN, ("DELETE /api/share/{share_id}",),
                        ("/api/share/",), ("tests/test_crypto.py",)),
     "revoke_user": Op("revokes an account on the server", SERVER_ADMIN, ("DELETE /api/users/{user_id}",),
-                      ("/api/users/",), ("tests/test_revoke_second_member_8b.py",)),
+                      ("/api/users/",), ("tests/test_revocation_queue_not_stuck_s4.py",)),
     "server_org_recovery_stale": read(part_of=("sezam.cli:change_password",), calls=("/api/org-recovery/status",)),
     "set_aside_refused_team_changes": local("sets aside a queued change the log no longer takes",
                                             part_of=("SyncClient.queue_team_grant",)),
@@ -263,6 +263,9 @@ FUNCTIONS: dict[str, Op] = {
     "onboarding:finish_bootstrap_upload": Op("the new account's key material, uploaded once", ACCOUNT,
                                              ("PUT /api/me/keypair",), part_of=("sezam.cli:connect",)),
     "onboarding:keypair_upload_body": read("tests/test_password_nfc_review_m8.py"),
+    "onboarding:parse_invitation": read("tests/test_s6_members_need_team_log.py"),
+    "onboarding:pin_invited_genesis": local("pins the genesis the admin's invitation link names (#g=)",
+                                            "tests/test_s6_members_need_team_log.py"),
     "oplock:exclusive": read("tests/test_review6_vault_oplock.py", note="the vault's operation lock"),
     "org_recovery_server:register_while_password_known": Op(
         "the recovery blob on the server", SERVER_ADMIN + ", with the password", ("POST /api/org-recovery/store",),

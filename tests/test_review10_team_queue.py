@@ -35,7 +35,7 @@ def _registered_not_approved(url, admin_client, tmp_path, monkeypatch):
     invitation = admin_client.create_invitation()
     dave = _vault(tmp_path / "dave", "dave")
     cli._server_register_and_upload(
-        url, dave, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, dave, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     return dave
 

@@ -83,7 +83,7 @@ def grant_member(
     """
     team = local_team_state(vault.db)
     if team is not None:
-        return _grant_in_team_log(vault, client, team, user_id, node_id, access_level)
+        return _grant_in_team_log(vault, client, team, user_id, node_id, access_level, confirm_fingerprint)
     member = next((u for u in client.list_users() if u.get("id") == user_id), None)
     if member is None or member.get("status") != "active":
         raise ValueError("Only an approved member can be given access to a folder")
@@ -127,15 +127,37 @@ def _push_grant(vault: Vault, client: SyncClient, envelope_id: str) -> str:
     return envelope_id
 
 
+def _add_to_team_log(
+    vault: Vault, client: SyncClient, user_id: str, confirm_fingerprint: Optional[Callable[[str], bool]],
+) -> None:
+    from .team_migration import _member_keys, add_member
+
+    if not any(u.get("id") == user_id and u.get("status") == "active" for u in client.list_users()):
+        raise ValueError("Only an approved member can be given access to a folder")
+    pinned_before = vault.db.fetchone("SELECT 1 FROM known_keys WHERE user_id = ?", (user_id,)) is not None
+    _, _, fingerprint = _member_keys(vault, client, user_id)
+    confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+    if confirmed.get(user_id) != fingerprint and (
+        confirm_fingerprint is None or not confirm_fingerprint(fingerprint)
+    ):
+        if not pinned_before:
+            client.unpin_member_key(user_id)  # as for a grant before the log (review 7c10379)
+        raise MemberKeyUnconfirmed(user_id, fingerprint)
+    add_member(vault, client, user_id, lambda fp: fp == fingerprint)
+
+
 def _grant_in_team_log(
     vault: Vault, client: SyncClient, team, user_id: str, node_id: str, access_level: str,
+    confirm_fingerprint: Optional[Callable[[str], bool]] = None,
 ) -> str:
     """A grant once the organisation has a team log (docs/DESIGN_TEAM_LOG.md §4.3.1).
 
     The member and their key come from the log (an admin added them with a
     confirmed fingerprint), never from /api/users; the access is an
     ``access.set`` record that lands before the envelope, the first grant of a
-    folder also records its key (``folder.key`` gen 0).
+    folder also records its key (``folder.key`` gen 0). An approved account
+    the log never named is added first (ROOT_CAUSE_PLAN S6): its fingerprint
+    is confirmed as for 'sezam team-log add-member', or MemberKeyUnconfirmed.
     """
     from .. import teamlog
 
@@ -150,6 +172,11 @@ def _grant_in_team_log(
     # reported as "goes with the next push", it then never reached the member.
     projected = projected_team_state(vault.db, vault.db.get_meta("user_id"))
     member = projected.members.get(user_id)
+    if member is None and user_id not in queued_for_removal(vault.db):
+        _add_to_team_log(vault, client, user_id, confirm_fingerprint)
+        team = local_team_state(vault.db)
+        projected = projected_team_state(vault.db, vault.db.get_meta("user_id"))
+        member = projected.members.get(user_id)
     if member is None or not member.active:
         if user_id in queued_for_removal(vault.db):
             raise ValueError("This member is queued for removal and gets no new key")

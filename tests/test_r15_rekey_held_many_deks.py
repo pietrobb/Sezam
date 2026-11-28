@@ -37,7 +37,7 @@ def _admin_with_member_on(url, tmp_path, monkeypatch, folders: int):
     member = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
         url, member, PASSWORD, is_bootstrap=False,
-        invitation_token=invitation["invitation_token"],
+        invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
     )
     bob_id = member.db.get_meta("user_id")
     client.approve_user(bob_id)

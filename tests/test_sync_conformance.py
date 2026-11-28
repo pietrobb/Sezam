@@ -477,7 +477,7 @@ class Member(Desktop):
         cli._poll_for_approval = lambda *a, **k: None
         try:
             cli._server_register_and_upload(
-                url, self.vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
+                url, self.vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
             )
         finally:
             cli._poll_for_approval = poll

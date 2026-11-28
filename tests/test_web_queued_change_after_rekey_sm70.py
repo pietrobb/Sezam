@@ -43,7 +43,7 @@ def _member(url, tmp_path, laptop, desk) -> str:
     cli._poll_for_approval = lambda *a, **k: None
     try:
         cli._server_register_and_upload(
-            url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"],
+            url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
         )
     finally:
         cli._poll_for_approval = poll

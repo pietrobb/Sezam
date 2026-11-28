@@ -3994,15 +3994,17 @@ async function handleInviteUser() {
     try {
         const _sodium = await ensureSodium();
         if (state.teamLogRefusal) throw state.teamLogRefusal;
-        if ((state.teamLog || state.confirmedTeamGenesis) && !webTeamLogTrusted(_sodium)) {
+        // ROOT_CAUSE_PLAN S6: no member joins an organisation without a team log.
+        if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
+        if (!webTeamLogTrusted(_sodium)) {
             throw teamLogRefusedError('the founder is not confirmed on this device');
         }
-        const genesis = state.teamLog?.team.genesisHash || null;
+        const genesis = state.teamLog.team.genesisHash;
         const resp = await apiFetch('/api/users/invite', { method: 'POST' });
         const token = resp.invitation_token || resp.token;
         if (!token) throw new Error('No invitation token returned');
         const inviteLink = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(token)}` +
-            (genesis ? `#g=${genesis}` : '');
+            `#g=${genesis}`;
         showInviteModal(token, inviteLink);
     } catch (err) {
         alert(t('admin.invitation_failed', { error: err.message || err }));
@@ -4011,6 +4013,7 @@ async function handleInviteUser() {
 
 async function handleApproveUser(userId) {
     try {
+        if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
         await apiFetch(`/api/users/${userId}/approve`, { method: 'PATCH' });
         // Refresh user list
         const users = await apiFetch('/api/users');

@@ -336,13 +336,33 @@ class SyncClient(
         return self._request("GET", "/api/users", auth=True)
 
     def create_invitation(self) -> dict:
-        """Create an invitation anchored only by this device's trusted log."""
+        """Create an invitation anchored only by this device's trusted log.
+
+        ROOT_CAUSE_PLAN S6 (INV-1): no member joins an organisation without a
+        team log, so an admin alone on the server founds it first."""
         self.require_trusted_team_log()
-        state = self.team_state()
         if not self._token:
             self.authenticate()
+        if self.team_state() is None:
+            self._found_team_log_alone()
+        state = self.team_state()
         response = self._request("POST", "/api/users/invite", auth=True)
-        return {**response, "genesis_hash": state.genesis_hash if state is not None else None}
+        return {**response, "genesis_hash": state.genesis_hash}
+
+    def _found_team_log_alone(self) -> None:
+        from ..models import new_ulid
+
+        self.pull()
+        if self.team_state() is not None:
+            return
+        others = [u.get("id") for u in self.list_users()
+                  if u.get("id") != self._user_id and u.get("status") == "active"]
+        if others:
+            raise RuntimeError(
+                "This organisation has other accounts but no team log: start it with "
+                "'sezam team-log init', which confirms their fingerprints, then invite."
+            )
+        self.found_team_log(new_ulid())
 
     def create_provisioning_token(self) -> dict:
         """One-time device token anchored only by this device's trusted log."""

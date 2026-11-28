@@ -324,11 +324,17 @@ class ServerConnectWorker(QThread):
         signing_pk_hex = kp.signing_pk.hex()
         encryption_pk_hex = kp.encryption_pk.hex()
         username = self._vault.db.get_meta("username") or "user"
+        from ..vault.onboarding import parse_invitation, pin_invited_genesis
 
+        try:
+            invitation_token, genesis_hash = parse_invitation(self._invitation_token)
+        except ValueError as e:
+            self.finished_error.emit(f"Registracia zlyhala: {e}")
+            return
         try:
             resp = _http_request(
                 self._server_url, "POST", "/api/users/register", {
-                    "invitation_token": self._invitation_token,
+                    "invitation_token": invitation_token,
                     "username": username,
                     "signing_pk": signing_pk_hex,
                     "encryption_pk": encryption_pk_hex,
@@ -339,6 +345,7 @@ class ServerConnectWorker(QThread):
             return
 
         onboarding_token = resp["token"]
+        pin_invited_genesis(self._vault, genesis_hash)
         self._vault.rebind_server_identity(resp["user_id"])
 
         # Upload keypair
@@ -509,13 +516,13 @@ class ServerConnectDialog(QDialog):
             self._password_input = None
 
         # Invitation token input (hidden initially)
-        self._token_label = QLabel("Invitation token (od admina):")
+        self._token_label = QLabel("Odkaz pozvanky alebo invitation token (od admina):")
         self._token_label.setStyleSheet(f"color: {COLORS['text_secondary']};")
         self._token_label.hide()
         layout.addWidget(self._token_label)
 
         self._token_input = QLineEdit()
-        self._token_input.setPlaceholderText("Zadaj invitation token...")
+        self._token_input.setPlaceholderText("https://.../?invite=...#g=...")
         self._token_input.hide()
         layout.addWidget(self._token_input)
 

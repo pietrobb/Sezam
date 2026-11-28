@@ -26,7 +26,7 @@ def _invite(url, admin_client, tmp_path, monkeypatch, name: str) -> str:
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     member = _vault(tmp_path / name, name)
     cli._server_register_and_upload(
-        url, member, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, member, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     member_id = member.db.get_meta("user_id")
     member.lock()

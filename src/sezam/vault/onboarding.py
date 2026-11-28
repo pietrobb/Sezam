@@ -18,6 +18,38 @@ class BootstrapKeyMaterialElsewhere(RuntimeError):
     connect continues as for any existing account (recovery)."""
 
 
+def parse_invitation(text: str) -> tuple[str, str | None]:
+    """The token and the genesis (#g=) of what the member pasted: the admin's
+    invitation link, or a bare token (no genesis)."""
+    import re
+    from urllib.parse import parse_qs, urlsplit
+
+    text = text.strip()
+    if "://" not in text:
+        return text, None
+    parts = urlsplit(text)
+    tokens = parse_qs(parts.query, keep_blank_values=True).get("invite", [])
+    genesis = parse_qs(parts.fragment, keep_blank_values=True).get("g", [])
+    if len(tokens) != 1 or not tokens[0] or len(genesis) > 1:
+        raise ValueError("Not an invitation link: expected ?invite=<token>#g=<genesis>.")
+    if genesis and not re.fullmatch(r"[0-9a-f]{64}", genesis[0]):
+        raise ValueError("The invitation link's #g= is not a 64-character genesis hash.")
+    return tokens[0], genesis[0] if genesis else None
+
+
+def pin_invited_genesis(vault: Vault, genesis_hash: str | None) -> None:
+    """INV-9 (review c02cc47 S6): every invitation comes from an organisation
+    with a team log; the first pull must match the founder the admin named,
+    not whatever log the server serves. Run before rebind_server_identity: the
+    anchor then travels in the uploaded account envelope, so the member's next
+    device trusts it too (as the web's registration does)."""
+    from .team_log_local import CONFIRMED_GENESIS_META
+
+    if genesis_hash:
+        vault.db.set_meta(CONFIRMED_GENESIS_META, genesis_hash)
+        vault.keypair.confirmed_genesis = genesis_hash
+
+
 def keypair_upload_body(vault: Vault, password: str) -> dict:
     """PUT /api/me/keypair body: the local key material plus its auth proof."""
     argon2_salt_hex = vault.db.get_meta("argon2_salt")

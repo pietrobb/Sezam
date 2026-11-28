@@ -419,14 +419,23 @@ def _finish_bootstrap_upload(server_url: str, vault: Vault, password: str) -> No
 
 def _server_register_and_upload(
     server_url: str, vault: Vault, password: str, is_bootstrap: bool,
-    invitation_token: Optional[str] = None,
+    invitation_token: Optional[str] = None, genesis_hash: Optional[str] = None,
 ) -> None:
     """Register with server (bootstrap or invitation) and upload keypair.
 
     After this function, vault_meta will have server_url, user_id set.
+    INVITATION_TOKEN may be the admin's whole invitation link; its #g= (or
+    GENESIS_HASH) pins the team log's genesis, as on the web and the phone.
     """
     from .vault import pending_states
-    from .vault.onboarding import keypair_upload_body
+    from .vault.onboarding import keypair_upload_body, parse_invitation, pin_invited_genesis
+
+    if invitation_token:
+        try:
+            invitation_token, linked = parse_invitation(invitation_token)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        genesis_hash = genesis_hash or linked
 
     kp = vault.keypair
     signing_pk_hex = kp.signing_pk.hex()
@@ -456,6 +465,7 @@ def _server_register_and_upload(
     server_user_id = resp["user_id"]
     # encrypted_keypair is AAD-bound to user_id: re-wrap it for the server id
     # before uploading, so this and every other client can still open it.
+    pin_invited_genesis(vault, genesis_hash)
     vault.rebind_server_identity(server_user_id)
     ai_access.name_server(vault, server_url.rstrip("/"))
     if is_bootstrap:
@@ -678,7 +688,7 @@ def _server_connect_flow(
             # No account on this server — need invitation
             click.echo("Na tomto serveri nemas ucet.")
             if sys.stdin.isatty():
-                invitation_token = click.prompt("Zadaj invitation token (od admina)")
+                invitation_token = click.prompt("Zadaj odkaz pozvanky alebo invitation token (od admina)")
             else:
                 invitation_token = sys.stdin.readline().rstrip("\n")
 

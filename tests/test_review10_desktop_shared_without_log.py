@@ -19,6 +19,10 @@ from sezam.vault.pending_states import pending_states
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _confirm_founder, team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _ops
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def test_folder_shared_before_the_log_says_how_and_opens_once_the_log_exists(team):  # noqa: F811

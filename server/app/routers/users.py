@@ -40,6 +40,16 @@ from .auth import _request_network_mac, drop_keyless_account, keyless_account_le
 router = APIRouter(prefix="/api/users", tags=["users"])
 
 
+async def _require_team_log(cur, what: str) -> None:
+    """ROOT_CAUSE_PLAN S6 (INV-1): no organisation of several accounts without a
+    team log. It is founded before the first member is invited or approved."""
+    if await team_log.load_state(cur) is None:
+        raise ApiError(
+            409, TEAM_LOG_REQUIRED,
+            f"The organisation has no team log yet: start it ('sezam team-log init') before {what}.",
+        )
+
+
 @router.post("/invite", response_model=InviteResponse)
 async def create_invitation(
     db: Database = Depends(get_db),
@@ -53,6 +63,7 @@ async def create_invitation(
 
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
+            await _require_team_log(cur, "an invitation")
             await cur.execute(
                 "INSERT INTO invitation_tokens (token_hash, created_by, created_at, expires_at, is_used) "
                 "VALUES (%s, %s, %s, %s, 0)",
@@ -431,6 +442,8 @@ async def approve_user(
                 (user_id,),
             )
             row = await cur.fetchone()
+            if row and row[0] == "pending":
+                await _require_team_log(cur, "approving a member")
 
     if not row:
         raise HTTPException(status_code=404, detail="User not found")

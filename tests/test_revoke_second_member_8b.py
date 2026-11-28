@@ -9,13 +9,12 @@ The second member is now queued and re-keyed as soon as the first batch lands.
 
 from __future__ import annotations
 
-import os
 
 from click.testing import CliRunner
 
 from sezam.vault import pending_states
 from sezam import cli
-from sezam.models import new_ulid
+from sezam.vault.revocation import grant_member
 from sezam.vault.sync_client import SyncClient
 from tests.test_integration_client_server import (
     PASSWORD,
@@ -24,7 +23,6 @@ from tests.test_integration_client_server import (
     server,  # noqa: F401  (fixture)
 )
 from tests.test_revoke_member_review8 import _status
-from sezam.vault import outbox
 
 
 def _admin_with_two_members(url, db, tmp_path, monkeypatch):
@@ -43,19 +41,13 @@ def _admin_with_two_members(url, db, tmp_path, monkeypatch):
         member = _vault(tmp_path / name, name)
         cli._server_register_and_upload(
             url, member, PASSWORD, is_bootstrap=False,
-            invitation_token=invitation["invitation_token"],
+            invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
         )
         member_id = member.db.get_meta("user_id")
         admin_client.approve_user(member_id)
         member.lock()
-        dek_id = admin.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
-        admin.db.execute(
-            "INSERT INTO access_envelopes "
-            "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-            "VALUES (?, ?, ?, ?, 'read', ?)",
-            (new_ulid(), dek_id, member_id, admin.db.get_meta("user_id"), os.urandom(72)),
-        )
-        outbox.queue_write(admin.db, folder)
+        # S6: a grant is an access.set in the team log with its envelope.
+        grant_member(admin, admin_client, member_id, folder, confirm_fingerprint=lambda fp: True)
         member_ids[name] = member_id
     assert admin_client.push()["conflicts"] == []
 
@@ -76,6 +68,13 @@ def _envelopes_live(db, user_id):
         if o["object_type"] == "envelope" and o.get("target_user_id") == user_id
         and not o["is_deleted"]
     ]
+
+
+def _revoked_with_rekey_unsent(bob_id, monkeypatch):
+    """S6: bob's removal is in the team log; the push of its re-key failed."""
+    with monkeypatch.context() as patch:
+        patch.setattr(SyncClient, "push", lambda self: (_ for _ in ()).throw(RuntimeError("Network error")))
+        assert CliRunner().invoke(cli.main, ["revoke-user", bob_id]).exit_code != 0
 
 
 def test_second_member_revoked_offline_is_rekeyed_by_the_next_push(
@@ -116,8 +115,8 @@ def test_second_member_revoked_online_is_rekeyed_right_after_the_first(
 ):
     url, db = server
     admin, bob_id, carol_id = _admin_with_two_members(url, db, tmp_path, monkeypatch)
-    _client(admin, url).revoke_user(bob_id)
-    assert admin.rekey_after_revocation(bob_id) == 1  # pending, not pushed
+    _revoked_with_rekey_unsent(bob_id, monkeypatch)
+    assert (pending_states.rekey_batch(admin.db) or None)["revoked_user_id"] == bob_id  # pending, not pushed
 
     result = CliRunner().invoke(cli.main, ["revoke-user", carol_id])
 
@@ -133,8 +132,8 @@ def test_a_failed_queued_rekey_stays_queued_and_is_retried(
 ):
     url, db = server
     admin, bob_id, carol_id = _admin_with_two_members(url, db, tmp_path, monkeypatch)
-    _client(admin, url).revoke_user(bob_id)
-    assert admin.rekey_after_revocation(bob_id) == 1
+    _revoked_with_rekey_unsent(bob_id, monkeypatch)
+    assert (pending_states.rekey_batch(admin.db) or None)["revoked_user_id"] == bob_id
     real_push = SyncClient.push
     calls = []
 

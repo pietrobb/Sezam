@@ -29,7 +29,7 @@ def _someone_registers_as_bob(url, client, tmp_path, monkeypatch):
     other = _vault(tmp_path / "other-bob", "bob")
     invitation = client.create_invitation()
     cli._server_register_and_upload(
-        url, other, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, other, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     other_id = other.db.get_meta("user_id")
     other.lock()
@@ -88,7 +88,7 @@ def test_a_phone_member_whose_name_was_taken_rejoins_under_another(server, tmp_p
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")  # the device bob has lost by the restore
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     client.approve_user(bob_id)

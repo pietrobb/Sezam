@@ -22,6 +22,10 @@ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _ops, _server_head
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def _yes(_fp: str) -> bool:
@@ -33,7 +37,7 @@ def _approved(url, admin_client, path, name, monkeypatch):
     invitation = admin_client.create_invitation()
     vault = _vault(path, name)
     cli._server_register_and_upload(
-        url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     admin_client.approve_user(vault.db.get_meta("user_id"))
     return vault

@@ -20,6 +20,11 @@ from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_review10_founding_hides import _bob_wrote_then_lowered
 from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
+import pytest
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 PHONE_TEST = "test/phone_founding_hides_test.dart"
 

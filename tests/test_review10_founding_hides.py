@@ -24,6 +24,10 @@ from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_pull import _entry_payload
 from tests.test_team_log_migration import _approved, _as, _yes
 from tests.test_team_log_desktop_changes import _ops
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def _bob_wrote_then_lowered(team, server, tmp_path, monkeypatch):  # noqa: F811

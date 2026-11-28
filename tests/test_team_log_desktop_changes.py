@@ -44,7 +44,7 @@ def _carol(url, admin_client, tmp_path, monkeypatch):
     invitation = admin_client.create_invitation()
     carol = _vault(tmp_path / "carol", "carol")
     cli._server_register_and_upload(
-        url, carol, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, carol, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     admin_client.approve_user(carol.db.get_meta("user_id"))
     return carol

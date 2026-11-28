@@ -18,6 +18,10 @@ from sezam.crypto.keys import generate_keypair
 from sezam.models import new_ulid
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import team  # noqa: F401
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def _forged_takeover(admin_id: str, bob, bob_id: str) -> list[dict]:

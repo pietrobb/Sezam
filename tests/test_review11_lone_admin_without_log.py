@@ -23,6 +23,10 @@ from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_lone_admin_org_recovery import _recover
 from tests.test_rollback_commit_token_sm7 import _restore
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 RECOVERED = "recovered-r11-lone!"
 
