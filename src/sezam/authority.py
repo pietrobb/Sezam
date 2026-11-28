@@ -291,9 +291,9 @@ FUNCTIONS: dict[str, Op] = {
     "reseed:reseed_server": Op("the first admin of an empty server, with this vault's identity",
                                "whoever unlocked the vault, while the server has no admin", ("POST /api/bootstrap",),
                                tests=("tests/test_ai_r3_reseed.py",)),
-    "revocation:blocked_message": read(part_of=("sezam.cli:push",)),
     "revocation:grant_member": Op("a member's access to a folder: envelope and access.set", LOG_ADMIN, (PUSH, APPEND),
                                   tests=("tests/test_grant_folder_access.py",)),
+    "revocation:push_report": read("tests/test_r17_r9c_gui_finish_rekeys.py"),
     "revocation:push_with_queued_revocations": pushed(
         "local changes; for the log admin also the queued removals' and a hand-over's re-keys",
         "tests/test_review13_handover_rekey.py", "tests/test_r17_n4_admin_push_while_refused.py"),
@@ -311,6 +311,8 @@ FUNCTIONS: dict[str, Op] = {
     "snapshots:stage_snapshot": local("stages a snapshot for restore", "tests/test_review10_snapshots.py"),
     "snapshots:take_snapshot": local("a snapshot of the vault file", "tests/test_review10_snapshots.py"),
     "snapshots:vault_salt": read(part_of=("sezam.cli:snapshot_list",)),
+    "sync_common:confirm_member_keys": local("records member fingerprints the owner confirmed out of band",
+                                             "tests/test_r17_r9c_desktop_e3.py"),
     "sync_common:pull_warnings": read("tests/test_sync_conflicts_review_m1.py"),
     # U6f: the AI switch's signed messages are the core's (sezam-sync-core).
     "sync_core:call": read(part_of=("sezam.mcp.remote_policy:policy_message",

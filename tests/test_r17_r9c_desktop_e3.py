@@ -53,6 +53,7 @@ def test_forget_pin_checks_and_drops_under_the_sync_lock(team, monkeypatch):  # 
 
 
 def test_a_member_confirmed_meanwhile_elsewhere_is_kept(org):  # noqa: F811
+    """sync_common.confirm_member_keys reads and writes the list in one transaction."""
     _db, admin, admin_client, _bob, _bob_client, _carol, _ids, _ops, _dan = org
     other = VaultDB(admin.db.path)
     other.open()

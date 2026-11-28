@@ -328,8 +328,8 @@ Keyed `module:function` under `sezam.vault`.
 | `rekey_abandon:abandon_pending_rekey` | drops a pending re-key (the folders keep their keys) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review8_abandon_foreign_grant.py |
 | `reseed:rejoin_server` | brings this account back on a server a backup lost | the signed-in account, for itself | `POST /api/auth/rejoin` | test_review11_rejoin_name_taken.py |
 | `reseed:reseed_server` | the first admin of an empty server, with this vault's identity | whoever unlocked the vault, while the server has no admin | `POST /api/bootstrap` | test_ai_r3_reseed.py |
-| `revocation:blocked_message` | — | — | — | run by `sezam.cli:push` |
 | `revocation:grant_member` | a member's access to a folder: envelope and access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py |
+| `revocation:push_report` | — | — | — | test_r17_r9c_gui_finish_rekeys.py |
 | `revocation:push_with_queued_revocations` | local changes; for the log admin also the queued removals' and a hand-over's re-keys | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review13_handover_rekey.py<br>test_r17_n4_admin_push_while_refused.py |
 | `revocation:revoke_member` | removes a member: member.remove, revocation on the server, re-keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log`<br>`DELETE /api/users/{user_id}`<br>`POST /api/sync` | test_grant_under_rekeyed_key_sm62.py |
 | `snapshots:discard_staged` | drops a staged restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
@@ -342,6 +342,7 @@ Keyed `module:function` under `sezam.vault`.
 | `snapshots:stage_snapshot` | stages a snapshot for restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:take_snapshot` | a snapshot of the vault file | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:vault_salt` | — | — | — | run by `sezam.cli:snapshot_list` |
+| `sync_common:confirm_member_keys` | records member fingerprints the owner confirmed out of band | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r17_r9c_desktop_e3.py |
 | `sync_common:pull_warnings` | — | — | — | test_sync_conflicts_review_m1.py |
 | `sync_common:server_error` | — | — | — | test_review6_server_error_codes.py |
 | `sync_core:call` | — | — | — | run by `sezam.mcp.remote_policy:policy_message`<br>`sezam.mcp.remote_policy:anchor_message` |
