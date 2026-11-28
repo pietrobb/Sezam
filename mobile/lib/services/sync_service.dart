@@ -2723,7 +2723,14 @@ class SyncService {
   Future<TeamLogMismatch?> teamLogRefusal() =>
       _exclusive(() => _teamLogRefusal(judgeOnly: true));
 
-  Future<TeamLogMismatch?> _teamLogRefusal({bool judgeOnly = false}) async {
+  /// Review 9 Q5: Settings and the forget asked with the session's token
+  /// only; once it was revoked (a rotation elsewhere) every ask failed with
+  /// 401, nothing was judged and the forget never went on. They sign in
+  /// again as the sync does.
+  Future<TeamLogMismatch?> _teamLogRefusal({bool judgeOnly = false}) =>
+      _signedIn(() => _teamLogRefusalOnce(judgeOnly: judgeOnly));
+
+  Future<TeamLogMismatch?> _teamLogRefusalOnce({bool judgeOnly = false}) async {
     final response = await _http.get(
       Uri.parse(
         '$_serverUrl/api/team-log?since=${_vault.teamLog?.team.headSeq ?? -1}',
@@ -2954,17 +2961,19 @@ class SyncService {
   /// Full sync cycle: push dirty, then pull new.
   Future<SyncResult> sync() => _exclusive(_sync);
 
-  Future<SyncResult> _sync() async {
+  Future<SyncResult> _sync() => _signedIn(_syncOnce);
+
+  /// Review d615826: an identity rotation or password change elsewhere
+  /// revokes this session's token. Every sync failed with 401 and nothing
+  /// signed in again, so the phone never learned of the rotation and its
+  /// unsent changes never went out. Signing in again reports it
+  /// (KeyEpochStaleException) or gives a fresh session.
+  Future<T> _signedIn<T>(Future<T> Function() call) async {
     try {
-      return await _syncOnce();
+      return await call();
     } on SyncException catch (e) {
-      // Review d615826: an identity rotation or password change elsewhere
-      // revokes this session's token. Every sync failed with 401 and nothing
-      // signed in again, so the phone never learned of the rotation and its
-      // unsent changes never went out. Signing in again reports it
-      // (KeyEpochStaleException) or gives a fresh session.
       if (e.statusCode != 401 || !await _signInAgain()) rethrow;
-      return _syncOnce();
+      return call();
     }
   }
 
