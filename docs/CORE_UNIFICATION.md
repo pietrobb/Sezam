@@ -463,7 +463,7 @@ každý zvlášť, sú v jadre, nie späť v klientoch:
 - T2 zariadenie bez logu, ktoré jeden opustilo: `team_log_none_held`
   (`core/src/teamlog/local.rs`, `left_earlier_log`, `forget: false`); pýta
   sa desktop (`no_log_held`, aj priame čítanie `_local_team_state`) a
-  telefón (`_loadTeamLog`). Zakladanie nového logu je cesta von: klient sa
+  telefón (`_loadTeamLog`). a web (`webLocalTeamLogRefusal`, z neho aj `webIsAdmin`; capability review 719: web mal vlastné pravidlo cez piny bez zabudnutých logov). Volania, ktoré sa pýtajú servera (pull, forget), to nechávajú follow plan pullu (`left_earlier_log`). Každý klient ho musí volať: `test_every_client_calls_the_rules_each_applies` v `tests/test_core_ratchet.py`. Zakladanie nového logu je cesta von: klient sa
   vtedy nepýta. Čakanie na nový log je jeden text (`WAITS_FOR_NEW_LOG`),
   rovnaký v pulli. Test `core/tests/team_log_none_held.rs`.
 - Upozornenie na equivocation: `equivocation_warning` (`core/src/pull.rs`),

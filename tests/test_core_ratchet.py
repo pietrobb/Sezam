@@ -167,6 +167,38 @@ def test_the_core_has_its_operations():
         assert op in ops, op
 
 
+# Rules every client applies, so every client must call (capability review
+# 719): one wired into some clients only leaves the others on their own code.
+EVERY_CLIENT = (
+    "team_log_none_held",
+    "equivocation_warning",
+    "team_log_head_check",
+    "key_ring_checks",
+    "key_ring",
+)
+CLIENTS = {"desktop": "src/sezam", "web": "web/static/js", "phone": "mobile/lib"}
+
+
+def test_every_client_calls_the_rules_each_applies():
+    ops = core_operations()
+    texts = {
+        client: [
+            p.read_text(encoding="utf-8", errors="replace")
+            for p in _sources()
+            if p.relative_to(ROOT).as_posix().startswith(side + "/")
+        ]
+        for client, side in CLIENTS.items()
+    }
+    missing = [
+        f"{op} on the {client}"
+        for op in EVERY_CLIENT
+        for client, sources in texts.items()
+        if not any(re.search(rf"""['"]{op}['"]""", t) for t in sources)
+    ]
+    assert all(op in ops for op in EVERY_CLIENT)
+    assert not missing, "a core rule not called by every client:\n" + "\n".join(missing)
+
+
 def test_no_side_writes_a_core_rule_again():
     names = rule_names(core_operations())
     copies = []

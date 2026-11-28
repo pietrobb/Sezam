@@ -3048,7 +3048,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // way out. A damaged anchor is named first; the log is still fetched
     // under the checkpoint's pin for the founder to be confirmed again.
     let teamLog = null;
-    let teamLogRefusal = webLocalTeamLogRefusal();
+    let teamLogRefusal = webLocalTeamLogRefusal(/* asksServer */ true);
     if (!teamLogRefusal || teamLogRefusal.teamLogCause === 'local_damaged') {
         try {
             teamLog = await syncWebTeamLog(
@@ -4780,7 +4780,8 @@ function webIsAdmin() {
     if (state.teamLogRefusal) return false;
     const team = state.teamLog?.team;
     if (team) return !!state.userId && globalThis.SezamTeamLog.isAdmin(team, state.userId);
-    if (webPinnedTeamGenesis().length) return false;
+    // R17-R9s T2: nor while this browser left a log and holds none (the core's none_held).
+    if (webPinnedTeamGenesis().length || webLocalTeamLogRefusal()) return false;
     return state.isAdmin === true;
 }
 
@@ -8020,7 +8021,7 @@ function webPinnedTeamGenesis() {
 /** Why this browser refuses the server's team log now (the TEAM LOG MISMATCH
  * error), or null: it follows it. Call with the sync lock held. */
 async function webTeamLogRefusal(_sodium) {
-    const held = webLocalTeamLogRefusal();
+    const held = webLocalTeamLogRefusal(/* asksServer */ true);
     if (held) return held;
     const local = state.teamLog || null;
     const resp = await apiFetch(`/api/team-log?since=${local ? local.team.headSeq : -1}`);
@@ -8345,11 +8346,12 @@ function teamLogUnreachable(what) {
  * replaces it), or the account keys name another genesis than it pins
  * (anchor_conflict; the pins are forgotten together). Never a failed sign-in.
  */
-function webLocalTeamLogRefusal() {
+function webLocalTeamLogRefusal(asksServer = false) {
     // docs/CORE_UNIFICATION.md U7f: whether and why is the core's
     // (core/src/teamlog/local.rs); the held log is replayed and verified.
     const held = state.teamLog?.team?.genesisHash || null;
-    const refusal = globalThis.SezamSyncCore.call('team_log_local_refusal', {
+    const core = globalThis.SezamSyncCore;
+    const refusal = core.call('team_log_local_refusal', {
         unreadable: state.teamLogDamaged ? String(state.teamLogDamaged.message) : null,
         anchor: state.keypair?.confirmedGenesis || null,
         forgotten: state.forgottenTeamGenesis || [],
@@ -8357,7 +8359,19 @@ function webLocalTeamLogRefusal() {
         pins: [state.syncCheckpoint?.team_log?.genesis_hash || null],
         held: held ? { genesis: held } : null,
     });
-    if (refusal === null) return null;
+    if (refusal === null) {
+        // Review c02cc47 R17-R9s T2, as on the desktop and the phone: holding
+        // no log after leaving one is not "no log ever" (the server's is_admin,
+        // its member list). A call that asks the server goes through the
+        // pull's follow plan, which judges the same case (left_earlier_log)
+        // and follows the team's new log, the way out; this browser never
+        // founds one.
+        if (held || asksServer) return null;
+        const left = core.call('team_log_none_held', {
+            forgotten: state.forgottenTeamGenesis || [], who: 'this browser',
+        });
+        return left === null ? null : teamLogMismatch(`is not followed: ${left.detail}`, left.cause);
+    }
     if (refusal.what === 'trust') return state.teamLogDamaged;
     return teamLogMismatch(
         'names another genesis than the account keys (another server, or a log left elsewhere)', refusal.cause);
