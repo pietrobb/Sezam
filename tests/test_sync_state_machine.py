@@ -63,6 +63,8 @@ from nacl.signing import SigningKey
 
 from sezam.vault import pending_states as pending_store
 from sezam import cli, teamlog
+from sezam.mcp import control
+from sezam.vault import ai_access, oplock
 from sezam.crypto.aead import BlobKind, parse_envelope
 from sezam.crypto.envelope_crypto import open_envelope
 from sezam.crypto.keys import generate_keypair
@@ -114,8 +116,9 @@ class _Server:
         )
         self._sock = fetchable_socket()  # the web client reaches it with Node's fetch
         self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
-        asgi = wrap(app) if wrap else app
-        self._uv = uvicorn.Server(uvicorn.Config(asgi, lifespan="off", ws="none", log_level="warning"))
+        # The lying server of the web (server_lies_to_the_web_in_a_field).
+        self.liar = field_lies.ReplyLiar(wrap(app) if wrap else app)
+        self._uv = uvicorn.Server(uvicorn.Config(self.liar, lifespan="off", ws="none", log_level="warning"))
         self._thread = threading.Thread(target=self._uv.run, kwargs={"sockets": [self._sock]}, daemon=True)
         self._thread.start()
         deadline = time.monotonic() + 10
@@ -409,6 +412,8 @@ class SyncMachine(RuleBasedStateMachine):
         self.wire: dict[str, dict[int, dict]] = defaultdict(dict)
         # device -> a second process unlocked on its vault (GUI / mcp-serve).
         self.second: dict[str, Vault] = {}
+        # Devices whose AI switch was pulled and not turned on since (ai_off).
+        self.ai_braked: set[str] = set()
         for name in ("A", "B"):
             self._add_device(name)
         # A small shared tree, so that most steps touch objects both devices
@@ -2368,6 +2373,38 @@ class SyncMachine(RuleBasedStateMachine):
             self.web_ended or self.web_view["dirty"] or self.web_view["conflicts"]
         )
 
+    @precondition(lambda self: self.web is not None)
+    @rule(key=st.sampled_from(field_lies.CLIENT_GENERIC["web"]), how=st.integers(0, 2))
+    def server_lies_to_the_web_in_a_field(self, key, how):
+        """Review 10 section 7 point 4 (INV-3): the server lies in one field
+        the register's web entries (CLIENT_FIELDS) call a hint, through the
+        page's sign-in, retry and periodic pull. The page may refuse, ask or
+        end the session (withholding); it must not throw, hang or leave an
+        unhandled rejection, and after an honest sign-in the invariants and
+        the settle find nothing forged or lost. What it showed meanwhile is
+        not learnt (a hint may show something wrong)."""
+        lied: list[str] = []
+        outcomes = []
+        self.web_idb = self.web.close()  # a reload: the sign-in is the page's first
+        self.web = WebTab(self.url, self.tmp / "web.log", self.web_idb)
+        self.server.liar.lie = (key, how, lied)
+        try:
+            for action, step in (("login", {"username": "admin", "password": self._account_password()}),
+                                 ("retry", {}), ("refresh", {})):
+                result = self.web.do(action, confirm=True, **step)
+                error = result["error"] or ""
+                outcomes.append(f"{action} {'-> ' + error[:80] if error else 'ok'}")
+                if error.startswith("threw:") or "step never settled" in error or result["rejections"]:
+                    self.log.append(f"server: lies in {key} ({how}) to W: {action} broke")
+                    raise AssertionError(f"W: a lie in {key} broke its {action}: {error or result['rejections']}\n"
+                                         + self._trace())
+        finally:
+            self.server.liar.lie = None
+        coverage_event(f"server lies to the web in {key}" if lied else "server lies to the web in a field it did not send")
+        self.log.append(f"server: lies in {key} ({how}) to W at {sorted(set(lied)) or 'nothing'}"
+                        f" -> {'; '.join(outcomes)}")
+        self._web_reload()
+
     # ── a malicious server: one lying reply, then honest again ──
 
     def _lie(self, data, lie: str, epoch: int, db=None):
@@ -3021,6 +3058,65 @@ class SyncMachine(RuleBasedStateMachine):
             and vault.dek_mgr.can_unwrap(row["id"], row["encrypted_dek"], row["version"])
         ]
         assert not ours, f"{device}: own DEKs {ours} marked foreign {when}\n" + self._trace()
+
+    # ── the AI kill switch (review 10 sections 6 and 8 point 7) ──
+
+    @rule(data=st.data())
+    def ai_on(self, data):
+        """'sezam ai on' with the password: the owner confirms the server the
+        vault syncs with. A refusal (the switch moved meanwhile) leaves it off."""
+        device = self._pick(data, sorted(self.devices), "device")
+        vault = self.devices[device].vault
+        try:
+            ai_access.enable(vault, "state machine", confirmed_server=self.url)
+        except (RuntimeError, PermissionError, ValueError) as exc:
+            coverage_event(f"ai on refused: {type(exc).__name__}")
+            self.log.append(f"{device}: ai on refused ({exc})")
+            return
+        coverage_event("ai on")
+        self.ai_braked.discard(device)
+        self.log.append(f"{device}: ai on")
+
+    @rule(data=st.data(), held=st.booleans(), down=st.booleans())
+    def ai_off(self, data, held, down):
+        """'sezam ai off' in whatever state the vault and the server are: with
+        another program holding the vault's write lock (R17-N3) and/or the
+        server unreachable. It never raises and the switch is off at once,
+        at a new epoch; with the lock free and the server up the 'off' is
+        anchored there too. ai_stays_off then holds it through every later
+        step (a pull, a restore, a key change) until an 'ai on'."""
+        from tests.test_r17_n3_brake_under_held_lock import _another_program_writes
+
+        device = self._pick(data, sorted(self.devices), "device")
+        vault = self.devices[device].vault
+        before = ai_access.read_state(vault).epoch
+        send_all, timeout = control.send_all, oplock.DEFAULT_TIMEOUT
+        control.send_all = lambda *a, **k: []  # no broker runs here
+        oplock.DEFAULT_TIMEOUT = 2.0
+        self.server.liar.down = down
+        try:
+            with _another_program_writes(vault.db.path.parent) if held else contextlib.nullcontext():
+                result = control.pull_brake(vault, "cli")
+        finally:
+            self.server.liar.down = False
+            control.send_all, oplock.DEFAULT_TIMEOUT = send_all, timeout
+        state = ai_access.read_state(vault)
+        where = f"{device} (lock {'held' if held else 'free'}, server {'down' if down else 'up'})"
+        assert not result.state.enabled and not state.enabled, f"{where}: AI still on\n" + self._trace()
+        assert state.epoch > before, f"{where}: the off kept epoch {before}\n" + self._trace()
+        if not held and not down and ai_access.anchor_expected(vault):
+            assert result.unanchored is None, f"{where}: off not anchored: {result.unanchored}\n" + self._trace()
+        coverage_event(f"ai off, lock {'held' if held else 'free'}, server {'down' if down else 'up'}"
+                       f"{', unanchored' if result.unanchored else ''}")
+        self.ai_braked.add(device)
+        self.log.append(f"{device}: ai off at {state.epoch}, lock {'held' if held else 'free'}, "
+                        f"server {'down' if down else 'up'}{', unanchored' if result.unanchored else ''}")
+
+    @invariant()
+    def ai_stays_off(self):
+        for device in sorted(self.ai_braked & set(self.devices)):
+            assert not ai_access.read_state(self.devices[device].vault).enabled, (
+                f"{device}: AI access is on again after 'ai off' without an 'ai on'\n" + self._trace())
 
     @rule(data=st.data())
     def settle(self, data):
@@ -4479,6 +4575,68 @@ def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch,
             machine.create_entry(_Scripted(device="A", folder=folder))
             machine.server_lies_in_a_field(_Scripted(device="A"), key, how)
         machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.skipif(not NODE, reason="the web tab needs Node >= 24.7")
+def test_sync_state_machine_server_lies_to_the_web_in_a_field(loopback_server, monkeypatch):
+    """Review 10 section 7 point 4: each hint of the register's web entries,
+    lied about once (in one of its three ways, by turn) while the page signs
+    in, retries and pulls, with a queued write of its own and A's edits in
+    between; the honest settle after converges."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        folder = machine._folders("A")[0]
+        machine.push(_Scripted(device="A"), None)
+        machine.open_web_tab()
+        for n, key in enumerate(field_lies.CLIENT_GENERIC["web"]):
+            if n % 8 == 0:
+                machine.web_create_entry(_Scripted(folder=folder), "before")  # queued in the page
+                machine.create_entry(_Scripted(device="A", folder=folder))
+                machine.push(_Scripted(device="A"), None)
+            machine.server_lies_to_the_web_in_a_field(key, n % 3)
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+def test_sync_state_machine_ai_kill_switch_under_any_condition(loopback_server, monkeypatch):
+    """Review 10 sections 6 and 8 point 7: the kill switch as a permanent
+    acceptance test in the state machine. 'ai on', then 'ai off' with the
+    write lock held and the server down, a server backup taken while it is
+    on, a password change, pulls, a full resync and a restore of that backup:
+    the switch is off after each 'off' and stays off through all of it."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        for device in ("A", "B"):
+            machine.ai_on(_Scripted(device=device))
+            assert ai_access.read_state(machine.devices[device].vault).enabled, machine.log[-1]
+        machine.server_backup()
+        machine.ai_off(_Scripted(device="A"), True, True)
+        machine.ai_off(_Scripted(device="B"), False, False)
+        machine.ai_stays_off()
+        machine.change_password(_Scripted(device="A"), None)
+        for device in ("A", "B"):
+            machine.pull(_Scripted(device=device), None)
+            machine.ai_stays_off()
+        machine.full_resync(_Scripted(device="B"))
+        machine.server_restore()
+        for device in ("A", "B"):
+            machine.pull(_Scripted(device=device), None)
+            machine.ai_stays_off()
+        machine.ai_on(_Scripted(device="A"))
+        assert ai_access.read_state(machine.devices["A"].vault).enabled, machine.log[-1]
+        machine.ai_off(_Scripted(device="A"), True, False)
+        machine.ai_off(_Scripted(device="A"), False, True)
+        machine.ai_stays_off()
+        assert machine.ai_braked == {"A", "B"}
+        machine._settle(lambda _obj: "server")
+        machine.ai_stays_off()
     finally:
         machine.teardown()
 

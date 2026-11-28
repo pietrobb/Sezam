@@ -3554,8 +3554,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     }
     renderWebSyncConflicts();
 
-    // Auto-create root folder if vault is empty (no nodes at all)
-    if (state.allNodes.length === 0) {
+    // Auto-create root folder if vault is empty (no nodes at all). Review 10
+    // section 7 point 4: not when this pull held objects back (a signer whose
+    // keys did not come): the server's vault is not empty, and a new root
+    // each pull would be a write nobody made, again on the next pull.
+    if (state.allNodes.length === 0 && !withheld) {
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
         await createRootFolderLocked();
         return; // createRootFolderLocked pulls again

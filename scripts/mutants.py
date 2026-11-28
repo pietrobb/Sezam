@@ -299,6 +299,13 @@ MUTANTS = (
         ("authority_tombstone",),
         "with a log, another member removes from a member's personal tree",
     ),
+    Mutant(
+        "K1", "revert", "src/sezam/vault/ai_access.py",
+        "    with _meta_db(vault) as db, db.brake():\n        # Write lock before",
+        "    with _meta_db(vault) as db, oplock.exclusive(db.path):\n        # Write lock before",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_ai_kill_switch_under_any_condition",),
+        "R17-N3: the AI kill switch waits for the write lock another program holds",
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the
