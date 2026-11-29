@@ -1010,10 +1010,18 @@ class PullMixin:
         for obj_id, (kind, parent, version) in list(moved.items()):
             table, column = ("nodes", "parent_id") if kind == "node" else ("entries", "node_id")
             row = self._db.fetchone(
-                f"SELECT version, is_deleted FROM {table} WHERE id = ?", (obj_id,)
+                f"SELECT version, is_deleted, base_version, base_parent, {outbox.queued(table)} AS queued "
+                f"FROM {table} WHERE id = ?", (obj_id,)
             )
             folder = self._db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (parent,))
             if row is None or row["version"] != version:
+                del moved[obj_id]
+            elif not row["queued"] and row["base_version"] == version and row["base_parent"] is not None \
+                    and (row["base_parent"] or None) != parent:
+                # Stateful run p518 (second_admin): a folder made here below one
+                # then collected was new to the server, which took it at that
+                # version below the root. Moved back, this device held another
+                # copy of the server's version for good (the settle diverged).
                 del moved[obj_id]
             elif folder is not None and (row["is_deleted"] or not folder["is_deleted"]):
                 self._db.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (parent, obj_id))
