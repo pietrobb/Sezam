@@ -1000,7 +1000,14 @@ class Vault:
         # Review e443cbc R15 (goal #429): nor does a folder in a team folder, as
         # on the web and the phone. Its own key was not in the log, so every
         # client refused what it sealed and the server each item put there.
-        if create_dek and team_folder_at_or_above(self._db, self._team_for(parent_id), parent_id):
+        team = self._team_for(parent_id)
+        if create_dek and team_folder_at_or_above(self._db, team, parent_id):
+            create_dek = False
+        # Stateful run p521 (review H8): nor does a member's folder anywhere in
+        # the company tree. The server takes no member's key naming a folder
+        # and holds back what is sealed with it; like any company folder it
+        # is sealed with its parent's key.
+        if create_dek and team is not None and not teamlog.is_admin(team, self._db.get_meta("user_id")):
             create_dek = False
 
         node_id = new_ulid()

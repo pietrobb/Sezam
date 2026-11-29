@@ -4187,5 +4187,202 @@
     "draws": []
    }
   ]
+ },
+ "TeamLogMachine-p521-dek-order-lie-after-log-lost": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "full serial SM p521_sm.log on d2c212c (property_seeds.txt:0 AXiclY+7CgJRDERn..., recorded on d2c212c)",
+  "steps": [
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "invite_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": "reorder"
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "genesis under the admin's id"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "dek_order"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "maker",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-p521-scope-lie-after-log-lost": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "full serial SM p521_sm.log on d2c212c (property_seeds.txt:0 AXiclY89C8JQDEXv..., recorded on d2c212c)",
+  "steps": [
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "invite_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "member_forges_a_log_record",
+    "args": {},
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "stolen admin key, second admin on the way"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "scope"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "maker",
+      "index",
+      0
+     ],
+     [
+      "scope",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

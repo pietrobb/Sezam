@@ -205,6 +205,8 @@ DETACHED_DEKS_META = "detached_dek_folders"
 # held by it: a password change does not carry them (review d615826 E8).
 REFUSED_DEKS_META = "refused_folder_deks"
 INVALID_PERSONAL_DEK = "invalid personal DEK metadata"
+# Stateful run p521: a folder or item sealed with a key the same push had refused.
+SEALED_WITH_REFUSED_KEY = "sealed with a key this push may not add"
 # S6.3: what a refused unit with code team_log_required tells the admin.
 ADMIN_WAITS_FOR_LOG = (
     "The server has no team log, and next to the organisation's other accounts it "

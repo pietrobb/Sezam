@@ -146,6 +146,22 @@ def test_a_folder_below_a_personal_root_reaches_the_other_devices(org, server, t
     assert carol.find_entry_by_path("Moje/Banky/csob")["fields"][0]["value"] == "c"
 
 
+def test_a_members_folder_in_the_company_tree_is_sealed_with_its_parents_key(org, server):  # noqa: F811
+    """Stateful run p521 (review H8): a member's desktop gave a folder in the
+    company tree a key of its own; the server refused the key and holds back
+    what is sealed with it, so the folder never reached the other devices."""
+    _db, admin, admin_client, _bob, _bob_client, carol, _ids, _ops, _dan = org
+    found_team_log(admin, admin_client, lambda _uid, _fp: True)
+    _confirm_founder(admin, carol)
+    carol_client = _client(carol, server[0])
+    carol_client.pull()
+    root = carol.db.get_meta("root_node_id")
+    folder = carol.create_node("Spolocne", parent_id=root)
+    key = carol.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
+    assert key == carol.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (root,))["dek_id"]
+    assert not carol.db.fetchone("SELECT 1 FROM deks WHERE node_id = ?", (folder,))
+
+
 def test_a_folder_key_the_server_never_took_is_folded_into_the_tree(
     org, server, tmp_path, monkeypatch,  # noqa: F811
 ):
@@ -158,15 +174,18 @@ def test_a_folder_key_the_server_never_took_is_folded_into_the_tree(
     mine = carol.create_personal_folder("Moje")
     with monkeypatch.context() as m:
         m.setattr("sezam.vault.crud.in_personal_tree", lambda *_a: False)
+        m.setattr("sezam.vault.crud.teamlog.is_admin", lambda *_a: True)
         sub = carol.create_node("Banky", parent_id=mine)
         deeper = carol.create_node("Stare", parent_id=sub)
     tatra = carol.create_entry(sub, "tatra", [{"key": "password", "value": "t0"}])
     carol.update_entry(tatra, fields=[{"key": "password", "value": "t"}])  # a history snapshot
     gone = carol.create_entry(sub, "zrusene", [{"key": "password", "value": "x"}])
     carol.delete_entry(gone)
-    carol.create_entry(deeper, "vub", [{"key": "password", "value": "v"}])
+    vub = carol.create_entry(deeper, "vub", [{"key": "password", "value": "v"}])
     stray = {carol.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (n,))["dek_id"] for n in (sub, deeper)}
-    assert {c["id"] for c in _refused(carol_client)} == stray  # as before the fix
+    refused = {c["id"] for c in _refused(carol_client)}  # as before the fix
+    # ... and (stateful run p521) what is sealed with those keys waits with them.
+    assert stray <= refused and refused - stray <= {sub, deeper, tatra, gone, vub}
 
     carol.lock()
     carol.unlock(PASSWORD)

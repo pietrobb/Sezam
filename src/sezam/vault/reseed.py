@@ -29,7 +29,9 @@ from .sync_client import (
     ServerError,
     SyncClient,
 )
-from .sync_common import INVALID_PERSONAL_DEK, REFUSED_DEKS_META, USERNAME_TAKEN, server_error
+from .sync_common import (
+    INVALID_PERSONAL_DEK, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN, server_error,
+)
 
 if TYPE_CHECKING:
     from .crud import Vault
@@ -185,10 +187,12 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     # 'admin only': no run of this device can send it (a member's audit record).
     # A member's folder key the server never held (its metadata names a
     # folder): every sync of the device is refused it the same way and
-    # records it (REFUSED_DEKS_META); no run of the rejoin changes that.
+    # records it (REFUSED_DEKS_META); no run of the rejoin changes that, nor
+    # for what is sealed with it (SEALED_WITH_REFUSED_KEY, p521).
     refused = set(db.get_meta_json(REFUSED_DEKS_META) or [])
     conflicts = [c for c in result.get("conflicts") or [] if c.get("error") != "admin only"
-                 and not (c.get("error") == INVALID_PERSONAL_DEK and c.get("id") in refused)]
+                 and not (c.get("error") == INVALID_PERSONAL_DEK and c.get("id") in refused)
+                 and not (c.get("error") == SEALED_WITH_REFUSED_KEY and refused)]
     waiting = _waiting_for_rejoin(client, db, conflicts)
     conflicts = [c for c in conflicts if c.get("id") not in waiting]
     if conflicts:

@@ -763,6 +763,9 @@ async def _sync_push(
                 frozenset() if is_admin
                 else await _own_batch_dek_ids(cur, user_id, objects, prechecked)
             )
+            refused_new_keys = (
+                {} if is_admin else await _refused_new_member_keys(cur, objects)
+            )
             if req.atomic_batch and req.check_token:
                 conflicts.extend(await _sibling_folder_keys(cur, objects, req.check_seq or 0))
             authority_cache: dict = {}
@@ -810,6 +813,20 @@ async def _sync_push(
                         id=obj.id, error="object_type is immutable"
                     ))
                     continue
+                # Stateful run p521 (TeamLogMachine on d2c212c, S6.3): the
+                # founder's device, no admin while the server had lost the log,
+                # pushed a new folder below the root it owns; the folder's key
+                # was refused (a member's key names no folder) but the folder
+                # and its items, sealed with it, landed without it, and the
+                # other devices could not open them. They wait with their key.
+                if refused_new_keys and stored_type in ("node", "entry") and not obj.is_deleted and (
+                    _sealing_dek_id(payload_bytes, entry=stored_type == "entry") in refused_new_keys
+                    or (stored_type == "node" and obj.id in refused_new_keys.values())
+                ):
+                    conflicts.append(PushObjectResult(
+                        id=obj.id, error="sealed with a key this push may not add", code=admin_code,
+                    ))
+                    continue
 
                 # Review d615826: a target user the server does not know broke
                 # the vault_objects foreign key and failed the whole push (500).
@@ -845,13 +862,7 @@ async def _sync_push(
                     ))
                     continue
                 if not is_admin and stored_type == "dek":
-                    invalid_personal_dek = (
-                        obj.parent_ref is not None
-                        or obj.target_user_id is not None
-                        or obj.access_level is not None
-                        or obj.write_policy == "shared"
-                    )
-                    if invalid_personal_dek:
+                    if _not_a_personal_dek(obj):
                         conflicts.append(PushObjectResult(
                             id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                         ))
@@ -2021,6 +2032,27 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
                 code=FOLDER_KEY_MOVED,
             ))
     return refused
+
+
+def _not_a_personal_dek(obj) -> bool:
+    """A member pushes only personal DEKs: none names a folder, a user, a level or a share."""
+    return (
+        obj.parent_ref is not None or obj.target_user_id is not None
+        or obj.access_level is not None or obj.write_policy == "shared"
+    )
+
+
+async def _refused_new_member_keys(cur, objects) -> dict[str, Optional[str]]:
+    """The new DEKs of a member's push the push refuses (``_not_a_personal_dek``),
+    each with the folder it names."""
+    new: dict[str, Optional[str]] = {}
+    for obj in objects:
+        if obj.object_type != "dek" or obj.is_deleted or not _not_a_personal_dek(obj):
+            continue
+        await cur.execute("SELECT 1 FROM vault_objects WHERE id = %s", (obj.id,))
+        if await cur.fetchone() is None:
+            new[obj.id] = obj.parent_ref
+    return new
 
 
 async def _own_batch_dek_ids(cur, user_id: str, objects, prechecked) -> frozenset[str]:
