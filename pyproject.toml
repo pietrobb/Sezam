@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==83.0.0", "setuptools-scm==10.2.1"]
+requires = ["setuptools==84.1.0", "setuptools-scm==10.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -75,7 +75,7 @@ dev = [
 [dependency-groups]
 build = [
     "maturin==1.16.0",
-    "setuptools==83.0.0",
+    "setuptools==84.1.0",
     "setuptools-scm==10.2.1",
 ]
 
