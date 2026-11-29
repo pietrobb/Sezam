@@ -15,8 +15,10 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from .. import teamlog
 from ..usernames import normalize_username
 from . import ai_access, oplock, outbox, pending_states, sync_core
+from .team_log_state import local_team_state, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
 from .snapshots import take_snapshot
 from .sync_client import (
@@ -272,9 +274,24 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
     """
     db = vault.db
     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+    # Stateful run p518 (m6-rejoin): a member that was the admin for a while
+    # re-keyed the admin's folders, so their keys are its own. Its rejoin sent
+    # them, and the server refused each (write_acl denied) on every run. A
+    # member sends what the log lets it write, as for a new write
+    # (Vault._require_log_write_access).
+    team = None if admin else local_team_state(db)
+    user_id = db.get_meta("user_id")
+
+    def writable(row) -> bool:
+        if team is None:
+            return True
+        found = team.dek_index.get(row["dek_id"]) if row["dek_id"] else None
+        folder = found[0] if found else team_folder_at_or_above(db, team, row["id"])
+        return folder is None or teamlog.may_write(team, folder, user_id)
+
     node_ids = [
         row["id"] for row in db.fetchall("SELECT id, dek_id FROM nodes")
-        if row["dek_id"] not in foreign
+        if row["dek_id"] not in foreign and writable(row)
     ]
     archive_ids = [
         row["id"] for row in db.fetchall("SELECT id, replaced_by FROM dek_archive")
