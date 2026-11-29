@@ -48,6 +48,7 @@ from ..errors import (
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     STALE_KEY_EPOCH,
+    TEAM_LOG_REQUIRED,
     WRONG_CURRENT_PASSWORD,
     ApiError,
 )
@@ -631,6 +632,11 @@ async def _sync_push(
             # Review R17-R9s (V5): whether this account is the admin, from the
             # log as it stands under this lock; the request's answer is from
             # before it (a handover meanwhile).
+            # S6.3: the cache's admin next to other accounts and no log is no
+            # admin until the log is founded or put back; its admin objects are
+            # refused with that reason (team_log_required), not as a member's.
+            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
+                cur, user_id, state=team_state) else None
             # Everything an identity rotated by this push could still have
             # signed carries a commit_seq up to here (review 688edcb V4).
             seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
@@ -835,7 +841,7 @@ async def _sync_push(
                 # Shared envelopes, archives and audit records remain admin-only.
                 if not is_admin and stored_type in ("dek_archive", "envelope", "audit"):
                     conflicts.append(PushObjectResult(
-                        id=obj.id, error="admin only"
+                        id=obj.id, error="admin only", code=admin_code,
                     ))
                     continue
                 if not is_admin and stored_type == "dek":
@@ -847,7 +853,7 @@ async def _sync_push(
                     )
                     if invalid_personal_dek:
                         conflicts.append(PushObjectResult(
-                            id=obj.id, error="invalid personal DEK metadata"
+                            id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                         ))
                         continue
                     if existing and existing[2] != user_id:

@@ -29,6 +29,9 @@ from .sync_limits import (
 from .team_log_local import TeamLogMismatch, local_team_state, projected_team_state, rekey_changes
 
 from .sync_common import (
+    ADMIN_WAITS_FOR_LOG,
+    AdminWaitsForTeamLog,
+    TEAM_LOG_REQUIRED,
     _AuditLostByRestore,
     _batch_conflicts,
     DETACHED_DEKS_META,
@@ -701,6 +704,11 @@ class PushMixin:
                     self._identity_landed = False
             if server_error(exc, 409, ATOMIC_BATCH_CONFLICT):
                 refused = _batch_conflicts(exc)
+                if any(c.get("code") == TEAM_LOG_REQUIRED for c in refused):
+                    # Stateful run (TeamLogMachine p509 on 67f20b5): a new device
+                    # of the admin changed its password while the server had
+                    # lost the log; refused as a member's DEKs it raised raw.
+                    raise AdminWaitsForTeamLog(f"{exc}. {ADMIN_WAITS_FOR_LOG}") from exc
                 envelope_ids = {obj["id"] for obj in objects if obj["object_type"] == "envelope"}
                 if refused and all(
                     c.get("code") == REVOKED_ENVELOPE and c.get("id") in envelope_ids

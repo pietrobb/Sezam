@@ -205,6 +205,17 @@ DETACHED_DEKS_META = "detached_dek_folders"
 # held by it: a password change does not carry them (review d615826 E8).
 REFUSED_DEKS_META = "refused_folder_deks"
 INVALID_PERSONAL_DEK = "invalid personal DEK metadata"
+# S6.3: what a refused unit with code team_log_required tells the admin.
+ADMIN_WAITS_FOR_LOG = (
+    "The server has no team log, and next to the organisation's other accounts it "
+    "takes nobody as the admin without one. An admin device that holds the log puts "
+    "it back on its next sync ('sezam team-log init' founds one for an organisation "
+    "an older server made); this change waits until then."
+)
+
+
+class AdminWaitsForTeamLog(RuntimeError):
+    """S6.3: the server refused admin objects because it has no team log."""
 
 
 def unsent_envelope_count(db) -> int:

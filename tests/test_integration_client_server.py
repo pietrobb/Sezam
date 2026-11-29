@@ -41,6 +41,7 @@ def server(tmp_path):
 
     db = MockDatabase()
     asyncio.run(db.create_schema())
+    db.older_server = pytest.MonkeyPatch()  # _server_member
     key_file = tmp_path / "jwt.key"
     key_file.write_bytes(bytes(SigningKey.generate()))
     config = ServerConfig(
@@ -65,12 +66,24 @@ def server(tmp_path):
     uv.should_exit = True
     thread.join(timeout=10)
     sock.close()
+    db.older_server.undo()
 
 
 def _server_member(db, member_id: str | None = None) -> str:
-    """A user the server knows (the envelope's target_user_id is a foreign key)."""
+    """A user the server knows (the envelope's target_user_id is a foreign key).
+
+    The row is written as an older server did, without a team log; that server
+    also took its cache's admin as the admin next to such accounts (S6.3
+    today: only the lone account's, tests/test_r17_s6_no_log_lone_account.py)."""
     from sezam.models import new_ulid
+    from server.app import authority
     from tests.test_server_spec import _create_regular_user
+
+    async def older_admin(cur, user_id):
+        return True
+
+    if hasattr(db, "older_server"):
+        db.older_server.setattr(authority, "lone_account", older_admin)
 
     member_id = member_id or new_ulid()
     _create_regular_user(db._storage, member_id, f"member-{member_id.lower()}")

@@ -3695,8 +3695,17 @@ class TeamLogMachine(SyncMachine):
         the confirmed genesis) cannot put back a log the server lost, and
         forgets no pin on its own; it waits, fail-closed, for a device holding
         the log (INV-7). One holding a copy puts it back and does not wait."""
+        from sezam.vault.sync_common import AdminWaitsForTeamLog
         from sezam.vault.team_log_local import TeamLogMismatch
 
+        if (not self._server_log() and isinstance(exc, AdminWaitsForTeamLog)
+                and not self.devices[device].vault.db.fetchall("SELECT seq FROM team_log LIMIT 1")):
+            # S6.3: without the log, the server takes nobody as the admin next
+            # to the other accounts; a device without a copy waits for one
+            # holding it (INV-7).
+            coverage_event("an admin device without the log waits for it to come back")
+            self.log.append(f"{device}: waits for the lost team log (no admin without it)")
+            return True
         if self._server_log() or not isinstance(exc, TeamLogMismatch):
             return False
         if exc.cause not in ("log_gone", "confirmed_genesis"):

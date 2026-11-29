@@ -10,7 +10,7 @@ import pytest
 
 from server.app import authority, team_log
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
-    _create_admin_user, _create_jwt, _create_regular_user, app_client, mock_db,
+    _create_admin_user, _create_jwt, _create_regular_user, _push_object, app_client, mock_db,
 )
 from tests.test_team_log_server import ADMIN, BOB, CAROL, FOLDER, K1, Team, _append, _auth
 
@@ -41,6 +41,24 @@ async def test_a_second_account_without_a_log_leaves_no_admin(app_client, mock_d
         await app_client.patch(f"/api/users/{BOB}/reactivate", headers=admin),
     ):
         assert resp.status_code == 403, resp.text
+
+
+@pytest.mark.asyncio
+async def test_the_cached_admin_without_a_log_is_told_its_admin_objects_wait(app_client, mock_db):  # noqa: F811
+    """Stateful run (TeamLogMachine p509 on 67f20b5): a new device of the admin
+    pushed folder keys while the server had lost the log; refused like a
+    member's, the client raised the bare refusal. The reason now says the log
+    is missing (team_log_required); a member's refusal stays as it was."""
+    admin_sk, _ = _create_admin_user(mock_db._storage, ADMIN, "admin")
+    bob_sk, _ = _create_regular_user(mock_db._storage, BOB, "bob")
+    for user_id, name, sk, cached in ((ADMIN, "admin", admin_sk, True), (BOB, "bob", bob_sk, False)):
+        resp = await _push_object(
+            app_client, _create_jwt(user_id, name, cached), sk, f"DEK{name.upper():0<23}"[:26],
+            "dek", FOLDER, 1, b"folder dek",
+        )
+        [conflict] = resp.json()["conflicts"]
+        assert conflict["error"] == "invalid personal DEK metadata"
+        assert conflict["code"] == ("team_log_required" if cached else None)
 
 
 @pytest.mark.asyncio
