@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+HELD_OWN_ENVELOPES_META = "held_own_envelopes"
+
 
 def superseded_rekey(client: "SyncClient") -> bool:
     """True when no folder uses one of the pending batch's new DEKs any more.
@@ -477,6 +479,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
         # identity rotation. Batches written before the sender was kept
         # name none.
         tombstones = pending.get("envelope_tombstones") or []
+        held_own = set(db.get_meta_json(HELD_OWN_ENVELOPES_META) or [])
         db.execute(f"DELETE FROM access_envelopes WHERE dek_id IN ({marks})", tuple(old_of))
         own_user_id = db.get_meta("user_id")
         withheld = queued_for_removal(db)
@@ -484,7 +487,11 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
         for item in tombstones:
             if item["dek_id"] not in dek_map:
                 continue
-            if not db.fetchone("SELECT 1 FROM nodes WHERE dek_id = ?", (item["dek_id"],)):
+            # This account's own envelope the server withdrew while own items
+            # here are still sealed with its key (hold_own_envelope) comes back
+            # until they are sealed again on the folder's current key.
+            if item["id"] not in held_own and not db.fetchone(
+                    "SELECT 1 FROM nodes WHERE dek_id = ?", (item["dek_id"],)):
                 # Review 8595ec1 (reviewer's stateful seed, goal #377): the
                 # batch was superseded - another device of this account
                 # re-keyed the folder without knowing every grant this

@@ -13,7 +13,7 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states, sync_core
-from .rekey_abandon import abandon_pending_rekey, superseded_rekey
+from .rekey_abandon import HELD_OWN_ENVELOPES_META, abandon_pending_rekey, superseded_rekey
 from .schema import row_payload_hash
 from .sealed import open_sealed
 
@@ -36,7 +36,6 @@ HELD_IDS_PER_REQUEST = 200
 
 # This account's own envelopes a pulled re-key withdrew, kept here until this
 # device's own items sealed with their key are sealed again on the new one.
-HELD_OWN_ENVELOPES_META = "held_own_envelopes"
 
 # Unsent, or this device's own write the server holds (SM28).
 _MINE = (
@@ -935,16 +934,34 @@ class RekeyMixin:
         Test unpulled_device_re_keys_what_another_re_keyed: the same for B's
         unsent delete of the folder, whose trashed copy no longer opened. The
         envelope opens only as the log allows (may_open_superseded) and goes
-        once those items are sealed again or can no longer be."""
-        row = self._db.fetchone(
-            "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (envelope_id, self._user_id)
-        )
-        if row is None or not self._own_items_sealed_with(row["dek_id"]):
+        once those items are sealed again or can no longer be.
+
+        Stateful seed (second admin, p503_sa3): this device's own handover
+        re-key had withdrawn the envelope here (still this account's authority
+        until the batch lands, as the key manager reads it) when another
+        device's rival re-key withdrew it on the server. Not held, the dropped
+        batch had no envelope to put back, and the trashed entries it had left
+        on the old key never opened again."""
+        dek_id = self._own_envelope_dek(envelope_id)
+        if dek_id is None or not self._own_items_sealed_with(dek_id):
             return False
         held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
         if envelope_id not in held:
             self._db.set_meta_json(HELD_OWN_ENVELOPES_META, held + [envelope_id])
         return True
+
+    def _own_envelope_dek(self, envelope_id: str) -> Optional[str]:
+        """The key of this account's envelope held here or withdrawn here
+        only by this device's own pending re-key batch."""
+        row = self._db.fetchone(
+            "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (envelope_id, self._user_id)
+        )
+        if row is not None:
+            return row["dek_id"]
+        return next((
+            item["dek_id"] for item in pending_states.rekey_batch(self._db).get("envelope_tombstones") or []
+            if item["id"] == envelope_id and item.get("user_id") == self._user_id
+        ), None)
 
     def _release_held_own_envelopes(self) -> None:
         held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
@@ -953,12 +970,12 @@ class RekeyMixin:
         keep = []
         with self._db.transaction():
             for envelope_id in held:
-                row = self._db.fetchone("SELECT dek_id FROM access_envelopes WHERE id = ?", (envelope_id,))
-                if row is None:
+                dek_id = self._own_envelope_dek(envelope_id)
+                if dek_id is None:
                     continue
-                if self._own_items_sealed_with(row["dek_id"]):
+                if self._own_items_sealed_with(dek_id):
                     try:
-                        self._dek_mgr.unlock_dek(row["dek_id"])
+                        self._dek_mgr.unlock_dek(dek_id)
                         keep.append(envelope_id)
                         continue
                     except (CryptoError, RuntimeError, KeyError, ValueError):

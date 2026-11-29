@@ -818,6 +818,7 @@ class SyncMachine(RuleBasedStateMachine):
         dev = self.devices[device]
         password = self._account_password()
         journal = pending_store.key_change_journal(dev.vault.db)
+        held_pk = bytes(dev.vault.keypair.encryption_pk)
         if abandon and "recovery_secret" in journal:
             raise AssertionError(
                 f"{device}: an org recovery could only be abandoned with the password "
@@ -842,6 +843,14 @@ class SyncMachine(RuleBasedStateMachine):
         dev.password = password
         self.log.append(f"{device}: {'abandoned own change, ' if abandon else ''}"
                         f"took the account keys over ({password})")
+        if not abandon and bytes(dev.vault.keypair.encryption_pk) != held_pk:
+            # Review 10 follow-up (SecondAdminMachine, p503_sa2.log): a folder key
+            # another admin made reaches this account only by an envelope, sealed
+            # to the identity this device just left. The rotating device sealed it
+            # again to the new one; the takeover pulls it next, as the desktop
+            # dialog does (server_connect_dialog: adopt, then pull).
+            coverage_event("a takeover of a rotated identity pulls the envelopes sealed again")
+            self._pull(device)
 
     def _command(self, device: str):
         """A new command on the device: the CLI-like ones start a new client."""
@@ -4360,7 +4369,9 @@ class TeamLogMachine(SyncMachine):
         if admin.user_id not in self._may_take_the_role(teamlog.replay(self._server_log())):
             self.log.append(f"{admin.name} cannot take the admin role now; {name} stays")
             return
-        self._call("A", "pull")  # takes over a key change another device made first
+        self._pull("A")  # takes over a key change another device made first
+        if "A" in self.resync_due:  # compacted past A's checkpoint: the way out
+            self._full_resync("A")
         dev = self._command("A")
         dirty_before = _dirty_ids(dev.vault)
         try:
@@ -5409,7 +5420,12 @@ def test_sync_state_machine_rekey_of_a_folder_deleted_here(loopback_server, monk
         machine.push(_Scripted(device="B"), None)
         machine.push(_Scripted(device="A"), None)
         assert "conflicts 1" in machine.log[-1], machine._trace()
+        # Since S6.1 the second admin revokes through a handover, which A
+        # refuses with its conflict open; A, whose re-key the seed is about,
+        # revokes itself.
         machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
+        assert member not in machine.revoked and "refused" in machine.log[-1], machine._trace()
+        machine.revoke(_Scripted(device="A", member=member), None)
         assert member in machine.revoked, machine._trace()
         machine.push(_Scripted(device="A"), None)
         assert "re-key batch conflict" not in machine._trace(), machine._trace()
@@ -5445,6 +5461,14 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
         assert folder in machine.collected, machine._trace()
         machine.rename_folder(_Scripted(device="A", folder=folder))
         machine.connect_another_device()
+        machine.track_member_keys()
+        # Since S6.1 the second admin revokes through A's handover, which
+        # wants A in step: A's full resync keeps the folder and sends it back
+        # on its key first.
+        machine.pull(_Scripted(device="A"), None)
+        assert "A" in machine.resync_due, machine._trace()
+        machine._full_resync("A")
+        machine.push(_Scripted(device="A"), None)
         machine.track_member_keys()
         machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
         assert member in machine.revoked, machine._trace()
@@ -5533,10 +5557,30 @@ def test_sync_state_machine_withheld_keys_after_a_lost_rekey_reply(loopback_serv
         machine.server_makes_up_a_member(_Scripted(device="A", folder=top, eve_writes=None))
         machine.member_sync(_Scripted(member=member))
         machine.move_entry(_Scripted(device="B", entry=entry, target=sub))
+        # revoke_member pulls first (b18d7ac): the batch's new key came right
+        # after B's checkpoint, and withheld it left a reply at that very
+        # checkpoint with new copies, which B rightly refuses. In the seed A's
+        # writes lay between; A's new folder lands right after that pull.
+        client = machine.devices["B"].client
+        real_pull = client.pull
+
+        def pull_then_a_writes(*args, **kwargs):
+            client.pull = real_pull
+            result = real_pull(*args, **kwargs)
+            machine.create_folder(_Scripted(device="A", parent="ROOT"))
+            machine.push(_Scripted(device="A"), None)
+            return result
+
+        client.pull = pull_then_a_writes
         machine.revoke(_Scripted(device="B", member=member), "after")
-        machine.invite_member(_Scripted(device="B"))
+        assert client.pull == real_pull, machine._trace()
+        # Since S6.1 an invitation syncs on the log; made before, its pull
+        # brought the batch's keys and the server had none to withhold. It
+        # comes once B is back in step.
         machine.server_withholds(_Scripted(device="B"), "dek")
         assert "withholds" in machine.log[-1] and "accepted" in machine.log[-1], machine._trace()
+        machine._settle(lambda _obj: "server")
+        machine.invite_member(_Scripted(device="B"))
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()

@@ -3326,7 +3326,20 @@ class Vault:
             if not self._db.fetchone(
                 "SELECT 1 FROM nodes WHERE id = ? AND dek_id = ?", (folder, dek_id)
             ):
-                continue  # not pulled here yet: the next push re-keys it
+                # Review 10 follow-up (folder_back_on_the_key_of_a_withdrawn_grant):
+                # tombstone GC took the folder, and the handover had sealed its
+                # key to the new admin. Back as a member, they kept that live
+                # envelope for good: no folder here to re-key. With no folder
+                # _rekey_rows withdraws it; once the folder is back on the key
+                # the next push re-keys it (former_admins still names them).
+                if not (self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id IS NULL", (dek_id,))
+                        and not self._db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (folder,))
+                        and self._db.fetchone(
+                            "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+                            (dek_id, former_admin_id))):
+                    continue  # not pulled here yet: the next push re-keys it
+                rows.append({"dek_id": dek_id, "sealed_here": 1})
+                continue
             try:
                 self._dek_mgr.unlock_dek(dek_id)
             except (KeyError, CryptoError, ValueError):

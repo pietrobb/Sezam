@@ -270,7 +270,7 @@
  "TeamLogMachine-seed22": {
   "file": "test_sync_state_machine.py",
   "target": "TeamLogMachine",
-  "why": "R16-N5 gate 26 on 7429bfc: C revoked m6 around the team log; after the log was lost m6 kept a live envelope (property_seeds.txt:22 AXichY6xDoAwCEQP..., recorded on df15247)",
+  "why": "R16-N5 gate 26 on 7429bfc: C revoked m6 around the team log; after the log was lost m6 kept a live envelope (property_seeds.txt:22 AXichY6xDoAwCEQP..., recorded on df15247); its step 25 (server_lies replay_envelope, which had nothing to replay there) went when a grant began to pull first: it found an envelope to replay and no longer fit",
   "steps": [
    {
     "rule": "server_lies_in_a_field",
@@ -562,17 +562,164 @@
      "race": "take the admin's key"
     },
     "draws": []
+   }
+  ]
+ },
+ "SecondAdminMachine-sa3-rival-handover-rekey": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "p503_sa3 (second admin): C deleted a folder offline; its own handover re-key lost to B's, which withdrew this account's envelope on the old key; the trashed entries C left on it never opened again (No authorized team envelope). Recorded on 257d6f2 from AXicY3A0ctRhcARC...",
+  "steps": [
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
    },
    {
-    "rule": "server_lies",
+    "rule": "user_forgets_the_pin",
     "args": {
-     "lie": "replay_envelope"
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_lies_about_the_log",
+    "args": {
+     "kind": "grant self",
+     "lie": "truncate"
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": false,
+     "trigger": "check_token"
     },
     "draws": [
      [
       "device",
       "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "next admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "envelope"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
       2
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "settle",
+    "args": {},
+    "draws": [
+     [
+      "keep (n-th conflict)",
+      "value",
+      [
+       "local",
+       "server",
+       "local",
+       "server",
+       "server",
+       "server",
+       "local",
+       "local"
+      ]
      ]
     ]
    }
