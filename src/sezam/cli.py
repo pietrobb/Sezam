@@ -4352,7 +4352,8 @@ def _watch_session_and_lock(
     session (a fresh 'sezam unlock') unlocks it again. ``on_tick`` runs
     first on every tick (the kill switch backstop).
 
-    Returns a handle: ``set()`` stops watching, ``lock_now()`` locks.
+    Returns a handle: ``set()`` stops watching (and waits for a tick in
+    flight), ``lock_now()`` locks.
     """
     import threading
 
@@ -4425,9 +4426,17 @@ def _watch_session_and_lock(
                     if vault.is_unlocked:
                         lock("Watcher error")
 
+    def stop_watching() -> None:
+        # A tick in flight (an unlock) finishes before this returns, so the
+        # caller's vault.lock() after it is the last word.
+        stop.set()
+        if threading.current_thread() is not thread:
+            thread.join()
+
     tick()
-    threading.Thread(target=watch, name="sezam-session-watch", daemon=True).start()
-    return _SessionWatch(stop.set, lock_now)
+    thread = threading.Thread(target=watch, name="sezam-session-watch", daemon=True)
+    thread.start()
+    return _SessionWatch(stop_watching, lock_now)
 
 
 class _SessionWatch:
