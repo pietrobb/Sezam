@@ -84,7 +84,9 @@ class SyncStateMixin:
             )
         bases = self._all_bases() if unsent else {}
         out = set()
+        local = set()
         for obj_id, version, payload, *_signed in self._local_objects():
+            local.add(obj_id)
             if obj_id not in signed:
                 continue
             if obj_id in unsent:
@@ -97,14 +99,16 @@ class SyncStateMixin:
                 (obj_id, version, digest) for held_version, held_hash, digest in signed[obj_id]
                 if held_version == version and held_hash == payload_hash
             )
-        # An envelope withdrawn here has no row left; its held copy is the
-        # withdrawal the server took (or a pull verified), whose digest names
-        # the deleted flag: no live version matches it. It keeps the live
-        # version it withdrew (_hold_signed).
-        for row in self._db.fetchall("SELECT envelope_id FROM withdrawn_envelopes"):
-            obj_id = row["envelope_id"]
-            if obj_id not in unsent:
-                out.update((obj_id, version, digest) for version, _hash, digest in signed.get(obj_id, ()))
+        # A copy with no row left here is held as the message it verified or
+        # the server took: an envelope withdrawn here (that digest names the
+        # deleted flag, no live version matches it; it keeps the live version
+        # it withdrew, _hold_signed), or one the cache lost. Review 10
+        # follow-up (rotation_reissues_from_log_for_first_receipt, a device
+        # that synced before its grant): the lost envelope was vouched for by
+        # no list and the server refused the identity rotation for good.
+        for obj_id, held in signed.items():
+            if obj_id not in local and obj_id not in unsent:
+                out.update((obj_id, version, digest) for version, _hash, digest in held)
         return out
 
     def _local_objects(self) -> list[tuple[str, int, bytes, Optional[str], int]]:
