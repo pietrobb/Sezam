@@ -593,10 +593,14 @@ void main() {
       'DAN_DIR',
       'BELOW_DAN',
     });
-    expect(
-      unauthorizedWrites(rows, a),
-      isEmpty,
-    ); // before the log: Carol's write envelope
+    // Without a log the organisation is one account (ROOT_CAUSE_PLAN S6):
+    // Carol's write envelope grants nothing, all another account wrote is out.
+    expect(unauthorizedWrites(rows, a), {
+      'CAROL_ITEM',
+      'DAN_DIR',
+      'BELOW_DAN',
+      'BOB_ITEM',
+    });
   });
 
   test('outside team folders the log names the admin, not signatures or access_level', () {
@@ -623,7 +627,14 @@ void main() {
     expect(unauthorizedWrites(rows, b, team: team), {
       'DAN_OUT', 'CAROL_OUT', 'DAN_ROOT', 'BELOW_DAN_ROOT', 'DAN_DEEP',
     });
-    expect(unauthorizedWrites(rows, b), isEmpty, reason: 'before the log: the old rules');
+    expect(
+      unauthorizedWrites(rows, b),
+      {
+        for (final r in rows)
+          if (r['owner_id'] != b && {'node', 'entry'}.contains(r['object_type'])) r['id'],
+      },
+      reason: 'without a log no account is an admin by what it signed (S6)',
+    );
     expect(logAdmins(records('basic'), team), {a});
     final handover = log.replay(records('admin_handover'));
     final everAdmin = logAdmins(records('admin_handover'), handover);
@@ -721,7 +732,8 @@ void main() {
         queued: false,
       );
       await unlock();
-      expect(vault.nodes[f1]?.name, 'shared', reason: 'a legacy vault with no log or pin still opens');
+      expect(vault.nodes, isNot(contains(f1)),
+          reason: 'without a log another account\'s folder is not shown (S6); the vault still opens');
       vault.lock();
       await saveLog('basic');
       await unlock();

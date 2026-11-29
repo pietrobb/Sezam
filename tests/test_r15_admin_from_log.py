@@ -5,10 +5,11 @@ revocation re-key (buildWebRekeyBatch) and the Shamir setup start; the phone's
 sezam_is_admin (kept for offline unlock too) did the same in VaultEntry.canEdit.
 
 A server that calls a member admin made them one in the client; one that calls
-the admin a member took their role away. Once a team log is known, admin is who
-the verified log says (as on the desktop, which never reads is_admin); a
-refused log makes nobody admin; only a vault with no log at all keeps the
-server's role (the server authorizes that vault's admin calls itself, S6).
+the admin a member took their role away. Admin is who the verified log says
+(as on the desktop, which never reads is_admin); a refused log makes nobody
+admin, and since ROOT_CAUSE_PLAN S6.4 (goal #499) no log does too. The lone
+account of a vault without a log keeps only the org recovery setup, a call
+the server authorizes itself (S6.3, authority.lone_account).
 The phone side: mobile/test/r15_admin_from_log_test.dart.
 """
 from __future__ import annotations
@@ -28,9 +29,7 @@ GATED = ("canEditObject", "buildWebRekeyBatch", "openShamirSetupModal")
 
 def _run(script: str):
     names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "openShamirSetupModal",
-             "webPinnedTeamGenesis"]
-    if "function webIsAdmin(" in APP:
-        names.append("webIsAdmin")
+             "webPinnedTeamGenesis", "webIsAdmin", "webLoneAccountWithoutLog"]
     helpers = TEAMLOG_JS + "\n" + "\n".join(_function(n) for n in names)
     prelude = f"""
       const TL = globalThis.SezamTeamLog;
@@ -62,6 +61,9 @@ def _run(script: str):
 
 ADMIN_HERE = {"edit": True, "rekey": "went on", "shamir": "went on"}
 NOT_ADMIN = {"edit": False, "rekey": "refused", "shamir": "refused"}
+# S6.3/S6.4: the lone account without a log sets up its org recovery (the
+# server's call); it is no admin over anyone's data.
+LONE_ACCOUNT = {"edit": False, "rekey": "refused", "shamir": "went on"}
 
 
 def test_with_a_team_log_the_web_takes_admin_from_the_log_never_from_the_server():
@@ -82,7 +84,7 @@ def test_with_a_team_log_the_web_takes_admin_from_the_log_never_from_the_server(
         "admin_the_server_calls_member": ADMIN_HERE,
         "refused_log": NOT_ADMIN,
         "pinned_no_copy": NOT_ADMIN,
-        "no_log_server_admin": ADMIN_HERE,
+        "no_log_server_admin": LONE_ACCOUNT,
         "no_log_server_member": NOT_ADMIN,
     }
 
@@ -91,3 +93,5 @@ def test_no_admin_decision_reads_the_servers_flag_directly():
     for name in GATED:
         assert "state.isAdmin" not in _function(name), name
         assert "webIsAdmin()" in _function(name), name
+    assert "state.isAdmin" not in _function("webIsAdmin")
+    assert [n for n in GATED if "webLoneAccountWithoutLog()" in _function(n)] == ["openShamirSetupModal"]

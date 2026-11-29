@@ -783,6 +783,20 @@ def test_a_team_folder_is_re_keyed_to_the_logs_recipients_only():
     assert result["askedPk"] == [B.uid]
 
 
+def test_the_rekey_does_not_sign_a_members_folder_below_the_root_again():
+    """Review a159e97 H4 with a log (S6.4: the only case left): Dan, no admin,
+    wrote a folder directly below the admin's root, sealed with the root's
+    key, and an item in it. The re-key left them out of view and signs
+    neither again as the admin's own."""
+    result = _run("""(async () => {
+        state.syncObjects.FORGED = rec('FORGED', 'node', ids.ROOT, ids.D, ids.K8);
+        state.syncObjects.FORGED_ITEM = rec('FORGED_ITEM', 'entry', 'FORGED', ids.D, ids.K8);
+        const batch = await attempt();
+        return batch.objects.filter(o => ['node', 'entry'].includes(o.object_type)).map(o => o.id).sort();
+    })()""", _team())
+    assert result == sorted([F1, ITEM, ROOT, OTHER])
+
+
 def test_the_admin_with_access_of_its_own_seals_the_new_key_to_itself_too():
     """R16-Z deep run (also on 18c300f): the log gives this account write to
     F1 of its own (a member who took the admin role back keeps it). Skipped as

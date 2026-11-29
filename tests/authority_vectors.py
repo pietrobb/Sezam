@@ -76,6 +76,17 @@ DECISIONS = (
         "directly below a top-level folder a removal needs what a write needs; a personal "
         "folder's tombstone is sealed with its owner's key (desktop)",
     ),
+    (
+        """            if (byTeamLog.has(parent.id)) byTeamLog.add(rec.id);
+        } else if (decided !== undefined) {""",
+        """            if (byTeamLog.has(parent.id)) byTeamLog.add(rec.id);
+        } else if (!team && signer(rec) !== ownUserId) {
+            verdict = 'blocked';
+        } else if (decided !== undefined) {""",
+        "without a log the organisation is one account (ROOT_CAUSE_PLAN S6, review c02cc47): "
+        "a folder or item another account signed is blocked; nobody is an admin by what it "
+        "signed and no envelope grants write",
+    ),
 )
 
 

@@ -149,7 +149,6 @@ def test_the_desktop_gives_the_vectors_answers(monkeypatch):
                     u for u in t.members if teamlog.is_admin(t, u)})
             else:
                 monkeypatch.setattr(sync_writers, "log_admins", lambda _db, t, a=case["team_admins"]: set(a))
-        vault.meta[sync_writers.WRITER_ACCOUNTS_META] = []
 
         class Judge(sync_writers.WritersMixin):
             _db = vault

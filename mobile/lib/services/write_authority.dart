@@ -4,12 +4,12 @@
 // company's own; a lying server can serve such objects again.
 //
 // The server's _has_write_authority, judged by signatures (the account whose
-// signature verified, not the unsigned owner_id): directly below a top-level
-// folder writes this account, an account that signed what only an admin may
-// push (a top-level folder, envelope, key archive, folder key, audit record),
-// a member with a write grant on a key of that folder, and - a folder only -
-// its author under a key of the author's own (a personal folder). Inside a
-// member's personal folder everything is sealed with that member's keys.
+// signature verified, not the unsigned owner_id). Without a team log the
+// organisation is one account (ROOT_CAUSE_PLAN S6): what another account
+// signed is not shown. With one, directly below a top-level folder writes
+// this account, an admin of the log, and - a folder only - its author under
+// a key of the author's own (a personal folder). Inside a member's personal
+// folder everything is sealed with that member's keys.
 // The rules are the core's (core/src/authority.rs, docs/CORE_UNIFICATION.md
 // U5); this file hands it the phone's rows.
 

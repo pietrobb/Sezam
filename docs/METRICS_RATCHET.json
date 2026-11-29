@@ -21,7 +21,7 @@
   },
   "no_log_and_pre_log": {
     "what": "references to the no-log mode and pre-log grants (S6 narrows them)",
-    "baseline": 7,
+    "baseline": 6,
     "exceptions": []
   },
   "team_log_replays_outside_core": {

@@ -36,7 +36,9 @@ Map<String, dynamic> row(
 };
 
 void main() {
-  test('legacy rows: a member folder under the shared key stays hidden', () {
+  // Without a team log the organisation is one account (ROOT_CAUSE_PLAN S6):
+  // whatever another owner_id wrote stays hidden, also its own folder.
+  test('legacy rows: what another account wrote stays hidden', () {
     final rows = [
       row('root', 'node', null, admin, dek: sharedKey),
       row(sharedKey, 'dek', 'root', admin),
@@ -47,10 +49,10 @@ void main() {
       row('own-item', 'entry', 'personal', alice, dek: aliceKey),
       row('admin-folder', 'node', 'root', admin, dek: sharedKey),
     ];
-    expect(unauthorizedWrites(rows, admin), {'forged', 'forged-item'});
+    expect(unauthorizedWrites(rows, admin), {'forged', 'forged-item', 'personal', 'own-item'});
   });
 
-  test('TL7: a personal root makes its member no admin', () {
+  test('legacy rows: no account is an admin by what it signed', () {
     const bob = '01EEEEEEEEEEEEEEEEEEEEEEEE';
     final rows = [
       row('root', 'node', null, admin, dek: sharedKey),
@@ -60,6 +62,6 @@ void main() {
       row('forged', 'node', 'root', alice, dek: sharedKey),
       row('admin-folder', 'node', 'root', admin, dek: sharedKey),
     ];
-    expect(unauthorizedWrites(rows, bob), {'forged'});
+    expect(unauthorizedWrites(rows, bob), {'root', 'alice-root', 'forged', 'admin-folder'});
   });
 }

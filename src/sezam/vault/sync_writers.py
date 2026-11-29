@@ -1,4 +1,4 @@
-"""Pulled writes directly below a top-level node that their author could not make.
+"""Pulled folders and items their author could not write.
 
 Review 7c10379 H4: the personal-tree start of d615826 let a read-only member
 write folders directly below the shared root, sealed with the root's shared
@@ -6,17 +6,15 @@ key, and items in them ('IT - new VPN login') that colleagues saw as the
 company's own. The server refuses that since b8c3cb8; this is the client
 side, for what such a server already stored and for a server that lies.
 
-Part of SyncClient (sync_client.py). The rules are the server's
-(_has_write_authority), judged by signatures, not by the unsigned owner_id:
-directly below a top-level node, a folder or item may be written by this
-account, by an account that signed something only an admin may push (a
-top-level node, an envelope, a key archive, a folder key, an audit record),
-by a member holding a write grant (envelope) on a key of that top-level
-node, and - a folder only - by its author when its meta is sealed with a
-key of the author's own (a personal folder). Inside such a personal folder
-everything is sealed with its owner's own keys: one sealed with the shared
-key would again read as the company's to everyone holding that key.
-Anything else is not applied, nor anything below it.
+Part of SyncClient (sync_client.py). The rules are the core's
+(core/src/authority.rs), judged by signatures, not by the unsigned owner_id.
+Without a team log the organisation is one account (ROOT_CAUSE_PLAN S6): a
+folder or item another account signed is not applied, and is judged again
+once a log is held. With a log a team folder's content is the log's, and
+outside team folders only the log's admins write directly below a top-level
+node besides this account and - a folder only - its author under a key of
+the author's own (a personal folder), inside which everything is sealed
+with its owner's own keys. Anything else is not applied, nor anything below it.
 """
 
 from __future__ import annotations
@@ -28,7 +26,6 @@ from .. import teamlog
 from . import outbox, sync_core
 from .sync_common import (
     CONFIRMED_MEMBER_KEYS_META,
-    DETACHED_DEKS_META,
     logger,
     queued_for_removal,
 )
@@ -36,8 +33,6 @@ from .team_log_local import log_admins
 
 # id -> parent of a pulled folder or item that was not applied (and below it).
 IGNORED_WRITES_META = "ignored_unauthorized_writes"
-# Accounts seen signing an object only an admin may push.
-WRITER_ACCOUNTS_META = "admin_signers"
 # Signer of each pulled key that names no folder (a member's personal key).
 DEK_SIGNERS_META = "personal_dek_signers"
 # Member's personal folder directly below a top-level node -> its member.
@@ -59,12 +54,12 @@ NO_WRITE_ACCESS = "team log gives no write access here"
 UNKNOWN_KEY_WRITES_META = "writes_on_keys_the_log_lacks"
 UNKNOWN_KEY = "sealed with a key the team log does not know"
 BELOW_REFUSED_WRITES_META = "writes_below_refused_folders"
+# ROOT_CAUSE_PLAN S6: id -> pulled folder or item another account signed while
+# this device held no team log; judged again once it holds one.
+NO_LOG_WRITES_META = "writes_of_others_without_log"
 # id -> [version, payload_hash] of the server copy last refused here (not
 # applied). R16-Z SM4: a refused re-key batch builds on it when it rebases.
 REFUSED_COPIES_META = "refused_server_copies"
-
-_ADMIN_ONLY = ("envelope", "dek_archive", "audit")
-
 
 def _head(obj: dict) -> str:
     """The start of a pulled object's payload (hex): enough for its header."""
@@ -81,17 +76,6 @@ def _sealing_dek_id(obj: dict) -> Optional[str]:
 
 class WritersMixin:
     """SyncClient methods: skip pulled writes their author had no right to."""
-
-    def _admin_signers(self) -> set[str]:
-        stored = self._db.get_meta_json(WRITER_ACCOUNTS_META)
-        if stored is not None:
-            return set(stored)
-        # Vaults from before this record: every envelope was signed by an admin
-        # (the server takes envelopes from admins only).
-        return {
-            row["created_by"]
-            for row in self._db.fetchall("SELECT DISTINCT created_by FROM access_envelopes")
-        }
 
     def _vouched_writers(self) -> set[str]:
         """Accounts this device has its own evidence for (capability run 196):
@@ -125,16 +109,19 @@ class WritersMixin:
     def _with_writes_the_log_now_allows(self, objects: list[dict]) -> list[dict]:
         """``objects`` plus the writes refused for want of write access whose
         author the team log now lets write in the team folder above them, the
-        ones refused for a key the log now names, and what was below them."""
+        ones refused for a key the log now names, the ones another account
+        wrote while this device held no log (S6), and what was below them."""
         self._revived_write_ids: set[str] = set()
         refused = self._db.get_meta_json(LOG_REFUSED_WRITES_META) or {}
         unknown_key = self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
-        team = self.team_state() if refused or unknown_key or below else None
+        without_log = self._db.get_meta_json(NO_LOG_WRITES_META) or {}
+        team = self.team_state() if refused or unknown_key or below or without_log else None
         if team is None:
             return objects
         in_batch = {obj.get("id") for obj in objects}
-        revived = [
+        revived = [obj for obj_id, obj in without_log.items() if obj_id not in in_batch]
+        revived += [
             obj for obj_id, obj in unknown_key.items()
             if obj_id not in in_batch and _sealing_dek_id(obj) in team.dek_index
         ]
@@ -188,6 +175,7 @@ class WritersMixin:
         no_access = stored(LOG_REFUSED_WRITES_META)
         unknown_key = stored(UNKNOWN_KEY_WRITES_META)
         below_refused = stored(BELOW_REFUSED_WRITES_META)
+        no_log = stored(NO_LOG_WRITES_META)
         refused_copies = stored(REFUSED_COPIES_META)
         judged = self._order_pulled_objects(objects)
         was_held = set(deferred)
@@ -197,6 +185,7 @@ class WritersMixin:
                 no_access.pop(obj["id"], None)
                 unknown_key.pop(obj["id"], None)
                 below_refused.pop(obj["id"], None)
+                no_log.pop(obj["id"], None)
 
         team = self.team_state()
         previous = self._authority_previous(judged)
@@ -211,7 +200,7 @@ class WritersMixin:
             own_user_id=self._user_id,
             previous=previous,
             context={
-                **self._authority_context(judged, previous, ignored, dek_signers, personal, team is None),
+                **self._authority_context(judged, previous, ignored, dek_signers, personal),
                 # Review a159e97 H2 (the core holds back): before, a write below
                 # an unknown folder passed and the reattach hung it below the
                 # root; one by an account vouched for is applied (as an orphan,
@@ -233,6 +222,7 @@ class WritersMixin:
         blocked = set(verdict["blocked"])
         refusals = verdict["refusals"]
         below = set(verdict["below_refused"])
+        without_log = set(verdict["no_log"])
         for obj in judged:
             if obj.get("object_type") not in ("node", "entry") or obj["id"] in held:
                 continue
@@ -243,6 +233,13 @@ class WritersMixin:
                 continue
             if obj_id in below:
                 below_refused[obj_id] = obj
+            elif obj_id in without_log:
+                logger.warning(
+                    "Pulled %s %s by %s while this device holds no team log: only this "
+                    "account writes without one; not applied until a log is held",
+                    obj["object_type"], obj_id, self._signer_id(obj),
+                )
+                no_log[obj_id] = obj
             elif obj_id in refusals:
                 refusal = refusals[obj_id]
                 logger.warning(
@@ -263,7 +260,7 @@ class WritersMixin:
             refused_copies[obj_id] = [obj.get("version"), obj.get("payload_hash")]
 
         self._db.set_meta_json(REFUSED_COPIES_META, refused_copies)
-        self._db.set_meta_json(WRITER_ACCOUNTS_META, verdict["admin_signers"])
+        self._db.set_meta_json(NO_LOG_WRITES_META, no_log)
         self._db.set_meta_json(DEK_SIGNERS_META, verdict["personal_dek_signers"])
         self._db.set_meta_json(IGNORED_WRITES_META, ignored)
         self._db.set_meta_json(PERSONAL_TREES_META, verdict["personal_trees"])
@@ -314,7 +311,7 @@ class WritersMixin:
 
     def _authority_context(
         self, judged: list[dict], previous: list[dict], ignored: dict,
-        dek_signers: dict, personal: dict, without_log: bool,
+        dek_signers: dict, personal: dict,
     ) -> dict:
         """What this device holds that the batch does not carry: the folders
         above the batch's (and above where it was), walked only."""
@@ -340,45 +337,7 @@ class WritersMixin:
             "refused": sorted(ignored),
             "personal_dek_signers": dek_signers,
             "personal_trees": personal,
-            # Stored with a log too, as before.
-            "admin_signers": sorted(self._admin_signers()),
         }
-        if not without_log:
-            return context
-        detached = self._db.get_meta_json(DETACHED_DEKS_META) or {}
-        batch_dek_folders = {
-            obj["id"]: obj["parent_ref"] for obj in judged
-            if obj.get("object_type") == "dek" and obj.get("parent_ref")
-        }
-
-        def dek_folder(dek_id: str) -> Optional[str]:
-            if dek_id in batch_dek_folders:
-                return batch_dek_folders[dek_id]
-            row = self._db.fetchone("SELECT node_id FROM deks WHERE id = ?", (dek_id,))
-            return (row["node_id"] if row else None) or detached.get(dek_id)
-
-        named = {obj.get("parent_ref") for obj in judged if obj.get("object_type") == "envelope"}
-        context["dek_folders"] = {
-            dek_id: folder for dek_id in named - set(batch_dek_folders) - {None}
-            if (folder := dek_folder(dek_id))
-        }
-        grants = []
-        for row in self._db.fetchall(
-            "SELECT id, user_id, dek_id, created_by FROM access_envelopes WHERE access_level = 'write'"
-        ):
-            folder = dek_folder(row["dek_id"])
-            if folder:
-                grants.append({"id": row["id"], "user_id": row["user_id"], "folder": folder, "by": row["created_by"]})
-        context["write_grants"] = grants
-        # This account's root: the root under its own KEK (a member's adopted
-        # org root is reached by envelope). One signed by it in this batch the
-        # core sees itself.
-        root_id = self._db.get_meta("root_node_id")
-        root_row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (root_id or "",))
-        if root_row is not None and root_row["dek_id"] not in set(
-            self._db.get_meta_json("foreign_dek_ids") or []
-        ):
-            context["own_tops"] = [root_id]
         return context
 
     def _audit_applied_writes(self) -> int:

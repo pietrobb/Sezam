@@ -7,17 +7,20 @@
 //! rule below this account's own root and no held copy for a move).
 //!
 //! Judged by signatures (the account whose signature verified, not the
-//! unsigned owner_id): directly below a top-level folder writes this account,
-//! an account that signed what only an admin may push (a top-level folder,
-//! envelope, key archive, folder key, audit record), a member with a write
-//! grant on a key of that folder, and - a folder only - its author under a key
-//! of the author's own (a personal folder). Inside a member's personal folder
-//! everything is sealed with that member's keys. With a team log a folder or
-//! item in a team folder is the log's alone (rules::item_refusal, sealing
-//! false), a removal needs write access where it was (in `previous`), and
-//! outside team folders only the log's admins count; no unsigned access_level
-//! grants write, a top-level folder is an admin's or its signer's own tree,
-//! and below the first level of the organisation's tree only an admin writes.
+//! unsigned owner_id). Without a team log the organisation is one account
+//! (ROOT_CAUSE_PLAN S6: the log is founded before a second one joins), so a
+//! folder or item another account signed is not applied (`no_log`: the
+//! caller judges it again once a log is held). No account is an admin by
+//! what it signed or by the server's word, and no unsigned access_level
+//! grants write. With a team log a folder or item in a team folder is the
+//! log's alone (rules::item_refusal, sealing false), a removal needs write
+//! access where it was (in `previous`), and outside team folders only the
+//! log's admins count: directly below a top-level folder writes this account,
+//! an admin, and - a folder only - its author under a key of the author's own
+//! (a personal folder); inside a member's personal folder everything is sealed
+//! with that member's keys; a top-level folder is an admin's or its signer's
+//! own tree, and below the first level of the organisation's tree only an
+//! admin writes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -118,18 +121,6 @@ pub struct Context {
     /// A member's personal folder directly below a top-level folder -> member.
     #[serde(default)]
     pub personal_trees: HashMap<String, String>,
-    /// Without a log: accounts seen signing what only an admin may push.
-    #[serde(default)]
-    pub admin_signers: BTreeSet<String>,
-    /// Without a log: write grants held here (envelope id, grantee, folder, granter).
-    #[serde(default)]
-    pub write_grants: Vec<Grant>,
-    /// The folder each key named by a pulled envelope belongs to here.
-    #[serde(default)]
-    pub dek_folders: HashMap<String, String>,
-    /// This account's top-level folders among `known_nodes`.
-    #[serde(default)]
-    pub own_tops: BTreeSet<String>,
     /// Review a159e97 H2 (the desktop): the accounts this device has its own
     /// evidence for. Given, a folder or item below a folder neither this call
     /// nor `known_nodes` has is held back (not judged) unless this account or
@@ -137,15 +128,6 @@ pub struct Context {
     /// with the batch. Web and phone send none and hold nothing.
     #[serde(default)]
     pub vouched: Option<BTreeSet<String>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Grant {
-    pub id: String,
-    pub user_id: String,
-    pub folder: String,
-    pub by: String,
 }
 
 /// Objects by id in their first order, the last copy of an id winning;
@@ -216,8 +198,9 @@ pub struct Verdict {
     pub below_refused: BTreeSet<String>,
     /// The context's personal trees after this call.
     pub personal_trees: BTreeMap<String, String>,
-    /// Without a log: the accounts seen signing what only an admin may push.
-    pub admin_signers: BTreeSet<String>,
+    /// Without a log: blocked because another account signed it (S6); to be
+    /// judged again once a log is held.
+    pub no_log: BTreeSet<String>,
     /// The signer of each key that names no folder (the context's and this call's).
     pub personal_dek_signers: BTreeMap<String, String>,
     /// Held back below a folder not known here (H2): neither applied nor
@@ -234,10 +217,7 @@ struct Ctx<'a> {
     team: Option<&'a State>,
     admins: BTreeSet<Signer>,
     personal_dek_signers: HashMap<&'a str, Signer>,
-    write_grants: BTreeSet<(Signer, &'a str)>,
-    own_write_grants: BTreeSet<(Signer, &'a str)>,
     refused: &'a BTreeSet<String>,
-    own_tops: &'a BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -248,6 +228,7 @@ struct Judged {
     by_team_log: BTreeSet<String>,
     refusals: BTreeMap<String, String>,
     below_refused: BTreeSet<String>,
+    no_log: BTreeSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -462,6 +443,12 @@ impl<'a> Ctx<'a> {
                 return true;
             }
         }
+        if self.team.is_none() && !self.is_own(author) {
+            // S6: without a log there is no second account, whatever the
+            // server says or has someone sign.
+            j.no_log.insert(rec.id.clone());
+            return true;
+        }
         // The log decides first, a top-level folder too (a team folder's
         // own meta, one sealed with a team folder's key; the desktop's rule).
         if let Some(refusal) = decided {
@@ -518,18 +505,8 @@ impl<'a> Ctx<'a> {
         if self.is_own(author) {
             return false;
         }
-        let key = (author.clone(), parent.id.as_str());
-        let granted = if self.team.is_some() {
-            self.admins.contains(author)
-        } else if self.is_own(&parent.signer) || self.own_tops.contains(&parent.id) {
-            // Review a159e97 H4 / capability run 196: directly below this
-            // account's own top-level folder an 'admin' is the server's word;
-            // only a write grant this account made counts there.
-            self.own_write_grants.contains(&key)
-        } else {
-            self.admins.contains(author) || self.write_grants.contains(&key)
-        };
-        if granted {
+        // Here with a log only (without one only this account writes).
+        if self.admins.contains(author) {
             return false;
         }
         if rec.object_type == "node" && sealed == *author {
@@ -587,101 +564,33 @@ pub fn unauthorized_writes(
 ) -> Verdict {
     let snap = Snapshot::new(objects, &context.known_nodes);
     let records: Vec<&Obj> = snap.order.iter().map(|id| snap.by_id[id]).collect();
-    let mut admins: BTreeSet<Signer> = context.admin_signers.iter().cloned().map(Some).collect();
     let mut personal_dek_signers: HashMap<&str, Signer> = context
         .personal_dek_signers
         .iter()
         .map(|(k, v)| (k.as_str(), Some(v.clone())))
         .collect();
-    let mut dek_folders: HashMap<&str, &str> = context
-        .dek_folders
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
     for rec in &records {
-        match rec.object_type.as_str() {
-            "envelope" | "dek_archive" | "audit" => {
-                admins.insert(rec.signer.clone());
-            }
-            "dek" => match rec.parent() {
-                Some(parent) => {
-                    admins.insert(rec.signer.clone());
-                    dek_folders.insert(rec.id.as_str(), parent);
-                }
-                None => {
-                    personal_dek_signers.insert(rec.id.as_str(), rec.signer.clone());
-                }
-            },
-            _ => {}
-        }
-    }
-    for rec in &records {
-        if rec.object_type != "node" || rec.parent().is_some() {
-            continue;
-        }
-        // Only an admin writes a top-level node sealed with a folder's key.
-        // TL7: one sealed with a key of its signer's own that names no folder
-        // is that account's own tree (a member's personal root); no admin.
-        let sealed = rec
-            .dek_id
-            .as_deref()
-            .and_then(|d| personal_dek_signers.get(d));
-        if rec.dek_id.is_none() || sealed != Some(&rec.signer) {
-            admins.insert(rec.signer.clone());
+        if rec.object_type == "dek" && rec.parent().is_none() {
+            personal_dek_signers.insert(rec.id.as_str(), rec.signer.clone());
         }
     }
     let own = own_user_id.map(str::to_string);
-    let mut write_grants = BTreeSet::new();
-    let mut own_write_grants = BTreeSet::new();
-    if team.is_none() {
-        for rec in &records {
-            if rec.object_type != "envelope"
-                || rec.is_deleted
-                || rec.access_level.as_deref() != Some("write")
-            {
-                continue;
-            }
-            let Some(folder) = rec.parent().and_then(|p| dek_folders.get(p).copied()) else {
-                continue; // names no folder: grants nothing
-            };
-            write_grants.insert((rec.target_user_id.clone(), folder));
-            if rec.signer == own {
-                own_write_grants.insert((rec.target_user_id.clone(), folder));
-            }
-        }
-        // The grants held here, but for one this pull withdraws.
-        let withdrawn: BTreeSet<&str> = records
-            .iter()
-            .filter(|r| r.object_type == "envelope" && r.is_deleted)
-            .map(|r| r.id.as_str())
-            .collect();
-        for g in &context.write_grants {
-            if withdrawn.contains(g.id.as_str()) {
-                continue;
-            }
-            write_grants.insert((Some(g.user_id.clone()), g.folder.as_str()));
-            if own.as_deref() == Some(g.by.as_str()) {
-                own_write_grants.insert((Some(g.user_id.clone()), g.folder.as_str()));
-            }
-        }
-    }
-    let admin_signers: BTreeSet<String> = admins.iter().flatten().cloned().collect();
     let dek_signers_out: BTreeMap<String, String> = personal_dek_signers
         .iter()
         .filter_map(|(k, v)| Some((k.to_string(), v.clone()?)))
         .collect();
-    if let Some(team) = team {
-        admins = match team_admins {
-            Some(list) => list.iter().cloned().map(Some).collect(),
-            None => team
-                .members
-                .keys()
-                .filter(|id| rules::is_admin(team, id))
-                .cloned()
-                .map(Some)
-                .collect(),
-        };
-    }
+    // Only the log makes an admin (none without one).
+    let admins: BTreeSet<Signer> = match (team, team_admins) {
+        (None, _) => BTreeSet::new(),
+        (Some(_), Some(list)) => list.iter().cloned().map(Some).collect(),
+        (Some(team), None) => team
+            .members
+            .keys()
+            .filter(|id| rules::is_admin(team, id))
+            .cloned()
+            .map(Some)
+            .collect(),
+    };
     let held: Vec<&Obj> = records
         .iter()
         .copied()
@@ -702,10 +611,7 @@ pub fn unauthorized_writes(
         team,
         admins,
         personal_dek_signers,
-        write_grants,
-        own_write_grants,
         refused: &context.refused,
-        own_tops: &context.own_tops,
     };
     let mut judged = Judged {
         personal_trees: context
@@ -733,7 +639,7 @@ pub fn unauthorized_writes(
         refusals: judged.refusals,
         below_refused: judged.below_refused,
         personal_trees: judged.personal_trees,
-        admin_signers,
+        no_log: judged.no_log,
         personal_dek_signers: dek_signers_out,
         held: held.iter().map(|r| r.id.clone()).collect(),
     }
@@ -1045,7 +951,7 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                     "refusals": v.refusals,
                     "below_refused": v.below_refused,
                     "personal_trees": v.personal_trees,
-                    "admin_signers": v.admin_signers,
+                    "no_log": v.no_log,
                     "personal_dek_signers": v.personal_dek_signers,
                     "held": v.held,
                 })

@@ -282,19 +282,15 @@ class VaultService {
   String? get userId => _userId;
 
   /// INV-3 (review e443cbc): admin as the verified team log says (as on the
-  /// desktop). The server's unsigned is_admin ([serverSaysAdmin], kept for
-  /// offline unlock too) only stands while this phone knows no team log at
-  /// all, where the server authorizes that vault's admin calls itself (S6);
-  /// a refused log, or one pinned (anchor, confirmed, checkpoint) but not
-  /// held yet (capability run 473), makes nobody admin here.
+  /// desktop); without one nobody is (ROOT_CAUSE_PLAN S6: the log is founded
+  /// before a second account joins). The server's unsigned is_admin
+  /// ([serverSaysAdmin]) is only passed on to a re-unlock. A refused log, or
+  /// one pinned (anchor, confirmed, checkpoint) but not held yet (capability
+  /// run 473), holds no log: nobody is admin here.
   bool get isAdmin {
     final team = teamLog?.team;
-    if (team != null) return _userId != null && TeamLog.isAdmin(team, _userId!);
-    return teamLogRefusal == null && !_teamGenesisPinned && _serverAdmin;
+    return team != null && _userId != null && TeamLog.isAdmin(team, _userId!);
   }
-
-  /// Set by [_loadTeamLog]: this phone knows a team log exists.
-  bool _teamGenesisPinned = false;
 
   /// The server's role for this account, passed again to a re-unlock.
   bool get serverSaysAdmin => _serverAdmin;
@@ -431,7 +427,6 @@ class VaultService {
     _kekMatchesServer = false;
     teamLog = null;
     teamLogRefusal = null;
-    _teamGenesisPinned = false;
     _deks.clear();
     _folderDekIds.clear();
     _nodes.clear();
@@ -831,7 +826,7 @@ class VaultService {
   );
 
   /// Verify cached signatures and continuity before any local key is used.
-  /// Corruption must not downgrade the vault to the pre-log permission rules.
+  /// Corruption must not downgrade the vault to the rules of a vault without one.
   /// INV-7: a refusal names its cause; unlock and reload keep it in
   /// [teamLogRefusal] and open the personal tree only, never lock on it.
   /// [replacingUnreadableTrust]: the founder review, whose confirmation
@@ -884,8 +879,6 @@ class VaultService {
           refusal['cause'] as String,
         );
       }
-      _teamGenesisPinned =
-          anchor != null || confirmed != null || pins.isNotEmpty;
       if (raw == null &&
           pins.isEmpty &&
           (confirmed == null || (await _db.getAllObjects()).isEmpty)) {

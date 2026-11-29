@@ -99,7 +99,9 @@ fn with_a_log_another_member_does_not_remove_from_a_personal_tree() {
 }
 
 #[test]
-fn the_owner_does_and_without_a_log_anyone_does() {
+fn the_owner_does_and_without_a_log_only_this_account_does() {
     assert_eq!(removal_blocked(OWNER, true), json!([]));
-    assert_eq!(removal_blocked(READER, false), json!([]));
+    // ROOT_CAUSE_PLAN S6: without a log there is no other account.
+    assert_eq!(removal_blocked(READER, false), json!([ITEM]));
+    assert_eq!(removal_blocked(OWN, false), json!([]));
 }

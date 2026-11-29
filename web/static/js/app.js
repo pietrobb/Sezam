@@ -4792,16 +4792,25 @@ function folderAccessLevelForObject(obj) {
 
 /**
  * INV-3 (review e443cbc): this account is admin as the verified team log says
- * (as on the desktop). The server's unsigned is_admin (state.isAdmin) only
- * stands while this browser knows no team log at all, where the server
- * authorizes that vault's admin calls itself (S6); a refused log, or one
- * pinned and not held yet, makes nobody admin here.
+ * (as on the desktop); without one nobody is (ROOT_CAUSE_PLAN S6: the log is
+ * founded before a second account joins). A refused log, or one pinned and
+ * not held yet, makes nobody admin here either.
  */
 function webIsAdmin() {
     // Review c02cc47 R17-L: a refused log is checked first; it is still held.
     if (state.teamLogRefusal) return false;
     const team = state.teamLog?.team;
-    if (team) return !!state.userId && globalThis.SezamTeamLog.isAdmin(team, state.userId);
+    return !!team && !!state.userId && globalThis.SezamTeamLog.isAdmin(team, state.userId);
+}
+
+/**
+ * ROOT_CAUSE_PLAN S6.3: the lone account of a vault without a team log, for
+ * the calls the server authorizes itself (its authority.lone_account; the
+ * org recovery setup, as the desktop's). Never while this browser holds,
+ * pins or left a log; it decides nothing about another account's data.
+ */
+function webLoneAccountWithoutLog() {
+    if (state.teamLogRefusal || state.teamLog?.team) return false;
     // R17-R9s T2: nor while this browser left a log and holds none (the core's none_held).
     if (webPinnedTeamGenesis().length || webLocalTeamLogRefusal()) return false;
     return state.isAdmin === true;
@@ -10656,7 +10665,7 @@ function shamirReconstruct(shares) {
 // ── Org Recovery Setup (admin) ──
 
 async function openShamirSetupModal() {
-    if (!webIsAdmin() || !state.kek) {
+    if (!(webIsAdmin() || webLoneAccountWithoutLog()) || !state.kek) {
         alert(t('recovery.admin_required'));
         return;
     }

@@ -14,7 +14,7 @@ import pytest
 from sezam import cli
 from sezam.vault import trash
 from sezam.vault.personal_root import is_personal_root
-from sezam.vault.sync_writers import WRITER_ACCOUNTS_META
+from sezam.vault.team_log_state import local_team_state, log_admins
 from sezam.vault.team_migration import found_team_log
 from tests.test_integration_client_server import PASSWORD, _client, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -63,12 +63,12 @@ def test_a_members_personal_folder_is_a_personal_root(org, server, tmp_path):  #
     assert "Moje" not in [n["name"] for n in admin.list_nodes()]
     assert ops in [n["id"] for n in admin.list_nodes()]
 
-    # A personal root makes no admin: what Carol writes below a top-level
-    # folder of the organisation still needs a write grant on Bob's desktop.
+    # A personal root makes no admin: on Bob's desktop only the log does
+    # (ROOT_CAUSE_PLAN S6: no admin from what an account signed).
     bob, bob_client = _bob, _bob_client
     _confirm_founder(admin, bob)
     bob_client.pull()
-    writers = bob.db.get_meta_json(WRITER_ACCOUNTS_META)
+    writers = log_admins(bob.db, local_team_state(bob.db))
     assert carol.db.get_meta("user_id") not in writers
     assert admin.db.get_meta("user_id") in writers
 
