@@ -15,7 +15,7 @@ from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states, sync_core
 from .rekey_abandon import (
     HELD_OWN_ENVELOPES_META,
-    TAKEOVER_ENVELOPES_META,
+    OWN_LOCAL_ENVELOPES_META,
     abandon_pending_rekey,
     superseded_rekey,
 )
@@ -941,7 +941,7 @@ class RekeyMixin:
         current keys, so after C took the rotation over nothing here opened
         the old key again: its unsent edits could never be sealed on the new
         one. Read before the takeover gives the old identity up; the takeover
-        seals each to the new identity, kept here (TAKEOVER_ENVELOPES_META)
+        seals each to the new identity, kept here (OWN_LOCAL_ENVELOPES_META)
         and released as held own envelopes are."""
         carried: dict[str, tuple[bytearray, str]] = {}
         if self._dek_mgr is None:
@@ -1003,12 +1003,19 @@ class RekeyMixin:
         ), None)
 
     def _release_held_own_envelopes(self) -> None:
-        carried = self._db.get_meta_json(TAKEOVER_ENVELOPES_META) or []
+        carried = self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
         if carried:
+            from .. import teamlog
+
             keys = self._own_item_keys()
-            keep_carried = [item for item in carried if item["dek_id"] in keys]
+            # A key held back from the rotation batch (rotation_holds_back_stale)
+            # stays while it is its folder's current one: the queued re-key
+            # opens it to seal what is under it again.
+            team = local_team_state(self._db)
+            current = {teamlog.current_key(team, folder) for folder in team.folders} if team else set()
+            keep_carried = [item for item in carried if item["dek_id"] in keys or item["dek_id"] in current]
             if keep_carried != carried:
-                self._db.set_meta_json(TAKEOVER_ENVELOPES_META, keep_carried)
+                self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, keep_carried)
         held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
         if not held or self._dek_mgr is None:
             return
@@ -1147,6 +1154,51 @@ class RekeyMixin:
                 outbox.queue_write(self._db, folder)
             if added:
                 pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids + added})
+
+    def rotation_holds_back_stale(self, team) -> None:
+        """Keep this account's own reissue for a folder waiting for a re-key here.
+
+        Seed test_a_full_resync_does_not_reseal_a_member_queued_for_removal:
+        A's unsent identity rotation sealed the folder's key (the second
+        admin's re-key, held by its envelope) to A's new identity; then A
+        revoked the second admin, whose re-key waits for the rotation to land.
+        The server takes no new envelope for a folder waiting for a re-key
+        ('folder waits for a re-key'), so every push of the rotation was
+        refused for good. This account's envelope stays here
+        (OWN_LOCAL_ENVELOPES_META, never sent): once the rotation lands it
+        opens the key for that re-key, and it goes as the takeover's do.
+        Another member's reissue there is dropped: that re-key seals the new
+        key to the log's recipients."""
+        pending = pending_states.rekey_batch(self._db)
+        if not pending.get("identity_rotation") or team is None:
+            return
+        from .. import teamlog
+
+        object_ids = list(pending.get("object_ids") or [])
+        kept: dict[str, dict] = {}
+        with self._db.transaction():
+            for row in self._db.fetchall(
+                "SELECT * FROM access_envelopes WHERE created_by = ?", (self._user_id,)
+            ):
+                found = team.dek_index.get(row["dek_id"])
+                if row["id"] not in object_ids or found is None or teamlog.may_seal(team, found[0]):
+                    continue
+                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (row["id"],))
+                object_ids.remove(row["id"])
+                self._push_cache.pop(row["id"], None)
+                if row["user_id"] == self._user_id:
+                    kept[row["dek_id"]] = {
+                        "id": row["id"], "dek_id": row["dek_id"], "user_id": row["user_id"],
+                        "created_by": row["created_by"], "access_level": row["access_level"],
+                        "encrypted_dek": bytes(row["encrypted_dek"]).hex(),
+                    }
+            if object_ids != list(pending.get("object_ids") or []):
+                if kept:
+                    self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, [
+                        item for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
+                        if item["dek_id"] not in kept
+                    ] + list(kept.values()))
+                pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids})
 
     def _grant_again_on_successors(self) -> None:
         """Give a member granted under a key a re-key replaced the folder's current key.

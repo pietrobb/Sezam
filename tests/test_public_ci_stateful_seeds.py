@@ -56,7 +56,14 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
     (since c7a0e49 m7's waits for the rotation to go out).
     A full resync re-sealed A's grant to m7 under the folder key that re-key
     replaces, and every push of A was refused ("envelope references unknown
-    DEK")."""
+    DEK").
+
+    Since S6.1 the second admin holds the folder and re-keys it (and its
+    subfolder) removing m7. A's rotation then reissued those keys to itself
+    while A revoked the second admin: the server took no envelope for a
+    folder waiting for a re-key, A opened nothing the revoked admin had
+    sealed, and the full resync dropped the subfolder the revoked admin had
+    last written, so the queued re-key never sealed it again."""
     SecondAdminMachine.server = loopback_server
     machine = SecondAdminMachine()
     try:

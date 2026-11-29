@@ -241,8 +241,17 @@ class DEKManager:
 
     def _open_team_envelope(self, dek_id: str, team) -> bytearray:
         user_id, keys = self._identity()
+        # Seed test_a_full_resync_does_not_reseal_a_member_queued_for_removal:
+        # until this device's rotation is on the server, its own envelopes to
+        # the new key (the rotation's reissue) are judged as to the key the
+        # log names; only the new private key opens a box from and to it.
+        logged = team.members.get(user_id)
+        own_logged_pk = (
+            logged.encryption_pk if logged is not None and self._rotation_unpushed()
+            and logged.encryption_pk != bytes(keys.encryption_pk).hex() else None
+        )
         try:
-            return self._open_team_envelope_with(dek_id, team, user_id, keys)
+            return self._open_team_envelope_with(dek_id, team, user_id, keys, own_logged_pk)
         except CryptoError:
             previous = self._unpushed_rotation_keypair(user_id)
             if previous is None:
@@ -256,15 +265,20 @@ class DEKManager:
         finally:
             previous.zeroize()
 
+    def _rotation_unpushed(self) -> bool:
+        from . import pending_states
+
+        journal = pending_states.key_change_journal(self._db)
+        return "identity" in journal and int(journal.get("epoch", -1)) > pending_states.last_pushed_key_epoch(self._db)
+
     def _unpushed_rotation_keypair(self, user_id: str):
         from ..crypto.keys import KeyPair
         from . import pending_states
         from .key_rotation import open_old_keypair
 
-        journal = pending_states.key_change_journal(self._db)
-        if "identity" not in journal or int(journal.get("epoch", -1)) <= pending_states.last_pushed_key_epoch(self._db):
+        if not self._rotation_unpushed():
             return None
-        private = open_old_keypair(journal, self._kek, user_id)
+        private = open_old_keypair(pending_states.key_change_journal(self._db), self._kek, user_id)
         if private is None:
             return None
         try:
@@ -272,7 +286,9 @@ class DEKManager:
         finally:
             private[:] = bytes(len(private))
 
-    def _open_team_envelope_with(self, dek_id: str, team, user_id: str, keys) -> bytearray:
+    def _open_team_envelope_with(
+        self, dek_id: str, team, user_id: str, keys, own_logged_pk: Optional[str] = None,
+    ) -> bytearray:
         from .. import teamlog
         from ..crypto.envelope_crypto import open_envelope
         from . import pending_states
@@ -298,10 +314,10 @@ class DEKManager:
         # Stateful seed (second admin, p503_sa3 failure 1): sealed here when
         # this device took over another device's identity rotation, for a key
         # it held only by an envelope to the identity it gave up (never sent).
-        from .rekey_abandon import TAKEOVER_ENVELOPES_META
+        from .rekey_abandon import OWN_LOCAL_ENVELOPES_META
         envelopes += [
             {**item, "encrypted_dek": bytes.fromhex(item["encrypted_dek"])}
-            for item in self._db.get_meta_json(TAKEOVER_ENVELOPES_META) or []
+            for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
             if item.get("dek_id") == dek_id and item.get("user_id") == user_id
             and item.get("created_by") in team.members
         ]
@@ -310,15 +326,18 @@ class DEKManager:
         superseded = not teamlog.may_hold_key(team, user_id, dek_id)
         own_pk = bytes(keys.encryption_pk).hex()
         for env in envelopes:
+            own_reissue = own_logged_pk is not None and env["created_by"] == user_id
+            target_pk = own_logged_pk if own_reissue else own_pk
             if superseded:
-                valid = teamlog.superseded_envelope_valid(team, env["created_by"], user_id, dek_id, own_pk)
+                valid = teamlog.superseded_envelope_valid(team, env["created_by"], user_id, dek_id, target_pk)
             else:
-                valid = teamlog.envelope_valid(team, env["created_by"], user_id, dek_id, env["access_level"], own_pk)
+                valid = teamlog.envelope_valid(
+                    team, env["created_by"], user_id, dek_id, env["access_level"], target_pk)
             if not valid:
                 continue
-            sender_pk = team.members[env["created_by"]].encryption_pk
+            sender_pk = own_pk if own_reissue else team.members[env["created_by"]].encryption_pk
             try:
-                receipt = self._db.get_meta_json("team_envelope_receipt:" + env["id"])
+                receipt = None if own_reissue else self._db.get_meta_json("team_envelope_receipt:" + env["id"])
                 if receipt is not None:
                     from .team_log_local import received_envelope_sender
                     sender_pk = received_envelope_sender(self._db, env, receipt)

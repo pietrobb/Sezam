@@ -27,7 +27,7 @@ from ..models import new_ulid
 from ..usernames import normalize_username
 from . import oplock, pending_states
 from .db import VaultDB
-from .rekey_abandon import TAKEOVER_ENVELOPES_META
+from .rekey_abandon import OWN_LOCAL_ENVELOPES_META
 from .key_rotation import (
     open_auth_proof,
     open_current_auth_proof,
@@ -676,8 +676,8 @@ class SyncClient(
                     bytes.fromhex(resp["encrypted_keypair"])).hexdigest())
                 if rebind:
                     vault.bind_taken_over_identity(resp["user_id"], server_keypair, log_named)
-                    self._db.set_meta_json(TAKEOVER_ENVELOPES_META, [
-                        item for item in self._db.get_meta_json(TAKEOVER_ENVELOPES_META) or []
+                    self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, [
+                        item for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
                         if item["dek_id"] not in carried
                     ] + [
                         {"id": new_ulid(), "dek_id": dek_id, "user_id": resp["user_id"],

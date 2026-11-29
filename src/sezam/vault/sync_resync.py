@@ -237,7 +237,24 @@ class ResyncMixin:
         )
         return keep
 
-    def _writes_to_reseal_on_retired_keys(self, objects: list[dict], refused: set[str]) -> set[str]:
+    def _held_copies(self) -> dict[str, tuple[int, str]]:
+        """Folders and items held here: id -> (version, payload hash)."""
+        from .schema import row_payload_hash
+
+        held = {
+            row["id"]: (row["version"], row_payload_hash(row["encrypted_meta"], None))
+            for row in self._db.fetchall("SELECT id, version, encrypted_meta FROM nodes WHERE version > 0")
+        }
+        held.update({
+            row["id"]: (row["version"], row_payload_hash(row["encrypted_meta"], row["encrypted_data"]))
+            for row in self._db.fetchall(
+                "SELECT id, version, encrypted_meta, encrypted_data FROM entries WHERE version > 0")
+        })
+        return held
+
+    def _writes_to_reseal_on_retired_keys(
+        self, objects: list[dict], refused: set[str], accepted: Optional[dict[str, tuple[int, str]]] = None,
+    ) -> set[str]:
         """Refused server copies sealed with a team key the log has since
         replaced that this device seals again: its own write as it sent it,
         or, holding the folder's current key, a write by an account the log
@@ -255,6 +272,14 @@ class ResyncMixin:
         never used again); the folder's owner then refused the copy too and
         could not finish the re-key for it. A removed member's copy stays
         refused: the log no longer lets them write.
+
+        Seed test_a_full_resync_does_not_reseal_a_member_queued_for_removal
+        (since S6.1): except the copies of a member whose removal this device
+        queued, which it held as they are before (``accepted``: id -> (version,
+        payload hash)). The former admin re-keyed a subfolder, then A removed
+        it, the re-key waiting for A's rotation; the full resync dropped the
+        subfolder, which the queued re-key then never sealed again: unreadable
+        on every device and waiting for a re-key for good.
         """
         from .. import teamlog
         from .sync_writers import IGNORED_WRITES_META, REFUSED_COPIES_META, _sealing_dek_id
@@ -262,6 +287,8 @@ class ResyncMixin:
         team = self.team_state()
         if team is None or not refused:
             return set()
+        removing = set(pending_states.revocation_queue(self._db)) if accepted else set()
+        accepted = accepted or {}
         sent = {
             row["object_id"]: (row["version"], row["payload_hash"])
             for row in self._db.fetchall("SELECT object_id, version, payload_hash FROM object_sent_version")
@@ -276,9 +303,14 @@ class ResyncMixin:
                 continue
             dek_id = _sealing_dek_id(obj)
             found = team.dek_index.get(dek_id) if dek_id else None
+            signer = self._signer_id(obj)
+            if found is not None and signer in removing and dek_id in held and accepted.get(obj["id"]) == (
+                int(obj.get("version") or 0), obj.get("payload_hash")
+            ):
+                taken.add(obj["id"])
+                continue
             if found is None or teamlog.key_generation(team, found[0], dek_id)[0] == "current":
                 continue
-            signer = self._signer_id(obj)
             own = signer == self._user_id and sent.get(obj["id"]) == (
                 int(obj.get("version") or 0), obj.get("payload_hash")
             )
@@ -567,6 +599,7 @@ class ResyncMixin:
             if row["id"] not in server_audit_ids
         ]
         own_wraps = self._own_dek_wraps()
+        held_copies = self._held_copies()
         audit_versions = {
             row["id"]: row["version"] or 1
             for row in self._db.fetchall("SELECT id, version FROM deks WHERE scope = 'audit'")
@@ -589,7 +622,7 @@ class ResyncMixin:
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             unauthorized = self._unauthorized_writes(objects, full=True)
-            unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
+            unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized, held_copies)
             # Capability run 174: a copy applied before this check (an older
             # client) goes as well, not only the server's.
             for obj_id in unauthorized:
@@ -838,7 +871,8 @@ class ResyncMixin:
                 from .crud import reseal_envelopes_for_rotation
 
                 pending_states.clear_rekey_batch(self._db)
-                reseal_envelopes_for_rotation(self._db, self._dek_mgr, self._user_id, self._keypair)
+                reseal_envelopes_for_rotation(
+                    self._db, self._dek_mgr, self._user_id, self._keypair, rebuild=True)
 
             self._hold_verified()
             state_hash = self._compute_state_hash()

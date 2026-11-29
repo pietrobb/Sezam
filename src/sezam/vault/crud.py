@@ -232,7 +232,7 @@ def server_account_kdf(meta: dict, db: Optional[VaultDB] = None) -> Argon2Params
 
 
 def reseal_envelopes_for_rotation(
-    db: VaultDB, dek_mgr: DEKManager, user_id: str, new_keypair: KeyPair
+    db: VaultDB, dek_mgr: DEKManager, user_id: str, new_keypair: KeyPair, rebuild: bool = False,
 ) -> None:
     """Reissue held team keys by the log, and re-seal this user's legacy grants.
 
@@ -254,7 +254,10 @@ def reseal_envelopes_for_rotation(
             # A different device may never have received the old envelopes.
             # The trusted log, not that cache or known_keys, defines recipients.
             dek_mgr._team_key_state(dek_id)
-            if not teamlog.may_seal(team, folder):
+            # A full resync rebuilds a rotation already under way: a folder that
+            # came to wait for a re-key since is held back at push
+            # (sync_rekey.rotation_holds_back_stale), its re-key queued behind.
+            if not teamlog.may_seal(team, folder) and not rebuild:
                 raise RuntimeError(
                     "The team folder needs a re-key before identity rotation: "
                     "sync first ('sezam push' re-keys it), then rotate."

@@ -35,9 +35,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 HELD_OWN_ENVELOPES_META = "held_own_envelopes"
-# Envelopes a takeover of another device's identity rotation sealed here,
-# never sent (sync_client.adopt_rotated_key_material, rotation_carried_envelopes).
-TAKEOVER_ENVELOPES_META = "takeover_held_envelopes"
+# This account's own envelopes kept here only, never sent: sealed by a
+# takeover of another device's identity rotation (sync_client.
+# adopt_rotated_key_material) or held back from this device's rotation batch
+# for a folder waiting for a re-key (sync_rekey.rotation_holds_back_stale).
+OWN_LOCAL_ENVELOPES_META = "own_local_envelopes"
 
 
 def superseded_rekey(client: "SyncClient") -> bool:
