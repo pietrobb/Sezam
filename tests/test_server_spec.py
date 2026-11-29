@@ -694,13 +694,20 @@ async def mock_db():
 def team_log_exists(monkeypatch):
     """ROOT_CAUSE_PLAN S6: the server invites and approves only once the team log
     exists (tests/test_s6_members_need_team_log.py). Tests of the invitation and
-    registration protocol itself take that condition as met."""
+    registration protocol itself take that condition as met. S6.3: such a log
+    names the admin the cache names, also next to other accounts
+    (authority.lone_account; tests/test_r17_s6_no_log_lone_account.py)."""
+    from server.app import authority
     from server.app.routers import users
 
     async def founded(cur, what):
         return None
 
+    async def named(cur, user_id):
+        return True
+
     monkeypatch.setattr(users, "_require_team_log", founded)
+    monkeypatch.setattr(authority, "lone_account", named)
 
 
 @pytest_asyncio.fixture
@@ -1404,6 +1411,7 @@ class TestScopedJWT:
         assert resp.status_code == 403
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestRecoveryRateLimiting:
     """Tests for recovery rate limiting (spec 2.7)."""
 
@@ -2175,6 +2183,7 @@ class TestRotateKeys:
         assert keys.json()["archived_keys"] == []
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestRevokeUser:
     """Tests for DELETE /api/users/:id."""
 
@@ -2376,6 +2385,7 @@ class TestServerAudit:
 # SYNC TESTS (spec 8.2)
 # =====================================================================
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestSyncPush:
     """Tests for POST /api/sync."""
 
@@ -4058,6 +4068,7 @@ class TestShareConsume:
         assert [row["ip_hmac"] for row in mock_db._storage["share_pin_rate_limits"]] == ["recent"]
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestShareAdmin:
     """Tests for PATCH /api/share/:id and DELETE /api/share/:id."""
 
@@ -4376,6 +4387,7 @@ class TestSecurityHeaders:
 # ADDITIONAL NEGATIVE / SECURITY TESTS
 # =====================================================================
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestSecurityNegative:
     """Additional negative tests that try to break security properties."""
 
@@ -4565,6 +4577,7 @@ class TestSecurityNegative:
         assert len(data["conflicts"]) == 0
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestOwnershipACL:
     """Spec 3.4: write_policy ownership model.
 

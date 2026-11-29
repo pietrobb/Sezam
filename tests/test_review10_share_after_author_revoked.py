@@ -17,6 +17,7 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     _create_regular_user,
     app_client,
     mock_db,
+    team_log_exists,
 )
 
 ADMIN_ID = "ADMIN000000000000000000001"
@@ -40,6 +41,7 @@ def _fast_failures(monkeypatch):
     monkeypatch.setattr(share, "_SHARE_ERROR_MIN_SECONDS", 0)
 
 
+@pytest.mark.usefixtures("team_log_exists")  # S6.3: a log that names the cached admin(s)
 @pytest.mark.asyncio
 async def test_revoking_the_author_ends_their_share_links(app_client, mock_db):  # noqa: F811
     _create_admin_user(mock_db._storage)

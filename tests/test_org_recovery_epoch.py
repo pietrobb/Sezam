@@ -27,6 +27,7 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     _create_jwt,
     app_client,
     mock_db,
+    team_log_exists,
 )
 
 ADMIN = "ADMIN000000000000000000001"
@@ -97,6 +98,7 @@ async def test_legacy_blob_without_epoch_is_stale_once_the_owner_rotated(app_cli
     assert (await app_client.get("/api/org-recovery/status")).json()["stale"] is True
 
 
+@pytest.mark.usefixtures("team_log_exists")  # S6.3: a log that names the cached admin(s)
 @pytest.mark.asyncio
 async def test_second_admin_cannot_silently_replace_the_first_admins_setup(
     app_client, mock_db

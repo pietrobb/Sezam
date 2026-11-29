@@ -13,11 +13,19 @@ import pytest
 
 
 def allow_members_without_log(monkeypatch) -> None:
+    """The older server also took its cache's admin as the admin next to other
+    accounts (S6.3 today: only the lone account's, authority.lone_account)."""
+    from server.app import authority
     from server.app.routers import users
     from sezam.vault.sync_client import SyncClient
 
     async def older_server(cur, what):
         return None
+
+    async def older_admin(cur, user_id):
+        return True
+
+    monkeypatch.setattr(authority, "lone_account", older_admin)
 
     def older_client_invitation(self):
         if not self._token:

@@ -224,7 +224,9 @@ class Prepared:
 
 
 async def _is_admin_here(cur, state: TeamState, user_id: str) -> bool:
-    return await authority.team_admin(cur, user_id, state=state)
+    # S6: the genesis of an organisation an older server made names its members at once.
+    return (await authority.team_admin(cur, user_id, state=state)
+            or await authority.no_log_founder(cur, user_id, state=state))
 
 
 async def _prepare(cur, records: list, user_id: str, *, restore: bool) -> Prepared:

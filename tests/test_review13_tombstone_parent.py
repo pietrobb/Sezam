@@ -26,12 +26,16 @@ async def _bobs_entry_in_the_team_folder(app_client, team: Team) -> None:
 
 
 async def _bobs_entry_in_a_shared_folder_without_log(app_client, mock_db, team: Team) -> None:
-    """An organisation without a team log: write_acl decides."""
+    """An organisation an older server made without a team log: write_acl decides."""
+    from tests.legacy_org import allow_members_without_log
+
     sk = team.sk[ADMIN]
-    resp = await _push(app_client, team, ADMIN, [
-        _obj(sk, FOLDER, "node", _sealed(K1)),
-        _obj(sk, K1, "dek", b"wrapped K1" * 8, parent=FOLDER),
-    ])
+    with pytest.MonkeyPatch.context() as older:
+        allow_members_without_log(older)
+        resp = await _push(app_client, team, ADMIN, [
+            _obj(sk, FOLDER, "node", _sealed(K1)),
+            _obj(sk, K1, "dek", b"wrapped K1" * 8, parent=FOLDER),
+        ])
     assert resp.status_code == 200, resp.text
     mock_db._storage.setdefault("write_acl", []).append({"user_id": BOB, "node_id": FOLDER, "granted_at": 1})
     assert (await _push(app_client, team, BOB, [_entry(team, BOB, K1)])).status_code == 200

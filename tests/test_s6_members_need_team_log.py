@@ -10,6 +10,8 @@ from __future__ import annotations
 import pytest
 
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
+    _create_admin_user,
+    _create_jwt,
     app_client,
     mock_db,
 )
@@ -24,17 +26,28 @@ from tests.test_team_log_server import ADMIN, BOB, Team, _append, _auth, _row
 
 @pytest.mark.asyncio
 async def test_no_invitation_without_a_team_log(app_client, mock_db):  # noqa: F811
-    team = Team(mock_db)
-    resp = await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))
+    _create_admin_user(mock_db._storage, ADMIN, "admin")  # the lone account
+    resp = await app_client.post("/api/users/invite", headers=_auth(_create_jwt(ADMIN, "admin", True)))
     assert resp.status_code == 409, resp.text
     assert resp.json()["code"] == "team_log_required"
     assert not mock_db._storage.get("invitation_tokens")
 
 
 @pytest.mark.asyncio
-async def test_no_approval_without_a_team_log(app_client, mock_db):  # noqa: F811
+async def test_no_approval_without_a_team_log(app_client, mock_db, monkeypatch):  # noqa: F811
+    from server.app import authority
+
     team = Team(mock_db)
     _row(mock_db, BOB)["status"] = "pending"
+    # S6.3: next to a pending account and without a log nobody is the admin.
+    resp = await app_client.patch(f"/api/users/{BOB}/approve", headers=_auth(team.token[ADMIN]))
+    assert resp.status_code == 403, resp.text
+
+    async def older_server_admin(cur, user_id):
+        return True
+
+    # The approval's own check, for a cache that still named the admin.
+    monkeypatch.setattr(authority, "lone_account", older_server_admin)
     resp = await app_client.patch(f"/api/users/{BOB}/approve", headers=_auth(team.token[ADMIN]))
     assert resp.status_code == 409, resp.text
     assert resp.json()["code"] == "team_log_required"

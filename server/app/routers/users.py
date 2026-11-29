@@ -26,7 +26,7 @@ from ..config import JWTKeyManager, ServerConfig
 from ..errors import TEAM_LOG_REQUIRED, ApiError
 from ..database import Database
 from ..dependencies import (
-    get_config, get_db, get_jwt_manager, get_rotation_user, get_team_log_reader, require_admin, require_full_jwt,
+    get_config, get_db, get_jwt_manager, get_rotation_user, get_team_log_reader, require_admin, require_admin_or_founder, require_full_jwt,
 )
 from ..models.schemas import (
     InviteResponse,
@@ -187,9 +187,9 @@ async def register_user(
 @router.get("", response_model=list[UserInfo])
 async def list_users(
     db: Database = Depends(get_db),
-    admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_admin_or_founder),
 ):
-    """Admin: list all users (including pending)."""
+    """Admin (or, without a log, its founder): list all users (including pending)."""
     async with db.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute(

@@ -315,6 +315,13 @@ MUTANTS = (
         "R17-N3: the AI kill switch waits for the write lock another program holds",
     ),
     Mutant(
+        "S1", "revert", "server/app/authority.py",
+        "    return all(row[0] == user_id for row in await cur.fetchall())\n",
+        "    return True\n",
+        ("tests/test_r17_s6_no_log_lone_account.py",),
+        "R17-S6.3: without a log the cache names the admin only for the lone account",
+    ),
+    Mutant(
         "G1", "open", "src/sezam/vault/revocation.py",
         "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",
         "        node_id, user_id,\n"

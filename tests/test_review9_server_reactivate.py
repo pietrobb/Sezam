@@ -57,11 +57,13 @@ async def test_a_re_add_without_key_material_is_refused(app_client, mock_db):  #
 
 
 @pytest.mark.asyncio
-async def test_reactivate_still_undoes_a_revocation_outside_the_log(app_client, mock_db):  # noqa: F811
+async def test_outside_the_log_nobody_reactivates(app_client, mock_db):  # noqa: F811
+    """S6.3: an organisation of several accounts without a log has no admin
+    until 'sezam team-log init' founds the log (its admin re-adds then)."""
     from tests.test_team_log_server import CAROL
 
     team = Team(mock_db)  # no log yet
     _row(mock_db, CAROL)["status"] = "revoked"
     resp = await app_client.patch(f"/api/users/{CAROL}/reactivate", headers=_auth(team.token[ADMIN]))
-    assert resp.status_code == 200, resp.text
-    assert _row(mock_db, CAROL)["status"] == "active"
+    assert resp.status_code == 403, resp.text
+    assert _row(mock_db, CAROL)["status"] == "revoked"
