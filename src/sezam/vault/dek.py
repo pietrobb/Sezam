@@ -106,13 +106,28 @@ def shared_before_team_log(db: VaultDB, user_id: str) -> set[str]:
             return set()
     except TeamLogMismatch:
         return set()  # capability run 406: a log this device refuses is still a log
+    from .sync_common import DETACHED_DEKS_META
+    from .sync_writers import BELOW_REFUSED_WRITES_META, NO_LOG_WRITES_META
 
+    # S6.4: without a log the pull holds another account's folders back (and
+    # what is below them), so they are not in nodes and their keys are
+    # detached; those keys wait for the log just the same.
+    folders = {
+        obj_id
+        for meta in (NO_LOG_WRITES_META, BELOW_REFUSED_WRITES_META)
+        for obj_id, obj in (db.get_meta_json(meta) or {}).items()
+        if obj.get("object_type") == "node" and not obj.get("is_deleted")
+    }
+    held = sorted(
+        dek_id for dek_id, folder in (db.get_meta_json(DETACHED_DEKS_META) or {}).items() if folder in folders
+    )
     return {
         row["dek_id"] for row in db.fetchall(
             "SELECT dek_id FROM access_envelopes WHERE user_id = ? AND created_by != ? "
             "AND id NOT IN (SELECT envelope_id FROM withdrawn_envelopes) "
-            "AND dek_id IN (SELECT dek_id FROM nodes WHERE is_deleted = 0)",
-            (user_id, user_id),
+            "AND (dek_id IN (SELECT dek_id FROM nodes WHERE is_deleted = 0) "
+            f"OR dek_id IN ({','.join('?' * len(held))}))",
+            (user_id, user_id, *held),
         )
     }
 
