@@ -80,6 +80,17 @@ def grant_member(
     when it is not. Returns the envelope id.
     """
     team = local_team_state(vault.db)
+    if team is not None and _log_behind_pinned_key(vault, team, user_id):
+        # S6: the member's key confirmed here is newer than the local log's,
+        # whose member.keys this device has not pulled. Decided on it, the grant
+        # returned the envelope sealed for the retired key as done and the
+        # member never got the folder back (review 688edcb #270). Only the
+        # trigger is the pin; the seal is the log's. Offline: the local log.
+        try:
+            client.pull()
+        except (RuntimeError, OSError) as exc:
+            logger.warning("Grant to %s decided without a pull: %s", user_id, exc)
+        team = local_team_state(vault.db)
     if team is not None:
         return _grant_in_team_log(vault, client, team, user_id, node_id, access_level, confirm_fingerprint)
     # ROOT_CAUSE_PLAN S6.2 (INV-9): no grant outside the team log. Before, a
@@ -88,6 +99,12 @@ def grant_member(
     raise RuntimeError(
         "The organisation has no team log yet: start it ('sezam team-log init') before sharing a folder."
     )
+
+
+def _log_behind_pinned_key(vault: Vault, team, user_id: str) -> bool:
+    member = team.members.get(user_id)
+    pinned = vault.db.fetchone("SELECT encryption_pk FROM known_keys WHERE user_id = ?", (user_id,))
+    return member is not None and pinned is not None and bytes(pinned["encryption_pk"]).hex() != member.encryption_pk
 
 
 def _push_grant(vault: Vault, client: SyncClient, envelope_id: str) -> str:

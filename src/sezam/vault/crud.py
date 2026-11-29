@@ -3101,30 +3101,46 @@ class Vault:
 
         from ..crypto.envelope_crypto import create_envelope, open_envelope
 
-        existing = self._db.fetchone(
-            "SELECT id, access_level, encrypted_dek FROM access_envelopes "
-            "WHERE dek_id = ? AND user_id = ?",
-            (dek_id, user_id),
-        )
-        stale = None
-        if existing is not None:
+        from nacl.exceptions import CryptoError
+
+        def sealed_for_member(env) -> bool:
             # crypto_box is symmetric: our key and the member's current key
             # open it only if it is sealed for that key (review 688edcb: after
             # the member's rotation the old envelope is for a key they no
             # longer have, and returning it never gave the folder back).
-            from nacl.exceptions import CryptoError
-
             try:
                 opened = open_envelope(
-                    bytes(existing["encrypted_dek"]),
+                    bytes(env["encrypted_dek"]),
                     self._keypair.to_nacl_private_key().encode(),
                     bytes(recipient_encryption_pk),
                 )
-                opened[:] = b"\x00" * len(opened)
-                current = True
             except CryptoError:
-                current = False
+                return False
+            opened[:] = b"\x00" * len(opened)
+            return True
+
+        # The pull's reseal for a member.keys (_seal_to_rotated_members) adds
+        # one on the new key next to the dead one; the live one is the held one.
+        held = [
+            (env, sealed_for_member(env)) for env in self._db.fetchall(
+                "SELECT id, access_level, encrypted_dek FROM access_envelopes "
+                "WHERE dek_id = ? AND user_id = ?",
+                (dek_id, user_id),
+            )
+        ]
+        held.sort(key=lambda pair: not pair[1])
+        existing, current = held[0] if held else (None, False)
+        stale = None
+        if existing is not None:
             if current and existing["access_level"] == access_level:
+                dead = [env for env, live in held if not live]
+                if dead and not pending_states.rekey_batch(self._db) and not pending_states.blocker(
+                    self._db, pending_states.GRANT_AGAIN
+                ):
+                    # The dead ones go in one atomic push with the live one,
+                    # as for a re-grant over a dead envelope (review 688edcb).
+                    self._withdraw_dead_envelopes(existing["id"], dek_id, user_id, dead)
+                    outbox.queue_write(self._db, node_id)
                 return existing["id"]
             if current and not relevel:
                 raise ValueError(
@@ -3150,20 +3166,8 @@ class Vault:
                 (envelope_id, dek_id, user_id, self._user_id, access_level, encrypted_dek),
             )
             if stale is not None:
-                # The dead envelope is withdrawn in the same atomic push.
-                unsent = outbox.is_pending(self._db, outbox.ENVELOPE, stale["id"])
-                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (stale["id"],))
-                pending_states.set_rekey_batch(self._db, {
-                    "object_ids": [envelope_id, stale["id"]],
-                    "envelope_tombstones": [{
-                        "id": stale["id"],
-                        "dek_id": dek_id,
-                        "user_id": user_id,
-                        "access_level": stale["access_level"],
-                        "encrypted_dek": bytes(stale["encrypted_dek"]).hex(),
-                        "unsent": unsent,
-                    }],
-                })
+                # The dead envelopes are withdrawn in the same atomic push.
+                self._withdraw_dead_envelopes(envelope_id, dek_id, user_id, [env for env, _ in held])
             # Envelopes are pushed with their folder.
             outbox.queue_write(self._db, node_id)
             self._audit_log(
@@ -3173,6 +3177,26 @@ class Vault:
                 }).encode(),
             )
         return envelope_id
+
+    def _withdraw_dead_envelopes(self, keep_id: str, dek_id: str, user_id: str, dead: list) -> None:
+        """Withdraw ``dead`` envelopes of a member in one atomic unit with ``keep_id``."""
+        tombstones = []
+        with self._db.transaction(immediate=True):
+            for env in dead:
+                unsent = outbox.is_pending(self._db, outbox.ENVELOPE, env["id"])
+                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
+                tombstones.append({
+                    "id": env["id"],
+                    "dek_id": dek_id,
+                    "user_id": user_id,
+                    "access_level": env["access_level"],
+                    "encrypted_dek": bytes(env["encrypted_dek"]).hex(),
+                    "unsent": unsent,
+                })
+            pending_states.set_rekey_batch(self._db, {
+                "object_ids": [keep_id] + [t["id"] for t in tombstones],
+                "envelope_tombstones": tombstones,
+            })
 
     def withdraw_unsent_grant(self, envelope_id: str) -> None:
         """Drop a local envelope the server refused (it was never shared)."""
