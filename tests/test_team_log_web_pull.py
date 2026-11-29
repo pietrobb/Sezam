@@ -256,13 +256,16 @@ def test_a_refused_removal_or_move_out_keeps_what_was_shown():
     assert result["intoAdminFolder"]["blocked"] == ["BOB_ITEM2"]
 
 
-def test_without_a_log_the_old_rules_still_decide():
+def test_without_a_log_another_accounts_write_is_held_back():
+    """S6.4 (INV-9): the pre-log rule that took a write sealed under a key
+    the admin enveloped to its author is gone; without a log only this
+    account's own writes count."""
     result = _run(SNAPSHOT + """
       put(rec('ENV2', 'envelope', ids.K1, ids.A, null, { target_user_id: ids.C, access_level: 'write' }),
           rec('CAROL_ITEM', 'entry', ids.F1, ids.C, ids.K1));
       return [...unauthorizedWrites(objects, ids.A)];
     """, TEAM)
-    assert result == []
+    assert result == ["CAROL_ITEM"]
 
 
 # ── What the browser seals ───────────────────────────────────────────────

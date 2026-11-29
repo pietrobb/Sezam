@@ -23,6 +23,10 @@ SCRIPT = r"""
                                access_level: 'read', version: 1, payload: '', signer: 'ADMIN' });
   state.userId = 'ADMIN';
   state.isAdmin = true;
+  // S6.4: only a team log makes this account admin (webIsAdmin). The rules
+  // here are the ones for keys a re-key finds outside the log (the log's own
+  // keys: test_team_log_web_rekey.py); no log is held, so OLD is outside it.
+  webIsAdmin = () => true;
   state.kek = new Uint8Array(32);
   state.keypair = { encryptionSk: new Uint8Array(32) };
   state.deks = { [OLD]: new Uint8Array(32).fill(7) };

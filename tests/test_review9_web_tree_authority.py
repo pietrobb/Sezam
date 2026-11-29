@@ -46,7 +46,10 @@ def test_outside_team_folders_the_log_names_the_admin():
       };
     """, TEAM)
     assert result["logged"] == sorted(["DAN_OUT", "CAROL_OUT", "DAN_ROOT", "BELOW_DAN_ROOT", "DAN_DEEP"])
-    assert result["before"] == [], "before the log: the old rules"
+    # S6.4 (INV-9): without a log no other account's write counts, not the
+    # admin's either (the pre-log rules are gone).
+    assert set(result["logged"]) < set(result["before"])
+    assert {"ADMIN_OUT", "SUB", "CAROL_HOME", "CAROL_DEEP"} <= set(result["before"])
     # An account the log made admin keeps what it wrote (a handover).
     assert result["handover"] == ["CAROL_OUT"]
 

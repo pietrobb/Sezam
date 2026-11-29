@@ -44,7 +44,9 @@ def _bob_wrote_then_lowered(team, server, tmp_path, monkeypatch):  # noqa: F811
     entry = new_ulid()
     _push(url, _login(url, sk, "bob"), sk, entry, "entry", ops, _entry_payload(admin.dek_mgr.get_dek_for_node(ops)[0]))
     admin_client.pull()
-    assert admin.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry,))  # the old rules took it
+    # S6.4: without a log the desktop applies nothing another account signed;
+    # it keeps Bob's item for the log to judge (the founding's plan below).
+    assert not admin.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry,))
     admin.db.execute(
         "UPDATE access_envelopes SET access_level = 'read' WHERE user_id = ? AND created_by = ?",
         (ids["bob"], admin.db.get_meta("user_id")),

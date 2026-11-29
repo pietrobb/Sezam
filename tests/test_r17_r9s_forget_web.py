@@ -30,11 +30,12 @@ def _after_forget(forgotten: list[str]):
     script = """(() => {
         const local = webLocalTeamLogRefusal();
         const asking = webLocalTeamLogRefusal(true);
-        return { admin: webIsAdmin(), cause: local?.teamLogCause ?? null, message: local?.message ?? null,
-                 asking: asking?.teamLogCause ?? null };
+        return { admin: webIsAdmin(), lone: webLoneAccountWithoutLog(), cause: local?.teamLogCause ?? null,
+                 message: local?.message ?? null, asking: asking?.teamLogCause ?? null };
     })()"""
     return _run_source(
-        _function("webIsAdmin") + "\n" + _function("webLocalTeamLogRefusal"),
+        "\n".join(_function(name) for name in (
+            "webIsAdmin", "webLocalTeamLogRefusal", "webLoneAccountWithoutLog", "webPinnedTeamGenesis")),
         script,
         state,
     )
@@ -43,6 +44,7 @@ def _after_forget(forgotten: list[str]):
 def test_a_browser_that_left_a_log_falls_back_to_no_server_flag():
     result = _after_forget([LEFT])
     assert result["admin"] is False
+    assert result["lone"] is False
     assert result["cause"] == "left_earlier_log"
     assert (
         "this browser holds no team log and left an earlier team log"
@@ -53,8 +55,11 @@ def test_a_browser_that_left_a_log_falls_back_to_no_server_flag():
 
 
 def test_a_browser_that_never_held_a_log_keeps_the_servers_role():
+    # S6.3/S6.4: without a log nobody is the team's admin; the server's role
+    # counts only as the lone account's, for the calls the server decides.
     assert _after_forget([]) == {
-        "admin": True,
+        "admin": False,
+        "lone": True,
         "cause": None,
         "message": None,
         "asking": None,

@@ -17,6 +17,9 @@ SCRIPT = STATE + r"""
   apiFetch = async () => ['ADMIN', 'CAROL', 'EVE'].map(id => ({ id, status: 'active' }))
                            .concat([{ id: 'BOB', status: 'revoked' }]);
   let saved = null;
+  // S6.4: only a team log makes this account admin; these are the rules for a
+  // key outside the log (no log held here: OLD is outside it).
+  webIsAdmin = () => true;
   loadWebWriteGrants = async () => VOUCHED;
   saveWebWriteGrants = async grants => { saved = [...grants]; };
   // The server says Carol (granted 'read' by the admin) may write.

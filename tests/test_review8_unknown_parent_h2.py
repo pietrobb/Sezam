@@ -19,6 +19,7 @@ import pytest
 import server.app.routers.sync as server_sync
 from sezam import cli
 from sezam.models import new_ulid
+from sezam.vault.team_migration import found_team_log
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -130,7 +131,8 @@ def test_an_account_the_server_calls_admin_is_still_held_back(member):
     _push(url, token, sk, entry, "entry", sub, entry_payload)
     _signs_a_top_level_node(url, db, token, sk, folder_payload)
     with _withheld(db, folder):
-        assert _client(laptop, url).pull()["skipped"] == 2
+        # S6.4: without a log her top-level node is not applied either.
+        assert _client(laptop, url).pull()["skipped"] == 3
         assert not _visible_anywhere(laptop, sub)
         assert not _visible_anywhere(laptop, entry)
         assert laptop.list_nodes(root) == []
@@ -141,7 +143,7 @@ def test_an_account_the_server_calls_admin_may_not_write_below_the_root(member):
     _signs_a_top_level_node(url, db, token, sk, folder_payload)
     _push(url, token, sk, folder, "node", root, folder_payload)
     _push(url, token, sk, entry, "entry", folder, entry_payload)
-    assert _client(laptop, url).pull()["skipped"] == 2
+    assert _client(laptop, url).pull()["skipped"] == 3  # her top-level node too (S6.4)
     assert not _visible_anywhere(laptop, folder)
     assert "IT - nove VPN prihlasenie" not in _names(laptop, root)
 
@@ -158,8 +160,14 @@ def test_an_item_held_back_for_its_parent_is_applied_when_the_parent_may_hold_it
         assert not _visible_anywhere(laptop, item)
 
     # Her personal folder (sealed with her own key) arrives with a later
-    # change of it: the item in it, sealed with her key as well, is applied now.
+    # change of it. S6.4: without a team log nothing she signed is applied;
+    # once a log names her, the folder and the item in it (sealed with her
+    # key as well) are.
     _push(url, token, sk, personal, "node", root, sealed(personal_dek), version=2)
+    _client(laptop, url).pull()
+    assert not _visible_anywhere(laptop, personal)
+    assert not _visible_anywhere(laptop, item)
+    found_team_log(laptop, _client(laptop, url), lambda _uid, _fp: True)
     _client(laptop, url).pull()
     assert laptop.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (personal,)) is not None
     assert laptop.db.fetchone(
