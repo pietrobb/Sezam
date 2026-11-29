@@ -166,7 +166,8 @@ MUTANTS = (
         "B5", "branch", "server/app/authority.py",
         "    if state is not None and state.members:\n        from .team_log import core\n",
         "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",
-        ("tests/test_inv1_admin_from_log.py",) + SERVER_TL,
+        # The restore asks admin_by with the users row's answer (team_admin passes False).
+        ("tests/test_inv1_admin_from_log.py", "tests/test_inv1_restore_admin_from_log.py") + SERVER_TL,
         "the cache as a second source of admin next to the log",
     ),
     Mutant(
