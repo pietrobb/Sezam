@@ -19,17 +19,19 @@ import 'sync_core.dart';
 import 'team_log.dart';
 
 /// The account that signed [row]: what the pull verified, for rows from
-/// before that was kept the server's owner, for unsent rows this account.
-String? _signer(Map<String, dynamic> row, String? ownUserId) =>
-    row['signer_id'] as String? ?? row['owner_id'] as String? ?? ownUserId;
-
-/// [row] is this account's: its verified signer, or a row never pulled
-/// written before this vault was connected (the temporary 'local' identity).
-bool isOwnRow(Map<String, dynamic> row, String? ownUserId) {
-  final signer = _signer(row, ownUserId);
-  return ownUserId != null &&
-      (signer == ownUserId || (row['signer_id'] == null && signer == 'local'));
+/// before that was kept the server's owner, for unsent rows this account -
+/// also a row never pulled written before this vault was connected (the
+/// temporary 'local' identity).
+String? _signer(Map<String, dynamic> row, String? ownUserId) {
+  final verified = row['signer_id'] as String?;
+  if (verified != null) return verified;
+  final owner = row['owner_id'] as String?;
+  return owner == null || owner == 'local' ? ownUserId ?? owner : owner;
 }
+
+/// [row] is this account's (by [_signer]).
+bool isOwnRow(Map<String, dynamic> row, String? ownUserId) =>
+    ownUserId != null && _signer(row, ownUserId) == ownUserId;
 
 String _hex(List<int> bytes) =>
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
