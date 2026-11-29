@@ -628,7 +628,9 @@ def log_trusted(db, user_id: str, keypair, state: Optional[teamlog.TeamState]) -
     confirmed_genesis = db.get_meta(CONFIRMED_GENESIS_META)
     if confirmed_genesis is not None:
         return confirmed_genesis == state.genesis_hash
-    founder_id, known = founder_key_lineage(db)
+    # Review 8bc70f7 M8: asked on every team key unlock of a reseal pass (a
+    # founder device has no confirmed genesis); read once with the log.
+    founder_id, known = _read_once(db, "founder_key_lineage", lambda: founder_key_lineage(db))
     own = (bytes(keypair.signing_pk).hex(), bytes(keypair.encryption_pk).hex())
     if founder_id == user_id and own in known:
         return True

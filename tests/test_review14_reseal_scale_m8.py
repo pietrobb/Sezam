@@ -50,13 +50,15 @@ def test_a_reseal_over_many_unsent_items_reads_the_log_and_asks_the_core_once(
     real_call, real_fetchall = sync_core.call, laptop.db.fetchall
     real_reseal = sync_rekey.RekeyMixin._reseal_under_successors
 
+    # Counted only inside a pass: since S6 the organisation has a log, which
+    # the rest of the pull and the push read too.
     def call(op, **arguments):
-        if op == "reseal_targets" and counts:
+        if op == "reseal_targets" and counts and "done" not in counts[-1]:
             counts[-1]["core"] += 1
         return real_call(op, **arguments)
 
     def fetchall(sql, *args, **kwargs):
-        if "FROM team_log" in sql and counts:
+        if "FROM team_log" in sql and counts and "done" not in counts[-1]:
             counts[-1]["log"] += 1
         return real_fetchall(sql, *args, **kwargs)
 
