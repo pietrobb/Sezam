@@ -818,6 +818,8 @@ class PushMixin:
         accepted_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
         self._db.begin()
         try:
+            if pending_rekey:  # before the withdrawals below land
+                self.carry_held_keys(pending_rekey.get("envelope_tombstones") or [])
             for obj_id in accepted_ids:
                 obj = sent.get(obj_id)
                 if obj is None:

@@ -711,7 +711,30 @@ class PullMixin:
                 self._db.execute(
                     "UPDATE deks SET scope = 'tier2' WHERE id = ?", (tier2,)
                 )
+        if team is not None:
+            self._bind_team_keys_held_by_now(team)
         self._retire_keys_taken_for_tier2()
+
+    def _bind_team_keys_held_by_now(self, team) -> None:
+        """A folder's current key pulled while the log gave this account no
+        hold on it, which it has now.
+
+        #500 (state machine seeds p509 sa4 and p512, second admin): a member
+        pulled a re-key's key while not an admin, so _bind_team_folder_dek left
+        the folder on the key before. Made admin later, it pulls nothing new
+        for that key, and its folder stayed on an older generation: its re-key
+        of a member's removal started from that one and the log refused it for
+        good (folder_key_moved), or found no folder on the current key and the
+        folder waited for a re-key nobody could make.
+        """
+        for folder in sorted(team.folders):
+            current = teamlog.current_key(team, folder)
+            node = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))
+            if node is None or not current or node["dek_id"] == current \
+                    or not teamlog.may_hold_key(team, self._user_id, current):
+                continue
+            if self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):
+                self._bind_team_folder_dek(team, folder, current, node["dek_id"])
 
     def _retire_keys_taken_for_tier2(self) -> None:
         """A folder's old key, taken for a tier-2 key, is retired once its archive arrives.

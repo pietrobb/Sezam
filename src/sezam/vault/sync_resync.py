@@ -176,6 +176,10 @@ class ResyncMixin:
         # version above the server copy it was made on) holds that edit; it
         # went with the moot delete and was gone everywhere. It is kept and
         # comes back as a conflict with a restore made elsewhere.
+        # Stateful seed (second admin, p509 sa2): not when another admin made
+        # the folder's key (a handover re-key, listed foreign): A's unsent
+        # restore of entries there went with the resync, gone everywhere.
+        # Only this device can send its own change; the server judges it.
         base_versions = {
             object_id: base[0] for object_id, base in self._all_bases().items()
         }
@@ -186,7 +190,6 @@ class ResyncMixin:
                 if (
                     row["queued"]
                     and row["version"] > 0
-                    and row["dek_id"] not in foreign
                     and (
                         row["id"] in server_versions
                         or not row["is_deleted"]

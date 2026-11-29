@@ -917,12 +917,20 @@ class RekeyMixin:
         holds; a deletion too: it stays in the trash) is sealed with ``dek_id``."""
         return dek_id in self._own_item_keys()
 
-    def _own_item_keys(self) -> set[str]:
-        """The keys this device's own items (as ``_own_items_sealed_with``) are sealed with."""
+    def _own_item_keys(self, held: bool = False) -> set[str]:
+        """The keys this device's own items (as ``_own_items_sealed_with``) are
+        sealed with; ``held``: the trash here too, whoever wrote it.
+
+        Not another writer's live item: its writer, or the re-key, seals it
+        again (R15 test_the_new_admin_rekeys_past_a_deleted_folder: a carried
+        key for such an item below a deleted folder re-sent it as a stale
+        write, a conflict for good)."""
         keys = set()
         for table in ("nodes", "entries"):
+            mine = _MINE.format(t=table)
             for row in self._db.fetchall(
-                f"SELECT encrypted_meta FROM {table} WHERE " + _MINE.format(t=table)
+                f"SELECT encrypted_meta FROM {table} WHERE "
+                + (f"({mine}) OR {table}.is_deleted = 1" if held else mine)
             ):
                 try:
                     keys.add(bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id))
@@ -960,6 +968,64 @@ class RekeyMixin:
                 if self._dek_mgr.opened_by_envelope(dek_id):
                     carried[dek_id] = (bytearray(raw), row["access_level"])
         return carried
+
+    def carry_held_keys(self, envelopes: list[dict]) -> None:
+        """Seal to this account, kept here (OWN_LOCAL_ENVELOPES_META, never
+        sent), the key of each of ``envelopes`` - this account's, from another
+        member, about to be withdrawn or to lose its sender's authority - that
+        an item here, the trash too, is sealed with.
+
+        Stateful seed (second admin, p509 sa2): a former admin's re-key had
+        given the account a folder key only by envelope. B's re-key of the
+        folder before removing that admin withdrew the envelope and left the
+        trash there on the old key; the removal then took the sender's
+        authority from every copy. B's trash and A's unsent restore of the
+        folder never opened again. A key opens through this copy only as the
+        log lets an admin open it (envelope_valid, superseded_envelope_valid:
+        the folder's current key held), and goes as the takeover's do
+        (_release_held_own_envelopes)."""
+        if self._dek_mgr is None or self._keypair is None:
+            return
+        wanted = sorted({
+            env["dek_id"] for env in envelopes
+            if env.get("user_id") == self._user_id and env.get("created_by") not in (None, self._user_id)
+        })
+        if not wanted:
+            return
+        carried = self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
+        have = {item["dek_id"] for item in carried if item.get("created_by") == self._user_id}
+        held = self._own_item_keys(held=True)
+        from ..crypto.envelope_crypto import create_envelope
+
+        added = []
+        for dek_id in wanted:
+            if dek_id in have or dek_id not in held:
+                continue
+            try:
+                raw = self._dek_mgr.unlock_dek(dek_id)
+            except (CryptoError, RuntimeError, KeyError, ValueError):
+                continue
+            if not self._dek_mgr.opened_by_envelope(dek_id):
+                continue  # the account's own key: its KEK opens it
+            level = next((env.get("access_level") for env in envelopes if env.get("dek_id") == dek_id), "write")
+            added.append({
+                "id": new_ulid(), "dek_id": dek_id, "user_id": self._user_id,
+                "created_by": self._user_id, "access_level": level or "write",
+                "encrypted_dek": create_envelope(
+                    raw, self._keypair.to_nacl_private_key().encode(), bytes(self._keypair.encryption_pk)).hex(),
+            })
+        if added:
+            self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, carried + added)
+
+    def carry_keys_of_removed(self, removed: set[str]) -> None:
+        """``carry_held_keys`` for this account's envelopes from ``removed``,
+        before a log that removes them is stored."""
+        if not removed:
+            return
+        marks = ",".join("?" * len(removed))
+        self.carry_held_keys([dict(row) for row in self._db.fetchall(
+            "SELECT dek_id, user_id, created_by, access_level FROM access_envelopes "
+            f"WHERE user_id = ? AND created_by IN ({marks})", (self._user_id, *sorted(removed)))])
 
     def hold_own_envelope(self, envelope_id: str) -> bool:
         """Keep this account's envelope a pulled tombstone withdraws while own
@@ -1007,7 +1073,7 @@ class RekeyMixin:
         if carried:
             from .. import teamlog
 
-            keys = self._own_item_keys()
+            keys = self._own_item_keys(held=True)  # carry_held_keys: the trash too
             # A key held back from the rotation batch (rotation_holds_back_stale)
             # stays while it is its folder's current one: the queued re-key
             # opens it to seal what is under it again.
