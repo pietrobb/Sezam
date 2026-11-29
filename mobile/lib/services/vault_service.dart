@@ -443,13 +443,17 @@ class VaultService {
 
   // Registration keeps this device's keys; pulls must use the canonical
   // account's trust and envelope recipient, not the temporary 'local' identity.
-  void bindRegisteredAccount(String userId, String previousUserId) {
+  void bindRegisteredAccount(
+    String userId,
+    String previousUserId, {
+    bool isAdmin = false,
+  }) {
     _ensureUnlocked();
     if (_userId != 'local' && _userId != previousUserId && _userId != userId) {
       throw StateError('Cannot register an already connected vault');
     }
     _userId = userId;
-    _serverAdmin = false;
+    _serverAdmin = isAdmin;
   }
 
   // ── Load encrypted data ──

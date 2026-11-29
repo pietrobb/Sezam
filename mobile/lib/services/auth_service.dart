@@ -1691,10 +1691,19 @@ class AuthService {
         password,
         encryptedKeypairHex: canonicalEncryptedKeypair,
       );
+      final previousUserId = await _secureStorage.read(key: _userObjectIdKey);
       await _persistKeypairState(
         userObjectId: canonicalUserObjectId,
         encryptedKeypairHex: canonicalEncryptedKeypair,
       );
+      // The open vault still runs as 'local'; its own rows are the account's.
+      if (_vault.isUnlocked) {
+        _vault.bindRegisteredAccount(
+          canonicalUserObjectId,
+          previousUserId ?? 'local',
+          isAdmin: true,
+        );
+      }
 
       // Authenticate via challenge-response
       onProgress?.call('Overujem identitu...');
