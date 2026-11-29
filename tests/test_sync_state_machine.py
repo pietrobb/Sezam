@@ -6820,6 +6820,15 @@ def test_sync_state_machine_team_log(loopback_server):
     )
 
 
+@pytest.mark.parametrize("program", property_seeds.load_programs("test_sync_state_machine.py"),
+                         ids=lambda p: p["name"])
+def test_sync_state_machine_saved_program(loopback_server, program):
+    """#501: the saved counterexamples kept as step programs pass."""
+    machine = {m.__name__: m for m in (SecondAdminMachine, TeamLogMachine)}[program["target"]]
+    machine.server = loopback_server
+    property_seeds.replay_program(machine, program)
+
+
 @pytest.mark.parametrize("seed", property_seeds.load("test_sync_state_machine.py"), ids=str)
 def test_sync_state_machine_saved_counterexample(loopback_server, seed):
     """Review e443cbc P2: every counterexample in property_seeds.txt passes."""
