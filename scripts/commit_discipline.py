@@ -38,6 +38,7 @@ CHECKLIST = re.compile(r"^Checklist \(docs/ROOT_CAUSE_PLAN\.md section 6\)", re.
 RED = re.compile(r"^Red on ([0-9a-f]{7,40}): (\S.*)$", re.M)
 NO_FIX = re.compile(r"^No fix: \S", re.M)
 SKIP_SUBJECT = re.compile(r"^(Merge |Revert \")")
+TEST_DIRS = ("tests", "mobile/test")
 # pytest options whose value is the next argument.
 VALUE_OPTIONS = {"-k", "-m", "-p", "-n", "-o", "-c", "-W", "--deselect", "--timeout", "--rootdir"}
 # Review 10 section 5: <sha> is the commit's parent, the code right before
@@ -182,8 +183,10 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
     if why := command_problem(command):
         return why
     argv = shlex.split(command, posix=True)
-    # The commit's tests (added or changed under tests/) on the code before it.
-    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--", "tests", cwd=repo).split()
+    # The commit's tests (added or changed under tests/, and the phone's
+    # mobile/test/ a red line runs through _phone, 3c239f3) on the code before it.
+    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
+                   *TEST_DIRS, cwd=repo).split()
     work = Path(tempfile.mkdtemp(prefix="sezam-red-"))
     try:
         _git("worktree", "add", "--detach", str(work), full, cwd=repo)

@@ -135,6 +135,27 @@ def test_ci_runs_the_red_line_on_its_sha(repo):
 
 
 @needs_git
+def test_a_phone_fix_runs_its_changed_dart_test_on_the_sha(repo):
+    """3c239f3: the red line's pytest runs mobile/test/<x>.dart (through
+    _phone); the commit changed that file, so the code before it is run with
+    the commit's copy, not the older one that passes there."""
+    (repo / "mobile" / "test").mkdir(parents=True)
+    (repo / "mobile" / "test" / "judge_test.txt").write_text("expect 3\n")
+    (repo / "tests" / "test_phone.py").write_text(
+        "from pathlib import Path\n\n\ndef test_judge():\n"
+        "    want = Path('mobile/test/judge_test.txt').read_text().split()[1]\n"
+        "    assert Path('src/calc.py').read_text().count('x') == int(want)\n")
+    _git(repo, "add", "mobile", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "phone test")
+    base = _head(repo)
+    (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n")
+    (repo / "mobile" / "test" / "judge_test.txt").write_text("expect 2\n")
+    _git(repo, "add", "mobile")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_phone.py")).returncode == 0
+    assert cd.check_range(base, _head(repo), repo, verify=True, timeout=120) == []
+
+
+@needs_git
 def test_ci_refuses_a_red_sha_that_is_not_an_ancestor(repo):
     base = _head(repo)
     (repo / "tests" / "test_calc.py").write_text("def test_x():\n    assert False\n")
