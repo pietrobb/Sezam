@@ -1490,6 +1490,13 @@ class RekeyMixin:
         took minutes. The log is read and the core asked once for all.
         """
         asks: dict[tuple[bytes, Optional[str]], Union[tuple[str, str, bytearray], Exception]] = {}
+        # Stateful run p518: the folder's key here is the one this device's
+        # pending re-key made; its folder.key lands in the same request as
+        # the items it already sealed under it. An item sent again (a
+        # tombstone GC collected) goes under that key too; asked of the log,
+        # which does not name it yet, it waited for ever.
+        batch_keys = set((pending_states.rekey_batch(self._db).get("dek_map") or {}).values())
+        own: dict = {}
         for dek_id, folder_id in dict.fromkeys(wanted):
             row = self._db.fetchone(
                 "SELECT scope, node_id FROM deks WHERE id = ?", (bytes_to_ulid(dek_id),)
@@ -1503,9 +1510,12 @@ class RekeyMixin:
             except Exception as exc:  # raised where this write is sealed, as before
                 asks[(dek_id, folder_id)] = exc
                 continue
-            if current_id is not None:
+            if current_id is not None and current_id in batch_keys:
+                own[(dek_id, folder_id)] = (current_id, current)
+            elif current_id is not None:
                 asks[(dek_id, folder_id)] = (bytes_to_ulid(dek_id), current_id, current)
         out: dict = {pair: ask for pair, ask in asks.items() if isinstance(ask, Exception)}
+        out.update(own)
         # One core call per set of asks whose keys do not chain into each other
         # or name one retired key with two current ones (in practice one call).
         rounds: list[tuple[dict[tuple, tuple[str, str, bytearray]], dict[str, str], set[str]]] = []
