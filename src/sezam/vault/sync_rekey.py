@@ -1032,6 +1032,60 @@ class RekeyMixin:
             if changed:
                 pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids})
 
+    def _rotation_seals_pulled_foreign_keys(self) -> None:
+        """R15 #441 for a key pulled after the unsent identity rotation was built.
+
+        Review 10 follow-up (scripted pending_rotation_meets_a_logged_member_remove,
+        second admin): the second admin re-keyed a folder during a handover
+        and handed the role back while B's rotation waited. The new key came
+        only as the second admin's envelope, sealed to the account's old key;
+        the rotation, built before, sealed only the keys held then. Once it
+        landed no device of the account opened the folder, and nobody else
+        may reissue an admin's key. The admin seals it to itself in the batch.
+        """
+        pending = pending_states.rekey_batch(self._db)
+        if not pending.get("identity_rotation") or self._dek_mgr is None or self._keypair is None:
+            return
+        from .. import teamlog
+        from ..crypto.envelope_crypto import create_envelope
+
+        team = local_team_state(self._db)
+        if team is None or not teamlog.is_admin(team, self._user_id):
+            return
+        foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
+        object_ids = list(pending.get("object_ids") or [])
+        in_batch = set(object_ids)
+        own_sk = self._keypair.to_nacl_private_key().encode()
+        own_pk = bytes(self._keypair.encryption_pk)
+        added = []
+        with self._db.transaction():
+            for folder in sorted(team.folders):
+                dek_id = teamlog.current_key(team, folder)
+                if dek_id not in foreign or not teamlog.may_seal(team, folder) or any(
+                    row["id"] in in_batch for row in self._db.fetchall(
+                        "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+                        (dek_id, self._user_id),
+                    )
+                ) or not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
+                    continue
+                try:
+                    dek = self._dek_mgr.unlock_dek(dek_id)
+                except (CryptoError, RuntimeError, KeyError, ValueError):
+                    continue  # not held here: nothing to seal
+                new_id = new_ulid()
+                self._db.execute(
+                    "INSERT INTO access_envelopes "
+                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (new_id, dek_id, self._user_id, self._user_id,
+                     team.access.get(folder, {}).get(self._user_id, "write"),
+                     create_envelope(dek, own_sk, own_pk)),
+                )
+                added.append(new_id)
+                outbox.queue_write(self._db, folder)
+            if added:
+                pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids + added})
+
     def _grant_again_on_successors(self) -> None:
         """Give a member granted under a key a re-key replaced the folder's current key.
 
