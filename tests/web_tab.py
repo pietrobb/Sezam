@@ -268,7 +268,7 @@ function pageView() {
   })`, context);
 }
 
-const reply = obj => process.stdout.write('@@TAB@@' + JSON.stringify(obj) + '\n');
+const reply = (obj, done) => process.stdout.write('@@TAB@@' + JSON.stringify(obj) + '\n', done);
 const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows]) => [
   name, [...rows.entries()].map(([key, value]) => ({ [keyPaths[name]]: key, __json: pack(value) })),
 ]));
@@ -277,8 +277,9 @@ async function runCommand(step) {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;
   if (step.action === 'close') {
-    reply({ idb: idbDump() });
-    process.exit(0);
+    // On a Linux pipe a write past 64 KiB finishes later: exit only once it is out.
+    reply({ idb: idbDump() }, () => process.exit(0));
+    return new Promise(() => {});
   }
   const alertsAt = alerts.length;
   const callsAt = calls.length;

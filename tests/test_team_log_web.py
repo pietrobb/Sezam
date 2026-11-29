@@ -112,7 +112,7 @@ vm.runInContext(`(async () => {
     org: __input.org, user_id: __input.uid, signing_pk: __input.spk, encryption_pk: __input.epk });
   return JSON.stringify(T.signRecord(body, kp.privateKey, sodium));
 })()`, Object.assign(context, { __input: input }))
-  .then((r) => { process.stdout.write(r); process.exit(0); });
+  .then((r) => process.stdout.write(r, () => process.exit(0)));
 return;
 """)
     seed = A.sk.encode().hex()
