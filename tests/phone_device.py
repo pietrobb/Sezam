@@ -60,7 +60,13 @@ class PhoneDevice:
             assert self.proc.poll() is None, f"the phone ended at {action}:\n{self._output()}"
             assert time.monotonic() < deadline, f"the phone never answered {action}:\n{self._output()}"
             time.sleep(0.05)
-        return json.loads(answer.read_text(encoding="utf-8"))
+        while True:
+            try:
+                return json.loads(answer.read_text(encoding="utf-8"))
+            except PermissionError:
+                # Windows: a scanner may hold the just-renamed file for a moment.
+                assert time.monotonic() < deadline, f"the phone's answer to {action} stays locked"
+                time.sleep(0.05)
 
     def close(self) -> str:
         if self.proc.poll() is None:
