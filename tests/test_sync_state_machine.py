@@ -38,6 +38,7 @@ import hashlib
 import itertools
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -2089,8 +2090,9 @@ class SyncMachine(RuleBasedStateMachine):
             coverage_event("the page refuses a team write while it refuses the team log")
             assert not [i for call in result["calls"] for i in call.get("objects") or []], (
                 f"W: {label} sent objects while the page refuses the team log\n" + self._trace())
-        elif (error and "folder waits for a re-key" in error and action in ("save_object", "delete_entry")
-              and self._web_write_waits_for_a_rekey(step)):
+        elif (error and "folder waits for a re-key" in error and (
+                action in ("save_object", "delete_entry") and self._web_write_waits_for_a_rekey(step)
+                or action == "restore_set_aside" and self._web_restored_writes_wait_for_a_rekey(error))):
             # R16-N26 (nightly 45806253109 on ec6213d): a member was removed and
             # the folder's re-key is still queued on the admin's desktop. The
             # page seals nothing more under the key the member held (the server's
@@ -2104,6 +2106,14 @@ class SyncMachine(RuleBasedStateMachine):
         if not (self.web_view["token"] and self.web_view["unlocked"]):
             self.web_ended = True
         return result
+
+    def _web_restored_writes_wait_for_a_rekey(self, error: str) -> bool:
+        """Each change the restore put back and the page then held back (named
+        '<id>: vault.team_log_refused ...') is still queued and sits in a team
+        folder that waits for a re-key: the page keeps it for after the re-key."""
+        refused = re.findall(r"([0-9A-HJKMNP-TV-Z]{26}): vault\.team_log_refused", error)
+        return bool(refused) and all(
+            obj in self.web_view["dirty"] and self._web_write_waits_for_a_rekey({"id": obj}) for obj in refused)
 
     def _web_write_waits_for_a_rekey(self, step: dict) -> bool:
         """The server's log has the team folder the page's write ``step``
@@ -4588,7 +4598,8 @@ class TeamLogMachine(SyncMachine):
                 continue
             assert state.access.get(folder, {}).get(target), (
                 f"{self.members[target].name} has an envelope of {folder}'s current key "
-                f"({obj.get('parent_ref')}) the log gives them no access to\n" + self._trace())
+                f"({obj.get('parent_ref')}) the log gives them no access to (envelope {obj['id']} "
+                f"by {obj.get('signature_user_id')}, commit {obj.get('commit_seq')})\n" + self._trace())
 
     @invariant()
     def a_waiting_member_has_a_way_out(self):
