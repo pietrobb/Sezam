@@ -295,6 +295,16 @@ class DEKManager:
             if item.get("dek_id") == dek_id and item.get("user_id") == user_id
             and item.get("created_by") in team.members and item["id"] not in withdrawn
         ]
+        # Stateful seed (second admin, p503_sa3 failure 1): sealed here when
+        # this device took over another device's identity rotation, for a key
+        # it held only by an envelope to the identity it gave up (never sent).
+        from .rekey_abandon import TAKEOVER_ENVELOPES_META
+        envelopes += [
+            {**item, "encrypted_dek": bytes.fromhex(item["encrypted_dek"])}
+            for item in self._db.get_meta_json(TAKEOVER_ENVELOPES_META) or []
+            if item.get("dek_id") == dek_id and item.get("user_id") == user_id
+            and item.get("created_by") in team.members
+        ]
         # _team_key_state let a key the log replaced through only by
         # may_open_superseded; its envelope is judged as that key's.
         superseded = not teamlog.may_hold_key(team, user_id, dek_id)

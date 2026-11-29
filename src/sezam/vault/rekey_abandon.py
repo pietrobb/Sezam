@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 HELD_OWN_ENVELOPES_META = "held_own_envelopes"
+# Envelopes a takeover of another device's identity rotation sealed here,
+# never sent (sync_client.adopt_rotated_key_material, rotation_carried_envelopes).
+TAKEOVER_ENVELOPES_META = "takeover_held_envelopes"
 
 
 def superseded_rekey(client: "SyncClient") -> bool:

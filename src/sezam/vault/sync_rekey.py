@@ -13,7 +13,12 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states, sync_core
-from .rekey_abandon import HELD_OWN_ENVELOPES_META, abandon_pending_rekey, superseded_rekey
+from .rekey_abandon import (
+    HELD_OWN_ENVELOPES_META,
+    TAKEOVER_ENVELOPES_META,
+    abandon_pending_rekey,
+    superseded_rekey,
+)
 from .schema import row_payload_hash
 from .sealed import open_sealed
 
@@ -910,17 +915,51 @@ class RekeyMixin:
     def _own_items_sealed_with(self, dek_id: str) -> bool:
         """An item of this device's own (unsent, or its write the server
         holds; a deletion too: it stays in the trash) is sealed with ``dek_id``."""
-        raw = ulid_to_bytes(dek_id)
+        return dek_id in self._own_item_keys()
+
+    def _own_item_keys(self) -> set[str]:
+        """The keys this device's own items (as ``_own_items_sealed_with``) are sealed with."""
+        keys = set()
         for table in ("nodes", "entries"):
             for row in self._db.fetchall(
                 f"SELECT encrypted_meta FROM {table} WHERE " + _MINE.format(t=table)
             ):
                 try:
-                    if parse_envelope(bytes(row["encrypted_meta"])).dek_id == raw:
-                        return True
+                    keys.add(bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id))
                 except ValueError:
                     continue
-        return False
+        return keys
+
+    def rotation_carried_keys(self) -> dict[str, tuple[bytearray, str]]:
+        """Keys this device holds only by an envelope to its current identity
+        and its own items are sealed with: ``dek_id -> (key copy, level)``.
+
+        Stateful seed (second admin, p503_sa3 failure 1): B rotated the
+        account's identity; C, stale, renamed a folder and edited an entry
+        under a key a former admin had sealed to the old identity. The
+        handback re-key replaced that key and B's rotation reissued only
+        current keys, so after C took the rotation over nothing here opened
+        the old key again: its unsent edits could never be sealed on the new
+        one. Read before the takeover gives the old identity up; the takeover
+        seals each to the new identity, kept here (TAKEOVER_ENVELOPES_META)
+        and released as held own envelopes are."""
+        carried: dict[str, tuple[bytearray, str]] = {}
+        if self._dek_mgr is None:
+            return carried
+        with log_read_once(self._db):
+            for dek_id in sorted(self._own_item_keys()):
+                row = self._db.fetchone(
+                    "SELECT access_level FROM access_envelopes WHERE dek_id = ? AND user_id = ? "
+                    "ORDER BY access_level = 'write' DESC LIMIT 1", (dek_id, self._user_id))
+                if row is None:
+                    continue
+                try:
+                    raw = self._dek_mgr.unlock_dek(dek_id)
+                except (CryptoError, RuntimeError, KeyError, ValueError):
+                    continue
+                if self._dek_mgr.opened_by_envelope(dek_id):
+                    carried[dek_id] = (bytearray(raw), row["access_level"])
+        return carried
 
     def hold_own_envelope(self, envelope_id: str) -> bool:
         """Keep this account's envelope a pulled tombstone withdraws while own
@@ -964,6 +1003,12 @@ class RekeyMixin:
         ), None)
 
     def _release_held_own_envelopes(self) -> None:
+        carried = self._db.get_meta_json(TAKEOVER_ENVELOPES_META) or []
+        if carried:
+            keys = self._own_item_keys()
+            keep_carried = [item for item in carried if item["dek_id"] in keys]
+            if keep_carried != carried:
+                self._db.set_meta_json(TAKEOVER_ENVELOPES_META, keep_carried)
         held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
         if not held or self._dek_mgr is None:
             return

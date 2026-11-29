@@ -20,11 +20,14 @@ import urllib.error
 from nacl.signing import VerifyKey
 from nacl.exceptions import BadSignatureError
 
+from ..crypto.envelope_crypto import create_envelope
 from ..crypto.kdf import Argon2Params
 from ..crypto.keys import KeyPair
+from ..models import new_ulid
 from ..usernames import normalize_username
 from . import oplock, pending_states
 from .db import VaultDB
+from .rekey_abandon import TAKEOVER_ENVELOPES_META
 from .key_rotation import (
     open_auth_proof,
     open_current_auth_proof,
@@ -623,6 +626,7 @@ class SyncClient(
                 self._db.set_meta("username", candidate)
             self._db.set_meta(ROTATED_USERNAME_META, "")
         server_keypair = former_sk = None
+        carried: dict = {}
         try:
             if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
                 raise RuntimeError("Server changed the account salt during recovery")
@@ -665,12 +669,24 @@ class SyncClient(
             rebind = (server_keypair.signing_pk, server_keypair.encryption_pk) != (
                 vault.keypair.signing_pk, vault.keypair.encryption_pk)
             former_sk = bytearray(vault.keypair.to_nacl_private_key().encode()) if rebind else None
+            carried = self.rotation_carried_keys() if rebind else {}
 
             def bind() -> None:  # Review c02cc47 R17-N5: one transaction with the takeover
                 self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(
                     bytes.fromhex(resp["encrypted_keypair"])).hexdigest())
                 if rebind:
                     vault.bind_taken_over_identity(resp["user_id"], server_keypair, log_named)
+                    self._db.set_meta_json(TAKEOVER_ENVELOPES_META, [
+                        item for item in self._db.get_meta_json(TAKEOVER_ENVELOPES_META) or []
+                        if item["dek_id"] not in carried
+                    ] + [
+                        {"id": new_ulid(), "dek_id": dek_id, "user_id": resp["user_id"],
+                         "created_by": resp["user_id"], "access_level": level,
+                         "encrypted_dek": create_envelope(
+                             raw, server_keypair.to_nacl_private_key().encode(),
+                             bytes(server_keypair.encryption_pk)).hex()}
+                        for dek_id, (raw, level) in sorted(carried.items())
+                    ])
 
             vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch,
                                     own_rotation_landed=own_rotation_landed, before_commit=bind)
@@ -680,6 +696,8 @@ class SyncClient(
             raise
         finally:
             kek[:] = b"\x00" * len(kek)
+            for raw, _level in carried.values():
+                raw[:] = b"\x00" * len(raw)
         if rebind:
             self._keypair = vault.keypair
             # Stateful test SM11: the ring loaded before held only the old
