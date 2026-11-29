@@ -55,6 +55,9 @@ class _Server(TeamLogMixin):
     """The desktop's team log follower over the vault's database; the server
     serves ``served`` and refuses every restore (a restore that lands is INV-2)."""
 
+    def carry_keys_of_removed(self, removed):
+        """A log follower only: no vault keys to carry (SyncClient: OwnKeysMixin)."""
+
     def __init__(self, vault, served: str):
         self._db = vault.db
         self._served, self._head = SERVERS[served]

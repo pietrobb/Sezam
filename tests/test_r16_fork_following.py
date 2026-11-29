@@ -342,6 +342,9 @@ class _Device(TeamLogMixin):
     """The follower of ``user`` over a real vault database; the server
     serves ``served`` and refuses every restore."""
 
+    def carry_keys_of_removed(self, removed):
+        """A log follower only: no vault keys to carry (SyncClient: OwnKeysMixin)."""
+
     def __init__(self, db: VaultDB, user, served: list[dict]):
         self._db, self._user_id, self._keypair, self._served = db, user.uid, _Keys(user), served
 

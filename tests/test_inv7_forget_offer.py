@@ -62,6 +62,9 @@ class _Device(TeamLogMixin):
 
     _user_id = None
 
+    def carry_keys_of_removed(self, removed):
+        """A log follower only: no vault keys to carry (SyncClient: OwnKeysMixin)."""
+
     def __init__(self, db: VaultDB, served: list[dict]):
         self._db = db
         self._served = served

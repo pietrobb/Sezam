@@ -279,9 +279,6 @@ class TeamLogMixin:
                 "compare their fingerprint out of band and use 'sezam team-log confirm-founder'."
             )
 
-    def carry_keys_of_removed(self, removed: set[str]) -> None:
-        """Without vault keys nothing is carried (RekeyMixin carries them)."""
-
     def _store_team_log(self, records: list[dict], state: teamlog.TeamState) -> None:
         # The envelopes of a member these records remove lose their authority.
         self.carry_keys_of_removed({

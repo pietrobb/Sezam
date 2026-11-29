@@ -59,6 +59,9 @@ class _Rows:
 
 
 class _Desktop(team_log_local.TeamLogMixin):
+    def carry_keys_of_removed(self, removed):
+        """A log follower only: no vault keys to carry (SyncClient: OwnKeysMixin)."""
+
     def __init__(self, rows):
         self._db = _Rows(rows)
         self.parts: list[list[str]] = []

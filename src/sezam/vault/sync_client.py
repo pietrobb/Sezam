@@ -69,8 +69,10 @@ from .sync_common import (
     unsent_envelope_count,
 )
 from .sync_apply import ApplyMixin
+from .sync_collect import CollectMixin
 from .sync_held_edits import HeldEditsMixin
 from .sync_org_recovery import OrgRecoveryMixin
+from .sync_own_keys import OwnKeysMixin
 from .sync_pull import PullMixin
 from .sync_push import PushMixin
 from .sync_rekey import RekeyMixin
@@ -101,7 +103,7 @@ __all__ = [
 
 
 class SyncClient(
-    PushMixin, RekeyMixin, PullMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
+    PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
     TeamLogMixin, VoucherMixin, OrgRecoveryMixin, HeldEditsMixin,
 ):
     """Handles sync operations with the Sezam server."""
