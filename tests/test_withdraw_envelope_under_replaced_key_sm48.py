@@ -34,10 +34,20 @@ def granted_twice_then_revoked(server, tmp_path, monkeypatch):  # noqa: F811
     allow_members_without_log(monkeypatch)  # an organisation of an older server (S6)
     bob_id = invite_bob(url, laptop_client, tmp_path, monkeypatch)
     legacy_grant(laptop, laptop_client, bob_id, folder)
-    legacy_grant(phone, phone_client, bob_id, folder, "write")
-    assert len(_bob_envelopes_live(db, bob_id)) == 2
+    # revoke_member pulls first (b18d7ac); the phone's grant lands right after
+    # that pull, before the laptop's re-key goes out.
+    real_pull = laptop_client.pull
 
+    def pull_then_phone_grants():
+        laptop_client.pull = real_pull
+        result = real_pull()
+        legacy_grant(phone, phone_client, bob_id, folder, "write")
+        return result
+
+    laptop_client.pull = pull_then_phone_grants
     assert revocation.revoke_member(laptop, laptop_client, bob_id) == 1
+    assert laptop_client.pull == real_pull, "revoke_member no longer pulls first"
+    assert len(_bob_envelopes_live(db, bob_id)) == 1
     laptop_client.pull()
     assert laptop.db.fetchone("SELECT 1 FROM access_envelopes WHERE user_id = ?", (bob_id,))
     return url, db, laptop, phone, laptop_client, bob_id
