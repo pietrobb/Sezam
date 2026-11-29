@@ -1734,7 +1734,22 @@ class SyncMachine(RuleBasedStateMachine):
                 return
         name = self._token("eve")
         # The server could mint the invitation itself; the admin's is the shortcut.
-        invitation = self._call(device, "create_invitation")
+        try:
+            invitation = self._call(device, "create_invitation")
+        except (RuntimeError, ServerError) as error:
+            # S6.1: with the log lost no admin invites (team_log_required);
+            # the lying server mints the invitation on its own.
+            if "no team log" not in str(error):
+                raise
+            token = os.urandom(16).hex()
+            now_ms = int(time.time() * 1000)
+            self.db._storage["invitation_tokens"].append({
+                "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                "created_by": self.devices[device].vault.db.get_meta("user_id"),
+                "created_at": now_ms, "expires_at": now_ms + 3600_000, "is_used": 0,
+            })
+            invitation = {"invitation_token": token}
+            self.log.append(f"server: mints an invitation itself ({device} may not: {error})")
         vault = Vault.create(self.tmp / f"made_up_{name}", PASSWORD, PARAMS)
         vault.db.set_meta("username", name)
         poll = cli._poll_for_approval
@@ -4199,11 +4214,17 @@ class TeamLogMachine(SyncMachine):
         nothing a device held lost, nothing made up, one log everywhere."""
         from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
 
+        # The user types the account's current password, which the lost server
+        # no longer names; a device still on an older one cannot rebuild the
+        # account (since S6.1 the first invitation gives devices a log to hold).
+        password = self._account_password()
         holders = [d for d in sorted(self.devices)
                    if self.devices[d].vault.db.fetchall("SELECT seq FROM team_log LIMIT 1")]
         if not holders:
             return
         device = data.draw(st.sampled_from(holders), label="reseeder")
+        if self.devices[device].password != password:
+            return
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
         self.db = self.server.reset()
@@ -4212,7 +4233,7 @@ class TeamLogMachine(SyncMachine):
         self.log.append("server: database lost")
         vault = self.devices[device].vault
         before = set(snapshot(vault))
-        result = reseed_server(vault, self.url, self._account_password())
+        result = reseed_server(vault, self.url, password)
         coverage_event("reseed" + (" with conflicts" if result["conflicts"] else ""))
         self.log.append(f"{device}: server reseed -> {result['pushed']} pushed, conflicts {result['conflicts']}")
         assert not result["conflicts"], f"{device}: the reseed of an empty server met conflicts\n" + self._trace()
