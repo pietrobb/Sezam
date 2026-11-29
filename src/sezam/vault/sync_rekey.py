@@ -909,12 +909,12 @@ class RekeyMixin:
         return self._reseal_waits
 
     def _own_items_sealed_with(self, dek_id: str) -> bool:
-        """A live item of this device's own (unsent, or its write the server
-        holds) is sealed with ``dek_id``."""
+        """An item of this device's own (unsent, or its write the server
+        holds; a deletion too: it stays in the trash) is sealed with ``dek_id``."""
         raw = ulid_to_bytes(dek_id)
         for table in ("nodes", "entries"):
             for row in self._db.fetchall(
-                f"SELECT encrypted_meta FROM {table} WHERE is_deleted = 0 AND " + _MINE.format(t=table)
+                f"SELECT encrypted_meta FROM {table} WHERE " + _MINE.format(t=table)
             ):
                 try:
                     if parse_envelope(bytes(row["encrypted_meta"])).dek_id == raw:
@@ -931,7 +931,9 @@ class RekeyMixin:
         this account the folder's key only by envelope; the admin's next
         re-key withdrew it on the server. Applied at once, the tombstone took
         the key from a device whose own unsent entry was still sealed with it,
-        and that entry could never be sealed again on the new key (lost). The
+        and that entry could never be sealed again on the new key (lost).
+        Test unpulled_device_re_keys_what_another_re_keyed: the same for B's
+        unsent delete of the folder, whose trashed copy no longer opened. The
         envelope opens only as the log allows (may_open_superseded) and goes
         once those items are sealed again or can no longer be."""
         row = self._db.fetchone(
