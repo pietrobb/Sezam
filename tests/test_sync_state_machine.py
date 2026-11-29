@@ -1747,9 +1747,10 @@ class SyncMachine(RuleBasedStateMachine):
         try:
             invitation = self._call(device, "create_invitation")
         except (RuntimeError, ServerError) as error:
-            # S6.1: with the log lost no admin invites (team_log_required);
-            # the lying server mints the invitation on its own.
-            if "no team log" not in str(error):
+            # S6.1: with the log lost no admin invites (team_log_required),
+            # and after a member's forged restore of it the founder is no
+            # admin by it; the lying server mints the invitation on its own.
+            if "no team log" not in str(error) and "Admin required" not in str(error):
                 raise
             token = os.urandom(16).hex()
             now_ms = int(time.time() * 1000)
