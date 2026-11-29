@@ -487,6 +487,9 @@ class ApplyMixin:
                 "SELECT 1 FROM nodes WHERE dek_id = ? AND is_deleted = 0", (held["dek_id"],)
             ):
                 pending_states.note_withdrawn_holder(self._db, held["dek_id"], held["user_id"])
+            if self.hold_own_envelope(obj_id):
+                outbox.sent(self._db, outbox.WITHDRAWAL, obj_id)
+                return
             self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (obj_id,))
             self._db.execute(
                 "INSERT OR IGNORE INTO withdrawn_envelopes (envelope_id) VALUES (?)", (obj_id,)

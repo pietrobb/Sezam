@@ -59,6 +59,7 @@ from hypothesis.stateful import (
     rule,
     run_state_machine_as_test,
 )
+from nacl.exceptions import CryptoError
 from nacl.signing import SigningKey
 
 from sezam.vault import pending_states as pending_store
@@ -3427,7 +3428,23 @@ class SyncMachine(RuleBasedStateMachine):
                     f"member {member.name} cannot open envelope {envelope['id']} "
                     f"(DEK {envelope.get('parent_ref')})\n" + self._trace()
                 )
-                assert dek == bytes(reference.dek_mgr.unlock_dek(envelope["parent_ref"])), (
+                try:
+                    expected = bytes(reference.dek_mgr.unlock_dek(envelope["parent_ref"]))
+                except CryptoError:
+                    # Seed in test_review10_stateful_seeds: B's grant on the
+                    # folder's key raced A's re-key, which replaced that key
+                    # and withdrew every envelope on it A held, its own too.
+                    # The member keeps the grant (an active member's leftover
+                    # stays, review d615826 H2) and has the folder on the new
+                    # key (checked below); nobody here holds the old key.
+                    team = self.devices[sorted(self.devices)[0]].client.team_state()
+                    folder, gen = (team.dek_index if team else {}).get(envelope["parent_ref"], (None, -1))
+                    assert folder is not None and gen < len(team.folders[folder]) - 1, (
+                        f"envelope {envelope['id']} of {member.name} is on DEK "
+                        f"{envelope.get('parent_ref')}, which nobody here opens\n" + self._trace()
+                    )
+                    expected = dek
+                assert dek == expected, (
                     f"envelope {envelope['id']} of {member.name} holds another key than "
                     f"DEK {envelope.get('parent_ref')}\n" + self._trace()
                 )

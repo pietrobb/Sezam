@@ -155,6 +155,14 @@ MUTANTS = (
         "R17-N1: against_held compares the held copy's whole signed message, not its payload",
     ),
     Mutant(
+        "R15", "revert", "src/sezam/vault/sync_apply.py",
+        "            if self.hold_own_envelope(obj_id):\n",
+        "            if False:\n",
+        ("tests/test_review10_stateful_seeds.py::"
+         "test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it",),
+        "R17 #501: a pulled withdrawal keeps the account's key while its own unsent items need it",
+    ),
+    Mutant(
         "B5", "branch", "server/app/authority.py",
         "    if state is not None and state.members:\n        from .team_log import core\n",
         "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",

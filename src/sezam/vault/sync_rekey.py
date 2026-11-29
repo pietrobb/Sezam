@@ -34,6 +34,17 @@ ROTATION_SEALED_META = "team_rotation_sealed_seq"
 # Same as server/app/routers/sync_held.py MAX_HELD_IDS.
 HELD_IDS_PER_REQUEST = 200
 
+# This account's own envelopes a pulled re-key withdrew, kept here until this
+# device's own items sealed with their key are sealed again on the new one.
+HELD_OWN_ENVELOPES_META = "held_own_envelopes"
+
+# Unsent, or this device's own write the server holds (SM28).
+_MINE = (
+    "(EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'write' AND o.object_id = {t}.id) "
+    "OR EXISTS (SELECT 1 FROM object_sent_version s "
+    "WHERE s.object_id = {t}.id AND s.version = {t}.version))"
+)
+
 
 class FolderKeyNotHeld(RuntimeError):
     """An item's folder has a key this device does not hold yet: it waits."""
@@ -723,6 +734,7 @@ class RekeyMixin:
             )
         }
         if not retired:
+            self._release_held_own_envelopes()
             return self._reseal_waits
 
         def retired_dek(blob: bytes) -> Optional[bytes]:
@@ -758,12 +770,7 @@ class RekeyMixin:
                 version=new_version, blob_kind=kind,
             )
 
-        # Unsent, or this device's own write the server holds (SM28).
-        mine = (
-            "(EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'write' AND o.object_id = {t}.id) "
-            "OR EXISTS (SELECT 1 FROM object_sent_version s "
-            "WHERE s.object_id = {t}.id AND s.version = {t}.version)) AS mine"
-        )
+        mine = _MINE + " AS mine"
         # Capability review run 134: the writer's own record of its write can
         # be lost (a web tab signed in again after a password change elsewhere,
         # a new tab, a device never used again), and then nothing resealed it.
@@ -898,7 +905,67 @@ class RekeyMixin:
             raise
         for object_id in resealed:
             self._push_cache.pop(object_id, None)
+        self._release_held_own_envelopes()
         return self._reseal_waits
+
+    def _own_items_sealed_with(self, dek_id: str) -> bool:
+        """A live item of this device's own (unsent, or its write the server
+        holds) is sealed with ``dek_id``."""
+        raw = ulid_to_bytes(dek_id)
+        for table in ("nodes", "entries"):
+            for row in self._db.fetchall(
+                f"SELECT encrypted_meta FROM {table} WHERE is_deleted = 0 AND " + _MINE.format(t=table)
+            ):
+                try:
+                    if parse_envelope(bytes(row["encrypted_meta"])).dek_id == raw:
+                        return True
+                except ValueError:
+                    continue
+        return False
+
+    def hold_own_envelope(self, envelope_id: str) -> bool:
+        """Keep this account's envelope a pulled tombstone withdraws while own
+        items here are still sealed with its key (True: kept).
+
+        Stateful seed (second admin, review 10): a former admin's re-key gave
+        this account the folder's key only by envelope; the admin's next
+        re-key withdrew it on the server. Applied at once, the tombstone took
+        the key from a device whose own unsent entry was still sealed with it,
+        and that entry could never be sealed again on the new key (lost). The
+        envelope opens only as the log allows (may_open_superseded) and goes
+        once those items are sealed again or can no longer be."""
+        row = self._db.fetchone(
+            "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (envelope_id, self._user_id)
+        )
+        if row is None or not self._own_items_sealed_with(row["dek_id"]):
+            return False
+        held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
+        if envelope_id not in held:
+            self._db.set_meta_json(HELD_OWN_ENVELOPES_META, held + [envelope_id])
+        return True
+
+    def _release_held_own_envelopes(self) -> None:
+        held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
+        if not held or self._dek_mgr is None:
+            return
+        keep = []
+        with self._db.transaction():
+            for envelope_id in held:
+                row = self._db.fetchone("SELECT dek_id FROM access_envelopes WHERE id = ?", (envelope_id,))
+                if row is None:
+                    continue
+                if self._own_items_sealed_with(row["dek_id"]):
+                    try:
+                        self._dek_mgr.unlock_dek(row["dek_id"])
+                        keep.append(envelope_id)
+                        continue
+                    except (CryptoError, RuntimeError, KeyError, ValueError):
+                        pass  # nothing here can seal them again: the tombstone stands
+                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (envelope_id,))
+                self._db.execute(
+                    "INSERT OR IGNORE INTO withdrawn_envelopes (envelope_id) VALUES (?)", (envelope_id,)
+                )
+            self._db.set_meta_json(HELD_OWN_ENVELOPES_META, keep)
 
     def _rotation_envelopes_on_successors(self) -> None:
         """R16-Z SM20 (deep stateful run): an unsent identity rotation re-sealed

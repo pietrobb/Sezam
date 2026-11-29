@@ -132,7 +132,7 @@ def test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it(
             ("server_lies_into_full_resync", dict(device="B"), dict(trigger="check_token", old_wraps=False)),
             ("rotate_identity", dict(device="A"), dict(failure="after")),
             ("change_password", dict(device="B"), dict(failure="before")),
-            ("member_write", dict(member=admin), dict(op="add entry")),
+            ("member_write", dict(member=admin, folder=f2), dict(op="add entry")),
             ("second_admin_revokes", dict(admin=admin), dict(failure=None)),
             ("rotate_identity", dict(device="A"), dict(failure="after")),
             ("change_password", dict(device="A"), dict(failure=None)),
