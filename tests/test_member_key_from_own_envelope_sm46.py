@@ -10,12 +10,12 @@ Carol when it opens the account's own envelope for her - and only then.
 
 from __future__ import annotations
 
-import pytest
 from nacl.public import PrivateKey
 
 from sezam.vault import pending_states
 from sezam import cli
 from sezam.vault import revocation
+from sezam.vault.crud import Vault
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
@@ -86,8 +86,16 @@ def test_a_key_that_does_not_open_the_envelope_is_not_pinned(server, tmp_path, m
         return swapped if user_id == carol else pinned
 
     monkeypatch.setattr(phone_client, "verified_encryption_pk", server_swapped_carols_key)
-    with pytest.raises(revocation.RekeyPending):
-        revocation.revoke_member(phone, phone_client, bob)
+    # ROOT_CAUSE_PLAN S6: Carol's key is the team log's, not the server's. The
+    # re-key no longer stops on the swapped answer; it seals for the log's key,
+    # pins nothing the server said, and Carol keeps the folder.
+    assert revocation.revoke_member(phone, phone_client, bob) == 1
     assert phone.db.fetchone("SELECT 1 FROM known_keys WHERE user_id = ?", (carol,)) is None
+    assert not _bob_envelopes_live(db, bob)
+    carol_vault = Vault(tmp_path / "carol")
+    carol_vault.unlock(PASSWORD)
+    _client(carol_vault, _url).pull()
+    assert [carol_vault.get_field_value(e["id"], "password") for e in carol_vault.db.fetchall("SELECT id FROM entries")] == ["ops-pw"]
+    carol_vault.lock()
     laptop.lock()
     phone.lock()
