@@ -60,6 +60,8 @@ jobs:
   python:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    # The full suite takes ~95 min; a hang must turn red, not sit pending for 6 h.
+    timeout-minutes: 150
     services:
       # Server tests that need real row/gap locks (concurrent pushes,
       # deadlock retry, STRICT mode) run against this instead of the mock DB.

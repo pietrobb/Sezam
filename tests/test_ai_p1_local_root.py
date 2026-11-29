@@ -111,16 +111,24 @@ class _SFTPServer:
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(4)
+        # A timeout lets _serve notice close(): closing a listening socket
+        # does not wake a blocked accept() on Linux.
+        self._sock.settimeout(0.1)
         self.port = self._sock.getsockname()[1]
         self._transports: list = []
-        threading.Thread(target=self._serve, daemon=True).start()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve)
+        self._thread.start()
 
     def _serve(self):
-        while True:
+        while not self._stop.is_set():
             try:
                 conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 return
+            conn.settimeout(None)
             transport = paramiko.Transport(conn)
             transport.add_server_key(self.host_key)
             transport.set_subsystem_handler("sftp", paramiko.SFTPServer, _SFTP, self.root)
@@ -131,9 +139,12 @@ class _SFTPServer:
                 continue
 
     def close(self):
+        self._stop.set()
+        self._thread.join(timeout=10)
         self._sock.close()
         for transport in self._transports:
             transport.close()
+        assert not self._thread.is_alive(), "SFTP accept thread outlived its test"
 
 
 @pytest.fixture
