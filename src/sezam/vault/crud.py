@@ -3613,11 +3613,17 @@ class Vault:
                 # folders: their own). Re-encrypt every meta blob whose
                 # envelope still names the old DEK, otherwise subfolders
                 # become undecryptable once the folder points to the new DEK.
+                # Stateful test (SecondAdminMachine, p515 m6): as the entries
+                # above, not a subfolder of a deleted folder. A new admin's
+                # re-key re-sealed it live below the tombstone; the push then
+                # revived the deleted folder, whose name is sealed with the
+                # former admin's root key (CryptoError on every sync).
                 old_dek_raw_id = ulid_to_bytes(old_dek_id)
                 meta_rows = self._db.fetchall(
                     "SELECT id, encrypted_meta, version FROM nodes "
                     f"WHERE (id IN ({id_marks}) OR parent_id IN ({id_marks})) "
-                    "AND is_deleted = 0",
+                    "AND is_deleted = 0 "
+                    "AND (parent_id IS NULL OR parent_id NOT IN (SELECT id FROM nodes WHERE is_deleted = 1))",
                     tuple(affected_ids) * 2,
                 )
                 for meta_row in meta_rows:
