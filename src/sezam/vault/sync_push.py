@@ -351,6 +351,24 @@ class PushMixin:
             }
             missing_ids -= held
             required_ids -= held
+            # The batch landed, its reply was lost, and another admin withdrew
+            # one of its envelopes since (a member's removal); the pull took the
+            # tombstone (sync_apply). The server is past it: it is not missing.
+            withdrawn = {
+                row["envelope_id"] for row in self._db.fetchall(
+                    "SELECT envelope_id FROM withdrawn_envelopes "
+                    f"WHERE envelope_id IN ({','.join('?' * len(missing_ids))})",
+                    tuple(missing_ids),
+                )
+            } if missing_ids else set()
+            if withdrawn:
+                pending_rekey = {
+                    **pending_rekey,
+                    "object_ids": [i for i in pending_rekey.get("object_ids", []) if i not in withdrawn],
+                }
+                pending_states.set_rekey_batch(self._db, pending_rekey)
+                missing_ids -= withdrawn
+                required_ids -= withdrawn
         if missing_ids:
             raise RuntimeError(
                 f"Atomic re-key batch is missing {len(missing_ids)} local object(s)"

@@ -4401,6 +4401,11 @@ class TeamLogMachine(SyncMachine):
                     raise AssertionError(f"{name} cannot hand the admin role to {to}: {exc!r}\n" + self._trace()) from exc
                 self._member_sync(from_id)  # settles its conflicts, as the refusal says
         self.log.append(f"{name}: hands the admin role " + ("back" if to_id not in self.members else f"to {to}"))
+        if to_id == self._admin_user_id():
+            # The role is back once A's devices pulled it: until then their own
+            # log names the second admin and refuses A's team writes (INV-5).
+            for device in sorted(self.devices):
+                self._pull(device)
 
     def _the_handover_granted_nothing(self, start, holders: list[str], sent_for: set) -> None:
         """M1, checked after each hop: no access.set for a member the role went
