@@ -5231,7 +5231,12 @@ def test_sync_state_machine_made_up_admin_writes_below_the_root(loopback_server,
 @pytest.mark.parametrize("pinned", [False, True])
 def test_sync_state_machine_swapped_member_key(loopback_server, monkeypatch, pinned):
     """Review 7c10379: /api/users answers a grant with a key the server made;
-    first grant to the member, or one whose key the admin already pinned."""
+    first grant to the member, or one whose key the admin already pinned.
+    Since S6.1 the invitation puts the member and their confirmed key in the
+    team log, so the grant seals for the log's key and the swapped answer is
+    never used: granted, and the rule opens the new envelope with the
+    member's own key (the first grant's refusal of an unconfirmed key is
+    tests/test_grant_folder_access.py)."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -5241,8 +5246,15 @@ def test_sync_state_machine_swapped_member_key(loopback_server, monkeypatch, pin
         member = machine._active_members()[0]
         if pinned:
             machine.grant(_Scripted(device="A", member=member, folder=folders[0]), "read")
+
+        def envelopes() -> int:
+            return sum(1 for o in machine.db._storage["vault_objects"] if o["object_type"] == "envelope"
+                       and o.get("target_user_id") == member and not o.get("is_deleted"))
+
+        before = envelopes()
         machine.server_swaps_a_member_key(_Scripted(device="A", member=member, folder=folders[-1]), "write")
-        assert "-> refused" in machine.log[-1], machine._trace()
+        assert "-> granted" in machine.log[-1], machine._trace()
+        assert envelopes() > before, machine._trace()
     finally:
         machine.teardown()
 

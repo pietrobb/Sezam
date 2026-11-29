@@ -314,7 +314,15 @@ MUTANTS = (
         ("tests/test_sync_state_machine.py::test_sync_state_machine_ai_kill_switch_under_any_condition",),
         "R17-N3: the AI kill switch waits for the write lock another program holds",
     ),
-)
+    Mutant(
+        "G1", "open", "src/sezam/vault/revocation.py",
+        "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",
+        "        node_id, user_id,\n"
+        "        bytes.fromhex(client._request(\"GET\", f\"/api/users/{user_id}/keys\", auth=True)[\"encryption_pk\"]),\n"
+        "        access_level, relevel=relevel\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_swapped_member_key",),
+        "INV-3 (7c10379, S6.1): a grant seals for the team log's member key, not /api/users' answer",
+    ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
