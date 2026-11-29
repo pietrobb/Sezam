@@ -3707,7 +3707,10 @@ class TeamLogMachine(SyncMachine):
             # A copy from before the admin's identity rotation does not put a
             # lost log back (the server refuses the retired key, R15 #429): the
             # member keeps its pin until an admin device does (deep run on 0daf5f2).
-            gone = getattr(cause, "cause", None) == "log_gone" and not self._server_log()
+            # Since #496 the invitation pins the genesis as confirmed, and with
+            # no log on the server the core names that pin (confirmed_genesis),
+            # as for the admin's devices in _waits_for_lost_log.
+            gone = getattr(cause, "cause", None) in ("log_gone", "confirmed_genesis") and not self._server_log()
             if not (isinstance(cause, TeamLogMismatch) and (cause.cause == "went_back" or author_remakes or gone)):
                 raise
             coverage_event("member waits for the lost team log records")
