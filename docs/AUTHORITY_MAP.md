@@ -53,7 +53,7 @@ Server: 57 routes, 36 of them change something.
 | `POST /api/objects/held` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_r15_rekey_landed_on_server.py |
 | `GET /api/team-log` | — | a signed-in account, or any retired key's session | `dependencies:get_team_log_reader` | test_inv8_forget_acts_only_on_lost.py |
 | `POST /api/team-log` | team log records; users (role, status, keys) and write_acl follow them | a signed-in account (full session); decided record by record by the signed team log (signer's role in the log) | `dependencies:require_full_jwt`<br>`team_log:prepare_append`<br>`team_log:append` | test_team_log_server.py<br>test_inv2_restore_within_append.py |
-| `POST /api/team-log/restore` | team log records the server lost | a signed-in account (full session); decided record by record by the signed team log (signer's role in the log), never more than an append (INV-2) and key rotations only by the team admin | `dependencies:require_full_jwt`<br>`team_log:prepare_restore`<br>`team_log:restore` | test_inv2_restore_within_append.py<br>test_review9_team_log_restore.py |
+| `POST /api/team-log/restore` | team log records the server lost | a signed-in account, or a retired key's session that proved the log's current key; decided record by record by the signed team log (signer's role in the log), never more than an append (INV-2) and key rotations only by the team admin | `dependencies:get_rotation_user`<br>`team_log:prepare_restore`<br>`team_log:restore` | test_inv2_restore_within_append.py<br>test_review9_team_log_restore.py<br>test_review9_retired_key_after_restore.py |
 | `POST /api/share` | creates a share link | a signed-in account (full session) | `dependencies:get_current_user` | test_server_spec.py |
 | `POST /api/share/{share_id}` | consumes a view; PIN attempt counters | anyone holding the proof the checks verify (no session): the link's id (and PIN) | `routers.share:_reserve_pin_attempt`<br>`routers.share:_verify_pin_off_loop` | test_server_spec.py |
 | `GET /api/share-notifications` | claims the caller's pending view notifications | a signed-in account (full session) (own links only) | `dependencies:get_current_user` | test_server_spec.py |
@@ -231,6 +231,8 @@ The client side of every route; the team log's records are checked against the l
 | `append_team_log` | team log records, sent now (queued if that fails) | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_team_log_desktop_pull.py |
 | `approve_user` | activates a pending account | an admin on the server (users.is_admin) | `PATCH /api/users/{user_id}/approve` | test_grant_folder_access.py |
 | `authenticate` | a session (consumes a challenge) | the signed-in account, for itself | `POST /api/auth/verify` | test_review9_retired_key_after_restore.py |
+| `carry_held_keys` | seals to this account, kept here only, keys of own items held by envelopes about to be withdrawn or lose their sender | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
+| `carry_keys_of_removed` | carry_held_keys for envelopes from members a stored log removes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.pull`<br>`SyncClient.push` |
 | `close_rekey_if_landed` | closes a pending re-key the server already took | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
 | `confirm_tofu_key_change` | a member's changed pinned key, after its fingerprint was verified | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_conformance.py |
 | `continue_identity_in_log` | links the account's current keys to the ones the log names | the signed-in account, for itself | `POST /api/team-log`<br>`POST /api/team-log/restore` | run by `SyncClient.push`<br>`SyncClient.pull` |
@@ -249,6 +251,7 @@ The client side of every route; the team log's records are checked against the l
 | `get_ai_policy` | — | — | — | test_ai_s1e_server_mariadb.py |
 | `get_pull_conflicts` | — | — | — | test_sync_state_machine.py |
 | `has_pending_key_change` | — | — | — | test_sync_state_machine.py |
+| `hold_own_envelope` | keeps this account's envelope a pulled tombstone withdraws while own items use its key | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.pull` |
 | `list_shares` | — | — | — | test_crypto.py |
 | `list_users` | — | — | — | test_crypto.py |
 | `pending_team_changes` | — | — | — | test_review10_team_queue.py |
@@ -268,6 +271,8 @@ The client side of every route; the team log's records are checked against the l
 | `retry_set_aside_team_changes` | queues set-aside team changes again | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_team_queue.py |
 | `revoke_share` | deletes a share link | its creator, or an admin on the server (users.is_admin) | `DELETE /api/share/{share_id}` | test_crypto.py |
 | `revoke_user` | revokes an account on the server | an admin on the server (users.is_admin) | `DELETE /api/users/{user_id}` | test_vault.py |
+| `rotation_carried_keys` | — (keys held only by an envelope to the current identity that own items use) | — | — | run by `SyncClient.adopt_rotated_key_material` |
+| `rotation_holds_back_stale` | keeps this account's own reissue for a folder waiting for a re-key | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
 | `send_handover` | the member.role records and the next admin's envelopes, one atomic request | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | run by `sezam.vault.team_migration:hand_over_admin` |
 | `server_org_recovery_stale` | — | — | — | run by `sezam.cli:change_password` |
 | `set_aside_refused_team_changes` | sets aside a queued change the log no longer takes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.queue_team_grant` |

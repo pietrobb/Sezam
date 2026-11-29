@@ -535,6 +535,14 @@ class TeamLogMixin:
                 logger.log(level, "The server did not take back the team log records it lost: %s", exc)
                 return False
             logger.warning("Put back team log records the server had lost (now at %s)", (head or {}).get("seq"))
+            if start < len(rows) and any(
+                b["type"] == "member.keys" and (b.get("data") or {}).get("user_id") == self._user_id
+                for b in bodies[:start]
+            ):
+                # Stateful test (TeamLogMachine, p515 resync-log-went-back):
+                # the server's log names this account's new key now and the
+                # session proved the retired one; the next part signs in anew.
+                self._token = None
         if link is not None:
             self.accept_own_team_log([link])
             drop_identity_continuation(self._db)

@@ -203,10 +203,11 @@ ROUTES: dict[str, Route] = {
         ("tests/test_team_log_server.py", "tests/test_inv2_restore_within_append.py"),
     ),
     "POST /api/team-log/restore": Route(
-        "team log records the server lost", SESSION + "; " + LOG
+        "team log records the server lost", ROTATION + "; " + LOG
         + ", never more than an append (INV-2) and key rotations only by the team admin",
-        ("dependencies:require_full_jwt", "team_log:prepare_restore", "team_log:restore"),
-        ("tests/test_inv2_restore_within_append.py", "tests/test_review9_team_log_restore.py"),
+        ("dependencies:get_rotation_user", "team_log:prepare_restore", "team_log:restore"),
+        ("tests/test_inv2_restore_within_append.py", "tests/test_review9_team_log_restore.py",
+         "tests/test_review9_retired_key_after_restore.py"),
     ),
     # ── Secure Share ────────────────────────────────────────────────────────
     "POST /api/share": Route("creates a share link", SESSION, ("dependencies:get_current_user",),
