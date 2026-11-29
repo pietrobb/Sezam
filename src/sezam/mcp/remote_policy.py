@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 APPLIED_KEY = ai_access.REMOTE_APPLIED_KEY
 POLL_SECONDS = 30.0
+# Upper bound on a poll still in flight at shutdown (one server round trip).
+STOP_JOIN_SECONDS = 60.0
 MAX_EPOCH = 2**63 - 1
 _SIGNATURE = re.compile(r"[0-9a-fA-F]{128}")
 
@@ -348,18 +350,25 @@ class RemotePolicyPoller:
 
     def start(self) -> None:
         def run() -> None:
-            while True:
+            while not self._stop.is_set():
                 try:
                     self.poll_once()
                 except Exception:
                     logger.exception("Remote AI policy poller failed")
-                self._wake.wait(self._interval)
+                # poll_once clears _wake, which can swallow a stop() that came
+                # before it; _stop itself is never cleared.
                 if self._stop.is_set():
                     return
+                self._wake.wait(self._interval)
 
         self._thread = threading.Thread(target=run, name="sezam-ai-policy", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop and wait: callers lock the vault next, so no poll may still run."""
         self._stop.set()
         self._wake.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=STOP_JOIN_SECONDS)
+            if self._thread.is_alive():
+                logger.warning("Remote AI policy poller did not stop within %.0f s", STOP_JOIN_SECONDS)
