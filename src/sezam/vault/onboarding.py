@@ -108,22 +108,31 @@ def complete_bootstrap_upload(vault: Vault, server_url: str, password: str):
     # The earlier upload may have reached the server with only its reply lost
     # (capability finding, run 13): a repeated PUT would then be refused on
     # every connect, so ask the server which key material it holds first.
+    from .sync_common import SERVER_KEY_MATERIAL_META
+
     probe = client._request("GET", "/api/sync?since_commit_seq=0", auth=True) or {}
     server_hash = probe.get("key_material_hash")
+    local_hash = hashlib.sha256(bytes.fromhex(vault.db.get_meta("encrypted_keypair"))).hexdigest()
     if server_hash is not None:
         pending_states.mark_bootstrap_upload_pending(vault.db, False)
-        local_hash = hashlib.sha256(bytes.fromhex(vault.db.get_meta("encrypted_keypair"))).hexdigest()
         if server_hash != local_hash:
             raise BootstrapKeyMaterialElsewhere(
                 "The server account already has other key material; "
                 "continuing with recovery."
             )
         # Our upload was stored, and this token was issued after it.
+        vault.db.set_meta(SERVER_KEY_MATERIAL_META, local_hash)
         return client
     challenge, signature = client._signed_challenge()
     body = keypair_upload_body(vault, password)
     body.update(challenge=challenge, signature=signature)
     resp = client._request("PUT", "/api/me/keypair", body, auth=True) or {}
+    # Stateful test (TeamLogMachine, p515 tl2): the server holds this
+    # device's key material now. The hash kept from the server before (a
+    # reseed's lost one) named other material at the same epoch, and the
+    # reseed's closing pull took the device for stale (_check_key_epoch):
+    # the reseed never finished and the other devices took its keys over.
+    vault.db.set_meta(SERVER_KEY_MATERIAL_META, local_hash)
     pending_states.mark_bootstrap_upload_pending(vault.db, False)
     if resp.get("token"):
         client.token = resp["token"]

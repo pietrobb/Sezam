@@ -723,6 +723,24 @@ class PushMixin:
                             ],
                         })
                     raise _RevokedEnvelopesRefused(str(exc)) from exc
+                moot = self._moot_envelope_tombstones(refused, pending_rekey)
+                if moot:
+                    # Stateful test (TeamLogMachine, p515 tl1): the server lost
+                    # its database and was reseeded; the re-key's withdrawal
+                    # of a removed member's envelope names an account the
+                    # server no longer has, and no envelope of it either (the
+                    # users foreign key). It withdraws nothing; resent, the
+                    # whole batch was refused on every push.
+                    pending_states.set_rekey_batch(self._db, {
+                        **pending_rekey,
+                        "envelope_tombstones": [
+                            t for t in pending_rekey.get("envelope_tombstones") or [] if t["id"] not in moot
+                        ],
+                        "object_ids": [i for i in pending_rekey.get("object_ids", []) if i not in moot],
+                    })
+                    for obj_id in moot:
+                        self._push_cache.pop(obj_id, None)
+                    raise _RevokedEnvelopesRefused(str(exc)) from exc
                 dek_ids = {obj["id"] for obj in objects if obj["object_type"] == "dek"}
                 if (
                     password_rewrap_pending
@@ -1248,6 +1266,24 @@ class PushMixin:
             collected_ids.add(obj_id)
 
         return objects
+
+    def _moot_envelope_tombstones(self, refused: list[dict], pending_rekey: Optional[dict]) -> set[str]:
+        """The ids of ``refused`` when each is the re-key's withdrawal of an
+        envelope for an account the server does not know ('unknown target
+        user') and the team log no longer names an active member; else empty."""
+        tombstones = {t["id"]: t for t in (pending_rekey or {}).get("envelope_tombstones") or []}
+        if not refused or not all(
+            c.get("error") == "unknown target user" and c.get("id") in tombstones for c in refused
+        ):
+            return set()
+        team = self.team_state()
+        if team is None:
+            return set()
+        for c in refused:
+            member = team.members.get(tombstones[c["id"]]["user_id"])
+            if member is not None and member.active:
+                return set()
+        return {c["id"] for c in refused}
 
     def dirty_object_count(self) -> int:
         """Return how many unsynchronized objects a full resync would overwrite."""

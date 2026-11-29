@@ -15,7 +15,7 @@ from typing import Optional
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 
-from . import outbox, sync_core
+from . import outbox, pending_states, sync_core
 from .schema import row_payload_hash
 from .sealed import open_sealed
 from .sync_common import (
@@ -570,8 +570,19 @@ class SyncStateMixin:
                 )
 
     def _revived_ancestors(self, object_ids: set[str]) -> set[str]:
-        """Revived folders not sent yet that hold one of the given objects."""
+        """Revived folders not sent yet that hold one of the given objects.
+
+        Stateful test (TeamLogMachine, p515 tl1): during a reseed's push the
+        emptied server holds none of this device's folders, so every unsent
+        folder above them counts. A pending re-key went first without its
+        parent folder and was refused on every run ('parent folder is deleted
+        or missing')."""
         revived = outbox.revived_folders(self._db)
+        if (pending_states.reseed_state(self._db) or "").startswith("push "):
+            revived |= {
+                row["id"] for row in self._db.fetchall(
+                    f"SELECT id FROM nodes WHERE is_deleted = 0 AND {outbox.queued('nodes')}")
+            }
         found: set[str] = set()
         for obj_id in object_ids:
             row = self._db.fetchone(
