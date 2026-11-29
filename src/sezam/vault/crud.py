@@ -49,6 +49,7 @@ from .personal_root import (
     personal_root_ids,
     reseal_moved_subtree,
 )
+from .sealed import open_sealed
 from .search import SearchIndex
 from .snapshots import (
     SnapshotError,
@@ -3540,11 +3541,17 @@ class Vault:
                 # a new admin, who cannot open the parent's key it is sealed
                 # with, could not (CryptoError on every push). They keep the
                 # old key, as the rest of the trash does.
+                # Stateful run p518 (second_admin, c-team): unless this account
+                # held the old key only by an envelope (another admin made it):
+                # the envelope is withdrawn below, so the trash of a live folder
+                # goes under the new key too, or no other device of the account
+                # reads or restores it again.
+                reseal_trash = self._dek_mgr.opened_by_envelope(old_dek_id)
                 entry_rows = self._db.fetchall(
-                    "SELECT id, node_id, encrypted_meta, encrypted_data, dek_id, version "
-                    f"FROM entries WHERE node_id IN ({id_marks}) AND is_deleted = 0 "
+                    "SELECT id, node_id, encrypted_meta, encrypted_data, dek_id, version, is_deleted "
+                    f"FROM entries WHERE node_id IN ({id_marks}) AND (is_deleted = 0 OR ?) "
                     "AND node_id IN (SELECT id FROM nodes WHERE is_deleted = 0)",
-                    tuple(affected_ids),
+                    (*affected_ids, int(reseal_trash)),
                 )
 
                 for entry_row in entry_rows:
@@ -3553,31 +3560,25 @@ class Vault:
                     # or explicitly use the old DEK
                     if entry_dek_id is not None and entry_dek_id != old_dek_id:
                         continue  # This entry uses a different DEK (e.g., tier2)
+                    if entry_row["is_deleted"] and parse_envelope(
+                            bytes(entry_row["encrypted_meta"])).dek_id != ulid_to_bytes(old_dek_id):
+                        continue  # trash under an earlier key stays as it is
 
                     entry_id = entry_row["id"]
                     version = entry_row["version"]
                     new_version = version + 1
 
                     # Decrypt with old DEK
+                    deleted = bool(entry_row["is_deleted"])
                     try:
-                        meta = EntryMeta.from_json(
-                            decrypt(
-                                entry_row["encrypted_meta"],
-                                old_dek,
-                                ulid_to_bytes(entry_id),
-                                version,
-                                expected_blob_kind=BlobKind.ENTRY_META,
-                            )
-                        )
-                        data = EntryData.from_json(
-                            decrypt(
-                                entry_row["encrypted_data"],
-                                old_dek,
-                                ulid_to_bytes(entry_id),
-                                version,
-                                expected_blob_kind=BlobKind.ENTRY_DATA,
-                            )
-                        )
+                        meta = EntryMeta.from_json(open_sealed(
+                            entry_row["encrypted_meta"], old_dek, entry_id, version,
+                            BlobKind.ENTRY_META, deleted=deleted,
+                        )[0])
+                        data = EntryData.from_json(open_sealed(
+                            entry_row["encrypted_data"], old_dek, entry_id, version,
+                            BlobKind.ENTRY_DATA, deleted=deleted,
+                        )[0])
                     except Exception as exc:
                         raise RuntimeError(
                             f"Cannot decrypt entry {entry_id}; re-key rolled back"

@@ -565,6 +565,15 @@ class SyncMachine(RuleBasedStateMachine):
                 # role is the authority). Back as admin, it reads it again.
                 coverage_event("former admin's device refuses a key the log withholds")
                 continue
+            if state[1].startswith("<unreadable: TeamKeyRefused") and dev is not None \
+                    and dev.vault.db.fetchone("SELECT 1 FROM team_log LIMIT 1") is None:
+                # A new device that has not pulled a log yet (the server lost
+                # it; an admin device puts it back on its next sync, INV-7)
+                # cannot tell that the key's envelope came from an admin. The
+                # settle's views must still agree, so it reads it once it has
+                # the log.
+                coverage_event("device without a log refuses another admin's key while the server lost it")
+                continue
             assert not state[1].startswith("<unreadable"), (
                 f"{device}: {obj} cannot be decrypted ({state[1]})\n" + self._trace()
             )
