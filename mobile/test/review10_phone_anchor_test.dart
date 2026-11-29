@@ -43,10 +43,12 @@ void main() {
         expect(unlocked.success, isTrue, reason: unlocked.error);
         await net.settle();
         await sync.sync();
-        expect(vault.teamLog, isNull);
+        // S6.1: the invitation founded the log; the phone holds it from its
+        // first pull (before the member joins it and the anchor exists).
+        expect(vault.teamLog, isNotNull);
         expect(passwords(vault)['before-log'], 'pre-log-secret');
 
-        // The log is founded and the admin publishes its anchor (a new password).
+        // The member joins the log and the admin publishes its anchor (a new password).
         await handshake(dir!, 'anchored');
         final genesis = File('$dir/genesis.txt').readAsStringSync();
         await expectLater(sync.sync(), throwsA(isA<KeyEpochStaleException>()));

@@ -94,7 +94,9 @@ def test_a_member_with_only_a_phone_keeps_what_the_sole_inactive_admin_s_retired
         client.push()
     finally:
         bob.lock()
-    assert not db._storage["key_vouchers"]
+    # S6.1: the approval founds the log and the admin's sync posts its list
+    # (the rotation below drops every list); Bob's desktop posts none.
+    assert not [v for v in db._storage["key_vouchers"] if v["user_id"] == bob_id]
     admin_id = admin.db.get_meta("user_id")
     grant_member(admin, admin_client, bob_id, folders["Ops"], confirm_fingerprint=_yes)
     ops_dek_id, _ = admin.dek_mgr.get_dek_for_node(folders["Ops"])
