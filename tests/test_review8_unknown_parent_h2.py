@@ -104,12 +104,21 @@ def _signs_a_top_level_node(url, db, token, sk, payload):
     """Capability run 196: the server takes one admin-only object from her (it
     sets the admin flag; there is nothing signed about it), so her signature
     is on a top-level node in the same pull."""
+    from server.app import authority
+
     user = next(u for u in db._storage["users"] if u.get("username") == "alice")
     user["is_admin"] = 1
+    lone_account = authority.lone_account
+
+    async def lies(cur, user_id):  # S6.3: the cache alone names no admin next to others
+        return True
+
+    authority.lone_account = lies
     try:
         _push(url, token, sk, new_ulid(), "node", None, payload)
     finally:
         user["is_admin"] = 0
+        authority.lone_account = lone_account
     return user["id"]
 
 
