@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from .. import teamlog
 from ..usernames import normalize_username
 from . import ai_access, oplock, outbox, pending_states, sync_core
-from .team_log_state import local_team_state, team_folder_at_or_above
+from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
 from .snapshots import take_snapshot
 from .sync_client import (
@@ -295,6 +295,13 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
             continue
         audit_ids.append(row["id"])
 
+    # R18 #513 (deep run 46488037634): the bootstrap registered the keys held
+    # now; a rotation the lost server never took leaves the log naming the old
+    # ones. Kept, they sign the member.keys the log goes back with
+    # (_identity_link) once the journal is dropped below.
+    log_keys = client._pending_old_keypair()
+    keep = log_keys is not None and client._named_by_team_log(log_keys)
+
     db.begin()
     try:
         for node_id in node_ids:
@@ -313,6 +320,13 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         db.set_meta("last_known_commit_seq", "0")
         pending_states.set_last_pushed_key_epoch(db, db.get_meta("key_epoch") or "0")
         pending_states.clear_key_change_journal(db)
+        if pending_states.rekey_batch(db).get("identity_rotation"):
+            # Its tombstones name envelopes the empty server never held (a
+            # member not rejoined yet: 'unknown target user', the atomic batch
+            # refused for good); its new envelopes are queued above.
+            pending_states.clear_rekey_batch(db)
+        settle_lost_rotation_keys(db, vault.dek_mgr._kek, user_id, log_keys, keep)
+        log_keys = None
         # Review a159e97: a rollback flagged on the old server stopped the
         # closing pull here for good, so the reseed never finished.
         for key in (_CHECKPOINT_META_KEY, COMMIT_ANCHOR_META, SERVER_ROLLBACK_META):
@@ -321,4 +335,6 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         db.commit()
     except Exception:
         db.rollback()
+        if log_keys is not None:
+            log_keys.zeroize()
         raise
