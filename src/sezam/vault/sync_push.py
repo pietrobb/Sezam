@@ -48,6 +48,7 @@ from .sync_common import (
     HISTORY_CHANGED,
     IDENTITY_ROTATION_NEEDS_NEW_KEYS,
     KEY_CHANGE_MISSES_DEKS,
+    KEY_VOUCHERS_INCOMPLETE,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     serialize_audit_row,
@@ -679,6 +680,22 @@ class PushMixin:
                 raise RuntimeError(
                     f"{exc}. If this device cannot send its password change, run "
                     "'sezam abandon-pending-change' to take over the server's."
+                ) from exc
+            if (
+                password_rewrap_pending
+                and server_error(exc, 409, KEY_VOUCHERS_INCOMPLETE)
+                and "identity" in (landed_journal or {})
+            ):
+                # R18-L8: the rotation vouches only for versions this device
+                # holds (R17-N1); another device of the account wrote a newer
+                # one under the old key since the last pull. The pull brings
+                # it and the rotation goes out again with it.
+                if not getattr(self, "_pulled_for_key_change", False):
+                    raise _KeyChangeMissesDeks() from exc
+                raise RuntimeError(
+                    f"{exc}. This device does not hold that object as the server "
+                    "does, so its identity rotation cannot vouch for it; "
+                    f"{FULL_RESYNC_HINT}"
                 ) from exc
             if password_rewrap_pending and server_error(exc, 403, WRONG_CURRENT_PASSWORD):
                 # Stateful test SM9: the change proves the password this device
