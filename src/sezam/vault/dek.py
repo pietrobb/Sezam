@@ -384,18 +384,21 @@ class DEKManager:
             if dek_id in self._dek_cache and dek_id in self._box_keys:
                 if team is None:
                     raise CryptoError("The team envelope has no verified log")
-                opened = self._open_team_envelope(dek_id, team)
                 try:
-                    if not hmac.compare_digest(opened, self._dek_cache[dek_id]):
-                        raise CryptoError("The team envelope changed its key")
-                finally:
-                    opened[:] = bytes(len(opened))
+                    opened = self._open_team_envelope(dek_id, team)
+                except CryptoError:
+                    # R18-H3: a re-key since withdrew it; the key opens only as
+                    # any other one now does (its archive, _open_through_archive).
+                    self._forget_cached(dek_id)
+                else:
+                    try:
+                        if not hmac.compare_digest(opened, self._dek_cache[dek_id]):
+                            raise CryptoError("The team envelope changed its key")
+                    finally:
+                        opened[:] = bytes(len(opened))
         except Exception:
             # R17-L: only this key; every unlock checks its own key's authority.
-            raw = self._dek_cache.pop(dek_id, None)
-            if raw is not None:
-                raw[:] = bytes(len(raw))
-            self._box_keys.discard(dek_id)
+            self._forget_cached(dek_id)
             raise
         if dek_id in self._dek_cache:
             return self._dek_cache[dek_id]
@@ -424,11 +427,82 @@ class DEKManager:
                         self._db, self._identity()[0]):
                     raise TeamKeyRefused(SHARED_BEFORE_TEAM_LOG) from None
                 raise
-            raw_dek = self._open_team_envelope(dek_id, team)
+            try:
+                raw_dek = self._open_team_envelope(dek_id, team)
+            except CryptoError:
+                return self._open_through_archive(dek_id, team)
             self._box_keys.add(dek_id)
 
         self._dek_cache[dek_id] = raw_dek
         return raw_dek
+
+    def _forget_cached(self, dek_id: str) -> None:
+        raw = self._dek_cache.pop(dek_id, None)
+        if raw is not None:
+            raw[:] = bytes(len(raw))
+        self._box_keys.discard(dek_id)
+
+    def _open_through_archive(self, dek_id: str, team) -> bytearray:
+        """A superseded team key opened through the archive its successor wraps.
+
+        Review f474fc4 R18-H3 (deep case 5): an admin's re-key withdraws every
+        envelope to the old key, its own too, and a device that had not seen
+        the re-key yet then sealed a delete under that old key. The admin read
+        its trash only through an envelope it no longer has. The archive the
+        re-key left (spec 9.3, the old key wrapped by the new one) opens it:
+        the successor is the next key the log names for the folder, this vault
+        opens it with the same authority checks, and exactly one key may come
+        out. That key must be this one: it opens an archive this key's own
+        re-key left, or, when none exists, this is the folder's first key (two
+        crossed re-keys of one key leave a successor wrapping another key).
+        Not cached: every unlock goes through the successor again.
+        """
+        folder, _gen = team.dek_index[dek_id]
+        keys = [key for key, _author in team.folders.get(folder, [])]
+        if dek_id not in keys or keys.index(dek_id) + 1 == len(keys):
+            raise CryptoError("No authorized team envelope opens this key")
+        successor = keys[keys.index(dek_id) + 1]
+        wrapping = self.unlock_dek(successor)
+        opened: list[bytearray] = []
+        for row in self._db.fetchall(
+            "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (successor,)
+        ):
+            try:
+                raw = decrypt_dek_wrap(
+                    envelope_blob=row["encrypted_dek"],
+                    wrapping_key=wrapping,
+                    dek_archive_id=ulid_to_bytes(row["id"]),
+                    version=row["version"] or 1,
+                )
+            except (CryptoError, ValueError):
+                continue
+            if len(raw) == DEK_SIZE and not any(hmac.compare_digest(raw, other) for other in opened):
+                opened.append(raw)
+        if len(opened) == 1 and self._is_key(dek_id, opened[0], first=keys.index(dek_id) == 0):
+            return opened[0]
+        for raw in opened:
+            raw[:] = bytes(len(raw))
+        raise CryptoError("No authorized team envelope opens this key")
+
+    def _is_key(self, dek_id: str, raw: bytearray, first: bool) -> bool:
+        own_archives = self._db.fetchall(
+            "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (dek_id,)
+        )
+        if not own_archives:
+            return first
+        for row in own_archives:
+            try:
+                older = decrypt_dek_wrap(
+                    envelope_blob=row["encrypted_dek"],
+                    wrapping_key=raw,
+                    dek_archive_id=ulid_to_bytes(row["id"]),
+                    version=row["version"] or 1,
+                )
+            except (CryptoError, ValueError):
+                continue
+            older[:] = bytes(len(older))
+            return True
+        return False
 
     def opened_by_envelope(self, dek_id: str) -> bool:
         """``dek_id`` was opened through a team envelope, not this KEK."""

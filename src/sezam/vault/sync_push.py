@@ -16,6 +16,7 @@ from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
 from .rekey_abandon import UNPULLED, meet_server
+from .rekey_trash import below_deleted_folder, refused_server_copy, trash_below_deleted_folder
 from .sync_limits import (
     SyncUnitTooLarge,
     object_json_bytes,
@@ -49,6 +50,7 @@ from .sync_common import (
     IDENTITY_ROTATION_NEEDS_NEW_KEYS,
     KEY_CHANGE_MISSES_DEKS,
     KEY_VOUCHERS_INCOMPLETE,
+    PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     serialize_audit_row,
@@ -265,7 +267,16 @@ class PushMixin:
                 return {"accepted": [], "conflicts": [], "rollback_warning": pulled["rollback_warning"]}
             self._rebase_pending_rekey()
             try:
-                result = self._push_once()
+                for _ in range(_MAX_REVOKED_ENVELOPE_RETRIES):
+                    try:
+                        result = self._push_once()
+                        break
+                    except _RekeyRebasedOnCollected:
+                        # R18-H3: the rebased batch put more left below a
+                        # deleted folder in the trash; it goes out again.
+                        continue
+                else:
+                    result = self._push_once()
             except _RekeyBatchConflict as exc:
                 return self._rekey_batch_conflict(exc)
         if not self.retry_org_recovery_rewrap():
@@ -834,6 +845,26 @@ class PushMixin:
                             self._db, {**pending_rekey, "rekeyed_versions": rekeyed}
                         )
                     raise _RekeyRebasedOnCollected() from exc
+                if pending_rekey and not password_rewrap_pending and refused and all(
+                    c.get("code") == PARENT_DELETED and c.get("id") in items
+                    and below_deleted_folder(self._db, items[c["id"]])
+                    for c in refused
+                ):
+                    # Review f474fc4 R18-H3 (deep case 5): the new admin's re-key
+                    # carried a folder or item another device's delete left live
+                    # below the folder it deleted. The server takes nothing live
+                    # there, so the batch was refused on every sync and the
+                    # revocation stayed pending. It goes to the trash with that
+                    # folder (rekey_trash), and the batch goes out again.
+                    with self._db.transaction():
+                        trashed = trash_below_deleted_folder(
+                            self, [items[c["id"]] for c in refused], pending_rekey
+                        )
+                    logger.warning(
+                        "The re-key put %d item(s) left live below a deleted folder in the trash with it",
+                        trashed,
+                    )
+                    raise _RekeyRebasedOnCollected() from exc
                 if pending_rekey and not password_rewrap_pending:
                     raise _RekeyBatchConflict() from exc
             raise
@@ -938,6 +969,20 @@ class PushMixin:
                     # A delete tombstone GC collected: no server copy is left to
                     # pick, so this change builds on the collected (version,
                     # hash) and brings the object back, as before the delete.
+                    self._rebase_local(
+                        obj["id"], obj["object_type"],
+                        conflict["server_version"], conflict["server_payload_hash"],
+                    )
+                    self._rebased_on_own_write = True
+                elif obj and obj["object_type"] in ("node", "entry") and refused_server_copy(
+                    self._db, obj["id"], conflict
+                ):
+                    # Review f474fc4 R18-H3 (deep case 5): the server holds a copy
+                    # this device's pull refused (the log gives its author no
+                    # write access). No pull conflict names it, so the change
+                    # was refused as a conflict on every push. It builds on that
+                    # copy and supersedes it, as a re-key's copy does
+                    # (sync_rekey onto_refused_copy).
                     self._rebase_local(
                         obj["id"], obj["object_type"],
                         conflict["server_version"], conflict["server_payload_hash"],

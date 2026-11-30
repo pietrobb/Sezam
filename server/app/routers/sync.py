@@ -45,6 +45,7 @@ from ..errors import (
     KEY_CHANGE_MISSES_DEKS,
     KEY_CHANGE_NEEDS_PROOF,
     KEY_VOUCHERS_INCOMPLETE,
+    PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     STALE_KEY_EPOCH,
@@ -1070,6 +1071,7 @@ async def _sync_push(
                             id=obj.id,
                             error="parent folder is deleted or missing; restore the "
                                   "folder or move the item",
+                            code=PARENT_DELETED,
                         ))
                         continue
                 # R16-Z SM22: two devices each moved a folder below the other
