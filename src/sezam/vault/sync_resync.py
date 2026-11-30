@@ -565,7 +565,14 @@ class ResyncMixin:
         # goes out again while its DEK does (the server refuses one for a
         # revoked member).
         server_envelope_ids = set(ids_by_type["envelope"])
-        surviving_deks = set(ids_by_type["dek"]) | set(keep_local["dek"])
+        # Review f474fc4 R18 #508 (deep case 4): not under a key the server
+        # holds without a folder - a re-key retired it (a reseed sends it so).
+        # The server takes no live envelope there ('envelope references
+        # unknown DEK'): sent again, a pulled grant of another device was
+        # refused on every push. The re-key decided about its member.
+        surviving_deks = {
+            obj["id"] for obj in objects if obj["object_type"] == "dek" and obj.get("parent_ref")
+        } | set(keep_local["dek"])
         # SM57: the envelopes an unsent identity rotation re-sealed go; the
         # rotation re-seals the server's below (another device's included).
         rotation = pending_states.rekey_batch(self._db)
