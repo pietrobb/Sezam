@@ -472,6 +472,9 @@ def closed_shared_before_team_log(vault: "Vault") -> set[str]:
 
 
 REFUSED_WRITES_META = "writes_refused_last_push"
+# Review f474fc4 R18-H3: folders deleted elsewhere that hold unsent work here
+# but whose key this device cannot open (sync_state._revive_folders_of_unsent).
+UNOPENED_DELETED_FOLDERS_META = "unopened_deleted_folders"
 
 
 def note_refused_writes(db, sent: dict, conflicts: list[dict], accepted) -> None:
@@ -706,6 +709,19 @@ def pending_states(vault: "Vault") -> list[PendingState]:
         ))
 
     if connected:
+        unopened = [
+            i for i in db.get_meta_json(UNOPENED_DELETED_FOLDERS_META) or []
+            if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 1", (i,))
+        ]
+        if unopened:
+            states.append(PendingState(
+                "work_in_unopened_deleted_folder",
+                f"{len(unopened)} folder(s) deleted on another device hold unsent changes of this "
+                "device, sealed with a key it can no longer open; they are not sent.",
+                "An admin shares the folder with this account again (or restores it); "
+                "the next sync then brings it back with the changes. 'sezam export' keeps a copy.",
+                None,
+            ))
         refused = {
             i: e for i, e in (db.get_meta_json(REFUSED_WRITES_META) or {}).items()
             if outbox.has(db, outbox.WRITE, i)

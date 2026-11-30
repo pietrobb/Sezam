@@ -12,6 +12,8 @@ import struct
 import time
 from typing import Optional
 
+from nacl.exceptions import CryptoError
+
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 
@@ -520,6 +522,16 @@ class SyncStateMixin:
         left this device. The folder is restored one version above the
         tombstone, as the trash does, and goes out ahead of the item.
         """
+        unopened: set[str] = set()
+        try:
+            self._revive_round(unopened)
+        finally:
+            # R18-H3: what stays below a folder this device cannot open is
+            # named by 'status' (pending_states.UNOPENED_DELETED_FOLDERS_META).
+            if sorted(unopened) != (self._db.get_meta_json(pending_states.UNOPENED_DELETED_FOLDERS_META) or []):
+                self._db.set_meta_json(pending_states.UNOPENED_DELETED_FOLDERS_META, sorted(unopened))
+
+    def _revive_round(self, unopened: set[str]) -> None:
         for _ in range(64):  # one level of folders per round
             parents = (
                 f"SELECT e.node_id AS p FROM entries e WHERE {outbox.queued('e')} "
@@ -531,7 +543,7 @@ class SyncStateMixin:
                 "SELECT n.id, n.encrypted_meta, n.version, "
                 "(SELECT MAX(version) FROM object_sent_version s WHERE s.object_id = n.id) AS sent "
                 f"FROM nodes n WHERE n.is_deleted = 1 AND n.id IN ({parents})"
-            )}
+            ) if row["id"] not in unopened}
             work_in = list(rows)  # the deleted ones among the parents of queued work
             # docs/CORE_UNIFICATION.md U7e: which come back, at which version
             # (above every version this device sent too, R16-Z SM18), is the
@@ -547,11 +559,23 @@ class SyncStateMixin:
             for revive in due:
                 row = rows[revive["id"]]
                 blob = bytes(row["encrypted_meta"])
-                dek_id = parse_envelope(blob).dek_id
-                dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
-                meta = open_sealed(
-                    blob, dek, row["id"], row["version"], BlobKind.NODE_META, deleted=True
-                )[0]
+                try:
+                    dek_id = parse_envelope(blob).dek_id
+                    dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
+                    meta = open_sealed(
+                        blob, dek, row["id"], row["version"], BlobKind.NODE_META, deleted=True
+                    )[0]
+                except (CryptoError, KeyError, ValueError) as exc:
+                    # Review f474fc4 R18-H3: a key this device no longer opens
+                    # (an envelope the log does not vouch for, a key replaced
+                    # since) raised out of every sync; the new admin's revoke
+                    # stayed pending. That folder stays deleted, the rest goes on.
+                    unopened.add(row["id"])
+                    logger.warning(
+                        "Folder %s was deleted on another device and holds unsent work here, "
+                        "but this device cannot open its key (%s); it stays deleted", row["id"], exc,
+                    )
+                    continue
                 version = revive["version"]
                 outbox.queue_write(self._db, row["id"])
                 self._db.execute(
