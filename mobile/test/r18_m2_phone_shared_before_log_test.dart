@@ -39,9 +39,35 @@ void main() {
         expect(unlocked.success, isTrue, reason: unlocked.error);
         await net.settle();
         await sync.sync();
-        expect(vault.teamLog, isNull);
         final ops = cfg['ops'] as String;
-        expect(vault.nodes.containsKey(ops), cfg['sees_ops'] as bool);
+        // A member does not read a team folder's name (idea #40), so what
+        // shows whether Ops is held back is its item.
+        Map<String, String> inOps() => {
+          for (final e in vault.allEntries)
+            if (e.parentRef == ops)
+              e.name: e.fields.firstWhere((f) => f.key == 'password').value,
+        };
+        final founder = cfg['fingerprint'] as String?;
+        if (founder != null) {
+          // The way out the notice names, done: the admin has started the
+          // log on the desktop; the member confirms the founder in Settings
+          // → Dôvera tímu (_confirmTeamFounder) and syncs.
+          expect(inOps(), isEmpty, reason: 'held until the founder is confirmed');
+          await vault.confirmTeamFounder(
+            await vault.reviewTeamFounder(),
+            founder,
+          );
+          await sync.sync();
+          await vault.reloadData();
+          expect(vault.teamLog, isNotNull);
+          expect(inOps(), {'db': 's3cret'});
+          expect(vault.noTeamLogNotice, isEmpty);
+          await auth.lock();
+          await net.settle();
+          return;
+        }
+        expect(vault.teamLog, isNull);
+        expect(inOps(), cfg['sees_ops'] as bool ? {'db': 's3cret'} : isEmpty);
         final notice = vault.noTeamLogNotice;
         expect(
           notice.length,
