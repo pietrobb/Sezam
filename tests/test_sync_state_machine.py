@@ -5482,6 +5482,45 @@ def test_sync_state_machine_unpulled_device_re_keys_what_another_re_keyed(loopba
         machine.teardown()
 
 
+@pytest.mark.parametrize("keep", ["local", "server"])
+def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(loopback_server, monkeypatch, keep):
+    """R18 #513 (manual mutant run 46488037634): mutant R15 (the pulled
+    withdrawal of this account's own envelope applied at once) survived, as
+    B now also opens the superseded key through the re-key's archive. Here
+    the server withholds that archive from B's pull that brings A's re-key
+    and the withdrawal: without the held envelope B's unsent entry, still
+    sealed with the old key, never opened again ('No authorized team
+    envelope opens this key')."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SecondAdminMachine.server = loopback_server
+    machine = SecondAdminMachine()
+    try:
+        machine.track_member_keys()
+        machine._settle(lambda _obj: "server")
+        machine.track_member_keys()
+        (admin,) = machine._second_admins()
+        member = next(u for u in machine._active_members() if u not in machine.admins)
+        folder = sorted(machine.granted[member])[0]
+        entry = next(
+            row["id"] for row in machine.devices["B"].vault.db.fetchall(
+                "SELECT id FROM entries WHERE node_id = ? AND is_deleted = 0 ORDER BY id", (folder,)
+            )
+        )
+        machine.edit_entry(_Scripted(device="B", entry=entry))
+        machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
+        machine.track_member_keys()
+        machine.delete_folder(_Scripted(device="B", folder=folder))
+        machine._grant("A", admin, folder, "read")
+        machine.track_member_keys()
+        machine.push(_Scripted(device="A"), None)
+        machine.server_withholds(_Scripted(device="B"), "dek_archive")
+        assert machine.devices["B"].vault.db.get_meta_json("held_own_envelopes"), machine._trace()
+        machine.track_member_keys()
+        machine._settle(lambda obj: keep if obj == entry else "server")
+    finally:
+        machine.teardown()
+
+
 @pytest.mark.parametrize("revoker", ["A", "second admin"])
 def test_sync_state_machine_pending_rotation_meets_a_logged_member_remove(loopback_server, monkeypatch, revoker):
     """Review 4acfdde R11 #3 (reviewer's seed, second admin): B's identity

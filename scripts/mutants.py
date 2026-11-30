@@ -159,7 +159,9 @@ MUTANTS = (
         "            if self.hold_own_envelope(obj_id):\n",
         "            if False:\n",
         ("tests/test_review10_stateful_seeds.py::"
-         "test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it",),
+         "test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it",
+         "tests/test_sync_state_machine.py::"
+         "test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key"),
         "R17 #501: a pulled withdrawal keeps the account's key while its own unsent items need it",
     ),
     Mutant(
