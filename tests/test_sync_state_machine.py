@@ -1015,6 +1015,17 @@ class SyncMachine(RuleBasedStateMachine):
         """Only a machine with a team log has one the server can lose."""
         return False
 
+    def _lie_refused(self, exc: Exception) -> bool:
+        """While the server lies in a field (server_lies_in_a_field), refusing
+        is the right answer.
+
+        Review f474fc4 R18-M10 (deep case 8): the lie in VerifyResponse.token
+        holds for every login of the rule, the takeover's own one too. The
+        client logs in again once on 401 token_invalid, gets the lie again,
+        and the server's 401 stands; the next login without the lie works.
+        The takeover's pull turned that refusal into a crash."""
+        return self.field_lie is not None and isinstance(exc, REFUSALS)
+
     def _note_pushed(self, device: str, before: set[str], undo=None) -> None:
         """After a step that pushed: what the server holds now."""
         dev = self.devices[device]
@@ -1043,6 +1054,8 @@ class SyncMachine(RuleBasedStateMachine):
                     return
                 if self._waits_for_sibling_rotation(device, exc) or self._waits_for_lost_log(device, exc):
                     return
+                if self._lie_refused(exc):
+                    raise  # server_lies_in_a_field records the refusal
                 self.log.append(f"{device}: pull raised {type(exc).__name__}: {exc}")
                 raise AssertionError(f"{device}: pull raised {exc!r}\n" + self._trace()) from exc
             self.log.append(f"{device}: pull failed ({failure})")
@@ -1963,9 +1976,10 @@ class SyncMachine(RuleBasedStateMachine):
                 try:
                     self._call(device, step)
                     outcomes.append(f"{step} ok")
-                except REFUSALS as exc:
-                    outcomes.append(f"{step} refused: {exc}")
                 except Exception as exc:
+                    if self._lie_refused(exc):
+                        outcomes.append(f"{step} refused: {exc}")
+                        continue
                     self.log.append(f"server: lies in {key} to {device}: {step} crashed: {exc!r}")
                     raise AssertionError(f"{device}: a lie in {key} crashed its {step}: {exc!r}\n"
                                          + self._trace()) from exc
@@ -3352,19 +3366,22 @@ class SyncMachine(RuleBasedStateMachine):
         not_active: its member left the team (another admin device removed
         them) before this device's change went out (deep run, R16-Z SM15).
         'sezam team-log discard N' drops that change alone, 'sezam team-log
-        retry' sends again the folder keys made with it. Any other refusal
-        stays and keeps the settle red."""
+        retry' sends again the folder keys made with it.
+
+        Review f474fc4 R18-M5 (deep case 0): any other set-aside change gets
+        the way out its pending state names, 'sezam team-log retry', which
+        drops one the log can never take (folder_key_moved,
+        removed_meanwhile) and queues the rest again. One the retry sets
+        aside again keeps the settle red."""
         client = self.devices[device].client
         aside = client.set_aside_team_changes()
         moot = [n for n, item in enumerate(aside, 1)
                 if item["reason"].endswith(": not_active") and not item["reason"].startswith("goes with")]
-        if not moot:
-            return
-        client.discard_set_aside_team_changes(moot)
-        self.log.append(f"{device}: team-log discard {moot} (their member left the team)")
-        if any(item["reason"].startswith("goes with") for item in client.set_aside_team_changes()):
-            client.retry_set_aside_team_changes()
-            self.log.append(f"{device}: team-log retry")
+        if moot:
+            client.discard_set_aside_team_changes(moot)
+            self.log.append(f"{device}: team-log discard {moot} (their member left the team)")
+        if client.set_aside_team_changes():
+            self.log.append(f"{device}: team-log retry -> {client.retry_set_aside_team_changes()}")
 
     def _settle(self, choose) -> None:
         self.log.append("-- settle --")
