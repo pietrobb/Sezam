@@ -11,7 +11,9 @@ from .crud import RekeyBlockedByConflicts
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
-from .sync_common import ServerError, queued_for_removal, server_error
+from .sync_common import (
+    ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, TEAM_LOG_REQUIRED, ServerError, queued_for_removal, server_error,
+)
 from .team_log_local import (
     TeamLogMismatch,
     local_team_state,
@@ -575,6 +577,9 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     for reason in dict.fromkeys((result.get("team_log_refused"), result.get("queue_refused"))):
         if reason:
             lines.append((True, f"Warning: the team's changes wait for the team log: {reason}"))
+    if any(c.get("code") == TEAM_LOG_REQUIRED for c in result.get("conflicts") or []):
+        waits = NO_LOG_ADMIN_WAITS if local_team_state(vault.db) is None else ADMIN_WAITS_FOR_LOG
+        lines.append((True, f"Warning: {waits}"))
     blocked, too_large = result.get("blocked") or {}, result.get("too_large") or {}
     lines += [(True, f"Warning: {blocked_message(user_id, ids)}") for user_id, ids in blocked.items()]
     if result.get("rekey_waits"):

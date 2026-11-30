@@ -214,6 +214,16 @@ ADMIN_WAITS_FOR_LOG = (
     "it back on its next sync ('sezam team-log init' founds one for an organisation "
     "an older server made); this change waits until then."
 )
+# R18-M3: the same refusal on a device that holds no log (an organisation an
+# older server made): the push showed bare conflicts, 'status' an unsent change.
+NO_LOG_ADMIN_WAY_OUT = (
+    "'sezam team-log init' founds the team log (it asks you to confirm each member's "
+    "key fingerprint); the next 'sezam push' sends these changes"
+)
+NO_LOG_ADMIN_WAITS = (
+    "This organisation has no team log yet, and next to its other accounts the server "
+    f"takes nobody as the admin without one: {NO_LOG_ADMIN_WAY_OUT}."
+)
 
 
 class AdminWaitsForTeamLog(RuntimeError):

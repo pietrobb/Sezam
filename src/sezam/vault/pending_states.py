@@ -472,6 +472,9 @@ def closed_shared_before_team_log(vault: "Vault") -> set[str]:
 
 
 REFUSED_WRITES_META = "writes_refused_last_push"
+# R18-M3: why a refusal with code team_log_required is noted (the server's own
+# error, 'admin only', named no way out).
+WAITS_FOR_TEAM_LOG = "the server takes no admin next to other accounts without a team log"
 # Review f474fc4 R18-H3: folders deleted elsewhere that hold unsent work here
 # but whose key this device cannot open (sync_state._revive_folders_of_unsent).
 UNOPENED_DELETED_FOLDERS_META = "unopened_deleted_folders"
@@ -520,10 +523,12 @@ def note_refused_writes(db, sent: dict, conflicts: list[dict], accepted) -> None
     (review f474fc4 R18-H2: 'status' said the next push sends them while the
     server refused them on every push). A version conflict is not a refusal:
     it carries the server's version and goes to the conflicts."""
+    from .sync_common import TEAM_LOG_REQUIRED
+
     before = db.get_meta_json(REFUSED_WRITES_META) or {}
     now = {i: e for i, e in before.items() if i not in accepted and i not in sent}
     now.update({
-        c["id"]: c.get("error") or "refused"
+        c["id"]: WAITS_FOR_TEAM_LOG if c.get("code") == TEAM_LOG_REQUIRED else c["error"]
         for c in conflicts
         if c.get("id") in sent and sent[c["id"]]["object_type"] in ("node", "entry")
         and c.get("server_version") is None and c.get("error")
@@ -545,7 +550,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
     # state below (the key-reset way out too) is decided from this read.
     read = read_team(db)
 
-    from .sync_common import SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META
+    from .sync_common import NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META
 
     if connected and db.get_meta_json(STALE_OWN_WRAPS_META):
         states.append(PendingState(
@@ -765,11 +770,13 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             if outbox.has(db, outbox.WRITE, i)
         }
         if refused:
+            no_log = WAITS_FOR_TEAM_LOG in refused.values() and team is None and refusal is None
             states.append(PendingState(
                 "writes_refused",
                 f"{len(refused)} local change(s) the server refused on the last push stay on "
                 "this device: " + "; ".join(sorted(set(refused.values()))) + ".",
-                "'sezam push' tries them again; while the server refuses them they are on "
+                (f"{NO_LOG_ADMIN_WAY_OUT}. " if no_log else "")
+                + "'sezam push' tries them again; while the server refuses them they are on "
                 "this device only (back it up with 'sezam export').",
                 None,
             ))
