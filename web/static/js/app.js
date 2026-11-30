@@ -10060,79 +10060,21 @@ async function handleModalSave(e) {
     saveBtn.textContent = t('common.saving');
 
     try {
-        if (mode === 'personal') {
-            // Create personal folder with its own DEK
-            await createPersonalFolder(name);
-        } else if (mode === 'folder') {
-            // Save folder
-            const id = entryId || generateULID();
-            const existingNode = entryId ? state.nodes[entryId] : null;
-            const version = existingNode ? (existingNode.version || 1) + 1 : 1;
-            const isPersonalRoot = !!(existingNode && existingNode.personal);
-            const folderDekId = isPersonalRoot
-                ? existingNode.dekId
-                : resolveWriteDekId(parentRef, existingNode);
-            const currentDekId = existingNode ? (existingNode.dekId || state.rootDekId) : null;
-            const destinationDekId = folderDekId || state.rootDekId;
-            if (existingNode && currentDekId !== destinationDekId) {
-                throw new Error(t('entry.cross_scope_move'));
-            }
-
-            await pushVaultObject({
-                id: id,
-                object_type: 'node',
-                payloadData: isPersonalRoot ? { name: name, personal: true } : { name: name },
-                parent_ref: parentRef,
-                version: version,
-                dekId: folderDekId,
-            });
-        } else {
-            // Save entry
-            const tags = document.getElementById('modal-tags').value
-                .split(',')
-                .map(t => t.trim())
-                .filter(t => t.length > 0);
-
-            const fields = [];
-            document.querySelectorAll('#modal-fields-list .modal-field-row').forEach(row => {
-                const key = row.querySelector('.field-key-input').value.trim();
-                const value = row.querySelector('.field-value-input').value;
-                const sensitive = row.querySelector('.field-sensitive-input').checked;
-                if (key) {
-                    fields.push({ key, value, sensitive });
-                }
-            });
-
-            const id = entryId || generateULID();
-            const existingEntry = entryId ? state.entries[entryId] : null;
-            if (existingEntry && !canEditObject(existingEntry)) {
-                throw new Error(t('entry.read_only_error'));
-            }
-            const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
-
-            // Every descendant of a personal root inherits its private DEK;
-            // otherwise the key comes from the ciphertext header / folder DEK.
-            const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
-            const entryDekId = resolveWriteDekId(parentRef, existingEntry);
-
-            const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
-                ? 'shared'
-                : 'owner_only';
-
-            await pushVaultObject({
-                id: id,
-                object_type: 'entry',
-                // Keep the desktop meta (tier, AI-broker settings) the form doesn't show.
-                payloadData: {
-                    ...(existingEntry ? storedPayload(existingEntry) : {}),
-                    ...(existingEntry && existingEntry.modified_at ? { modified_at: Date.now() } : {}),
-                    name, tags, fields,
-                },
-                parent_ref: parentRef,
-                version: version,
-                dekId: entryDekId,
-                write_policy: writePolicy,
-            });
+        try {
+            await saveModalObject(mode, entryId, name, parentRef);
+        } catch (err) {
+            // Review f474fc4 R18-M9 (deep cases 1, 4): the rule refused the
+            // write by the log of this page's last pull (a folder waiting for
+            // a re-key another device has made since); nothing was queued. As
+            // the Retry does (R16-Z SM17), the server's log decides: pulled,
+            // the save is sealed again under the folder's current key - unless
+            // the object itself changed meanwhile, which the user sees first.
+            if (!err.teamLogRefused || err === state.teamLogRefusal) throw err;
+            const version = () => (entryId ? (state.nodes[entryId] || state.entries[entryId])?.version : null);
+            const before = version();
+            await pullAndBuildTree();
+            if (version() !== before) throw err;
+            await saveModalObject(mode, entryId, name, parentRef);
         }
 
         closeEntryModal();
@@ -10158,6 +10100,84 @@ async function handleModalSave(e) {
     } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t('common.save');
+    }
+}
+
+/** Seal and send what the entry/folder modal holds (handleModalSave). */
+async function saveModalObject(mode, entryId, name, parentRef) {
+    if (mode === 'personal') {
+        // Create personal folder with its own DEK
+        await createPersonalFolder(name);
+    } else if (mode === 'folder') {
+        // Save folder
+        const id = entryId || generateULID();
+        const existingNode = entryId ? state.nodes[entryId] : null;
+        const version = existingNode ? (existingNode.version || 1) + 1 : 1;
+        const isPersonalRoot = !!(existingNode && existingNode.personal);
+        const folderDekId = isPersonalRoot
+            ? existingNode.dekId
+            : resolveWriteDekId(parentRef, existingNode);
+        const currentDekId = existingNode ? (existingNode.dekId || state.rootDekId) : null;
+        const destinationDekId = folderDekId || state.rootDekId;
+        if (existingNode && currentDekId !== destinationDekId) {
+            throw new Error(t('entry.cross_scope_move'));
+        }
+
+        await pushVaultObject({
+            id: id,
+            object_type: 'node',
+            payloadData: isPersonalRoot ? { name: name, personal: true } : { name: name },
+            parent_ref: parentRef,
+            version: version,
+            dekId: folderDekId,
+        });
+    } else {
+        // Save entry
+        const tags = document.getElementById('modal-tags').value
+            .split(',')
+            .map(t => t.trim())
+            .filter(t => t.length > 0);
+
+        const fields = [];
+        document.querySelectorAll('#modal-fields-list .modal-field-row').forEach(row => {
+            const key = row.querySelector('.field-key-input').value.trim();
+            const value = row.querySelector('.field-value-input').value;
+            const sensitive = row.querySelector('.field-sensitive-input').checked;
+            if (key) {
+                fields.push({ key, value, sensitive });
+            }
+        });
+
+        const id = entryId || generateULID();
+        const existingEntry = entryId ? state.entries[entryId] : null;
+        if (existingEntry && !canEditObject(existingEntry)) {
+            throw new Error(t('entry.read_only_error'));
+        }
+        const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
+
+        // Every descendant of a personal root inherits its private DEK;
+        // otherwise the key comes from the ciphertext header / folder DEK.
+        const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
+        const entryDekId = resolveWriteDekId(parentRef, existingEntry);
+
+        const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
+            ? 'shared'
+            : 'owner_only';
+
+        await pushVaultObject({
+            id: id,
+            object_type: 'entry',
+            // Keep the desktop meta (tier, AI-broker settings) the form doesn't show.
+            payloadData: {
+                ...(existingEntry ? storedPayload(existingEntry) : {}),
+                ...(existingEntry && existingEntry.modified_at ? { modified_at: Date.now() } : {}),
+                name, tags, fields,
+            },
+            parent_ref: parentRef,
+            version: version,
+            dekId: entryDekId,
+            write_policy: writePolicy,
+        });
     }
 }
 
