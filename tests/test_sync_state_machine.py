@@ -3912,7 +3912,18 @@ class TeamLogMachine(SyncMachine):
         user_id = next(reversed(self.members))
         dev = self.devices[device]
         # 'sezam team-log add-member' with the fingerprint the member's device shows.
-        add_member(dev.vault, dev.client, user_id, lambda fp: fp == self.members[user_id].vault.keypair.fingerprint)
+        def add():
+            add_member(dev.vault, dev.client, user_id,
+                       lambda fp: fp == self.members[user_id].vault.keypair.fingerprint)
+
+        try:
+            add()
+        except KeyEpochStale:
+            # R18 #513 (deep 46488037634): another device changed the account
+            # keys; as the CLI does, the password takes them over, then it retries.
+            self.log.append(f"{device}: team-log add-member says the account keys changed")
+            self._take_over_account_keys(device, abandon=False)
+            add()
         self.log.append(f"{device}: team-log add-member {self.members[user_id].name}")
         self._confirm_founder(user_id)
 
@@ -7087,6 +7098,28 @@ def test_sync_state_machine_org_recovery_on_a_device_behind_a_rotation(loopback_
         machine.setup_org_recovery(_Scripted(device="B"))
         assert machine.org is not None and machine.org[0] == "B", machine._trace()
         assert not machine._org_recovery_usable(), machine._trace()
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+def test_sync_state_machine_add_member_on_a_device_behind_a_key_change(loopback_server, monkeypatch):
+    """#513 (manual stateful-deep 46488037634 on 2670dc1, TeamLogMachine,
+    'epoch_stale'): B's password change did not reach the server, A's did;
+    then B invites a member. 'sezam team-log add-member' crashed the run with
+    KeyEpochStale; as 'sezam push' does, the password takes the keys over and
+    the member is added."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine.change_password(_Scripted(device="B"), "before")
+        machine.change_password(_Scripted(device="A"), None)
+        machine._push("A")
+        machine._invite_member("B")
+        user_id = next(reversed(machine.members))
+        state = machine.devices["B"].client.team_state()
+        assert state is not None and user_id in state.members, machine._trace()
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()

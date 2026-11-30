@@ -426,6 +426,7 @@ def team_log_discard(numbers: tuple[int, ...], discard_all: bool):
               help="The account's key fingerprint as their device shows it")
 def team_log_add_member(user_id: str, expected_fingerprint: Optional[str]):
     """Admin: add an approved account to the team log (its key fingerprint confirmed)."""
+    from .vault.sync_client import KeyEpochStale
     from .vault.team_migration import add_member
 
     def confirm(actual: str) -> bool:
@@ -438,7 +439,13 @@ def team_log_add_member(user_id: str, expected_fingerprint: Optional[str]):
     cli._unlock_vault_fresh(vault)
     try:
         client = _connected(vault)
-        add_member(vault, client, user_id, confirm)
+        try:
+            add_member(vault, client, user_id, confirm)
+        except KeyEpochStale:
+            # R18 #513: another device changed the account keys; as 'sezam
+            # push' does, the password takes them over, then the add retries.
+            cli._adopt_rotation_prompt(client, vault)
+            add_member(vault, client, user_id, confirm)
     except (RuntimeError, ValueError, TeamLogError) as exc:
         raise click.ClickException(f"The member was not added: {exc}") from exc
     finally:
