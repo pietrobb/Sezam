@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from nacl.exceptions import CryptoError
+
 from .. import teamlog
 from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log_withdrawn
 from ..models import new_ulid
@@ -804,12 +806,18 @@ class TeamLogMixin:
 
         for folder in self._unless_retired_signed(sorted(f for f in missing if outermost(f))):
             logger.warning("Folder %s below a team folder takes its parent's key", folder)
-            with self._db.transaction(immediate=True):
-                parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
-                changes = moved_subtree_keys(
-                    self._db, folder, self._dek_mgr.get_dek_for_node(parent)[0], False, projected.dek_index
-                )
-                reseal_moved_subtree(self._db, self._dek_mgr, folder, changes)
+            try:
+                with self._db.transaction(immediate=True):
+                    parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
+                    changes = moved_subtree_keys(
+                        self._db, folder, self._dek_mgr.get_dek_for_node(parent)[0], False, projected.dek_index
+                    )
+                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes)
+            except CryptoError:
+                # #513 (stateful-deep 46519984300): the key is a former
+                # admin's, made before it handed the role over; only its KEK
+                # opens it. That admin folds it once the role is back.
+                logger.warning("Folder %s keeps its key: this account cannot open it", folder)
 
     def _queue_team_changes(self, changes) -> None:
         self.set_aside_refused_team_changes()

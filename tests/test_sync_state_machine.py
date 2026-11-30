@@ -7125,6 +7125,33 @@ def test_sync_state_machine_add_member_on_a_device_behind_a_key_change(loopback_
         machine.teardown()
 
 
+def test_sync_state_machine_new_admin_does_not_fold_a_folder_key_it_cannot_open(loopback_server, monkeypatch):
+    """#513 (manual stateful-deep 46519984300 on 1e1ed63, TeamLogMachine):
+    A makes a subfolder (a key of its own) in its folder, B, not yet synced,
+    grants the folder to m6, so the log does not name that key. A hands the
+    admin role to m6: m6 pulled the subfolder and, now the admin, folded its
+    key into the parent's. Only A's KEK opens it; m6's sync crashed with
+    CryptoError. A folds it once the role is back."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine._invite_member("A")
+        member = next(reversed(machine.members))
+        snap = snapshot(machine.devices["A"].vault)
+        top = next(f for f in machine._folders("A") if snap[f][2] not in machine._folders("A"))
+        name = machine._token("F")
+        machine._local("A", f"create folder {name} under {top}", lambda v: v.create_node(name, parent_id=top))
+        machine._grant("B", member, top, "read")
+        machine.track_member_keys()
+        machine.yield_the_admin_role_and_take_it_back(
+            _Scripted(member=member, device="A"), chain=False, unsent=False)
+        machine.track_member_keys()
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
 def test_cli_team_log_add_member_on_a_device_behind_a_key_change(loopback_server, monkeypatch):
     """#513 push CI 46519856675 (commit discipline): the test above runs the
     machine's own retry, not the command. Here 'sezam team-log add-member'
