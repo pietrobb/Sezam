@@ -22,14 +22,9 @@ def _connected(vault):
 
 def _founder(client) -> tuple[str, list[str]]:
     """Fingerprints linked to the founder by verified, two-key rotations."""
-    from .crypto.keys import compute_fingerprint
-    from .vault.team_log_local import founder_key_lineage
+    from .vault.team_migration import founder_fingerprints
 
-    founder_id, keys = founder_key_lineage(client._db)
-    fingerprints = sorted(
-        compute_fingerprint(bytes.fromhex(spk), bytes.fromhex(epk)) for spk, epk in keys
-    )
-    return founder_id, fingerprints
+    return founder_fingerprints(client)
 
 
 @main.group("team-log")
@@ -85,22 +80,16 @@ def team_log_status():
 @click.argument("fingerprint")
 def team_log_confirm_founder(fingerprint: str):
     """Trust the log once its founder's FINGERPRINT matches the one their device shows."""
-    from .vault.sync_common import confirm_member_keys
+    from .vault.team_migration import confirm_founder
 
     vault = cli._open_vault()
     cli._unlock_vault_fresh(vault)
     try:
         client = _connected(vault)
-        client._refresh_team_log()
-        if client.team_state() is None:
-            raise click.ClickException("This organisation has no team log yet.")
-        founder_id, fingerprints = _founder(client)
-        actual = next((fp for fp in fingerprints if cli._same_fingerprint(fingerprint, fp)), None)
-        if actual is None:
-            raise click.ClickException(
-                "The fingerprint is not linked to the founder's genesis identity. Nothing was confirmed."
-            )
-        confirm_member_keys(vault.db, {founder_id: actual})
+        try:
+            confirm_founder(vault, client, fingerprint)
+        except (RuntimeError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
         click.echo("The team log is trusted on this device.")
     finally:
         vault.lock()
@@ -288,7 +277,7 @@ def team_log_init(fingerprints: tuple[str, ...]):
     folder's current key generation 0, and the envelopes this account sealed its
     access. Accounts left unconfirmed get nothing and are listed.
     """
-    from .vault.team_migration import found_team_log
+    from .vault.team_migration import found_team_log, plan_lines
 
     given = {}
     for item in fingerprints:
@@ -304,30 +293,8 @@ def team_log_init(fingerprints: tuple[str, ...]):
         return click.confirm("Does it match the fingerprint the member's device shows?", default=False)
 
     def confirm_plan(plan) -> bool:
-        click.echo("The team log will sign exactly this:")
-        click.echo(f"  admin: {vault.db.get_meta('user_id')} (you)")
-        for user_id in plan.members:
-            click.echo(f"  member: {user_id}")
-        for folder in plan.folders:
-            try:
-                name = vault.read_node(folder)["name"]
-            except (KeyError, ValueError):
-                name = folder
-            levels = plan.access.get(folder, {})
-            granted = ", ".join(f"{uid}={lvl}" for uid, lvl in sorted(levels.items())) or "nobody but you"
-            click.echo(f"  folder {name} ({folder}): {granted}")
-        for user_id in plan.unconfirmed:
-            click.echo(f"  not added (key not confirmed): {user_id}")
-        if plan.hidden:
-            why = {"read": "only read access", "unconfirmed": "key not confirmed",
-                   "no access": "no access from you"}
-            click.echo(f"WARNING: {len(plan.hidden)} item(s) written before the log would be hidden "
-                       "on every device (their author gets no write access there):")
-            for h in plan.hidden:
-                click.echo(f"  {h.kind} {h.item} by {h.author} in {h.folder}: {why[h.reason]}")
-            click.echo("  They show again once the author has write access there "
-                       "('sezam grant-access USER_ID FOLDER --write', after founding) or, for an "
-                       "unconfirmed key, after confirming it (--fingerprint USER_ID=FINGERPRINT).")
+        for line in plan_lines(vault, plan):
+            click.echo(line)
         return click.confirm("Sign these members and rights?", default=False)
 
     vault = cli._open_vault()

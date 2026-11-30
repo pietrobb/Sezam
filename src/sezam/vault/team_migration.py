@@ -57,6 +57,57 @@ class MigrationResult:
     hidden: list[HiddenItem] = field(default_factory=list)
 
 
+def same_fingerprint(given: str, actual: str) -> bool:
+    return "".join(c for c in given.lower() if c in "0123456789abcdef") == actual.lower()
+
+
+def founder_fingerprints(client: SyncClient) -> tuple[str, list[str]]:
+    """The founder and the fingerprints linked to them by verified, two-key rotations."""
+    from ..crypto.keys import compute_fingerprint
+    from .team_log_local import founder_key_lineage
+
+    founder_id, keys = founder_key_lineage(client._db)
+    return founder_id, sorted(compute_fingerprint(bytes.fromhex(spk), bytes.fromhex(epk)) for spk, epk in keys)
+
+
+def confirm_founder(vault: Vault, client: SyncClient, fingerprint: str) -> None:
+    """Trust the log once its founder's fingerprint matches the one their
+    device shows ('sezam team-log confirm-founder'; the GUI's Confirm Founder)."""
+    client._refresh_team_log()
+    if client.team_state() is None:
+        raise RuntimeError("This organisation has no team log yet.")
+    founder_id, fingerprints = founder_fingerprints(client)
+    actual = next((fp for fp in fingerprints if same_fingerprint(fingerprint, fp)), None)
+    if actual is None:
+        raise ValueError("The fingerprint is not linked to the founder's genesis identity. Nothing was confirmed.")
+    confirm_member_keys(vault.db, {founder_id: actual})
+
+
+def plan_lines(vault: Vault, plan: MigrationResult) -> list[str]:
+    """What founding the log will sign, as the CLI and the GUI show it before
+    asking (R18-M2: the GUI could not found the log at all)."""
+    lines = ["The team log will sign exactly this:", f"  admin: {vault.db.get_meta('user_id')} (you)"]
+    lines += [f"  member: {user_id}" for user_id in plan.members]
+    for folder in plan.folders:
+        try:
+            name = vault.read_node(folder)["name"]
+        except (KeyError, ValueError):
+            name = folder
+        levels = plan.access.get(folder, {})
+        granted = ", ".join(f"{uid}={lvl}" for uid, lvl in sorted(levels.items())) or "nobody but you"
+        lines.append(f"  folder {name} ({folder}): {granted}")
+    lines += [f"  not added (key not confirmed): {user_id}" for user_id in plan.unconfirmed]
+    if plan.hidden:
+        why = {"read": "only read access", "unconfirmed": "key not confirmed", "no access": "no access from you"}
+        lines.append(f"WARNING: {len(plan.hidden)} item(s) written before the log would be hidden "
+                     "on every device (their author gets no write access there):")
+        lines += [f"  {h.kind} {h.item} by {h.author} in {h.folder}: {why[h.reason]}" for h in plan.hidden]
+        lines.append("  They show again once the author has write access there "
+                     "('sezam grant-access USER_ID FOLDER --write', after founding) or, for an "
+                     "unconfirmed key, after confirming it (--fingerprint USER_ID=FINGERPRINT).")
+    return lines
+
+
 def _pull_current(client: SyncClient) -> None:
     """The pull before an admin's team-log command (R16-Z, deep stateful run).
 

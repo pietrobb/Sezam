@@ -142,6 +142,19 @@ class TeamDialog(QDialog):
         invite_btn.clicked.connect(self._invite_colleague)
         action_bar.addWidget(invite_btn)
 
+        # R18-M2: an organisation an older server made is migrated here too.
+        found_btn = QPushButton("Start Team Log")
+        found_btn.setToolTip(
+            "Admin of an organisation without a team log: confirm each member's key and sign the log"
+        )
+        found_btn.clicked.connect(self._start_team_log)
+        action_bar.addWidget(found_btn)
+
+        confirm_btn = QPushButton("Confirm Founder")
+        confirm_btn.setToolTip("Member: trust the team log once the founder's fingerprint matches theirs")
+        confirm_btn.clicked.connect(self._confirm_founder)
+        action_bar.addWidget(confirm_btn)
+
         approve_btn = QPushButton("Approve Selected")
         approve_btn.clicked.connect(self._approve_user)
         action_bar.addWidget(approve_btn)
@@ -784,8 +797,29 @@ class TeamDialog(QDialog):
             self,
             lambda: self._get_server_client().create_invitation(),
             lambda response: self._show_invitation(server_url, response),
-            lambda exc: QMessageBox.critical(self, "Invitation Failed", str(exc)),
+            lambda exc: QMessageBox.critical(
+                self, "Invitation Failed",
+                str(exc) + ("\n\nIn this window: Start Team Log." if "team-log init" in str(exc) else ""),
+            ),
         )
+
+    @Slot()
+    def _start_team_log(self):
+        if not self._vault or not self._vault.is_unlocked:
+            QMessageBox.warning(self, "Error", "Vault is locked.")
+            return
+        from .team_log_actions import start_team_log
+
+        start_team_log(self, self._vault, self._get_server_client, self._refresh_users)
+
+    @Slot()
+    def _confirm_founder(self):
+        if not self._vault or not self._vault.is_unlocked:
+            QMessageBox.warning(self, "Error", "Vault is locked.")
+            return
+        from .team_log_actions import confirm_founder_dialog
+
+        confirm_founder_dialog(self, self._vault, self._get_server_client)
 
     def _show_invitation(self, server_url: str, response: dict):
         from urllib.parse import quote

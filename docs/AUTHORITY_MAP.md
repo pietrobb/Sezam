@@ -132,7 +132,7 @@ Server: 57 routes, 36 of them change something.
 | `ssh-agent` | — (serves keys of entries the policy allows) | — | — | runs `Vault.unlock_with_kek` |
 | `status` | — | — | — | runs `pending_states:pending_states` |
 | `team-log add-member` | the log's member.add | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:add_member` |
-| `team-log confirm-founder` | confirms the founder's key (pins it) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:founder_key_lineage` |
+| `team-log confirm-founder` | confirms the founder's key (pins it) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_migration:confirm_founder` |
 | `team-log confirm-genesis` | confirms the pinned genesis | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:local_team_state` |
 | `team-log discard` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:discard_set_aside` |
 | `team-log forget-pin` | forgets the pinned log (only one the server lost) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_forget:forget_team_log_pin` |
@@ -350,7 +350,6 @@ Keyed `module:function` under `sezam.vault`.
 | `snapshots:stage_snapshot` | stages a snapshot for restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:take_snapshot` | a snapshot of the vault file | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:vault_salt` | — | — | — | run by `sezam.cli:snapshot_list` |
-| `sync_common:confirm_member_keys` | records member fingerprints the owner confirmed out of band | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r17_r9c_desktop_e3.py |
 | `sync_common:pull_warnings` | — | — | — | test_sync_conflicts_review_m1.py |
 | `sync_common:server_error` | — | — | — | test_review6_server_error_codes.py |
 | `sync_core:call` | — | — | — | run by `sezam.mcp.remote_policy:policy_message`<br>`sezam.mcp.remote_policy:anchor_message` |
@@ -358,7 +357,6 @@ Keyed `module:function` under `sezam.vault`.
 | `team_log_forget:pinned_genesis` | — | — | — | test_review13_forget_pin.py |
 | `team_log_state:discard_set_aside` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli_team_log:team_log_discard` |
 | `team_log_state:forgotten_genesis` | — | — | — | test_inv7_unlock_never_blocked.py |
-| `team_log_state:founder_key_lineage` | — | — | — | test_sync_state_machine.py |
 | `team_log_state:local_team_state` | — | — | — | test_sync_state_machine.py |
 | `team_log_state:publishable_anchor` | — | — | — | run by `sezam.cli_team_log:team_log_publish_anchor` |
 | `team_log_state:queued_changes` | — | — | — | test_sync_s3_outbox.py |
@@ -366,8 +364,11 @@ Keyed `module:function` under `sezam.vault`.
 | `team_log_state:retry_set_aside` | queues set-aside team changes again | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_s3_outbox.py |
 | `team_log_state:set_aside_changes` | — | — | — | test_sync_state_machine.py |
 | `team_migration:add_member` | the log's member.add | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_team_log_migration.py |
+| `team_migration:confirm_founder` | records the founder's fingerprint the owner confirmed out of band | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r18_m2_gui_team_log_init.py |
 | `team_migration:found_team_log` | the log's genesis and the team folders' access | the team admin in the local team log; the server takes only records the log allows (the server's admin before a genesis) | `POST /api/team-log`<br>`POST /api/sync` | test_team_log_migration.py |
+| `team_migration:founder_fingerprints` | — | — | — | run by `sezam.cli_team_log:team_log_status` |
 | `team_migration:hand_over_admin` | the log's member.role: the admin role to another member | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_single_admin.py |
+| `team_migration:plan_lines` | — | — | — | run by `sezam.cli_team_log:team_log_init` |
 | `team_migration:readmit_member` | the log's member.remove + member.add with new keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_readmit.py |
 | `trash:list_history` | — | — | — | test_trash_history_review_m2.py |
 | `trash:list_trash` | — | — | — | test_trash_history_review_m2.py |
