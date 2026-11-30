@@ -7092,6 +7092,23 @@ def test_sync_state_machine_org_recovery_on_a_device_behind_a_rotation(loopback_
         machine.teardown()
 
 
+def test_sync_state_machine_ai_off_anchors_while_a_rotation_waits(loopback_server, monkeypatch):
+    """#513 (manual stateful-deep 46488037634 on 2670dc1, TeamLogMachine): A
+    rotated its identity and the push did not reach the server, so the
+    server still knows the old key. 'sezam ai off' then logged in with the
+    new key only and the 'off' stayed unanchored on a plain 401."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine.rotate_identity(_Scripted(device="A"), "before")
+        assert ai_access.anchor_expected(machine.devices["A"].vault), machine._trace()
+        machine.ai_off(_Scripted(device="A"), held=False, down=False)
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
 @pytest.mark.parametrize("seed", property_seeds.load("test_sync_state_machine.py"), ids=str)
 def test_sync_state_machine_saved_counterexample(loopback_server, seed):
     """Review e443cbc P2: every counterexample in property_seeds.txt passes."""

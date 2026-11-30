@@ -130,6 +130,9 @@ def _client(vault: "Vault", token_box: dict):
     if not server_url or not user_id:
         return None
     client = SyncClient(vault.db, server_url, vault.keypair, user_id)
+    # Without it a rotation still waiting for the server logs in with the new
+    # key only, which the server does not know yet: 401 (#513).
+    client.set_dek_manager(vault.dek_mgr)
     # One token per server: the anchor's sealed home may be another (R14-M3).
     client.token = token_box.get("token") if token_box.get("url") == client._server_url else None
     return client
@@ -166,6 +169,7 @@ def _anchor_client(vault: "Vault", home: "ai_access.AnchorHome", token_box: dict
     from ..vault.sync_client import SyncClient
 
     client = SyncClient(vault.db, home.server_url, vault.keypair, home.user_id)
+    client.set_dek_manager(vault.dek_mgr)  # a pending rotation logs in with its old key (#513)
     client.token = token_box.get("token") if token_box.get("url") == client._server_url else None
     return client
 
@@ -176,12 +180,23 @@ def _put_anchor(vault: "Vault", client, home: "ai_access.AnchorHome", epoch: int
     mac = ai_access.anchor_mac(vault, home.anchor, epoch)
     if mac is None:
         raise ai_access.AnchorUnverifiable("the vault is locked")
-    signature = vault.keypair.to_nacl_signing_key().sign(
-        anchor_message(home.user_id, home.anchor, epoch, mac)
-    ).signature.hex()
-    _authed(client, "PUT", "/api/ai-anchor", {
-        "anchor": home.anchor, "epoch": epoch, "mac": mac, "signature": signature,
-    })
+    from ..vault.sync_common import server_error
+
+    message = anchor_message(home.user_id, home.anchor, epoch, mac)
+    body = {"anchor": home.anchor, "epoch": epoch, "mac": mac}
+    try:
+        _authed(client, "PUT", "/api/ai-anchor", {
+            **body, "signature": vault.keypair.to_nacl_signing_key().sign(message).signature.hex(),
+        })
+    except RuntimeError as exc:
+        # #513: while this device's identity rotation waits for the server,
+        # the server checks the signature against the old key it still holds.
+        old = client._pending_old_keypair() if server_error(exc, 400) else None
+        if old is None:
+            raise
+        _authed(client, "PUT", "/api/ai-anchor", {
+            **body, "signature": old.to_nacl_signing_key().sign(message).signature.hex(),
+        })
 
 
 class ServerAnchor:
