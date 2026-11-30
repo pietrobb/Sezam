@@ -7,7 +7,13 @@ rotation certificate (user_key_archives), so the phone's login, signed with
 the old key, is neither the account's key nor a certified archived one: the
 server answers a plain 401 "Authentication failed" instead of "Identity key
 rotated", and the phone never learns it should take the new keypair over with
-the password. Every full resync and push stays on that 401.
+the password. Every full resync and push stayed on that 401. The same lost
+archive kept the admin's audit records the retired key signed local, later
+ones named them as parents, and a member's full resync failed the audit DAG.
+
+The rotating device now keeps the certificate (and a device learns its own
+account's from /api/users/:id/keys); the reseed and rejoin send it back and
+the server checks it as it checked the rotation (capability finding 787).
 """
 
 from __future__ import annotations
@@ -23,11 +29,6 @@ from tests.test_rollback_commit_token_sm7 import _add, _names, _two_devices
 from tests.test_team_log_desktop import team  # noqa: F401
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R18 #513 open: a reseed does not restore the archived identity key, "
-    "so a device behind the rotation gets 401 instead of IDENTITY_KEY_ROTATED",
-)
 def test_a_device_behind_a_rotation_takes_the_new_key_over_after_a_reseed(server, tmp_path):  # noqa: F811
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
@@ -50,14 +51,7 @@ def test_a_device_behind_a_rotation_takes_the_new_key_over_after_a_reseed(server
     laptop.lock()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="R18 #513 open (same cause): the reseed keeps the admin's audit records signed "
-    "with the retired key local, later ones name them as parents, and a member's full "
-    "resync fails the audit DAG",
-)
-def test_a_member_reads_the_audit_chain_after_a_reseed_behind_a_rotation(team, server):  # noqa: F811
+def test_a_member_reads_the_audit_chain_after_a_reseed_behind_a_rotation(team, server, caplog):  # noqa: F811
     from sezam.vault import revocation
     from sezam.vault.reseed import rejoin_server
     from sezam.vault.sync_common import TofuKeyChangeError
@@ -76,7 +70,11 @@ def test_a_member_reads_the_audit_chain_after_a_reseed_behind_a_rotation(team, s
 
     _wipe(db)
     _forget_server_cache()
+    caplog.clear()
     assert not reseed_server(admin, url, PASSWORD)["conflicts"]
+    # The records the retired key signed go with the rest: the emptied server
+    # knows that key again through its certificate.
+    assert "keeps unverifiable audit record" not in caplog.text
     assert not rejoin_server(bob, url, PASSWORD)["conflicts"]
     _client(admin, url).push()
     try:

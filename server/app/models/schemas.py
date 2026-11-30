@@ -298,6 +298,17 @@ class BootstrapStatusResponse(BaseModel):
     # not redo: the explanation to show instead of a login nobody can pass.
     unfinished_setup: Optional[str] = None
 
+class ArchivedIdentityKey(BaseModel):
+    """A retired identity key with its rotation certificate, as GET
+    /api/users/:id/keys lists it; a reseed or rejoin brings it back (R18 #513)."""
+
+    signing_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: str = Field(pattern=HEX_KEY)
+    successor_signing_pk: str = Field(pattern=HEX_KEY)
+    rotation_signature: str = Field(pattern=HEX_SIGNATURE)
+    authorization_signature: str = Field(pattern=HEX_SIGNATURE)
+
+
 class BootstrapRequest(BaseModel):
     username: Username
     signing_pk: str = Field(pattern=HEX_KEY)
@@ -309,6 +320,7 @@ class BootstrapRequest(BaseModel):
     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     challenge: Optional[str] = Field(default=None, pattern=HEX_CHALLENGE)
     signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
+    archived_keys: list[ArchivedIdentityKey] = Field(default_factory=list, max_length=64)
 
 class BootstrapResponse(BaseModel):
     user_id: str
@@ -324,6 +336,7 @@ class RejoinRequest(BaseModel):
     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     challenge: str = Field(pattern=HEX_CHALLENGE)
     signature: str = Field(pattern=HEX_SIGNATURE)
+    archived_keys: list[ArchivedIdentityKey] = Field(default_factory=list, max_length=64)
 
 
 # ── Users ──

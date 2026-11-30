@@ -40,7 +40,7 @@ from ..auth import (
     verify_current_key_proof,
     verify_reseed_signature,
 )
-from .. import team_log
+from .. import identity_archives, team_log
 from ..config import JWTKeyManager, ServerConfig
 from ..database import Database
 from ..errors import (
@@ -267,9 +267,10 @@ async def bootstrap(
     encryption_pk = bytes.fromhex(req.encryption_pk)
     reseed = req.user_id is not None
     if not reseed:
-        if req.challenge or req.signature or req.key_epoch:
+        if req.challenge or req.signature or req.key_epoch or req.archived_keys:
             raise HTTPException(
-                status_code=400, detail="challenge, signature and key_epoch need user_id"
+                status_code=400,
+                detail="challenge, signature, key_epoch and archived_keys need user_id",
             )
         user_id = str(ULID())
     else:
@@ -291,6 +292,9 @@ async def bootstrap(
             signing_pk,
         ):
             raise HTTPException(status_code=401, detail="Reseed proof rejected")
+    archives = identity_archives.checked(
+        user_id, signing_pk, encryption_pk, req.archived_keys
+    ) if reseed else []
 
     import hashlib as _hashlib
 
@@ -345,6 +349,7 @@ async def bootstrap(
                     "VALUES (%s, 0, 0, %s, %s)",
                     (user_id, now_ms, req.key_epoch),
                 )
+                await identity_archives.restore(cur, user_id, archives, now_ms)
 
         # Issue onboarding JWT before committing the user insert.
         token = create_jwt(
@@ -410,6 +415,7 @@ async def rejoin(
         signing_pk,
     ):
         raise refused
+    archives = identity_archives.checked(req.user_id, signing_pk, encryption_pk, req.archived_keys)
     # Review c78fd19 (medium): anyone can sign a challenge with keys of their
     # own, and each such call took the lock every push waits on. Keys the
     # log does not hold for this id, or an id that has an account, are
@@ -458,6 +464,7 @@ async def rejoin(
                     "VALUES (%s, 0, 0, %s, %s)",
                     (req.user_id, now_ms, req.key_epoch),
                 )
+                await identity_archives.restore(cur, req.user_id, archives, now_ms)
     except HTTPException:
         raise
     except Exception as e:

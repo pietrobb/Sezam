@@ -2745,6 +2745,15 @@ class Vault:
             ),
         }
 
+        from .sync_common import keep_own_identity_archives
+
+        keep_own_identity_archives(self._db, [{
+            "signing_pk": old_keypair.signing_pk.hex(),
+            "encryption_pk": old_keypair.encryption_pk.hex(),
+            "successor_signing_pk": identity["new_signing_pk"],
+            "rotation_signature": identity["rotation_signature"],
+            "authorization_signature": identity["authorization_signature"],
+        }])
         reseal_envelopes_for_rotation(self._db, self.dek_mgr, user_id, new_keypair)
         return identity
 

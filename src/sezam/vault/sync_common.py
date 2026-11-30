@@ -355,6 +355,29 @@ def key_rotation_message(
     ))
 
 
+# R18 #513: this account's retired identity keys with their rotation
+# certificates, in the shape GET /api/users/:id/keys lists them. A reseed or
+# rejoin sends them back, so a device still on a retired key gets the 409
+# "Identity key rotated" from the emptied server instead of a plain 401.
+OWN_IDENTITY_ARCHIVES_META = "own_identity_archives"
+_ARCHIVE_FIELDS = (
+    "signing_pk", "encryption_pk", "successor_signing_pk",
+    "rotation_signature", "authorization_signature",
+)
+
+
+def keep_own_identity_archives(db, archives) -> None:
+    kept = {a["signing_pk"]: a for a in db.get_meta_json(OWN_IDENTITY_ARCHIVES_META) or []}
+    for archive in archives:
+        if isinstance(archive, dict) and all(isinstance(archive.get(f), str) for f in _ARCHIVE_FIELDS):
+            kept.setdefault(archive["signing_pk"], {f: archive[f] for f in _ARCHIVE_FIELDS})
+    db.set_meta_json(OWN_IDENTITY_ARCHIVES_META, list(kept.values())[-64:])
+
+
+def own_identity_archives(db) -> list[dict]:
+    return list(db.get_meta_json(OWN_IDENTITY_ARCHIVES_META) or [])
+
+
 # A checkpoint's "state_v": the formula its state_hash was made with.
 STATE_HASH_VERSION = 2
 

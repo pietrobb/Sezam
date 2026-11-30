@@ -36,7 +36,9 @@ from nacl.signing import VerifyKey
 
 from .. import key_vouchers, teamlog
 from .personal_root import dek_parent_ref, personal_root_ids
-from .sync_common import DETACHED_DEKS_META, KEY_VOUCHERS_FULL, server_error
+from .sync_common import (
+    DETACHED_DEKS_META, KEY_VOUCHERS_FULL, keep_own_identity_archives, server_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +141,9 @@ class VoucherMixin:
             if isinstance(archive, dict) and isinstance(archive.get("signing_pk"), str):
                 retired.add(bytes.fromhex(archive["signing_pk"]))
         self._retired_keys[user_id] = frozenset(retired)
+        if user_id == self._user_id and isinstance(archives, list):
+            # A rotation another device made: a reseed from here sends it back.
+            keep_own_identity_archives(self._db, archives)
         self._voucher_keys[user_id] = bytes.fromhex(response["signing_pk"])
         self._vouched_cache.clear()
         seen = set(self._db.get_meta_json(RETIRED_SEEN_META) or [])

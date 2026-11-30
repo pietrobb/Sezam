@@ -30,7 +30,8 @@ from .sync_client import (
     SyncClient,
 )
 from .sync_common import (
-    INVALID_PERSONAL_DEK, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN, server_error,
+    INVALID_PERSONAL_DEK, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
+    key_rotation_message, own_identity_archives, server_error,
 )
 
 if TYPE_CHECKING:
@@ -60,6 +61,42 @@ def reseed_message(
         username=username, signing_pk=bytes(signing_pk).hex(),
         encryption_pk=bytes(encryption_pk).hex(), key_epoch=int(key_epoch),
     ))
+
+
+def _archives_to_send(db, user_id: str, keypair) -> list[dict]:
+    """The kept rotation certificates whose chain verifies and ends at this
+    vault's keys (R18 #513). One a lying server once listed is left out:
+    the emptied server would refuse the whole reseed over it."""
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
+
+    stored = {a["signing_pk"]: a for a in own_identity_archives(db)}
+    encryption_of = {a: s["encryption_pk"] for a, s in stored.items()}
+    encryption_of[keypair.signing_pk.hex()] = keypair.encryption_pk.hex()
+    valid = {}
+    for signing, archive in stored.items():
+        successor = archive["successor_signing_pk"]
+        if successor not in encryption_of or successor == signing:
+            continue
+        try:
+            message = key_rotation_message(
+                user_id, bytes.fromhex(signing), bytes.fromhex(archive["encryption_pk"]),
+                bytes.fromhex(successor), bytes.fromhex(encryption_of[successor]),
+            )
+            VerifyKey(bytes.fromhex(signing)).verify(
+                message, bytes.fromhex(archive["authorization_signature"]))
+            VerifyKey(bytes.fromhex(successor)).verify(
+                message, bytes.fromhex(archive["rotation_signature"]))
+        except (BadSignatureError, ValueError):
+            continue
+        valid[signing] = archive
+    reaching = {keypair.signing_pk.hex()}
+    while True:
+        more = {s for s, a in valid.items() if s not in reaching and a["successor_signing_pk"] in reaching}
+        if not more:
+            break
+        reaching |= more
+    return [a for s, a in valid.items() if s in reaching]
 
 
 @oplock.held
@@ -151,6 +188,7 @@ def rejoin_server(vault: Vault, server_url: str, password: str, username: str | 
                 "key_epoch": key_epoch,
                 "challenge": challenge_hex,
                 "signature": keypair.to_nacl_signing_key().sign(message).signature.hex(),
+                "archived_keys": _archives_to_send(db, user_id, keypair),
             })
         except RuntimeError as exc:
             if resumed and server_error(exc, 409) and not server_error(exc, 409, USERNAME_TAKEN):
@@ -236,6 +274,7 @@ def _bootstrap(vault: Vault, client: SyncClient, server_url: str,
             "key_epoch": key_epoch,
             "challenge": challenge_hex,
             "signature": signature.hex(),
+            "archived_keys": _archives_to_send(db, user_id, keypair),
         }) or {}
     except RuntimeError as exc:
         if isinstance(exc, ServerError) and 400 <= exc.status < 500:
