@@ -260,7 +260,7 @@ def test_write_dek_follows_header_then_folder_then_root():
 
 
 def test_edit_and_delete_use_resolve_write_dek():
-    save = _function("handleModalSave")
+    save = _function("saveModalObject")  # handleModalSave's write, retried once (R18-M9)
     delete = _function("handleDeleteConfirm")
     assert "resolveWriteDekId(parentRef, existingEntry)" in save
     assert "resolveWriteDekId(parentRef, existingNode)" in save
