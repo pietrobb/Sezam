@@ -82,6 +82,7 @@ from .. import key_vouchers, teamlog
 from .sync_vouchers import VoucherMixin
 from .sync_writers import WritersMixin
 from .team_log_local import TeamLogMixin, settle_lost_rotation_keys
+from .team_log_state import TeamLogMismatch
 
 # Re-exported: callers import these from sync_client.
 __all__ = [
@@ -1059,7 +1060,7 @@ class SyncClient(
         try:
             state = self.team_state()
             trusted = state is not None and self.team_log_trusted(state)
-        except Exception:  # TeamLogMismatch, no log held: the server's word alone
+        except (TeamLogMismatch, teamlog.TeamLogError):  # no log held: the server's word alone
             return None
         member = state.members.get(user_id) if trusted else None
         if member is None:

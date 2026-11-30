@@ -3893,9 +3893,12 @@ class Vault:
 
     def _opens_node(self, node_id: Optional[str]) -> bool:
         """Whether this account holds the key of the folder ``node_id``."""
+        from nacl.exceptions import CryptoError
+        from .team_log_state import TeamLogMismatch
+
         try:
             self.dek_mgr.get_dek_for_node(node_id)
-        except Exception:
+        except (KeyError, CryptoError, ValueError, TeamLogMismatch, teamlog.TeamLogError):
             return False
         return True
 
