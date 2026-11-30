@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+import urllib.error
 from typing import Optional
 
 import click
@@ -70,6 +72,9 @@ def team_log_status():
         for folder in sorted(state.folders):
             access = ", ".join(f"{u}:{lvl}" for u, lvl in sorted(state.access.get(folder, {}).items()))
             click.echo(f"  folder {folder}  key generation {len(state.folders[folder]) - 1}  {access}")
+    except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError):
+        # R18-L3: the group says the server could not be reached (as every other command).
+        raise
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
     finally:
