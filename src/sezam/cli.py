@@ -1263,7 +1263,7 @@ def change_password():
             client.set_dek_manager(vault.dek_mgr)
             try:
                 client.push()
-            except RuntimeError as exc:
+            except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
                 server_error = exc
     finally:
         if auth_proof is not None:
@@ -1339,7 +1339,7 @@ def rotate_identity():
         fingerprint = vault.keypair.fingerprint
         try:
             _client().push()
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
             server_error = exc
     finally:
         if auth_proof is not None:
