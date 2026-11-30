@@ -282,6 +282,7 @@ function pageView() {
       id: e.id, name: e.name, parent_ref: e.parent_ref || null, undecryptable: !!e._undecryptable,
       password: ((e.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     })),
+    noTeamLog: state.noTeamLog || [],
     dirty: Object.keys(state.outbox || {}),
     conflicts: Object.keys(state.syncConflicts || {}),
     selectedPassword: ((state.selectedEntry?.fields || []).find(f => f.key === 'password') || {}).value ?? null,

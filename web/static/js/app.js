@@ -2517,6 +2517,8 @@ function resetSession() {
     state.userId = null;
     state.username = null;
     state.isAdmin = false;
+    state.noTeamLog = [];
+    document.getElementById('team-no-log-banner')?.remove();
 
     // Remove admin user list if present
     const adminList = document.getElementById('admin-user-list');
@@ -3553,6 +3555,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         requeued = await requeueWritesTheServerLost(held, pulledSeqs.gcFloor, _sodium);
     }
     renderWebSyncConflicts();
+    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
 
     // Auto-create root folder if vault is empty (no nodes at all). Review 10
     // section 7 point 4: not when this pull held objects back (a signer whose
@@ -8654,6 +8657,51 @@ async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
 /** R17-N9: a 400 team_log_refused (the desktop's _refusal_from_server). */
 function webTeamLogRefusedAnswer(err) {
     return err?.status === 400 && err?.code === 'team_log_refused';
+}
+
+/**
+ * Review f474fc4 R18-M2: an organisation an older server made has members and
+ * no team log. The page kept the folders other accounts shared with this one
+ * out of view (S6.4: their writes count only through the log) and showed the
+ * admin, whom the server takes as admin only once the log exists, nothing
+ * either. Both are told why and how out: the admin founds the log on the
+ * desktop, the members confirm the founder here and sync.
+ */
+function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
+    let banner = document.getElementById('team-no-log-banner');
+    const own = state.userId;
+    const signer = obj => obj.signer || obj.owner_id || null;
+    const objects = Object.values(syncObjects || {}).filter(obj => !obj.is_deleted);
+    const others = !holdsLog && !webPinnedTeamGenesis().length && !webLocalTeamLogRefusal() && objects.some(obj =>
+        (obj.object_type === 'envelope' && obj.target_user_id && obj.target_user_id !== own) ||
+        (signer(obj) && signer(obj) !== own));
+    // Only the folders shared with this account: another member's own root
+    // is pulled too, but it was never this account's to open.
+    const sharedWithMe = new Set(objects
+        .filter(obj => obj.object_type === 'envelope' && obj.target_user_id === own)
+        .map(obj => syncObjects[obj.parent_ref]?.parent_ref));
+    const held = others ? objects.filter(obj =>
+        obj.object_type === 'node' && blockedWrites.has(obj.id) && signer(obj) !== own &&
+        sharedWithMe.has(obj.id) && !(sharedWithMe.has(obj.parent_ref) && blockedWrites.has(obj.parent_ref))).length : 0;
+    const lines = [];
+    if (others && state.isAdmin === true) lines.push(t('team.no_log_admin'));
+    if (held) lines.push(t('team.no_log_held', { count: held }));
+    state.noTeamLog = lines;
+    if (!lines.length) {
+        if (banner) banner.remove();
+        return;
+    }
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'team-no-log-banner';
+        banner.className = 'sync-conflict-banner';
+        document.body.appendChild(banner);
+    }
+    banner.replaceChildren(...lines.map(line => {
+        const row = document.createElement('p');
+        row.textContent = line;
+        return row;
+    }));
 }
 
 /** R17-N9: the team changes set aside are shown (nothing read them). */
