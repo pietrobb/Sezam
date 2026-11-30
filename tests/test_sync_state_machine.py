@@ -1575,7 +1575,14 @@ class SyncMachine(RuleBasedStateMachine):
         # The server's current recovery: the stored blob or the key (and wrap)
         # the team log names. A stale one wraps the KEK of an older password.
         vault = self.devices[self.org[0]].vault
-        status = org_recovery_server._client(vault)._request("GET", "/api/org-recovery/status", auth=True) or {}
+        try:
+            status = org_recovery_server._client(vault)._request(
+                "GET", "/api/org-recovery/status", auth=True) or {}
+        except KeyEpochStale:
+            # Another device of the account rotated its keys: this one asks
+            # for the account password before it talks to the server again
+            # (its next sync takes them over), so it cannot tell yet.
+            return False
         return (
             bool(status.get("configured")) and not status.get("stale")
             and status.get("recovery_signing_pk") == self.org[2].hex()
@@ -7025,6 +7032,25 @@ def test_sync_state_machine_saved_program(loopback_server, program):
     machine = {m.__name__: m for m in (SecondAdminMachine, TeamLogMachine)}[program["target"]]
     machine.server = loopback_server
     property_seeds.replay_program(machine, program)
+
+
+def test_sync_state_machine_org_recovery_on_a_device_behind_a_rotation(loopback_server, monkeypatch):
+    """#513 (manual stateful-phone 46488037634 on 2670dc1, TeamLogMachine):
+    A rotates the account identity, then B, not yet synced, sets up org
+    recovery. Asking the server whether that recovery is usable crashed the
+    run with KeyEpochStale instead of waiting for B to take the keys over;
+    after settle the server holds the recovery or B says it does not."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine.rotate_identity(_Scripted(device="A"), None)
+        machine.setup_org_recovery(_Scripted(device="B"))
+        assert machine.org is not None and machine.org[0] == "B", machine._trace()
+        assert not machine._org_recovery_usable(), machine._trace()
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
 
 
 @pytest.mark.parametrize("seed", property_seeds.load("test_sync_state_machine.py"), ids=str)
