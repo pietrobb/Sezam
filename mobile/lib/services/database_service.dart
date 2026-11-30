@@ -697,6 +697,54 @@ class DatabaseService {
     );
   }
 
+  /// Review f474fc4 R18-H3 (goal #514): drops the queued writes below
+  /// [folders] (deleted elsewhere, sealed with a key this phone cannot open)
+  /// and below the folders in them, and marks those items deleted here, as
+  /// the desktop's discard_work_in_unopened_folders. Returns how many queued
+  /// writes were dropped.
+  Future<int> discardWorkInFolders(Iterable<String> folders) async {
+    final db = await database;
+    var dropped = 0;
+    await db.transaction((txn) async {
+      final inside = {...folders};
+      var frontier = [...inside];
+      while (frontier.isNotEmpty) {
+        final next = <String>[];
+        for (final folder in frontier) {
+          final rows = await txn.query(
+            'vault_objects',
+            columns: ['id'],
+            where: 'parent_ref = ? AND is_deleted = 0',
+            whereArgs: [folder],
+          );
+          for (final row in rows) {
+            final id = row['id'] as String;
+            if (!inside.add(id)) continue;
+            dropped += await txn.delete(
+              'outbox',
+              where: "kind = 'write' AND object_id = ?",
+              whereArgs: [id],
+            );
+            await txn.delete(
+              'sync_conflicts',
+              where: 'object_id = ?',
+              whereArgs: [id],
+            );
+            await txn.update(
+              'vault_objects',
+              {'is_deleted': 1},
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+            next.add(id);
+          }
+        }
+        frontier = next;
+      }
+    });
+    return dropped;
+  }
+
   /// The highest version this phone sent of [id] while it waited in the
   /// queue, if it knows one (the queued write's body, as decide_pulled reads).
   Future<int?> highestSentVersion(String id) async {

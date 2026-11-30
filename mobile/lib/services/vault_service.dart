@@ -428,6 +428,7 @@ class VaultService {
     teamLog = null;
     teamLogRefusal = null;
     noTeamLogNotice = const [];
+    unopenedDeletedFolders = const [];
     _deks.clear();
     _folderDekIds.clear();
     _nodes.clear();
@@ -2122,6 +2123,9 @@ class VaultService {
     _ensureUnlocked();
     final revived = <String>[];
     final refused = <String>{};
+    // Review f474fc4 R18-H3 (goal #514): the folders this phone cannot open;
+    // Settings names the work queued in them and offers to drop it.
+    final unopened = <String>{};
     for (var level = 0; level < 64; level++) {
       final rows = [
         for (final row in await _db.deletedFoldersWithUnsentWork())
@@ -2159,6 +2163,7 @@ class VaultService {
         // pull too. It stays deleted now; the push reports the item.
         if (!_crypto.isEncryptedEnvelope(payload)) {
           refused.add(id);
+          unopened.add(id);
           continue;
         }
         final sealedWith = _crypto.envelopeDekId(payload);
@@ -2213,6 +2218,7 @@ class VaultService {
         if (replaced != null) _crypto.zeroize(replaced);
         if (meta == null || dek == null) {
           refused.add(id);
+          unopened.add(id);
           continue;
         }
         final version = revive['version'] as int;
@@ -2255,7 +2261,24 @@ class VaultService {
         revived.add(id);
       }
     }
+    unopenedDeletedFolders = unopened.toList();
     return revived;
+  });
+
+  /// Folders another device deleted, sealed with a key this phone cannot
+  /// open, holding work this phone has not sent (the last pull's revive).
+  List<String> unopenedDeletedFolders = const [];
+
+  /// Review f474fc4 R18-H3 (goal #514): the way out of the work queued in
+  /// [unopenedDeletedFolders] (the desktop's 'sezam discard-unopened'). No
+  /// one can bring such a folder back and this phone can neither send nor
+  /// read what it holds. Returns how many queued writes were dropped.
+  Future<int> discardWorkInUnopenedFolders() => whileKekFixed(() async {
+    _ensureUnlocked();
+    final dropped = await _db.discardWorkInFolders(unopenedDeletedFolders);
+    unopenedDeletedFolders = const [];
+    await reloadData();
+    return dropped;
   });
 
   Future<void> _softDeleteObject(String id) => whileKekFixed(() async {

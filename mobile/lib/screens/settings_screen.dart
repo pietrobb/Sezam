@@ -115,6 +115,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// R18-H3 (goal #514): work queued in a folder another device deleted,
+  /// whose key this phone cannot open, and its way out (the desktop's
+  /// 'sezam discard-unopened').
+  Widget? _unopenedFolderWorkTile() {
+    final folders = _vault.unopenedDeletedFolders;
+    if (folders.isEmpty) return null;
+    return _settingsTile(
+      icon: Icons.folder_off_outlined,
+      title: 'Neodoslané zmeny v neotvoriteľnom priečinku',
+      subtitle:
+          '${folders.length} priečinok/priečinky zmazané na inom zariadení '
+          'majú neodoslané zmeny zapečatené kľúčom, ktorý tento telefón '
+          'nevie otvoriť; neodošlú sa ani sa nedajú prečítať. Ťuknutím ich '
+          'zahodíte.',
+      onTap: _discardUnopenedFolderWork,
+    );
+  }
+
+  Future<void> _discardUnopenedFolderWork() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Zahodiť zmeny v neotvoriteľnom priečinku?'),
+        content: const Text(
+          'Bez kľúča tohto priečinka ich tento telefón nevie odoslať ani '
+          'prečítať a nikto ich nevie vrátiť. Zahodia sa len z tohto telefónu.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Zrušiť'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Zahodiť'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final dropped = await _vault.discardWorkInUnopenedFolders();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('Zahodených zmien: $dropped')));
+  }
+
   /// R17-N9: what the log or the server no longer took, and why (the
   /// desktop's 'sezam team-log queue'); before, nothing showed it.
   Widget? _teamChangesSetAsideTile() {
@@ -784,6 +832,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         ?_teamLogRefusalTile(),
         ?_noTeamLogTile(),
+        ?_unopenedFolderWorkTile(),
         ?_teamChangesSetAsideTile(),
         if (_teamLogLost)
           _settingsTile(
