@@ -790,7 +790,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "held_for_key_change",
                 f"{len(held)} change(s) signed by {', '.join(signers)} are held back: the "
                 "server names other keys for them than this device pinned.",
-                "Compare their new fingerprint with them (in person or by phone); 'sezam sync' "
+                "Compare their new fingerprint with them (in person or by phone); 'sezam pull' "
                 "shows it and asks to accept it, and the held changes then come in.",
                 "If they did not change their keys the server may be lying: do not accept it.",
             ))
@@ -803,7 +803,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 + " (it lost its database and was reseeded).",
                 "Each of them runs 'sezam server rejoin' on their device; the next "
                 "'sezam push' after that sends the grants.",
-                "'sezam revoke USER_ID' for a member who will not come back.",
+                "'sezam revoke-user USER_ID' for a member who will not come back.",
             ))
         dirty = db.fetchone(
             "SELECT COUNT(*) AS n FROM outbox WHERE kind = 'write'"

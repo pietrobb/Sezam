@@ -1121,5 +1121,5 @@ def _raise_refused(answer: dict) -> None:
         return
     detail = refused["detail"]
     if refused["cause"] == "left_earlier_log":
-        detail += " ('sezam team-log found' on the admin's device)"
+        detail += " ('sezam team-log init' on the admin's device)"
     raise TeamLogMismatch(f"The server's team log {detail}.", refused["cause"])

@@ -264,7 +264,7 @@ def no_log_held(db) -> None:
     if refused is not None:
         detail = refused["detail"]
         raise TeamLogMismatch(
-            f"{detail[0].upper()}{detail[1:]} ('sezam team-log found' on the admin's device, then 'sezam pull').",
+            f"{detail[0].upper()}{detail[1:]} ('sezam team-log init' on the admin's device, then 'sezam pull').",
             refused["cause"],
         )
     return None

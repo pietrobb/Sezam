@@ -405,7 +405,7 @@ def pull_warnings(result: dict) -> list[str]:
     if result.get("held_for_key_change"):
         warnings.append(
             f"{result['held_for_key_change']} change(s) signed by an account whose keys changed "
-            "are held back until its new fingerprint is accepted ('sezam sync' asks); the rest "
+            "are held back until its new fingerprint is accepted ('sezam pull' asks); the rest "
             "of the pull came in."
         )
     if result.get("equivocations"):
