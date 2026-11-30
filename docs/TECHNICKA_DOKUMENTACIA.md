@@ -2204,7 +2204,9 @@ CREATE TABLE sync_state (
 - Pre existujúcich userov: vráti reálne salts
 - Pre neexistujúcich userov: vráti deterministický fake salt = `HMAC(server_secret, username)`
 - Rovnaký response time pre oba prípady
-- Útočník nemôže rozlíšiť existujúceho a neexistujúceho usera
+- Z jednej odpovede útočník nerozlíši existujúceho a neexistujúceho usera
+
+**Známa hranica (review f474fc4 R18-L2).** Dve odpovede pre to isté meno, pred registráciou a po nej, sa líšia: po nahratí kľúčov (`PUT /api/me/keypair`) server vracia salty, ktoré si zvolil klient, nie tie odvodené z mena. Kto sa pýta opakovane, zistí, kedy meno dostalo účet. Uzavrieť to vyžaduje zmenu protokolu vo všetkých klientoch (prvé nahratie kľúčov prevezme salty a parametre, ktoré `/api/meta` pre meno ohlásil; existujúci desktopový trezor by sa pod ne najprv pre-kľúčoval) a čaká na rozhodnutie. Test, ktorý hranicu drží: `tests/test_r18_l2_meta_before_after_registration.py` (strict xfail).
 
 ### 15.6 Error responses
 
