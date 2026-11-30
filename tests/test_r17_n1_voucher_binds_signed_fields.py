@@ -18,7 +18,6 @@ from sezam import cli
 from sezam.vault.revocation import grant_member
 from sezam.vault.team_migration import found_team_log
 from sezam.vault.sync_client import SyncClient
-from sezam.vault.sync_common import TofuKeyChangeError
 from tests.test_archived_key_bound_v4 import _bob_desktop, _rotated_team
 from tests.test_grant_folder_access import _yes, team  # noqa: F401
 from tests.test_identity_rotation import _rotate
@@ -156,9 +155,9 @@ def test_a_held_version_served_with_other_fields_is_an_equivocation(
     bob.unlock(PASSWORD)
     try:
         client = _client(bob, url)
-        with pytest.raises(TofuKeyChangeError) as raised:
-            client.pull()
-        client.confirm_tofu_key_change(raised.value, raised.value.new_fingerprint)
+        # R18-M8: the pull goes on; what the admin signed waits for the confirmation.
+        (change,) = client.pull()["key_changes"]
+        client.confirm_tofu_key_change(change, change.new_fingerprint)
         with pytest.raises(RuntimeError, match=forged["id"] + ".*equivocation"):
             client.full_resync(confirmed=True)
     finally:

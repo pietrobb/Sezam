@@ -30,6 +30,7 @@ from .sync_common import (
     SERVER_ROLLBACK_META,
     STALE_OWN_WRAPS_META,
     SyncRollbackWarning,
+    TofuKeyChangeError,
     withdraw_from_removed_members,
 )
 
@@ -238,10 +239,7 @@ class PullMixin:
 
         pulled = 0
         skipped = 0
-        objects = resp.get("objects", [])
-        for obj in objects:
-            if not self._verify_object_signature(obj):
-                raise RuntimeError(f"Pull rejected object {obj.get('id', '?')}: {self._rejected(obj)}")
+        objects, held_for_key_change, key_changes = self._verified_or_held(resp.get("objects", []))
 
         max_seq = resp.get("max_commit_seq", last_seq)
         rollback_warning = None
@@ -265,6 +263,8 @@ class PullMixin:
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             objects = self._with_held_back_writes(objects)
+            self._revived_write_ids |= self._revived_key_change_ids
+            self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
             unauthorized = self._unauthorized_writes(objects)
             unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
             served = 0  # applied from what the server sent now, not re-judged here
@@ -353,12 +353,50 @@ class PullMixin:
             result["equivocations"] = list(self._equivocations)
         if self._tofu_warnings:
             result["tofu_warnings"] = list(self._tofu_warnings)
+        if key_changes and rollback_warning is None:
+            result["key_changes"] = key_changes
+            result["held_for_key_change"] = len(held_for_key_change)
         if rollback_warning is None:
             self._audit_once(last_seq, result)
         conflicts = self.get_pull_conflicts()
         if conflicts:
             result["conflicts"] = conflicts
         return result
+
+    def _verified_or_held(self, served: list[dict]) -> tuple[list[dict], dict, list]:
+        """The objects to apply, the ones held back and the key changes behind them.
+
+        Review f474fc4 R18-M8: a signer whose keys changed since this device
+        pinned them (TofuKeyChangeError) held up the whole pull, every pull,
+        until the user confirmed the new fingerprint. Only what that signer
+        signed waits now (pending_states.KEY_CHANGE_HELD_META, judged again
+        on every pull, with what was held before); the rest comes in. Any
+        other object that does not verify still refuses the pull."""
+        held = self._db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {}
+        in_batch = {obj.get("id") for obj in served}
+        before = [obj for obj_id, obj in held.items() if obj_id not in in_batch]
+        changed: dict[str, TofuKeyChangeError] = {}
+        verified: list[dict] = []
+        held_now: dict[str, dict] = {}
+        for obj in before + served:
+            signer = self._signer_id(obj)
+            if signer not in changed:
+                try:
+                    if self._verify_object_signature(obj):
+                        verified.append(obj)
+                        continue
+                except TofuKeyChangeError as change:
+                    changed[signer] = change
+                else:
+                    raise RuntimeError(f"Pull rejected object {obj.get('id', '?')}: {self._rejected(obj)}")
+            held_now[obj["id"]] = obj
+        for signer, change in changed.items():
+            logger.warning(
+                "Held back what %s signed: its keys changed (old %s, new %s)",
+                signer, change.old_fingerprint, change.new_fingerprint,
+            )
+        self._revived_key_change_ids = {obj["id"] for obj in before if obj["id"] not in held_now}
+        return verified, held_now, list(changed.values())
 
     def _audit_once(self, last_seq: int, result: dict) -> dict:
         """Capability run 174: once, for a vault an older client synced."""

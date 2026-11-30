@@ -22,7 +22,7 @@ from sezam.vault import pending_states
 from sezam import cli
 from sezam.vault.crud import Vault
 from sezam.vault.revocation import grant_member
-from sezam.vault.sync_client import KeyEpochStale, SyncClient, TofuKeyChangeError
+from sezam.vault.sync_client import KeyEpochStale, SyncClient
 from tests.test_cross_client_password_change import _web_login
 from tests.test_grant_folder_access import _envelopes, _readable_passwords, _yes, team  # noqa: F401
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -129,9 +129,8 @@ def test_member_desktop_that_pinned_the_old_key_pulls_after_confirming(
         assert _rotate(admin, monkeypatch).exit_code == 0
 
         # The same process that pinned the old key: warned, then accepted.
-        with pytest.raises(TofuKeyChangeError) as raised:
-            bob_client.pull()
-        change = raised.value
+        # R18-M8: the pull goes on; what the admin signed waits for the confirmation.
+        (change,) = bob_client.pull()["key_changes"]
         assert change.user_id == admin_id
         assert change.new_fingerprint == admin.keypair.fingerprint
         bob_client.confirm_tofu_key_change(change, change.new_fingerprint)

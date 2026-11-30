@@ -3225,6 +3225,10 @@ def pull(
                     )
                 else:
                     result = client.pull()
+                    if result.get("key_changes"):
+                        # R18-M8: the pull came in without what they signed; once
+                        # accepted, the next pull brings it.
+                        raise result["key_changes"][0]
                 break
             except KeyEpochStale:
                 if adopted:
@@ -3242,7 +3246,10 @@ def pull(
                     "Have you independently verified and accepted the new fingerprint?",
                     default=False,
                 ):
-                    raise RuntimeError("Public key change was not confirmed")
+                    raise RuntimeError(
+                        "Public key change was not confirmed; what that account signed stays "
+                        "held back ('sezam status')"
+                    )
                 client.confirm_tofu_key_change(change, change.new_fingerprint)
         _echo_pull_warnings(result)
         click.echo(f"Pull: {result['pulled']} objects, commit_seq={result['max_commit_seq']}.")

@@ -17,7 +17,6 @@ from nacl.signing import SigningKey
 
 from sezam.vault.crud import Vault
 from sezam.vault.revocation import grant_member
-from sezam.vault.sync_common import TofuKeyChangeError
 from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team
 from tests.test_grant_folder_access import _yes, team  # noqa: F401
 from tests.test_identity_rotation import _rotate
@@ -121,9 +120,9 @@ def test_an_inactive_admin_s_rotation_from_before_vouchers_leaves_members_their_
     try:
         assert _holds(bob, old_key_signed)
         client = _client(bob, url)
-        with pytest.raises(TofuKeyChangeError) as raised:
-            client.pull()
-        client.confirm_tofu_key_change(raised.value, raised.value.new_fingerprint)
+        # R18-M8: the pull goes on; what the admin signed waits for the confirmation.
+        (change,) = client.pull()["key_changes"]
+        client.confirm_tofu_key_change(change, change.new_fingerprint)
         client.full_resync(confirmed=True)  # keeps the copies it verified
         assert _holds(bob, old_key_signed)
         _client(bob, url).pull()  # and vouches for them for Bob's other devices

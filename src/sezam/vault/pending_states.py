@@ -479,6 +479,8 @@ UNOPENED_DELETED_FOLDERS_META = "unopened_deleted_folders"
 # refused as 'unknown target user' (a reseeded server before the member's
 # rejoin); sync_push._envelopes_for_unknown_accounts keeps it.
 ENVELOPES_WAITING_FOR_REJOIN_META = "envelopes_waiting_for_rejoin"
+# R18-M8: {id: object} a pull held back, signed by an account whose keys changed.
+KEY_CHANGE_HELD_META = "held_for_key_change"
 
 
 def envelopes_waiting_for_rejoin(db) -> dict[str, str]:
@@ -745,6 +747,20 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "'sezam push' tries them again; while the server refuses them they are on "
                 "this device only (back it up with 'sezam export').",
                 None,
+            ))
+        held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}
+        if held:
+            signers = sorted({
+                o.get("signature_user_id") or o.get("owner_id") or o.get("user_id") or "?"
+                for o in held.values()
+            })
+            states.append(PendingState(
+                "held_for_key_change",
+                f"{len(held)} change(s) signed by {', '.join(signers)} are held back: the "
+                "server names other keys for them than this device pinned.",
+                "Compare their new fingerprint with them (in person or by phone); 'sezam sync' "
+                "shows it and asks to accept it, and the held changes then come in.",
+                "If they did not change their keys the server may be lying: do not accept it.",
             ))
         waiting = envelopes_waiting_for_rejoin(db)
         if waiting:

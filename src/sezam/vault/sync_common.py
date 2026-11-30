@@ -391,6 +391,12 @@ def pull_warnings(result: dict) -> list[str]:
             f"{warning['user_id']} (old {warning['old_fingerprint']}, "
             f"new {warning['new_fingerprint']}). Verify the new fingerprint."
         )
+    if result.get("held_for_key_change"):
+        warnings.append(
+            f"{result['held_for_key_change']} change(s) signed by an account whose keys changed "
+            "are held back until its new fingerprint is accepted ('sezam sync' asks); the rest "
+            "of the pull came in."
+        )
     if result.get("equivocations"):
         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
     if result.get("conflicts"):

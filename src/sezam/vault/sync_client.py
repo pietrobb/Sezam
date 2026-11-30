@@ -1052,24 +1052,46 @@ class SyncClient(
             return ()
         return self._signing_key_rings.get(user_id, (signing_pk,))
 
-    def _log_member_keys(self, user_id: str) -> Optional[tuple[bytes, bytes]]:
-        """The (signing, encryption) keys a trusted local team log names for ``user_id``."""
+    def _pin_log_member_keys(self, user_id: str, served: tuple[bytes, bytes]):
+        """Pin the keys the trusted team log names for ``user_id`` when the
+        server serves others on first contact; returns the new known_keys row,
+        or None (no trusted log, not a member, or the same keys)."""
         try:
             state = self.team_state()
-            if state is None or not self.team_log_trusted(state):
-                return None
-        except RuntimeError:  # TeamLogMismatch, no log held: the server's word alone
+            trusted = state is not None and self.team_log_trusted(state)
+        except Exception:  # TeamLogMismatch, no log held: the server's word alone
             return None
-        member = state.members.get(user_id)
+        member = state.members.get(user_id) if trusted else None
         if member is None:
             return None
-        return bytes.fromhex(member.signing_pk), bytes.fromhex(member.encryption_pk)
+        logged = (bytes.fromhex(member.signing_pk), bytes.fromhex(member.encryption_pk))
+        if logged == served:
+            return None
+        logger.warning(
+            "The server's keys for %s are not the ones the team log names; the log's are pinned",
+            user_id,
+        )
+        now_ms = int(time.time() * 1000)
+        self._db.execute(
+            "INSERT OR REPLACE INTO known_keys "
+            "(user_id, signing_pk, encryption_pk, fingerprint, first_seen, last_verified) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, logged[0], logged[1], hashlib.sha256(logged[0] + logged[1]).hexdigest(),
+             now_ms, now_ms),
+        )
+        return self._db.fetchone(
+            "SELECT signing_pk, encryption_pk, fingerprint, first_seen, last_verified "
+            "FROM known_keys WHERE user_id = ?",
+            (user_id,),
+        )
 
     def _get_signing_pk(self, user_id: str) -> Optional[bytes]:
         """Resolve and TOFU-check a user's current Ed25519 signing public key.
 
-        For a member the trusted team log names, the log's keys are checked and
-        pinned, never a different answer of the server (review f474fc4 R18-M8)."""
+        First use pins the server's keys, unless the trusted team log names
+        others for this member: then the log's are pinned and the server's
+        answer is a key change to confirm (review f474fc4 R18-M8), never a pin
+        made from a lie."""
         if user_id == self._user_id:
             return self._keypair.signing_pk
 
@@ -1086,14 +1108,8 @@ class SyncClient(
             if resp and resp.get("signing_pk") and resp.get("encryption_pk"):
                 signing_pk = bytes.fromhex(resp["signing_pk"])
                 encryption_pk = bytes.fromhex(resp["encryption_pk"])
-                logged = self._log_member_keys(user_id)
-                contradicted = logged is not None and logged != (signing_pk, encryption_pk)
-                if contradicted:
-                    logger.warning(
-                        "The server's keys for %s are not the ones the team log names; "
-                        "the log's are used", user_id,
-                    )
-                    signing_pk, encryption_pk = logged
+                if existing is None:
+                    existing = self._pin_log_member_keys(user_id, (signing_pk, encryption_pk))
                 fingerprint = hashlib.sha256(signing_pk + encryption_pk).hexdigest()
                 now_ms = int(time.time() * 1000)
 
@@ -1102,11 +1118,7 @@ class SyncClient(
                         bytes(existing["signing_pk"]) != signing_pk
                         or bytes(existing["encryption_pk"]) != encryption_pk
                     )
-                    if keys_changed and logged is not None:
-                        # Review f474fc4 R18-M8: the trusted log vouches for these keys;
-                        # the pin was the server's word (first use during a lie).
-                        logger.warning("Pinned keys of %s replaced by the team log's", user_id)
-                    elif keys_changed:
+                    if keys_changed:
                         warning = {
                             "user_id": user_id,
                             "old_fingerprint": existing["fingerprint"],
@@ -1155,13 +1167,10 @@ class SyncClient(
                         last_verified,
                     ),
                 )
-                if contradicted:
-                    self._signing_key_rings[user_id] = (signing_pk,)
-                else:
-                    self._signing_key_rings[user_id] = self._key_ring_from_response(
-                        user_id, signing_pk, encryption_pk, resp
-                    )
-                    self._remember_retired_keys(user_id, resp)
+                self._signing_key_rings[user_id] = self._key_ring_from_response(
+                    user_id, signing_pk, encryption_pk, resp
+                )
+                self._remember_retired_keys(user_id, resp)
                 self._tofu_checked_user_ids.add(user_id)
                 return signing_pk
         except TofuKeyChangeError:
