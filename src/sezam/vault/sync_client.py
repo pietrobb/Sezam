@@ -352,7 +352,17 @@ class SyncClient(
         if self.team_state() is None:
             self._found_team_log_alone()
         state = self.team_state()
-        response = self._request("POST", "/api/users/invite", auth=True)
+        try:
+            response = self._request("POST", "/api/users/invite", auth=True)
+        except ServerError as exc:
+            # R18-L9: a server that lost the log takes nobody as the admin
+            # (INV-1). This device puts back what it holds, as a pull does
+            # (INV-7), and asks once more; a log it refuses raises its
+            # mismatch with the way out, not a raw 403.
+            if not server_error(exc, 403):
+                raise
+            self._refresh_team_log()
+            response = self._request("POST", "/api/users/invite", auth=True)
         return {**response, "genesis_hash": state.genesis_hash}
 
     def _found_team_log_alone(self) -> None:

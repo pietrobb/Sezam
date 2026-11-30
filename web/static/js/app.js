@@ -4004,7 +4004,18 @@ async function handleInviteUser() {
         // (checked after the trust, as the desktop's create_invitation).
         if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
         const genesis = state.teamLog.team.genesisHash;
-        const resp = await apiFetch('/api/users/invite', { method: 'POST' });
+        let resp;
+        try {
+            resp = await apiFetch('/api/users/invite', { method: 'POST' });
+        } catch (err) {
+            // R18-L9: a server that lost the log takes nobody as the admin
+            // (INV-1). This browser puts back what it holds, as a pull does
+            // (INV-7), and asks once more; a log it refuses is the answer.
+            if (err.status !== 403) throw err;
+            const refusal = await withWebSyncLock(() => webTeamLogRefusal(_sodium));
+            if (refusal) throw refusal;
+            resp = await apiFetch('/api/users/invite', { method: 'POST' });
+        }
         const token = resp.invitation_token || resp.token;
         if (!token) throw new Error('No invitation token returned');
         const inviteLink = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(token)}` +
