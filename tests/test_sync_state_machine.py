@@ -7125,6 +7125,62 @@ def test_sync_state_machine_add_member_on_a_device_behind_a_key_change(loopback_
         machine.teardown()
 
 
+def test_cli_team_log_add_member_on_a_device_behind_a_key_change(loopback_server, monkeypatch):
+    """#513 push CI 46519856675 (commit discipline): the test above runs the
+    machine's own retry, not the command. Here 'sezam team-log add-member'
+    itself runs on B behind A's key change: it asks for the account password,
+    takes the keys over and adds the member, with no retry around it."""
+    from click.testing import CliRunner
+
+    from sezam import cli
+    from sezam.vault import team_migration
+
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine.change_password(_Scripted(device="B"), "before")
+        machine.change_password(_Scripted(device="A"), None)
+        machine._push("A")
+        dev = machine.devices["B"]
+        local_password, account_password = dev.password, machine._account_password()
+        real_add = team_migration.add_member
+        runs = []
+
+        def add_through_the_cli(vault, client, user_id, confirm):
+            if vault is not dev.vault or runs:
+                # The command's own add_member calls (runs holds a marker).
+                return real_add(vault, client, user_id, confirm)
+            fingerprint = machine.members[user_id].vault.keypair.fingerprint
+            runs.append(None)
+            dev.vault.lock()  # a new process: it unlocks and connects by itself
+            runs[0] = CliRunner().invoke(
+                cli.main, ["team-log", "add-member", user_id, "--fingerprint", fingerprint])
+            assert runs[0].exit_code == 0, (runs[0].output, runs[0].exception, machine._trace())
+            dev.vault.unlock(account_password)
+            dev.password = account_password
+            dev.client = machine._new_client(dev.vault)
+
+        prompts = {"Current account password: ": account_password}
+        monkeypatch.setattr(team_migration, "add_member", add_through_the_cli)
+        monkeypatch.setattr(cli, "_open_vault", lambda: dev.vault)
+        monkeypatch.setattr(cli, "_get_password", lambda prompt="": prompts.get(prompt, local_password))
+        for name in ("_check_rate_limit", "_record_failed_attempt", "_clear_failed_attempts", "_clear_session"):
+            monkeypatch.setattr(cli, name, lambda: None)
+        machine._invite_member("B")
+        assert len(runs) == 1, machine._trace()
+        result = runs[0]
+        assert result.exit_code == 0, (result.output, result.exception, machine._trace())
+        assert "Adopted the new account password" in result.output, result.output
+        assert "is a member of the team log" in result.output, result.output
+        user_id = next(reversed(machine.members))
+        state = dev.client.team_state()
+        assert state is not None and user_id in state.members, machine._trace()
+        machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
 def test_sync_state_machine_ai_off_anchors_while_a_rotation_waits(loopback_server, monkeypatch):
     """#513 (manual stateful-deep 46488037634 on 2670dc1, TeamLogMachine): A
     rotated its identity and the push did not reach the server, so the
