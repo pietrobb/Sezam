@@ -10134,10 +10134,10 @@ async function handleModalSave(e) {
             // the save is sealed again under the folder's current key - unless
             // the object itself changed meanwhile, which the user sees first.
             if (!err.teamLogRefused || err === state.teamLogRefusal) throw err;
-            const version = () => (entryId ? (state.nodes[entryId] || state.entries[entryId])?.version : null);
-            const before = version();
+            const savedVersion = () => (entryId ? (state.nodes[entryId] || state.entries[entryId])?.version : null);
+            const before = savedVersion();
             await pullAndBuildTree();
-            if (version() !== before) throw err;
+            if (savedVersion() !== before) throw err;
             await saveModalObject(mode, entryId, name, parentRef);
         }
 
