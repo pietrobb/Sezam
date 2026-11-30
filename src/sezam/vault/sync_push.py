@@ -1017,14 +1017,22 @@ class PushMixin:
         (ENVELOPES_WAITING_FOR_REJOIN_META); for an account the log does not
         name as a member it can never land and stays local, as a refused one.
         """
-        team = self.team_state()
         before = self._db.get_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META) or {}
         waiting = {i: u for i, u in before.items() if i not in accepted_ids}
         unknown = set()
-        for conflict in resp.get("conflicts", []):
-            obj = sent.get(conflict.get("id"))
-            if not obj or obj["object_type"] != "envelope" or conflict.get("error") != "unknown target user":
-                continue
+        refused = [
+            c for c in resp.get("conflicts", [])
+            if (obj := sent.get(c.get("id"))) and obj["object_type"] == "envelope"
+            and c.get("error") == "unknown target user"
+        ]
+        team = None
+        if refused:
+            try:
+                team = self.team_state()
+            except TeamLogMismatch:  # no log to judge by: it waits, as with none
+                team = None
+        for conflict in refused:
+            obj = sent[conflict["id"]]
             row = self._db.fetchone("SELECT user_id FROM access_envelopes WHERE id = ?", (obj["id"],))
             member = team.members.get(row["user_id"]) if team is not None and row else None
             unknown.add(obj["id"])
