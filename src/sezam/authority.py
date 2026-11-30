@@ -293,6 +293,9 @@ FUNCTIONS: dict[str, Op] = {
     "pending_states:pending_states": read("tests/test_sync_state_machine.py"),
     "pending_states:rekey_batch": read("tests/test_sync_state_machine.py"),
     "pending_states:revocation_queue": read("tests/test_sync_s3_outbox.py"),
+    "pending_states:discard_work_in_unopened_folders": local(
+        "drops unsent changes below a deleted folder whose key this device cannot open",
+        "tests/test_r18_h3_unopened_deleted_folder.py"),
     "pending_states:set_revocation_queue": local("the queue of members to remove and re-key for",
                                                  "tests/test_sync_s3_outbox.py"),
     "rekey_abandon:abandon_pending_rekey": local("drops a pending re-key (the folders keep their keys)",
@@ -411,6 +414,8 @@ CLI: dict[str, Op] = {
                                  "SyncClient.push"),
     "abandon-rekey": cli("drops a pending re-key", OWNER, "rekey_abandon:abandon_pending_rekey",
                          "pending_states:set_revocation_queue"),
+    "discard-unopened": cli("drops unsent changes it cannot open", OWNER,
+                            "pending_states:discard_work_in_unopened_folders"),
     "status": cli("", NOBODY, "pending_states:pending_states"),
     "push": cli("sends local changes", MEMBER, "revocation:push_with_queued_revocations"),
     "conflicts resolve": cli("settles a pull conflict", OWNER, "SyncClient.resolve_conflict"),

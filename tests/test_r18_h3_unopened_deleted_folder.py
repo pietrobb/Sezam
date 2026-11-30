@@ -10,7 +10,10 @@ deleted, 'status' names it, and the rest of the sync goes on.
 
 from __future__ import annotations
 
+import pytest
+
 from sezam import teamlog
+from sezam.cli import main
 from sezam.vault import outbox, pending_states, revocation
 from sezam.vault.team_migration import hand_over_admin
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -53,4 +56,18 @@ def test_the_new_admin_syncs_past_a_deleted_folder_it_cannot_open(team, server, 
     assert bob.db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (side,))["is_deleted"] == 1
     states = {s.key: s for s in pending_states.pending_states(bob)}
     assert "work_in_unopened_deleted_folder" in states, states
+
+    # Capability review 768: the way out it names works on this device. A
+    # share or restore does not: neither admin holds the folder's key now.
+    with pytest.raises(ValueError, match="no key of its own"):
+        revocation.grant_member(bob, bob_client, bob_id, side, "read", lambda fingerprint: True)
+    way_out = states["work_in_unopened_deleted_folder"].resolve
+    assert "'sezam discard-unopened'" in way_out and "share" not in way_out, way_out
+    assert "discard-unopened" in main.commands
+    assert pending_states.discard_work_in_unopened_folders(bob.db) == 1
+    for _ in range(2):
+        revocation.push_with_queued_revocations(bob, bob_client)
+        bob_client.pull()
+    assert not outbox.has_write(bob.db, in_side)
+    assert "work_in_unopened_deleted_folder" not in {s.key for s in pending_states.pending_states(bob)}
 

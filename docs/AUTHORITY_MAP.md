@@ -95,6 +95,7 @@ Server: 57 routes, 36 of them change something.
 | `conflicts resolve` | settles a pull conflict | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.resolve_conflict` |
 | `connect` | connects a vault to a server account | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.authenticate`<br>`Vault.rebind_server_identity`<br>`onboarding:finish_bootstrap_upload` |
 | `create-personal` | a personal folder | the signed-in account, for itself | `POST /api/sync` | runs `Vault.create_personal_folder` |
+| `discard-unopened` | drops unsent changes it cannot open | whoever unlocked the vault (master password, or the broker's session key) | — | runs `pending_states:discard_work_in_unopened_folders` |
 | `export` | — (writes a plaintext export to a file) | — | — | runs `Vault.read_entry` |
 | `export-key` | — (writes the wrapped key to a file the user names) | — | — | — |
 | `fingerprint` | — | — | — | — |
@@ -324,6 +325,7 @@ Keyed `module:function` under `sezam.vault`.
 | `pending_states:blocker` | — | — | — | test_pending_states_blocks.py |
 | `pending_states:change_lacks_server_proof` | — | — | — | test_review11_pre_proof_change.py |
 | `pending_states:closed_shared_before_team_log` | — | — | — | run by `sezam.cli:list_tree` |
+| `pending_states:discard_work_in_unopened_folders` | drops unsent changes below a deleted folder whose key this device cannot open | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r18_h3_unopened_deleted_folder.py |
 | `pending_states:key_change_journal` | — | — | — | test_review9_team_identity.py |
 | `pending_states:key_reset_way_out` | — | — | — | test_review10_single_admin.py |
 | `pending_states:mark_bootstrap_upload_pending` | notes an unfinished key upload | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_pending_states_blocks.py |

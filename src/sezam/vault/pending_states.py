@@ -483,6 +483,31 @@ ENVELOPES_WAITING_FOR_REJOIN_META = "envelopes_waiting_for_rejoin"
 KEY_CHANGE_HELD_META = "held_for_key_change"
 
 
+def discard_work_in_unopened_folders(db) -> int:
+    """Drop this device's unsent changes below folders deleted elsewhere whose
+    key it cannot open (R18-H3, capability review 768). No one can bring them
+    back: the new admin holds no key to share or restore, the former admin may
+    no longer write there. Their content is sealed with that key, so this
+    device cannot read it either. Returns how many changes were dropped."""
+    folders = [
+        i for i in db.get_meta_json(UNOPENED_DELETED_FOLDERS_META) or []
+        if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 1", (i,))
+    ]
+    dropped = 0
+    with db.transaction(immediate=True):
+        for folder in folders:
+            for table, column in (("entries", "node_id"), ("nodes", "parent_id")):
+                for row in db.fetchall(
+                    f"SELECT id FROM {table} WHERE {column} = ? AND is_deleted = 0", (folder,)
+                ):
+                    if outbox.has_write(db, row["id"]):
+                        outbox.drop_write(db, row["id"])
+                        dropped += 1
+                    db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (row["id"],))
+        db.set_meta_json(UNOPENED_DELETED_FOLDERS_META, [])
+    return dropped
+
+
 def envelopes_waiting_for_rejoin(db) -> dict[str, str]:
     return {
         i: u for i, u in (db.get_meta_json(ENVELOPES_WAITING_FOR_REJOIN_META) or {}).items()
@@ -731,8 +756,8 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "work_in_unopened_deleted_folder",
                 f"{len(unopened)} folder(s) deleted on another device hold unsent changes of this "
                 "device, sealed with a key it can no longer open; they are not sent.",
-                "An admin shares the folder with this account again (or restores it); "
-                "the next sync then brings it back with the changes. 'sezam export' keeps a copy.",
+                "Without that key this device can neither send nor read them: "
+                "'sezam discard-unopened' drops them from this device.",
                 None,
             ))
         refused = {

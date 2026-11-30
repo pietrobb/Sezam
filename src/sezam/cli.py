@@ -2880,6 +2880,20 @@ def status():
             click.echo(f"    drop:    {state.drop}")
 
 
+@main.command("discard-unopened")
+def discard_unopened():
+    """Drop unsent changes below folders deleted elsewhere whose key this device cannot open."""
+    from .vault.pending_states import discard_work_in_unopened_folders
+
+    vault = _open_vault()
+    _unlock_vault(vault)
+    try:
+        dropped = discard_work_in_unopened_folders(vault.db)
+    finally:
+        vault.lock()
+    click.echo(f"Dropped {dropped} unsent change(s)." if dropped else "Nothing to drop.")
+
+
 @main.command()
 @click.option("--server", "-s", envvar="SEZAM_SERVER", help="Server URL")
 def push(server: Optional[str]):
