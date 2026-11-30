@@ -405,5 +405,6 @@ class WebTab:
     def kill(self) -> None:
         if self.proc.poll() is None:
             self.proc.kill()
-        self.proc.wait(timeout=10)
+        # A loaded Windows machine has taken over 10 s to reap a terminated node.
+        self.proc.wait(timeout=60)
         self._log.close()
