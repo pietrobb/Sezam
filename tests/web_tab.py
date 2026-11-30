@@ -176,6 +176,27 @@ const tabActions = {
     await page('confirmRevokeUser')(step.user_id);
     return alerts.length > before ? alerts.slice(before).join('; ') : null;
   },
+  // The same Revoke, with a full pull (a sign-in's, or one after a restore)
+  // ending while the re-key is built: after the new key's object, before the
+  // old key goes into the archive. The re-key holds no sync lock.
+  async revoke_with_full_pull_during_rekey(step) {
+    const build = context.buildSignedSyncObject;
+    let armed = true;
+    context.buildSignedSyncObject = async (...args) => {
+      const out = await build(...args);
+      if (armed && args[1]?.object_type === 'dek') {
+        armed = false;
+        page('state').syncObjects = null;
+        await page('pullAndBuildTree')();
+      }
+      return out;
+    };
+    try {
+      return await tabActions.revoke(step);
+    } finally {
+      context.buildSignedSyncObject = build;
+    }
+  },
   // The key-change dialog of a periodic pull, answered "accept" (the user
   // checked the member's new fingerprint with them).
   async accept_key_change() {

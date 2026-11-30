@@ -4147,13 +4147,17 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     // sealed again, the old key's envelopes withdrawn, and the new key sealed
     // to `recipients(oldEnvelopes)` ([[userId, encryptionPk, level]]).
     const rekeyOne = async (oldDekId, folder, recipients) => {
-        const oldDek = state.deks[oldDekId];
+        const heldDek = state.deks[oldDekId];
         const oldDekObject = state.syncObjects[oldDekId];
-        if (!(oldDek instanceof Uint8Array) || oldDek.length !== 32 ||
+        if (!(heldDek instanceof Uint8Array) || heldDek.length !== 32 ||
                 !oldDekObject || oldDekObject.object_type !== 'dek' ||
                 !oldDekObject.parent_ref || oldDekObject.parent_ref !== folder) {
             throw new Error(`Cannot safely re-key affected DEK ${oldDekId}`);
         }
+        // Review f474fc4 R18-M6: the re-key holds no sync lock, and a full
+        // pull ending between its awaits wipes the key buffers it lets go of
+        // (R17-R9c) - the archive then wrapped 32 zero bytes. Its own copy.
+        const oldDek = Uint8Array.from(heldDek);
 
         const newDekId = generateULID();
         const newDek = _sodium.randombytes_buf(32);
@@ -4247,6 +4251,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
             return newDekId;
         } finally {
             _sodium.memzero(newDek);
+            _sodium.memzero(oldDek);
         }
     };
 
