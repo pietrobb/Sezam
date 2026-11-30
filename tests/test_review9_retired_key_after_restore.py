@@ -115,6 +115,19 @@ def test_the_server_takes_nothing_but_reads_from_a_retired_key(team, server, tmp
 
 
 @pytest.mark.parametrize("who", ["member", "admin"])
+def test_a_retired_key_is_told_why_where_it_may_not_go(team, server, tmp_path, who):  # noqa: F811
+    """#513 (stateful-deep 46519984300): 'sezam push' on a device holding the
+    retired key asks for the users first (queued revocations); the server
+    answered 'Scoped JWT (key_retired) not allowed on this endpoint', with
+    neither the cause nor the way out its sync endpoints give."""
+    _, _, _, thief_client, _, _ = _steal_then_restore(team, server, tmp_path, who)
+    thief_client.authenticate()
+    with pytest.raises(RuntimeError) as refused:
+        thief_client.list_users()
+    assert server_error(refused.value, 403, IDENTITY_KEY_RETIRED), refused.value
+
+
+@pytest.mark.parametrize("who", ["member", "admin"])
 def test_a_retired_key_reads_nothing_written_after_the_restore(team, server, tmp_path, who, monkeypatch):  # noqa: F811
     """Capability run 300: the folder DEKs outlive a rotation, so whatever the
     K0 session pulls, a K0 device opens (its own checks off, as a thief runs it)."""
