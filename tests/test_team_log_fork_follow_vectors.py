@@ -24,7 +24,6 @@ def follow(case: dict) -> dict:
     split = sync_core.call(
         "team_log_fork_split", local=case["local"], served=case["served"], pins=case["pins"],
         user_id=case["user_id"], held_keys=case["held_keys"], withdrawn=case["withdrawn"],
-        confirmed=case["confirmed"],
     )
     if "fork" not in split:
         return split
@@ -67,8 +66,7 @@ def test_the_page_gives_each_case():
         const TL = globalThis.SezamTeamLog;
         const out = {};
         for (const c of %s) {
-            const split = TL.forkSplit(c.local, c.served, c.pins, c.user_id, c.held_keys, new Set(c.withdrawn),
-                                       new Set(c.confirmed));
+            const split = TL.forkSplit(c.local, c.served, c.pins, c.user_id, c.held_keys, new Set(c.withdrawn));
             if (split.fork === undefined) { out[c.name] = split; continue; }
             let team;
             try { team = TL.replay(c.served, sodium); } catch { out[c.name] = { stand: true }; continue; }

@@ -191,12 +191,9 @@ const SezamTeamLog = (() => {
 
   // Review 18c300f R16-H1 (tests/vectors/team_log_fork.json): whether a device
   // follows a server log that forks from its copy. heldKeys: [signingPk,
-  // encryptionPk] or null; withdrawn: a Set of record hashes; confirmed: the
-  // hashes of own records the user confirmed another device of the account
-  // made (review f474fc4 R18-H1). {refusal, missing, confirm?}.
-  const forkRefusal = (lost, theirs, userId, heldKeys, withdrawn, confirmed = new Set()) => answer(call('team_log_fork', {
+  // encryptionPk] or null; withdrawn: a Set of record hashes.
+  const forkRefusal = (lost, theirs, userId, heldKeys, withdrawn) => answer(call('team_log_fork', {
     lost, theirs, user_id: userId, held_keys: heldKeys, withdrawn: [...withdrawn].sort(),
-    confirmed: [...confirmed].sort(),
   }), 'fork');
 
   // The hashes of this account's lost records a device withdraws when it
@@ -205,12 +202,11 @@ const SezamTeamLog = (() => {
 
   // U7d (core/src/teamlog/fork_follow.rs, tests/vectors/team_log_fork_follow.json):
   // where a server log forks from this copy and whether it is followed
-  // ({stand}, {refusal, confirm?} or {fork, missing, relink}); then, on the served
+  // ({stand}, {refusal} or {fork, missing, relink}); then, on the served
   // records replayed, {stand} or {follow: {remake, link, abandoned}}.
   const forkFollows = (cause) => call('team_log_fork_follows', { cause });
-  const forkSplit = (local, served, pins, userId, heldKeys, withdrawn, confirmed = new Set()) => call('team_log_fork_split', {
+  const forkSplit = (local, served, pins, userId, heldKeys, withdrawn) => call('team_log_fork_split', {
     local, served, pins, user_id: userId, held_keys: heldKeys, withdrawn: [...withdrawn].sort(),
-    confirmed: [...confirmed].sort(),
   });
   const forkTake = (state, head, lost, missing, userId, heldKeys, oldSigningPk) => call('team_log_fork_take', {
     state: toCore(state), head, lost, missing, user_id: userId, held_keys: heldKeys, old_signing_pk: oldSigningPk,

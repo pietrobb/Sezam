@@ -65,12 +65,9 @@ def test_the_vectors_are_the_builders():
 
 def test_the_python_core_gives_every_answer():
     for case in VECTORS["cases"]:
-        refusal, missing, confirm = tl.fork_refusal(case["lost"], case["theirs"], case["user_id"],
-                                                    case["held_keys"], frozenset(case["withdrawn"]),
-                                                    frozenset(case["confirmed"]))
-        assert [refusal, missing] == [case["expect"]["refusal"], case["expect"]["missing"]], case["name"]
-        # R18-H1: the records the user may confirm, by seq.
-        assert [r["seq"] for r in confirm] == case["expect"].get("confirm", []), case["name"]
+        got = tl.fork_refusal(case["lost"], case["theirs"], case["user_id"],
+                              case["held_keys"], frozenset(case["withdrawn"]))
+        assert list(got) == [case["expect"]["refusal"], case["expect"]["missing"]], case["name"]
 
 
 def _abandoned_cases() -> dict[str, list[str]]:
@@ -139,14 +136,12 @@ def test_the_page_core_gives_every_answer():
         const TL = globalThis.SezamTeamLog;
         const out = {};
         for (const c of %s) {
-            const v = TL.forkRefusal(c.lost, c.theirs, c.user_id, c.held_keys, new Set(c.withdrawn),
-                                     new Set(c.confirmed));
-            out[c.name] = [v.refusal, v.missing, (v.confirm || []).map(r => r.seq)];
+            const v = TL.forkRefusal(c.lost, c.theirs, c.user_id, c.held_keys, new Set(c.withdrawn), sodium);
+            out[c.name] = [v.refusal, v.missing];
         }
         return out;
     })()""" % json.dumps(VECTORS["cases"]))
-    assert got == {c["name"]: [c["expect"]["refusal"], c["expect"]["missing"], c["expect"].get("confirm", [])]
-                   for c in VECTORS["cases"]}
+    assert got == {c["name"]: [c["expect"]["refusal"], c["expect"]["missing"]] for c in VECTORS["cases"]}
 
 
 # ── The page's ledger: what the server refused never enters its log ───

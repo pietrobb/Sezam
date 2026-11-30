@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 
 use super::canonical::parse_body;
 use super::follow::Pin;
-use super::fork::{fork_abandoned, fork_refusal, Fork};
+use super::fork::{fork_abandoned, fork_refusal};
 use super::replay::record_hash;
 use super::rules::{admin_policy_refusal, signing_key_retired};
 use super::State;
@@ -84,10 +84,6 @@ pub struct SplitIn {
     /// what the device withdrew: never followed back onto
     #[serde(default)]
     pub withdrawn: BTreeSet<String>,
-    /// records of this account the user confirmed another of its devices
-    /// made ([`super::fork::Fork::confirm`], review f474fc4 R18-H1)
-    #[serde(default)]
-    pub confirmed: BTreeSet<String>,
 }
 
 pub fn split(i: SplitIn) -> Value {
@@ -117,21 +113,10 @@ pub fn split(i: SplitIn) -> Value {
         i.user_id.as_deref(),
         held,
         &i.withdrawn,
-        &i.confirmed,
     ) {
         Err(_) => stand(),
-        Ok(Fork {
-            refusal: Some(refusal),
-            confirm,
-            ..
-        }) => {
-            if confirm.is_empty() {
-                json!({"refusal": refusal})
-            } else {
-                json!({"refusal": refusal, "confirm": confirm})
-            }
-        }
-        Ok(Fork { missing, .. }) => {
+        Ok((Some(refusal), _)) => json!({"refusal": refusal}),
+        Ok((None, missing)) => {
             // A lost rotation to link again: only then does the device read
             // the old keys of its unpushed rotation for `take`.
             let relink = i.local[fork..].iter().any(|r| {

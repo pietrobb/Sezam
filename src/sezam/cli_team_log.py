@@ -194,61 +194,6 @@ def team_log_forget_pin(genesis: tuple[str, ...]):
         vault.lock()
 
 
-def _confirm_line(record: dict) -> str:
-    from .crypto.keys import compute_fingerprint
-
-    data = record.get("data") or {}
-    what = f"record {record['seq']}: {record['type']} {data.get('user_id')}, role {data.get('role')}"
-    if data.get("signing_pk") and data.get("encryption_pk"):
-        what += ", key fingerprint " + compute_fingerprint(
-            bytes.fromhex(data["signing_pk"]), bytes.fromhex(data["encryption_pk"]))
-    return what
-
-
-@team_log_group.command("follow-fork")
-def team_log_follow_fork():
-    """Follow a server log that forks from this device's copy, once you confirm that
-    another device of your account made the role changes or members it brings.
-
-    Review f474fc4 R18-H1: the server was restored from a backup, this device's
-    changes since were lost, and your other device went on on the restored log
-    (added a member, changed a role). This device refuses such a fork by itself:
-    the server keeps every record your account signed, also one it refused.
-    Your lost changes are made again; 'sezam push' sends them.
-    """
-    from .vault import team_log_withdrawn
-    from .vault.team_log_local import RISK_MARKER
-
-    vault = cli._open_vault()
-    cli._unlock_vault_fresh(vault)
-    try:
-        client = _connected(vault)
-        refusal = client.team_log_refusal()
-        confirm = getattr(refusal, "confirm", None) or []
-        if not confirm:
-            click.echo("Nothing to confirm: " + (str(refusal) if refusal is not None
-                                                 else "this device follows the server's team log."))
-            return
-        click.echo("The server's team log forks from this device's copy. It holds these records of your "
-                   "account that this device did not make or lose:")
-        for record in confirm:
-            click.echo("  " + _confirm_line(record))
-        click.echo(
-            f"{RISK_MARKER} a server keeps every record your account signed, also one it refused. Confirm "
-            "only if another device of your account made these changes (check on that device: "
-            "'sezam team-log status', its members)."
-        )
-        if not click.confirm("Did another device of your account make these changes?", default=False):
-            raise click.ClickException("Nothing was changed.")
-        team_log_withdrawn.confirm(vault.db, [record["hash"] for record in confirm])
-        refusal = client.team_log_refusal()
-        if refusal is not None:
-            raise click.ClickException(f"Still not followed: {refusal}")
-        click.echo("This device follows the server's team log; its lost changes are queued again: 'sezam push'.")
-    finally:
-        vault.lock()
-
-
 @team_log_group.command("publish-anchor")
 def team_log_publish_anchor():
     """Store the genesis trusted here in your encrypted account keys, for new devices.

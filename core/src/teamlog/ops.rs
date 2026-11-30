@@ -108,8 +108,6 @@ struct ForkIn {
     user_id: Option<String>,
     held_keys: Option<(String, String)>,
     withdrawn: BTreeSet<String>,
-    #[serde(default)]
-    confirmed: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -407,15 +405,8 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                         i.user_id.as_deref(),
                         held,
                         &i.withdrawn,
-                        &i.confirmed,
                     )
-                    .map(|f| {
-                        let mut out = json!({"refusal": f.refusal, "missing": f.missing});
-                        if !f.confirm.is_empty() {
-                            out["confirm"] = Value::Array(f.confirm);
-                        }
-                        out
-                    }),
+                    .map(|(refusal, missing)| json!({"refusal": refusal, "missing": missing})),
                     "fork",
                 )
             }

@@ -396,11 +396,10 @@ void main() {
       }
 
       expect(await from('own_fork_shorter'), contains('went back (head 2 < 4)'));
-      // Capability finding 498 (R16-H1): the other device added Dave there,
-      // a member this phone did not lose: refused, the forget offer stays.
-      // A fork with what was lost and nothing more is followed
-      // (r16_fork_following_test.dart, own_fork_again).
-      expect(await from('own_fork_again'), contains('its record 2 adds a member this device did not lose'));
+      // The other device added Dave there, a member this phone did not
+      // lose: on f474fc4 refused for good (review f474fc4 R18-H1); another
+      // device of the account made it, so it is followed.
+      expect((await from('own_fork_again') as LocalTeamLog).records, records('own_fork_again'));
       // Review 18c300f R16-H1: a member's rotation the server took first
       // takes nothing of this phone's; a member's phone follows too once
       // every change it saw is on the server's side (18c300f: 'does not

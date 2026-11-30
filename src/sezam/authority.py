@@ -341,8 +341,6 @@ FUNCTIONS: dict[str, Op] = {
     "team_log_state:readable_forgotten_genesis": read(part_of=("sezam.cli_team_log:team_log_confirm_genesis",)),
     "team_log_state:retry_set_aside": local("queues set-aside team changes again", "tests/test_sync_s3_outbox.py"),
     "team_log_state:set_aside_changes": read("tests/test_sync_state_machine.py"),
-    "team_log_withdrawn:confirm": local("records own records the user confirmed another device of the account made",
-                                        "tests/test_r18_h1_sibling_fork.py"),
     "team_migration:add_member": Op("the log's member.add", LOG_ADMIN, (APPEND,), tests=("tests/test_team_log_migration.py",)),
     "team_migration:found_team_log": Op("the log's genesis and the team folders' access", LOG_ADMIN
                                         + " (the server's admin before a genesis)", (APPEND, PUSH),
@@ -439,8 +437,6 @@ CLI: dict[str, Op] = {
     "team-log confirm-genesis": cli("confirms the pinned genesis", OWNER, "team_log_state:local_team_state"),
     "team-log forget-pin": cli("forgets the pinned log (only one the server lost)", OWNER,
                                "team_log_forget:forget_team_log_pin"),
-    "team-log follow-fork": cli("follows a fork once the user confirms its own-account records (R18-H1)", OWNER,
-                                "team_log_withdrawn:confirm"),
     "team-log publish-anchor": cli("", NOBODY, "team_log_state:publishable_anchor"),
     "team-log init": cli("the log's genesis", LOG_ADMIN, "team_migration:found_team_log"),
     "team-log queue": cli("", NOBODY, "team_log_state:queued_changes"),

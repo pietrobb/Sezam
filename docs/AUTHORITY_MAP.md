@@ -134,7 +134,6 @@ Server: 57 routes, 36 of them change something.
 | `team-log confirm-founder` | confirms the founder's key (pins it) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:founder_key_lineage` |
 | `team-log confirm-genesis` | confirms the pinned genesis | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:local_team_state` |
 | `team-log discard` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:discard_set_aside` |
-| `team-log follow-fork` | follows a fork once the user confirms its own-account records (R18-H1) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_withdrawn:confirm` |
 | `team-log forget-pin` | forgets the pinned log (only one the server lost) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_forget:forget_team_log_pin` |
 | `team-log hand-over` | the admin role to another member | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:hand_over_admin` |
 | `team-log init` | the log's genesis | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:found_team_log` |
@@ -364,7 +363,6 @@ Keyed `module:function` under `sezam.vault`.
 | `team_log_state:readable_forgotten_genesis` | — | — | — | run by `sezam.cli_team_log:team_log_confirm_genesis` |
 | `team_log_state:retry_set_aside` | queues set-aside team changes again | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_s3_outbox.py |
 | `team_log_state:set_aside_changes` | — | — | — | test_sync_state_machine.py |
-| `team_log_withdrawn:confirm` | records own records the user confirmed another device of the account made | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r18_h1_sibling_fork.py |
 | `team_migration:add_member` | the log's member.add | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_team_log_migration.py |
 | `team_migration:found_team_log` | the log's genesis and the team folders' access | the team admin in the local team log; the server takes only records the log allows (the server's admin before a genesis) | `POST /api/team-log`<br>`POST /api/sync` | test_team_log_migration.py |
 | `team_migration:hand_over_admin` | the log's member.role: the admin role to another member | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_single_admin.py |

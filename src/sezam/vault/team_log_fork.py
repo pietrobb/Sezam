@@ -58,12 +58,9 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     held = None if keypair is None else [keypair.signing_pk.hex(), keypair.encryption_pk.hex()]
     split = sync_core.call(
         "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
-        withdrawn=sorted(team_log_withdrawn.withdrawn(db)), confirmed=sorted(team_log_withdrawn.confirmed(db)),
+        withdrawn=sorted(team_log_withdrawn.withdrawn(db)),
     )
     if "refusal" in split:
-        # Review f474fc4 R18-H1: what the user may confirm another device
-        # of this account made ('sezam team-log follow-fork').
-        client._fork_confirm = split.get("confirm") or []
         return None, split["refusal"]
     if "stand" in split:
         return None, None

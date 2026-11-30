@@ -77,25 +77,12 @@ LOST_LOG_HINT = (
 )
 
 
-# Review f474fc4 R18-H1: a fork the device refuses only for role changes or
-# members its account added there (another device of it, after a server
-# restored from a backup) - the way out once the user tells it is theirs.
-FORK_CONFIRM_HINT = (
-    " If another device of your account made that change (the server was restored from a backup and "
-    "it went on there), 'sezam team-log follow-fork' shows the records and follows the server's log "
-    "once you confirm them; this device's lost changes are made again."
-)
-
-
 class TeamLogMismatch(RuntimeError):
     """The server's team log is not a continuation of this device's copy.
 
     ``cause`` is a key of MISMATCH_CAUSES; ``offers_forget`` and the hint in
-    the message follow from it alone. ``confirm``: the records of this
-    account a refused fork offers the user to confirm (review f474fc4 R18-H1).
+    the message follow from it alone.
     """
-
-    confirm: list = []
 
     def __init__(self, message: str, cause: str):
         if cause not in MISMATCH_CAUSES:
