@@ -5,9 +5,12 @@ this one re-keyed a subfolder or item of it, which the server keeps refusing
 ('parent folder is deleted', nothing live may hang below one, review d150605
 #1). The refused copies and what is live below them go to the trash with
 that folder. As any tombstone the re-key does not touch, they stay on the key
-they had before it (a device that later holds only the folder's newest key,
-an admin back in its role, reads its trash), leave the batch and go out after
-it as ordinary deletes.
+they had before it, leave the batch and go out after it as ordinary deletes.
+A device that holds only the folder's newest key (another device of the
+account, a fresh one, an admin back in its role) still opens and restores
+them: unlock_dek in dek.py falls back to _open_through_archive, which opens the old
+key from the dek_archive row the re-key left under its successor
+(tests/test_r18_case5_trash_exit.py).
 """
 
 from __future__ import annotations
