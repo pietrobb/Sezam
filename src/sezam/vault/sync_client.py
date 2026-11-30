@@ -1052,8 +1052,24 @@ class SyncClient(
             return ()
         return self._signing_key_rings.get(user_id, (signing_pk,))
 
+    def _log_member_keys(self, user_id: str) -> Optional[tuple[bytes, bytes]]:
+        """The (signing, encryption) keys a trusted local team log names for ``user_id``."""
+        try:
+            state = self.team_state()
+            if state is None or not self.team_log_trusted(state):
+                return None
+        except RuntimeError:  # TeamLogMismatch, no log held: the server's word alone
+            return None
+        member = state.members.get(user_id)
+        if member is None:
+            return None
+        return bytes.fromhex(member.signing_pk), bytes.fromhex(member.encryption_pk)
+
     def _get_signing_pk(self, user_id: str) -> Optional[bytes]:
-        """Resolve and TOFU-check a user's current Ed25519 signing public key."""
+        """Resolve and TOFU-check a user's current Ed25519 signing public key.
+
+        For a member the trusted team log names, the log's keys are checked and
+        pinned, never a different answer of the server (review f474fc4 R18-M8)."""
         if user_id == self._user_id:
             return self._keypair.signing_pk
 
@@ -1070,6 +1086,14 @@ class SyncClient(
             if resp and resp.get("signing_pk") and resp.get("encryption_pk"):
                 signing_pk = bytes.fromhex(resp["signing_pk"])
                 encryption_pk = bytes.fromhex(resp["encryption_pk"])
+                logged = self._log_member_keys(user_id)
+                contradicted = logged is not None and logged != (signing_pk, encryption_pk)
+                if contradicted:
+                    logger.warning(
+                        "The server's keys for %s are not the ones the team log names; "
+                        "the log's are used", user_id,
+                    )
+                    signing_pk, encryption_pk = logged
                 fingerprint = hashlib.sha256(signing_pk + encryption_pk).hexdigest()
                 now_ms = int(time.time() * 1000)
 
@@ -1078,7 +1102,11 @@ class SyncClient(
                         bytes(existing["signing_pk"]) != signing_pk
                         or bytes(existing["encryption_pk"]) != encryption_pk
                     )
-                    if keys_changed:
+                    if keys_changed and logged is not None:
+                        # Review f474fc4 R18-M8: the trusted log vouches for these keys;
+                        # the pin was the server's word (first use during a lie).
+                        logger.warning("Pinned keys of %s replaced by the team log's", user_id)
+                    elif keys_changed:
                         warning = {
                             "user_id": user_id,
                             "old_fingerprint": existing["fingerprint"],
@@ -1127,10 +1155,13 @@ class SyncClient(
                         last_verified,
                     ),
                 )
-                self._signing_key_rings[user_id] = self._key_ring_from_response(
-                    user_id, signing_pk, encryption_pk, resp
-                )
-                self._remember_retired_keys(user_id, resp)
+                if contradicted:
+                    self._signing_key_rings[user_id] = (signing_pk,)
+                else:
+                    self._signing_key_rings[user_id] = self._key_ring_from_response(
+                        user_id, signing_pk, encryption_pk, resp
+                    )
+                    self._remember_retired_keys(user_id, resp)
                 self._tofu_checked_user_ids.add(user_id)
                 return signing_pk
         except TofuKeyChangeError:
