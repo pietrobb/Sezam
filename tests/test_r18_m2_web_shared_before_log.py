@@ -50,6 +50,39 @@ def test_member_and_admin_are_told_their_folders_wait_for_the_team_log(
     assert shown["noTeamLog"] == ["team.no_log_admin"], shown["noTeamLog"]
 
 
+def test_the_way_out_the_web_names_works(
+    before_s6, team, server, tmp_path, monkeypatch  # noqa: F811
+):
+    """What the banner says, done: the admin starts the log on the desktop
+    (Team → Start Team Log runs found_team_log), the member confirms the
+    founder in this browser and syncs; the folder is there, no banner left."""
+    from sezam.vault.team_migration import found_team_log
+
+    url, _db = server
+    _db, admin, admin_client, bob, bob_client = team
+    ops = _ops(admin)
+    admin.create_entry(ops, "db", [{"key": "password", "value": "s3cret", "sensitive": True}])
+    admin_client.push()
+    legacy_grant(admin, admin_client, bob.db.get_meta("user_id"), ops, "read")
+    monkeypatch.undo()  # the server is upgraded
+
+    bob_fp = bob.keypair.fingerprint
+    found_team_log(admin, admin_client, lambda _user, fp: fp == bob_fp, confirm_plan=lambda _plan: True)
+    assert _login(url, tmp_path, "admin")["noTeamLog"] == []
+
+    tab = WebTab(url, tmp_path / "bob-after.log")
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        assert tab.do("founder", open=True, fingerprint=admin.keypair.fingerprint)["error"] is None
+        out = tab.do("refresh")
+        assert out["error"] is None, out
+        assert ops in {n["id"] for n in out["view"]["nodes"]}
+        assert [e["password"] for e in out["view"]["entries"] if e["parent_ref"] == ops] == ["s3cret"]
+        assert out["view"]["noTeamLog"] == []
+    finally:
+        tab.kill()
+
+
 def test_the_texts_name_the_way_out_and_not_the_invitation():
     i18n = (ROOT / "web" / "static" / "js" / "i18n.js").read_text(encoding="utf-8")
     for key in ("team.no_log_admin", "team.no_log_held", "team.log_required"):
