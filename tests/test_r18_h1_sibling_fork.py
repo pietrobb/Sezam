@@ -32,7 +32,7 @@ def _step(m, name, *args):
                 rule(m)
 
 
-def _machine(loopback_server, monkeypatch):
+def _machine(loopback_server, monkeypatch, sibling_writes=True):
     monkeypatch.setattr(smm, "coverage_event", lambda _n: None)
     TeamLogMachine.server = loopback_server
     m = TeamLogMachine()
@@ -47,9 +47,10 @@ def _machine(loopback_server, monkeypatch):
     _step(m, "push", D(device="A"), None)
     _step(m, "member_sync", D(member=member))  # the member saw the grant
     _step(m, "server_restore")
-    _step(m, "pull", D(device="B"), None)
-    _step(m, "invite_member", D(device="B"))
-    _step(m, "push", D(device="B"), None)
+    if sibling_writes:
+        _step(m, "pull", D(device="B"), None)
+        _step(m, "invite_member", D(device="B"))
+        _step(m, "push", D(device="B"), None)
     return m, member, folder
 
 
@@ -58,6 +59,20 @@ def test_the_admin_follows_the_restored_log_and_the_member_gets_the_grant(loopba
     dev = m.devices["A"]
     assert dev.client.team_log_refusal() is None
     _step(m, "push", D(device="A"), None)
+    _step(m, "member_sync", D(member=member))
+    assert "waits" not in m.log[-1], m.log[-1]
+    _step(m, "settle", D(**{"keep (n-th conflict)": ["local"] * 8}))
+    m.teardown()
+
+
+def test_after_a_restore_nobody_wrote_on_the_admin_makes_the_lost_grant_again(loopback_server, monkeypatch):
+    """probe_sibling_fork 'appoint': the restored log has no new record from B."""
+    m, member, _folder = _machine(loopback_server, monkeypatch, sibling_writes=False)
+    dev = m.devices["A"]
+    for _ in range(2):
+        _step(m, "pull", D(device="A"), None)
+        _step(m, "push", D(device="A"), None)
+    assert dev.client.team_log_refusal() is None
     _step(m, "member_sync", D(member=member))
     assert "waits" not in m.log[-1], m.log[-1]
     _step(m, "settle", D(**{"keep (n-th conflict)": ["local"] * 8}))
