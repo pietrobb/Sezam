@@ -13,7 +13,7 @@ import copy
 
 from sezam import cli
 from sezam.crypto.envelope_crypto import compute_fingerprint
-from sezam.vault import revocation
+from sezam.vault import pending_states, revocation
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -53,7 +53,8 @@ def test_a_member_with_only_a_phone_rejoins_after_the_restore(server, tmp_path, 
         # The admin's device puts the team log and its own objects back.
         client.pull()
         client.full_resync(confirmed=True)
-        assert [c["error"] for c in client.push()["conflicts"]] == ["unknown target user"]
+        assert client.push()["conflicts"] == []  # R18-M7: it waits for bob's rejoin
+        assert set(pending_states.envelopes_waiting_for_rejoin(admin.db).values()) == {bob_id}
 
     def admin_sync():
         # The admin's next sync sends bob's envelope the server refused

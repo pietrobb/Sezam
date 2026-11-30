@@ -475,6 +475,17 @@ REFUSED_WRITES_META = "writes_refused_last_push"
 # Review f474fc4 R18-H3: folders deleted elsewhere that hold unsent work here
 # but whose key this device cannot open (sync_state._revive_folders_of_unsent).
 UNOPENED_DELETED_FOLDERS_META = "unopened_deleted_folders"
+# Review f474fc4 R18-M7: envelope id -> member id, queued envelopes the server
+# refused as 'unknown target user' (a reseeded server before the member's
+# rejoin); sync_push._envelopes_for_unknown_accounts keeps it.
+ENVELOPES_WAITING_FOR_REJOIN_META = "envelopes_waiting_for_rejoin"
+
+
+def envelopes_waiting_for_rejoin(db) -> dict[str, str]:
+    return {
+        i: u for i, u in (db.get_meta_json(ENVELOPES_WAITING_FOR_REJOIN_META) or {}).items()
+        if outbox.is_pending(db, outbox.ENVELOPE, i)
+    }
 
 
 def note_refused_writes(db, sent: dict, conflicts: list[dict], accepted) -> None:
@@ -735,9 +746,20 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "this device only (back it up with 'sezam export').",
                 None,
             ))
+        waiting = envelopes_waiting_for_rejoin(db)
+        if waiting:
+            states.append(PendingState(
+                "envelopes_wait_for_rejoin",
+                f"{len(waiting)} access grant(s) wait: the server has no account yet for "
+                + ", ".join(sorted(set(waiting.values())))
+                + " (it lost its database and was reseeded).",
+                "Each of them runs 'sezam server rejoin' on their device; the next "
+                "'sezam push' after that sends the grants.",
+                "'sezam revoke USER_ID' for a member who will not come back.",
+            ))
         dirty = db.fetchone(
             "SELECT COUNT(*) AS n FROM outbox WHERE kind = 'write'"
-        )["n"] - len(refused) + unsent_envelope_count(db)
+        )["n"] - len(refused) + unsent_envelope_count(db) - len(waiting)
         if dirty:
             states.append(PendingState(
                 "unpushed",

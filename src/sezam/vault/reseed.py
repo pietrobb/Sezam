@@ -193,8 +193,10 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     conflicts = [c for c in result.get("conflicts") or [] if c.get("error") != "admin only"
                  and not (c.get("error") == INVALID_PERSONAL_DEK and c.get("id") in refused)
                  and not (c.get("error") == SEALED_WITH_REFUSED_KEY and refused)]
-    waiting = _waiting_for_rejoin(client, db, conflicts)
-    conflicts = [c for c in conflicts if c.get("id") not in waiting]
+    # Review 10 section 6: the admin's envelopes for a member the emptied
+    # server has no account for yet wait for that member's own 'sezam server
+    # rejoin'; the push keeps them queued and out of its conflicts (R18-M7).
+    waiting = pending_states.envelopes_waiting_for_rejoin(db)
     if conflicts:
         # Stays journalled: the next run pushes what is still dirty.
         return {
@@ -207,27 +209,6 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     pending_states.clear_reseed_state(db)
     return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed,
             "waiting_for_rejoin": sorted(set(waiting.values()))}
-
-
-def _waiting_for_rejoin(client: SyncClient, db, conflicts: list[dict]) -> dict[str, str]:
-    """Envelope id -> member id: the admin's envelopes for a member the team
-    log names, refused because the emptied server has no account for them yet.
-
-    Review 10 section 6 (state machine): only that member's own 'sezam server
-    rejoin' brings the account back, so a reseed that called them conflicts
-    never finished and 'run reseed again' met them again. The envelope stays
-    queued and goes with the first push after the rejoin.
-    """
-    ids = [c["id"] for c in conflicts if c.get("error") == "unknown target user" and c.get("id")]
-    state = client.team_state() if ids else None
-    if state is None:
-        return {}
-    marks = ",".join("?" * len(ids))
-    rows = db.fetchall(f"SELECT id, user_id FROM access_envelopes WHERE id IN ({marks})", tuple(ids))
-    return {
-        row["id"]: row["user_id"] for row in rows
-        if (member := state.members.get(row["user_id"])) is not None and member.active
-    }
 
 
 def _bootstrap(vault: Vault, client: SyncClient, server_url: str,

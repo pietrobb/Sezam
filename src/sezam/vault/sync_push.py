@@ -947,6 +947,7 @@ class PushMixin:
                     conflict.get("code") in (REVOKED_ENVELOPE, TEAM_LOG_ENVELOPE)
                 ):
                     outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
+            resp = self._envelopes_for_unknown_accounts(sent, resp, accepted_ids)
             personal_roots_refused(self._db, self._dek_mgr, resp.get("conflicts", []), list(accepted_ids))
             pending_states.note_refused_writes(self._db, sent, resp.get("conflicts", []), set(accepted_ids))
 
@@ -1003,6 +1004,42 @@ class PushMixin:
         if landed_journal:
             self._restore_org_recovery_blob(landed_journal, key_epoch)
         return resp
+
+    def _envelopes_for_unknown_accounts(self, sent: dict, resp: dict, accepted_ids) -> dict:
+        """``resp`` without the envelopes refused as 'unknown target user'.
+
+        Review f474fc4 R18-M7 (deep case 2): after a reseed the emptied server
+        has no account for a member until the member's own 'sezam server
+        rejoin'; the envelope was a conflict on every push of every admin
+        device and 'status' said the next push sends it. For a member the
+        log names (or with no log) it stays queued, goes with the first push
+        after the rejoin and 'status' names who it waits for
+        (ENVELOPES_WAITING_FOR_REJOIN_META); for an account the log does not
+        name as a member it can never land and stays local, as a refused one.
+        """
+        team = self.team_state()
+        before = self._db.get_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META) or {}
+        waiting = {i: u for i, u in before.items() if i not in accepted_ids}
+        unknown = set()
+        for conflict in resp.get("conflicts", []):
+            obj = sent.get(conflict.get("id"))
+            if not obj or obj["object_type"] != "envelope" or conflict.get("error") != "unknown target user":
+                continue
+            row = self._db.fetchone("SELECT user_id FROM access_envelopes WHERE id = ?", (obj["id"],))
+            member = team.members.get(row["user_id"]) if team is not None and row else None
+            unknown.add(obj["id"])
+            if team is None or (member is not None and member.active):
+                waiting[obj["id"]] = row["user_id"] if row else ""
+            else:
+                logger.warning("Envelope %s is for an account the team log does not name: kept local", obj["id"])
+                outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
+                waiting.pop(obj["id"], None)
+        waiting = {i: u for i, u in waiting.items() if outbox.is_pending(self._db, outbox.ENVELOPE, i)}
+        if waiting != before:
+            self._db.set_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META, waiting)
+        if not unknown:
+            return resp
+        return {**resp, "conflicts": [c for c in resp.get("conflicts", []) if c.get("id") not in unknown]}
 
     def _moot_envelope_tombstones(self, refused: list[dict], pending_rekey: Optional[dict]) -> set[str]:
         """The ids of ``refused`` when each is the re-key's withdrawal of an

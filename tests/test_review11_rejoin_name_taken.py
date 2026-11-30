@@ -14,7 +14,7 @@ import pytest
 
 from sezam import cli
 from sezam.crypto.envelope_crypto import compute_fingerprint
-from sezam.vault import revocation
+from sezam.vault import pending_states, revocation
 from sezam.vault.reseed import ReseedError, rejoin_server
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault
@@ -107,7 +107,8 @@ def test_a_phone_member_whose_name_was_taken_rejoins_under_another(server, tmp_p
         _forget_server_cache()
         client.pull()
         client.full_resync(confirmed=True)
-        assert [c["error"] for c in client.push()["conflicts"]] == ["unknown target user"]
+        assert client.push()["conflicts"] == []  # R18-M7: it waits for bob's rejoin
+        assert set(pending_states.envelopes_waiting_for_rejoin(admin.db).values()) == {bob_id}
         taken_by["id"] = _someone_registers_as_bob(url, client, tmp_path, monkeypatch)
 
     def admin_sync():
