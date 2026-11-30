@@ -1731,6 +1731,73 @@ class SyncMachine(RuleBasedStateMachine):
                 f"{device}: withheld {kind} relabelled DEK {dek_id} {old} -> {new}\n" + self._trace())
         self._observe(device)
 
+    def server_refuses_one_write(self, data):
+        """Review f474fc4 R18 (#512): one bad item does not hold up the whole
+        sync. Two new entries go out in one push; the server refuses one of
+        them (a per-object error, no version conflict) and takes the rest.
+        The push must not raise, what the server took leaves the queue, the
+        refused one stays queued, and the next settle (an honest server)
+        sends it with no other way out.
+
+        A step for scripted runs and saved programs, not a random rule: a
+        new rule changes which rules the saved seeds (property_seeds.txt)
+        draw, so they stop fitting or replay another path unnoticed."""
+        device = self._device(data)
+        folder = self._pick(data, self._folders(device), "folder")
+        if folder is None:
+            return
+        dev = self.devices[device]
+        before = _dirty_ids(dev.vault)
+        for name in (self._token("E"), self._token("E")):
+            self._local(device, f"create entry {name} in {folder}", lambda v, n=name: v.create_entry(
+                folder, n, [{"key": "password", "value": n, "sensitive": True}]
+            ))
+        new = sorted(_dirty_ids(dev.vault) - before)
+        if len(new) < 2:
+            return
+        target = new[0]
+        seen: dict = {}
+
+        def refusing(real, method, path, *args, **kwargs):
+            body = args[0] if args else None
+            if seen or method != "POST" or path != "/api/sync" or not isinstance(body, dict) \
+                    or body.get("atomic_batch") or target not in {o.get("id") for o in body.get("objects") or []}:
+                return real(method, path, *args, **kwargs)
+            body = {**body, "objects": [o for o in body["objects"] if o.get("id") != target]}
+            resp = real(method, path, body, *args[1:], **kwargs)
+            seen["accepted"] = {a.get("id") if isinstance(a, dict) else a for a in (resp or {}).get("accepted") or []}
+            return {**(resp or {}), "conflicts": list((resp or {}).get("conflicts") or [])
+                    + [{"id": target, "error": "refused by the server (injected)"}]}
+
+        # The client the push's own command uses (A keeps one, B makes a new one).
+        command = self._command
+        wrapped: list = []
+
+        def refusing_command(name):
+            d = command(name)
+            if name == device and d.client not in [c for c, _ in wrapped]:
+                own = d.client._request
+                wrapped.append((d.client, own))
+                d.client._request = lambda m, p, *a, **kw: refusing(own, m, p, *a, **kw)
+            return d
+        self._command = refusing_command
+        try:
+            self._push(device)
+        finally:
+            del self._command
+            for client, own in wrapped:
+                client._request = own
+        if not seen:
+            self.log.append(f"server: {device}'s push did not send {target}; nothing refused")
+            return
+        self.log.append(f"server: refused {target} from {device}'s push, took {len(seen['accepted'])}")
+        assert outbox.has(dev.vault.db, outbox.WRITE, target), (
+            f"{device}: the write the server refused left the queue\n" + self._trace())
+        stuck = (seen["accepted"] & set(new)) & _dirty_ids(dev.vault)
+        assert not stuck, f"{device}: {sorted(stuck)} went out but stay queued\n" + self._trace()
+        if seen["accepted"] & set(new):
+            coverage_event("one write refused, the rest of the push went out")
+
     @precondition(lambda self: not self.made_up)
     @rule(data=st.data())
     def server_makes_up_a_member(self, data):
