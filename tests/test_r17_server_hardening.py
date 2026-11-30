@@ -22,9 +22,9 @@ from server.app.config import ServerConfig
 
 @pytest.mark.parametrize("secret", ["x", "short-secret", "y" * 31, "\u00e9" * 15])
 def test_a_short_hmac_secret_stops_the_server(secret):
-    with patch.dict(os.environ, {"SEZAM_HMAC_SECRET": secret}):
-        with pytest.raises(ValueError, match="at least 32 bytes"):
-            ServerConfig.from_env()
+    # R18-L4: on a new installation; one with accounts warns (test_r18_l4_*).
+    with pytest.raises(ValueError, match="at least 32 bytes"):
+        config.require_hmac_secret(ServerConfig(hmac_server_secret=secret), has_accounts=False)
 
 
 def test_a_long_enough_secret_starts_it():

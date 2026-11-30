@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from .auth import OUTDATED_CLIENT_SIGNATURE, OutdatedClientSignature
-from .config import JWTKeyManager, ServerConfig
+from .config import JWTKeyManager, ServerConfig, require_hmac_secret
 from .database import Database
 from .dependencies import get_db, set_globals
 from .errors import ApiError
@@ -355,6 +355,10 @@ async def lifespan(app: FastAPI):
 
     await db.connect()
     await db.create_schema()
+    async with db.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM users LIMIT 1")
+            require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
     jwt_mgr.bind_database(db.instance_id)
     set_globals(config, db, jwt_mgr)
 

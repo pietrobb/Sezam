@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -20,6 +21,27 @@ MIN_TOMBSTONE_GC_DAYS = 7
 # Review 10 section 5: the HMAC hashes client IPs and derives the fake salts of
 # unknown usernames; a short key can be brute-forced from them.
 MIN_HMAC_SECRET_BYTES = 32
+
+logger = logging.getLogger(__name__)
+
+
+def require_hmac_secret(config: "ServerConfig", has_accounts: bool) -> None:
+    """Review f474fc4 R18-L4: a new installation needs a secret of at least
+    MIN_HMAC_SECRET_BYTES. A server that already has accounts keeps starting
+    with a shorter one (it ran with it before that minimum), with a warning:
+    replacing it is the operator's step, because it is not free."""
+    if len(config.hmac_server_secret.encode("utf-8")) >= MIN_HMAC_SECRET_BYTES:
+        return
+    if not has_accounts:
+        raise ValueError(f"SEZAM_HMAC_SECRET must be at least {MIN_HMAC_SECRET_BYTES} bytes")
+    logger.warning(
+        "SEZAM_HMAC_SECRET is shorter than %d bytes: the client address hashes and the fake "
+        "salts of unknown names can be brute-forced. Replace it with a random value of at "
+        "least %d bytes (e.g. 'openssl rand -hex 32') and restart. Replacing it voids pending "
+        "challenges, the owners' trusted networks and the address limits, and changes the "
+        "fake salts of unknown names.",
+        MIN_HMAC_SECRET_BYTES, MIN_HMAC_SECRET_BYTES,
+    )
 
 
 @dataclass
@@ -105,8 +127,8 @@ class ServerConfig:
         hmac_server_secret = os.getenv("SEZAM_HMAC_SECRET", "").strip()
         if not hmac_server_secret:
             raise ValueError("SEZAM_HMAC_SECRET must be set and non-empty")
-        if len(hmac_server_secret.encode("utf-8")) < MIN_HMAC_SECRET_BYTES:
-            raise ValueError(f"SEZAM_HMAC_SECRET must be at least {MIN_HMAC_SECRET_BYTES} bytes")
+        # Its length is checked at startup, once the database says whether
+        # this is a new installation (require_hmac_secret).
         from .auth import legacy_bare_signature_until
 
         legacy_bare_signature_until()  # a malformed date fails at startup
