@@ -15,6 +15,11 @@ client: src/sezam/teamlog.py, web/static/js/teamlog.js, mobile team_log.dart):
   here (also next to every lost change made again), or a key change
   of this account there that was not lost here and names keys the device
   does not hold: refused;
+* refused only by role changes or members added that the user may confirm
+  another device of the account made (review f474fc4 R18-H1: a server
+  restored from a backup, the admin's other device went on there):
+  ``confirm`` names their seqs; with their hashes in ``confirmed`` it
+  follows (a withdrawn record or keys not held stay refused);
 * a lost change of another account that is not on the server's side: refused
   (its device makes it again there; until then nothing this device saw is
   dropped);
@@ -73,10 +78,14 @@ def _hash(record: dict) -> str:
 def build_cases() -> list[dict]:
     cases = []
 
-    def case(name, lost, theirs, *, user=A, held=A, withdrawn=(), refusal=None, missing=(), remade=(),
-             abandoned=()):
+    def case(name, lost, theirs, *, user=A, held=A, withdrawn=(), confirmed=(), refusal=None, missing=(),
+             remade=(), abandoned=(), confirm=()):
         expect = {"refusal": refusal, "missing": list(missing)}
-        if refusal is None:
+        if refusal is not None:
+            # R18-H1: the seqs of the server's records of this account the
+            # user may confirm another of its devices made (then it follows).
+            expect["confirm"] = list(confirm)
+        else:
             # R16-M5: each missing change as the device makes it again on the
             # server's head ([kind, data]), or the code it is refused with.
             expect["remade"] = remade if isinstance(remade, str) else [list(c) for c in remade]
@@ -88,6 +97,7 @@ def build_cases() -> list[dict]:
             "user_id": None if user is None else user.uid,
             "held_keys": None if held is None else [held.spk, held.epk],
             "withdrawn": list(withdrawn),
+            "confirmed": list(confirmed),
             "lost": lost,
             "theirs": theirs,
             "expect": expect,
@@ -103,8 +113,10 @@ def build_cases() -> list[dict]:
     handed = _from(_handover(_base()))
     # The reviewer's take-over: the admin sent a hand-over to Bob, the server
     # refused it and kept it; the admin removed Bob; the server served the hand-over.
+    # Only the user tells it from a hand-over the admin's other device made
+    # (R18-H1): both records are offered to confirm.
     case("handover_the_server_kept", removal, handed,
-         refusal="its record 3 changes a role this device did not lose")
+         refusal="its record 3 changes a role this device did not lose", confirm=[3, 4])
     case("withdrawn_record", removal, handed, withdrawn=[_hash(handed[0])],
          refusal="its record 3 is one this device withdrew")
     case("withdrawn_removal", _from(_base().key(F1, 0, K[1], None)), removal, withdrawn=[_hash(removal[0])],
@@ -148,7 +160,7 @@ def build_cases() -> list[dict]:
     # out to the member again (a desktop's waiting one: the pull drops it).
     case("own_fork_access_of_a_member_removed_and_added_back_since", own,
          _from(_other(_base()).key(F1, 0, K[1], None).remove(B).member(B)),
-         refusal="its record 6 adds a member this device did not lose")
+         refusal="its record 6 adds a member this device did not lose", confirm=[6])
     # Capability finding 505: the device followed the shorter copy, withdrew
     # its records 3 and 4, and set their changes aside (the server refused
     # them made again); a server that serves the originals again is refused.
@@ -168,9 +180,9 @@ def build_cases() -> list[dict]:
     def again() -> Log:
         return _other(_base()).key(F1, 0, K[1], None).access(F1, B, "write")
     case("own_fork_again_and_a_handover", own, _from(_handover(again())),
-         refusal="its record 6 changes a role this device did not lose")
+         refusal="its record 6 changes a role this device did not lose", confirm=[6, 7])
     case("own_fork_again_and_a_member_added", own, _from(again().member(D)),
-         refusal="its record 6 adds a member this device did not lose")
+         refusal="its record 6 adds a member this device did not lose", confirm=[6])
     case("own_fork_again_and_a_rotation", own, _from(again().rotate(A, E)),
          refusal="its record 6 names keys this device does not hold")
     # A member's device (R16-H1, honest server): what it saw is on the
@@ -182,6 +194,30 @@ def build_cases() -> list[dict]:
     case("member_sees_another_accounts_role_change", own,
          _from(_handover(_base().key(F1, 0, K[1], None).access(F1, B, "write"), to=C)), user=B, held=B)
     case("no_account", own, _from(_other(_base())), user=None, held=None,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review f474fc4 R18-H1: the server was restored from an honest backup;
+    # this device's grant was lost, and the admin's other device added a
+    # member on the restored log. Refused until the user confirms the
+    # member.add is the other device's; then followed, the grant made again.
+    sibling = _from(_base().member(D))
+    case("sibling_added_a_member_after_a_restore", own, sibling,
+         refusal="its record 3 adds a member this device did not lose", confirm=[3])
+    case("sibling_member_confirmed", own, sibling, confirmed=[_hash(sibling[0])], missing=[3, 4],
+         remade=[key_f1, access_b], abandoned=[3, 4])
+    case("sibling_handover_confirmed_in_part", removal, handed, confirmed=[_hash(handed[0])],
+         refusal="its record 4 changes a role this device did not lose", confirm=[4])
+    two = _from(_base().member(D).member(E))
+    case("sibling_two_members_one_confirmed", own, two, confirmed=[_hash(two[0])],
+         refusal="its record 4 adds a member this device did not lose", confirm=[4])
+    # A confirmation never brings back a record this device withdrew, nor
+    # keys it does not hold.
+    case("confirmed_but_withdrawn", removal, handed, withdrawn=[_hash(handed[1])],
+         confirmed=[_hash(r) for r in handed], refusal="its record 4 is one this device withdrew")
+    case("confirmed_member_next_to_keys_nobody_holds", own, _from(_base().member(D).rotate(A, E)),
+         confirmed=[_hash(_from(_base().member(D))[0])], refusal="its record 4 names keys this device does not hold")
+    # Nothing to confirm where the rest refuses anyway: a lost change of
+    # another account the server's side does not hold.
+    case("member_device_nothing_to_confirm", own, sibling, user=B, held=B,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     return cases
 

@@ -49,6 +49,7 @@ void main() {
       c['user_id'] as String?,
       held,
       {for (final h in c['withdrawn'] as List) h as String},
+      {for (final h in c['confirmed'] as List) h as String},
     );
     if (split['fork'] == null) return split;
     final fork = split['fork'] as int;

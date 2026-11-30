@@ -36,6 +36,7 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     IDENTITY_CONTINUATION_META,
     _CONTINUATION_AAD,
     FETCH_PAGES,
+    FORK_CONFIRM_HINT,
     TEAM_LOG_APPEND_MAX,
     MISMATCH_CAUSES,
     RISK_MARKER,
@@ -411,11 +412,15 @@ class TeamLogMixin:
         except TeamLogMismatch as exc:
             if local is None or not sync_core.call("team_log_fork_follows", cause=exc.cause):
                 raise
+            self._fork_confirm = []
             adopted, reason = team_log_fork.follow_fork(self, local, server_head)
             if adopted is None:
                 if reason:
-                    raise TeamLogMismatch(f"{exc} It forks from this device's copy and is not followed: "
-                                          f"{reason}.", exc.cause) from exc
+                    confirm = self._fork_confirm
+                    refusal = TeamLogMismatch(f"{exc} It forks from this device's copy and is not followed: "
+                                              f"{reason}." + (FORK_CONFIRM_HINT if confirm else ""), exc.cause)
+                    refusal.confirm = confirm
+                    raise refusal from exc
                 raise
             return adopted
 

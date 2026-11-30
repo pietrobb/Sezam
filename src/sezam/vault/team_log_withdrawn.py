@@ -23,10 +23,23 @@ from .. import teamlog
 
 SENT_META = "team_log_sent"  # hash -> [seq, prev, type]
 WITHDRAWN_META = "team_log_withdrawn"
+# Review f474fc4 R18-H1: records of this account the user confirmed another
+# of its devices made ('sezam team-log follow-fork'): a fork that brings them
+# is followed. A withdrawn record stays withdrawn.
+CONFIRMED_META = "team_log_confirmed_own"
 
 
 def withdrawn(db) -> frozenset[str]:
     return frozenset(db.get_meta_json(WITHDRAWN_META) or [])
+
+
+def confirmed(db) -> frozenset[str]:
+    return frozenset(db.get_meta_json(CONFIRMED_META) or [])
+
+
+def confirm(db, hashes) -> None:
+    """The user confirmed another device of this account made ``hashes``."""
+    db.set_meta_json(CONFIRMED_META, sorted(confirmed(db) | set(hashes)))
 
 
 def _load(db) -> tuple[dict, set]:

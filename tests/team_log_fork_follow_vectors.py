@@ -39,7 +39,7 @@ REQUEUED_KINDS = frozenset({
 })
 
 
-def _followed(local, served, head, pins, user_id, held, withdrawn, old_signing_pk):
+def _followed(local, served, head, pins, user_id, held, withdrawn, old_signing_pk, confirmed=()):
     """team_log_fork.follow_fork on f399842, without the fetch and the store."""
     for pin in pins:
         if not (0 <= pin["seq"] < len(local)) or tl.record_hash(local[pin["seq"]]) not in pin["hashes"]:
@@ -49,12 +49,14 @@ def _followed(local, served, head, pins, user_id, held, withdrawn, old_signing_p
     if not fork:
         return {"stand": True}
     try:
-        reason, missing = tl.fork_refusal(local[fork:], served[fork:], user_id,
-                                          None if held is None else tuple(held), set(withdrawn))
+        reason, missing, confirm = tl.fork_refusal(local[fork:], served[fork:], user_id,
+                                                   None if held is None else tuple(held), set(withdrawn),
+                                                   set(confirmed))
     except tl.TeamLogError:
         return {"stand": True}
     if reason:
-        return {"refusal": reason}
+        # R18-H1: what the user may confirm another device of the account made.
+        return {"refusal": reason, "confirm": confirm} if confirm else {"refusal": reason}
     lost = [tl.parse_body(r["body"]) for r in local[fork:]]
     bodies = [body for body in lost if body["seq"] in missing]
     links = [body for body in bodies if body["type"] == "member.keys"]
@@ -88,17 +90,17 @@ def build_cases() -> list[dict]:
     cases = []
 
     def case(name, local: Log, served: Log, *, head=None, pins=(), user=A, held=A, withdrawn=(), old=None,
-             served_records=None):
+             served_records=None, confirmed=()):
         records = served.records if served_records is None else served_records
         head = _head(served) if head is None else head
         inputs = {
             "local": local.records, "served": records, "head": head, "pins": list(pins),
             "user_id": None if user is None else user.uid,
             "held_keys": None if held is None else [held.spk, held.epk],
-            "withdrawn": list(withdrawn), "old_signing_pk": old,
+            "withdrawn": list(withdrawn), "confirmed": list(confirmed), "old_signing_pk": old,
         }
         expect = _followed(local.records, records, head, inputs["pins"], inputs["user_id"],
-                           inputs["held_keys"], inputs["withdrawn"], old)
+                           inputs["held_keys"], inputs["withdrawn"], old, inputs["confirmed"])
         cases.append({"name": name, **inputs, "expect": expect})
 
     own = _base().key(F1, 0, K[1], None).access(F1, B, "write")
@@ -134,6 +136,11 @@ def build_cases() -> list[dict]:
     case("own_rotation_keys_not_held", rotated, shorter, held=D, old=A.spk)
     case("own_rotation_and_a_change", _base().rotate(A, E).key(F1, 0, K[1], None), shorter, held=E, old=A.spk)
     case("two_own_rotations", _rotate_again(_base().rotate(A, E), E, D), shorter, held=D, old=A.spk)
+    # Review f474fc4 R18-H1: an honest restore, then the admin's other device
+    # added a member on the restored log; followed once the user confirms it.
+    sibling = _base().member(D)
+    case("sibling_added_a_member_after_a_restore", own, sibling)
+    case("sibling_member_confirmed", own, sibling, confirmed=[tl.record_hash(sibling.records[3])])
     return cases
 
 

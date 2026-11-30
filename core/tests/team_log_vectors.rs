@@ -125,11 +125,22 @@ fn every_fork_case_gives_its_hand_written_answer() {
             json!({
                 "lost": case["lost"], "theirs": case["theirs"], "user_id": case["user_id"],
                 "held_keys": case["held_keys"], "withdrawn": case["withdrawn"],
+                "confirmed": case["confirmed"],
             }),
         );
         let fork = &out["fork"];
         let expect = &case["expect"];
         assert_eq!(fork["refusal"], expect["refusal"], "{name}: {out}");
+        let confirm: Vec<Value> = fork
+            .get("confirm")
+            .and_then(Value::as_array)
+            .map(|c| c.iter().map(|r| r["seq"].clone()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            json!(confirm),
+            expect.get("confirm").cloned().unwrap_or(json!([])),
+            "{name}: confirm"
+        );
         if let Some(missing) = expect.get("missing") {
             assert_eq!(&fork["missing"], missing, "{name}");
         }

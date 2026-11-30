@@ -50,10 +50,20 @@ void main() {
         c['user_id'] as String?,
         held?.cast<String>(),
         {for (final h in c['withdrawn'] as List) h as String},
+        {for (final h in c['confirmed'] as List) h as String},
       );
-      got[c['name'] as String] = [refusal, missing];
+      // Review f474fc4 R18-H1: what the user may confirm, by seq.
+      final confirm = TeamLog.forkConfirm(
+        recordsOf(c['lost']),
+        recordsOf(c['theirs']),
+        c['user_id'] as String?,
+        held?.cast<String>(),
+        {for (final h in c['withdrawn'] as List) h as String},
+        {for (final h in c['confirmed'] as List) h as String},
+      );
+      got[c['name'] as String] = [refusal, missing, [for (final r in confirm) r['seq']]];
       final expect_ = c['expect'] as Map;
-      want[c['name'] as String] = [expect_['refusal'], expect_['missing']];
+      want[c['name'] as String] = [expect_['refusal'], expect_['missing'], expect_['confirm'] ?? []];
     }
     expect(got, want);
   });

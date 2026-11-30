@@ -42,6 +42,7 @@ fn follow(case: &Value) -> Value {
         json!({
             "local": case["local"], "served": case["served"], "pins": case["pins"],
             "user_id": case["user_id"], "held_keys": case["held_keys"], "withdrawn": case["withdrawn"],
+            "confirmed": case["confirmed"],
         }),
     );
     let Some(fork) = split.get("fork").and_then(Value::as_u64) else {

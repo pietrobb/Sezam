@@ -448,26 +448,53 @@ class TeamLog {
   /// Review 18c300f R16-H1 (tests/vectors/team_log_fork.json): whether a
   /// device follows a server log that forks from its copy. (refusal,
   /// missing): a refusal null follows, missing are the seqs of this
-  /// account's lost changes not on the server's side.
+  /// account's lost changes not on the server's side. Review f474fc4
+  /// R18-H1: [confirmed] are the hashes of own records the user confirmed
+  /// another device of the account made; [forkConfirm] the ones a refusal
+  /// offers to confirm.
   static (String?, List<int>) forkRefusal(
     List<Map<String, dynamic>> lost,
     List<Map<String, dynamic>> theirs,
     String? userId,
     List<String>? heldKeys,
-    Set<String> withdrawn,
-  ) {
-    final out = _answer<Map>(
-      syncCore('team_log_fork', {
-        'lost': lost,
-        'theirs': theirs,
-        'user_id': userId,
-        'held_keys': heldKeys,
-        'withdrawn': withdrawn.toList()..sort(),
-      }),
-      'fork',
-    );
+    Set<String> withdrawn, [
+    Set<String> confirmed = const {},
+  ]) {
+    final out = _fork(lost, theirs, userId, heldKeys, withdrawn, confirmed);
     return (out['refusal'] as String?, List<int>.from(out['missing'] as List));
   }
+
+  /// R18-H1: the records ({hash, seq, type, data}) of this account a
+  /// refusal offers the user to confirm; empty when confirming changes nothing.
+  static List<Map> forkConfirm(
+    List<Map<String, dynamic>> lost,
+    List<Map<String, dynamic>> theirs,
+    String? userId,
+    List<String>? heldKeys,
+    Set<String> withdrawn, [
+    Set<String> confirmed = const {},
+  ]) => List<Map>.from(
+    (_fork(lost, theirs, userId, heldKeys, withdrawn, confirmed)['confirm'] ?? const []) as List,
+  );
+
+  static Map _fork(
+    List<Map<String, dynamic>> lost,
+    List<Map<String, dynamic>> theirs,
+    String? userId,
+    List<String>? heldKeys,
+    Set<String> withdrawn,
+    Set<String> confirmed,
+  ) => _answer<Map>(
+    syncCore('team_log_fork', {
+      'lost': lost,
+      'theirs': theirs,
+      'user_id': userId,
+      'held_keys': heldKeys,
+      'withdrawn': withdrawn.toList()..sort(),
+      'confirmed': confirmed.toList()..sort(),
+    }),
+    'fork',
+  );
 
   /// The hashes of this account's lost records a device goes on without
   /// when it follows a fork (capability finding 505).
@@ -487,16 +514,17 @@ class TeamLog {
       syncCore('team_log_fork_follows', {'cause': cause}) as bool;
 
   /// U7d (tests/vectors/team_log_fork_follow.json): where a server log forks
-  /// from [local] and whether it is followed: {stand}, {refusal} or
-  /// {fork, missing, relink}.
+  /// from [local] and whether it is followed: {stand}, {refusal, confirm?}
+  /// or {fork, missing, relink}.
   static Map forkSplit(
     List<Map<String, dynamic>> local,
     List<Map<String, dynamic>> served,
     List<Map<String, Object?>> pins,
     String? userId,
     List<String>? heldKeys,
-    Set<String> withdrawn,
-  ) =>
+    Set<String> withdrawn, [
+    Set<String> confirmed = const {},
+  ]) =>
       syncCore('team_log_fork_split', {
             'local': local,
             'served': served,
@@ -504,6 +532,7 @@ class TeamLog {
             'user_id': userId,
             'held_keys': heldKeys,
             'withdrawn': withdrawn.toList()..sort(),
+            'confirmed': confirmed.toList()..sort(),
           })
           as Map;
 
