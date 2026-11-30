@@ -165,6 +165,14 @@ MUTANTS = (
         "R17 #501: a pulled withdrawal keeps the account's key while its own unsent items need it",
     ),
     Mutant(
+        "R16", "revert", "src/sezam/vault/sync_client.py",
+        "            if log_keys is not None or self._server_lost_own_rotation(server_keypair, vault.keypair):\n",
+        "            if log_keys is not None:\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_reseed_by_a_device_behind_a_rotation",),
+        "capability run 277 (#513): the takeover sends a rotation the server lost again, "
+        "or the devices waiting for it wait for good",
+    ),
+    Mutant(
         "B5", "branch", "server/app/authority.py",
         "    if state is not None and state.members:\n        from .team_log import core\n",
         "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",

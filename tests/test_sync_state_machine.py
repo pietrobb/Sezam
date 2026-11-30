@@ -1148,7 +1148,7 @@ class SyncMachine(RuleBasedStateMachine):
         try:
             self._call(device, "full_resync", confirmed=True)
         except REFUSALS as exc:
-            if lie is None and self._waits_for_lost_log(device, exc):
+            if lie is None and (self._waits_for_sibling_rotation(device, exc) or self._waits_for_lost_log(device, exc)):
                 return None
             if lie is None:
                 self.log.append(f"{device}: full resync raised {type(exc).__name__}: {exc}")
@@ -3789,6 +3789,9 @@ class TeamLogMachine(SyncMachine):
         # (a restored server): they wait, fail-closed, until an admin device
         # puts the lost records back; a settle does not end while one waits.
         self.waiting: set[str] = set()
+        # Members whose 'sezam server rejoin' waits for the admin's rotation
+        # the log names (_rejoin); their next sync resumes it.
+        self.rejoin_due: set[str] = set()
         # Members whose confirm-founder was refused (the admin's shown key is
         # not in the log yet); they ask again before their next sync.
         self.unconfirmed: set[str] = set()
@@ -3836,6 +3839,12 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{self.members[user_id].name}: waits for the founder's key in the log")
                 self.waiting.add(user_id)
                 return
+        if user_id in self.rejoin_due:
+            # The way out its pending server_reseed names: run it again.
+            rejoined = self._rejoin(user_id)
+            if rejoined is None:
+                return
+            self.log.append(f"{self.members[user_id].name}: server rejoin resumed -> {rejoined['pushed']} pushed")
         try:
             super()._member_sync(user_id)
         except AssertionError as exc:
@@ -4347,7 +4356,7 @@ class TeamLogMachine(SyncMachine):
         they hold), and each member desktop the log names comes back ('sezam
         server rejoin'). The settle finds
         nothing a device held lost, nothing made up, one log everywhere."""
-        from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
+        from sezam.vault.reseed import ReseedError, reseed_server
 
         # The user types the account's current password, which the lost server
         # no longer names; a device still on an older one cannot rebuild the
@@ -4381,24 +4390,54 @@ class TeamLogMachine(SyncMachine):
         for user_id, member in sorted(self.members.items()):
             if member.vault is None:
                 continue
-            mine = set(self._member_snap(member))
             try:
-                rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+                rejoined = self._rejoin(user_id)
             except ReseedError as exc:
                 # The log names it no more (removed): nothing to rejoin.
                 assert user_id in self.revoked, (
                     f"{member.name}: the rejoin of a current member was refused: {exc}\n" + self._trace())
                 self.log.append(f"{member.name}: server rejoin refused, {exc}")
                 continue
-            coverage_event("member rejoins a reseeded server")
-            self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
+            if rejoined is not None:
+                coverage_event("member rejoins a reseeded server")
+                self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
+
+    def _rejoin(self, user_id: str) -> dict | None:
+        """'sezam server rejoin' on a member desktop; None while it waits.
+
+        #513 (stateful-deep 46519984300): A, behind B's identity rotation,
+        reseeded the lost server; the account signs in on the key the put-back
+        log retired until B sends its rotation again. The rejoin's push went
+        out, its closing pull refused A's objects (unverifiable, fail-closed,
+        as _member_sync waits). It stays pending ('server_reseed', resumed by
+        running it again): the member's next sync does that."""
+        from sezam.vault.reseed import ReseedError, rejoin_server
+
+        member = self.members[user_id]
+        mine = set(self._member_snap(member))
+        try:
+            rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+        except ReseedError:
+            raise
+        except RuntimeError as exc:
+            sibling = self._rotation_the_log_waits_for()
+            if sibling is None or not ("invalid signature" in str(exc) or "unverifiable signature" in str(exc)):
+                raise
+            coverage_event("a member's rejoin waits for an admin rotation the log names")
+            self.log.append(f"{member.name}: server rejoin waits for {sibling}'s identity rotation, {exc}")
+            self.rejoin_due.add(user_id)
+            self.waiting.add(user_id)
+            rejoined = None
+        else:
+            self.rejoin_due.discard(user_id)
             assert not rejoined["conflicts"], (
                 f"{member.name}: the rejoin met conflicts {rejoined['conflicts']}\n" + self._trace())
-            snap = self._learn(member.name, self._member_snap(member))
-            for obj in mine - _dirty_ids(member.vault):
-                if obj in snap:
-                    self._sent(member.name, obj)
-                    self.server_known[obj] = self._closure(obj, snap[obj], sent_only=True)
+        snap = self._learn(member.name, self._member_snap(member))
+        for obj in mine - _dirty_ids(member.vault):
+            if obj in snap:
+                self._sent(member.name, obj)
+                self.server_known[obj] = self._closure(obj, snap[obj], sent_only=True)
+        return rejoined
 
     @precondition(lambda self: self._server_log() and self._member_desktops())
     @rule(data=st.data(), chain=st.booleans(), unsent=st.booleans())
@@ -7148,6 +7187,31 @@ def test_sync_state_machine_new_admin_does_not_fold_a_folder_key_it_cannot_open(
             _Scripted(member=member, device="A"), chain=False, unsent=False)
         machine.track_member_keys()
         machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+def test_sync_state_machine_reseed_by_a_device_behind_a_rotation(loopback_server, monkeypatch):
+    """#513 (manual stateful-deep 46519984300 on 1e1ed63, SecondAdminMachine,
+    three counterexamples): B rotates the identity and pushes, the server is
+    lost, and A, which never pulled the rotation, reseeds it on the old key.
+    B's full resync puts the log back (it retires that key) and queues its
+    rotation again. Until B pushes it, the account signs in on a retired key:
+    C's full resync, A's push and m6's rejoin wait for B (fail-closed). A's
+    push was refused as 'Scoped JWT (key_retired)', with neither cause nor
+    way out; the server now says identity_key_retired there too. After B's
+    push every device takes the new key over and m6's rejoin resumes."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine.connect_another_device()
+        machine.rotate_identity(_Scripted(device="B"), None)
+        machine._push("B")
+        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+        machine._settle(lambda _obj: "server")
+        keys = {bytes(dev.vault.keypair.signing_pk) for dev in machine.devices.values()}
+        assert len(keys) == 1, machine._trace()
     finally:
         machine.teardown()
 
