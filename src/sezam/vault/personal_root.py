@@ -145,6 +145,73 @@ def fold_personal_tree_keys(db, dek_mgr) -> int:
     return len(rows)
 
 
+PREJOIN_ROOT_NAME = "Personal"
+
+
+def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
+    """Turn the root a vault filled before joining someone's organisation into
+    the member's personal root (review f474fc4 R18-H2).
+
+    The server takes no member's top-level folder that is not personal, nor a
+    member's key that names a folder: the root, its folders and their items
+    were refused on every push and stayed on one device. As a personal root
+    it is the member's alone, sealed with the root's own key; a folder below
+    it with a key of its own takes the root's (a personal tree has one key).
+    Inside the caller's transaction. Returns whether the root was turned.
+    """
+    row = db.fetchone(
+        "SELECT n.encrypted_meta, n.dek_id, n.version, d.scope, d.node_id FROM nodes n "
+        "JOIN deks d ON d.id = n.dek_id WHERE n.id = ? AND n.parent_id IS NULL AND n.is_deleted = 0",
+        (root_id,),
+    )
+    landed = db.get_meta_json("pushed_dek_versions") or {}
+    if (row is None or row["scope"] != "root" or row["node_id"] not in (None, root_id) or row["dek_id"] in landed
+            or dek_mgr.opened_by_envelope(row["dek_id"])):
+        return False
+    key_id = row["dek_id"]
+    key = dek_mgr.unlock_dek(key_id)
+    meta = NodeMeta.from_json(decrypt(bytes(row["encrypted_meta"]), key, ulid_to_bytes(root_id), row["version"],
+                                      expected_blob_kind=BlobKind.NODE_META))
+    meta.name, meta.personal = PREJOIN_ROOT_NAME, True
+    changes = moved_subtree_keys(db, root_id, key_id, into_personal=True)
+    reseal_moved_subtree(db, dek_mgr, root_id, changes)
+    outbox.queue_write(db, root_id)
+    db.execute(
+        "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
+        (encrypt(meta.to_json(), key, ulid_to_bytes(key_id), ulid_to_bytes(root_id),
+                 version=row["version"] + 1, blob_kind=BlobKind.NODE_META), row["version"] + 1, root_id),
+    )
+    db.execute("UPDATE deks SET scope = 'personal' WHERE id = ?", (key_id,))
+    for old_id in {old for old, _ in changes.values()} - {key_id}:
+        if old_id in landed or db.fetchone(
+            "SELECT 1 FROM nodes WHERE dek_id = ? UNION ALL SELECT 1 FROM entries WHERE dek_id = ? "
+            "UNION ALL SELECT 1 FROM entry_history WHERE dek_id = ?", (old_id, old_id, old_id)
+        ):
+            continue
+        db.execute("DELETE FROM deks WHERE id = ?", (old_id,))
+        stale = dek_mgr._dek_cache.pop(old_id, None)
+        if stale is not None:
+            stale[:] = b"\x00" * len(stale)
+    return True
+
+
+def new_pristine_root(db, dek_mgr) -> str:
+    """A new, empty root, as ``Vault.create`` makes one: a member who joined
+    with a vault that held nothing has this; inside the caller's transaction."""
+    from ..models import new_ulid
+
+    key_id, key = dek_mgr.create_dek("root")
+    root_id = new_ulid()
+    outbox.queue_write(db, root_id)
+    db.execute(
+        "INSERT INTO nodes (id, parent_id, encrypted_meta, dek_id, version, is_deleted) VALUES (?, NULL, ?, ?, 1, 0)",
+        (root_id, encrypt(NodeMeta(name="Root").to_json(), key, ulid_to_bytes(key_id), ulid_to_bytes(root_id),
+                          version=1, blob_kind=BlobKind.NODE_META), key_id),
+    )
+    db.set_meta("root_node_id", root_id)
+    return root_id
+
+
 def _resealer(old_key, new_key, new_id: str):
     def reseal(blob, object_id, version, deleted, kind, padded=True):
         from .sealed import open_sealed

@@ -471,6 +471,27 @@ def closed_shared_before_team_log(vault: "Vault") -> set[str]:
     return shared
 
 
+REFUSED_WRITES_META = "writes_refused_last_push"
+
+
+def note_refused_writes(db, sent: dict, conflicts: list[dict], accepted) -> None:
+    """Remember which queued writes the last push had refused, and why
+    (review f474fc4 R18-H2: 'status' said the next push sends them while the
+    server refused them on every push). A version conflict is not a refusal:
+    it carries the server's version and goes to the conflicts."""
+    before = db.get_meta_json(REFUSED_WRITES_META) or {}
+    now = {i: e for i, e in before.items() if i not in accepted and i not in sent}
+    now.update({
+        c["id"]: c.get("error") or "refused"
+        for c in conflicts
+        if c.get("id") in sent and sent[c["id"]]["object_type"] in ("node", "entry")
+        and c.get("server_version") is None and c.get("error")
+    })
+    now = {i: e for i, e in now.items() if outbox.has(db, outbox.WRITE, i)}
+    if now != before:
+        db.set_meta_json(REFUSED_WRITES_META, now)
+
+
 def pending_states(vault: "Vault") -> list[PendingState]:
     """What waits, in the order the ways out have to be taken. Local only."""
     from .sync_client import unsent_envelope_count
@@ -685,9 +706,22 @@ def pending_states(vault: "Vault") -> list[PendingState]:
         ))
 
     if connected:
+        refused = {
+            i: e for i, e in (db.get_meta_json(REFUSED_WRITES_META) or {}).items()
+            if outbox.has(db, outbox.WRITE, i)
+        }
+        if refused:
+            states.append(PendingState(
+                "writes_refused",
+                f"{len(refused)} local change(s) the server refused on the last push stay on "
+                "this device: " + "; ".join(sorted(set(refused.values()))) + ".",
+                "'sezam push' tries them again; while the server refuses them they are on "
+                "this device only (back it up with 'sezam export').",
+                None,
+            ))
         dirty = db.fetchone(
             "SELECT COUNT(*) AS n FROM outbox WHERE kind = 'write'"
-        )["n"] + unsent_envelope_count(db)
+        )["n"] - len(refused) + unsent_envelope_count(db)
         if dirty:
             states.append(PendingState(
                 "unpushed",

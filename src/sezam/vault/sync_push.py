@@ -948,6 +948,7 @@ class PushMixin:
                 ):
                     outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
             personal_roots_refused(self._db, self._dek_mgr, resp.get("conflicts", []), list(accepted_ids))
+            pending_states.note_refused_writes(self._db, sent, resp.get("conflicts", []), set(accepted_ids))
 
             # A DEK conflict means the server already holds that version or
             # newer (e.g. archived DEK whose owner pointer changed locally).

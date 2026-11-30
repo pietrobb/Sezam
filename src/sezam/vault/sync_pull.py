@@ -15,7 +15,7 @@ from nacl.exceptions import BadSignatureError, CryptoError
 from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
-from .personal_root import is_personal_root
+from .personal_root import is_personal_root, make_prejoin_root_personal, new_pristine_root
 from . import oplock, outbox, pending_states, sync_core
 from .sealed import open_sealed
 from .sync_writers import WRITES_AUDITED_META
@@ -1119,27 +1119,41 @@ class PullMixin:
                 continue  # Not our tree (e.g. a member without an envelope yet).
             server_root = row
             break
+        pristine = local_root and self._db.fetchone(
+            f"SELECT dek_id FROM nodes WHERE id = ? AND {outbox.queued('nodes')} AND version = 1 "
+            "AND NOT EXISTS (SELECT 1 FROM nodes WHERE parent_id = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM entries WHERE node_id = ?)",
+            (local_root, local_root, local_root),
+        )
+        team = self.team_state()
+        joined = (server_root["dek_id"] in foreign) if server_root else (
+            team is not None and not teamlog.is_admin(team, self._user_id)
+        )
+        # R18-H2: a vault filled before joining someone's organisation; its
+        # root becomes the member's personal root. Without the organisation's
+        # root the vault gets the empty root a member who joined empty has.
+        turned = bool(local_root and not pristine and joined
+                      and make_prejoin_root_personal(self._db, self._dek_mgr, local_root))
         if server_root is None:
+            if turned:
+                new_pristine_root(self._db, self._dek_mgr)
             return
         if local_root:
-            pristine = self._db.fetchone(
-                f"SELECT dek_id FROM nodes WHERE id = ? AND {outbox.queued('nodes')} AND version = 1 "
-                "AND NOT EXISTS (SELECT 1 FROM nodes WHERE parent_id = ?) "
-                "AND NOT EXISTS (SELECT 1 FROM entries WHERE node_id = ?)",
-                (local_root, local_root, local_root),
-            )
-            if pristine is None:
+            if turned:
+                pass
+            elif pristine is None:
                 logger.warning(
                     "Server root %s differs from local root %s, which has content; "
                     "keeping the local root", server_root["id"], local_root,
                 )
                 return
-            self._db.execute("DELETE FROM nodes WHERE id = ?", (local_root,))
-            pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-            if pristine["dek_id"] not in pushed and not self._db.fetchone(
-                "SELECT 1 FROM nodes WHERE dek_id = ?", (pristine["dek_id"],)
-            ):
-                self._db.execute("DELETE FROM deks WHERE id = ?", (pristine["dek_id"],))
+            else:
+                self._db.execute("DELETE FROM nodes WHERE id = ?", (local_root,))
+                pushed = self._db.get_meta_json("pushed_dek_versions") or {}
+                if pristine["dek_id"] not in pushed and not self._db.fetchone(
+                    "SELECT 1 FROM nodes WHERE dek_id = ?", (pristine["dek_id"],)
+                ):
+                    self._db.execute("DELETE FROM deks WHERE id = ?", (pristine["dek_id"],))
         self._db.execute(
             # A new key's role came from the meta pulled with it: the root
             # node may come only with a later page (SM82).
