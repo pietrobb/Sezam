@@ -118,14 +118,38 @@ def _set_aside(db, aside: list[dict]) -> None:
     outbox.replace_items(db, outbox.TEAM_CHANGE, [(None, item) for item in aside], outbox.REFUSED)
 
 
-def retry_set_aside(db) -> int:
-    """Put every set-aside change back at the end of the queue; how many."""
+def retry_set_aside(db) -> tuple[int, list[dict]]:
+    """Put the set-aside changes back at the end of the queue: (how many, the dropped ones).
+
+    R18-M5 (review f474fc4, deep case 0): a change the log can never take
+    (resolve_change: folder_key_moved, removed_meanwhile, ...) went back in
+    the queue and was set aside again at the next push, on every retry. It is
+    dropped here, with the changes made with it (one _batch), each with why.
+    """
+    state = local_team_state(db)
     with db.transaction(immediate=True):
         aside = set_aside_changes(db)
+        moot: dict[int, str] = {}
+        for index, item in enumerate(aside):
+            kind, data = item["change"]
+            try:
+                if state is not None:
+                    resolve_change(state, kind, data)
+            except teamlog.TeamLogError as exc:
+                moot[index] = f"the team log can never take it: {exc}"
+        for index in list(moot):
+            batch = aside[index]["change"][1].get("_batch")
+            for partner, item in enumerate(aside):
+                if partner not in moot and batch is not None and item["change"][1].get("_batch") == batch:
+                    moot[partner] = f"made with a change the team log can never take: {moot[index]}"
+        dropped = [{"change": item["change"], "reason": moot[i]} for i, item in enumerate(aside) if i in moot]
+        kept = [item["change"] for i, item in enumerate(aside) if i not in moot]
         if aside:
-            _set_queued_changes(db, queued_changes(db) + [item["change"] for item in aside])
+            _set_queued_changes(db, queued_changes(db) + kept)
             _set_aside(db, [])
-    return len(aside)
+    for item in dropped:
+        logger.warning("Set-aside team change %s dropped: %s", item["change"], item["reason"])
+    return len(kept), dropped
 
 
 def discard_set_aside(db, numbers: Optional[list[int]] = None) -> list[dict]:

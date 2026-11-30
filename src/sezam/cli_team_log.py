@@ -410,10 +410,14 @@ def team_log_retry():
     vault = cli._open_vault()
     cli._unlock_vault_fresh(vault)
     try:
-        count = retry_set_aside(vault.db)
+        count, dropped = retry_set_aside(vault.db)
     finally:
         vault.lock()
     click.echo(f"{count} team change(s) queued again; 'sezam push' sends them.")
+    if dropped:
+        click.echo(f"{len(dropped)} dropped; make them again on the log as it is now if they are still wanted:")
+        for item in dropped:
+            click.echo(f"  {_describe(item['change'])}  ({item['reason']})")
 
 
 @team_log_group.command("discard")

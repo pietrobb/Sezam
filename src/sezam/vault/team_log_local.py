@@ -658,7 +658,7 @@ class TeamLogMixin:
     def set_aside_team_changes(self) -> list[dict]:
         return set_aside_changes(self._db)
 
-    def retry_set_aside_team_changes(self) -> int:
+    def retry_set_aside_team_changes(self) -> tuple[int, list[dict]]:
         return retry_set_aside(self._db)
 
     def discard_set_aside_team_changes(self, numbers: Optional[list[int]] = None) -> list[dict]:
