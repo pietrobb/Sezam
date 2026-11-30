@@ -428,6 +428,11 @@ class RekeyBlockedByConflicts(RuntimeError):
         self.object_ids = object_ids
 
 
+def _sealed_folder_name(node_id: str) -> str:
+    """A shared folder whose name is sealed under a key this account lacks (R18-L7)."""
+    return f"(shared folder {node_id[-8:]})"
+
+
 class Vault:
     """Main vault object — manages the encrypted store.
 
@@ -1165,13 +1170,16 @@ class Vault:
             "FROM nodes WHERE parent_id = ? AND is_deleted = 0",
             (parent_id,),
         )
+        shared_tops: set[str] = set()
         if parent_id == root_id:
             personal = [i for i in personal_root_ids(self._db, self.dek_mgr) if i != root_id]
-            if personal:
+            shared_tops = set(self._shared_top_ids(root_id))
+            extra = personal + sorted(shared_tops)
+            if extra:
                 rows = list(rows) + self._db.fetchall(
                     "SELECT id, parent_id, encrypted_meta, dek_id, version FROM nodes "
-                    f"WHERE id IN ({','.join('?' * len(personal))})",
-                    tuple(personal),
+                    f"WHERE id IN ({','.join('?' * len(extra))})",
+                    tuple(extra),
                 )
 
         results = []
@@ -1189,6 +1197,11 @@ class Vault:
                     "parent_id": row["parent_id"],
                 })
             except Exception:
+                if row["id"] in shared_tops:
+                    results.append({
+                        "id": row["id"], "name": _sealed_folder_name(row["id"]), "tier": None,
+                        "ai_read_secret": None, "parent_id": row["parent_id"],
+                    })
                 continue  # Skip nodes we can't decrypt
 
         return sorted(results, key=lambda x: x["name"].lower())
@@ -3878,6 +3891,24 @@ class Vault:
                 return own_dek_id, self.dek_mgr.unlock_dek(own_dek_id)
         return self.dek_mgr.get_dek_for_node(row["parent_id"] or row["id"])
 
+    def _opens_node(self, node_id: Optional[str]) -> bool:
+        """Whether this account holds the key of the folder ``node_id``."""
+        try:
+            self.dek_mgr.get_dek_for_node(node_id)
+        except Exception:
+            return False
+        return True
+
+    def _shared_top_ids(self, root_id: str) -> list[str]:
+        """Review f474fc4 R18-L7: folders this account opens below a folder
+        it cannot (shared from another account's tree). Its root lists them,
+        as the web does; their name is sealed under that parent's key."""
+        rows = self._db.fetchall(
+            "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
+            (root_id,),
+        )
+        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])]
+
     def _build_node_path(self, node_id: str) -> str:
         """Build full path for a node (e.g. 'servers/hetzner')."""
         parts = []
@@ -3908,6 +3939,9 @@ class Vault:
                     )
                     parts.append(meta.name)
                 except Exception:
+                    if self._opens_node(current) and not self._opens_node(parent_id):
+                        parts.append(_sealed_folder_name(current))  # R18-L7: a shared top
+                        break
                     parts.append("?")
 
             current = parent_id
