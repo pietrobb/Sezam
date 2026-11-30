@@ -1391,6 +1391,10 @@ class SyncMachine(RuleBasedStateMachine):
                     pulled = client.pull()
                     if pulled.get("rollback_warning"):
                         raise RuntimeError(f"full resync: {pulled['rollback_warning']}")
+                    if pulled.get("key_changes"):
+                        # R18-M8: the pull came in without what the changed key
+                        # signed; 'sezam pull' asks about the change, as here.
+                        raise pulled["key_changes"][0]
                     break
                 except TofuKeyChangeError as change:
                     # The admin rotated their identity: the member checks the new

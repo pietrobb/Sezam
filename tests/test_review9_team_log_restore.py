@@ -215,7 +215,10 @@ def _pull_confirming(client) -> dict:
 
     for _ in range(4):
         try:
-            return client.pull()
+            pulled = client.pull()
+            if not pulled.get("key_changes"):
+                return pulled
+            raise pulled["key_changes"][0]  # R18-M8: the CLI asks about it
         except TofuKeyChangeError as change:
             client.confirm_tofu_key_change(change, change.new_fingerprint)
     raise AssertionError("pull kept asking to confirm keys")

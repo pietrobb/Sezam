@@ -204,6 +204,8 @@ class Desktop:
         try:
             try:
                 pulled = client.pull()
+                if pulled.get("key_changes"):  # R18-M8: as 'sezam pull' asks about it
+                    raise pulled["key_changes"][0]
             except TeamLogMismatch as mismatch:
                 self.said.append(str(mismatch))
                 return False
@@ -529,7 +531,9 @@ class Member(Desktop):
 
         def pull():
             try:
-                client.pull()
+                pulled = client.pull()
+                if pulled.get("key_changes"):  # R18-M8: as 'sezam pull' asks about it
+                    raise pulled["key_changes"][0]
             except TofuKeyChangeError as change:
                 # The admin rotated their identity: the member checks the new
                 # fingerprint with them, as 'sezam pull' asks, and accepts it.

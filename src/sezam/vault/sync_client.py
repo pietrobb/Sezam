@@ -78,7 +78,7 @@ from .sync_push import PushMixin
 from .sync_rekey import RekeyMixin
 from .sync_resync import ResyncMixin
 from .sync_state import SyncStateMixin
-from .. import key_vouchers
+from .. import key_vouchers, teamlog
 from .sync_vouchers import VoucherMixin
 from .sync_writers import WritersMixin
 from .team_log_local import TeamLogMixin, settle_lost_rotation_keys
@@ -1108,8 +1108,16 @@ class SyncClient(
             if resp and resp.get("signing_pk") and resp.get("encryption_pk"):
                 signing_pk = bytes.fromhex(resp["signing_pk"])
                 encryption_pk = bytes.fromhex(resp["encryption_pk"])
+                retired = False
                 if existing is None:
                     existing = self._pin_log_member_keys(user_id, (signing_pk, encryption_pk))
+                    # A key the log retired is no change to confirm: the log's
+                    # keys answer, and what the retired key signed stays refused.
+                    retired = existing is not None and teamlog.signing_key_retired(
+                        self.team_state(), user_id, signing_pk.hex())
+                    if retired:
+                        signing_pk = bytes(existing["signing_pk"])
+                        encryption_pk = bytes(existing["encryption_pk"])
                 fingerprint = hashlib.sha256(signing_pk + encryption_pk).hexdigest()
                 now_ms = int(time.time() * 1000)
 
@@ -1167,10 +1175,13 @@ class SyncClient(
                         last_verified,
                     ),
                 )
-                self._signing_key_rings[user_id] = self._key_ring_from_response(
-                    user_id, signing_pk, encryption_pk, resp
-                )
-                self._remember_retired_keys(user_id, resp)
+                if retired:
+                    self._signing_key_rings[user_id] = (signing_pk,)
+                else:
+                    self._signing_key_rings[user_id] = self._key_ring_from_response(
+                        user_id, signing_pk, encryption_pk, resp
+                    )
+                    self._remember_retired_keys(user_id, resp)
                 self._tofu_checked_user_ids.add(user_id)
                 return signing_pk
         except TofuKeyChangeError:
