@@ -213,6 +213,7 @@ class SSHManager:
             redactor = Redactor.for_entry(entry)
             stdout = redactor.redact(stdout, truncated=truncated)
             stderr = redactor.redact(stderr, truncated=truncated)
+            stdout, stderr = redactor.redact_split(stdout, stderr)
             return {
                 "status": "ok",
                 "stdout": stdout.decode("utf-8", errors="replace"),

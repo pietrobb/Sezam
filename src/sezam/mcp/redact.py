@@ -110,6 +110,27 @@ class Redactor:
                 data = data[:-held] + REDACTED
         return data
 
+    def redact_split(self, first: bytes, second: bytes) -> tuple[bytes, bytes]:
+        """Review f474fc4 R18-L5: one command's stdout and stderr, each
+        already redacted. A secret that starts at the end of one and ends
+        at the start of the other is redacted in both."""
+        for a, b in ((0, 1), (1, 0)):
+            parts = [first, second]
+            cut = self._split_at(parts[a], parts[b])
+            if cut:
+                tail, head = cut
+                parts[a] = parts[a][:-tail] + REDACTED
+                parts[b] = REDACTED + parts[b][head:]
+                first, second = parts
+        return first, second
+
+    def _split_at(self, end: bytes, start: bytes) -> tuple[int, int] | None:
+        for pattern in self._patterns:
+            for i in range(len(pattern) - 1, 0, -1):
+                if end.endswith(pattern[:i]) and start.startswith(pattern[i:]):
+                    return i, len(pattern) - i
+        return None
+
     def partial_suffix(self, data: bytes) -> int:
         """Length of the longest tail of ``data`` that is the start (not the
         whole) of a secret pattern; 0 if none."""

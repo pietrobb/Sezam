@@ -2539,7 +2539,7 @@ MCP nástroje `ssh_execute` (stdout aj stderr) a `ssh_session_read` (`sezam/mcp/
 - `ssh_session_read` drží späť len chvost, ktorý môže byť začiatkom tajomstva, a úplný výskyt kratšieho tajomstva, ktoré môže byť začiatkom dlhšieho. Vráti ho pri ďalšom čítaní, takže sa redigujú aj tajomstvá rozdelené na hranici dvoch čítaní. Ostatný výstup (napr. prompt shellu) sa vráti hneď. Na konci streamu sa chvost uvoľní.
 - `ssh_execute` s orezaným výstupom (`truncated`) rediguje aj začiatok tajomstva, na ktorom orezanie skončilo.
 
-Je to ochrana pred náhodným únikom (napr. `cat .env`, `env`, chybová hláška s heslom), nie hranica proti agentovi, ktorý chce tajomstvo zámerne vyniesť: iné kódovanie (hex, rozdelenie znakov, šifrovanie) redakcia nezachytí.
+Je to ochrana pred náhodným únikom (napr. `cat .env`, `env`, chybová hláška s heslom), nie hranica proti agentovi, ktorý chce tajomstvo zámerne vyniesť: iné kódovanie (hex, rozdelenie znakov, šifrovanie) redakcia nezachytí. Tajomstvo, ktorého začiatok jeden príkaz vypíše na stdout a zvyšok na stderr (alebo naopak), sa zredaguje v oboch (review f474fc4 R18-L5, test `tests/test_r18_l5_secret_split_across_streams.py`); rozdelené medzi dva príkazy nie.
 
 ### 17.7 Prehľad auditu: `sezam ai log`
 
