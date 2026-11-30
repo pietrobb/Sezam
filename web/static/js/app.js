@@ -5884,7 +5884,8 @@ function renderWebSyncConflicts() {
     let banner = document.getElementById('sync-conflict-banner');
     const conflicts = Object.values(state.syncConflicts || {});
     const oversized = oversizedQueuedObjects();
-    if (!conflicts.length && !oversized.length) {
+    const unopened = queuedInUnopenedFolders();
+    if (!conflicts.length && !oversized.length && !unopened.length) {
         if (banner) banner.remove();
         return;
     }
@@ -5903,7 +5904,8 @@ function renderWebSyncConflicts() {
     })).concat(oversized.map(object => t('sync.queued_object_too_large', {
         id: object.id, size: Math.ceil(syncPayloadBytes(object) / 1024),
         max: MAX_OBJECT_PAYLOAD_BYTES / 1024,
-    }))).join('; ');
+    }))).concat(unopened.length ? [t('sync.unopened_deleted_folder', { count: unopened.length })] : [])
+        .join('; ');
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.textContent = t('sync.retry');
@@ -5937,6 +5939,19 @@ function renderWebSyncConflicts() {
                 .catch(err => alert(err.message || err));
         });
         banner.append(drop);
+    }
+    if (unopened.length) {
+        // Sealed with a key this browser cannot open: no backup to offer.
+        const discard = document.createElement('button');
+        discard.type = 'button';
+        discard.id = 'sync-discard-unopened';
+        discard.textContent = t('sync.discard_unopened');
+        discard.addEventListener('click', () => {
+            if (!window.confirm(t('sync.discard_unopened_confirm', { count: unopened.length }))) return;
+            discardWebConflictedChanges(unopened.map(object => object.id))
+                .catch(err => alert(err.message || err));
+        });
+        banner.append(discard);
     }
 }
 
@@ -7607,6 +7622,10 @@ async function resealQueuedUnderSuccessors(_sodium) {
 async function reviveFoldersOfUnsentWork(_sodium) {
     let revived = 0;
     const refused = new Set();
+    // Review f474fc4 R18-H3 (goal #514): the folders this browser cannot open;
+    // the bar names the work queued in them and offers to drop it.
+    const unopened = new Set();
+    state.unopenedDeletedFolders = unopened;
     for (let level = 0; level < 64; level++) {
         const workIn = [...new Set(Object.values(state.outbox)
             .filter(q => !q.is_deleted && q.parent_ref && ['node', 'entry'].includes(q.object_type))
@@ -7637,6 +7656,7 @@ async function reviveFoldersOfUnsentWork(_sodium) {
             }
             if (!meta) {
                 refused.add(held.id);  // not this browser's to open: the item stays queued
+                unopened.add(held.id);
                 continue;
             }
             const folder = withWebBase(await sealVaultObject({
@@ -7654,11 +7674,30 @@ async function reviveFoldersOfUnsentWork(_sodium) {
             revived += 1;
         }
     }
-    if (revived) {
-        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-        renderWebSyncConflicts();
-    }
+    if (revived) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+    if (revived || unopened.size) renderWebSyncConflicts();
     return revived;
+}
+
+/**
+ * The queued writes in folders deleted elsewhere that this browser cannot
+ * open (state.unopenedDeletedFolders), and in queued folders below them. The
+ * server refuses them and no one can bring the folder back: the desktop's
+ * 'sezam discard-unopened' (pending_states.discard_work_in_unopened_folders).
+ */
+function queuedInUnopenedFolders() {
+    const inside = new Set(state.unopenedDeletedFolders || []);
+    const found = [];
+    for (let grown = true; grown;) {
+        grown = false;
+        for (const queued of Object.values(state.outbox || {})) {
+            if (inside.has(queued.id) || queued.is_deleted || !inside.has(queued.parent_ref)) continue;
+            inside.add(queued.id);
+            found.push(queued);
+            grown = true;
+        }
+    }
+    return found;
 }
 
 /**

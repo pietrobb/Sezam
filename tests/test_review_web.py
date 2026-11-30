@@ -78,6 +78,7 @@ HELPERS = [
     "teamLogMismatch", "webLocalTeamLogRefusal", "webPersonalTree", "webInPersonalTree", "webIsAdmin", "webPinnedTeamGenesis",
     "rememberWebKdfState", "orgRecoveryKeys", "fetchOrgRecoveryBlob", "paddedSize", "bytesToHex",
     "authorityObjects", "sealingDekId", "signedObjectMessage", "hexToBytes",
+    "queuedInUnopenedFolders",
 ]
 
 
