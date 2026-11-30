@@ -427,6 +427,7 @@ class VaultService {
     _kekMatchesServer = false;
     teamLog = null;
     teamLogRefusal = null;
+    noTeamLogNotice = const [];
     _deks.clear();
     _folderDekIds.clear();
     _nodes.clear();
@@ -590,6 +591,68 @@ class VaultService {
     }
   }
 
+  /// Review f474fc4 R18-M2: an organisation an older server made has members
+  /// and no team log. The phone keeps the folders other accounts shared with
+  /// this one out of view (S6.4: their writes count only through the log),
+  /// and the server takes nobody as the admin until the log exists. Both are
+  /// said here (Settings), with the way out, instead of folders just missing.
+  List<String> noTeamLogNotice = const [];
+
+  List<String> _noTeamLogNotice(
+    List<Map<String, dynamic>> objects,
+    Set<String> held,
+  ) {
+    if (teamLog != null || teamLogRefusal != null || _userId == null) {
+      return const [];
+    }
+    final own = _userId!;
+    final live = [
+      for (final row in objects)
+        if (row['is_deleted'] != 1) row,
+    ];
+    final others = live.any(
+      (row) =>
+          (row['object_type'] == 'envelope' &&
+              row['target_user_id'] != null &&
+              row['target_user_id'] != own) ||
+          !isOwnRow(row, own),
+    );
+    if (!others) return const [];
+    final byId = {for (final row in live) row['id'] as String: row};
+    // Only folders shared with this account: another member's own root is
+    // pulled too, but it was never this account's to open.
+    final shared = {
+      for (final row in live)
+        if (row['object_type'] == 'envelope' && row['target_user_id'] == own)
+          byId[row['parent_ref']]?['parent_ref'] as String?,
+    };
+    final waiting = live
+        .where(
+          (row) =>
+              row['object_type'] == 'node' &&
+              held.contains(row['id']) &&
+              !isOwnRow(row, own) &&
+              shared.contains(row['id']) &&
+              !(shared.contains(row['parent_ref']) &&
+                  held.contains(row['parent_ref'])),
+        )
+        .length;
+    return [
+      if (_serverAdmin)
+        'Organizácia ešte nemá tímový denník. Kým má aj iné účty, server bez '
+            'neho nikoho neberie ako admina (pozvánky, schválenia, odobratia, '
+            'organizačná obnova, nové zdieľané priečinky). Založte ho v '
+            'desktopovej aplikácii: Tím → Start Team Log alebo '
+            '„sezam team-log init“. Dáta ostávajú, nič netreba zdieľať znova.',
+      if (waiting > 0)
+        'Priečinky zdieľané s vami pred tímovým denníkom ($waiting) čakajú na '
+            'denník: telefón berie kľúče iných účtov len cez neho. Admin ho '
+            'založí v desktopovej aplikácii (Tím → Start Team Log alebo '
+            '„sezam team-log init“); potom potvrďte jeho odtlačok tu (Dôvera '
+            'tímu) a synchronizujte. Admin ich nemusí zdieľať znova.',
+    ];
+  }
+
   /// Load and decrypt all nodes and entries from local DB into memory.
   Future<void> _loadDecryptedData() async {
     _nodes.clear();
@@ -610,6 +673,7 @@ class VaultService {
           ? null
           : logAdmins(teamLog!.records, teamLog!.team),
     );
+    noTeamLogNotice = _noTeamLogNotice(allObjects, unauthorized);
 
     // Decrypt nodes
     final nodeRows = await _db.getObjectsByType('node');

@@ -104,6 +104,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// R18-M2: an organisation without a team log yet, and the way out.
+  Widget? _noTeamLogTile() {
+    final notice = _vault.noTeamLogNotice;
+    if (notice.isEmpty) return null;
+    return _settingsTile(
+      icon: Icons.history_toggle_off_outlined,
+      title: 'Organizácia bez tímového denníka',
+      subtitle: notice.join('\n\n'),
+    );
+  }
+
   /// R17-N9: what the log or the server no longer took, and why (the
   /// desktop's 'sezam team-log queue'); before, nothing showed it.
   Widget? _teamChangesSetAsideTile() {
@@ -772,6 +783,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onTap: _confirmTeamFounder,
         ),
         ?_teamLogRefusalTile(),
+        ?_noTeamLogTile(),
         ?_teamChangesSetAsideTile(),
         if (_teamLogLost)
           _settingsTile(
