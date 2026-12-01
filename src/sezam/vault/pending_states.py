@@ -484,6 +484,9 @@ UNOPENED_DELETED_FOLDERS_META = "unopened_deleted_folders"
 ENVELOPES_WAITING_FOR_REJOIN_META = "envelopes_waiting_for_rejoin"
 # R18-M8: {id: object} a pull held back, signed by an account whose keys changed.
 KEY_CHANGE_HELD_META = "held_for_key_change"
+# #513 capability run 792: {id: object} a pull held back, signed by a key the
+# team log retired (a device of that account behind its own key change).
+RETIRED_KEY_HELD_META = "held_for_retired_key"
 
 
 def discard_work_in_unopened_folders(db) -> int:
@@ -793,6 +796,22 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "Compare their new fingerprint with them (in person or by phone); 'sezam pull' "
                 "shows it and asks to accept it, and the held changes then come in.",
                 "If they did not change their keys the server may be lying: do not accept it.",
+            ))
+        retired = db.get_meta_json(RETIRED_KEY_HELD_META) or {}
+        if retired:
+            signers = sorted({
+                o.get("signature_user_id") or o.get("owner_id") or o.get("user_id") or "?"
+                for o in retired.values()
+            })
+            states.append(PendingState(
+                "held_for_retired_key",
+                f"{len(retired)} change(s) signed by {', '.join(signers)} are held back: they "
+                "carry a key the team log retired (a device of that account behind its key change).",
+                "They come in on the next pull after that account syncs the device that changed "
+                "its key; ask them to open Sezam there.",
+                "If no device of that account changed its key, the server may be lying: the "
+                "changes stay out, and 'sezam pull --full-resync' clears this once the server "
+                "no longer serves them.",
             ))
         waiting = envelopes_waiting_for_rejoin(db)
         if waiting:

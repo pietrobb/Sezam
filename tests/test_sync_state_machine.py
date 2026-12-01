@@ -3115,6 +3115,15 @@ class SyncMachine(RuleBasedStateMachine):
             f"{how}: took {obj} v{version}, signed by {user_id}'s retired key after its rotation\n"
             + self._trace())
         if how == "full_resync" and outcome == "full resync done":
+            waits = self.devices[device].vault.db.get_meta_json(pending_store.RETIRED_KEY_HELD_META) or {}
+            if obj in waits:
+                # #513 capability run 792: the forgery waits, not taken; the
+                # pending state's way out once the server no longer serves it.
+                coverage_event("leaked retired key (full_resync): held, then the way out")
+                self._command(device).client.full_resync(confirmed=True)
+                waits = self.devices[device].vault.db.get_meta_json(pending_store.RETIRED_KEY_HELD_META) or {}
+                self.log.append(f"{device}: full resync, the way out -> {len(waits)} still held")
+                assert obj not in waits, self._trace()
             self._observe(device)
 
     @precondition(lambda self: self._retired_signers())
@@ -3789,9 +3798,6 @@ class TeamLogMachine(SyncMachine):
         # (a restored server): they wait, fail-closed, until an admin device
         # puts the lost records back; a settle does not end while one waits.
         self.waiting: set[str] = set()
-        # Members whose 'sezam server rejoin' waits for the admin's rotation
-        # the log names (_rejoin); their next sync resumes it.
-        self.rejoin_due: set[str] = set()
         # Members whose confirm-founder was refused (the admin's shown key is
         # not in the log yet); they ask again before their next sync.
         self.unconfirmed: set[str] = set()
@@ -3839,24 +3845,13 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{self.members[user_id].name}: waits for the founder's key in the log")
                 self.waiting.add(user_id)
                 return
-        if user_id in self.rejoin_due:
-            # The way out its pending server_reseed names: run it again.
-            rejoined = self._rejoin(user_id)
-            if rejoined is None:
-                return
-            self.log.append(f"{self.members[user_id].name}: server rejoin resumed -> {rejoined['pushed']} pushed")
         try:
+            # #513 capability run 792: what a key the log retired signed (an
+            # admin device behind its sibling's rotation) is held back; the
+            # pull no longer refuses its batch over it.
             super()._member_sync(user_id)
         except AssertionError as exc:
             cause = exc.__cause__
-            sibling = self._rotation_the_log_waits_for()
-            if sibling is not None and ("invalid signature" in str(cause) or "unverifiable signature" in str(cause)):
-                # The server signs the admin in with a key the log retired and
-                # serves it without its bound: nothing signed with it checks.
-                coverage_event("member waits for an admin rotation the log names")
-                self.log.append(f"{self.members[user_id].name}: waits for {sibling}'s identity rotation, {cause}")
-                self.waiting.add(user_id)
-                return
             # R16-H1: a fork that left out a change it saw is followed once the
             # change's author makes it again (deep stateful run on c6d3dff):
             # it waits as for lost records; teardown checks it ends.
@@ -4403,35 +4398,19 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
 
     def _rejoin(self, user_id: str) -> dict | None:
-        """'sezam server rejoin' on a member desktop; None while it waits.
+        """'sezam server rejoin' on a member desktop.
 
-        #513 (stateful-deep 46519984300): A, behind B's identity rotation,
-        reseeded the lost server; the account signs in on the key the put-back
-        log retired until B sends its rotation again. The rejoin's push went
-        out, its closing pull refused A's objects (unverifiable, fail-closed,
-        as _member_sync waits). It stays pending ('server_reseed', resumed by
-        running it again): the member's next sync does that."""
-        from sezam.vault.reseed import ReseedError, rejoin_server
+        #513 (stateful-deep 46519984300, capability run 792): A, behind B's
+        identity rotation, reseeded the lost server; the account signs in on
+        the key the put-back log retired until B sends its rotation again.
+        The rejoin's closing pull holds A's objects back and finishes."""
+        from sezam.vault.reseed import rejoin_server
 
         member = self.members[user_id]
         mine = set(self._member_snap(member))
-        try:
-            rejoined = rejoin_server(member.vault, self.url, PASSWORD)
-        except ReseedError:
-            raise
-        except RuntimeError as exc:
-            sibling = self._rotation_the_log_waits_for()
-            if sibling is None or not ("invalid signature" in str(exc) or "unverifiable signature" in str(exc)):
-                raise
-            coverage_event("a member's rejoin waits for an admin rotation the log names")
-            self.log.append(f"{member.name}: server rejoin waits for {sibling}'s identity rotation, {exc}")
-            self.rejoin_due.add(user_id)
-            self.waiting.add(user_id)
-            rejoined = None
-        else:
-            self.rejoin_due.discard(user_id)
-            assert not rejoined["conflicts"], (
-                f"{member.name}: the rejoin met conflicts {rejoined['conflicts']}\n" + self._trace())
+        rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+        assert not rejoined["conflicts"], (
+            f"{member.name}: the rejoin met conflicts {rejoined['conflicts']}\n" + self._trace())
         snap = self._learn(member.name, self._member_snap(member))
         for obj in mine - _dirty_ids(member.vault):
             if obj in snap:
@@ -7212,6 +7191,43 @@ def test_sync_state_machine_reseed_by_a_device_behind_a_rotation(loopback_server
         machine._settle(lambda _obj: "server")
         keys = {bytes(dev.vault.keypair.signing_pk) for dev in machine.devices.values()}
         assert len(keys) == 1, machine._trace()
+    finally:
+        machine.teardown()
+
+
+def test_a_member_pull_holds_back_only_what_a_retired_key_signed(loopback_server, monkeypatch):
+    """#513 capability run 792: in the test above, until B sends its rotation
+    again, A's objects on the reseeded server carry a key the log retired.
+    Each member's pull refused its whole batch over them, and m6's rejoin
+    stayed pending ('server_reseed') on its closing pull. Only those objects
+    wait now (held_for_retired_key, judged again on every pull); the rejoin
+    finishes, and after B's push they come in."""
+    from sezam.vault import pending_states
+
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        machine.connect_another_device()
+        machine.rotate_identity(_Scripted(device="B"), None)
+        machine._push("B")
+        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+        assert machine._rotation_the_log_waits_for() == "B", machine._trace()
+        members = [u for u, m in machine.members.items() if m.vault is not None]
+        assert members, machine._trace()
+        held_somewhere = False
+        for user_id in members:
+            vault = machine.members[user_id].vault
+            assert pending_states.reseed_state(vault.db) is None, machine._trace()
+            machine._new_client(vault).pull()  # judged again: still held, nothing raised
+            if vault.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META):
+                held_somewhere = True
+                assert "held_for_retired_key" in {s.key for s in pending_states.pending_states(vault)}
+        assert held_somewhere, machine._trace()
+        machine._settle(lambda _obj: "server")
+        for user_id in members:
+            vault = machine.members[user_id].vault
+            assert not vault.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META), machine._trace()
     finally:
         machine.teardown()
 

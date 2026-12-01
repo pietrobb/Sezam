@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import shutil
 
-import pytest
 from nacl.public import PrivateKey
 from nacl.signing import SigningKey
 
+from sezam.vault import pending_states
 from sezam.vault.crud import Vault
 from sezam.vault.revocation import grant_member
-from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team
+from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _held_back, _rotated_team
 from tests.test_grant_folder_access import _yes, team  # noqa: F401
 from tests.test_identity_rotation import _rotate
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
@@ -45,8 +45,8 @@ def test_a_new_device_refuses_what_a_leaked_retired_key_signs_under_any_bound(
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
     bob, client = _bob_desktop(tmp_path, url)
     try:
-        with pytest.raises(RuntimeError, match=forged):
-            client.pull()
+        _held_back(bob, client.pull(), forged)
+        assert bob.dek_mgr.get_dek_for_node(team[5]["Ops"])[1] != b"\x42" * 32
     finally:
         bob.lock()
 
@@ -76,17 +76,19 @@ def test_a_rotation_from_before_vouchers_gets_its_list_from_the_device_holding_t
 
     bob, client = _bob_desktop(tmp_path, url)
     try:
-        with pytest.raises(RuntimeError, match="invalid or unverifiable signature"):
-            client.pull()  # nothing vouches for the old key's objects yet
+        # Nothing vouches for the old key's objects yet: they wait (#513
+        # capability run 792), the rest of the pull comes in.
+        assert client.pull()["held_for_retired_key"] >= len(old_key_signed)
+        assert not _holds(bob, old_key_signed)
         _client(admin, url).pull()  # the admin's desktop holds them and posts the list
         assert db._storage["key_vouchers"]
         fresh = _client(bob, url)
-        assert fresh.pull()["pulled"] > 0
+        assert "held_for_retired_key" not in fresh.pull()
         assert _holds(bob, old_key_signed)
+        assert not bob.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META)
         # What the server signs with the leaked key later is still refused.
         forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
-        with pytest.raises(RuntimeError, match=forged):
-            _client(bob, url).pull()
+        _held_back(bob, _client(bob, url).pull(), forged)
     finally:
         bob.lock()
 
@@ -136,7 +138,11 @@ def test_an_inactive_admin_s_rotation_from_before_vouchers_leaves_members_their_
         assert _client(nxt, url).pull()["pulled"] > 0  # vouched by Bob's own list
         assert _holds(nxt, old_key_signed)
         forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
-        with pytest.raises(RuntimeError, match=forged + ".*a retired key of " + admin_id):
-            _client(nxt, url).full_resync(confirmed=True)
+        # #513 capability run 792: the resync goes on; the forgery waits, not applied.
+        _client(nxt, url).full_resync(confirmed=True)
+        assert list(nxt.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META)) == [forged]
+        assert "held_for_retired_key" in {s.key for s in pending_states.pending_states(nxt)}
+        assert nxt.dek_mgr.get_dek_for_node(folders["Ops"])[1] != b"\x42" * 32
+        assert _holds(nxt, old_key_signed)
     finally:
         nxt.lock()

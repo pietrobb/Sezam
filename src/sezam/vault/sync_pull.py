@@ -5,6 +5,7 @@ Part of SyncClient (sync_client.py); split out without a change of behaviour.
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from typing import Optional
@@ -19,6 +20,7 @@ from .personal_root import is_personal_root, make_prejoin_root_personal, new_pri
 from . import oplock, outbox, pending_states, sync_core
 from .sealed import open_sealed
 from .sync_writers import WRITES_AUDITED_META
+from .team_log_state import log_retired_signing_keys
 
 from .sync_common import (
     server_error,
@@ -239,7 +241,8 @@ class PullMixin:
 
         pulled = 0
         skipped = 0
-        objects, held_for_key_change, key_changes = self._verified_or_held(resp.get("objects", []))
+        objects, held_for_key_change, held_for_retired_key, key_changes = self._verified_or_held(
+            resp.get("objects", []))
 
         max_seq = resp.get("max_commit_seq", last_seq)
         rollback_warning = None
@@ -265,6 +268,7 @@ class PullMixin:
             objects = self._with_held_back_writes(objects)
             self._revived_write_ids |= self._revived_key_change_ids
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
+            self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, held_for_retired_key)
             unauthorized = self._unauthorized_writes(objects)
             unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
             served = 0  # applied from what the server sent now, not re-judged here
@@ -356,6 +360,8 @@ class PullMixin:
         if key_changes and rollback_warning is None:
             result["key_changes"] = key_changes
             result["held_for_key_change"] = len(held_for_key_change)
+        if held_for_retired_key and rollback_warning is None:
+            result["held_for_retired_key"] = len(held_for_retired_key)
         if rollback_warning is None:
             self._audit_once(last_seq, result)
         conflicts = self.get_pull_conflicts()
@@ -363,21 +369,28 @@ class PullMixin:
             result["conflicts"] = conflicts
         return result
 
-    def _verified_or_held(self, served: list[dict]) -> tuple[list[dict], dict, list]:
-        """The objects to apply, the ones held back and the key changes behind them.
+    def _verified_or_held(self, served: list[dict]) -> tuple[list[dict], dict, dict, list]:
+        """The objects to apply, the ones held back for a key change, the ones
+        held back for a retired key, and the key changes behind them.
 
         Review f474fc4 R18-M8: a signer whose keys changed since this device
         pinned them (TofuKeyChangeError) held up the whole pull, every pull,
         until the user confirmed the new fingerprint. Only what that signer
         signed waits now (pending_states.KEY_CHANGE_HELD_META, judged again
-        on every pull, with what was held before); the rest comes in. Any
-        other object that does not verify still refuses the pull."""
+        on every pull, with what was held before); the rest comes in.
+        #513 capability run 792: so does what a key the log retired signed
+        while the server still calls it current (RETIRED_KEY_HELD_META): a
+        device of that account behind its own key change. Any other object
+        that does not verify still refuses the pull."""
         held = self._db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {}
+        held.update(self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {})
         in_batch = {obj.get("id") for obj in served}
         before = [obj for obj_id, obj in held.items() if obj_id not in in_batch]
         changed: dict[str, TofuKeyChangeError] = {}
         verified: list[dict] = []
         held_now: dict[str, dict] = {}
+        retired_now: dict[str, dict] = {}
+        signed_by_a_retired_key = self._retired_key_judge()
         for obj in before + served:
             signer = self._signer_id(obj)
             if signer not in changed:
@@ -388,15 +401,71 @@ class PullMixin:
                 except TofuKeyChangeError as change:
                     changed[signer] = change
                 else:
-                    raise RuntimeError(f"Pull rejected object {obj.get('id', '?')}: {self._rejected(obj)}")
+                    if not signed_by_a_retired_key(obj, signer):
+                        raise RuntimeError(f"Pull rejected object {obj.get('id', '?')}: {self._rejected(obj)}")
+                    retired_now[obj["id"]] = obj
+                    continue
             held_now[obj["id"]] = obj
+        for obj_id in [i for i, o in retired_now.items() if self._holds_that_version(o)]:
+            # The copy this device verified at that version (or later) stays;
+            # a retired key signing it again is nothing to wait for.
+            logger.warning("Dropped %s: a retired key signed a version held here", obj_id)
+            del retired_now[obj_id]
+        self._hold_audit_children(verified, retired_now, held_now)
         for signer, change in changed.items():
             logger.warning(
                 "Held back what %s signed: its keys changed (old %s, new %s)",
                 signer, change.old_fingerprint, change.new_fingerprint,
             )
-        self._revived_key_change_ids = {obj["id"] for obj in before if obj["id"] not in held_now}
-        return verified, held_now, list(changed.values())
+        if retired_now:
+            logger.warning(
+                "Held back %d object(s) signed by a key the team log retired (%s)",
+                len(retired_now), ", ".join(sorted({self._signer_id(o) for o in retired_now.values()})),
+            )
+        self._revived_key_change_ids = {
+            obj["id"] for obj in before if obj["id"] not in held_now and obj["id"] not in retired_now}
+        return verified, held_now, retired_now, list(changed.values())
+
+    def _retired_key_judge(self):
+        """obj, signer -> whether ``obj`` verifies under a signing key the local
+        team log named for ``signer`` and has retired (#513 capability run 792)."""
+        retired_keys: dict[str, set[str]] = {}
+
+        def signed_by_a_retired_key(obj: dict, signer: str) -> bool:
+            if signer not in retired_keys:
+                retired_keys[signer] = log_retired_signing_keys(self._db, self.team_state(), signer)
+            return any(self._signed_by(obj, bytes.fromhex(pk)) for pk in retired_keys[signer])
+
+        return signed_by_a_retired_key
+
+    def _holds_that_version(self, obj: dict) -> bool:
+        row = self._db.fetchone(
+            "SELECT MAX(version) AS v FROM held_signed WHERE object_id = ?", (obj.get("id"),))
+        return row is not None and row["v"] is not None and row["v"] >= int(obj.get("version") or 0)
+
+    def _hold_audit_children(self, verified: list[dict], *holders: dict) -> None:
+        """An audit record whose parent waits waits with it, in the parent's
+        holder (audit_dag refuses a record without its parents)."""
+        moved = True
+        while moved and any(holders):
+            moved = False
+            for obj in [o for o in verified if o.get("object_type") == "audit"]:
+                parents = self._audit_parent_ids(obj)
+                holder = next((h for h in holders if parents & h.keys()), None)
+                if holder is not None:
+                    verified.remove(obj)
+                    holder[obj["id"]] = obj
+                    moved = True
+
+    def _audit_parent_ids(self, obj: dict) -> set[str]:
+        """The parents an audit sync object names (none if it does not parse:
+        applying it refuses it then)."""
+        try:
+            payload = base64.b64decode(obj.get("payload") or "")
+            record = self._parse_audit_payload(obj["id"], payload, obj.get("version", 1))
+        except (ValueError, KeyError, TypeError):
+            return set()
+        return {p for p in record.get("parent_ids") or [] if isinstance(p, str)}
 
     def _audit_once(self, last_seq: int, result: dict) -> dict:
         """Capability run 174: once, for a vault an older client synced."""

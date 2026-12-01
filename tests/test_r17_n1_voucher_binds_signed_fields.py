@@ -15,10 +15,11 @@ import pytest
 from nacl.signing import SigningKey
 
 from sezam import cli
+from sezam.vault import pending_states
 from sezam.vault.revocation import grant_member
 from sezam.vault.team_migration import found_team_log
 from sezam.vault.sync_client import SyncClient
-from tests.test_archived_key_bound_v4 import _bob_desktop, _rotated_team
+from tests.test_archived_key_bound_v4 import _bob_desktop, _held_back, _rotated_team
 from tests.test_grant_folder_access import _yes, team  # noqa: F401
 from tests.test_identity_rotation import _rotate
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
@@ -53,8 +54,7 @@ def test_a_retired_key_cannot_re_sign_a_vouched_version_with_other_fields(
     forged = _re_sign(db, folders["Ops"], old_signer, **changed)
     bob, client = _bob_desktop(tmp_path, url)
     try:
-        with pytest.raises(RuntimeError, match=forged["id"]):
-            client.pull()
+        _held_back(bob, client.pull(), forged["id"])
     finally:
         bob.lock()
 
@@ -158,7 +158,11 @@ def test_a_held_version_served_with_other_fields_is_an_equivocation(
         # R18-M8: the pull goes on; what the admin signed waits for the confirmation.
         (change,) = client.pull()["key_changes"]
         client.confirm_tofu_key_change(change, change.new_fingerprint)
-        with pytest.raises(RuntimeError, match=forged["id"] + ".*equivocation"):
-            client.full_resync(confirmed=True)
+        # #513 capability run 792: the resync goes on; the copy signed again
+        # waits (not taken), and Bob keeps the one he held.
+        client.full_resync(confirmed=True)
+        assert forged["id"] in bob.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META)
+        row = bob.db.fetchone("SELECT node_id, is_deleted FROM entries WHERE id = ?", (forged["id"],))
+        assert row is not None and not row["is_deleted"] and row["node_id"] == folders["Ops"]
     finally:
         bob.lock()

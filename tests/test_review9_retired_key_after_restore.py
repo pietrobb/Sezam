@@ -18,7 +18,7 @@ import shutil
 
 import pytest
 
-from sezam.vault import revocation
+from sezam.vault import pending_states, revocation
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, server_error
@@ -210,8 +210,10 @@ def test_the_desktop_refuses_a_retired_key_the_server_calls_current(team, server
     thief_client.push()
     assert _objects(db, written)
 
-    with pytest.raises(RuntimeError, match="unverifiable signature"):
-        _client(admin, admin_client._server_url).pull()  # no key change asked, none confirmed
+    # #513 capability run 792: held back, not applied; the rest of the pull comes in.
+    result = _client(admin, admin_client._server_url).pull()  # no key change asked, none confirmed
+    assert not result.get("key_changes"), result
+    assert written in (admin.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}), result
     assert written not in {e["id"] for e in admin.list_entries(ops)}
 
 

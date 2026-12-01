@@ -645,6 +645,16 @@ def founder_key_lineage(db) -> tuple[str, set[tuple[str, str]]]:
     return founder_id, known
 
 
+def log_retired_signing_keys(db, state: Optional[teamlog.TeamState], user_id: str) -> set[str]:
+    """Signing keys the local log named for ``user_id`` and has since retired."""
+    named = set()
+    for row in db.fetchall("SELECT body FROM team_log ORDER BY seq"):
+        data = teamlog.parse_body(row["body"])["data"]
+        if data.get("user_id") == user_id and isinstance(data.get("signing_pk"), str):
+            named.add(data["signing_pk"])
+    return {pk for pk in named if teamlog.signing_key_retired(state, user_id, pk)}
+
+
 def log_trusted(db, user_id: str, keypair, state: Optional[teamlog.TeamState]) -> bool:
     """Is the pinned genesis anchored by our identity or a confirmed founder key?"""
     if state is None:

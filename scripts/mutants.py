@@ -173,6 +173,14 @@ MUTANTS = (
         "or the devices waiting for it wait for good",
     ),
     Mutant(
+        "R17", "revert", "src/sezam/vault/sync_pull.py",
+        "                    if not signed_by_a_retired_key(obj, signer):\n",
+        "                    if True:\n",
+        ("tests/test_sync_state_machine.py::test_a_member_pull_holds_back_only_what_a_retired_key_signed",),
+        "capability run 792 (#513): a pull holds back only what a key the log retired signed, "
+        "or one such object refuses a member's whole pull and its rejoin",
+    ),
+    Mutant(
         "B5", "branch", "server/app/authority.py",
         "    if state is not None and state.members:\n        from .team_log import core\n",
         "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",

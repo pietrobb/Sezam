@@ -501,20 +501,32 @@ class ResyncMixin:
         self._post_legacy_vouchers()
 
         allowed_types = {"node", "entry", "dek", "envelope", "dek_archive", "audit"}
+        # #513 capability run 792: as in a pull, what a key the local log
+        # retired signed waits (a restored server behind a rotation); the rest
+        # comes in. Anything else that does not verify refuses the resync.
+        signed_by_a_retired_key = self._retired_key_judge()
+        retired_held: dict[str, dict] = {}
+        verified: list[dict] = []
         for obj in objects:
             if obj.get("object_type") not in allowed_types:
                 raise RuntimeError(
                     f"Full resync contains unknown object type for {obj.get('id', '?')}"
                 )
-            if not self._verify_object_signature(obj):
+            if self._verify_object_signature(obj):
+                verified.append(obj)
+            elif signed_by_a_retired_key(obj, self._signer_id(obj)):
+                retired_held[obj["id"]] = obj
+            else:
                 raise RuntimeError(
                     f"Full resync rejected object {obj.get('id', '?')}: {self._rejected(obj, 'invalid signature')}"
                 )
-
+        self._hold_audit_children(verified, retired_held)
+        # What waits is the server's still: the copy held here of it stays as it is.
         ids_by_type = {
             object_type: [obj["id"] for obj in objects if obj["object_type"] == object_type]
             for object_type in allowed_types
         }
+        served, objects = objects, verified
         server_copies = {
             obj["id"]: obj for obj in objects if obj["object_type"] in ("node", "entry")
         }
@@ -549,7 +561,7 @@ class ResyncMixin:
             rollback_pending=self._db.get_meta(SERVER_ROLLBACK_META) is not None,
         )["gate"] != "apply"
         keep_local = self._local_objects_ahead_of(
-            objects, max_seq, gc_floor if isinstance(gc_floor, int) else 0,
+            served, max_seq, gc_floor if isinstance(gc_floor, int) else 0,
             rolled_back=rolled_back,
         )
         kept_envelope_ids = [
@@ -621,10 +633,14 @@ class ResyncMixin:
             # FK checks until the complete verified snapshot has been applied.
             self._db.execute("PRAGMA defer_foreign_keys = ON")
             outbox.drop_all_writes(self._db)
-            self._db.execute("UPDATE nodes SET version = 0")
-            self._db.execute("UPDATE entries SET version = 0")
-            self._db.execute("UPDATE deks SET version = 0")
+            held_ids = sorted(retired_held)
+            not_held = f" WHERE id NOT IN ({','.join('?' for _ in held_ids)})" if held_ids else ""
+            for table in ("nodes", "entries", "deks"):
+                self._db.execute(f"UPDATE {table} SET version = 0{not_held}", tuple(held_ids))
             self._db.set_meta_json("foreign_dek_ids", [])
+            # What a retired key signed that the server still serves; the rest
+            # of the old hold the server no longer serves (the hold's way out).
+            self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, retired_held)
             self._db.execute("UPDATE dek_archive SET version = 0")
             self._db.execute("DELETE FROM audit_dag_edges")
 

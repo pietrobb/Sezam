@@ -1122,13 +1122,17 @@ class SyncClient(
                 retired = False
                 if existing is None:
                     existing = self._pin_log_member_keys(user_id, (signing_pk, encryption_pk))
-                    # A key the log retired is no change to confirm: the log's
-                    # keys answer, and what the retired key signed stays refused.
-                    retired = existing is not None and teamlog.signing_key_retired(
-                        self.team_state(), user_id, signing_pk.hex())
-                    if retired:
-                        signing_pk = bytes(existing["signing_pk"])
-                        encryption_pk = bytes(existing["encryption_pk"])
+                # A key the log retired is no change to confirm, on first contact
+                # or after it (#513 capability run 792: a device behind its
+                # account's rotation reseeded the server on it): the pinned keys
+                # answer, and what the retired key signed is held back.
+                try:
+                    retired = existing is not None and self._log_retired_key(user_id, signing_pk)
+                except (TeamLogMismatch, teamlog.TeamLogError):
+                    retired = False  # no trusted log: the pin and its TOFU check answer
+                if retired:
+                    signing_pk = bytes(existing["signing_pk"])
+                    encryption_pk = bytes(existing["encryption_pk"])
                 fingerprint = hashlib.sha256(signing_pk + encryption_pk).hexdigest()
                 now_ms = int(time.time() * 1000)
 
