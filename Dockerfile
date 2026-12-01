@@ -2,13 +2,13 @@
 
 # The team log's rules are the Rust core's (docs/CORE_UNIFICATION.md): its
 # Python binding, built from the sources and lock files in this repository.
-FROM rust:1.94.1@sha256:652612f07bfbbdfa3af34761c1e435094c00dde4a98036132fca28c7bb2b165c AS core
+FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS core
 WORKDIR /src
 COPY core /src/core
 RUN cargo build --release --locked --manifest-path core/py/Cargo.toml \
     && cp core/py/target/release/libsezam_sync_core.so /sezam_sync_core.abi3.so
 
-FROM python:3.11.18-slim-bookworm@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39
+FROM python:3.11.18-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
