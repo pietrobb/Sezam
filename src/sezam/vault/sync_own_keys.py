@@ -159,12 +159,30 @@ class OwnKeysMixin:
         batch had no envelope to put back, and the trashed entries it had left
         on the old key never opened again."""
         dek_id = self._own_envelope_dek(envelope_id)
-        if dek_id is None or not self._own_items_sealed_with(dek_id):
+        if dek_id is None or not (self._own_items_sealed_with(dek_id) or self._current_here(dek_id)):
             return False
         held = self._db.get_meta_json(HELD_OWN_ENVELOPES_META) or []
         if envelope_id not in held:
             self._db.set_meta_json(HELD_OWN_ENVELOPES_META, held + [envelope_id])
         return True
+
+    def _current_here(self, dek_id: str) -> bool:
+        """The log here still names ``dek_id`` its folder's current key.
+
+        R18 #518 (second_admin default run): the admin's re-key withdrew the
+        envelope on the server, then the server lost its team log and took
+        back a copy without that re-key. The tombstone came without the
+        record that retires the key: applied, this account's other device
+        held a current key it could open nowhere (items unreadable, a grant
+        and its own re-key failing on a crypto error) until the admin's
+        device put the record back. It goes once the log here retires it."""
+        from .. import teamlog
+
+        team = local_team_state(self._db)
+        if team is None or dek_id not in team.dek_index:
+            return False
+        folder, _gen = team.dek_index[dek_id]
+        return teamlog.current_key(team, folder) == dek_id
 
     def _own_envelope_dek(self, envelope_id: str) -> Optional[str]:
         """The key of this account's envelope held here or withdrawn here
@@ -202,7 +220,7 @@ class OwnKeysMixin:
                 dek_id = self._own_envelope_dek(envelope_id)
                 if dek_id is None:
                     continue
-                if self._own_items_sealed_with(dek_id):
+                if self._own_items_sealed_with(dek_id) or self._current_here(dek_id):
                     try:
                         self._dek_mgr.unlock_dek(dek_id)
                         keep.append(envelope_id)

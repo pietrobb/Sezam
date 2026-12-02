@@ -183,7 +183,8 @@ SYNC: dict[str, Op] = {
     "get_ai_policy": read("tests/test_ai_s1e_server_mariadb.py", calls=("/api/ai-policy",)),
     "get_pull_conflicts": read("tests/test_sync_state_machine.py"),
     "has_pending_key_change": read("tests/test_sync_state_machine.py"),
-    "hold_own_envelope": local("keeps this account's envelope a pulled tombstone withdraws while own items use its key",
+    "hold_own_envelope": local("keeps this account's envelope a pulled tombstone withdraws while own items use its key "
+                               "or the log here still names it current",
                                part_of=("SyncClient.pull",)),
     "list_shares": read("tests/test_crypto.py", calls=("/api/shares",)),
     "list_users": read("tests/test_crypto.py", calls=("/api/users",)),

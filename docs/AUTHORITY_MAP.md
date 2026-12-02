@@ -252,7 +252,7 @@ The client side of every route; the team log's records are checked against the l
 | `get_ai_policy` | — | — | — | test_ai_s1e_server_mariadb.py |
 | `get_pull_conflicts` | — | — | — | test_sync_state_machine.py |
 | `has_pending_key_change` | — | — | — | test_sync_state_machine.py |
-| `hold_own_envelope` | keeps this account's envelope a pulled tombstone withdraws while own items use its key | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.pull` |
+| `hold_own_envelope` | keeps this account's envelope a pulled tombstone withdraws while own items use its key or the log here still names it current | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.pull` |
 | `list_shares` | — | — | — | test_crypto.py |
 | `list_users` | — | — | — | test_crypto.py |
 | `pending_team_changes` | — | — | — | test_review10_team_queue.py |

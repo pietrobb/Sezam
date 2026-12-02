@@ -3182,21 +3182,8 @@ class Vault:
             pending_states.refuse_if_blocked(self._db, pending_states.GRANT_AGAIN)
             stale = existing
 
-        try:
-            folder_key = self.dek_mgr.unlock_dek(dek_id)
-        except CryptoError as exc:
-            # R18 #518 (second_admin default run): another device of the admin
-            # re-keyed the folder and withdrew the envelope this one opened the
-            # key by, and the server lost the log record of that re-key. Until
-            # that device puts it back the key opens nowhere here: a refusal
-            # that says so, not a bare crypto error out of the grant.
-            raise ValueError(
-                "This device cannot open the folder's current key: another device "
-                "re-keyed it and this one does not have that re-key yet. Sync the "
-                "device that re-keyed the folder, then sync here and grant again."
-            ) from exc
         encrypted_dek = create_envelope(
-            folder_key,
+            self.dek_mgr.unlock_dek(dek_id),
             self._keypair.to_nacl_private_key().encode(),
             bytes(recipient_encryption_pk),
         )
