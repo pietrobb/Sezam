@@ -1872,7 +1872,11 @@ class SyncMachine(RuleBasedStateMachine):
             # S6.1: with the log lost no admin invites (team_log_required),
             # and after a member's forged restore of it the founder is no
             # admin by it; the lying server mints the invitation on its own.
-            if "no team log" not in str(error) and "Admin required" not in str(error):
+            # R19 (manual stateful-phone 46984167524 on 6b17502): an admin
+            # device that pins the lost log without a copy of it invites
+            # nobody either; it waits for a device holding the log (INV-8).
+            if ("no team log" not in str(error) and "Admin required" not in str(error)
+                    and not self._waits_for_lost_log(device, error)):
                 raise
             token = os.urandom(16).hex()
             now_ms = int(time.time() * 1000)
