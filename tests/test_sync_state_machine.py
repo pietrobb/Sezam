@@ -2182,13 +2182,16 @@ class SyncMachine(RuleBasedStateMachine):
         if error and "retired by an identity rotation" in error and self._rotation_the_log_waits_for():
             coverage_event("the web page waits for a desktop's rotation the log names")
             self.log.append(f"W: waits for {self._rotation_the_log_waits_for()}'s identity rotation")
-        elif (error and error.startswith("TEAM LOG MISMATCH") and action in ("save_object", "delete_entry")
+        elif (error and error.startswith("TEAM LOG MISMATCH")
+              and action in ("save_object", "delete_entry", "restore_set_aside")
               and refused_before and refused_before == self.web_view["teamLogCause"]):
             # INV-7 (full run on b20ece6): the page refuses the team log (the
             # server lost it and this browser holds no copy to put back), so a
             # write outside the personal tree (the machine has none) names the
             # refusal and its way out, and sends nothing; the settle proves the
-            # refusal ends once a device puts the log back.
+            # refusal ends once a device puts the log back. Changes set aside
+            # and restored on sign-in are such writes too (stateful-deep
+            # 46608917972, property_seeds.txt:40): they stay queued.
             coverage_event("the page refuses a team write while it refuses the team log")
             assert not [i for call in result["calls"] for i in call.get("objects") or []], (
                 f"W: {label} sent objects while the page refuses the team log\n" + self._trace())
