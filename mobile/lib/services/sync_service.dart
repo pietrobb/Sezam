@@ -1998,11 +1998,30 @@ class SyncService {
               if (!inBatch.contains(obj['id'])) obj,
           ];
     final revivedIds = {for (final obj in revived) obj['id'] as String};
+    // #517, as the desktop's RETIRED_KEY_HELD_META (f8e2297): what a key the
+    // log retired signed waits, never applied, and is judged again on every
+    // pull (a delta pull does not send it again); a full resync holds only
+    // what the server still serves (a lie it no longer serves goes).
+    final heldBefore = fullResync
+        ? const <Map<String, dynamic>>[]
+        : [
+            for (final obj
+                in (jsonDecode(
+                          await _db.getSetting(retiredKeyHeldSetting) ?? '{}',
+                        )
+                        as Map)
+                    .values)
+              if (!inBatch.contains((obj as Map)['id']) &&
+                  !revivedIds.contains(obj['id']))
+                Map<String, dynamic>.from(obj),
+          ];
+    final heldForRetiredKey = <String, Map<String, dynamic>>{};
 
     // Verify the complete response before mutating local state. Any malformed,
     // unsigned, unknown-key, payload-hash-mismatched or forged object aborts the
     // whole pull, preserving both checkpoint and sequence.
-    for (final obj in [...revived, ...objects]) {
+    final judged = [...revived, ...heldBefore, ...objects];
+    for (final obj in judged) {
       try {
         final pullObj = PullObject.fromJson(obj as Map<String, dynamic>);
         late Uint8List payloadBytes;
@@ -2103,6 +2122,7 @@ class SyncService {
         }
 
         bool sigValid;
+        var retiredSigned = false;
         try {
           final signature = hexToBytes(sigHex);
           final message = _crypto.buildSyncSignatureData(
@@ -2134,10 +2154,28 @@ class SyncService {
                   publicKey: authorPk,
                 ),
           );
+          retiredSigned =
+              !sigValid &&
+              _signedByALogRetiredKey(
+                teamLog?.team,
+                signerId,
+                signature,
+                message,
+              );
         } catch (e) {
           sigValid = false;
         }
         if (!sigValid) {
+          // #517, as the desktop's pull (f8e2297): what verifies only under
+          // a signing key the log named for its signer and has retired (a
+          // server restored behind that account's key change, or a forgery
+          // under a leaked retired key) waits; the rest comes in.
+          if (retiredSigned && !revivedIds.contains(pullObj.id)) {
+            heldForRetiredKey[pullObj.id] = Map<String, dynamic>.from(
+              obj as Map,
+            );
+            continue;
+          }
           throw SyncIntegrityException(
             'REJECT object ${pullObj.id} — invalid Ed25519 signature',
           );
@@ -2158,6 +2196,24 @@ class SyncService {
         if (!revivedIds.remove(id)) rethrow;
         noWriteAccess.remove(id);
       }
+    }
+    final heldIds = {...heldForRetiredKey.keys};
+    if (heldForRetiredKey.isNotEmpty) {
+      final rows = {
+        for (final row in await _db.getAllObjects()) row['id'] as String: row,
+      };
+      // The copy this phone holds at that version (or later) stays; a
+      // retired key signing it again is nothing to wait for.
+      heldForRetiredKey.removeWhere(
+        (id, obj) =>
+            rows[id] != null &&
+            (rows[id]!['version'] as int) >= (obj['version'] as int? ?? 0),
+      );
+      _holdAuditChildren(verified, heldForRetiredKey, {
+        for (final obj in judged) (obj as Map)['id'] as String: obj,
+      });
+      heldIds.addAll(heldForRetiredKey.keys);
+      stateReplacements.removeWhere((r) => heldIds.contains(r['id']));
     }
 
     final candidateAudits = <String, Map<String, Object>>{};
@@ -2265,6 +2321,21 @@ class SyncService {
     // what lands in a team folder. A change it refuses is not applied; the
     // copy this phone held stays (a full resync keeps it too).
     final heldBack = <Map<String, dynamic>>[];
+    if (fullResync && heldIds.isNotEmpty) {
+      // The server serves it (nothing lost to send again); the copy this
+      // phone held of what waits stays as it is (the desktop's full resync
+      // keeps its row).
+      kept = [
+        for (final row in kept)
+          if (!heldIds.contains(row['id'])) row,
+      ];
+      for (final row in await _db.getAllObjects()) {
+        if (heldIds.contains(row['id'])) {
+          heldBack.add(Map<String, dynamic>.from(row));
+          stateReplacements.add(stateObject(row));
+        }
+      }
+    }
     final refusalReasons = <String, String>{};
     if (teamLog != null) {
       final held = {
@@ -2503,6 +2574,14 @@ class SyncService {
         jsonEncode(noWriteAccess),
       );
     }
+    if (heldForRetiredKey.isEmpty) {
+      await _db.deleteSetting(retiredKeyHeldSetting);
+    } else {
+      await _db.setSetting(
+        retiredKeyHeldSetting,
+        jsonEncode(heldForRetiredKey),
+      );
+    }
     if (adoptKeyEpoch) {
       await _db.setSetting('key_epoch', serverKeyEpoch.toString());
     }
@@ -2528,7 +2607,71 @@ class SyncService {
       maxCommitSeq: maxSeq,
       conflicts: conflicts,
       equivocations: equivocations,
+      heldForRetiredKey: {
+        for (final MapEntry(key: id, value: obj) in heldForRetiredKey.entries)
+          id: (obj['signature_user_id'] ?? obj['owner_id'] ?? '') as String,
+      },
     );
+  }
+
+  /// obj, signer: whether the signature verifies under a signing key the
+  /// log [team] named for [signerId] and has retired (#517, the desktop's
+  /// log_retired_signing_keys).
+  bool _signedByALogRetiredKey(
+    TeamState? team,
+    String signerId,
+    Uint8List signature,
+    Uint8List message,
+  ) {
+    if (team == null) return false;
+    for (final MapEntry(key: pkHex, value: owner) in team.seenKeys.entries) {
+      if (owner != signerId ||
+          !TeamLog.signingKeyRetired(team, signerId, pkHex)) {
+        continue;
+      }
+      try {
+        if (_crypto.verifyDetached(
+          signature: signature,
+          message: message,
+          publicKey: hexToBytes(pkHex),
+        )) {
+          return true;
+        }
+      } catch (_) {
+        // A key of the log that is no signing key.
+      }
+    }
+    return false;
+  }
+
+  /// #517: an audit record whose parent waits waits with it (the audit DAG
+  /// refuses a record without its parents), as the desktop's
+  /// _hold_audit_children.
+  void _holdAuditChildren(
+    List<Map<String, dynamic>> verified,
+    Map<String, Map<String, dynamic>> held,
+    Map<String, dynamic> served,
+  ) {
+    var moved = true;
+    while (moved) {
+      moved = false;
+      for (final item in [...verified]) {
+        final pullObj = item['object'] as PullObject;
+        if (pullObj.objectType != 'audit' || pullObj.isDeleted != 0) continue;
+        final record = parseCanonicalAuditRecord(
+          pullObj.id,
+          item['payload'] as Uint8List,
+          pullObj.version,
+        );
+        if (record.parentIds.any(held.containsKey)) {
+          held[pullObj.id] = Map<String, dynamic>.from(
+            served[pullObj.id] as Map,
+          );
+          verified.remove(item);
+          moved = true;
+        }
+      }
+    }
   }
 
   /// The organisation's log at the pull's [head] (TL5, §6); a log that does
@@ -3272,6 +3415,18 @@ class PullConflict {
   );
 }
 
+/// #517: what a key the team log retired signed, held back and judged
+/// again on every pull (id → the served object).
+const retiredKeyHeldSetting = 'held_for_retired_key';
+
+/// #517: told to the user as on the desktop (sync_common) and the web.
+String retiredKeyHeldWarning(Map<String, String> held) =>
+    '${held.length} change(s) signed by a key the team log retired '
+    '(${({...held.values}.toList()..sort()).join(', ')}) are held back until '
+    'that account syncs the device that changed its key; the rest of the '
+    'pull came in. If no device of that account changed its key, the server '
+    'may be lying: the changes stay out.';
+
 class PullResult {
   final int newObjects;
   final int maxCommitSeq;
@@ -3281,11 +3436,15 @@ class PullResult {
   /// (equivocationWarning tells the user, as the desktop and the web do).
   final List<String> equivocations;
 
+  /// #517: held back, signed by a key the log retired (id → signer).
+  final Map<String, String> heldForRetiredKey;
+
   const PullResult({
     required this.newObjects,
     required this.maxCommitSeq,
     required this.conflicts,
     this.equivocations = const [],
+    this.heldForRetiredKey = const {},
   });
 }
 

@@ -14,7 +14,7 @@ from nacl.public import PrivateKey
 from nacl.signing import SigningKey
 
 from sezam.vault.revocation import grant_member
-from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team
+from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team, _web_held_back
 from tests.test_cross_client_password_change import _phone, _web_login
 from tests.test_grant_folder_access import _readable_passwords, _yes, team  # noqa: F401
 from tests.test_identity_rotation import _rotate
@@ -72,6 +72,12 @@ def test_a_new_phone_refuses_a_vouched_version_signed_again_with_other_fields(
     from tests.test_r17_n1_voucher_binds_signed_fields import _re_sign
 
     url, db, admin_id, bob_id, ops_dek_id, old_signer, _ = _rotated_team(team, monkeypatch)
+    bob, client = _bob_desktop(tmp_path, url)  # the phone needs a root to sign in (#517: it gets in)
+    try:
+        client.pull()
+        client.push()
+    finally:
+        bob.lock()
     forged = _re_sign(db, team[5]["Ops"], old_signer, is_deleted=1)
     out = _phone(url, tmp_path / "forged", {
         "username": "bob", "password": PASSWORD, "forged": [forged["id"]], "vouched": [],
@@ -130,4 +136,5 @@ def test_a_member_with_only_a_phone_keeps_what_the_sole_inactive_admin_s_retired
     assert _readable_passwords(member) == {"vpn": "ops-pw"}
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
     member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is not None and forged in str(member["error"]), member
+    _web_held_back(member, forged)  # #517
+    assert _readable_passwords(member) == {"vpn": "ops-pw"}

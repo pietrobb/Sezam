@@ -61,10 +61,17 @@ void main() {
             }
           }
         } else {
-          expect(c.outcome, ConnectOutcome.error, reason: c.message);
-          expect(c.message, contains('invalid Ed25519 signature'));
-          expect(forged.any((id) => c.message.contains(id)), isTrue);
+          // #517, as the desktop (f8e2297): held back, never applied; the
+          // rest of the pull comes in.
+          expect(c.outcome, isNot(ConnectOutcome.error), reason: c.message);
           expect(ids.intersection(forged.toSet()), isEmpty);
+          final held =
+              jsonDecode(
+                    await DatabaseService().getSetting(retiredKeyHeldSetting) ??
+                        '{}',
+                  )
+                  as Map;
+          expect(held.keys, containsAll(forged));
         }
         await net.settle();
       }, () => net);

@@ -167,6 +167,14 @@ class _VaultScreenState extends State<VaultScreen>
           ),
         );
       }
+      if (mounted && result.heldForRetiredKey.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(retiredKeyHeldWarning(result.heldForRetiredKey)),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
       if (mounted && result.conflicts.isNotEmpty) {
         await _resolveConflicts(result.conflicts);
       }

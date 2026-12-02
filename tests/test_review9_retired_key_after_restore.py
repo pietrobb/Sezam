@@ -217,7 +217,7 @@ def test_the_desktop_refuses_a_retired_key_the_server_calls_current(team, server
     assert written not in {e["id"] for e in admin.list_entries(ops)}
 
 
-def test_the_phone_refuses_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
+def test_the_phone_holds_back_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
     """Capability run 300: TeamLog.signingKeyRetired in the phone's pull."""
     from server.app import team_log as server_log
     from tests.test_cross_client_password_change import _phone
@@ -231,9 +231,12 @@ def test_the_phone_refuses_a_retired_key_the_server_calls_current(team, server, 
     thief_client.push()
     forged = [o["id"] for o in db._storage["vault_objects"] if o["commit_seq"] > seq]
     assert written in forged
+    after = admin.create_entry(ops, "after-restore", [{"key": "password", "value": "secret2"}])
+    admin_client.push()
     out = _phone(url, tmp_path, {
         "username": "admin", "password": PASSWORD, "user_id": admin.db.get_meta("user_id"),
         "genesis": admin_client.team_state().genesis_hash, "forged": forged,
+        "written": written, "after": after,
     }, {}, "test/phone_retired_key_test.dart")
     assert "All tests passed!" in out, out
 
