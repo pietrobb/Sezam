@@ -625,13 +625,31 @@ def _handover_rekey_before_removal(vault: Vault, client: SyncClient, team, user_
     still goes now. The local log may predate the handover (another device
     of this account took it), so the log is read again first, and only for
     a former admin are the folders pulled.
+
+    Manual stateful-deep 46855934415 (R19): with this device's password
+    change or another batch not sent yet, the re-key was skipped and the
+    removal went on, which ended the only envelope of the key. They go
+    first now; if they cannot, the removal is refused while a folder still
+    waits for this re-key (RekeyPending, nothing sent).
     """
-    if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
-        return
     try:
         client._refresh_team_log()
         team = local_team_state(vault.db) or team
         if not any(user_id in users for users in team.former_admins.values()):
+            return
+        if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
+            try:
+                client.push()  # the password change or the earlier batch goes first
+            except (RekeyBlockedByConflicts, SyncUnitTooLarge, RuntimeError, OSError) as exc:
+                logger.warning("The push before removing %s did not land: %s", user_id, exc)
+        if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
+            team = local_team_state(vault.db) or team
+            if teamlog.is_admin(team, vault.db.get_meta("user_id")) and vault._handover_rekey_rows(team, user_id):
+                raise RekeyPending(
+                    f"{user_id} was the admin for a while and made keys the admins hold only through "
+                    "them; removed now, nobody could open those folders. Nothing was sent: "
+                    "'sezam push' first, then remove them again."
+                )
             return
         client.pull()
         team = local_team_state(vault.db)
@@ -640,6 +658,8 @@ def _handover_rekey_before_removal(vault: Vault, client: SyncClient, team, user_
             return
         if vault.rekey_after_handover(user_id):
             client.push()
+    except RekeyPending:
+        raise
     except (RekeyBlockedByConflicts, SyncUnitTooLarge, RuntimeError, OSError) as exc:
         logger.warning("The re-key after the handover of %s did not land before the removal: %s", user_id, exc)
 

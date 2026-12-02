@@ -257,8 +257,30 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
         }
     client.pull()
     pending_states.clear_reseed_state(db)
+    _finish_handover_rekeys(vault, client)
     return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed,
             "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u})}
+
+
+def _finish_handover_rekeys(vault: Vault, client: SyncClient) -> None:
+    """The admin's re-keys a handover still owes, right after the reseed.
+
+    Manual stateful-deep 46855934415 on 7ec9040 (R19): the former admin
+    re-keyed a folder it held only as admin and handed the role back; the
+    server lost its database before the admin's push made the owed re-key.
+    The reseed does not send a folder under another account's key, and the
+    former admin, with no access to it, does not either: the folder and
+    everything in it were missing on the server, a full resync dropped them
+    on the admin's other devices and the admin's identity rotation could no
+    longer reissue the key. The reseeding device still opens it: it makes
+    the re-key now, and the folder goes back under the admin's own key.
+    (A member's rejoin: finish_handover_rekeys does nothing for a member.)"""
+    from .revocation import finish_handover_rekeys
+
+    try:
+        finish_handover_rekeys(vault, client)
+    except (RuntimeError, OSError) as exc:
+        logger.warning("The re-key a handover owes did not land with the reseed: %s", exc)
 
 
 def _unchanged_copies_the_server_holds_newer(db, conflicts: list[dict]) -> set[str]:
