@@ -282,6 +282,27 @@ class SyncService {
         : serverUrl;
   }
 
+  /// The signing keys the team log [log] names for member [userId], the
+  /// current one first; empty when it names no such member. Each key record
+  /// links a key to the one before it. Only for a log this phone trusts.
+  static List<Uint8List> logMemberSigningKeys(LocalTeamLog log, String userId) {
+    final member = log.team.members[userId];
+    if (member == null || member.signingPk.isEmpty) return const [];
+    final named = <String>[member.signingPk];
+    for (final record in log.records.reversed) {
+      final body = jsonDecode(record['body'] as String) as Map;
+      final data = body['data'];
+      if ((body['type'] == 'member.add' || body['type'] == 'member.keys') &&
+          data is Map &&
+          data['user_id'] == userId &&
+          data['signing_pk'] is String &&
+          !named.contains(data['signing_pk'])) {
+        named.add(data['signing_pk'] as String);
+      }
+    }
+    return [for (final pk in named) hexToBytes(pk)];
+  }
+
   static Future<List<Uint8List>> resolveAuthorSigningKeys({
     required String ownerId,
     required String currentUserId,
@@ -2247,17 +2268,51 @@ class SyncService {
         entry.value['version']! as int,
         isDeleted: entry.value['is_deleted'] == true,
       );
-      final actorPks =
-          authorKeys[record.actorId] ??
-          await resolveAuthorSigningKeys(
+      var actorPks = authorKeys[record.actorId];
+      if (actorPks == null) {
+        var unavailable = false;
+        try {
+          actorPks = await resolveAuthorSigningKeys(
             ownerId: record.actorId,
             currentUserId: currentUserId,
             currentUserSigningPk: signingPk,
             loadKnownKey: _db.getKnownKey,
-            fetchPublicKeys: _fetchPublicKeys,
+            fetchPublicKeys: (userId) async {
+              try {
+                return await _fetchPublicKeys(userId);
+              } catch (_) {
+                unavailable = true;
+                rethrow;
+              }
+            },
             saveKnownKey: _db.upsertKnownKey,
           );
-      authorKeys[record.actorId] = actorPks;
+        } on SyncIntegrityException {
+          // R19 (manual stateful-deep 46855934415, SecondAdminMachine@48):
+          // after a reseed the emptied server has no account for a member
+          // until its own 'sezam server rejoin', and the reseed sent back
+          // the audit record of a re-key that member made as admin. The
+          // keys the trusted log names for it, as the desktop's
+          // _log_member_key_ring and the web's webLogMemberSigningPks.
+          voucherLogTrusted ??=
+              teamLog != null &&
+              localTeamLogTrusted(
+                teamLog,
+                await readConfirmedTeamGenesis(currentUserId),
+                currentUserId,
+                bytesToHex(signingPk),
+                _vault.encryptionPublicKey == null
+                    ? null
+                    : bytesToHex(_vault.encryptionPublicKey!),
+              );
+          final logged = unavailable && voucherLogTrusted
+              ? logMemberSigningKeys(teamLog!, record.actorId)
+              : const <Uint8List>[];
+          if (logged.isEmpty) rethrow;
+          actorPks = logged;
+        }
+        authorKeys[record.actorId] = actorPks;
+      }
       final canonical = buildAuditCanonical(record);
       if (!actorPks.any(
         (actorPk) => _crypto.verifyDetached(

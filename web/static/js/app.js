@@ -2832,13 +2832,37 @@ function buildAuditCanonical(record) {
     }));
 }
 
-async function verifyAuditGraph(syncObjects, _sodium) {
+// The signing keys the trusted team log names for member `userId`, the
+// current one first; null when the log names no such member. R19 (manual
+// stateful-deep 46855934415, SecondAdminMachine@48): after a reseed the
+// emptied server has no account for a member until its own 'sezam server
+// rejoin', and the reseed sent back the audit record of a re-key that member
+// made as admin. With no keys served the sign-in refused the whole pull. The
+// desktop's _log_member_key_ring: each key record links a key to the one before.
+function webLogMemberSigningPks(trustedLog, userId) {
+    const member = trustedLog?.team?.members?.[userId];
+    if (!member) return null;
+    const named = [member.signingPk];
+    for (const record of [...trustedLog.records].reverse()) {
+        const body = globalThis.SezamTeamLog.parseBody(record.body);
+        const data = body?.data || {};
+        if ((body?.type === 'member.add' || body?.type === 'member.keys') && data.user_id === userId &&
+                typeof data.signing_pk === 'string' && !named.includes(data.signing_pk)) {
+            named.push(data.signing_pk);
+        }
+    }
+    return named.map(hexToBytes);
+}
+
+// `trustedLog`: the team log this browser trusts (webTeamLogTrusted), or null.
+async function verifyAuditGraph(syncObjects, _sodium, trustedLog = null) {
     const records = {};
     for (const syncObject of Object.values(syncObjects || {})) {
         if (syncObject.object_type !== 'audit') continue;
         const record = parseCanonicalAuditRecord(syncObject);
         const signingPks = state.userKeys[record.actor_id] ||
-            await getUserSigningPks(record.actor_id);
+            await getUserSigningPks(record.actor_id) ||
+            webLogMemberSigningPks(trustedLog, record.actor_id);
         if (!signingPks || !signingPks.some(signingPk =>
             _sodium.crypto_sign_verify_detached(
                 record.signature_bytes, record.message_bytes, signingPk
@@ -3258,7 +3282,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         candidateSyncObjects[obj.id] = syncObjectRecord(obj);
     }
     Object.assign(candidateSyncObjects, keptHeld);  // the record as held (its verified signer)
-    await verifyAuditGraph(candidateSyncObjects, _sodium);
+    await verifyAuditGraph(candidateSyncObjects, _sodium, voucherTeam ? teamLog : null);
     const stateHash = await computeWebStateHash(candidateSyncObjects, _sodium);
     const liveStateHash = await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium);
     // R17-N1: a checkpoint from before state_v 2 is compared by its formula.
