@@ -18,7 +18,8 @@ case can be kept as a step program in ``property_programs.json`` instead: the
 rules by name with their arguments and each draw (an index into the sampled
 list, else the value), recorded from the blob on a commit where it still fits.
 A program that no longer fits (a rule gone or not allowed, another draw) fails
-the same way.
+the same way. ``"phone": true`` marks a program the stateful-phone job found:
+it runs with the phone app's rules on (and needs flutter).
 """
 
 from __future__ import annotations

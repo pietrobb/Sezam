@@ -1341,7 +1341,7 @@
  "SecondAdminMachine-p509-sa2-restore-after-gc-rekey": {
   "file": "test_sync_state_machine.py",
   "target": "SecondAdminMachine",
-  "why": "p509_sm.log sa2: A restores a folder whose tree the server GC'd, then B revokes m7; A and B cannot open a key (property_seeds.txt:0 AXicLU7BCsJQDEvf..., recorded on 5b46c2a)",
+  "why": "p509_sm.log sa2: A restores a folder whose tree the server GC'd, then B revokes m7; A and B cannot open a key (property_seeds.txt:0 AXicLU7BCsJQDEvf..., recorded on 5b46c2a); R19 e98b5a2: the handover chain now re-keys F1, so C's delete meets 4 conflicts in the first settle, kept 'local' there (was a mix) to keep the recorded path (the tree deleted, restored, GC'd)",
   "steps": [
    {
     "rule": "member_write",
@@ -1477,11 +1477,11 @@
       "value",
       [
        "local",
-       "server",
        "local",
-       "server",
-       "server",
-       "server",
+       "local",
+       "local",
+       "local",
+       "local",
        "local",
        "local"
       ]
@@ -6910,6 +6910,264 @@
       "device",
       "index",
       1
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-r19-phone-resync-own-key": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R19 manual stateful-phone 46855934415 on 7ec9040 (blob AXicLUwxEoAwDAKv..., recorded on 3368229 without the phone fix): P full resync after a reseed and a handover lost its unsent folder F7 ('Cannot unwrap 1 own key(s)' on 7ec9040, 'written on P is gone everywhere' after the desktop fixes)",
+  "steps": [
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_phone",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "entry"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "phone_create_folder",
+    "args": {},
+    "draws": [
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ],
+  "phone": true
+ },
+ "TeamLogMachine-r19-phone-rejoin-lost-folder": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R19 manual stateful-phone 46855934415 on 7ec9040 (blob AXicJYwxCoQAEAMT..., recorded on 7ec9040; no phone step, the desktop reseed path of TeamLogMachine@55): member m6 lost the shared folder: no live envelope for its DEK",
+  "steps": [
+   {
+    "rule": "push",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "entry"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
      ]
     ]
    }

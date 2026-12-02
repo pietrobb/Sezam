@@ -1762,6 +1762,7 @@ class SyncService {
     }
     _ensureAuthenticated();
     final dirtyCount = await getDirtyObjectCount();
+    if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
     final export = await _exportDirtyObjects();
     final pullResult = await _pull(fullResync: true);
     await _db.deleteSetting(serverRollbackSetting);

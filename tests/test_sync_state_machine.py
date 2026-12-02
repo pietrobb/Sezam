@@ -7171,8 +7171,13 @@ def test_sync_state_machine_team_log(loopback_server):
 
 @pytest.mark.parametrize("program", property_seeds.load_programs("test_sync_state_machine.py"),
                          ids=lambda p: p["name"])
-def test_sync_state_machine_saved_program(loopback_server, program):
-    """#501: the saved counterexamples kept as step programs pass."""
+def test_sync_state_machine_saved_program(loopback_server, monkeypatch, program):
+    """#501: the saved counterexamples kept as step programs pass. A program
+    with "phone" (R19: a stateful-phone counterexample) runs the phone app's
+    rules, so it needs flutter as the stateful-phone job does."""
+    if program.get("phone"):
+        _phone_or_skip()
+    monkeypatch.setattr(sys.modules[__name__], "PHONE", bool(program.get("phone")))
     machine = {m.__name__: m for m in (SecondAdminMachine, TeamLogMachine)}[program["target"]]
     machine.server = loopback_server
     property_seeds.replay_program(machine, program)

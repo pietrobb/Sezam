@@ -1250,15 +1250,17 @@ class VaultService {
     if (refused != null) throw TeamLogRefused(refused);
   }
 
-  /// Create a new folder node.
+  /// Create a new folder node. [keepId]: an unsent folder put back under
+  /// the id it had (reapplyUnsentChanges).
   Future<VaultNode> createNode({
     required String name,
     String? icon,
     required String parentRef,
+    String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
 
-    final id = _generateId();
+    final id = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
     final dek = _deks[dekId]!;
 
@@ -1426,10 +1428,11 @@ class VaultService {
     List<String> tags = const [],
     String? notes,
     String writePolicy = 'owner_only',
+    String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
 
-    final entryId = _generateId();
+    final entryId = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
     final dek = _deks[dekId]!;
 
@@ -1730,6 +1733,26 @@ class VaultService {
         // Another user's wrap or a damaged one: its objects stay unread.
       }
     }
+    // A key the resync no longer holds (a retired one the server lost),
+    // kept for the unsent rows by keepKeysOfUnsent.
+    for (final object in objects) {
+      final type = object['object_type'];
+      if ((type != 'node' && type != 'entry') || object['is_deleted'] == 1) {
+        continue;
+      }
+      final payload = base64Decode(object['payload'] as String);
+      final String dekId;
+      if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
+        dekId = _crypto.entryPayloadDekId(payload);
+      } else if (_crypto.isEncryptedEnvelope(payload)) {
+        dekId = _crypto.envelopeDekId(payload);
+      } else {
+        continue;
+      }
+      if (readDeks.containsKey(dekId)) continue;
+      final kept = await _keptUnsentDek(dekId);
+      if (kept != null) readDeks[dekId] = kept;
+    }
 
     // A row with unsent edits of its own is not a server-confirmed state,
     // even though it keeps its old base (capability review run 55).
@@ -1757,6 +1780,17 @@ class VaultService {
       if (live != null && !live.isDeleted) return live.id;
       return _rootNodeId!;
     }
+
+    // Manual stateful-phone 46855934415 (R19): an unsent folder or entry no
+    // server copy and no tombstone holds goes back under its own id, as the
+    // desktop's full resync keeps it; under a new id its first write was
+    // gone on every device.
+    Future<String?> unknownId(String id) async =>
+        _nodes[id] == null &&
+            _entries[id] == null &&
+            await _db.getObject(id) == null
+        ? id
+        : null;
 
     var applied = 0;
     var alreadyPresent = 0;
@@ -1804,6 +1838,7 @@ class VaultService {
                     name: name,
                     icon: meta['icon'] as String?,
                     parentRef: parentRef!,
+                    keepId: await unknownId(step.id),
                   );
             newIds[step.id] = node.id;
           } else {
@@ -1872,6 +1907,9 @@ class VaultService {
                 tags: exported.tags,
                 notes: exported.notes,
                 writePolicy: object['write_policy'] as String? ?? 'owner_only',
+                keepId: step.action == UnsentAction.copyEntry
+                    ? null
+                    : await unknownId(step.id),
               );
             }
           }
@@ -2522,44 +2560,51 @@ class VaultService {
   /// under the replaced key could then not be sealed again and stayed on the
   /// phone for good. So each key sealing an unsent row that this account does
   /// not wrap itself is kept here, under the KEK, until no unsent row needs it.
-  Future<void> keepKeysOfUnsent() => whileKekFixed(() async {
-    if (!isUnlocked || _kekDekId == null) return;
-    final needed = <String>{};
-    for (final row in await _db.getDirtyObjects()) {
-      final type = row['object_type'] as String;
-      if ((type != 'node' && type != 'entry') || row['is_deleted'] == 1) {
-        continue;
-      }
-      final payload = row['payload'] as Uint8List;
-      if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
-        needed.add(_crypto.entryPayloadDekId(payload));
-      } else if (type == 'node' && _crypto.isEncryptedEnvelope(payload)) {
-        needed.add(_crypto.envelopeDekId(payload));
-      }
-    }
-    final raw = await _db.getSetting(_unsentKeysSetting);
-    final kept = raw == null
-        ? <String, dynamic>{}
-        : jsonDecode(raw) as Map<String, dynamic>;
-    final before = jsonEncode(kept);
-    kept.removeWhere((dekId, _) => !needed.contains(dekId));
-    for (final dekId in needed) {
-      final key = _deks[dekId];
-      if (key == null || kept.containsKey(dekId)) continue;
-      // The key row of the folder is its admin's: this account's KEK opens
-      // it only when this account is that admin.
-      final own = await _ownWrappedDek(dekId);
-      if (own != null) {
-        _crypto.zeroize(own);
-        continue;
-      }
-      kept[dekId] = base64Encode(
-        _crypto.wrapDEK(key, dekId, _kek!, _kekDekId!),
-      );
-    }
-    final after = jsonEncode(kept);
-    if (after != before) await _db.setSetting(_unsentKeysSetting, after);
-  });
+  ///
+  /// Manual stateful-phone 46855934415 (R19): [evenOwn] before a full resync.
+  /// The resync takes the server's key rows; a key of this account a
+  /// handover re-key retired and the restored server lost went with them,
+  /// and the unsent folder sealed with it could not be put back (the export
+  /// had no key to read it): lost on every device.
+  Future<void> keepKeysOfUnsent({bool evenOwn = false}) =>
+      whileKekFixed(() async {
+        if (!isUnlocked || _kekDekId == null) return;
+        final needed = <String>{};
+        for (final row in await _db.getDirtyObjects()) {
+          final type = row['object_type'] as String;
+          if ((type != 'node' && type != 'entry') || row['is_deleted'] == 1) {
+            continue;
+          }
+          final payload = row['payload'] as Uint8List;
+          if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
+            needed.add(_crypto.entryPayloadDekId(payload));
+          } else if (type == 'node' && _crypto.isEncryptedEnvelope(payload)) {
+            needed.add(_crypto.envelopeDekId(payload));
+          }
+        }
+        final raw = await _db.getSetting(_unsentKeysSetting);
+        final kept = raw == null
+            ? <String, dynamic>{}
+            : jsonDecode(raw) as Map<String, dynamic>;
+        final before = jsonEncode(kept);
+        kept.removeWhere((dekId, _) => !needed.contains(dekId));
+        for (final dekId in needed) {
+          final key = _deks[dekId];
+          if (key == null || kept.containsKey(dekId)) continue;
+          // The key row of the folder is its admin's: this account's KEK opens
+          // it only when this account is that admin.
+          final own = evenOwn ? null : await _ownWrappedDek(dekId);
+          if (own != null) {
+            _crypto.zeroize(own);
+            continue;
+          }
+          kept[dekId] = base64Encode(
+            _crypto.wrapDEK(key, dekId, _kek!, _kekDekId!),
+          );
+        }
+        final after = jsonEncode(kept);
+        if (after != before) await _db.setSetting(_unsentKeysSetting, after);
+      });
 
   /// [dekId] kept by [keepKeysOfUnsent], or null (a KEK changed since).
   Future<Uint8List?> _keptUnsentDek(String dekId) async {
