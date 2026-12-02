@@ -7,12 +7,22 @@
   "swallowing_catch_js": {
     "what": "JS catches that swallow the error (empty, comment only, or return a constant)",
     "baseline": 36,
-    "exceptions": []
+    "exceptions": [
+      {
+        "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
+        "reason": "a trial unwrap: each candidate key is tried on a dek_archive, and a key that does not open it is the expected outcome (null), as the desktop dek._open_through_own_archive; which key it is the caller then checks"
+      }
+    ]
   },
   "swallowing_catch_dart": {
     "what": "Dart catches that swallow the error",
     "baseline": 46,
-    "exceptions": []
+    "exceptions": [
+      {
+        "where": "mobile/lib/services/vault_service.dart _openThroughOwnArchive: open (R19 #523, capability run 823)",
+        "reason": "a trial unwrap: each candidate key is tried on a dek_archive, and a key that does not open it is the expected outcome (null), as CryptoServiceRekey.tryUnwrap and the desktop dek._open_through_own_archive"
+      }
+    ]
   },
   "personal_tree_functions": {
     "what": "functions deciding the personal tree (one rule, review 9 W2)",

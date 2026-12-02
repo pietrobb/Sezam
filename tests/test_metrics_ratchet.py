@@ -47,7 +47,7 @@ def test_a_rise_needs_an_entry_and_a_fall_lowers_the_baseline():
     allowed["except_exception"]["exceptions"][-1]["reason"] = " "
     assert any("without 'where' and 'reason'" in p for p in mr.problems(allowed, rose))
 
-    fell = dict(now, swallowing_catch_js=now["swallowing_catch_js"] - 1)
+    fell = dict(now, swallowing_catch_js=register["swallowing_catch_js"]["baseline"] - 1)
     assert any("swallowing_catch_js fell" in p for p in mr.problems(register, fell))
     assert mr.problems(mr.update(copy.deepcopy(register), fell), fell) == []
 

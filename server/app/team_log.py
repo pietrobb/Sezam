@@ -598,6 +598,7 @@ async def _refuse_superseded_recovery(
     if user_id == uploader and (
         (before is not None and core.recovery_key(before, user_id) == blob_pk)
         or any(b["data"].get("recovery_pk") == blob_pk for b in named[:-1])
+        or await _log_named_recovery(cur, user_id, blob_pk)
     ):
         return
     if blob_pk != pk:
@@ -606,6 +607,21 @@ async def _refuse_superseded_recovery(
                        "device); it is kept",
             "team_log_code": "org_recovery_superseded", "seq": named[-1]["seq"],
         })
+
+
+async def _log_named_recovery(cur, user_id: str, pk: str) -> bool:
+    """An org.recovery of ``user_id`` in this server's log names ``pk``.
+
+    Manual stateful-deep 46956398816 (R19, E5): the backup was taken while
+    the admin had handed the role over; the log no longer names a recovery
+    of a former admin (recovery_key), though its record named the blob's
+    key. The admin's later setup, put back, stood refused for good."""
+    for row in await _rows_after(cur, -1):
+        body = core.parse_body(row["body"])
+        if body["type"] == "org.recovery" and body["author"] == user_id \
+                and body["data"].get("recovery_pk") == pk:
+            return True
+    return False
 
 
 def key_retired(state: Optional[TeamState], user_id: str, signing_pk: Optional[bytes]) -> bool:

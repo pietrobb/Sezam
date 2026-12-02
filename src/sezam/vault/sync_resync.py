@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from ..crypto.aead import parse_envelope
+from ..models import bytes_to_ulid
 from . import oplock, outbox, pending_states, sync_core
 from .audit import AuditLog
 from .personal_root import is_personal_root
@@ -73,7 +75,7 @@ class ResyncMixin:
                 "dek_id FROM nodes"
             ),
             "entry": self._db.fetchall(
-                "SELECT e.id, e.node_id, e.dek_id AS own_dek_id, e.version, "
+                "SELECT e.id, e.node_id, e.dek_id AS own_dek_id, e.version, e.encrypted_meta, "
                 f"{outbox.queued('e')} AS queued, "
                 "e.is_deleted, n.dek_id FROM entries e JOIN nodes n ON e.node_id = n.id"
             ),
@@ -230,6 +232,17 @@ class ResyncMixin:
         own_deks += [
             (row["id"], "entry", row["own_dek_id"] or row["dek_id"]) for row in rows["entry"]
         ]
+        # Manual stateful-deep 46956398816 (R19, SecondAdminMachine@63): an
+        # unsent delete made before another admin's re-key stays sealed with
+        # the key it was made under, not the folder's current one. Without
+        # that key the kept item opened nowhere after the resync.
+        for row in rows["entry"]:
+            if row["id"] in keep["entry"] and row["encrypted_meta"] is not None:
+                try:
+                    sealing = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
+                except ValueError:
+                    continue
+                own_deks.append((row["id"], "entry", sealing))
         for obj_id, kind, own in own_deks:
             if obj_id in keep[kind] and own and own not in server_dek_ids:
                 dek = self._db.fetchone("SELECT version FROM deks WHERE id = ?", (own,))
