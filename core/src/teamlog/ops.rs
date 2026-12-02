@@ -288,11 +288,12 @@ pub fn ask(state: &State, name: &str, args: &[Value]) -> Result<Value, String> {
             json!(rules::todays_rules_refusal(state, body))
         }
         "tombstone_refusal" => {
-            n(2, 3)?;
+            n(2, 4)?;
             json!(rules::tombstone_refusal(
                 state,
                 s(0)?,
                 o(1)?,
+                o(3)?,
                 arg_bool(args, 2, name, Some(true))?,
             ))
         }

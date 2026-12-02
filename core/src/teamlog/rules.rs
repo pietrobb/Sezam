@@ -223,14 +223,34 @@ pub fn todays_rules_refusal(state: &State, body: &Map<String, Value>) -> Option<
 /// held by an envelope again (crud.py reseal_trash) and signs it, and once
 /// the role went back every device that pulled it later refused that
 /// deletion, so the item stayed live there (stateful-deep 46608917972).
+///
+/// `own_dek_id`, the key the tombstone itself is sealed with: a pulled one
+/// sealed with a key of that folder its author made (that re-key resealed
+/// the trash) was written while admin for good. Judged only by the role
+/// going back, it was taken by the devices that pulled it before the folder's
+/// next key and refused by those that pulled it after (a page or a desktop
+/// still holding the live copy kept one it could not open, #518).
 pub fn tombstone_refusal(
     state: &State,
     user_id: &str,
     stored_dek_id: Option<&str>,
+    own_dek_id: Option<&str>,
     sealing: bool,
 ) -> Option<&'static str> {
     let (folder, _) = stored_dek_id.and_then(|d| state.dek_index.get(d))?;
-    (!wrote_there(state, folder, user_id, sealing)).then_some("team log gives no write access here")
+    let own_rekey = !sealing
+        && state.members.get(user_id).is_some_and(|m| m.active)
+        && own_dek_id
+            .and_then(|d| state.dek_index.get(d))
+            .is_some_and(|(key_folder, gen)| {
+                key_folder == folder
+                    && usize::try_from(*gen)
+                        .ok()
+                        .and_then(|g| state.folders.get(folder)?.get(g))
+                        .is_some_and(|g| g.author == user_id)
+            });
+    (!own_rekey && !wrote_there(state, folder, user_id, sealing))
+        .then_some("team log gives no write access here")
 }
 
 /// A folder/item leaving the team folder `old_folder` is a removal from it;

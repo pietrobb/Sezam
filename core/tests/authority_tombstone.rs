@@ -87,12 +87,68 @@ fn a_former_admins_pulled_tombstone_is_applied_its_push_is_not() {
 
     let state: sezam_sync_core::teamlog::State = serde_json::from_value(team).unwrap();
     use sezam_sync_core::teamlog::rules::tombstone_refusal;
-    assert_eq!(tombstone_refusal(&state, READER, Some(D1), false), None);
-    assert!(tombstone_refusal(&state, READER, Some(D1), true).is_some());
+    assert_eq!(
+        tombstone_refusal(&state, READER, Some(D1), None, false),
+        None
+    );
+    assert!(tombstone_refusal(&state, READER, Some(D1), None, true).is_some());
     // An account that left the organisation does not count.
     let mut gone = state.clone();
     gone.members.get_mut(READER).unwrap().active = false;
-    assert!(tombstone_refusal(&gone, READER, Some(D1), false).is_some());
+    assert!(tombstone_refusal(&gone, READER, Some(D1), None, false).is_some());
+}
+
+const D2: &str = "01JD0000000000000000000002"; // F1's key READER made while admin
+const D4: &str = "01JD0000000000000000000004"; // F1's next key, by OWN
+
+/// #518 (saved programs p515, sa3 on 0120ced): the former admin's re-key
+/// sealed F1's trash with D2 and signed it; once F1 had its next key D4 the
+/// role going back no longer counted, so a device that pulled that tombstone
+/// later (a page, a desktop holding the live copy) refused it and kept a
+/// copy it could not open, while those that pulled it before took it. A
+/// tombstone sealed with a key of that folder its author made counts for
+/// good; a push of it, another author, another folder's key do not.
+#[test]
+fn a_tombstone_sealed_with_its_authors_own_key_stays_applied_after_the_next_key() {
+    let mut team = team();
+    team["folders"][F1] = json!([
+        {"author": FORMER_ADMIN, "dek_id": D1},
+        {"author": READER, "dek_id": D2},
+        {"author": OWN, "dek_id": D4},
+    ]);
+    team["dek_index"][D2] = json!([F1, 1]);
+    team["dek_index"][D4] = json!([F1, 2]);
+    let input = json!({
+        "objects": [entry(READER, Some(D2), true)],
+        "own_user_id": OWN,
+        "team": team.clone(),
+        "team_admins": null,
+        "previous": [entry(OWN, Some(D1), false)],
+    });
+    let out: Value = serde_json::from_str(&sezam_sync_core::json::call(
+        "authority_unauthorized_writes",
+        &input.to_string(),
+    ))
+    .unwrap();
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["ok"]["by_team_log"], json!([]));
+
+    let state: sezam_sync_core::teamlog::State = serde_json::from_value(team).unwrap();
+    use sezam_sync_core::teamlog::rules::tombstone_refusal;
+    assert_eq!(
+        tombstone_refusal(&state, READER, Some(D1), Some(D2), false),
+        None
+    );
+    assert!(tombstone_refusal(&state, READER, Some(D1), Some(D2), true).is_some());
+    assert!(tombstone_refusal(&state, READER, Some(D1), Some(D4), false).is_some());
+    assert!(tombstone_refusal(&state, READER, Some(D1), None, false).is_some());
+    let other = "01JD0000000000000000000003"; // F2's key
+    let mut f2 = state.clone();
+    f2.folders.get_mut("01JF0000000000000000000002").unwrap()[0].author = READER.to_string();
+    assert!(tombstone_refusal(&f2, READER, Some(D1), Some(other), false).is_some());
+    let mut gone = state.clone();
+    gone.members.get_mut(READER).unwrap().active = false;
+    assert!(tombstone_refusal(&gone, READER, Some(D1), Some(D2), false).is_some());
 }
 
 // TL7: with a log only the owner removes from a personal tree (mutant P2).

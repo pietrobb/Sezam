@@ -3441,7 +3441,7 @@
  "SecondAdminMachine-p518-m6-rejoin-write-acl-denied": {
   "file": "test_sync_state_machine.py",
   "target": "SecondAdminMachine",
-  "why": "full serial SM p518_sm.log on c891e30 (property_seeds.txt:0 AXicPY49D4JQDEXv..., recorded on c891e30)",
+  "why": "full serial SM p518_sm.log on c891e30 (property_seeds.txt:0 AXicPY49D4JQDEXv..., recorded on c891e30); step 8 parent index 1 -> 0 on 0120ced: since 04e1d2a the former admin's delete is applied and that folder is gone (#518)",
   "steps": [
    {
     "rule": "yield_the_admin_role_and_take_it_back",
@@ -3554,7 +3554,7 @@
      [
       "parent",
       "index",
-      1
+      0
      ]
     ]
    },
@@ -3731,7 +3731,7 @@
  "SecondAdminMachine-p518-lone-admin-does-not-settle": {
   "file": "test_sync_state_machine.py",
   "target": "SecondAdminMachine",
-  "why": "full serial SM p518_sm.log on c891e30 (property_seeds.txt:0 AXicNY69DoNADIMd..., recorded on c891e30)",
+  "why": "full serial SM p518_sm.log on c891e30 (property_seeds.txt:0 AXicNY69DoNADIMd..., recorded on c891e30); step 8 parent index 1 -> 0 on 0120ced: since 04e1d2a the former admin's delete is applied and that folder is gone (#518)",
   "steps": [
    {
     "rule": "yield_the_admin_role_and_take_it_back",
@@ -3844,7 +3844,7 @@
      [
       "parent",
       "index",
-      1
+      0
      ]
     ]
    },
