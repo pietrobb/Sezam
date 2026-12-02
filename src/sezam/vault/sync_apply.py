@@ -25,6 +25,7 @@ from .sync_common import (
     STALE_OWN_WRAPS_META,
     logger,
 )
+from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
 
 
 class ApplyMixin:
@@ -473,6 +474,9 @@ class ApplyMixin:
         sealed the folder's new key to them). The author is the account whose
         key the signature was verified with, not the unsigned owner_id."""
         lost = dict(outbox.items(self._db, outbox.WITHDRAWAL, outbox.HELD))
+        waiting = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
+        if waiting.pop(obj_id, None) is not None:  # this copy decides now
+            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
         if is_deleted:
             # Stateful test SM24a: another device of this account withdrew a
             # grant with no folder to re-key (tombstone GC took it there); this
@@ -534,7 +538,11 @@ class ApplyMixin:
         elif team is not None and created_by != self._user_id:
             # Review 1141a20 H6: with a log, another account's key reaches
             # this one only through the log (§9), not by who signed the tree.
-            logger.warning("Envelope %s on a key the team log does not know; ignored", obj_id)
+            # R19: kept, and applied once the log names the key (a server
+            # that lost the records naming it puts them back later).
+            logger.warning("Envelope %s on a key the team log does not know; held until it does", obj_id)
+            waiting[obj_id] = obj
+            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
             return
         # Save only a signature verified with the log's current key at receipt,
         # never a key picked from the server's archive after it was retired.

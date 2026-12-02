@@ -129,11 +129,12 @@ def vouched_access_level(db, envelope_id: str, level: Optional[str]) -> str:
 
 
 def current_folder_key(
-    db, dek_mgr, dek_id: str, user_id: str, granted_at: int
+    db, dek_mgr, dek_id: str, user_id: str, granted_at: int, by_time: bool = True,
 ) -> tuple[Optional[str], bool]:
     """The current key of the folder a retired ``dek_id`` was replaced
     for (None if there is none), and whether a re-key on the way withdrew
-    ``user_id`` (granted at ``granted_at`` ms)."""
+    ``user_id`` (granted at ``granted_at`` ms). Without ``by_time`` only a
+    re-key tagged as this member's removal withdrew them."""
     from ulid import ULID
 
     from .dek import archive_removed
@@ -147,7 +148,7 @@ def current_folder_key(
         dek_id, archive_id = link
         removed = archive_removed(archive_id, dek_id, dek_mgr.unlock_dek(dek_id), user_id)
         if removed is None:
-            removed = granted_at <= ULID.from_str(dek_id).milliseconds
+            removed = by_time and granted_at <= ULID.from_str(dek_id).milliseconds
         withdrawn = withdrawn or removed
         row = db.fetchone("SELECT node_id, scope FROM deks WHERE id = ?", (dek_id,))
         if row is not None and row["node_id"] and row["scope"] in ("folder", "root"):

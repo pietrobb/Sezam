@@ -53,6 +53,12 @@ NO_WRITE_ACCESS = "team log gives no write access here"
 # folder above it was not, judged again with that folder.
 UNKNOWN_KEY_WRITES_META = "writes_on_keys_the_log_lacks"
 UNKNOWN_KEY = "sealed with a key the team log does not know"
+# R19 (SecondAdminMachine@43): id -> pulled envelope (as the server sent it) of
+# another account on a key the team log did not name yet, applied once it does.
+# A server that lost the records naming a re-key's key put them back later;
+# dropped, the member's envelope on that key never came again in a delta pull
+# and the member lost the folder ('No authorized team envelope opens this key').
+UNKNOWN_KEY_ENVELOPES_META = "envelopes_on_keys_the_log_lacks"
 BELOW_REFUSED_WRITES_META = "writes_below_refused_folders"
 # ROOT_CAUSE_PLAN S6: id -> pulled folder or item another account signed while
 # this device held no team log; judged again once it holds one.
@@ -116,11 +122,16 @@ class WritersMixin:
         unknown_key = self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
         without_log = self._db.get_meta_json(NO_LOG_WRITES_META) or {}
-        team = self.team_state() if refused or unknown_key or below or without_log else None
+        envelopes = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
+        team = self.team_state() if refused or unknown_key or below or without_log or envelopes else None
         if team is None:
             return objects
         in_batch = {obj.get("id") for obj in objects}
         revived = [obj for obj_id, obj in without_log.items() if obj_id not in in_batch]
+        revived += [
+            obj for obj_id, obj in envelopes.items()
+            if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
+        ]
         revived += [
             obj for obj_id, obj in unknown_key.items()
             if obj_id not in in_batch and _sealing_dek_id(obj) in team.dek_index

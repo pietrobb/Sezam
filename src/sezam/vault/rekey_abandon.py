@@ -118,10 +118,24 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
     from ..crypto.envelope_crypto import create_envelope
 
     db = client._db
-    if dek_id is None or db.fetchone(
-        "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+    # Manual stateful-deep 46855934415 (R19, next to TeamLogMachine@55: a grant
+    # on a new key of a waiting batch now waits for it): a grant still waiting
+    # with its log records (its access.set) keeps them on the envelope that
+    # replaces it. Left on the deleted envelope, they were dropped with it and
+    # the member never got the folder. A first folder.key of the dropped key
+    # has no place after it.
+    waiting = outbox.body(db, outbox.TEAM_GRANT, grant["id"])
+    outbox.sent(db, outbox.TEAM_GRANT, grant["id"])
+    kept = [change for change in waiting or [] if change[0] != "folder.key"]
+    if dek_id is None:
+        return
+    held = db.fetchone(
+        "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
         (dek_id, grant["user_id"]),
-    ):
+    )
+    if held is not None:
+        if kept and outbox.body(db, outbox.TEAM_GRANT, held["id"]) is None:
+            outbox.put(db, outbox.TEAM_GRANT, kept, held["id"])
         return
     if grant["user_id"] in queued_for_removal(db):
         return  # review a159e97: revoked here, whatever the server says
@@ -136,12 +150,13 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
             "key is not pinned here; share the folder again", grant["user_id"],
         )
         return
+    new_id = new_ulid()
     db.execute(
         "INSERT INTO access_envelopes "
         "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
         "VALUES (?, ?, ?, ?, ?, ?)",
         (
-            new_ulid(), dek_id, grant["user_id"], db.get_meta("user_id"),
+            new_id, dek_id, grant["user_id"], db.get_meta("user_id"),
             vouched_access_level(db, grant["id"], grant["access_level"]),
             create_envelope(
                 client._dek_mgr.unlock_dek(dek_id),
@@ -150,6 +165,8 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
             ),
         ),
     )
+    if kept:
+        outbox.put(db, outbox.TEAM_GRANT, kept, new_id)
     outbox.queue_write(db, grant["node_id"])
 
 

@@ -20,6 +20,7 @@ from .sync_common import (
     RESEED_ARCHIVES_META,
     SERVER_ROLLBACK_META,
 )
+from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
 
 
 class ResyncMixin:
@@ -621,6 +622,7 @@ class ResyncMixin:
             if row["id"] not in server_audit_ids
         ]
         own_wraps = self._own_dek_wraps()
+        foreign_before = set(self._db.get_meta_json("foreign_dek_ids") or [])
         held_copies = self._held_copies()
         audit_versions = {
             row["id"]: row["version"] or 1
@@ -638,6 +640,7 @@ class ResyncMixin:
             for table in ("nodes", "entries", "deks"):
                 self._db.execute(f"UPDATE {table} SET version = 0{not_held}", tuple(held_ids))
             self._db.set_meta_json("foreign_dek_ids", [])
+            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, {})  # the snapshot decides
             # What a retired key signed that the server still serves; the rest
             # of the old hold the server no longer serves (the hold's way out).
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, retired_held)
@@ -703,6 +706,14 @@ class ResyncMixin:
                 if row["id"] not in ids_by_type["dek_archive"]
             ]
             prune("dek_archive", ids_by_type["dek_archive"] + kept_archive_ids)
+            # R19: kept here, but the archive of another account's key (listed
+            # foreign below) is that account's to send, as the key itself.
+            kept_archive_ids = [
+                archive_id for archive_id in kept_archive_ids
+                if self._db.fetchone(
+                    "SELECT replaced_by FROM dek_archive WHERE id = ?", (archive_id,)
+                )["replaced_by"] not in foreign_before - set(own_wraps)
+            ]
             if kept_archive_ids:
                 self._db.execute(
                     "UPDATE dek_archive SET version = 1 WHERE id IN "
@@ -846,6 +857,18 @@ class ResyncMixin:
                 pushed_dek_versions.pop(dek_id, None)
             self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
             self._restore_own_dek_wraps(own_wraps, objects)
+            # Manual stateful-deep 46855934415 (R19, SecondAdminMachine@49): a
+            # kept folder's key another account made (an admin's re-key while
+            # it held the role) stays with the folder, but not as this
+            # account's. The list went with the reset above, and the next push
+            # sent that account's wrap signed as this account's own; every
+            # device of the account was then served a copy its KEK never
+            # opens and asked for a full resync on every sync.
+            kept_foreign = (set(keep_local["dek"]) & foreign_before) - set(own_wraps)
+            if kept_foreign:
+                self._db.set_meta_json("foreign_dek_ids", sorted(
+                    set(self._db.get_meta_json("foreign_dek_ids") or []) | kept_foreign
+                ))
             self._validate_audit_dag()
             if self.has_pending_key_change() and self._dek_mgr is not None:
                 # SM40: allowed with a change that re-wraps the server's DEKs,

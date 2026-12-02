@@ -3659,13 +3659,19 @@ class Vault:
                 # re-key re-sealed it live below the tombstone; the push then
                 # revived the deleted folder, whose name is sealed with the
                 # former admin's root key (CryptoError on every sync).
+                # Manual stateful-deep 46855934415 (R19): and, as the entries
+                # above, a deleted folder's name where this account held the
+                # old key only by an envelope. Left on it, a reseed (which
+                # does not send another account's key) and a full resync lost
+                # it: 'DEK not found' for the trash on the other devices.
+                # Re-sealed, it stays deleted.
                 old_dek_raw_id = ulid_to_bytes(old_dek_id)
                 meta_rows = self._db.fetchall(
-                    "SELECT id, encrypted_meta, version FROM nodes "
+                    "SELECT id, encrypted_meta, version, is_deleted FROM nodes "
                     f"WHERE (id IN ({id_marks}) OR parent_id IN ({id_marks})) "
-                    "AND is_deleted = 0 "
-                    "AND (parent_id IS NULL OR parent_id NOT IN (SELECT id FROM nodes WHERE is_deleted = 1))",
-                    tuple(affected_ids) * 2,
+                    "AND ((is_deleted = 0 AND (parent_id IS NULL OR parent_id NOT IN "
+                    "(SELECT id FROM nodes WHERE is_deleted = 1))) OR (? AND is_deleted = 1))",
+                    (*affected_ids, *affected_ids, int(reseal_trash)),
                 )
                 for meta_row in meta_rows:
                     blob = bytes(meta_row["encrypted_meta"])
@@ -3674,10 +3680,10 @@ class Vault:
                     meta_node_id = meta_row["id"]
                     meta_version = meta_row["version"]
                     try:
-                        node_meta = decrypt(
-                            blob, old_dek, ulid_to_bytes(meta_node_id), meta_version,
-                            expected_blob_kind=BlobKind.NODE_META,
-                        )
+                        node_meta = open_sealed(
+                            blob, old_dek, meta_node_id, meta_version, BlobKind.NODE_META,
+                            deleted=bool(meta_row["is_deleted"]),
+                        )[0]
                     except Exception as exc:
                         raise RuntimeError(
                             f"Cannot decrypt folder {meta_node_id}; re-key rolled back"

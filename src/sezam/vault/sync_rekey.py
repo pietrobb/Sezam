@@ -27,7 +27,7 @@ from .sync_common import (
     reseal_key_row,
     vouched_access_level,
 )
-from .sync_writers import REFUSED_COPIES_META
+from .sync_writers import REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
 from .team_log_local import local_team_state, projected_team_state
 from .team_log_state import log_read_once, rekey_waiting_for_log_key
 
@@ -812,7 +812,20 @@ class RekeyMixin:
                 # of theirs (unbound here). Nothing of this device's is under it.
                 return None
 
+        # R19 (SecondAdminMachine@43): a newer server copy held back until the
+        # log names its key (a server that lost those records) is not this
+        # device's write the server holds. A member that sealed it as the
+        # interim admin sealed it again here, on a key the log had moved past
+        # and over another account's item it may no longer write: refused on
+        # every push, it never went out.
+        held_newer = {
+            obj_id: obj.get("version") or 0
+            for obj_id, obj in (self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}).items()
+        }
+
         def waits_or_due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
+            if not row["queued"] and held_newer.get(row["id"], 0) > row["version"]:
+                return None
             try:
                 return due(row, blob, folder_id)
             except FolderKeyNotHeld as exc:
@@ -946,8 +959,8 @@ class RekeyMixin:
             return  # the pending re-key decides about these members
         from ulid import ULID
 
-        def current_key(dek_id: str, user_id: str, granted_at: int) -> tuple[Optional[str], bool]:
-            return current_folder_key(self._db, self._dek_mgr, dek_id, user_id, granted_at)
+        def current_key(dek_id: str, user_id: str, granted_at: int, by_time: bool) -> tuple[Optional[str], bool]:
+            return current_folder_key(self._db, self._dek_mgr, dek_id, user_id, granted_at, by_time)
 
         # R16-Z SM19c: a grant never sent under a key a re-key replaced. Once
         # the folder's current key holds the member (or the re-key withdrew
@@ -961,6 +974,32 @@ class RekeyMixin:
                 self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env_id,))
                 outbox.sent(self._db, outbox.TEAM_GRANT, env_id)
 
+        # Manual stateful-deep 46855934415 (R19, TeamLogMachine@55): a grant
+        # not sent yet (its access.set waits with it) under a key a handover
+        # re-key replaced. That re-key, sealed to the log's recipients, knew
+        # nothing of the grant: it removed nobody (no removal tag), yet the
+        # time rule took the grant as withdrawn, and the member, who held the
+        # current key only as the admin for a while, as settled. The
+        # access.set went with it and the member lost the folder. For a member
+        # the log holds active, only a re-key tagged as their removal
+        # withdraws such a grant, and holding the key is not the access the
+        # grant gives: it goes on the current key.
+        state = self.team_state()
+
+        def records_wait(env) -> bool:
+            member = state.members.get(env["user_id"]) if state is not None else None
+            return member is not None and member.active and any(
+                kind == "access.set"
+                and state.access.get(data["folder"], {}).get(data["user_id"]) != data["level"]
+                for kind, data in outbox.body(self._db, outbox.TEAM_GRANT, env["id"]) or []
+            )
+
+        def holds_current(env, current: str) -> bool:
+            return self._db.fetchone(
+                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+                (current, env["user_id"]),
+            ) is not None and not records_wait(env)
+
         candidates = []
         settled = []
         for env in self._db.fetchall(
@@ -971,14 +1010,12 @@ class RekeyMixin:
             (self._user_id, self._user_id),
         ):
             current, withdrawn = current_key(
-                env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds
+                env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds,
+                not records_wait(env),
             )
             if current is None:
                 continue
-            if withdrawn or self._db.fetchone(
-                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                (current, env["user_id"]),
-            ):
+            if withdrawn or holds_current(env, current):
                 settled.append(env["id"])
                 continue
             candidates.append((env, current))
@@ -1005,10 +1042,7 @@ class RekeyMixin:
                 )
                 if key_row is None:
                     continue
-                if env["user_id"] in revoked | withheld or self._db.fetchone(
-                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                    (current, env["user_id"]),
-                ):
+                if env["user_id"] in revoked | withheld or holds_current(env, current):
                     drop_unsent(env["id"])
                     continue
                 new_id = new_ulid()

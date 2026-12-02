@@ -873,6 +873,23 @@ class TeamLogMixin:
             return []  # it goes after the key change landed
         refused = []
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
+        # Manual stateful-deep 46855934415 (R19, TeamLogMachine@55): a grant on
+        # a key the log already replaced (this device's copy of the folder
+        # still on it, a conflict waiting), or on a new key of this device's
+        # re-key the server has not taken, was refused ('team log gives this
+        # account no access to the key') and dropped: the member lost the
+        # folder. It waits: once the folder is on the current key here it goes
+        # there (_grant_again_on_successors), a dropped batch seals it again on
+        # the folder's key.
+        team = self.team_state()
+        batch_keys = set((pending_states.rekey_batch(self._db).get("dek_map") or {}).values())
+
+        def waits(dek_id: str) -> bool:
+            logged = team.dek_index.get(dek_id) if team is not None else None
+            if logged is None:
+                return dek_id in batch_keys
+            keys = team.folders.get(logged[0]) or []
+            return bool(keys) and keys[-1][0] != dek_id
         for envelope_id, changes in sorted(grants.items()):
             row = self._db.fetchone(
                 "SELECT ae.id, ae.dek_id, ae.user_id, ae.access_level, ae.encrypted_dek, "
@@ -882,6 +899,8 @@ class TeamLogMixin:
             )
             if row is None:
                 self.drop_team_grant(envelope_id)
+                continue
+            if waits(row["dek_id"]):
                 continue
             try:
                 if not row["unsent"] and not self.team_log_records(changes):

@@ -80,7 +80,7 @@ from sezam.vault.pending_states import pending_states, rekey_batch
 from sezam.vault.rekey_abandon import abandon_pending_rekey
 from sezam.vault.sealed import open_sealed
 from sezam.vault.sync_client import KeyEpochStale, SyncClient, TofuKeyChangeError
-from sezam.vault.sync_common import STALE_OWN_WRAPS_META, ServerError
+from sezam.vault.sync_common import SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META, ServerError
 from tests.test_integration_client_server import PARAMS, PASSWORD
 from tests.test_server_spec import MockDatabase
 from tests import property_seeds
@@ -532,6 +532,20 @@ class SyncMachine(RuleBasedStateMachine):
         """After a sync step: learn what the device now holds."""
         return self._learn(device, snapshot(self.devices[device].vault))
 
+    @staticmethod
+    def _left_identity_behind_rollback(dev) -> bool:
+        """The device's pull stopped at a server rollback, and its own log
+        still names the identity this device has left (a takeover)."""
+        from sezam.vault.team_log_local import local_team_state
+
+        db = dev.vault.db
+        if db.get_meta(SERVER_ROLLBACK_META) is None:
+            return False
+        state = local_team_state(db)
+        member = state.members.get(db.get_meta("user_id")) if state is not None else None
+        return member is not None and \
+            member.encryption_pk != bytes(dev.vault.keypair.encryption_pk).hex()
+
     def _log_withholds_key(self, dev, obj: str) -> bool:
         """The account of ``dev`` is no admin in the server's log, which does
         not let it hold the key ``obj`` is sealed with."""
@@ -555,6 +569,15 @@ class SyncMachine(RuleBasedStateMachine):
                     dev.vault.db.get_meta_json(STALE_OWN_WRAPS_META):
                 # Holds a key of its own in an older copy (a lying full
                 # resync): it says so and pulls stop until a full resync.
+                self.resync_due.add(device)
+                continue
+            if state[1].startswith("<unreadable") and dev is not None and self._left_identity_behind_rollback(dev):
+                # Manual stateful-deep 46855934415 (R19, SecondAdminMachine@49):
+                # the device took over a rotated identity; a folder key another
+                # admin made reaches it only by an envelope sealed to the identity
+                # it left. The one sealed again is on a server that went back
+                # (reseed), whose pull stops for the full resync it says it needs.
+                coverage_event("takeover of a rotated identity behind a server rollback reads after the full resync")
                 self.resync_due.add(device)
                 continue
             if state[1].startswith("<unreadable: TeamKeyRefused") and dev is not None \
@@ -6799,6 +6822,45 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
         machine.pull(_Scripted(device="A"), None)  # puts the lost records back
         assert len(machine._server_log()) > kept, machine._trace()
         machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_server, monkeypatch):
+    """R19 (SecondAdminMachine@43 on e98b5a2): as SM26a, but for the member's
+    envelope. A removes one of two members a folder is shared with, which
+    re-keys it and seals the new key to the other; the server then loses the
+    log records from the removal on and keeps the envelope. The member pulls
+    it on a key its log does not name: it was ignored, and once A put the lost
+    records back a delta pull never brought it again. The member lost the
+    folder for good ('No authorized team envelope opens this key')."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        while len(machine._active_members()) < 2:
+            machine._invite_member("A")
+        keep, gone = machine._active_members()[:2]
+        machine._settle(lambda _obj: "server")
+        machine.track_member_keys()
+        folder = machine._folders("A")[0]
+        machine._grant("A", keep, folder, "read")
+        machine._grant("A", gone, folder, "read")
+        machine._settle(lambda _obj: "server")
+        kept = len(machine._server_log())
+        machine.revoke(_Scripted(device="A", member=gone), None)
+        assert len(machine._server_log()) > kept, machine._trace()
+        machine.db._storage["team_log"] = sorted(
+            machine.db._storage["team_log"], key=lambda r: r["seq"])[:kept]
+        machine.log.append("server: lost the team log records from the removal on")
+        machine._member_sync(keep)
+        machine.pull(_Scripted(device="A"), None)  # puts the lost records back
+        assert len(machine._server_log()) > kept, machine._trace()
+        machine._settle(lambda _obj: "server")
+        current = teamlog.current_key(teamlog.replay(machine._server_log()), folder)
+        assert machine.members[keep].vault.db.fetchone(
+            "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (current, keep)
+        ), f"{machine.members[keep].name} lost the folder's new key\n" + machine._trace()
     finally:
         machine.teardown()
 
