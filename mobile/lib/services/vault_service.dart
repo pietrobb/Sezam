@@ -482,6 +482,8 @@ class VaultService {
 
     final dekRows = await _db.getObjectsByType('dek');
     final unreadableOwn = <String>[];
+    final kekOpened = <String>{};
+    final contested = <String>{};
     final refusedKeys = teamLogRefusal == null
         ? const <String>{}
         : await _teamKeyIds();
@@ -505,6 +507,7 @@ class VaultService {
           version: row['version'] as int? ?? 1,
         );
         _deks[dekId] = dekBytes;
+        kekOpened.add(dekId);
         _rootDekId ??= dekId;
       } catch (e) {
         // Other users' DEKs are wrapped with their KEK and stay opaque; an
@@ -523,7 +526,6 @@ class VaultService {
       // holds for the same folder key locked the whole vault. Neither copy is
       // trusted: that key is held back (its folder stays unreadable and is
       // never written under it), the rest of the vault opens.
-      final contested = <String>{};
       for (final row in await _db.getObjectsByType('envelope')) {
         final dekId = row['parent_ref'] as String?;
         final signer = row['signer_id'] as String? ?? '';
@@ -583,12 +585,101 @@ class VaultService {
         }
       }
     }
+    if (team != null && trusted && teamLogRefusal == null) {
+      await _openThroughOwnArchive(team, kekOpened, contested);
+    }
     if (unreadableOwn.isNotEmpty) {
       throw StateError(
         'Cannot unwrap ${unreadableOwn.length} own key(s); the password was '
         'probably changed on another device. Sign in again with the current '
         'password.',
       );
+    }
+  }
+
+  /// R19 #523 (capability run 823), as the desktop's _open_through_own_archive
+  /// and the web's Step 1c: this account's re-key withdrew the envelope
+  /// another admin's re-key had given it and left the old key in an archive
+  /// under its new key; the server then lost the re-key's log record. The log
+  /// here names the old key current and no envelope opens it. The archive's
+  /// key is this account's own (the KEK opened it) and the log names it not:
+  /// exactly one key may come out, and it must open an archive its own re-key
+  /// left (a dek_archive whose parent_ref is the key).
+  Future<void> _openThroughOwnArchive(
+    TeamState team,
+    Set<String> kekOpened,
+    Set<String> contested,
+  ) async {
+    final archives = [
+      for (final row in await _db.getObjectsByType('dek_archive'))
+        if (row['is_deleted'] != 1 && row['parent_ref'] is String) row,
+    ];
+    if (archives.isEmpty) return;
+    // The key an archive under `wrapping` (the key its parent_ref names) holds.
+    Uint8List? open(Map<String, dynamic> row, Uint8List wrapping) {
+      try {
+        final payload = row['payload'] as Uint8List;
+        if (_crypto.envelopeDekId(payload) != row['parent_ref']) return null;
+        return _crypto.unwrapDEK(
+          payload,
+          wrapping,
+          row['id'] as String,
+          version: row['version'] as int? ?? 1,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+
+    bool same(Uint8List a, Uint8List b) {
+      if (a.length != b.length) return false;
+      var difference = 0;
+      for (var i = 0; i < a.length; i++) {
+        difference |= a[i] ^ b[i];
+      }
+      return difference == 0;
+    }
+
+    // `raw` is `dekId`: it opens an archive `dekId`'s own re-key left.
+    bool isKey(String dekId, Uint8List raw) =>
+        archives.where((row) => row['parent_ref'] == dekId).any((row) {
+          final older = open(row, raw);
+          if (older == null) return false;
+          _crypto.zeroize(older);
+          return true;
+        });
+
+    for (final MapEntry(key: dekId, value: index) in team.dekIndex.entries) {
+      if (_deks.containsKey(dekId) ||
+          contested.contains(dekId) ||
+          TeamLog.currentKey(team, index[0] as String) != dekId ||
+          !TeamLog.mayHoldKey(team, _userId!, dekId)) {
+        continue;
+      }
+      final opened = <Uint8List>[];
+      for (final row in archives) {
+        final own = row['parent_ref'] as String;
+        final wrapping = _deks[own];
+        if (wrapping == null ||
+            !kekOpened.contains(own) ||
+            team.dekIndex.containsKey(own)) {
+          continue;
+        }
+        final raw = open(row, wrapping);
+        if (raw == null) continue;
+        if (raw.length == 32 &&
+            isKey(dekId, raw) &&
+            !opened.any((other) => same(other, raw))) {
+          opened.add(raw);
+        } else {
+          _crypto.zeroize(raw);
+        }
+      }
+      if (opened.length == 1) {
+        _deks[dekId] = opened.single;
+      } else {
+        opened.forEach(_crypto.zeroize);
+      }
     }
   }
 

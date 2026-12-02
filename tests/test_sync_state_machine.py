@@ -7404,3 +7404,38 @@ def test_sync_state_machine_saved_counterexample(loopback_server, seed):
         seed,
         settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
     )
+
+
+class _PhoneSignsInWithTheWeb(SecondAdminMachine):
+    """Where the web signs in after a full resync, the account's phone signs
+    in too (the same rules, so a SecondAdminMachine seed replays unchanged)."""
+
+    def _web_login(self) -> None:
+        super()._web_login()
+        if self.phone is None and "C: full resync" in self.log:
+            self.open_phone()
+            web, phone = self._web_snap(self.web_view), self._phone_snap(self.phone_view)
+            assert set(web) <= set(phone), (
+                f"P: does not show {sorted(set(web) - set(phone))}, which the web shows\n" + self._trace())
+
+
+def test_sync_state_machine_phone_reads_through_own_archive(loopback_server):
+    """R19 #523 (capability run 823): seed @61's trajectory. A's re-key took
+    back the envelope another admin's re-key had given the account and left
+    the old key in an archive under its new key; the server lost the re-key's
+    log record; C took the account keys over and resynced. The log names the
+    old key current and no envelope opens it: the phone, like the desktop and
+    the web, opens it through the account's own archive and shows the
+    folder's objects (failed before: an item missing at the phone's sign-in).
+    And what a pull refused as sealed with a key the log did not know yet is
+    judged again once the log names it (failed before: F2 and E4 never came
+    back in a delta pull, the settle did not converge)."""
+    _phone_or_skip()
+    seed = next(s for s in property_seeds.load("test_sync_state_machine.py")
+                if s.why.startswith("R19 #523 second_admin default on 58799fe: the web pull held F2"))
+    _PhoneSignsInWithTheWeb.server = loopback_server
+    property_seeds.replay_machine(
+        _PhoneSignsInWithTheWeb,
+        seed,
+        settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
+    )

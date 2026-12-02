@@ -8,6 +8,7 @@
 // in a setting and replayed (signatures checked) when the vault unlocks.
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -904,8 +905,15 @@ String? _noted(Map<String, String>? reasons, String id, String? refusal) {
 /// The log's refusal of a write whose signer has no write access there.
 const teamLogNoWriteAccess = 'team log gives no write access here';
 
-/// Setting: pulled writes refused with [teamLogNoWriteAccess] (id -> the
-/// object as served), judged again once the log gives their author write.
+/// R19 #523 (capability run 823), as the desktop's UNKNOWN_KEY (R16-Z
+/// SM26a): a write sealed with a key a server that lost the log's records
+/// does not name yet. Dropped, a delta pull never sent it again once the
+/// records were put back, and the phone lost the folder's content.
+const teamLogUnknownKey = 'sealed with a key the team log does not know';
+
+/// Setting: pulled writes refused with [teamLogNoWriteAccess] or
+/// [teamLogUnknownKey] (id -> the object as served), judged again once the
+/// log gives their author write or names their key.
 const teamLogNoWriteAccessSetting = 'team_log_writes_without_access';
 
 /// Review 8595ec1 (R10-C): pulled folders/items the log refused only for
@@ -919,9 +927,26 @@ List<Map<String, dynamic>> writesTheLogNowAllows(
   TeamState team,
 ) => [
   for (final obj in refused.values.whereType<Map>())
-    if (_nowWritable(Map<String, dynamic>.from(obj), rows, team))
+    if (_nowWritable(Map<String, dynamic>.from(obj), rows, team) ||
+        _keyNowKnown(Map<String, dynamic>.from(obj), team))
       Map<String, dynamic>.from(obj),
 ];
+
+bool _keyNowKnown(Map<String, dynamic> obj, TeamState team) {
+  final payload = obj['payload'];
+  if (payload is! String) return false;
+  final Uint8List bytes;
+  try {
+    bytes = base64Decode(payload);
+  } on FormatException {
+    return false;
+  }
+  final dekId = sealingDekId({
+    'object_type': obj['object_type'],
+    'payload': bytes,
+  });
+  return dekId != null && team.dekIndex.containsKey(dekId);
+}
 
 bool _nowWritable(
   Map<String, dynamic> obj,

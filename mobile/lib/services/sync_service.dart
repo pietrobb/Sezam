@@ -2425,7 +2425,10 @@ class SyncService {
       for (final item in verified) {
         final pullObj = item['object'] as PullObject;
         noWriteAccess.remove(pullObj.id); // this copy decides now
-        if (refusalReasons[pullObj.id] == teamLogNoWriteAccess &&
+        if (const {
+              teamLogNoWriteAccess,
+              teamLogUnknownKey,
+            }.contains(refusalReasons[pullObj.id]) &&
             pullObj.isDeleted == 0) {
           noWriteAccess[pullObj.id] = served[pullObj.id];
         }
