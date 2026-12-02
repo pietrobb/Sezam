@@ -547,6 +547,36 @@ class SyncMachine(RuleBasedStateMachine):
         dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
         return dek_id in state.dek_index and not teamlog.may_hold_key(state, account, dek_id)
 
+    def _rekey_waits_in_a_copy(self, dev, obj: str) -> bool:
+        """``obj`` is sealed with the key the server's log and ``dev``'s still
+        name current, while a device's copy that continues the server's log
+        holds a re-key of that folder the restored server lost: the envelope
+        ``dev`` opened the key by went with that re-key, which comes back when
+        that device syncs (R18 #518, second_admin default run)."""
+        records = self._server_log()
+        if not records:
+            return False
+        state = teamlog.replay(records)
+        row = dev.vault.db.fetchone(
+            "SELECT encrypted_meta FROM nodes WHERE id = ? UNION ALL "
+            "SELECT encrypted_meta FROM entries WHERE id = ?", (obj, obj))
+        if row is None:
+            return False
+        dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
+        folder, gen = state.dek_index.get(dek_id, (None, None))
+        if folder is None or gen != len(state.folders[folder]) - 1:
+            return False
+        server = [teamlog.record_hash(r) for r in records]
+        for _name, vault in self._log_vaults():
+            rows = [{"body": r["body"], "sig": r["sig"]}
+                    for r in vault.db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")]
+            hashes = [teamlog.record_hash(r) for r in rows]
+            if (len(rows) > len(records) and hashes[:len(records)] == server
+                    and set(hashes[len(records):]) <= getattr(self, "lost_by_restore", set())
+                    and len(teamlog.replay(rows).folders.get(folder, [])) - 1 > gen):
+                return True
+        return False
+
     def _learn(self, device: str, snap: dict) -> dict:
         known = self.knowledge[device]
         dev = self.devices.get(device)
@@ -573,6 +603,12 @@ class SyncMachine(RuleBasedStateMachine):
                 # settle's views must still agree, so it reads it once it has
                 # the log.
                 coverage_event("device without a log refuses another admin's key while the server lost it")
+                continue
+            if state[1] == "<unreadable: CryptoError: No authorized team envelope opens this key>" \
+                    and dev is not None and self._rekey_waits_in_a_copy(dev, obj):
+                # Read again once that device put its re-key back; the settle
+                # asserts it.
+                coverage_event("device waits for a re-key the restored server lost")
                 continue
             assert not state[1].startswith("<unreadable"), (
                 f"{device}: {obj} cannot be decrypted ({state[1]})\n" + self._trace()
@@ -4747,6 +4783,11 @@ class TeamLogMachine(SyncMachine):
             if not state.access.get(folder, {}).get(target) and any(
                     copy.access.get(folder, {}).get(target) for copy in ahead):
                 coverage_event("a grant waits in a device's copy the restored server lost")
+                continue
+            if any(len(copy.folders.get(folder, [])) - 1 > gen for copy in ahead):
+                # R18 #518 (second_admin default run): the admin's re-key that
+                # withdrew the key from a former admin waits in the same way.
+                coverage_event("a re-key waits in a device's copy the restored server lost")
                 continue
             assert state.access.get(folder, {}).get(target), (
                 f"{self.members[target].name} has an envelope of {folder}'s current key "
