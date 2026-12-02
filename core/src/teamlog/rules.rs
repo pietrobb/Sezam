@@ -121,6 +121,16 @@ fn former_admin(state: &State, folder: &str, user_id: &str) -> bool {
         .is_some_and(|s| s.contains(user_id))
 }
 
+/// Whether `user_id` may have written in `folder`. A pulled copy (not
+/// `sealing`) by an admin who handed the role over while the folder's
+/// current key was current was written while admin.
+fn wrote_there(state: &State, folder: &str, user_id: &str, sealing: bool) -> bool {
+    may_write(state, folder, user_id)
+        || (!sealing
+            && state.members.get(user_id).is_some_and(|m| m.active)
+            && former_admin(state, folder, user_id))
+}
+
 /// Why a live folder/item by `user_id` sealed with `dek_id` is not valid,
 /// or None. `sealing`: a new write (push); a pulled copy is not refused only
 /// because the folder waits for a re-key. `folder`: the team folder at or
@@ -136,14 +146,7 @@ pub fn item_refusal(
     own_dek: bool,
     sealing: bool,
 ) -> Option<&'static str> {
-    let wrote = |where_: &str| {
-        // A pulled copy by an admin who handed the role over while the
-        // folder's current key was current was written while admin.
-        may_write(state, where_, user_id)
-            || (!sealing
-                && state.members.get(user_id).is_some_and(|m| m.active)
-                && former_admin(state, where_, user_id))
-    };
+    let wrote = |where_: &str| wrote_there(state, where_, user_id, sealing);
     let found = dek_id.and_then(|d| state.dek_index.get(d));
     let Some((key_folder, _)) = found else {
         let folder = folder?;
@@ -215,13 +218,19 @@ pub fn todays_rules_refusal(state: &State, body: &Map<String, Value>) -> Option<
 }
 
 /// A deletion of an object sealed with a team key needs write access there.
+/// A pulled one (not `sealing`) by a former admin counts as a live copy's
+/// does (item_refusal): a new admin's re-key seals the trash of a folder it
+/// held by an envelope again (crud.py reseal_trash) and signs it, and once
+/// the role went back every device that pulled it later refused that
+/// deletion, so the item stayed live there (stateful-deep 46608917972).
 pub fn tombstone_refusal(
     state: &State,
     user_id: &str,
     stored_dek_id: Option<&str>,
+    sealing: bool,
 ) -> Option<&'static str> {
     let (folder, _) = stored_dek_id.and_then(|d| state.dek_index.get(d))?;
-    (!may_write(state, folder, user_id)).then_some("team log gives no write access here")
+    (!wrote_there(state, folder, user_id, sealing)).then_some("team log gives no write access here")
 }
 
 /// A folder/item leaving the team folder `old_folder` is a removal from it;

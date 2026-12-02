@@ -302,7 +302,7 @@ fn team_write_verdict(
         if folder.is_none() && !known(team, stored) && (push.is_none() || left.is_none()) {
             return None;
         }
-        let refusal = rules::tombstone_refusal(team, author, stored);
+        let refusal = rules::tombstone_refusal(team, author, stored, push.is_some());
         if refusal.is_some() || push.is_none() || held.and_then(Obj::parent) == rec.parent() {
             return Some(refusal);
         }

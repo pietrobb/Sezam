@@ -62,6 +62,39 @@ fn a_writers_tombstone_over_a_held_tombstone_is_applied() {
     assert_eq!(blocked(OWN, true), json!([]));
 }
 
+/// Stateful-deep 46608917972: an admin who held F1's key by an envelope
+/// re-keyed it and sealed its trash again, signed by it; it handed the role
+/// back (a former admin of F1 now, with read access). Its tombstone, pulled,
+/// counts as its live copies do (item_refusal); a push of it does not.
+#[test]
+fn a_former_admins_pulled_tombstone_is_applied_its_push_is_not() {
+    let mut team = team();
+    team["former_admins"] = json!({F1: [READER]});
+    let input = json!({
+        "objects": [entry(READER, None, true)],
+        "own_user_id": OWN,
+        "team": team.clone(),
+        "team_admins": null,
+        "previous": [entry(OWN, Some(D1), false)],
+    });
+    let out: Value = serde_json::from_str(&sezam_sync_core::json::call(
+        "authority_unauthorized_writes",
+        &input.to_string(),
+    ))
+    .unwrap();
+    assert!(out.get("error").is_none(), "{out}");
+    assert_eq!(out["ok"]["by_team_log"], json!([]));
+
+    let state: sezam_sync_core::teamlog::State = serde_json::from_value(team).unwrap();
+    use sezam_sync_core::teamlog::rules::tombstone_refusal;
+    assert_eq!(tombstone_refusal(&state, READER, Some(D1), false), None);
+    assert!(tombstone_refusal(&state, READER, Some(D1), true).is_some());
+    // An account that left the organisation does not count.
+    let mut gone = state.clone();
+    gone.members.get_mut(READER).unwrap().active = false;
+    assert!(tombstone_refusal(&gone, READER, Some(D1), false).is_some());
+}
+
 // TL7: with a log only the owner removes from a personal tree (mutant P2).
 const TOP: &str = "01JNODE0000000000000000001";
 const PERSONAL: &str = "01JNODE0000000000000000002";
