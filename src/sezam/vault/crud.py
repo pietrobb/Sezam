@@ -3575,12 +3575,18 @@ class Vault:
                 # the envelope is withdrawn below, so the trash of a live folder
                 # goes under the new key too, or no other device of the account
                 # reads or restores it again.
+                # #518 (saved program p518-m6-rejoin): a deleted folder's
+                # trash too. Its entries stay deleted (nothing live goes below
+                # it); kept on the other admin's key, they were lost to this
+                # account's other devices once a reseed dropped that key (its
+                # maker no longer writes there, so its rejoin does not send it).
                 reseal_trash = self._dek_mgr.opened_by_envelope(old_dek_id)
                 entry_rows = self._db.fetchall(
                     "SELECT id, node_id, encrypted_meta, encrypted_data, dek_id, version, is_deleted "
                     f"FROM entries WHERE node_id IN ({id_marks}) AND (is_deleted = 0 OR ?) "
-                    "AND node_id IN (SELECT id FROM nodes WHERE is_deleted = 0)",
-                    (*affected_ids, int(reseal_trash)),
+                    "AND (node_id IN (SELECT id FROM nodes WHERE is_deleted = 0) "
+                    "OR (? AND is_deleted = 1))",
+                    (*affected_ids, int(reseal_trash), int(reseal_trash)),
                 )
 
                 for entry_row in entry_rows:
