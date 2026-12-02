@@ -3099,7 +3099,13 @@ class SyncMachine(RuleBasedStateMachine):
                 finally:
                     tab.kill()
                 outcome = f"refused: {result['error']}" if result["error"] else "signed in"
-                held = version if result["error"] is None or obj not in str(result["error"]) else None
+                # #517: the page holds back what a key the log retired signed
+                # (heldForRetiredKey) and signs in with the rest.
+                held_back = obj in result["view"].get("heldForRetiredKey", [])
+                if held_back:
+                    outcome = "signed in, held back"
+                held = version if (result["error"] is None and not held_back) or (
+                    result["error"] is not None and obj not in str(result["error"])) else None
         finally:
             # By id, not by the dicts above: a request that rolled back in
             # between put the memory database's deep copy from its start in
