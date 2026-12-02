@@ -228,6 +228,23 @@ def test_loosening_the_oracle_names_the_invariant_and_a_mutant(repo):
 
 
 @needs_git
+def test_removing_an_exception_and_its_comment_does_not_loosen_the_oracle(repo):
+    """CI run 46847081767 (440b17c): a commit dropped an exception to the
+    oracle with its comment ('the settle asserts it'); the comment was taken
+    for an assert and the stricter oracle for a looser one."""
+    oracle = repo / "tests" / "test_sync_state_machine.py"
+    oracle.write_text("def check(x, waits):\n    if waits:\n        # the settle asserts it\n"
+                      "        return\n    assert x > 0\n")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "oracle")
+    base = _head(repo)
+    oracle.write_text("def check(x, waits):\n    assert x > 0\n")
+    red = f"Red on {base[:9]}: python -m pytest -q tests/test_sync_state_machine.py"
+    assert _commit(repo, _message(red=red)).returncode == 0
+    assert cd.check_range(base, _head(repo), repo, verify=False, timeout=120) == []
+
+
+@needs_git
 def test_a_red_line_of_a_core_change_runs_on_the_core_before_it(repo):
     """R15 #428 (43dc4cb): CI installs the head's sync core, so a fix in core/
     ran its red line on the fixed core and passed on the commit before. A

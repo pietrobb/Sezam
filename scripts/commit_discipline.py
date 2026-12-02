@@ -152,8 +152,11 @@ def oracle_problem(commit: str, text: str, repo: Path) -> str:
     if ORACLE_NARROWED not in before:
         return ""
     diff = _git("diff", "-U0", f"{commit}^", commit, "--", *ORACLE_FILES, cwd=repo)
+    # CI run 46847081767: 440b17c removed a comment ('the settle asserts it')
+    # with the exception it explained; a comment is not an assert.
     removed = [line for line in diff.splitlines()
-               if line.startswith("-") and not line.startswith("---") and "assert" in line]
+               if line.startswith("-") and not line.startswith("---")
+               and "assert" in line[1:].split("#", 1)[0]]
     if not removed:
         return ""
     if not ORACLE_LINE.search(text):
