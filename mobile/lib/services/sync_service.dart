@@ -2629,16 +2629,14 @@ class SyncService {
           !TeamLog.signingKeyRetired(team, signerId, pkHex)) {
         continue;
       }
-      try {
-        if (_crypto.verifyDetached(
-          signature: signature,
-          message: message,
-          publicKey: hexToBytes(pkHex),
-        )) {
-          return true;
-        }
-      } catch (_) {
-        // A key of the log that is no signing key.
+      // A key of the log that is no signing key verifies nothing (false);
+      // what throws aborts the caller's check as an invalid signature.
+      if (_crypto.verifyDetached(
+        signature: signature,
+        message: message,
+        publicKey: hexToBytes(pkHex),
+      )) {
+        return true;
       }
     }
     return false;

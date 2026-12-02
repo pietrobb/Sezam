@@ -2662,7 +2662,11 @@ class TestMobileRollbackCheckpoint:
         assert "await _db.applyPullAndCommitCheckpoint" in pull
         assert "await _db.upsertObject" not in pull
         assert "await _db.setLastCommitSeq(maxSeq)" not in pull
-        assert "continue;" not in pull
+        # The one object the pull passes over is what a key the log retired
+        # signed: held back and judged again (#517), not dropped.
+        before, *after = pull.split("bool _signedByALogRetiredKey(", 1)[0].split("continue;")
+        assert len(after) == 1
+        assert "heldForRetiredKey[pullObj.id] = " in before[-250:]
 
 
 class TestMobileConflictPreservation:

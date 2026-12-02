@@ -8804,11 +8804,8 @@ function signedByALogRetiredKey(obj, signerId, team, _sodium) {
     if (!team) return false;
     return Object.entries(team.seenKeys || {}).some(([pkHex, owner]) => {
         if (owner !== signerId || !globalThis.SezamTeamLog.signingKeyRetired(team, signerId, pkHex)) return false;
-        try {
-            return verifyObjectSignature(obj, hexToBytes(pkHex), _sodium);
-        } catch {
-            return false;  // a key of the log that is no signing key
-        }
+        // A key of the log that is no signing key verifies nothing (false).
+        return verifyObjectSignature(obj, hexToBytes(pkHex), _sodium);
     });
 }
 
