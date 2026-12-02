@@ -2519,6 +2519,8 @@ function resetSession() {
     state.isAdmin = false;
     state.noTeamLog = [];
     document.getElementById('team-no-log-banner')?.remove();
+    state.heldForRetiredKey = {};
+    document.getElementById('retired-key-held-banner')?.remove();
 
     // Remove admin user list if present
     const adminList = document.getElementById('admin-user-list');
@@ -3086,8 +3088,16 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // Verify every object before applying any of the response; abort on any invalid object
     const verifiedObjects = [];
     const vouchedBySigner = new Map();
+    const heldForRetiredKey = {};  // object id → the object held back
     let withheld = 0;
-    for (const obj of data.objects) {
+    // #517: what a retired key signed is judged again on every pull, as the
+    // desktop's RETIRED_KEY_HELD_META: a delta pull does not send it again.
+    // A full pull holds only what the server still serves (a lie it no
+    // longer serves goes).
+    const inBatch = new Set(data.objects.map(obj => obj.id));
+    const heldBefore = isFullPull ? [] : Object.values(state.heldForRetiredKey || {})
+        .filter(obj => !inBatch.has(obj.id));
+    for (const obj of [...heldBefore, ...data.objects]) {
         // Fail-closed (spec §8.2 pull 3a/4): every object MUST carry a valid
         // Ed25519 signature from a known owner. Missing signature, missing owner,
         // or missing/unknown signing key => REJECT (do not apply). A compromised
@@ -3153,10 +3163,30 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             }
         }
         if (!verified) {
+            // #517, as the desktop's pull (f8e2297): what verifies only under
+            // a signing key this page's log named for its signer and has
+            // retired waits (a server restored behind that account's key
+            // change, or a forgery under a leaked retired key). It is never
+            // applied and is judged again on the next pull; the rest comes in.
+            if (signedByALogRetiredKey(obj, signerId, teamLog?.team, _sodium)) {
+                heldForRetiredKey[obj.id] = obj;
+                continue;
+            }
             throw new Error(`REJECT object ${obj.id} — invalid Ed25519 signature from signer ${signerId}`);
         }
         verifiedObjects.push(obj);
     }
+    const heldIds = Object.keys(heldForRetiredKey);
+    for (const id of heldIds) {
+        // The copy this page verified at that version (or later) stays; a
+        // retired key signing it again is nothing to wait for.
+        if (Number(state.syncObjects?.[id]?.version) >= Number(heldForRetiredKey[id].version)) {
+            console.warn(`Dropped ${id}: a retired key signed a version held here`);
+            delete heldForRetiredKey[id];
+        }
+    }
+    holdWebAuditChildren(verifiedObjects, heldForRetiredKey);
+    withheld += Object.keys(heldForRetiredKey).length;
     // Review 8bc70f7 M7: a full pull (Use the server's version, a 410, the
     // team log served again) took an older copy than the one held here: it
     // started from nothing. It meets what this page held as a delta pull
@@ -3181,6 +3211,16 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
                 } else {
                     verifiedObjects.splice(i, 1);
                 }
+            }
+        }
+    }
+    if (isFullPull && heldCopies) {
+        // A full pull starts from nothing: the copy held here of what waits
+        // stays as it is (the desktop's full resync keeps its row).
+        for (const id of new Set([...heldIds, ...Object.keys(heldForRetiredKey)])) {
+            if (heldCopies[id]) {
+                keptHeld[id] = heldCopies[id];
+                verifiedObjects.push(heldCopies[id]);
             }
         }
     }
@@ -3556,6 +3596,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     }
     renderWebSyncConflicts();
     renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
+    state.heldForRetiredKey = heldForRetiredKey;
+    renderWebRetiredKeyHeld(heldForRetiredKey);
 
     // Auto-create root folder if vault is empty (no nodes at all). Review 10
     // section 7 point 4: not when this pull held objects back (a signer whose
@@ -8752,6 +8794,61 @@ function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
         row.textContent = line;
         return row;
     }));
+}
+
+/**
+ * #517: whether `obj` verifies under a signing key the log `team` named for
+ * `signerId` and has retired (the desktop's log_retired_signing_keys).
+ */
+function signedByALogRetiredKey(obj, signerId, team, _sodium) {
+    if (!team) return false;
+    return Object.entries(team.seenKeys || {}).some(([pkHex, owner]) => {
+        if (owner !== signerId || !globalThis.SezamTeamLog.signingKeyRetired(team, signerId, pkHex)) return false;
+        try {
+            return verifyObjectSignature(obj, hexToBytes(pkHex), _sodium);
+        } catch {
+            return false;  // a key of the log that is no signing key
+        }
+    });
+}
+
+/**
+ * #517: an audit record whose parent waits waits with it (audit_dag refuses a
+ * record without its parents), as the desktop's _hold_audit_children.
+ */
+function holdWebAuditChildren(verifiedObjects, held) {
+    let moved = true;
+    while (moved) {
+        moved = false;
+        for (let i = verifiedObjects.length - 1; i >= 0; i--) {
+            const obj = verifiedObjects[i];
+            if (obj.object_type !== 'audit') continue;
+            if (parseCanonicalAuditRecord(obj).parent_ids.some(id => id in held)) {
+                held[obj.id] = obj;
+                verifiedObjects.splice(i, 1);
+                moved = true;
+            }
+        }
+    }
+}
+
+/** #517: what a retired key signed is held back, and the page says so (the desktop's pending state). */
+function renderWebRetiredKeyHeld(held) {
+    let banner = document.getElementById('retired-key-held-banner');
+    const count = Object.keys(held || {}).length;
+    if (!count) {
+        if (banner) banner.remove();
+        return;
+    }
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'retired-key-held-banner';
+        banner.className = 'sync-conflict-banner';
+        document.body.appendChild(banner);
+    }
+    const signers = [...new Set(Object.values(held).map(obj => obj.signature_user_id || obj.owner_id))]
+        .sort().join(', ');
+    banner.textContent = t('sync.held_for_retired_key', { count, signers });
 }
 
 /** R17-N9: the team changes set aside are shown (nothing read them). */

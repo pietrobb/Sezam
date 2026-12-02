@@ -239,22 +239,32 @@ def test_the_phone_refuses_a_retired_key_the_server_calls_current(team, server, 
 
 
 @requires_node
-def test_the_browser_refuses_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
+def test_the_browser_holds_back_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
     from server.app import team_log as server_log
     from tests.web_tab import WebTab
 
     url, _ = server
-    db, ops, thief, thief_client, _, _ = _steal_then_restore(team, server, tmp_path, "member")
+    db, ops, thief, thief_client, admin, admin_client = _steal_then_restore(team, server, tmp_path, "member")
     monkeypatch.setattr(server_log, "key_retired", lambda *a: False)
     thief_client.authenticate()
-    thief.create_entry(ops, "by-retired-key", [{"key": "password", "value": "stolen"}])
+    written = thief.create_entry(ops, "by-retired-key", [{"key": "password", "value": "stolen"}])
     thief_client.push()
+    admin.create_entry(ops, "after-restore", [{"key": "password", "value": "secret2"}])
+    admin_client.push()
 
     tab = WebTab(url, tmp_path / "retired-key-tab.log")  # a fresh session: K0 is its first sight of bob
     try:
+        # #517, as the desktop (f8e2297): held back, never applied, shown;
+        # the rest of the pull comes in.
         seen = tab.do("login", username="admin", password=PASSWORD)
-        assert seen["error"] and "invalid Ed25519 signature" in seen["error"], seen
-        names = {e["name"] for e in (seen.get("view") or {}).get("entries", [])}
-        assert "by-retired-key" not in names
+        assert not seen["error"], seen
+        names = {e["name"] for e in seen["view"]["entries"]}
+        assert "by-retired-key" not in names and "after-restore" in names, names
+        assert written in seen["view"]["heldForRetiredKey"], seen["view"]
+        # A delta pull does not send it again: it is judged again, still held.
+        again = tab.do("refresh", confirm=True)
+        assert not again["error"], again
+        assert "by-retired-key" not in {e["name"] for e in again["view"]["entries"]}
+        assert again["view"]["heldForRetiredKey"] == seen["view"]["heldForRetiredKey"], again["view"]
     finally:
         tab.kill()

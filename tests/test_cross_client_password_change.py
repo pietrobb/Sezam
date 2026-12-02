@@ -77,6 +77,7 @@ process.on('beforeExit', () => {
       name: e.name, undecryptable: !!e._undecryptable,
       password: ((e.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     })),
+    heldForRetiredKey: Object.keys(state.heldForRetiredKey || {}),
   })`, context);
   result.error = error.classList.contains('hidden') ? null : error.textContent;
   result.shares = shares;

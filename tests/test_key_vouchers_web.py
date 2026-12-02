@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team
+from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team, _web_held_back
 from tests.test_cross_client_password_change import _web_login
 from tests.test_grant_folder_access import _readable_passwords, team  # noqa: F401
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
@@ -61,8 +61,8 @@ def test_a_web_session_refuses_what_a_leaked_retired_key_signs_under_any_bound(
     archive["retired_seq"] = 10**9
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
     member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is not None and forged in str(member["error"]), member
-    assert _readable_passwords(member) == {}
+    _web_held_back(member, forged)  # #517: the rest of the pull comes in
+    assert _readable_passwords(member) == {"vpn": "ops-pw"}  # not the attacker's DEK
 
 
 def test_a_web_session_refuses_a_vouched_version_signed_again_with_other_fields(
@@ -75,7 +75,7 @@ def test_a_web_session_refuses_a_vouched_version_signed_again_with_other_fields(
     url, db, admin_id, bob_id, ops_dek_id, old_signer, _ = _rotated_team(team, monkeypatch)
     forged = _re_sign(db, team[5]["Ops"], old_signer, is_deleted=1)
     member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is not None and forged["id"] in str(member["error"]), member
+    _web_held_back(member, forged["id"])
 
 
 def test_a_web_session_reads_what_an_inactive_admin_s_retired_key_signed_from_its_desktop_s_list(
@@ -99,4 +99,5 @@ def test_a_web_session_reads_what_an_inactive_admin_s_retired_key_signed_from_it
     assert _readable_passwords(member) == {"vpn": "ops-pw"}
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
     member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is not None and forged in str(member["error"]), member
+    _web_held_back(member, forged)
+    assert _readable_passwords(member) == {"vpn": "ops-pw"}

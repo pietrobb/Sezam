@@ -88,6 +88,14 @@ def _held_back(vault, result: dict, object_id: str) -> None:
         assert not vault.db.fetchone(f"SELECT 1 FROM {table} WHERE id = ?", (object_id,))
 
 
+def _web_held_back(result: dict, object_id: str) -> None:
+    """#517, as the desktop's _held_back: the web session's pull goes on;
+    what the retired key signed is held back (not applied) and shown."""
+    assert result["error"] is None, result
+    assert object_id in result["heldForRetiredKey"], result
+    assert object_id not in {o["id"] for o in result["nodes"] + result["entries"]}
+
+
 def _bob_desktop(tmp_path, url):
     bob = Vault(tmp_path / "bob")
     bob.unlock(PASSWORD)
@@ -194,8 +202,8 @@ def test_member_web_rejects_the_forged_envelope(team, monkeypatch):  # noqa: F81
 
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
     member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is not None and forged in str(member["error"]), member
-    assert _readable_passwords(member) == {}
+    _web_held_back(member, forged)
+    assert _readable_passwords(member) == {"vpn": "ops-pw"}  # not the attacker's DEK
 
 
 def test_admin_desktop_delta_rejects_new_records_under_the_old_key(team, monkeypatch):  # noqa: F811

@@ -283,6 +283,7 @@ function pageView() {
       password: ((e.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     })),
     noTeamLog: state.noTeamLog || [],
+    heldForRetiredKey: Object.keys(state.heldForRetiredKey || {}),
     dirty: Object.keys(state.outbox || {}),
     conflicts: Object.keys(state.syncConflicts || {}),
     selectedPassword: ((state.selectedEntry?.fields || []).find(f => f.key === 'password') || {}).value ?? null,
