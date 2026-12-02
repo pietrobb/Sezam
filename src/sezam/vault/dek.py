@@ -459,8 +459,10 @@ class DEKManager:
         """
         folder, _gen = team.dek_index[dek_id]
         keys = [key for key, _author in team.folders.get(folder, [])]
-        if dek_id not in keys or keys.index(dek_id) + 1 == len(keys):
+        if dek_id not in keys:
             raise CryptoError("No authorized team envelope opens this key")
+        if keys.index(dek_id) + 1 == len(keys):
+            return self._open_through_own_archive(dek_id, team)
         successor = keys[keys.index(dek_id) + 1]
         wrapping = self.unlock_dek(successor)
         opened: list[bytearray] = []
@@ -479,6 +481,65 @@ class DEKManager:
             if len(raw) == DEK_SIZE and not any(hmac.compare_digest(raw, other) for other in opened):
                 opened.append(raw)
         if len(opened) == 1 and self._is_key(dek_id, opened[0], first=keys.index(dek_id) == 0):
+            return opened[0]
+        for raw in opened:
+            raw[:] = bytes(len(raw))
+        raise CryptoError("No authorized team envelope opens this key")
+
+    def _open_through_own_archive(self, dek_id: str, team) -> bytearray:
+        """The key the log here names current, opened through the archive this
+        account's own re-key left under a key the log here does not name yet.
+
+        R19 #523 (second_admin default run): another admin's re-key gave the
+        account a folder key only by envelope; the account's re-key withdrew
+        that envelope and left the old key in an archive under its new key.
+        The server then lost its team log and took back a copy without the
+        re-key's record. A device of the account that came later (or took the
+        account keys over and resynced) never had the envelope: the log names
+        the old key current, and nothing opened it until the re-keying device
+        put the record back. The new key is the account's own (its KEK opens
+        it, nobody else made it); the authority to hold ``dek_id`` was checked
+        by _team_key_state. Exactly one key may come out, and it must open an
+        archive ``dek_id``'s own re-key left (no first-key exception here).
+        """
+        team_keys = set(team.dek_index)
+        opened: list[bytearray] = []
+        for row in self._db.fetchall(
+            "SELECT d.id, d.encrypted_dek, d.version FROM deks d WHERE d.scope = 'folder' "
+            "AND EXISTS (SELECT 1 FROM dek_archive a WHERE a.replaced_by = d.id)"
+        ):
+            if row["id"] in team_keys:
+                continue
+            try:
+                own = decrypt_dek_wrap(
+                    envelope_blob=row["encrypted_dek"],
+                    wrapping_key=self._kek,
+                    dek_archive_id=ulid_to_bytes(row["id"]),
+                    version=row["version"] or 1,
+                )
+            except (CryptoError, ValueError):
+                continue
+            try:
+                for archive in self._db.fetchall(
+                    "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (row["id"],)
+                ):
+                    try:
+                        raw = decrypt_dek_wrap(
+                            envelope_blob=archive["encrypted_dek"],
+                            wrapping_key=own,
+                            dek_archive_id=ulid_to_bytes(archive["id"]),
+                            version=archive["version"] or 1,
+                        )
+                    except (CryptoError, ValueError):
+                        continue
+                    if len(raw) == DEK_SIZE and self._is_key(dek_id, raw, first=False) \
+                            and not any(hmac.compare_digest(raw, other) for other in opened):
+                        opened.append(raw)
+                    else:
+                        raw[:] = bytes(len(raw))
+            finally:
+                own[:] = bytes(len(own))
+        if len(opened) == 1:
             return opened[0]
         for raw in opened:
             raw[:] = bytes(len(raw))

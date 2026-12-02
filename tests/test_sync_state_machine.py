@@ -693,6 +693,14 @@ class SyncMachine(RuleBasedStateMachine):
                 raise
             self.log.append(f"{device}: {label} -> refused until a pull")
             return
+        except ValueError as exc:
+            # TL7: a tier-2 entry (server_lies dek_order makes one) keeps its
+            # own key, which is not in the team log; into a team folder it is
+            # refused, and nothing changes.
+            if "tier-2 entry cannot be in a shared team folder" not in str(exc) or snapshot(vault) != before:
+                raise
+            self.log.append(f"{device}: {label} -> refused (tier 2 into a team folder)")
+            return
         self.log.append(f"{device}: {label}")
         self._record_local_change(device, before, snapshot(vault))
 

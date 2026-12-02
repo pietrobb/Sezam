@@ -3405,13 +3405,105 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         }
     }
 
+    // Step 1c: R19 #523 (second_admin default run), as the desktop's
+    // _open_through_own_archive. This account's re-key withdrew the envelope
+    // another admin's re-key had given it, and left the old key in an archive
+    // under its new key; the server then lost the re-key's log record. The
+    // log here names the old key current and nothing opened it. The archive's
+    // key is this account's own (its KEK opens it) and the log names it not:
+    // exactly one key may come out, and it must open an archive its own
+    // re-key left (dek_archive whose parent_ref is the key).
+    const archiveObjs = coreTeam ? Object.values(candidateSyncObjects)
+        .filter(obj => obj.object_type === 'dek_archive' && !obj.is_deleted && obj.parent_ref) : [];
+    // The key an archive under `wrapping` (the key its parent_ref names) holds, or null.
+    const openArchive = (obj, wrapping) => {
+        try {
+            const bytes = base64ToBytes(obj.payload);
+            if (new TextDecoder().decode(bytes.slice(3, 29)) !== obj.parent_ref) return null;
+            return unwrapDEK(bytes, wrapping, obj.id, Number(obj.version) || 1, _sodium);
+        } catch {
+            return null;
+        }
+    };
+    // `raw` is `dekId`: it opens an archive `dekId`'s own re-key left (or, none
+    // left, `first`: the folder's first key), as the desktop's _is_key.
+    const isKey = (dekId, raw, first) => {
+        const own = archiveObjs.filter(obj => obj.parent_ref === dekId);
+        if (!own.length) return first;
+        return own.some(obj => {
+            const older = openArchive(obj, raw);
+            if (older) _sodium.memzero(older);
+            return !!older;
+        });
+    };
+    // The one distinct key `archives` (under `wrapping`) give that `accept`
+    // takes, or null (none, or more than one).
+    const oneKeyFromArchives = (archives, wrapping, accept) => {
+        const opened = [];
+        for (const obj of archives) {
+            const raw = openArchive(obj, wrapping);
+            if (!raw) continue;
+            if (accept(raw) && !opened.some(other => other.length === raw.length && _sodium.memcmp(other, raw))) {
+                opened.push(raw);
+            } else {
+                _sodium.memzero(raw);
+            }
+        }
+        if (opened.length === 1) return opened[0];
+        opened.forEach(raw => _sodium.memzero(raw));
+        return null;
+    };
+    if (coreTeam) {
+        for (const [dekId, [folder]] of Object.entries(teamLog.team.dekIndex)) {
+            if (candidateDeks[dekId] || refusedTeamKeys.has(dekId) || TL.currentKey(teamLog.team, folder) !== dekId) {
+                continue;
+            }
+            const own = archiveObjs.filter(obj => kekDekIds.has(obj.parent_ref) && candidateDeks[obj.parent_ref] &&
+                !Object.hasOwn(teamLog.team.dekIndex, obj.parent_ref));
+            const opened = [];
+            for (const obj of own) {
+                const raw = oneKeyFromArchives([obj], candidateDeks[obj.parent_ref], raw => isKey(dekId, raw, false));
+                if (raw && !opened.some(other => _sodium.memcmp(other, raw))) opened.push(raw);
+                else if (raw) _sodium.memzero(raw);
+            }
+            if (opened.length === 1) candidateDeks[dekId] = opened[0];
+            else opened.forEach(raw => _sodium.memzero(raw));
+        }
+    }
+
+    // Step 1d: R19 #523 (second_admin default run), as the desktop's
+    // _open_through_archive (review f474fc4 R18-H3): a superseded team key
+    // this account held only by an envelope, which the re-key withdrew (its
+    // own too). Its KEK does not open it, so a change queued or set aside
+    // under it could not be sealed again under the folder's current key, and
+    // the log refused it for good. The archive the re-key left under the
+    // successor the log names (spec 9.3) opens it, newest first so a chain of
+    // re-keys opens down to it: exactly one key may come out, and it must be
+    // this one. Still only to seal again (resealUnderFolderSuccessor).
+    for (const gens of coreTeam ? Object.values(teamLog.team.folders) : []) {
+        const keys = gens.map(gen => gen[0]);
+        for (let i = keys.length - 2; i >= 0; i--) {
+            const dekId = keys[i];
+            if (candidateSuperseded[dekId] || !supersededOk(dekId)) continue;
+            const wrapping = candidateDeks[keys[i + 1]] || candidateSuperseded[keys[i + 1]];
+            if (!wrapping) continue;
+            const raw = oneKeyFromArchives(archiveObjs.filter(obj => obj.parent_ref === keys[i + 1]), wrapping,
+                () => true);
+            if (raw && isKey(dekId, raw, i === 0)) candidateSuperseded[dekId] = raw;
+            else if (raw) _sodium.memzero(raw);
+        }
+    }
+
     // A log-only regrant can open a cached envelope; its ciphertext need not
     // appear in the delta again. Keep dirty local versions selected above.
+    // R19 #523: so can a log record that lets in a copy an earlier pull held
+    // back (its key not in the log yet): nothing shows it, it comes again.
     const visibleIds = new Set([...nodeObjs, ...entryObjs].map(obj => obj.id));
     for (const obj of Object.values(candidateSyncObjects)) {
         if (obj.is_deleted || visibleIds.has(obj.id) || !['node', 'entry'].includes(obj.object_type)) continue;
         const dekId = sealingDekId(obj);
-        if (!candidateDeks[dekId] || state.deks[dekId]) continue;
+        const shown = (obj.object_type === 'node' ? state.nodes : state.entries)?.[obj.id];
+        if (!candidateDeks[dekId] || (state.deks[dekId] && shown)) continue;
         (obj.object_type === 'node' ? nodeObjs : entryObjs).push(obj);
     }
 
