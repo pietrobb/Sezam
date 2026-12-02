@@ -20,6 +20,7 @@ from ..usernames import normalize_username
 from . import ai_access, oplock, outbox, pending_states, sync_core
 from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
+from .schema import row_payload_hash
 from .snapshots import take_snapshot
 from .sync_client import (
     _CHECKPOINT_META_KEY,
@@ -30,7 +31,7 @@ from .sync_client import (
     SyncClient,
 )
 from .sync_common import (
-    INVALID_PERSONAL_DEK, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
+    INVALID_PERSONAL_DEK, PARENT_DELETED, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
     key_rotation_message, own_identity_archives, server_error,
 )
 
@@ -218,6 +219,10 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     client = complete_bootstrap_upload(vault, server_url, password)
     ai_access.name_server(vault, server_url)
     if state.startswith(("bootstrap ", "rejoin ")):
+        if state.startswith("rejoin "):
+            # The log the reseed put back judges what the member may send:
+            # it names the folders' current keys (R19).
+            client._refresh_team_log()
         # A rejoining member sends only its own items: envelopes, key
         # archives and audit records are the admin's to send.
         _mark_everything_for_push(vault, client, server_url, admin=state.startswith("bootstrap "))
@@ -235,18 +240,102 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     # server has no account for yet wait for that member's own 'sezam server
     # rejoin'; the push keeps them queued and out of its conflicts (R18-M7).
     waiting = pending_states.envelopes_waiting_for_rejoin(db)
+    below_held = _below_a_folder_another_account_sends(db, conflicts)
+    behind = _unchanged_copies_the_server_holds_newer(db, conflicts)
+    if behind:
+        with db.transaction():
+            for obj_id in behind:
+                outbox.drop_write(db, obj_id)  # the closing pull brings the newer copy
+    conflicts = [c for c in conflicts if c.get("id") not in below_held and c.get("id") not in behind]
     if conflicts:
         # Stays journalled: the next run pushes what is still dirty.
         return {
             "pushed": len(result.get("accepted", [])),
             "conflicts": conflicts,
             "resumed": resumed,
-            "waiting_for_rejoin": sorted(set(waiting.values())),
+            "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u}),
         }
     client.pull()
     pending_states.clear_reseed_state(db)
     return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed,
-            "waiting_for_rejoin": sorted(set(waiting.values()))}
+            "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u})}
+
+
+def _unchanged_copies_the_server_holds_newer(db, conflicts: list[dict]) -> set[str]:
+    """The version conflicts on folders and items this device has not changed
+    since the server copy they build on, while the server holds a newer one.
+
+    Manual stateful-deep 46855934415 on 7ec9040 (R19): a member that had not
+    pulled the admin's re-key yet rejoined after the reseed. The rejoin sends
+    what the member may write, the admin's items in a folder it may write
+    included; the reseed had put them back re-keyed, at a higher version,
+    and each one was a conflict that stopped the rejoin for good. They were
+    no change of the member's: the server's copy is the one to take."""
+    behind = set()
+    for c in conflicts:
+        server_version = c.get("server_version")
+        if c.get("error") != "conflict" or not isinstance(server_version, int):
+            continue
+        row = db.fetchone(
+            "SELECT version, base_version, base_hash, encrypted_meta, NULL AS encrypted_data "
+            "FROM nodes WHERE id = ?", (c.get("id"),),
+        ) or db.fetchone(
+            "SELECT version, base_version, base_hash, encrypted_meta, encrypted_data "
+            "FROM entries WHERE id = ?", (c.get("id"),),
+        )
+        if (row is not None and server_version > row["version"] and row["base_version"] == row["version"]
+                and row["base_hash"] == row_payload_hash(row["encrypted_meta"], row["encrypted_data"])):
+            behind.add(c["id"])
+    return behind
+
+
+def _below_a_folder_another_account_sends(db, conflicts: list[dict]) -> dict[str, str]:
+    """The PARENT_DELETED conflicts below a folder this device holds live but
+    does not send, each with the account that sends it ('' if unknown).
+
+    Manual stateful-deep 46855934415 on 7ec9040 (R19): a member that was the
+    admin for a while re-keyed a folder it may write, so the folder's key is
+    the member's (foreign here) and the member's 'sezam server rejoin' sends
+    it. The admin's own items below it were refused on the emptied server
+    ('parent folder is deleted or missing'). As conflicts they stopped the
+    reseed before its closing pull, which puts the team log back, and the
+    server takes a rejoin only for the keys its log names: nothing came back.
+    They stay queued and go with the first push after that rejoin; an item
+    below such an item (refused for the same missing folder) waits with it."""
+    parent_of = {}
+    for c in conflicts:
+        if c.get("code") != PARENT_DELETED:
+            continue
+        row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (c.get("id"),)) or db.fetchone(
+            "SELECT node_id AS parent_id FROM entries WHERE id = ?", (c.get("id"),))
+        if row and row["parent_id"]:
+            parent_of[c["id"]] = row["parent_id"]
+    foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+
+    def sender(folder: str) -> str | None:
+        row = db.fetchone("SELECT dek_id, is_deleted FROM nodes WHERE id = ?", (folder,))
+        if row is None or row["is_deleted"] or outbox.has_write(db, folder):
+            return None  # gone here too, or this device sends it
+        if row["dek_id"] not in foreign:
+            return ""
+        envelope = db.fetchone(
+            "SELECT created_by FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+            (row["dek_id"], db.get_meta("user_id")),
+        )
+        return (envelope["created_by"] if envelope else None) or ""
+
+    waiting: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for obj_id, parent in parent_of.items():
+            if obj_id in waiting:
+                continue
+            owner = waiting.get(parent) if parent in waiting else sender(parent)
+            if owner is not None:
+                waiting[obj_id] = owner
+                changed = True
+    return waiting
 
 
 def _bootstrap(vault: Vault, client: SyncClient, server_url: str,
@@ -310,6 +399,13 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         if team is None:
             return True
         found = team.dek_index.get(row["dek_id"]) if row["dek_id"] else None
+        if found and teamlog.current_key(team, found[0]) != row["dek_id"]:
+            # Manual stateful-deep 46855934415 (R19): a folder this member
+            # re-keyed as admin for a while and the admin re-keyed again
+            # after taking the role back. The copy under the superseded key
+            # is no change of the member's; sent, it was refused (write_acl
+            # denied) on every run. The closing pull brings the current one.
+            return False
         folder = found[0] if found else team_folder_at_or_above(db, team, row["id"])
         return folder is None or teamlog.may_write(team, folder, user_id)
 

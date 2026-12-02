@@ -638,7 +638,7 @@ def _handover_rekey_before_removal(vault: Vault, client: SyncClient, team, user_
         if pending_states.rekey_batch(vault.db) or team is None \
                 or not teamlog.is_admin(team, vault.db.get_meta("user_id")):
             return
-        if vault.rekey_after_handover(user_id, removing=True):
+        if vault.rekey_after_handover(user_id):
             client.push()
     except (RekeyBlockedByConflicts, SyncUnitTooLarge, RuntimeError, OSError) as exc:
         logger.warning("The re-key after the handover of %s did not land before the removal: %s", user_id, exc)
