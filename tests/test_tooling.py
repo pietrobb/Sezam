@@ -105,6 +105,16 @@ def test_the_commit_check_has_flutter_for_phone_red_lines():
     assert "libsodium-dev libsqlite3-dev" in commits  # the phone harness loads them directly
 
 
+def test_only_the_push_run_gates_a_release():
+    """RC1 (operator 2026-12-03): the long random runs are informational;
+    their failures are listed in docs/ZNAME_OBMEDZENIA.md."""
+    for name in ("stateful-deep", "stateful-phone", "mutants"):
+        assert "continue-on-error: true" in _job(name), name
+    for name in ("commits", "python", "host", "docker", "core", "mobile", "mutants-pr"):
+        assert "continue-on-error" not in _job(name), name
+    assert (ROOT / "docs" / "ZNAME_OBMEDZENIA.md").exists()
+
+
 def test_o4_web_scripts_pass_node_check():
     node = shutil.which("node")
     if node is None:

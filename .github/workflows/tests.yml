@@ -182,8 +182,12 @@ jobs:
       - if: always()
         run: docker compose down -v
 
+  # RC1 (2026-12-03): the long random runs below (stateful-deep,
+  # stateful-phone, mutants) are informational. A release is gated by the
+  # push run; their failures go to docs/ZNAME_OBMEDZENIA.md, not to a red main.
   stateful-deep:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -227,6 +231,7 @@ jobs:
   # the phone stays out of the deep run above.
   stateful-phone:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -271,6 +276,7 @@ jobs:
   # each one must make its tests fail.
   mutants:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
