@@ -66,9 +66,9 @@ void main() {
         );
         await sync.fullResync(confirmed: true);
         await vault.reloadData();
+        // RC1 #528 rule (b): the restored server's state wins; 'phone' it lost.
         final expected = {
           'db01': 's3cret',
-          'phone': 'p1',
           for (var i = 0; i < 6; i++) 'a$i': 'v$i',
         };
         expect(passwords(vault), expected);

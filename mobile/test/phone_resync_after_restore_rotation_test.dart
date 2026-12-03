@@ -23,7 +23,7 @@ void main() {
   final dir = env['SEZAM_X3_DIR'];
 
   test(
-    'a full resync after a restore and a rotation keeps the lost own entry',
+    'a full resync after a restore and a rotation takes the server state',
     () async {
       final cfg =
           jsonDecode(File('$dir/config.json').readAsStringSync())
@@ -74,7 +74,8 @@ void main() {
         final resync = await sync.fullResync(confirmed: true);
         expect(resync.dirtyCount, 0);
         await vault.reloadData();
-        final expected = {'db01': 's3cret', 'kept': 'k1'};
+        // RC1 #528 rule (b): the restored server's state wins; 'kept' it lost.
+        final expected = {'db01': 's3cret'};
         expect(passwords(vault), expected);
 
         result = await sync.sync();

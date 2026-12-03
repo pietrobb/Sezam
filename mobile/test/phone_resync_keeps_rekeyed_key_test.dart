@@ -100,7 +100,9 @@ void main() {
         await net.settle();
         await sync.fullResync(confirmed: true);
         await vault.reloadData();
-        final expected = {'db01': 's3cret', 'deep': 'd1'};
+        // RC1 #528 rule (b): the restored server's state wins; the folder it
+        // lost is not kept (nor a key without its folder).
+        final expected = {'db01': 's3cret'};
         expect(passwords(vault), expected);
 
         result = await sync.sync();

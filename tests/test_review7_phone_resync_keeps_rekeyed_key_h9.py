@@ -5,8 +5,8 @@ with its own key; the server confirmed both. The server was then restored from
 a backup taken before the change. Taking the older password over re-wrapped
 the key but left its old signature, so the full resync no longer counted the
 key as the phone's own and dropped it, while it kept the folder and sent it
-back: nobody could read it. The key is kept now, the phone reads the folder,
-and a new desktop joining with that password opens its key.
+back: nobody could read it. Since RC1 #528 (rule b) the full resync takes the
+server's state: neither the folder nor its key goes back.
 """
 
 from __future__ import annotations
@@ -48,10 +48,9 @@ def test_phone_resync_after_restore_keeps_the_key_of_a_kept_folder(server, tmp_p
 
     tablet = _vault(tmp_path / "tablet", "admin")
     cli._server_connect_flow(url, tablet, PASSWORD)
-    # The folder's key went back to the server and opens with the password.
-    # (The desktop does not list a phone's personal folder yet: idea #28.)
+    # RC1 #528 rule (b): the server's state wins; the lost folder and its key
+    # are not sent back, so no key nobody can use reaches the server either.
     personal = [r["id"] for r in tablet._db.fetchall("SELECT id FROM deks WHERE scope = 'personal'")]
-    assert len(personal) == 1, personal
-    tablet.dek_mgr.unlock_dek(personal[0])
+    assert personal == [], personal
     tablet.lock()
     laptop.lock()

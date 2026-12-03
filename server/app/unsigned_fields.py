@@ -476,9 +476,10 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "order; every choice is a key this account holds",
             ("migrateLegacyPersonalDescendants",)),
         "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (against_held, next_cursor); a lower floor sends "
-            "this browser's own signed copies again, a higher one does not (withholding)",
-            ("webPulledIsStale", "syncPositionAfter", "requeueWritesTheServerLost")),
+            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
+            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
+            "a wrong floor withholds or asks for a full resync (withholding)",
+            ("webPulledIsStale", "syncPositionAfter")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
@@ -644,8 +645,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "
             "write against the team log", ("verifiedOwnerId",)),
         "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (next_cursor); a lower floor sends this phone's own "
-            "signed rows again, a higher one does not (withholding)", ("rowsTheServerLost",)),
+            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
+            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
+            "a wrong floor withholds or asks for a full resync (withholding)", ("heldDecision", "_pull")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)"),
@@ -656,7 +658,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
                                            "comes from the pull's max_token"),
         "RecoverResponse.key_epoch": Field(UNREAD, "the recover reply's epoch is not read; the pull's is"),
         **_pull_fields(("buildSyncSignatureData", "keyMayVouch"), "_pull", "syncTeamLog",
-                       Field(HINT, _HELD_SEQ + _NO_BOUND, ("rowsTheServerLost",))),
+                       Field(HINT, _HELD_SEQ + _NO_BOUND, ("heldDecision",))),
         "PullObject.modified_at": Field(
             HINT, "kept as the row's time; the queue orders only this phone's own edits, stamped here"),
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
@@ -672,10 +674,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.commit_seq": Field(
             HINT, "the accepted copy's seq (markClean): it drops held-aside copies below it, which the server "
-            "could have withheld; one at or below the GC floor lets a full resync drop this phone's copy the "
-            "server then lacks instead of sending it again (rowsTheServerLost): that guards against a server "
-            "restored from a backup (review d615826 H6), not one that drops writes, which it may (withholding)",
-            ("markClean", "rowsTheServerLost")),
+            "could have withheld; a full resync takes the server's state whatever it says (RC1 rule b), so a "
+            "lie only drops a write the server may drop anyway (withholding)",
+            ("markClean",)),
         "PushObjectResult.server_payload_hash": Field(
             HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
             "lie leaves a wrap the server did not keep, as dropping it would (withholding)",

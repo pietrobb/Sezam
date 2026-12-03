@@ -10468,6 +10468,9 @@ async function saveModalObject(mode, entryId, name, parentRef) {
         let keyNotSent = null;
         if (!existingNode && webFolderGetsOwnKey(parentRef)) {
             await pushFolderKey(id).catch(err => { keyNotSent = err; });
+            // A refusal that ended the session (keys changed elsewhere) left
+            // nothing to seal the folder with: its own error, not 'No DEK'.
+            if (keyNotSent && !state.deks[folderDekId || state.rootDekId]) throw keyNotSent;
         }
         await pushVaultObject({
             id: id,

@@ -7,7 +7,7 @@ went on from it: it skipped A's commits that got the sequence numbers it had
 passed, and its own entry was gone from the server for good. The phone now
 sends the token of the commit at its checkpoint (as desktop SM7 and web
 SM71); a server that handed that commit_seq out again asks for a full resync,
-which keeps and resends the lost entry and reads all of A's.
+which reads all of A's (since RC1 #528 rule b the lost entry is not sent again).
 """
 
 from __future__ import annotations
@@ -48,5 +48,5 @@ def test_phone_detects_a_restored_server_pushed_past_its_checkpoint(server, tmp_
 
     _client(laptop, url).pull()
     names = {e["name"] for n in laptop.list_nodes() for e in laptop.list_entries(n["id"])}
-    assert names == {"db01", "phone"} | {f"a{i}" for i in range(6)}
+    assert names == {"db01"} | {f"a{i}" for i in range(6)}  # RC1 #528 rule (b)
     laptop.lock()

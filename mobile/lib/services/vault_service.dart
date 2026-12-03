@@ -1412,7 +1412,7 @@ class VaultService {
 
   /// RC1 #530: a new folder gets a key of its own where the desktop's does
   /// (VaultCRUD.create_node): outside a personal tree and the team folders,
-  /// made by the lone account or an admin. Under its parent's key the desktop
+  /// made by an admin of the team log. Under its parent's key the desktop
   /// could not share it ("This folder has no key of its own to share").
   bool _folderGetsOwnKey(String parentRef) {
     if (teamLogRefusal != null) return false;
@@ -1425,7 +1425,9 @@ class VaultService {
       if (team != null && TeamLog.isTeamFolder(team, nodeId)) return false;
       nodeId = node.parentRef;
     }
-    return team == null || TeamLog.isAdmin(team, _userId!);
+    // Without the team's log the role is not known yet: a phone that joins
+    // by invitation is a member, whose folder key the server never takes.
+    return team != null && TeamLog.isAdmin(team, _userId!);
   }
 
   /// A new key for folder [folderId], wrapped under the KEK and queued (the
