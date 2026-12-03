@@ -150,10 +150,12 @@ def _refused_check(case, team, monkeypatch):  # noqa: F811
         monkeypatch.setattr(bob_client, "_request", unreachable)
         return db, bob, bob_client, mine, None
     ops = next(n["id"] for n in admin.list_nodes() if n["name"] == "Ops")
-    org_entry = admin.create_entry(ops, "vpn", [{"key": "password", "value": "v1"}])
     grant_member(admin, admin_client, bob.db.get_meta("user_id"), ops, "write", confirm_fingerprint=_yes)
     push_with_queued_revocations(admin, admin_client)
     bob_client.pull()
+    # RC1 #525: a member edits only what he wrote in a shared folder.
+    org_entry = bob.create_entry(ops, "vpn", [{"key": "password", "value": "v1"}])
+    bob_client.push()
     bob.update_entry(org_entry, fields=[{"key": "password", "value": "v2"}])
 
     def raising(_db):

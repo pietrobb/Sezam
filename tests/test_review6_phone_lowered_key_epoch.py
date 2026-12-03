@@ -4,9 +4,9 @@ Desktop A changed the password (key_epoch 1) and the phone took the change
 over. The server was then restored from a backup taken before it: key_epoch 0
 and the old password's key material. Every pull of the phone stopped on
 "Invalid or rolled-back key_epoch", for good. It now asks for the password the
-server has (as for a change made elsewhere), takes the older epoch over and
-sends the edit it made offline; a new desktop joining with that password
-reads it.
+server has (as for a change made elsewhere) and takes the older epoch over.
+Since RC1 #528 (rule b) the edit it made offline is exported, the user
+imports it and it goes out; a new desktop joining with that password reads it.
 """
 
 from __future__ import annotations

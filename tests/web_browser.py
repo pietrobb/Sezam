@@ -143,7 +143,11 @@ const context = {
     }
     const call = { method: options.method || 'GET', path: url.slice(input.origin.length).split('?')[0] };
     if (call.method === 'POST' && call.path === '/api/sync') {
-      try { call.objects = JSON.parse(options.body).objects.map(o => o.id); } catch (_) { /* not JSON */ }
+      try {
+        const objects = JSON.parse(options.body).objects;
+        call.objects = objects.map(o => o.id);
+        call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
+      } catch (_) { /* not JSON */ }
     }
     const failure = failNext && call.method === failNext.method && call.path === failNext.path ? failNext : null;
     if (failure) {

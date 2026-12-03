@@ -2357,8 +2357,8 @@ class SyncMachine(RuleBasedStateMachine):
         fail = {"method": "POST", "path": "/api/sync", "mode": failure} if failure else None
         result = self._web_do(action, label, **step, **({"fail": fail} if fail else {}))
         posted = [i for call in result["calls"] for i in call.get("objects") or []]
-        if obj is None:  # a new object: the one the page sent
-            known = set(before)
+        if obj is None:  # a new object: the one the page sent (a new folder's key goes first, RC1 #530)
+            known = set(before) | {i for call in result["calls"] for i in call.get("keys") or []}
             obj = next((i for i in posted if i not in known and i not in self.events_objs()), None)
         if obj is not None and obj in posted and before.get(obj) != state:
             self._event(WEB, obj, state, "write")

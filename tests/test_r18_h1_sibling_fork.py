@@ -11,7 +11,8 @@ way out; m7 waited for A to make the grant again, which A never could.
 The core now refuses a role change or member added by this account only on
 proof that this device withdrew it, so every client (desktop, web, phone:
 the same core, tests/vectors/team_log_fork(_follow).json) follows the
-restored log, makes the lost grant again, and m7 gets it.
+restored log. Since RC1 #528 (rule b) the full resync drops the lost grant
+and the admin makes it again by hand (step 4 of the manual recovery); m7 gets it.
 """
 
 from __future__ import annotations
@@ -54,6 +55,16 @@ def _machine(loopback_server, monkeypatch, sibling_writes=True):
     return m, member, folder
 
 
+def _manual_recovery(m, member):
+    """RC1 #528 rule (b): the server's state wins. The full resync (step 3)
+    drops what the server lost, A's grant too; the admin shares it again (step 4)."""
+    for device in sorted(m.devices):
+        m._full_resync(device)
+    _step(m, "member_sync", D(member=member))
+    m._share_again_what_the_server_lost("A")
+    _step(m, "push", D(device="A"), None)
+
+
 def test_the_admin_follows_the_restored_log_and_the_member_gets_the_grant(loopback_server, monkeypatch):
     m, member, _folder = _machine(loopback_server, monkeypatch)
     dev = m.devices["A"]
@@ -61,6 +72,7 @@ def test_the_admin_follows_the_restored_log_and_the_member_gets_the_grant(loopba
     _step(m, "push", D(device="A"), None)
     _step(m, "member_sync", D(member=member))
     assert "waits" not in m.log[-1], m.log[-1]
+    _manual_recovery(m, member)
     _step(m, "settle", D(**{"keep (n-th conflict)": ["local"] * 8}))
     m.teardown()
 
@@ -75,6 +87,7 @@ def test_after_a_restore_nobody_wrote_on_the_admin_makes_the_lost_grant_again(lo
     assert dev.client.team_log_refusal() is None
     _step(m, "member_sync", D(member=member))
     assert "waits" not in m.log[-1], m.log[-1]
+    _manual_recovery(m, member)
     _step(m, "settle", D(**{"keep (n-th conflict)": ["local"] * 8}))
     m.teardown()
 
