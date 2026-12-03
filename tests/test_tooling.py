@@ -115,6 +115,23 @@ def test_only_the_push_run_gates_a_release():
     assert (ROOT / "docs" / "ZNAME_OBMEDZENIA.md").exists()
 
 
+def test_the_everyday_scenarios_named_for_a_release_exist():
+    """RC1 #527: every file and scenario docs/ZNAME_OBMEDZENIA.md names as a
+    release's everyday scenario exists, and the push run may not skip them."""
+    from tests import acceptance
+
+    doc = (ROOT / "docs" / "ZNAME_OBMEDZENIA.md").read_text(encoding="utf-8")
+    table = doc[doc.index("## Bežné scenáre"):doc.index("Známe obmedzenie: priečinok")]
+    named = set(re.findall(r"`([a-z0-9_]+(?:\.py)?)`", table))
+    files = {n for n in named if n.endswith(".py")}
+    assert files == set(acceptance.EVERYDAY)
+    for name in files:
+        assert (ROOT / "tests" / name).exists(), name
+    for name in named - files:
+        assert (ROOT / "tests" / "conformance" / f"{name}.json").exists(), name
+    assert 'SEZAM_REQUIRE_ACCEPTANCE: "1"' in _job("python")
+
+
 def test_o4_web_scripts_pass_node_check():
     node = shutil.which("node")
     if node is None:

@@ -648,13 +648,23 @@ def _check_revoked(name: str, server: Server, member: Member) -> None:
     assert not exposed, f"{name}: live objects {exposed} are still under a key the revoked member holds"
 
 
-@pytest.mark.parametrize("client", ["desktop", "web", "phone"])
-@pytest.mark.parametrize("path", SCENARIOS, ids=[p.stem for p in SCENARIOS])
+def _cases():
+    """Every scenario on every client. One with a step the client lacks is
+    skipped by a marker, a choice; any other skip fails the push run (RC1:
+    these are the release's everyday scenarios, tests/acceptance.py)."""
+    for path in SCENARIOS:
+        steps = {s["do"] for s in _load(path)["steps"] if s["on"] == "client"}
+        for client in ("desktop", "web", "phone"):
+            lacks = sorted(steps & CLIENT_LACKS.get(client, set()))
+            marks = [pytest.mark.skipif(
+                True, reason=f"the {client} has no {', '.join(lacks)} (docs/SYNC_SINGLE_SOURCE.md 4a, exceptions)",
+            )] if lacks else []
+            yield pytest.param(path, client, marks=marks, id=f"{path.stem}-{client}")
+
+
+@pytest.mark.parametrize(("path", "client"), list(_cases()))
 def test_sync_conformance(loopback, tmp_path, path, client):
     scenario = _load(path)
-    lacks = sorted({s["do"] for s in scenario["steps"] if s["on"] == "client"} & CLIENT_LACKS.get(client, set()))
-    if lacks:
-        pytest.skip(f"the {client} has no {', '.join(lacks)} (docs/SYNC_SINGLE_SOURCE.md 4a, exceptions)")
     if client == "web" and node_problem():
         pytest.skip(node_problem())
     server = Server(loopback)

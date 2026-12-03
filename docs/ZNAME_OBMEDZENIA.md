@@ -17,6 +17,28 @@ Do opravy sa berie iba pád, ktorý sa týka bežného používania:
 
 Ostatné pády zostávajú v tomto zozname.
 
+## Bežné scenáre (blokujú vydanie)
+
+Pevné pomenované príbehy proti skutočnému serveru, bez náhodných kombinácií.
+Bežia pri každom pushi. Ich preskočenie v CI je chyba
+(`tests/acceptance.py`, `EVERYDAY`). Scenáre v `tests/conformance/*.json`
+bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
+
+| Oblasť | Scenáre |
+|---|---|
+| Jeden admin, viac zariadení | `basic_crud`, `rename_move_elsewhere`, `conflict_use_server`; nové zariadenie na konci každého scenára; `test_integration_client_server.py` (druhé zariadenie heslom) |
+| Pozvanie a odobratie člena | `client_grants_member`, `client_revokes_member`, `member_revoked_under_an_unsent_write`; `test_team_log_desktop_changes.py` |
+| Zdieľanie | `client_grants_member`, `member_writes_in_shared_folder`; `test_rc1_member_edits_admin_item.py` |
+| Rotácia kľúča a hesla | `client_rotates_identity_with_a_member`, `ref_rotates_identity_with_a_member`, `member_rotates_identity`; zmena hesla desktop → web → mobil a späť (`test_cross_client_password_change.py`) |
+| Sync desktop, web, mobil | každý scenár vyššie na všetkých troch klientoch; nový mobil sa pripojí k účtu heslom (`test_cross_client_password_change.py`) |
+
+Web a mobil nezdieľajú ani nerotujú identitu (`CLIENT_LACKS`). Tieto kroky
+robí v scenári desktop toho istého účtu. Člen „bob“ je v scenároch desktop.
+
+Známe obmedzenie: priečinok vytvorený na webe alebo v mobile nemá vlastný
+kľúč (je pod kľúčom rodiča), preto ho desktop nevie zdieľať („This folder has
+no key of its own to share“). Zdieľať sa dá priečinok vytvorený na desktope.
+
 ## Obnova servera po strate dát
 
 Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa

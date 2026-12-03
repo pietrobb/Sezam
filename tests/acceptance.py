@@ -6,6 +6,7 @@ SEZAM_REQUIRE_ACCEPTANCE=1 (the CI python job) a skip in one of these files
 fails, unless a skipif marker on the test chose it (the other platform's
 variant); a missing dependency (importorskip) no longer hides them. The
 other half, the Docker smoke, is the docker job of .github/workflows/tests.yml.
+The same holds for the everyday scenarios (EVERYDAY).
 """
 from __future__ import annotations
 
@@ -29,7 +30,19 @@ KILL_SWITCH = (
     "test_review13_ai_switch_anchor.py",
 )
 
+# RC1 (2026-12-03): the everyday scenarios a release is gated on, each one
+# a fixed story against the real server (docs/ZNAME_OBMEDZENIA.md, "Bežné
+# scenáre"): one admin on several devices, inviting and removing a member,
+# sharing, a key or password change, sync between desktop, web and phone.
+EVERYDAY = (
+    "test_sync_conformance.py",
+    "test_cross_client_password_change.py",
+    "test_integration_client_server.py",
+    "test_team_log_desktop_changes.py",
+    "test_rc1_member_edits_admin_item.py",
+)
+
 
 def required(path) -> bool:
     """A skip in this file fails the run."""
-    return os.environ.get("SEZAM_REQUIRE_ACCEPTANCE") == "1" and Path(str(path)).name in KILL_SWITCH
+    return os.environ.get("SEZAM_REQUIRE_ACCEPTANCE") == "1" and Path(str(path)).name in KILL_SWITCH + EVERYDAY
