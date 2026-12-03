@@ -121,7 +121,7 @@ def test_the_everyday_scenarios_named_for_a_release_exist():
     from tests import acceptance
 
     doc = (ROOT / "docs" / "ZNAME_OBMEDZENIA.md").read_text(encoding="utf-8")
-    table = doc[doc.index("## Bežné scenáre"):doc.index("Známe obmedzenie: priečinok")]
+    table = doc[doc.index("## Bežné scenáre"):doc.index("## Obnova servera")]
     named = set(re.findall(r"`([a-z0-9_]+(?:\.py)?)`", table))
     files = {n for n in named if n.endswith(".py")}
     assert files == set(acceptance.EVERYDAY)
