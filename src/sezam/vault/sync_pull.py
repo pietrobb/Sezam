@@ -903,9 +903,15 @@ class PullMixin:
         if teamlog.current_key(team, node_id) == dek_id:
             if not teamlog.may_hold_key(team, self._user_id, dek_id):
                 return
-            # Subfolders without a key of their own follow the folder.
+            # Subfolders without a key of their own follow the folder; no
+            # node outside it does (R19: a personal root on the same key).
             if current:
-                self._db.execute("UPDATE nodes SET dek_id = ? WHERE dek_id = ?", (dek_id, current))
+                self._db.execute(
+                    "WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT n.id FROM nodes n "
+                    "JOIN sub ON n.parent_id = sub.id) "
+                    "UPDATE nodes SET dek_id = ? WHERE dek_id = ? AND id IN (SELECT id FROM sub)",
+                    (node_id, dek_id, current),
+                )
                 self._db.execute(
                     "UPDATE deks SET node_id = NULL WHERE id = ? AND scope != 'tier2'", (current,)
                 )

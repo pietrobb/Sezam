@@ -545,6 +545,42 @@ class DEKManager:
             raw[:] = bytes(len(raw))
         raise CryptoError("No authorized team envelope opens this key")
 
+    def open_replaced_by_own(self, new_dek_id: str) -> bytearray:
+        """The key this device's own re-key replaced with ``new_dek_id``, from
+        the archive it left under that key (spec 9.3), which this KEK opens.
+
+        Manual stateful-deep 46992891479 (SecondAdminMachine@68): dropping a
+        re-key seals its copies back on the folder's old key. Meanwhile another
+        admin's re-key the device never pulled replaced that key in the log
+        here, so unlock_dek looked for the other admin's key: the drop failed
+        on every try, and with it the full resync it was needed for."""
+        row = self._db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (new_dek_id,))
+        if row is None:
+            raise KeyError(f"DEK not found: {new_dek_id}")
+        new = decrypt_dek_wrap(
+            envelope_blob=row["encrypted_dek"], wrapping_key=self._kek,
+            dek_archive_id=ulid_to_bytes(new_dek_id), version=row["version"] or 1,
+        )
+        try:
+            opened = []
+            for archive in self._db.fetchall(
+                "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (new_dek_id,)
+            ):
+                try:
+                    opened.append(decrypt_dek_wrap(
+                        envelope_blob=archive["encrypted_dek"], wrapping_key=new,
+                        dek_archive_id=ulid_to_bytes(archive["id"]), version=archive["version"] or 1,
+                    ))
+                except (CryptoError, ValueError):
+                    continue
+        finally:
+            new[:] = bytes(len(new))
+        if len(opened) == 1 and len(opened[0]) == DEK_SIZE:
+            return opened[0]
+        for raw in opened:
+            raw[:] = bytes(len(raw))
+        raise CryptoError("No archive of this device's re-key opens the key it replaced")
+
     def _is_key(self, dek_id: str, raw: bytearray, first: bool) -> bool:
         own_archives = self._db.fetchall(
             "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (dek_id,)

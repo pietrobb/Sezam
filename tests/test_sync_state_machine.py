@@ -382,6 +382,9 @@ class SyncMachine(RuleBasedStateMachine):
         self.backup: tuple | None = None
         # Devices whose pull said only a full resync gets them going again.
         self.resync_due: set[str] = set()
+        # Devices that took over a rotated identity and have not pulled since
+        # (the envelopes sealed again to the new identity are on the server).
+        self.takeover_unpulled: set[str] = set()
         # Account salt -> the password it was made for (a password change
         # draws a new salt), so the server's current salt names the password
         # the user knows the account by now.
@@ -579,6 +582,16 @@ class SyncMachine(RuleBasedStateMachine):
                 # (reseed), whose pull stops for the full resync it says it needs.
                 coverage_event("takeover of a rotated identity behind a server rollback reads after the full resync")
                 self.resync_due.add(device)
+                continue
+            if state[1].startswith("<unreadable") and device in self.takeover_unpulled:
+                # Manual stateful-deep 46992891479 (SecondAdminMachine@65, @67):
+                # the same when the takeover's pull brought the log that names
+                # the new identity and then stopped before the envelopes sealed
+                # again to it: at a server whose tombstone GC compacted past the
+                # device's checkpoint (410; the full resync it asks for brings
+                # them), or at a server lying in a field (refused; the next pull
+                # brings them).
+                coverage_event("takeover of a rotated identity reads after its first full pull")
                 continue
             if state[1].startswith("<unreadable: TeamKeyRefused") and dev is not None \
                     and self._log_withholds_key(dev, obj):
@@ -891,6 +904,7 @@ class SyncMachine(RuleBasedStateMachine):
             # again to the new one; the takeover pulls it next, as the desktop
             # dialog does (server_connect_dialog: adopt, then pull).
             coverage_event("a takeover of a rotated identity pulls the envelopes sealed again")
+            self.takeover_unpulled.add(device)
             self._pull(device)
 
     def _command(self, device: str):
@@ -1094,6 +1108,8 @@ class SyncMachine(RuleBasedStateMachine):
         finally:
             if undo:
                 undo()
+        if not result.get("rollback_warning"):
+            self.takeover_unpulled.discard(device)
         snap = self._observe(device)
         if result.get("rollback_warning"):
             self.resync_due.add(device)
@@ -1196,6 +1212,7 @@ class SyncMachine(RuleBasedStateMachine):
                 undo()
         self.log.append(f"{device}: full resync")
         self.resync_due.discard(device)
+        self.takeover_unpulled.discard(device)
         self._observe(device)
         return True
 
@@ -3729,10 +3746,20 @@ class SyncMachine(RuleBasedStateMachine):
         # What a member wrote on their desktop is theirs: the admins hold no
         # key for it, so it is checked on that desktop.
         members = {m.name: self._member_snap(m) for m in self.members.values() if m.vault is not None}
+        # Manual stateful-deep 46992891479 (SecondAdminMachine@69): what a
+        # second admin wrote in a team folder the admins hold; back as a member
+        # it lost that folder's key (A's re-key after the handover), so its
+        # copy no longer opens there (_check_member_desktops checks what must).
+        sealed_away = {
+            m.name: {r["id"] for t in ("nodes", "entries") for r in m.vault.db.fetchall(f"SELECT id FROM {t}")}
+            - set(members[m.name]) for m in self.members.values() if m.vault is not None}
         for event in self.events.values():
             if event.kind == "genesis":
                 continue
             reference = members.get(event.device, admins)
+            if event.obj not in reference and event.obj in sealed_away.get(event.device, ()):
+                coverage_event("a former admin's write in a folder it lost is checked on the admins'")
+                reference = admins
             final = reference.get(event.obj)
             if event.id in self.traced:
                 continue  # discarded in a conflict the user resolved
@@ -3957,6 +3984,17 @@ class TeamLogMachine(SyncMachine):
             # log the server lost); a device holding it puts it back.
             self.log.append(f"{device}: invite refused, {exc.cause}")
             return
+        except RuntimeError as exc:
+            # R19 (manual stateful-deep 46984167524 on 6b17502): the server
+            # lost the log before this device ever pulled it; it sees other
+            # accounts and no log, and invites nobody (S6.1). It waits for a
+            # device holding the log to put it back (INV-7).
+            if (self._server_log() or "no team log" not in str(exc)
+                    or self.devices[device].vault.db.fetchall("SELECT seq FROM team_log LIMIT 1")):
+                raise
+            coverage_event("an admin device that never held the lost log invites nobody")
+            self.log.append(f"{device}: invite refused, the server lost the log and this device holds no copy")
+            return
         user_id = next(reversed(self.members))
         dev = self.devices[device]
         # 'sezam team-log add-member' with the fingerprint the member's device shows.
@@ -3972,6 +4010,19 @@ class TeamLogMachine(SyncMachine):
             self.log.append(f"{device}: team-log add-member says the account keys changed")
             self._take_over_account_keys(device, abandon=False)
             add()
+        except RuntimeError as exc:
+            # Manual stateful-deep 46992891479 (TeamLogMachine@71): tombstone
+            # GC compacted past this device's checkpoint; add-member's pull
+            # asks for the explicit full resync, which the user runs, then
+            # adds the member again.
+            if "full resync" not in str(exc):
+                raise
+            self.log.append(f"{device}: team-log add-member wants a full resync: {exc}")
+            self.resync_due.add(device)
+            if not self._full_resync(device):
+                raise
+            coverage_event("add-member after the full resync its pull asked for")
+            add()
         self.log.append(f"{device}: team-log add-member {self.members[user_id].name}")
         self._confirm_founder(user_id)
 
@@ -3979,7 +4030,7 @@ class TeamLogMachine(SyncMachine):
         super()._settle(choose)
         # R16-N16: invariants are not run after teardown's settle; a share the
         # log never took stayed unnoticed there.
-        self.an_envelope_goes_with_its_access()
+        self.an_envelope_goes_with_its_access(settled=True)
 
     def teardown(self):
         # Every example ends under attack, whatever its steps drew (capability
@@ -4413,6 +4464,10 @@ class TeamLogMachine(SyncMachine):
         self.db = self.server.reset()
         self.server_known = {}
         self.backup = None  # the operator had none
+        # Manual stateful-phone 46992891479 (TeamLogMachine@72): as after a
+        # restore, what the page sent before the loss and no device held is
+        # in the old browser alone once the user signs in from another one.
+        self.last_event_before_restore = len(self.events)
         self.log.append("server: database lost")
         vault = self.devices[device].vault
         before = set(snapshot(vault))
@@ -4733,7 +4788,7 @@ class TeamLogMachine(SyncMachine):
                 f"{next(i for i in range(n) if local[i] != server[i])}\n" + self._trace())
 
     @invariant()
-    def an_envelope_goes_with_its_access(self):
+    def an_envelope_goes_with_its_access(self, settled: bool = False):
         """INV-6: a grant's envelope and its access.set land in one request.
         A live envelope an admin sealed to a member for a key the log knows
         is there only while the log gives that member the folder.
@@ -4766,6 +4821,8 @@ class TeamLogMachine(SyncMachine):
         # Capability review run 652 (@36): no exception for a deleted folder's
         # key; another device may restore the folder, so the share's withdrawal
         # re-keys it at once (pending_states.leaked_grant_keys).
+        live = {obj["id"] for obj in self.db._storage.get("vault_objects", [])
+                if obj["object_type"] == "node" and not obj.get("is_deleted")}
         for obj in self.db._storage.get("vault_objects", []):
             target = obj.get("target_user_id")
             if obj["object_type"] != "envelope" or obj.get("is_deleted") or target not in self.members:
@@ -4787,6 +4844,14 @@ class TeamLogMachine(SyncMachine):
                 # R18 #518 (second_admin default run): the admin's re-key that
                 # withdrew the key from a former admin waits in the same way.
                 coverage_event("a re-key waits in a device's copy the restored server lost")
+                continue
+            if not settled and target in state.former_admins.get(folder, ()) and folder not in live:
+                # Manual stateful-deep 46992891479 (SecondAdminMachine@69, @70):
+                # the second admin re-keys what A made only where the folder
+                # is; tombstone GC took this one, so the handover's envelope of
+                # its key stays with them, back as a member, until A's next
+                # push re-keys it (rekey_after_handover). The settle checks it.
+                coverage_event("a former admin's envelope of a collected folder waits for the admin's push")
                 continue
             assert state.access.get(folder, {}).get(target), (
                 f"{self.members[target].name} has an envelope of {folder}'s current key "

@@ -23,6 +23,8 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Optional
 
+from nacl.exceptions import CryptoError
+
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states
@@ -214,6 +216,17 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
         row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,)) if node_id else None
         return row["dek_id"] if row else None
 
+    def old_key(target: str) -> bytearray:
+        """A key the copies go back to; an old key of this batch also through
+        the archive the batch left (another admin's re-key may have replaced
+        it in the log here with a key this device does not hold)."""
+        try:
+            return dek_mgr.unlock_dek(target)
+        except (KeyError, CryptoError):
+            if target not in dek_map:
+                raise
+            return dek_mgr.open_replaced_by_own(dek_map[target])
+
     def reseal(
         blob: bytes, object_id: str, version: int, kind: BlobKind, target: str,
         deleted: bool = False, bump: int = 0,
@@ -226,7 +239,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
             blob, dek_mgr.unlock_dek(source), object_id, version, kind, deleted=deleted
         )
         return encrypt(
-            plaintext=plain, dek=dek_mgr.unlock_dek(target), dek_id=ulid_to_bytes(target),
+            plaintext=plain, dek=old_key(target), dek_id=ulid_to_bytes(target),
             object_id=ulid_to_bytes(object_id), version=sealed_at + bump, blob_kind=kind,
         )
 

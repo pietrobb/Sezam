@@ -355,14 +355,22 @@ class ResyncMixin:
         'sezam pull --full-resync' there raised IntegrityError. The folder
         takes its own kept DEK (a re-key's replacement, else the newest), else
         its parent's.
+
+        R19 (manual stateful-deep 46984167524 on 6b17502): a team folder's
+        generations before the lost re-key are no longer bound to it (a re-key
+        unbinds the key it replaces), so it took its parent's key, the admin's
+        personal root key; the next pull of the folder's current key moved
+        every node on that key, the personal root too. A team folder takes the
+        newest generation the log names for it that this device holds.
         """
+        team = self.team_state()
         for _ in range(64):  # one level of folders per round
             rows = self._db.fetchall(
                 "SELECT id, parent_id FROM nodes WHERE dek_id NOT IN (SELECT id FROM deks)"
             )
             moved = False
             for row in rows:
-                own = self._db.fetchone(
+                own = self._held_team_folder_key(team, row["id"]) or self._db.fetchone(
                     "SELECT id FROM deks WHERE node_id = ? AND scope != 'tier2' ORDER BY "
                     "id IN (SELECT replaced_by FROM dek_archive) DESC, id DESC LIMIT 1",
                     (row["id"],),
@@ -378,6 +386,16 @@ class ResyncMixin:
                     moved = True
             if not moved:
                 return
+
+    def _held_team_folder_key(self, team, folder: str) -> Optional[dict]:
+        from .. import teamlog
+
+        if team is None or not teamlog.is_team_folder(team, folder):
+            return None
+        for dek_id, _author in reversed(team.folders.get(folder, [])):
+            if self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND scope != 'tier2'", (dek_id,)):
+                return {"id": dek_id}
+        return None
 
     def _own_dek_wraps(self) -> dict[str, tuple[bytes, int]]:
         """The DEK wraps this device's KEK opens, before a full resync resets them.

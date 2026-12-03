@@ -71,12 +71,21 @@ def trash_below_deleted_folder(client, refused: list[dict], pending_rekey: dict)
     for object_id, kind in rows:
         table, columns = _COLUMNS[kind]
         row = db.fetchone(
-            f"SELECT version, {', '.join(c for c, _k in columns)}"
+            f"SELECT version, base_version, {', '.join(c for c, _k in columns)}"
             + (", dek_id" if kind == "entry" else "") + f" FROM {table} WHERE id = ?",
             (object_id,),
         )
         new_id = bytes_to_ulid(parse_envelope(bytes(row[columns[0][0]])).dek_id)
         sets, params = ["is_deleted = 1"], []
+        # The server holds this version live: its delete is a newer version.
+        # Manual stateful-deep 46992891479 (SecondAdminMachine@66): a re-key
+        # seals another writer's folder again at the version the server holds
+        # (its write queued at that base); out of the batch at that version,
+        # the delete was a conflict on every push and the admin could never
+        # hand its role back.
+        newer = not outbox.has_write(db, object_id) or row["version"] <= (row["base_version"] or 0)
+        # Queued before the row changes: its base is the copy the server holds.
+        outbox.queue_write(db, object_id)
         if object_id in batch and new_id in old_of:
             # Sealed by the re-key at its version: the same version on the key before it.
             new, old = client._dek_mgr.unlock_dek(new_id), client._dek_mgr.unlock_dek(old_of[new_id])
@@ -91,11 +100,9 @@ def trash_below_deleted_folder(client, refused: list[dict], pending_rekey: dict)
             if kind == "entry" and row["dek_id"] == new_id:
                 sets.append("dek_id = ?")
                 params.append(old_of[new_id])
-        elif not outbox.has_write(db, object_id):
-            # The server holds it live: its delete is a newer version.
-            sets.append("version = version + 1")
+        if newer:
+            sets.append("version = version + 1")  # its blobs stay sealed one below (sealed.py)
         db.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id = ?", (*params, object_id))
-        outbox.queue_write(db, object_id)
         batch.discard(object_id)
         rekeyed.pop(object_id, None)
         client._push_cache.pop(object_id, None)
