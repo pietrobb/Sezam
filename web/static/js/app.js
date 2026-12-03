@@ -10248,10 +10248,19 @@ function nearestFolderDekId(folderId) {
         return entries.some(e => e.dekId === dekId && Number(e.tier) === 2 && authors.has(author(e.id)))
             ? 0 : 1;
     };
+    // RC1 #530: and the key of a folder made here whose key is still queued
+    // (pushFolderKey offline): what is made in the folder meanwhile is sealed
+    // under it, as on the desktop.
+    const keys = [
+        ...Object.values(state.syncObjects || {}),
+        ...Object.values(state.outbox || {})
+            .filter(obj => obj.object_type === 'dek' && !state.syncObjects?.[obj.id])
+            .map(obj => ({ ...obj, signer: state.userId })),
+    ];
     let nodeId = folderId;
     while (nodeId && !visited.has(nodeId)) {
         visited.add(nodeId);
-        const folderKeys = Object.values(state.syncObjects || {})
+        const folderKeys = keys
             .filter(obj => obj.object_type === 'dek' && !obj.is_deleted &&
                 obj.parent_ref === nodeId && state.deks[obj.id] && !retired[obj.id] &&
                 authors.has(obj.signer || obj.owner_id));
@@ -10378,6 +10387,62 @@ async function handleModalSave(e) {
     }
 }
 
+/**
+ * RC1 #530: a new folder gets a key of its own where the desktop's does
+ * (VaultCRUD.create_node): outside a personal tree and the team folders, made
+ * by the lone account or an admin. Under its parent's key the desktop could
+ * not share it ("This folder has no key of its own to share").
+ */
+function webFolderGetsOwnKey(parentRef) {
+    if (state.teamLogRefusal || resolveInheritedPersonalDekId(parentRef)) return false;
+    const team = state.teamLog?.team || null;
+    if (!team) return true;
+    return webTeamFolderAbove(state.syncObjects, team, parentRef) === null && webIsAdmin();
+}
+
+/**
+ * Whether folder `node` moves under `parentRef` with only its name sealed
+ * again (under the new parent's key): it has a key of its own, which its
+ * contents keep, as on the desktop (moved_subtree_keys). Not into, out of or
+ * within the personal tree or a team folder: there the subtree's key changes.
+ */
+function webMovesWithOwnKey(node, parentRef) {
+    if (node.personal || resolveInheritedPersonalDekId(parentRef) ||
+            resolveInheritedPersonalDekId(node.parent_ref)) {
+        return false;
+    }
+    const team = state.teamLog?.team || null;
+    if (team && (webTeamFolderAbove(state.syncObjects, team, parentRef) !== null ||
+            webTeamFolderAbove(state.syncObjects, team, node.id) !== null)) {
+        return false;
+    }
+    return Object.values(state.syncObjects || {}).some(obj =>
+        obj.object_type === 'dek' && !obj.is_deleted && obj.parent_ref === node.id &&
+        state.deks[obj.id] && !(team && Object.hasOwn(team.dekIndex, obj.id)));
+}
+
+/** A new folder key for folder `nodeId`, wrapped under the KEK; sent before the folder. */
+async function pushFolderKey(nodeId) {
+    const _sodium = await ensureSodium();
+    const dekId = generateULID();
+    const dek = _sodium.randombytes_buf(32);
+    const wrapped = wrapDEK(dek, dekId, 1, state.kek, _sodium);
+    const payloadHash = await sha256hexBytes(wrapped);
+    const signature = signSyncObject(_sodium, dekId, 'dek', nodeId, null, 0, 1, hexToBytes(payloadHash));
+    state.deks[dekId] = dek;
+    await pushEncryptedVaultObject({
+        id: dekId,
+        object_type: 'dek',
+        payload: bytesToBase64(wrapped),
+        parent_ref: nodeId,
+        version: 1,
+        is_deleted: 0,
+        payload_hash: payloadHash,
+        signature: bytesToHex(signature),
+        scope: 'folder',
+    });
+}
+
 /** Seal and send what the entry/folder modal holds (handleModalSave). */
 async function saveModalObject(mode, entryId, name, parentRef) {
     if (mode === 'personal') {
@@ -10394,10 +10459,16 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             : resolveWriteDekId(parentRef, existingNode);
         const currentDekId = existingNode ? (existingNode.dekId || state.rootDekId) : null;
         const destinationDekId = folderDekId || state.rootDekId;
-        if (existingNode && currentDekId !== destinationDekId) {
+        if (existingNode && currentDekId !== destinationDekId && !webMovesWithOwnKey(existingNode, parentRef)) {
             throw new Error(t('entry.cross_scope_move'));
         }
 
+        // Queued before its send: a key that did not go out (offline) goes
+        // with the folder on the next Retry, keys first.
+        let keyNotSent = null;
+        if (!existingNode && webFolderGetsOwnKey(parentRef)) {
+            await pushFolderKey(id).catch(err => { keyNotSent = err; });
+        }
         await pushVaultObject({
             id: id,
             object_type: 'node',
@@ -10406,6 +10477,7 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             version: version,
             dekId: folderDekId,
         });
+        if (keyNotSent) throw keyNotSent;
     } else {
         // Save entry
         const tags = document.getElementById('modal-tags').value

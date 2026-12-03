@@ -30,7 +30,8 @@ def test_web_crossed_move_is_a_conflict_that_says_why(server, tmp_path):  # noqa
     tab = WebTab(url, tmp_path / "tab.log")
     try:
         assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
-        # Folders the page makes share their parent's key, so the page moves them.
+        # Folders the page makes have keys of their own (RC1 #530), which they
+        # keep on a move: the page moves them (webMovesWithOwnKey).
         for name in ("X", "Y"):
             assert tab.do("save_object", mode="folder", name=name, parent=top)["error"] is None
         made = {n["name"]: n["id"] for n in tab.do("refresh")["view"]["nodes"]}

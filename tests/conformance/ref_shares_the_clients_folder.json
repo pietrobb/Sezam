@@ -1,0 +1,19 @@
+{
+  "about": "RC1 #530 everyday use: the admin makes folder T on the client (web, phone or desktop); the admin's desktop shares it with bob, who reads what the client wrote there before and after the grant.",
+  "steps": [
+    {"on": "ref", "do": "invite", "member": "bob"},
+    {"on": "client", "do": "sync"},
+    {"on": "client", "do": "create_folder", "name": "T"},
+    {"on": "client", "do": "create_entry", "name": "t1", "folder": "T", "password": "a"},
+    {"on": "client", "do": "sync"},
+    {"on": "ref", "do": "sync"},
+    {"on": "ref", "do": "grant", "member": "bob", "folder": "T"},
+    {"on": "ref", "do": "sync"},
+    {"on": "bob", "do": "reads", "expect": {"T": null, "T/t1": "a"}},
+    {"on": "client", "do": "sync"},
+    {"on": "client", "do": "create_entry", "name": "t2", "folder": "T", "password": "c"},
+    {"on": "client", "do": "sync"},
+    {"on": "bob", "do": "reads", "expect": {"T": null, "T/t1": "a", "T/t2": "c"}}
+  ],
+  "expect": {"T": null, "T/t1": "a", "T/t2": "c"}
+}

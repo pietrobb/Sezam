@@ -1385,6 +1385,7 @@ class VaultService {
       signingSecretKey: _signingSecretKey!,
     );
 
+    if (_folderGetsOwnKey(parentRef)) await _queueFolderKey(id);
     await _db.upsertObject(
       id: id,
       objectType: 'node',
@@ -1408,6 +1409,55 @@ class VaultService {
     _nodes[id] = node;
     return node;
   });
+
+  /// RC1 #530: a new folder gets a key of its own where the desktop's does
+  /// (VaultCRUD.create_node): outside a personal tree and the team folders,
+  /// made by the lone account or an admin. Under its parent's key the desktop
+  /// could not share it ("This folder has no key of its own to share").
+  bool _folderGetsOwnKey(String parentRef) {
+    if (teamLogRefusal != null) return false;
+    final team = teamLog?.team;
+    final seen = <String>{};
+    String? nodeId = parentRef;
+    while (nodeId != null && nodeId.isNotEmpty && seen.add(nodeId)) {
+      final node = _nodes[nodeId];
+      if (node == null || node.personal) return false;
+      if (team != null && TeamLog.isTeamFolder(team, nodeId)) return false;
+      nodeId = node.parentRef;
+    }
+    return team == null || TeamLog.isAdmin(team, _userId!);
+  }
+
+  /// A new key for folder [folderId], wrapped under the KEK and queued (the
+  /// push sends keys first); what is made in the folder is sealed under it.
+  Future<void> _queueFolderKey(String folderId) async {
+    final dek = _crypto.generateDEK();
+    final dekId = _generateId();
+    final wrapped = _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!);
+    final payloadHash = _crypto.sha256Hex(wrapped);
+    await _db.upsertObject(
+      id: dekId,
+      objectType: 'dek',
+      payload: wrapped,
+      ownerId: _userId,
+      parentRef: folderId,
+      version: 1,
+      payloadHash: payloadHash,
+      clientSignature: _crypto.signSyncObject(
+        id: dekId,
+        objectType: 'dek',
+        parentRef: folderId,
+        targetUserId: null,
+        isDeleted: 0,
+        version: 1,
+        payloadHashHex: payloadHash,
+        signingSecretKey: _signingSecretKey!,
+      ),
+      queued: true,
+    );
+    _deks[dekId] = dek;
+    _folderDekIds[folderId] = dekId;
+  }
 
   /// Create a personal folder with its own DEK — no admin envelope.
   ///
