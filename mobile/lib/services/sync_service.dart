@@ -127,54 +127,6 @@ void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
 bool isServerConfirmedRow(Map<String, dynamic> row) =>
     !(row['queued'] == 1 && row['commit_seq'] == null);
 
-/// Review d615826 H6: what a full resync keeps of a server that lost it.
-///
-/// After a tombstone GC the server is ahead, and an object it no longer has
-/// was deleted elsewhere. A server restored from a backup lost what this
-/// phone had confirmed, and the resync deleted it here too; desktop keeps it
-/// and sends it again (`_local_objects_ahead_of`). Kept are this user's live
-/// folders, entries and keys ([ownSigned]: the stored signature verifies with
-/// this user's key, so the server takes it back) that the server
-/// - lacks although it confirmed them above the GC floor (a GC'd delete
-///   leaves no row above it, a newer delete leaves a tombstone), or
-/// - holds at an older version, when the server went back ([rolledBack]).
-/// Unsent rows are not here: the resync exports and re-applies them. A row
-/// whose parent neither the server nor the kept rows have is dropped (the
-/// server would refuse it on every push).
-List<Map<String, dynamic>> rowsTheServerLost(
-  List<Map<String, dynamic>> localRows,
-  Map<String, int> serverVersions, {
-  required int gcFloor,
-  required bool rolledBack,
-  required bool Function(Map<String, dynamic> row) ownSigned,
-}) {
-  final kept = <String, Map<String, dynamic>>{};
-  for (final row in localRows) {
-    if (!const {'node', 'entry', 'dek'}.contains(row['object_type'])) continue;
-    if (row['queued'] == 1 || row['is_deleted'] == 1) continue;
-    final id = row['id'] as String;
-    final version = row['version'] as int;
-    final server = serverVersions[id];
-    final lost = server == null && ((row['commit_seq'] as int?) ?? 0) > gcFloor;
-    final newer = rolledBack && version > (server ?? 0);
-    if ((lost || newer) && ownSigned(row)) kept[id] = row;
-  }
-  var changed = true;
-  while (changed) {
-    changed = false;
-    for (final id in kept.keys.toList()) {
-      final parent = kept[id]!['parent_ref'] as String?;
-      if (parent != null &&
-          !serverVersions.containsKey(parent) &&
-          !kept.containsKey(parent)) {
-        kept.remove(id);
-        changed = true;
-      }
-    }
-  }
-  return kept.values.toList();
-}
-
 /// Local owner_id of a pulled object whose signature already verified. A DEK
 /// is wrapped under its owner's KEK, so its owner is the user whose signature
 /// verified — never the server's unsigned owner_id. A forged one would hide
@@ -1679,59 +1631,6 @@ class SyncService {
     }
   }
 
-  /// Review 7c10379 H9: taking a password over re-wraps this user's keys in
-  /// place (planLocalDekRekey); a confirmed row keeps the signature of its
-  /// old wrap. A full resync after a server restore then dropped the key and
-  /// kept its folder, which nobody could read. Only this account's KEK makes
-  /// a wrap that KEK opens, so such a key is this user's like a signed row.
-  bool _ownRewrappedKey(Map<String, dynamic> row) {
-    final kek = _vault.currentKek;
-    if (row['object_type'] != 'dek' ||
-        kek == null ||
-        _vault.signingSecretKey == null) {
-      return false;
-    }
-    try {
-      _crypto.zeroize(
-        _crypto.unwrapDEK(
-          Uint8List.fromList(row['payload'] as List<int>),
-          kek,
-          row['id'] as String,
-          version: row['version'] as int,
-        ),
-      );
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// [row] signed with this account's key over its current payload, as the
-  /// server takes it on the next push.
-  Map<String, dynamic> _signedForPush(
-    Map<String, dynamic> row,
-    Uint8List signingPk,
-  ) {
-    if (_signedByMe(row, signingPk)) return row;
-    final payloadHash = _crypto.sha256Hex(
-      Uint8List.fromList(row['payload'] as List<int>),
-    );
-    return {
-      ...row,
-      'payload_hash': payloadHash,
-      'client_signature': _crypto.signSyncObject(
-        id: row['id'] as String,
-        objectType: row['object_type'] as String,
-        parentRef: row['parent_ref'] as String?,
-        targetUserId: row['target_user_id'] as String?,
-        isDeleted: row['is_deleted'] as int? ?? 0,
-        version: row['version'] as int,
-        payloadHashHex: payloadHash,
-        signingSecretKey: _vault.signingSecretKey!,
-      ),
-    };
-  }
-
   Future<int> getDirtyObjectCount() async =>
       (await _db.getDirtyObjects()).length;
 
@@ -1788,20 +1687,13 @@ class SyncService {
     final pullResult = await _pull(fullResync: true);
     await _db.deleteSetting(serverRollbackSetting);
     await _db.deleteSetting(forgottenLogResyncSetting);
-    var reapplied = UnsentReapplyResult.empty;
-    if (_vault.isUnlocked) {
-      await _vault.reloadData();
-      // The resync replaced the unsent changes; put them back on top of
-      // the server copy (lockout review M4). The export file stays.
-      if (export != null) {
-        reapplied = await _vault.reapplyUnsentChanges(export.objects);
-      }
-    }
+    // RC1 rule (b): the server's state wins; the unsent changes stay only in
+    // the export file (Settings can apply them again by hand).
+    if (_vault.isUnlocked) await _vault.reloadData();
     return FullResyncResult(
       pull: pullResult,
       dirtyCount: dirtyCount,
       dirtyExportPath: export?.path,
-      reapplied: reapplied,
     );
   }
 
@@ -2329,62 +2221,17 @@ class SyncService {
     }
     validateAuditDag(auditRecords);
 
-    // Review d615826 H6: a full resync is how the phone recovers from a
-    // server that went back; checking the old checkpoint here refused it
-    // every time. It keeps what the restored server lost instead.
-    // The last commit seen, not a cursor moved up to the GC floor.
-    final previousSeq = checkpoint == null ? null : _commitTokenSeq(checkpoint);
-    var kept = const <Map<String, dynamic>>[];
-    // The server copy a kept row is sent on top of (S1: version and hash).
-    final serverHashes = <String, String>{};
-    final serverVersions = <String, int>{};
-    if (fullResync) {
-      for (final item in verified) {
-        final obj = item['object'] as PullObject;
-        serverVersions[obj.id] = obj.version;
-        serverHashes[obj.id] = obj.payloadHash;
-      }
-      final gcFloor = data['gc_floor_seq'];
-      // Review a159e97: after an identity rotation this user's confirmed rows
-      // carry the previous key's signature. Its archive is trusted only
-      // through a rotation certificate chained to the current key, so the
-      // server cannot add one; a row stored here passed its pull check.
-      final ownKeys = await resolveAuthorSigningKeys(
-        ownerId: currentUserId,
-        currentUserId: currentUserId,
-        currentUserSigningPk: signingPk,
-        loadKnownKey: _db.getKnownKey,
-        fetchPublicKeys: _fetchPublicKeys,
-        saveKnownKey: _db.upsertKnownKey,
-      );
-      kept = rowsTheServerLost(
-        await _db.getAllObjects(),
-        serverVersions,
-        gcFloor: gcFloor is int ? gcFloor : 0,
-        rolledBack:
-            previousSeq != null && maxSeq < previousSeq || gate != 'apply',
-        ownSigned: (row) =>
-            ownKeys.any((pk) => _signedByMe(row, pk)) || _ownRewrappedKey(row),
-      );
-      final keptIds = {for (final row in kept) row['id'] as String};
-      verified.removeWhere(
-        (item) => keptIds.contains((item['object'] as PullObject).id),
-      );
-      stateReplacements.removeWhere((r) => keptIds.contains(r['id']));
-    }
+    // RC1 rule (b), operator 2026-12-03: a full resync takes the server's
+    // state; nothing the server lost is kept or sent again (the unsent rows
+    // are in the export file).
 
     // TL5 (§4.3.4, §6): follow the server's team log, then let it decide
     // what lands in a team folder. A change it refuses is not applied; the
     // copy this phone held stays (a full resync keeps it too).
     final heldBack = <Map<String, dynamic>>[];
     if (fullResync && heldIds.isNotEmpty) {
-      // The server serves it (nothing lost to send again); the copy this
-      // phone held of what waits stays as it is (the desktop's full resync
-      // keeps its row).
-      kept = [
-        for (final row in kept)
-          if (!heldIds.contains(row['id'])) row,
-      ];
+      // The copy this phone held of what waits stays as it is (the
+      // desktop's full resync keeps its row).
       for (final row in await _db.getAllObjects()) {
         if (heldIds.contains(row['id'])) {
           heldBack.add(Map<String, dynamic>.from(row));
@@ -2547,17 +2394,6 @@ class SyncService {
       });
     }
     rowsToApply.addAll(heldBack);
-    // Sent again with the next push; unconfirmed, so outside the checkpoint.
-    for (final row in kept) {
-      final id = row['id'] as String;
-      rowsToApply.add({
-        ..._signedForPush(row, signingPk),
-        'queued': 1,
-        'commit_seq': null,
-        'base_version': serverVersions[id],
-        'base_hash': serverHashes[id],
-      });
-    }
 
     // data is the last page here: its max_token is the token of maxSeq.
     final maxToken = data['max_token'];
@@ -3516,13 +3352,11 @@ class FullResyncResult {
   final PullResult pull;
   final int dirtyCount;
   final String? dirtyExportPath;
-  final UnsentReapplyResult reapplied;
 
   const FullResyncResult({
     required this.pull,
     required this.dirtyCount,
     required this.dirtyExportPath,
-    this.reapplied = UnsentReapplyResult.empty,
   });
 }
 

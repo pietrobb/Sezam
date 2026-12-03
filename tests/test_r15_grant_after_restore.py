@@ -6,7 +6,8 @@ push was refused as a rollback and applied nothing, yet the grant's
 folder.key + access.set were dropped as sent while its envelope stayed
 queued. The full resync then sent the envelope alone, and the server refused
 it ("another account gets a key only with an access.set") on every push, for
-good. The grant now stays queued and goes out whole after the resync.
+good. RC1 #528 rule (b): the full resync drops the whole grant (it is in the
+saved copy) and the admin shares the folder again.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from tests.test_rollback_commit_token_sm7 import _restore, sees_rollback
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
 
 
-def test_a_grant_refused_as_a_rollback_goes_out_whole_after_the_resync(team):  # noqa: F811
+def test_a_grant_refused_as_a_rollback_is_dropped_whole_by_the_resync(team):  # noqa: F811
     db, admin, admin_client, bob, bob_client = team
     bob_id = bob.db.get_meta("user_id")
     _found_with_bob(admin_client, bob)
@@ -39,6 +40,11 @@ def test_a_grant_refused_as_a_rollback_goes_out_whole_after_the_resync(team):  #
 
     assert sees_rollback(admin_client)
     admin_client.full_resync(confirmed=True)
+    # RC1 #528 rule (b): the unsent grant went to the saved copy only; the
+    # admin shares the folder again by hand (the manual procedure).
+    assert admin_client.pending_team_grants() == {}
+    assert bob_id not in admin_client.team_state().access.get(ops, {})
+    revocation.grant_member(admin, admin_client, bob_id, ops, "read")
     assert admin_client.push()["conflicts"] == []
     assert admin_client.push()["conflicts"] == []  # sync settles
     assert admin_client.pending_team_grants() == {}

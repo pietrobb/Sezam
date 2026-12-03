@@ -1,5 +1,5 @@
 {
-  "about": "The server is restored from a backup older than both devices' last writes; once each user accepts the restore, what the devices sent after the backup is sent again and nothing is lost.",
+  "about": "RC1 rule (b): the server is restored from a backup older than both devices' last writes; once each user accepts the restore, every device holds the server's state. What was sent after the backup is not sent again (each device saves its unsent changes to a file first).",
   "steps": [
     {"on": "ref", "do": "create_folder", "name": "R"},
     {"on": "ref", "do": "create_entry", "name": "r1", "folder": "R", "password": "1"},
@@ -15,5 +15,5 @@
     {"on": "client", "do": "accept_restore"},
     {"on": "ref", "do": "accept_restore"}
   ],
-  "expect": {"R": null, "R/r1": "2", "R/c1": "c"}
+  "expect": {"R": null, "R/r1": "1"}
 }

@@ -4,12 +4,14 @@ After the server lost its database, `sezam server reseed` from a laptop that
 had missed the phone's later changes rebuilt the server with the laptop's
 older state. The phone's documented way back, `sezam pull --full-resync`,
 replaced its local vault with that state: its newer edit, a new entry, a new
-folder and a delete were gone. A full resync against a server that is behind
-the device (lower commit_seq, or an older version of an object the device had
-synced) now keeps what the device has newer and pushes it.
+folder and a delete were gone. RC1 #528 rule (b) (operator 2026-12-03): the
+server's state wins - the reseed is meant to come from the device with the
+newest data - and the phone's newer copy is saved to a file first.
 """
 
 from __future__ import annotations
+
+import sqlite3
 
 from sezam import cli
 from sezam.vault.reseed import reseed_server
@@ -52,27 +54,23 @@ def _phone_ahead_of_reseeded_server(url, db, tmp_path):
     return laptop, phone
 
 
-def test_full_resync_keeps_and_pushes_what_the_device_has_newer(server, tmp_path):
+def test_full_resync_takes_the_reseeded_state_and_saves_the_newer_copy(server, tmp_path):
     url, db = server
     laptop, phone = _phone_ahead_of_reseeded_server(url, db, tmp_path)
 
     phone_client = _client(phone, url)
     assert phone_client.pull().get("rollback_warning")
     result = phone_client.full_resync(confirmed=True)
+    # Before reading a password: that read is itself audited and goes up.
+    assert _client(phone, url).push()["accepted"] == []
 
-    assert _entry_value(phone, "Servers", "db01", "password") == "rotated-on-phone"
-    assert _entry_value(phone, "Servers", "phone-only", "password") == "p1"
-    assert _entry_value(phone, "VPN", "office", "password") == "v1"
-    assert _entry_value(phone, "Servers", "web", "password") is None
-    assert result["kept_local"] >= 4
+    assert _entry_value(phone, "Servers", "db01", "password") == "s3cret"
+    assert _entry_value(phone, "Servers", "phone-only", "password") is None
+    assert "VPN" not in {n["name"] for n in phone.list_nodes()}
 
-    assert _client(phone, url).push()["conflicts"] == []
-    laptop_client = _client(laptop, url)
-    laptop_client.pull()
-    assert _entry_value(laptop, "Servers", "db01", "password") == "rotated-on-phone"
-    assert _entry_value(laptop, "Servers", "phone-only", "password") == "p1"
-    assert _entry_value(laptop, "VPN", "office", "password") == "v1"
-    assert _entry_value(laptop, "Servers", "web", "password") is None
+    saved = sqlite3.connect(result["saved_to"])
+    assert saved.execute("SELECT count(*) FROM nodes").fetchone()[0] >= 3  # with VPN
+    saved.close()
     laptop.lock()
     phone.lock()
 
@@ -90,11 +88,10 @@ def test_full_resync_against_a_server_ahead_still_follows_the_server(server, tmp
     assert _client(laptop, url).push()["conflicts"] == []
     _gc_tombstones(db)
 
-    result = _client(phone, url).full_resync(confirmed=True)
+    assert _client(phone, url).full_resync(confirmed=True)["full_resync"]
 
     assert _entry_value(phone, "Servers", "web", "password") is None
     assert _entry_value(phone, "Servers", "db01", "password") == "s3cret"
-    assert result["kept_local"] == 0
     pushed = _client(phone, url).push()["accepted"]
     assert web not in {obj["id"] for obj in pushed}
     laptop.lock()

@@ -3215,17 +3215,11 @@ def pull(
             dirty_count = client.dirty_object_count()
             click.echo(
                 "WARNING: Full resync replaces the local vault snapshot with the "
-                "server's."
+                "server's. An encrypted copy of this vault is saved to a file first "
+                "(--export-dirty PATH chooses where; 'sezam restore PATH' opens it)."
             )
             if dirty_count:
-                click.echo(
-                    f"{dirty_count} unsynchronized object(s) on this device are kept "
-                    "and sent with the next push."
-                )
-                if export_dirty is None:
-                    click.echo(
-                        "Use --export-dirty PATH to save an encrypted copy of the vault first."
-                    )
+                click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
             confirmed = yes or click.confirm("Continue with full resync?", default=False)
             if not confirmed:
                 click.echo("Full resync cancelled.")
@@ -3270,23 +3264,11 @@ def pull(
                 client.confirm_tofu_key_change(change, change.new_fingerprint)
         _echo_pull_warnings(result)
         click.echo(f"Pull: {result['pulled']} objects, commit_seq={result['max_commit_seq']}.")
-        if result.get("kept_local"):
+        if full_resync:
             click.echo(
-                f"Kept {result['kept_local']} local folder(s)/entr(ies) the server "
-                "does not have yet."
+                f"This device's copy from before the resync was saved to {result['saved_to']} "
+                "('sezam restore PATH' opens it); the server's state now applies."
             )
-            # Review d150605 #6: offer to send them right away.
-            if yes or click.confirm("Push them to the server now?", default=True):
-                try:
-                    pushed = client.push()
-                    click.echo(
-                        f"Push: {len(pushed.get('accepted', []))} accepted, "
-                        f"{len(pushed.get('conflicts', []))} conflict(s)."
-                    )
-                except RuntimeError as exc:
-                    click.echo(f"Push failed: {exc}. Run 'sezam push' again.", err=True)
-            else:
-                click.echo("Run 'sezam push' to send them.")
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)
     vault.lock()

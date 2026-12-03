@@ -43,11 +43,11 @@ Future<void> saveUnsentExport(BuildContext context, String exportPath) async {
 }
 
 /// Result of a full resync that had unsent changes, with a way to save the
-/// export so it can be imported again from Settings.
+/// export so it can be imported again from Settings. RC1 rule (b): the
+/// server's state won; the changes are only in the export.
 Future<void> showUnsentChangesResult(
   BuildContext context, {
   required String title,
-  required UnsentReapplyResult result,
   required String exportPath,
 }) {
   return showDialog<void>(
@@ -55,8 +55,8 @@ Future<void> showUnsentChangesResult(
     builder: (ctx) => AlertDialog(
       title: Text(title),
       content: Text(
-        'Your unsent changes were put back and will be sent with the next '
-        'sync.\n\n${describeUnsentReapply(result)}\n\n'
+        "Your unsent changes were NOT sent: the server's state now applies. "
+        'They are in an encrypted backup.\n\n'
         'Save the backup somewhere you can reach (Downloads, cloud drive). '
         'It can be imported again in Settings → Import unsent changes.',
       ),

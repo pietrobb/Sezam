@@ -69,11 +69,20 @@ void main() {
         final rejoined = await auth.rejoinServer(password: password, newUsername: 'bob2');
         expect(rejoined.success, isTrue, reason: rejoined.error);
         expect(prefs.getString(SyncService.usernamePrefKey), 'bob2');
-        await handshake(dir, 'admin_sync');
+        await handshake(dir, 'admin_sync'); // step 4: the admin shares again
         await sync.sync();
         await vault.reloadData();
         expect(passwords(vault), containsPair('vpn', 'ops-pw'));
-        expect(passwords(vault), containsPair('phone-mine', 'from-phone'));
+        // RC1 #528 rule (b): what the server lost is not sent again; the
+        // user enters it again (from the saved copy).
+        expect(passwords(vault), isNot(contains('phone-mine')));
+        final again = await vault.createPersonalFolder(name: 'Phone');
+        await vault.createEntry(
+          parentRef: again.id,
+          name: 'phone-mine',
+          fields: [EntryField(key: 'password', value: 'from-phone', sensitive: true)],
+        );
+        expect((await sync.sync()).push.errors, isEmpty);
 
         await handshake(dir, 'check');
         await auth.lock();

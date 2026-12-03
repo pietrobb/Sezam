@@ -390,9 +390,10 @@ class _VaultScreenState extends State<VaultScreen>
         title: const Text('Full resync required'),
         content: Text(
           dirtyCount > 0
-              ? 'Máte $dirtyCount nesynchronizovaných zmien. Full resync ich prepíše. '
-                    'Pred pokračovaním sa exportujú ako šifrovaná záloha, po resyncu sa vrátia '
-                    'späť a zálohu si môžete uložiť mimo aplikácie.'
+              ? 'Máte $dirtyCount nesynchronizovaných zmien. Full resync ich prepíše stavom servera. '
+                    'Pred pokračovaním sa uložia do šifrovanej zálohy (Nastavenia → Import '
+                    'unsent changes ich vie vrátiť ručne). Ak server prišiel o dáta: admin '
+                    'najprv obnoví tímový log, ostatní sa znova pripoja.'
               : 'Server odstránil staré tombstones. Full resync nahradí celý lokálny snapshot.',
         ),
         actions: [
@@ -439,7 +440,6 @@ class _VaultScreenState extends State<VaultScreen>
       await showUnsentChangesResult(
         context,
         title: 'Full resync complete',
-        result: result.reapplied,
         exportPath: exportPath,
       );
     } catch (e) {

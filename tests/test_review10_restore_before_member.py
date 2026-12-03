@@ -81,7 +81,9 @@ def test_the_member_comes_back_under_the_id_the_log_names(restored, tmp_path):
     url, db, admin, client, bob, bob_client, item, head = restored
     bob_id = bob.db.get_meta("user_id")
     _resync(client)
-    client.push()  # the admin's device re-sends its own objects and envelopes
+    client.push()
+    # RC1 #528 rule (b): the item the restored server lost is not sent again.
+    assert admin.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (item,)) is None
     with pytest.raises(AccountLostOnServer, match="sezam server rejoin"):
         _client(bob, url).pull()
 
@@ -92,20 +94,22 @@ def test_the_member_comes_back_under_the_id_the_log_names(restored, tmp_path):
     assert user["encrypted_keypair"]  # a new device of bob's signs in with the password again
     assert user["status"] == "active" and not user["is_admin"]
     assert bytes(user["signing_pk"]) == bytes(bob.keypair.signing_pk)
-    assert bob.get_field_value(item, "password") == "ops-pw"
     written = bob.create_entry(bob.db.get_meta("root_node_id"), "mine", [{"key": "k", "value": "v"}])
     _client(bob, url).push()
     assert any(o["id"] == written for o in db._storage["vault_objects"])
 
-    # The admin's next sync sends bob's envelope the server refused while
-    # bob had no account; a new device of bob's reads Ops and bob's items.
+    # Step 4 of the manual procedure: the admin shares Ops again; a new
+    # device of bob's reads it and bob's own items.
+    ops = _ops(admin)
+    again = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw2"}])
+    revocation.grant_member(admin, client, bob_id, ops, "read")
     assert client.push()["conflicts"] == []
     fresh = _vault(tmp_path / "fresh", "bob")
     cli._server_connect_flow(url, fresh, PASSWORD)
     _confirm_founder(admin, fresh)
     _client(fresh, url).pull()
     assert fresh.db.get_meta("user_id") == bob_id
-    assert fresh.get_field_value(item, "password") == "ops-pw"
+    assert fresh.get_field_value(again, "password") == "ops-pw2"
     assert fresh.get_field_value(written, "k") == "v"
     fresh.lock()
 

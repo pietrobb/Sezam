@@ -351,42 +351,6 @@ class SyncStateMixin:
         )
         return version if row is None else row["base_version"]
 
-    def _written_without_my_write(self, object_id: str, version: int, server_copy: dict) -> bool:
-        """The server's older copy was made past the base of this device's writes.
-
-        Stateful test SM17: a restored server lost this device's writes up to
-        ``version`` and another device then wrote on top of the backup. Its
-        copy has a lower version when this device wrote several times, so it
-        looked like a copy this device had already superseded, and the next
-        push overwrote it without a conflict.
-        """
-        server_version = int(server_copy.get("version", 1))
-        return server_version > self._sent_from(object_id, version) and not self._own_sent_version(
-            object_id, server_version, server_copy.get("payload_hash")
-        )
-
-    @staticmethod
-    def _committed_after(server_copy: dict, confirmed: tuple) -> bool:
-        """The server's older copy was committed after this device's newer one.
-
-        Nightly stateful-deep run on adc393a: a restored server lost a version
-        another device wrote and this one pulled; a third device then wrote a
-        lower version on top of the backup. One history commits a lower
-        version before a higher one, so a copy committed later was made
-        without this device's: building on it overwrote it unseen. The
-        restored server counts commit_seq again from the backup, so a write
-        made there can sit below the confirmed seq; its server clock cannot.
-        ``confirmed`` is (commit_seq, modified_at) of this device's copy.
-        """
-        seq, modified_at = confirmed
-        server_seq = server_copy.get("commit_seq")
-        server_time = server_copy.get("modified_at")
-        return (
-            isinstance(server_seq, int) and isinstance(seq, int) and server_seq > seq
-        ) or (
-            isinstance(server_time, int) and isinstance(modified_at, int) and server_time > modified_at
-        )
-
     def _base(self, object_id: str) -> Optional[tuple[int, str]]:
         """The server copy (version, payload_hash) the local row builds on.
 
@@ -430,32 +394,6 @@ class SyncStateMixin:
     def _base_version(self, object_id: str) -> Optional[int]:
         base = self._base(object_id)
         return None if base is None else base[0]
-
-    def _lost_same_version(self, object_id: str, server_copy: dict) -> bool:
-        """The server holds another write of a version this device wrote (SM13)."""
-        row = self._db.fetchone(
-            "SELECT payload_hash FROM object_sent_version WHERE object_id = ? AND version = ?",
-            (object_id, server_copy.get("version", 1)),
-        )
-        return row is not None and row["payload_hash"] != server_copy.get("payload_hash")
-
-    def _is_server_copy(self, table: str, object_id: str, server_copy: dict) -> bool:
-        """The local row is the server's copy at its own version.
-
-        Stateful test SM60: a delete a dropped re-key held came back at the
-        server copy's version (its blobs, the same payload hash), and a full
-        resync took it for an unsent change of that copy. Sent at a version
-        the server holds with another delete flag, it was refused on every
-        push, and no conflict was left to settle it.
-        """
-        parent_column = "parent_id" if table == "nodes" else "node_id"
-        row = self._db.fetchone(
-            f"SELECT {parent_column} AS parent, is_deleted FROM {table} WHERE id = ?",
-            (object_id,),
-        )
-        return row is not None and bool(row["is_deleted"]) == bool(
-            server_copy.get("is_deleted")
-        ) and (row["parent"] or None) == (server_copy.get("parent_ref") or None)
 
     def _own_sent_version(self, object_id: str, version, payload_hash) -> bool:
         if not isinstance(version, int) or not payload_hash:

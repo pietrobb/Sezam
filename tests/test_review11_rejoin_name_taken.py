@@ -80,7 +80,7 @@ PHONE_TEST = "test/review11_phone_rejoin_name_taken_test.dart"
 def test_a_phone_member_whose_name_was_taken_rejoins_under_another(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
     admin = _vault(tmp_path / "admin", "admin")
-    admin.create_node("Ops")
+    admin.create_entry(admin.create_node("Ops"), "vpn", [{"key": "password", "value": "ops-pw"}])
     cli._server_connect_flow(url, admin, PASSWORD)
     client = _client(admin, url)
     backup = copy.deepcopy(db._storage)  # before bob registered
@@ -95,7 +95,6 @@ def test_a_phone_member_whose_name_was_taken_rejoins_under_another(server, tmp_p
     _client(bob, url).push()
     _found_with_bob(client, bob)
     ops = _ops(admin)
-    admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw"}])
     revocation.grant_member(admin, client, bob_id, ops, "read")
     _confirm_founder(admin, bob)
     bob.lock()
@@ -107,11 +106,15 @@ def test_a_phone_member_whose_name_was_taken_rejoins_under_another(server, tmp_p
         _forget_server_cache()
         client.pull()
         client.full_resync(confirmed=True)
-        assert client.push()["conflicts"] == []  # R18-M7: it waits for bob's rejoin
-        assert set(pending_states.envelopes_waiting_for_rejoin(admin.db).values()) == {bob_id}
+        # RC1 #528 rule (b): the grant the server lost is not sent again.
+        assert client.push()["conflicts"] == []
+        assert not pending_states.envelopes_waiting_for_rejoin(admin.db)
         taken_by["id"] = _someone_registers_as_bob(url, client, tmp_path, monkeypatch)
 
     def admin_sync():
+        # Step 4 of the manual procedure: after bob's rejoin the admin shares
+        # the folder again.
+        revocation.grant_member(admin, client, bob_id, ops, "read")
         assert client.push()["conflicts"] == []
         client.pull()
 

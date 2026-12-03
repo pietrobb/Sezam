@@ -219,16 +219,15 @@ void main() {
   });
 
   group('wiring', () {
-    test('full resync puts the unsent changes back after the pull', () {
+    test('full resync takes the server state, the unsent stay set aside', () {
+      // RC1 #528 rule (b): nothing is put back; Settings restores it by hand.
       final resync = _body(
         'lib/services/sync_service.dart',
         'Future<FullResyncResult> fullResync(',
         'return FullResyncResult(',
       );
-      final pull = resync.indexOf('_pull(fullResync: true)');
-      final reapply = resync.indexOf('reapplyUnsentChanges(');
-      expect(pull, greaterThan(0));
-      expect(reapply, greaterThan(pull));
+      expect(resync.indexOf('_pull(fullResync: true)'), greaterThan(0));
+      expect(resync.contains('reapplyUnsentChanges('), isFalse);
     });
 
     test('the re-apply reads each live entry\'s base from its DB row', () {

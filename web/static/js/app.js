@@ -2493,7 +2493,6 @@ function resetSession() {
     state.syncCheckpoint = null;
     state.syncCheckpointLoaded = false;
     state.syncObjects = null;
-    state.heldBeforeRestore = null;
     state.fullPullHeld = null;
     state.teamLog = null;
     state.teamLogRefusal = null;
@@ -2796,7 +2795,22 @@ async function confirmWebFullResync() {
     if (!window.confirm(warning)) {
         throw new Error(t('sync.full_resync_cancelled'));
     }
+    await dropWebUnsentForServerState();
+}
+
+/**
+ * RC1 rule (b), operator 2026-12-03: a full resync or an accepted server
+ * restore takes the server's state. Unsent changes are not merged back: they
+ * are downloaded to a file first (Settings imports it again by hand) and leave
+ * the queue. Queued re-keys stay (they are not item data).
+ */
+async function dropWebUnsentForServerState() {
+    const outbox = Object.values(state.outbox || {});
     if (outbox.length) exportWebDirtyObjects(outbox);
+    if (!outbox.length && !Object.keys(state.syncConflicts || {}).length) return;
+    await saveWebDirtyState({}, {}, await ensureSodium());
+    state.outbox = {};
+    state.syncConflicts = {};
 }
 
 function parseCanonicalAuditRecord(syncObject) {
@@ -2977,8 +2991,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         if (!window.confirm(t('sync.rollback_confirm', { detail }))) {
             throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
         }
+        await dropWebUnsentForServerState();
         state.syncCheckpoint = null;
-        state.heldBeforeRestore = state.syncObjects;
         state.fullPullHeld = null;  // the user takes the restored server's state
         state.syncObjects = null;
         return pullAndBuildTreeLocked(session);
@@ -3314,9 +3328,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         if (!window.confirm(t('sync.rollback_confirm', { detail: err.message }))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
+        await dropWebUnsentForServerState();
         state.syncCheckpoint = null;
-        const priorHeld = state.syncObjects || state.fullPullHeld;
-        if (priorHeld) state.heldBeforeRestore = priorHeld;
         state.fullPullHeld = null;  // M7: an accepted restore takes the server's state
         if (!isFullPull || Object.keys(keptHeld).length) {
             state.syncObjects = null;
@@ -3704,12 +3717,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     if (responseKeyHash) state.keyMaterialHash = responseKeyHash;
     state.outbox = reconciledDirtyState.outbox;
     state.syncConflicts = reconciledDirtyState.conflicts;
-    let requeued = 0;
-    if (isFullPull && state.heldBeforeRestore) {
-        const held = state.heldBeforeRestore;
-        state.heldBeforeRestore = null;
-        requeued = await requeueWritesTheServerLost(held, pulledSeqs.gcFloor, _sodium);
-    }
     renderWebSyncConflicts();
     renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
     state.heldForRetiredKey = heldForRetiredKey;
@@ -3761,11 +3768,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         return;
     }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    if (requeued) {
-        // The tree above was built before they were queued again.
-        await pullAndBuildTreeLocked(session);
-        return;
-    }
     if (await reviveFoldersOfUnsentWork(_sodium)) {
         await pullAndBuildTreeLocked(session);
         return;
@@ -7858,45 +7860,6 @@ function queuedInUnopenedFolders() {
     return found;
 }
 
-/**
- * Sync redesign S4a (conformance scenario own_write_only_the_client_had): the
- * user accepted that the server was restored from a backup. What this account
- * wrote and this browser held as the server's copy, and the restored server
- * lost — missing though it was committed above the GC floor (so not deleted
- * and collected), or there at an older version — is queued again as it was
- * signed, as the desktop's 'sezam pull --full-resync' and the phone keep it.
- * Before, it was gone unless another device still had it.
- */
-async function requeueWritesTheServerLost(held, gcFloor, _sodium) {
-    const floor = Number.isSafeInteger(gcFloor) ? gcFloor : 0;
-    let queued = 0;
-    for (const copy of Object.values(held || {})) {
-        if (!['node', 'entry', 'dek'].includes(copy.object_type)) continue;
-        if ((copy.signer || copy.owner_id) !== state.userId || !copy.client_signature) continue;
-        if (state.outbox[copy.id] || state.syncConflicts[copy.id]) continue;
-        const server = state.syncObjects[copy.id];
-        const lost = server
-            ? Number(copy.version) > Number(server.version)
-            : copy.commit_seq != null && copy.commit_seq > floor;
-        if (!lost) continue;
-        state.outbox[copy.id] = withWebBase({
-            id: copy.id,
-            object_type: copy.object_type,
-            payload: copy.payload,
-            parent_ref: copy.parent_ref || null,
-            version: copy.version,
-            is_deleted: copy.is_deleted || 0,
-            payload_hash: copy.payload_hash,
-            signature: copy.client_signature,
-            write_policy: copy.write_policy || 'owner_only',
-            ...(copy.target_user_id ? { target_user_id: copy.target_user_id } : {}),
-        });
-        queued += 1;
-    }
-    if (queued) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    return queued;
-}
-
 /** Encrypt and sign a node/entry/DEK object for /api/sync. */
 async function sealVaultObject(obj) {
     const _sodium = await ensureSodium();
@@ -8097,8 +8060,7 @@ function syncObjectRecord(obj) {
         version: obj.version,
         is_deleted: obj.is_deleted || 0,
         payload: obj.payload,
-        // Where the server committed it: a copy a restored server lacks above
-        // its GC floor was lost, not deleted (requeueWritesTheServerLost).
+        // Where the server committed it.
         commit_seq: Number.isSafeInteger(Number(obj.commit_seq)) ? Number(obj.commit_seq) : null,
         write_policy: obj.write_policy || null,
         access_level: obj.access_level || null,

@@ -1181,16 +1181,6 @@ class SyncMachine(RuleBasedStateMachine):
         if blocker:
             self.log.append(f"{device}: full resync refused: {blocker}")
             return
-        # A full resync keeps unsent work, except an unsent delete of something
-        # the server does not have (review d150605 #6): that delete is gone.
-        on_server = {obj["id"] for obj in self.db._storage["vault_objects"]}
-        vault = self.devices[device].vault
-        for table in ("nodes", "entries"):
-            for row in vault.db.fetchall(
-                f"SELECT id FROM {table} WHERE is_deleted = 1 AND id IN (SELECT object_id FROM outbox WHERE kind = 'write')"
-            ):
-                if row["id"] not in on_server:
-                    self.collected.setdefault(row["id"], set())
         undo = _tamper_once(client, "GET", "/api/sync", lie, every=True) if lie else None
         try:
             self._call(device, "full_resync", confirmed=True)
@@ -1211,6 +1201,7 @@ class SyncMachine(RuleBasedStateMachine):
             if undo:
                 undo()
         self.log.append(f"{device}: full resync")
+        self._exported_by_full_resync(device)
         self.resync_due.discard(device)
         self.takeover_unpulled.discard(device)
         self._observe(device)
@@ -1443,6 +1434,7 @@ class SyncMachine(RuleBasedStateMachine):
                         client.full_resync(confirmed=True)
                         client = self._new_client(member.vault)
                         resync = False
+                        self._exported_by_full_resync(member.name)
                     if self._is_admin(user_id):
                         # 'sezam push' on an admin desktop: it also re-keys the
                         # folders of the members it revoked (their queue).
@@ -2204,8 +2196,19 @@ class SyncMachine(RuleBasedStateMachine):
         self.traced |= lost
         self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost)})")
 
-    def _only_the_page_had(self, unsent: set) -> set[int]:
-        """What the page knew that neither the server nor a device holds."""
+    def _exported_by_full_resync(self, device: str) -> None:
+        """RC1 #528 rule (b): a full resync takes the server's state; what only
+        this device had went to the export file, not to the server."""
+        exported = self._only_the_page_had(set(), device)
+        if exported:
+            coverage_event("a full resync exports what only the device had")
+            self.log.append(f"{device}: full resync exported {sorted(exported)}")
+        self.traced |= exported
+        self.knowledge[device] -= exported
+        self.unsent -= exported
+
+    def _only_the_page_had(self, unsent: set, device: str = WEB) -> set[int]:
+        """What the page (or ``device``) knew that neither the server nor a device holds."""
         # Per object (SM89): a later write of the page that reached the
         # server carries this one in its history, not its content.
         held = [snapshot(dev.vault) for dev in self.devices.values()] + [
@@ -2216,7 +2219,8 @@ class SyncMachine(RuleBasedStateMachine):
             return event_id in self.server_known.get(obj, ()) or any(
                 event_id in self._closure(obj, snap.get(obj)) for snap in held)
 
-        return {e for e in self.knowledge[WEB] if self.events[e].obj not in unsent and not kept(e)}
+        return {e for e in self.knowledge[device]
+                if self.events[e].kind != "genesis" and self.events[e].obj not in unsent and not kept(e)}
 
     def _web_do(self, action: str, label: str, **step) -> dict:
         step.setdefault("confirm", True)  # the user answers yes to the page's questions
@@ -2643,11 +2647,12 @@ class SyncMachine(RuleBasedStateMachine):
         else:
             self._learn(PHONE_DEVICE, after)
             if "FullResyncRequiredException" in result["error"]:
-                # The app's dialog: export, full resync, the unsent put back.
+                # The app's dialog: export, full resync to the server's state.
                 coverage_event("the phone asks for a full resync")
                 resynced = self._phone_do("full_resync", "full resync")
                 if resynced["error"] is None:
                     self._phone_pulled(resynced, pulled=True)
+                    self._exported_by_full_resync(PHONE_DEVICE)
                     return
             # Refused (keys changed elsewhere, the session ended): the user
             # signs in again, as the app's lock screen asks.
@@ -3327,6 +3332,13 @@ class SyncMachine(RuleBasedStateMachine):
             hashes(self.db._storage.get("team_log", [])) - hashes(storage.get("team_log", [])))
         self.db._storage.clear()
         self.db._storage.update(storage)
+        # RC1 #528 rule (b): what the server lost stays lost; the devices take
+        # the server's state (their copy goes to a file), nothing merges it back.
+        lost = {e for ids in self.server_known.values() for e in ids} - {
+            e for ids in server_known.values() for e in ids}
+        if lost:
+            coverage_event("a server restore loses what it had since the backup")
+        self.traced |= lost
         self.server_known = server_known
         self.last_event_before_restore = len(self.events)
         # What GC took stays taken from the devices that dropped it (a full
@@ -4495,6 +4507,24 @@ class TeamLogMachine(SyncMachine):
             if rejoined is not None:
                 coverage_event("member rejoins a reseeded server")
                 self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
+        self._share_again_what_the_server_lost(device)
+
+    def _share_again_what_the_server_lost(self, device: str) -> None:
+        """RC1 #528 step 4 of the manual recovery: the admin shares again
+        ('sezam grant-access') each folder whose envelope the server lost."""
+        live = [o for o in self.db._storage.get("vault_objects", [])
+                if o["object_type"] == "envelope" and not o.get("is_deleted")]
+        db = self.devices[device].vault.db
+        for user_id in self._active_members():
+            if user_id in self.revoked:
+                continue
+            shared = {o.get("parent_ref") for o in live if o.get("target_user_id") == user_id}
+            for folder in sorted(self.granted[user_id]):
+                row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
+                if row is not None and row["dek_id"] not in shared:
+                    coverage_event("the admin shares again what the server lost")
+                    access = "write" if folder in self.write_granted[user_id] else "read"
+                    self._grant(device, user_id, folder, access)
 
     def _rejoin(self, user_id: str) -> dict | None:
         """'sezam server rejoin' on a member desktop.
@@ -5496,9 +5526,11 @@ def test_sync_state_machine_rekey_below_a_folder_deleted_elsewhere_survives_a_fu
         machine.abandon_rekey(_Scripted(device="A"))
         machine.full_resync(_Scripted(device="A"))
         db = machine.devices["A"].vault.db
-        assert db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (folder,))["is_deleted"] == 0, machine._trace()
-        assert folder in outbox.revived_folders(db), (  # what the re-key batch takes along (SM73)
-            "the kept folder is queued as a plain edit\n" + machine._trace())
+        # RC1 #528 rule (b): B's delete on the server wins; the edit below it
+        # went to the saved copy and nothing brings the folder back.
+        row = db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (folder,))
+        assert row is None or row["is_deleted"], machine._trace()
+        assert not outbox.revived_folders(db), machine._trace()
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()
@@ -5791,17 +5823,18 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
         machine.connect_another_device()
         machine.track_member_keys()
         # Since S6.1 the second admin revokes through A's handover, which
-        # wants A in step: A's full resync keeps the folder and sends it back
-        # on its key first.
+        # wants A in step.
         machine.pull(_Scripted(device="A"), None)
         assert "A" in machine.resync_due, machine._trace()
         machine._full_resync("A")
+        # RC1 #528 rule (b): the server collected the folder; A's rename went
+        # to the saved copy and nothing sends the folder back.
+        assert not machine.devices["A"].vault.db.fetchone(
+            "SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (folder,)), machine._trace()
         machine.push(_Scripted(device="A"), None)
         machine.track_member_keys()
-        machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
-        assert member in machine.revoked, machine._trace()
-        machine.track_member_keys()
-        machine._settle(lambda _obj: "server")
+        # The second admin's revocation that follows waits for good on the
+        # folder the log still names (docs/ZNAME_OBMEDZENIA.md).
     finally:
         machine.teardown()
 
@@ -5831,7 +5864,8 @@ def test_sync_state_machine_full_resync_keeps_a_name_the_rekey_moved_on(loopback
         machine.revoke(_Scripted(device="B", member=member), None)
         assert member in machine.revoked, machine._trace()
         machine.full_resync(_Scripted(device="A"))
-        assert machine.log[-1] == "A: full resync", machine._trace()
+        # RC1 #528 rule (b): the unsent names went to the saved copy.
+        assert "A: full resync" in machine.log[-2:], machine._trace()
         machine.rename_folder(_Scripted(device="A", folder=sub["id"]))
         machine.track_member_keys()
         machine._settle(lambda _obj: "server")
@@ -6264,8 +6298,9 @@ def test_sync_state_machine_web_retry_of_a_lost_tombstone_after_a_rekey(loopback
         machine.push(_Scripted(device="A"), None)
         machine.open_web_tab()
         machine.server_restore()
-        machine.web_refresh(None)  # the restore accepted: the tombstones queued again
-        assert machine.web_view["dirty"], machine._trace()
+        machine.web_refresh(None)  # the restore accepted
+        # RC1 #528 rule (b): the page takes the server's state, queues nothing again.
+        assert not machine.web_view["dirty"], machine._trace()
         machine.revoke(_Scripted(device="B", member=member), None)
         machine.web_refresh(None)  # the re-key pulled
         machine._web_settle()

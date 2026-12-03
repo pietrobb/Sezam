@@ -4,8 +4,7 @@ A device noticed a server restored from a backup only when the server head
 was below its checkpoint. When another device (or the device itself) pushed
 first, the restored server handed the lost commit_seq numbers out again and
 the head reached the checkpoint: the pull answered 304 or skipped what was
-committed under the reused numbers, and what the server lost was never sent
-again. Every push transaction now has a server token. The device keeps the
+committed under the reused numbers. Every push transaction now has a server token. The device keeps the
 token of its checkpoint, and a different token is a rollback.
 """
 
@@ -87,7 +86,9 @@ def test_restore_is_seen_after_another_device_pushed_past_the_checkpoint(server,
 
     newcomer = _vault(tmp_path / "newcomer", "admin")
     cli._server_connect_flow(url, newcomer, PASSWORD)
-    assert _names(newcomer) == {"lost", "x", "a", "b", "c", "d", "e", "f"}
+    # RC1 #528 rule (b): the server's state wins; "lost" and "x" are only in
+    # the copies the full resyncs saved.
+    assert _names(newcomer) == _names(laptop) == _names(phone) == {"a", "b", "c", "d", "e", "f"}
     for vault in (laptop, phone, tablet, newcomer):
         vault.lock()
 
@@ -115,7 +116,7 @@ def test_restore_is_seen_when_the_head_comes_back_to_the_checkpoint(server, tmp_
     phone.lock()
 
 
-def test_a_push_the_restore_dropped_is_seen_and_sent_again(server, tmp_path):  # noqa: F811
+def test_a_push_the_restore_dropped_is_seen(server, tmp_path):  # noqa: F811
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     laptop_client = _client(laptop, url)
@@ -136,7 +137,7 @@ def test_a_push_the_restore_dropped_is_seen_and_sent_again(server, tmp_path):  #
     laptop_client.push()
     newcomer = _vault(tmp_path / "newcomer", "admin")
     cli._server_connect_flow(url, newcomer, PASSWORD)
-    assert _names(newcomer) == {"lost", "x", "a", "b", "c", "d", "e", "f"}
+    assert _names(newcomer) == _names(laptop) == {"a", "b", "c", "d", "e", "f"}  # rule (b)
     for vault in (laptop, phone, newcomer):
         vault.lock()
 

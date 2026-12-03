@@ -553,7 +553,9 @@ def pending_states(vault: "Vault") -> list[PendingState]:
     # state below (the key-reset way out too) is decided from this read.
     read = read_team(db)
 
-    from .sync_common import NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META
+    from .sync_common import (
+        FULL_RESYNC_HINT, NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META,
+    )
 
     if connected and db.get_meta_json(STALE_OWN_WRAPS_META):
         states.append(PendingState(
@@ -572,8 +574,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             "server_rollback",
             "The server went back to an older state (restored from a backup?): this "
             "device neither pulls nor pushes until a full resync.",
-            "'sezam pull --full-resync' takes the server's state over; items this "
-            "device has and the server lost are kept and sent again.",
+            FULL_RESYNC_HINT,
             None,
         ))
 

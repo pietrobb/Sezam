@@ -37,7 +37,8 @@ def test_member_full_resync_keeps_the_own_root(server, tmp_path, monkeypatch):  
         assert bob.db.get_meta("root_node_id") == root
         later = bob.create_node("Later")
         parents = {n["id"]: n["parent_id"] for n in bob.db.fetchall("SELECT id, parent_id FROM nodes")}
-        assert parents[mine] == root and parents[later] == root
+        # RC1 #528 rule (b): the unsent folder went to the saved copy only.
+        assert mine not in parents and parents[later] == root
     finally:
         bob.lock()
         laptop.lock()

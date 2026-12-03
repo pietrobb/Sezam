@@ -36,9 +36,15 @@ NO_SERVER_COPY_HASH = "0" * 64
 # DEKs this account signed that arrived wrapped under a KEK it no longer has
 # (an older copy the server kept); a delta pull never sends the current one.
 STALE_OWN_WRAPS_META = "stale_own_dek_wraps"
+# RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
+# manual, nothing is merged back automatically.
 FULL_RESYNC_HINT = (
-    "If the server was restored from a backup, run 'sezam pull --full-resync': "
-    "items this device has and the server lost are kept and sent again."
+    "If the server lost data (restored from a backup), recover by hand: "
+    "1) if the server is empty, an admin runs 'sezam server reseed' on the device with the newest team log; "
+    "2) every other member runs 'sezam server rejoin'; "
+    "3) every device runs 'sezam pull --full-resync'. The server's state wins: "
+    "what this device has not sent is saved to a file first ('sezam restore PATH' opens it); "
+    "4) the admin shares again what the server lost ('sezam grant-access')."
 )
 
 

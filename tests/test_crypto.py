@@ -1830,6 +1830,7 @@ class TestExplicitFullResync:
             "VALUES (?, NULL, ?, ?, 1, 0)",
             (node_id, b"old-node", dek_id),
         )
+        db.set_meta("root_node_id", node_id)
         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
         client.set_dek_manager(self._FakeDEKManager(dek_id))
         client._token = "token"
@@ -1882,8 +1883,8 @@ class TestExplicitFullResync:
             assert requested_paths[0] == "/api/sync?since_commit_seq=0&full_resync=true"
             # Goal #443: then only the account's keys, for its key voucher list.
             assert all(p.startswith("/api/users/") for p in requested_paths[1:]), requested_paths
-            # Review d150605 #6: an encrypted copy of the vault, and the unsent
-            # root (with its key) is kept for the next push.
+            # RC1 #528 rule (b): an encrypted copy of the vault; the vault's own
+            # root (with its key) is structure, not unsent work: it goes up.
             copy = sqlite3.connect(export_path)
             assert copy.execute("SELECT id FROM nodes").fetchall() == [(node_id,)]
             copy.close()
