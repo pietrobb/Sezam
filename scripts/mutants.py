@@ -181,6 +181,15 @@ MUTANTS = (
         "or one such object refuses a member's whole pull and its rejoin",
     ),
     Mutant(
+        "R18", "revert", "src/sezam/vault/sync_resync.py",
+        "            for kind in (outbox.WRITE, outbox.ENVELOPE, outbox.AUDIT, outbox.TEAM_GRANT):\n",
+        "            for kind in ():\n",
+        ("tests/test_sync_state_machine.py::"
+         "test_sync_state_machine_rekey_below_a_folder_deleted_elsewhere_survives_a_full_resync",),
+        "RC1 #528 rule (b): a full resync sends again what the device had not sent "
+        "instead of leaving it in the saved copy",
+    ),
+    Mutant(
         "B5", "branch", "server/app/authority.py",
         "    if state is not None and state.members:\n        from .team_log import core\n",
         "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",
