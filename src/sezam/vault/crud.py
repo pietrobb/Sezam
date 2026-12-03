@@ -555,6 +555,34 @@ class Vault:
         if folder is not None and not teamlog.may_write(state, folder, self._user_id):
             raise RuntimeError("The team log gives this account no write access to this folder")
 
+    def _require_owner_write(self, object_id: str, node_id: str, delete: bool = False) -> None:
+        """A change to a folder or item another account made needs its
+        owner, an admin, or write_policy 'shared' (spec 3.4).
+
+        A member with write access to a team folder edited an admin's item
+        there on the desktop (stateful run, team_log seed 66). The server
+        refused it ('not owner (read-only)') on every push and the edit never
+        left this device. The web and the phone show such an item read-only;
+        here the edit is refused before it is saved. The owner and policy are
+        the server's (pulled, unsigned): a lie can only refuse an edit or let
+        through one the server refuses anyway.
+        """
+        row = self._db.fetchone(
+            "SELECT owner_id, write_policy FROM object_write_policy WHERE object_id = ?",
+            (object_id,),
+        )
+        if row is None or row["owner_id"] == self._user_id or row["write_policy"] == "shared":
+            return
+        if delete and self._all_personal(node_id):
+            return  # the server lets a personal tree's owner clean it up
+        team = local_team_state(self._db)
+        if team is None or teamlog.is_admin(team, self._user_id):
+            return
+        raise RuntimeError(
+            "Read-only: another account made this and did not share it for editing; "
+            "only they or an admin can change it"
+        )
+
     def _all_personal(self, *node_ids: str) -> bool:
         roots = set(personal_root_ids(self._db, self.dek_mgr))
         return all(in_personal_tree(self._db, n, roots) for n in node_ids)
@@ -1211,6 +1239,7 @@ class Vault:
         """Rename a folder node (re-encrypt meta with new name)."""
         self._require_unlocked()
         self._require_trusted_node_write(node_id)
+        self._require_owner_write(node_id, node_id)
 
         row = self._db.fetchone(
             "SELECT id, parent_id, encrypted_meta, dek_id, version "
@@ -1251,6 +1280,7 @@ class Vault:
         """
         self._require_unlocked()
         self._require_trusted_node_write(node_id)
+        self._require_owner_write(node_id, node_id, delete=True)
         row = self._db.fetchone(
             "SELECT parent_id FROM nodes WHERE id = ? AND is_deleted = 0",
             (node_id,),
@@ -1531,6 +1561,7 @@ class Vault:
         )
         node_id = row["node_id"]
         self._require_trusted_node_write(node_id)
+        self._require_owner_write(entry_id, node_id)
         new_version = row["version"] + 1
 
         # Merge updates
@@ -1636,6 +1667,7 @@ class Vault:
         row = self._db.fetchone("SELECT node_id FROM entries WHERE id = ?", (entry_id,))
         if row is not None:
             self._require_trusted_node_write(row["node_id"])
+            self._require_owner_write(entry_id, row["node_id"], delete=True)
         with self._db.transaction():
             outbox.queue_writes(self._db, "entries", "id = ? AND is_deleted = 0", (entry_id,))
             self._db.execute(
@@ -1710,6 +1742,7 @@ class Vault:
         old_node_id = row["node_id"]
         self._require_trusted_node_write(old_node_id)
         self._require_trusted_node_write(new_node_id)
+        self._require_owner_write(entry_id, old_node_id)
         if old_node_id == new_node_id:
             return  # No-op
 
@@ -1816,6 +1849,7 @@ class Vault:
         old_parent_id = row["parent_id"]
         self._require_trusted_node_write(node_id)
         self._require_trusted_node_write(new_parent_id)
+        self._require_owner_write(node_id, node_id)
         if old_parent_id == new_parent_id:
             return  # No-op
 

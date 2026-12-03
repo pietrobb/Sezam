@@ -210,9 +210,12 @@ FIELDS: dict[str, Field] = {
         HINT, "only picks whose pinned keys verify the signature; a wrong one fails the check", _OBJECT_SIG),
     "PullObject.owner_id": Field(
         HINT, "only names the signer when signature_user_id is missing, and a wrong one fails the signature "
-        "check; whose DEK it is comes from the verified signer (tests/test_inv3_resync_owner_id.py)",
+        "check; whose DEK it is comes from the verified signer (tests/test_inv3_resync_owner_id.py); "
+        "with write_policy it only refuses a local edit the server refuses anyway (spec 3.4)",
         _OBJECT_SIG),
-    "PullObject.write_policy": Field(UNREAD, "not read by the desktop"),
+    "PullObject.write_policy": Field(
+        HINT, "only refuses a local edit of another account's folder or item (spec 3.4): a lie refuses an "
+        "edit or lets through one the server refuses ('not owner (read-only)')"),
     "PullObject.access_level": Field(
         DECIDES, _NO_LOG_GRANT + " (SyncClient write_grant in sync_writers.py)", (), ("server_lies:access_up",)),
     "PullObject.scope": Field(

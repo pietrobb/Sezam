@@ -42,6 +42,13 @@ class ApplyMixin:
         payload_hash = obj.get("payload_hash")
 
         local_row = None
+        if object_type in {"node", "entry"} and obj.get("owner_id"):
+            # Hints for the local edit check (crud _require_owner_write).
+            self._db.execute(
+                "INSERT OR REPLACE INTO object_write_policy (object_id, owner_id, write_policy) "
+                "VALUES (?, ?, ?)",
+                (obj_id, obj["owner_id"], obj.get("write_policy") or "owner_only"),
+            )
         if object_type in {"node", "entry"}:
             table = "nodes" if object_type == "node" else "entries"
             parent = "parent_id" if table == "nodes" else "node_id"

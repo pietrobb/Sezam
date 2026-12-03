@@ -87,6 +87,15 @@ CREATE TABLE IF NOT EXISTS object_server_time (
     object_id          TEXT PRIMARY KEY,
     modified_at        INTEGER NOT NULL
 );
+-- R19 #523 (gate seed 66, team log): the server's owner and write_policy of
+-- each pulled folder or item (spec 3.4). Unsigned hints: they only stop a
+-- local edit the server refuses anyway ('not owner (read-only)'), which
+-- otherwise stayed unsent for good on a member's desktop.
+CREATE TABLE IF NOT EXISTS object_write_policy (
+    object_id          TEXT PRIMARY KEY,
+    owner_id           TEXT NOT NULL,
+    write_policy       TEXT NOT NULL
+);
 -- Versions this device sent. A reply that never arrived leaves the server
 -- holding one of them; it is this device's own write, not a conflict.
 CREATE TABLE IF NOT EXISTS object_sent_version (
