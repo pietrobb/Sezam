@@ -135,7 +135,7 @@ def test_a_sign_in_keeps_a_newer_version_than_the_server_serves(server, tmp_path
 
 PUSH = [
     "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
-    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "renumberedAboveBase", "webBase",
+    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase",
     "withWebBase", "isSameSyncVersion", "webDirtyStateRecordId", "webDirtyStateAAD", "loadWebDirtyState",
     "saveWebDirtyState", "validWebOutboxOps", "idbKeysRequest", "hexToBytes", "bytesToHex",
 ] + WEB_DIRTY_SAVE

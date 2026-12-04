@@ -14,7 +14,7 @@ from tests.test_web_push_limits import STUBS, _run
 
 FUNCTIONS = [
     "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
-    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "renumberedAboveBase", "webBase", "withWebBase", "isSameSyncVersion",
+    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase", "isSameSyncVersion",
 ]
 
 RACE = STUBS + """

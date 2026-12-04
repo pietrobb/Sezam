@@ -365,6 +365,13 @@ MUTANTS = (
         "R11-P0-1: the web saves its queue alone; what it sent and the restored server lost is gone",
     ),
     Mutant(
+        "FK1", "revert", "web/static/js/app.js",
+        "    return webPushOrder([...bundle.values()]);\n",
+        "    return [vaultObj];\n",
+        ("tests/test_r11_web_folder_key_atomic.py",),
+        "R11-P0-2: a folder or item goes out without the queued key it is sealed under",
+    ),
+    Mutant(
         "G1", "open", "src/sezam/vault/revocation.py",
         "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",
         "        node_id, user_id,\n"
@@ -376,7 +383,7 @@ MUTANTS = (
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
-PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2")
+PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1")
 
 
 def _apply(work: Path, mutant: Mutant) -> str:

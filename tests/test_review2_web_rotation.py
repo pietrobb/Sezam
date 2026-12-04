@@ -272,7 +272,7 @@ def _pull(state: dict, server_epoch: int) -> dict:
             base64.b64encode(payload.encode()).decode(),
             str(SYNC_CORE_JS),
         ],
-        input=_function("pullAndBuildTreeLocked"), encoding="utf-8",
+        input=_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover"), encoding="utf-8",
         capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr

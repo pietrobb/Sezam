@@ -12,7 +12,7 @@ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F4
 
 FUNCTIONS = [
     "assertNotStackedOnConflict", "assertTeamLogAllowsWrite", "webWriteState", "syncPayloadBytes", "assertSyncObjectFits",
-    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "renumberedAboveBase", "isSameSyncVersion",
+    "pushEncryptedVaultObject", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "isSameSyncVersion",
     "webBase", "withWebBase",
 ]
 

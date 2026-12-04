@@ -6027,8 +6027,9 @@ async function retryAllWebDirtyObjects() {
         let refusedByLastPull = false;
         const pending = webPushOrder(Object.values(state.outbox));
         for (const object of pending) {
+            // R11-P0-2: or it left the queue with a key or folder (webSendsWith).
             if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)
-                || refusedByLog.has(object.id)) continue;
+                || refusedByLog.has(object.id) || !state.outbox[object.id]) continue;
             const resealed = await resealUnderFolderSuccessor(object, object.version, context);
             if (['dek', 'dek_archive'].includes(object.object_type)) context = {};  // the keys may change
             if (!resealed) {
@@ -6102,7 +6103,9 @@ function renderWebSyncConflicts() {
     const conflicts = Object.values(state.syncConflicts || {});
     const oversized = oversizedQueuedObjects();
     const unopened = queuedInUnopenedFolders();
-    if (!conflicts.length && !oversized.length && !unopened.length) {
+    // R11-P0-2: Retry for any queue, not only a conflict (a key that did not go).
+    const queued = Object.keys(state.outbox || {}).length;
+    if (!queued && !conflicts.length && !oversized.length && !unopened.length) {
         if (banner) banner.remove();
         return;
     }
@@ -6122,6 +6125,7 @@ function renderWebSyncConflicts() {
         id: object.id, size: Math.ceil(syncPayloadBytes(object) / 1024),
         max: MAX_OBJECT_PAYLOAD_BYTES / 1024,
     }))).concat(unopened.length ? [t('sync.unopened_deleted_folder', { count: unopened.length })] : [])
+        .concat(queued && !conflicts.length ? [t('sync.queued_unsent', { count: queued })] : [])
         .join('; ');
     const retry = document.createElement('button');
     retry.type = 'button';
@@ -7566,6 +7570,34 @@ async function renumberedAboveBase(vaultObj) {
     return { ...sealed, base_version: vaultObj.base_version, base_payload_hash: vaultObj.base_payload_hash };
 }
 
+/**
+ * R11-P0-2 (review 11 of de4a8891): what goes out with `vaultObj` in one
+ * atomic request - the queued key it is sealed under, the queued folder a
+ * queued key belongs to, and the queued key of a queued folder - so nothing
+ * leaves sealed under a key the server has not taken. A folder's key went
+ * out alone, its failure was caught, and the folder and its items went
+ * anyway: under a key no device could get. Keys first (webPushOrder).
+ */
+function webSendsWith(vaultObj) {
+    const queued = Object.values(state.outbox);
+    if (!queued.some(o => o.object_type === 'dek')) return [vaultObj];  // no queued key: alone
+    const bundle = new Map([[vaultObj.id, vaultObj]]);
+    const add = obj => { if (obj && !bundle.has(obj.id)) bundle.set(obj.id, obj); };
+    for (let size = 0; size !== bundle.size;) {
+        size = bundle.size;
+        for (const obj of [...bundle.values()]) {
+            const key = state.outbox[payloadDekId(obj)];
+            if (key?.object_type === 'dek') add(key);
+            const folder = obj.object_type === 'dek' && obj.parent_ref ? state.outbox[obj.parent_ref] : null;
+            if (folder?.object_type === 'node') add(folder);
+            if (obj.object_type === 'node') {
+                queued.filter(o => o.object_type === 'dek' && !o.is_deleted && o.parent_ref === obj.id).forEach(add);
+            }
+        }
+    }
+    return webPushOrder([...bundle.values()]);
+}
+
 async function pushEncryptedVaultObjectLocked(vaultObj) {
     vaultObj = await renumberedAboveBase(withWebBase(vaultObj));
     assertNotStackedOnConflict(vaultObj);
@@ -7575,15 +7607,19 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
     const _sodium = await ensureSodium();
     state.outbox[vaultObj.id] = vaultObj;
     state.outboxSent = rememberWebSent(state.outboxSent || {}, vaultObj);
+    const bundle = webSendsWith(vaultObj);
+    bundle.forEach(assertTeamLogAllowsWrite);
     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    const resp = await apiFetch('/api/sync', {
-        method: 'POST',
-        body: {
-            objects: [vaultObj],
-            atomic_batch: false,
-            key_epoch: state.keyEpoch,
-        },
-    });
+    const resp = bundle.length > 1
+        ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
+        : await apiFetch('/api/sync', {
+            method: 'POST',
+            body: {
+                objects: [vaultObj],
+                atomic_batch: false,
+                key_epoch: state.keyEpoch,
+            },
+        });
     const conflicts = (resp && resp.conflicts) || [];
     const conflict = conflicts.find((c) => c.id === vaultObj.id) ||
         (conflicts.length ? conflicts[0] : null);
@@ -7613,29 +7649,32 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
         throw err;
     }
     const accepted = (resp && resp.accepted) || [];
-    if (!accepted.some((acceptedObj) => acceptedObj.id === vaultObj.id)) {
-        throw new Error(`Sync failed: object "${vaultObj.id}" was not accepted by the server.`);
+    const missing = bundle.find(obj => !accepted.some((acceptedObj) => acceptedObj.id === obj.id));
+    if (missing) {
+        throw new Error(`Sync failed: object "${missing.id}" was not accepted by the server.`);
     }
-    // Review 526419e #2: only the version that was sent leaves the queue. An
-    // edit saved while this request was out (a Retry racing a new save) was
-    // dropped with it and never reached the server.
-    if (isSameSyncVersion(state.outbox[vaultObj.id], vaultObj)) {
-        delete state.outbox[vaultObj.id];
-    }
-    if (['node', 'entry'].includes(vaultObj.object_type)) {
-        state.acceptedBases[vaultObj.id] = {
-            version: Number(vaultObj.version), payload_hash: vaultObj.payload_hash,
-        };
-    }
-    // A refusal (no server version: the log refused the key it was sealed
-    // with) is settled by any accepted copy - conformance scenario
-    // member_revoked_under_an_unsent_write: resealed under the folder's new
-    // key, the write went out and its refusal stayed as an open conflict.
-    const settled = state.syncConflicts[vaultObj.id];
-    if (settled && (Number(settled.local_object.version) < Number(vaultObj.version) ||
-            settled.server_object?.version == null ||
-            isSameSyncVersion(settled.local_object, vaultObj))) {
-        delete state.syncConflicts[vaultObj.id];
+    for (const sent of bundle) {
+        // Review 526419e #2: only the version that was sent leaves the queue. An
+        // edit saved while this request was out (a Retry racing a new save) was
+        // dropped with it and never reached the server.
+        if (isSameSyncVersion(state.outbox[sent.id], sent)) {
+            delete state.outbox[sent.id];
+        }
+        if (['node', 'entry'].includes(sent.object_type)) {
+            state.acceptedBases[sent.id] = {
+                version: Number(sent.version), payload_hash: sent.payload_hash,
+            };
+        }
+        // A refusal (no server version: the log refused the key it was sealed
+        // with) is settled by any accepted copy - conformance scenario
+        // member_revoked_under_an_unsent_write: resealed under the folder's new
+        // key, the write went out and its refusal stayed as an open conflict.
+        const settled = state.syncConflicts[sent.id];
+        if (settled && (Number(settled.local_object.version) < Number(sent.version) ||
+                settled.server_object?.version == null ||
+                isSameSyncVersion(settled.local_object, sent))) {
+            delete state.syncConflicts[sent.id];
+        }
     }
     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
     renderWebSyncConflicts();
@@ -10438,6 +10477,7 @@ async function handleModalSave(e) {
     } catch (err) {
         errorEl.textContent = err.message || t('entry.save_failed');
         errorEl.classList.remove('hidden');
+        renderWebSyncConflicts();  // R11-P0-2: what stayed queued offers Retry
     } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t('common.save');
@@ -10478,25 +10518,31 @@ function webMovesWithOwnKey(node, parentRef) {
         state.deks[obj.id] && !(team && Object.hasOwn(team.dekIndex, obj.id)));
 }
 
-/** A new folder key for folder `nodeId`, wrapped under the KEK; sent before the folder. */
-async function pushFolderKey(nodeId) {
+/**
+ * A new folder key for folder `nodeId`, wrapped under the KEK. Queued only:
+ * R11-P0-2, it goes out with the folder in one atomic request (webSendsWith).
+ */
+async function queueFolderKey(nodeId) {
     const _sodium = await ensureSodium();
     const dekId = generateULID();
     const dek = _sodium.randombytes_buf(32);
     const wrapped = wrapDEK(dek, dekId, 1, state.kek, _sodium);
     const payloadHash = await sha256hexBytes(wrapped);
     const signature = signSyncObject(_sodium, dekId, 'dek', nodeId, null, 0, 1, hexToBytes(payloadHash));
-    state.deks[dekId] = dek;
-    await pushEncryptedVaultObject({
-        id: dekId,
-        object_type: 'dek',
-        payload: bytesToBase64(wrapped),
-        parent_ref: nodeId,
-        version: 1,
-        is_deleted: 0,
-        payload_hash: payloadHash,
-        signature: bytesToHex(signature),
-        scope: 'folder',
+    await withWebSyncShared(async () => {
+        state.deks[dekId] = dek;
+        state.outbox[dekId] = {
+            id: dekId,
+            object_type: 'dek',
+            payload: bytesToBase64(wrapped),
+            parent_ref: nodeId,
+            version: 1,
+            is_deleted: 0,
+            payload_hash: payloadHash,
+            signature: bytesToHex(signature),
+            scope: 'folder',
+        };
+        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
     });
 }
 
@@ -10520,15 +10566,9 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             throw new Error(t('entry.cross_scope_move'));
         }
 
-        // Queued before its send: a key that did not go out (offline) goes
-        // with the folder on the next Retry, keys first.
-        let keyNotSent = null;
-        if (!existingNode && webFolderGetsOwnKey(parentRef)) {
-            await pushFolderKey(id).catch(err => { keyNotSent = err; });
-            // A refusal that ended the session (keys changed elsewhere) left
-            // nothing to seal the folder with: its own error, not 'No DEK'.
-            if (keyNotSent && !state.deks[folderDekId || state.rootDekId]) throw keyNotSent;
-        }
+        // R11-P0-2: the key is queued, and the folder takes it along in one
+        // atomic request; failed, both stay queued for Retry.
+        if (!existingNode && webFolderGetsOwnKey(parentRef)) await queueFolderKey(id);
         await pushVaultObject({
             id: id,
             object_type: 'node',
@@ -10537,7 +10577,6 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             version: version,
             dekId: folderDekId,
         });
-        if (keyNotSent) throw keyNotSent;
     } else {
         // Save entry
         const tags = document.getElementById('modal-tags').value

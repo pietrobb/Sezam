@@ -321,6 +321,7 @@ async function runCommand(step) {
   const callsAt = calls.length;
   const confirmsAt = confirms.length;
   const downloadsAt = downloads.length;
+  const createdAt = created.length;
   const failure = step.fail ? { ...step.fail } : null;
   failNext = failure;
   confirmAnswer = !!step.confirm;
@@ -346,6 +347,8 @@ async function runCommand(step) {
     error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
     confirms: confirms.slice(confirmsAt), shares,
     downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
+    // The banner's Retry button was shown during the step.
+    retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
     rejections: rejections.splice(0),
   });
