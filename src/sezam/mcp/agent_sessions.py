@@ -85,7 +85,8 @@ def terminate(vault: "Vault", login: AgentLogin, manager: SSHManager | None = No
     if login.certificate:
         return "certificate login: ended by the host's reaper when the certificate expires"
     try:
-        entry = vault.read_entry(login.entry_id)
+        # R11-P0-5: no vault write (another program's transaction kept the agent's shell alive).
+        entry = vault.read_entry(login.entry_id, audit=False)
     except KeyError:
         return "entry no longer exists"
     manager = manager or SSHManager()

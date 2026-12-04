@@ -863,6 +863,14 @@ class BrakeResult:
     # (target, outcome) of each login the agent signed since 'ai on', from
     # end_agent_logins; None when the vault was locked and nothing was ended.
     agent_logins: Optional[tuple[tuple[str, str], ...]] = None
+    # R11-P0-5: False while only the marker next to the vault holds the 'off'
+    # (another program's transaction); the rows follow at the next unlock.
+    in_vault: bool = True
+
+
+# R11-P0-5: what follows the brake (unlock, the agent's logins, the vault rows,
+# audit, anchor) waits this long for another program's lock, not minutes.
+AFTER_BRAKE_WAIT = 3.0
 
 
 def end_agent_logins(vault) -> Optional[tuple[tuple[str, str], ...]]:
@@ -888,17 +896,60 @@ def pull_brake(vault, source: str) -> BrakeResult:
     persisted it and the vault now reads off, the switch is written here.
     Then, on an unlocked vault, the new 'off' is anchored on the sync server
     (R14-M3). Never needs a password; ``vault`` may be locked.
-    """
-    from ..vault import ai_access
-    from .remote_policy import ServerAnchor
 
+    R11-P0-5: the marker next to the vault first (no SQLite); the rows only
+    if they can be written at once, else they follow (settle_after_brake).
+    """
+    from ..vault import ai_access, oplock
+
+    ai_access.mark_off(vault.db.path, source)
     replies = send_all("ai_off")
     stopped = sum(
         1 for _, reply in replies if reply and reply.get("status") == "ok" and reply.get("persisted")
     )
     state = ai_access.read_state(vault)
-    if not stopped or state.enabled:
-        state = ai_access.disable(vault, source)
+    with oplock.patience(0.0):
+        if not stopped or state.enabled:
+            state = ai_access.disable(vault, source, marked=True)
+        in_vault = _in_vault(vault)
+    return _anchor_now(vault, BrakeResult(state, stopped, len(replies) - stopped, in_vault=in_vault))
+
+
+def _in_vault(vault) -> bool:
+    from ..vault import ai_access
+
+    try:
+        return ai_access.rows_hold_off(vault)
+    except Exception:
+        return False
+
+
+def settle_after_brake(vault, result: BrakeResult) -> BrakeResult:
+    """The vault rows of an 'off' only the marker holds, and on an unlocked
+    vault its audit record, if another program lets go of them within
+    AFTER_BRAKE_WAIT (else at the next unlock)."""
+    from ..vault import ai_access, oplock
+
+    with oplock.patience(AFTER_BRAKE_WAIT):
+        if not result.in_vault:
+            try:
+                state = ai_access.settle_marker(vault) or result.state
+                result = dataclasses.replace(result, state=state, in_vault=_in_vault(vault))
+            except Exception:
+                logger.warning("The AI 'off' waits in its marker for the vault rows", exc_info=True)
+        if vault.is_unlocked:
+            try:
+                ai_access.flush_pending_audit(vault)
+            except Exception:
+                logger.warning("The AI 'off' audit record waits for the next unlock", exc_info=True)
+    return result
+
+
+def _anchor_now(vault, result: BrakeResult) -> BrakeResult:
+    from ..vault import ai_access
+    from .remote_policy import ServerAnchor
+
+    state, stopped = result.state, result.stopped
     unanchored = None
     if ai_access.anchor_expected(vault):
         if vault.is_unlocked:
@@ -909,26 +960,39 @@ def pull_brake(vault, source: str) -> BrakeResult:
                 unanchored = str(exc) or type(exc).__name__
         elif not stopped:  # a broker that saved it anchors it from its unlocked vault
             unanchored = "the vault is locked"
-    return BrakeResult(state, stopped, len(replies) - stopped, unanchored)
+    return dataclasses.replace(result, unanchored=unanchored)
 
 
-def brake_then_unlock(vault, source: str, unlock: Optional[Callable[[], None]]) -> BrakeResult:
-    """R17-N3: the brake over the still locked vault, the unlock only after it.
-
-    An unlock writes, so it waits for the vault's write lock; with another
-    program holding it the unlock raised VaultBusy and the brake was never
-    pulled. Here the unlock (for the audit record, written by the unlock, and
-    the server anchor) comes after the switch is off, and whatever it raises
-    only leaves the 'off' unanchored.
-    """
-    return anchor_after_brake(vault, pull_brake(vault, source), unlock)
+def brake_and_end_logins(
+    vault, source: str, unlock: Optional[Callable[[], None]],
+    braked: Optional[Callable[[BrakeResult], None]] = None,
+) -> BrakeResult:
+    """R17-N3 / R11-P0-5: the brake over the still locked vault, then
+    ``braked`` (the CLI says 'AI access is OFF'), then the unlock (no
+    writes: ``unlock`` passes settle=False), the agent's logins, the vault
+    rows and the server anchor, each waiting at most AFTER_BRAKE_WAIT for
+    another program's lock. Whatever they raise leaves the switch off."""
+    result = pull_brake(vault, source)
+    if braked is not None:
+        braked(result)
+    result = unlock_after_brake(vault, result, unlock)
+    try:
+        logins = end_agent_logins(vault)
+    except Exception as exc:
+        logger.warning("Ending the AI's SSH logins failed", exc_info=True)
+        logins = (("SSH logins", f"not checked: {exc}"),)
+    result = settle_after_brake(vault, dataclasses.replace(result, agent_logins=logins))
+    return anchor_after_brake(vault, result, None)
 
 
 def unlock_after_brake(vault, result: BrakeResult, unlock: Optional[Callable[[], None]]) -> BrakeResult:
     """Unlock (if asked) after the brake; a failure only leaves it unanchored."""
+    from ..vault import oplock
+
     if unlock is not None and not vault.is_unlocked:
         try:
-            unlock()
+            with oplock.patience(AFTER_BRAKE_WAIT):
+                unlock()
         except Exception as exc:
             logger.warning("Unlocking after the AI brake failed; the switch is off", exc_info=True)
             why = f"the vault could not be unlocked after the brake: {exc or type(exc).__name__}"
@@ -940,11 +1004,14 @@ def anchor_after_brake(vault, result: BrakeResult, unlock: Optional[Callable[[],
     """Unlock (if asked) and anchor an 'off' the brake left unanchored."""
     from .remote_policy import ServerAnchor
 
+    from ..vault import oplock
+
     result = unlock_after_brake(vault, result, unlock)
     if result.unanchored is None or not vault.is_unlocked:
         return result
     try:
-        ServerAnchor(vault, {}).anchor_off(result.state.epoch)
+        with oplock.patience(AFTER_BRAKE_WAIT):
+            ServerAnchor(vault, {}).anchor_off(result.state.epoch)
     except Exception as exc:
         logger.warning("The AI 'off' was not anchored on the sync server", exc_info=True)
         return dataclasses.replace(result, unanchored=str(exc) or type(exc).__name__)

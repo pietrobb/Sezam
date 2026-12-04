@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import json
+import sqlite3
 import time
 from contextlib import ExitStack
 from hmac import compare_digest
@@ -751,18 +752,20 @@ class Vault:
         self._unlock_kek(kek)
         self._drop_key_change_snapshot()
 
-    def unlock_with_kek(self, kek: bytes | bytearray) -> None:
+    def unlock_with_kek(self, kek: bytes | bytearray, *, settle: bool = True) -> None:
         """Unlock with an already-derived KEK (short-lived CLI session).
 
         Lets a cached session reopen the vault without ever storing the
         master password itself. Raises ValueError if the KEK is wrong.
+        ``settle`` False: nothing is written (R11-P0-5, the unlock after the
+        AI brake; the account anchor pin and the rest wait for the next one).
         """
         if not self._db.exists():
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
         if len(kek) != 32:
             raise ValueError("Wrong master password")
         self._db.open()
-        self._unlock_kek(bytearray(kek))
+        self._unlock_kek(bytearray(kek), settle=settle)
 
     def verify_password(self, password: str) -> bool:
         """True when ``password`` opens this vault's keypair (no state change).
@@ -838,10 +841,18 @@ class Vault:
             except oplock.VaultBusy:
                 logger.warning("Another Sezam program is syncing; %s is settled at the next unlock", what)
                 return False
-            settle()
+            try:
+                settle()
+            except sqlite3.OperationalError as exc:
+                # R11-P0-5: another program inside SQLite's write transaction
+                # (not ours to wait for): the same as a busy vault lock.
+                if "locked" not in str(exc) and "busy" not in str(exc):
+                    raise
+                logger.warning("Another program writes the vault; %s is settled at the next unlock", what)
+                return False
         return True
 
-    def _unlock_kek(self, kek: bytearray) -> None:
+    def _unlock_kek(self, kek: bytearray, *, settle: bool = True) -> None:
         # What is read below is this process's generation of the vault (H10).
         self._db.pin_generation()
         # Decrypt keypair to verify the KEK
@@ -865,7 +876,7 @@ class Vault:
 
         try:
             self._keypair = KeyPair.from_private_bytes(kp_data, signing_pk, encryption_pk)
-            synced = self._under_sync_lock("the account anchor", self._record_account_anchor)
+            synced = settle and self._under_sync_lock("the account anchor", self._record_account_anchor)
         except Exception:
             kek[:] = bytes(len(kek))
             self.lock()
@@ -875,10 +886,13 @@ class Vault:
 
         self._user_id = user_id
         self._dek_mgr = DEKManager(self._db, kek, lambda: (self._user_id, self._keypair))
-        self._dek_mgr.classify_legacy_foreign_deks()
+        self._dek_mgr.classify_legacy_foreign_deks(store=settle)
         self._dek_mgr.unlock_all_deks()
         self._audit = AuditLog(self._db)
         self._unlocked = True
+        if not settle:
+            self._rebuild_search_index()
+            return
         try:
             self._under_sync_lock(
                 "personal folder keys",
@@ -891,8 +905,12 @@ class Vault:
         # Build FTS index from decrypted metadata
         self._rebuild_search_index()
 
-        from .ai_access import flush_pending_audit
+        from .ai_access import flush_pending_audit, settle_marker
 
+        try:
+            settle_marker(self)  # R11-P0-5: an 'off' only the marker holds
+        except Exception:
+            logger.warning("The AI 'off' marker is not in the vault rows yet", exc_info=True)
         try:
             flush_pending_audit(self)
         except Exception:
@@ -1433,8 +1451,10 @@ class Vault:
         self._audit_log("write", json.dumps({"target": entry_id, "name": name}).encode())
         return entry_id
 
-    def read_entry(self, entry_id: str) -> dict:
-        """Read and decrypt an entry (meta + data)."""
+    def read_entry(self, entry_id: str, *, audit: bool = True) -> dict:
+        """Read and decrypt an entry (meta + data). ``audit`` False: no
+        'read' record (the AI brake's end of the agent's logins, R11-P0-5,
+        which the 'ai_off' record covers)."""
         self._require_unlocked()
 
         row = self._db.fetchone(
@@ -1487,7 +1507,8 @@ class Vault:
             "fields": [f.to_dict() for f in data.fields],
             "version": row["version"],
         }
-        self._audit_log("read", json.dumps({"target": entry_id}).encode())
+        if audit:
+            self._audit_log("read", json.dumps({"target": entry_id}).encode())
         return result
 
     def read_entry_policy(self, entry_id: str) -> Optional[dict]:

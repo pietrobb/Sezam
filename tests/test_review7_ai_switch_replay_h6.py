@@ -11,6 +11,8 @@ highest epoch it has seen off (also an 'ai off' from another process).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from sezam.mcp.approval import ApprovalManager
@@ -41,7 +43,9 @@ def _copy_rows(vault) -> dict:
 
 
 def _write_rows(vault, rows: dict) -> None:
-    """What the agent does with a shell: plain SQLite, vault open or locked."""
+    """What the agent does with a shell: plain SQLite, vault open or locked.
+    R11-P0-5: it deletes the 'off' marker next to the vault too (same OS user)."""
+    Path(ai_access.off_marker(vault.db.path)).unlink(missing_ok=True)
     db = VaultDB(vault.db.path)
     db.open()
     try:

@@ -470,6 +470,42 @@ MUTANTS = (
         ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
         "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
     ),
+    # R11-P0-5: the AI 'off' does not depend on SQLite.
+    Mutant(
+        "KS1", "revert", "src/sezam/vault/ai_access.py",
+        "            if marked_off(vault.db.path):\n                return _marked_state(state)\n",
+        "",
+        ("tests/test_r11_ai_off_without_sqlite.py",),
+        "R11-P0-5: a restarted broker reads only the vault rows another program keeps from the 'off'",
+    ),
+    Mutant(
+        "KS2", "revert", "src/sezam/cli.py",
+        "        vault.unlock_with_kek(kek, settle=False)\n",
+        "        vault.unlock_with_kek(kek)\n",
+        ("tests/test_r11_ai_off_without_sqlite.py",),
+        "R11-P0-5: the unlock after the brake writes and waits for another program",
+    ),
+    Mutant(
+        "KS3", "revert", "src/sezam/mcp/agent_sessions.py",
+        "        entry = vault.read_entry(login.entry_id, audit=False)\n",
+        "        entry = vault.read_entry(login.entry_id)\n",
+        ("tests/test_r11_ai_off_without_sqlite.py",),
+        "R11-P0-5: ending the agent's logins writes an audit record and waits",
+    ),
+    Mutant(
+        "KS4", "revert", "src/sezam/vault/ai_access.py",
+        "        if later != seen:\n",
+        "        if False:\n",
+        ("tests/test_r11_ai_off_without_sqlite.py",),
+        "R11-P0-5: 'ai on' removes an 'off' marked while it ran",
+    ),
+    Mutant(
+        "KS5", "revert", "src/sezam/gui/ai_switch.py",
+        '        braking = kind == "off"\n',
+        "        braking = False\n",
+        ("tests/test_r11_ai_off_without_sqlite.py",),
+        "R11-P0-5: the GUI brake waits behind another switch job",
+    ),
     Mutant(
         "G1", "open", "src/sezam/vault/revocation.py",
         "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",

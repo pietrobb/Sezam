@@ -145,17 +145,68 @@ def rewrap_macs(db: VaultDB, old_kek: bytes | bytearray, new_kek: bytes | bytear
         db.set_meta(ANCHOR_HOME_MAC_KEY, _home_mac(new, db))
 
 
+# Review 11 of de4a8891 R11-P0-5: 'sezam ai off' wrote the switch into SQLite;
+# with another program inside a write transaction it failed ('database is
+# locked'), the 'off' lived only in the running brokers' memory and a
+# restarted 'mcp-serve' served the AI again. The 'off' is now first appended
+# to this file next to sezam.db: no SQLite, no vault lock, no password. Every
+# read of the switch (a broker's start and each call) sees it; the vault rows
+# follow when they can be written (settle_marker). Only 'sezam ai on' (master
+# password) removes it. The file only ever turns access off, so it needs no
+# MAC: whatever it holds, even unreadable, counts as off.
+OFF_MARKER_SUFFIX = ".ai-off"
+
+
+def off_marker(db_path) -> str:
+    return f"{db_path}{OFF_MARKER_SUFFIX}"
+
+
+def mark_off(db_path, source: str, detail: dict | None = None) -> None:
+    """Append an 'off' to the marker (durable before it returns)."""
+    line = json.dumps({**(detail or {}), **_origin(source)}, sort_keys=True) + "\n"
+    with open(off_marker(db_path), "a", encoding="utf-8") as marker:
+        marker.write(line)
+        marker.flush()
+        os.fsync(marker.fileno())
+
+
+def _marker_bytes(db_path) -> bytes | None:
+    """The marker's content; None without one. An unreadable one raises."""
+    try:
+        with open(off_marker(db_path), "rb") as marker:
+            return marker.read()
+    except FileNotFoundError:
+        return None
+
+
+def marked_off(db_path) -> bool:
+    try:
+        return _marker_bytes(db_path) is not None
+    except OSError:
+        logger.warning("The AI 'off' marker is unreadable; treating it as off", exc_info=True)
+        return True
+
+
+def _marked_state(rows: AIAccessState) -> AIAccessState:
+    """The switch with the marker: off, at the epoch its rows take once
+    they are written (one past an 'on' they still hold)."""
+    return AIAccessState(False, rows.epoch + 1 if rows.enabled else rows.epoch)
+
+
 def read_state(vault: "Vault") -> AIAccessState:
     """Current kill switch state; any failure to read it means off.
 
     On an unlocked vault 'on' also needs a valid MAC. A locked vault cannot
     check it, so there it is only what the vault claims (for display and the
     start of mcp-serve); every tool call needs the vault unlocked anyway.
+    The 'off' marker (R11-P0-5) wins over the rows.
     """
     try:
         kek = _vault_kek(vault)
         with _meta_db(vault) as db:
             state = _parse(db.get_meta(ENABLED_KEY), db.get_meta(EPOCH_KEY))
+            if marked_off(vault.db.path):
+                return _marked_state(state)
             if state.enabled and kek is not None and not _state_verified(kek, db):
                 logger.warning("AI access state does not verify; treating it as off")
                 return AIAccessState(False, state.epoch)
@@ -170,7 +221,7 @@ def verified_on_epoch(vault: "Vault") -> int | None:
     What a broker's in-memory brake may be released by (review 7c10379 H6):
     a locked vault's claim of 'on' is not checked and must not count."""
     kek = _vault_kek(vault)
-    if kek is None:
+    if kek is None or marked_off(vault.db.path):
         return None
     try:
         with _meta_db(vault) as db:
@@ -443,7 +494,9 @@ def _origin(source: str) -> dict:
     }
 
 
-def disable(vault: "Vault", source: str, extra: dict | None = None) -> AIAccessState:
+def disable(
+    vault: "Vault", source: str, extra: dict | None = None, *, marked: bool = False,
+) -> AIAccessState:
     """Turn AI access off and bump the epoch. Never needs a password.
 
     The audit record is written now when the vault is unlocked; otherwise
@@ -454,7 +507,41 @@ def disable(vault: "Vault", source: str, extra: dict | None = None) -> AIAccessS
     Review 7c10379 H6: the MAC of the 'on' state stayed, so writing back
     ('1', old epoch) turned AI on at the next unlock. It is deleted with the
     switch; only 'sezam ai on' seals a new one.
+
+    R11-P0-5: the marker first (raises only if it cannot be written); rows
+    that cannot be written now (another program's SQLite transaction) are
+    left to settle_marker, and the state they will take is returned.
     """
+    detail = {**(extra or {}), **_origin(source)}
+    if not marked:
+        mark_off(vault.db.path, source, extra)
+    try:
+        return _disable_rows(vault, detail)
+    except Exception:
+        logger.warning("AI access is off (marker); the vault records it later", exc_info=True)
+        return read_state(vault)
+
+
+def rows_hold_off(vault: "Vault") -> bool:
+    """The vault rows say off and hold no MAC of an 'on'."""
+    with _meta_db(vault) as db:
+        return db.get_meta(ENABLED_KEY) != "1" and db.get_meta(STATE_MAC_KEY) is None
+
+
+def settle_marker(vault: "Vault") -> AIAccessState | None:
+    """Write an 'off' only the marker holds into the vault rows (and queue
+    its audit record); None if there is none to write. Raises if the rows
+    cannot be written (they are tried again at the next unlock)."""
+    if not marked_off(vault.db.path) or rows_hold_off(vault):
+        return None
+    try:
+        marked = [json.loads(line) for line in (_marker_bytes(vault.db.path) or b"").splitlines()]
+    except (OSError, ValueError):
+        marked = []
+    return _disable_rows(vault, {**_origin("marker"), "marked": marked[-8:]})
+
+
+def _disable_rows(vault: "Vault", detail: dict) -> AIAccessState:
     # INV-6: the switch does not wait for a sync holding the vault lock
     # (db.brake); its audit record does, outside _meta_db's statement guard.
     with _meta_db(vault) as db, db.brake():
@@ -466,7 +553,7 @@ def disable(vault: "Vault", source: str, extra: dict | None = None) -> AIAccessS
             db.set_meta(ENABLED_KEY, "0")
             db.set_meta(EPOCH_KEY, str(state.epoch))
             db.execute("DELETE FROM vault_meta WHERE key = ?", (STATE_MAC_KEY,))
-    detail = {**(extra or {}), "epoch": state.epoch, **_origin(source)}
+    detail = {**detail, "epoch": state.epoch}
     if not _write_audit(vault, "ai_off", detail):
         with _meta_db(vault) as db, db.brake():
             with db.transaction(immediate=True):  # another broker may queue one too
@@ -517,6 +604,10 @@ def enable(
     if not vault.is_unlocked:
         raise PermissionError("Turning AI access on requires the master password.")
     db = vault.db
+    # R11-P0-5: an 'off' only the marker holds reaches the rows (and the
+    # audit log) first; the marker read here is the one this 'on' ends.
+    settle_marker(vault)
+    marker = _marker_bytes(db.path)
     # R17-L: the home first; a server no password confirmed leaves access off.
     rehome_anchor(vault, server_gone, confirmed_server)
     current = read_state(vault)
@@ -547,7 +638,38 @@ def enable(
         db.set_meta(ENABLED_KEY, "1")
         db.set_meta(EPOCH_KEY, str(state.epoch))
         db.set_meta(STATE_MAC_KEY, _state_mac(kek, db))
+    if marker is not None:
+        _end_marker(db.path, marker)
     return state
+
+
+def _end_marker(db_path, seen: bytes) -> None:
+    """Remove the marker 'sezam ai on' read, unless an 'off' came since."""
+    path = off_marker(db_path)
+    taken = f"{path}.{os.urandom(8).hex()}"
+    try:
+        os.replace(path, taken)
+    except FileNotFoundError:
+        return
+    except OSError as exc:  # Windows: an 'off' is being appended right now
+        raise RuntimeError(
+            "AI access was switched off meanwhile; it stays off. Run 'sezam ai on' again "
+            "to turn it on."
+        ) from exc
+    try:
+        with open(taken, "rb") as marker:
+            later = marker.read()
+        if later != seen:
+            with open(path, "ab") as marker:  # an 'off' since the read: it stays
+                marker.write(later)
+                marker.flush()
+                os.fsync(marker.fileno())
+            raise RuntimeError(
+                "AI access was switched off meanwhile; it stays off. Run 'sezam ai on' again "
+                "to turn it on."
+            )
+    finally:
+        os.unlink(taken)
 
 
 def _write_audit(vault: "Vault", action: str, detail: dict) -> bool:

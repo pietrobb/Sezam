@@ -4095,38 +4095,48 @@ def ai_off(terminate_remote: bool):
     vault = _open_vault()
     # The brake never prompts and never waits for the vault's write lock
     # (R17-N3); with a live CLI session the vault is unlocked only after it,
-    # for the audit record and the server anchor.
+    # for the agent's logins and the server anchor. R11-P0-5: the unlock
+    # writes nothing, and nothing after the brake waits minutes for another
+    # program's lock.
     kek = _load_session()
 
     def unlock() -> None:
-        vault.unlock_with_kek(kek)
+        vault.unlock_with_kek(kek, settle=False)
 
     remote, remote_error = None, None
     try:
-        result = control.unlock_after_brake(
-            vault, control.pull_brake(vault, "cli"), None if kek is None else unlock
-        )
+        result = control.pull_brake(vault, "cli")
+        message = f"AI access is OFF (epoch {result.state.epoch})."
+        if result.stopped:
+            message += f" {result.stopped} running MCP server(s) stopped."
+        click.echo(message)  # at once, before anything that may wait
+        result = control.unlock_after_brake(vault, result, None if kek is None else unlock)
         if result.unanchored and not vault.is_unlocked and not terminate_remote and _interactive():
             # Review c02cc47 A1: only the unlocked vault signs the anchor; asked after the brake.
             result = control.unlock_after_brake(vault, result, lambda: _unlock_to_anchor(vault))
         try:
             if terminate_remote and not vault.is_unlocked:
-                _unlock_vault(vault)  # only after the brake: it never waits on a prompt
+                with oplock.patience(control.AFTER_BRAKE_WAIT):
+                    _unlock_vault(vault)  # only after the brake: it never waits on a prompt
             # Review c02cc47 R17-L: the AI's logins are ended before the anchor,
             # whose requests wait up to 30 s each on a slow sync server.
             # Review 10 A4: any unlocked vault ends them; the flag only asks for the password.
             remote = control.end_agent_logins(vault)
         except (oplock.VaultBusy, click.ClickException) as exc:
             remote_error = exc  # the switch is off; say so before the error
+        result = control.settle_after_brake(vault, result)
         result = control.anchor_after_brake(vault, result, None)
     finally:
         vault.lock()
         if kek is not None:
             kek[:] = b"\x00" * len(kek)
-    message = f"AI access is OFF (epoch {result.state.epoch})."
-    if result.stopped:
-        message += f" {result.stopped} running MCP server(s) stopped."
-    click.echo(message)
+    if not result.in_vault:
+        click.echo(
+            "Another program is writing the vault; the 'off' is kept next to it "
+            f"({ai_access.off_marker(vault.db.path)}) and every MCP server honours it. "
+            "The vault records it at its next unlock.",
+            err=True,
+        )
     if result.unanswered:
         click.echo(
             f"{result.unanswered} MCP server(s) did not answer; they close their "

@@ -103,7 +103,31 @@ def _slot(db_path: str | Path, kind: str) -> list:
         return _slots.setdefault(_key(db_path, kind), [threading.RLock(), 0, None, None])
 
 
+_patience = threading.local()
+
+
+@contextmanager
+def patience(seconds: float) -> Iterator[None]:
+    """R11-P0-5: every lock wait of this thread (the vault locks here, SQLite's
+    busy timeout of a connection VaultDB opens or brakes with) is at most
+    ``seconds``. The work after the AI brake waited minutes for another
+    program's write lock; it waits seconds now and gives up."""
+    outer = getattr(_patience, "seconds", None)
+    _patience.seconds = seconds if outer is None else min(outer, seconds)
+    try:
+        yield
+    finally:
+        _patience.seconds = outer
+
+
+def capped(timeout: float) -> float:
+    """``timeout``, or less inside patience()."""
+    limit = getattr(_patience, "seconds", None)
+    return timeout if limit is None else min(timeout, limit)
+
+
 def _enter(slot: list, path: Path, timeout: float) -> None:
+    timeout = capped(timeout)
     if not slot[0].acquire(timeout=timeout):
         raise VaultBusy(_BUSY)
     try:

@@ -8,7 +8,6 @@ seconds so a change from the CLI or a running broker shows up.
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import threading
 import time
@@ -46,6 +45,7 @@ class AIAccessSwitch(QObject):
         self._current_kek = current_kek
         self._parent = parent
         self.worker: Optional[threading.Thread] = None
+        self.brake_worker: Optional[threading.Thread] = None  # 'off' only (R11-P0-5)
         self.last_message = ""
         # R14-M3: an 'off' pulled while the window was locked could not be
         # anchored on the sync server; it is, once the window is unlocked.
@@ -65,6 +65,11 @@ class AIAccessSwitch(QObject):
         self._timer.start()
         self.refresh()
 
+    @property
+    def jobs(self) -> list[threading.Thread]:
+        """The jobs still running (the brake's and the other one)."""
+        return [w for w in (self.brake_worker, self.worker) if w is not None]
+
     def _vault_exists(self) -> bool:
         return (self._vault_path / "sezam.db").exists()
 
@@ -75,7 +80,7 @@ class AIAccessSwitch(QObject):
 
     def refresh(self) -> None:
         state = self.state()
-        busy = self.worker is not None and self.worker.is_alive()
+        busy = any(w is not None and w.is_alive() for w in (self.worker, self.brake_worker))
         if state is None:
             self.button.setText("AI access: -")
             self.button.setEnabled(False)
@@ -136,16 +141,11 @@ class AIAccessSwitch(QObject):
         def job():
             vault = Vault(self._vault_path)
             try:
-                # R17-N3: brake first; the unlock (audit at once, anchor) after it.
-                unlock = None if kek is None else (lambda: vault.unlock_with_kek(kek))
-                result = control.brake_then_unlock(vault, "gui", unlock)
-                # Review 10 A4: the unlocked window ends the AI's agent logins too.
-                try:
-                    logins = control.end_agent_logins(vault)
-                except Exception as exc:
-                    logger.warning("Ending the AI's SSH logins failed", exc_info=True)
-                    logins = (("SSH logins", f"not checked: {exc}"),)
-                return dataclasses.replace(result, agent_logins=logins)
+                # R17-N3: brake first; the unlock (no writes, R11-P0-5) after it.
+                # Review 10 A4: the unlocked window ends the AI's agent logins
+                # too, before the anchor (R11-P0-5), which may wait on the server.
+                unlock = None if kek is None else (lambda: vault.unlock_with_kek(kek, settle=False))
+                return control.brake_and_end_logins(vault, "gui", unlock)
             finally:
                 vault.lock()
                 if kek is not None:
@@ -175,7 +175,13 @@ class AIAccessSwitch(QObject):
         self._start("on", job)
 
     def _start(self, kind: str, job) -> None:
-        if self.worker is not None and self.worker.is_alive():
+        # R11-P0-5: the brake has a worker of its own; an anchor or 'on' still
+        # running (a slow sync server) left the button without an answer.
+        braking = kind == "off"
+        if braking:
+            if self.brake_worker is not None and self.brake_worker.is_alive():
+                return
+        elif self.worker is not None and self.worker.is_alive():
             return
 
         def run():
@@ -188,11 +194,18 @@ class AIAccessSwitch(QObject):
 
         self.button.setEnabled(False)
         self.tray_action.setEnabled(False)
-        self.worker = threading.Thread(target=run, name=f"sezam-ai-{kind}", daemon=True)
-        self.worker.start()
+        thread = threading.Thread(target=run, name=f"sezam-ai-{kind}", daemon=True)
+        if braking:
+            self.brake_worker = thread
+        else:
+            self.worker = thread
+        thread.start()
 
     def _on_finished(self, kind: str, result, error) -> None:
-        self.worker = None
+        if kind == "off":
+            self.brake_worker = None
+        else:
+            self.worker = None
         if kind == "anchor":
             if error is not None:
                 logger.warning("Anchoring the AI 'off' on the sync server failed", exc_info=error)

@@ -66,7 +66,7 @@ def test_the_unlocked_window_ends_the_agent_logins(vault, monkeypatch):  # noqa:
     switch = AIAccessSwitch(path, lambda: kek, parent)
     try:
         switch.turn_off()
-        switch.worker.join(10)
+        switch.brake_worker.join(10)
         app.processEvents()
     finally:
         parent.deleteLater()

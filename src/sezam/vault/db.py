@@ -58,11 +58,17 @@ _ORDERED_TABLES = ("outbox", "vault_meta")
 BRAKE_KEYS = frozenset({
     "ai_access_enabled", "ai_access_epoch", "ai_access_mac", "ai_access_audit_pending",
 })
-# SQLite write-lock wait of an ordinary statement, and of the kill switch: a
-# writer of another process holding its transaction past 5 s (a pull applying
-# under load) failed 'sezam ai off' with 'database is locked' (R16-N7).
+# SQLite write-lock wait of an ordinary statement, and of the kill switch's
+# rows. R11-P0-5: the 'off' itself is the marker file next to the vault
+# (ai_access.mark_off), so the rows wait no longer than other statements (60 s
+# here kept 'sezam ai off' silent for a minute behind another program's
+# transaction) and follow later when they cannot be written now.
 BUSY_TIMEOUT_MS = 5000
-BRAKE_BUSY_TIMEOUT_MS = 60000
+BRAKE_BUSY_TIMEOUT_MS = 5000
+
+
+def _busy_ms(ms: int) -> int:
+    return int(oplock.capped(ms / 1000) * 1000)
 
 
 def _order_triggers_sql() -> str:
@@ -214,7 +220,7 @@ class VaultDB:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._restrict_permissions()
             self._conn.execute("PRAGMA foreign_keys=ON")
-            self._conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+            self._conn.execute(f"PRAGMA busy_timeout={_busy_ms(BUSY_TIMEOUT_MS)}")
             self._conn.executescript(SYNC_CONFLICTS_SQL)
             if self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'"
@@ -421,20 +427,20 @@ class VaultDB:
         """The AI kill switch writes BRAKE_KEYS in this thread without the
         vault lock, so 'sezam ai off' never waits for a sync; nothing else.
 
-        R16-N7: it waits for SQLite's write lock up to BRAKE_BUSY_TIMEOUT_MS,
-        not the 5 s of other statements. The guard is held throughout, so no
-        other thread's statement runs with the longer wait."""
+        It waits for SQLite's write lock up to BRAKE_BUSY_TIMEOUT_MS (less
+        inside oplock.patience). The guard is held throughout, so no other
+        thread's statement runs with its wait."""
         with self._guard:
             depth = getattr(self._local, "brake", 0)
             self._local.brake = depth + 1
             if depth == 0:
-                self._conn.execute(f"PRAGMA busy_timeout={BRAKE_BUSY_TIMEOUT_MS}")
+                self._conn.execute(f"PRAGMA busy_timeout={_busy_ms(BRAKE_BUSY_TIMEOUT_MS)}")
             try:
                 yield
             finally:
                 self._local.brake = depth
                 if depth == 0 and self._conn is not None:
-                    self._conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+                    self._conn.execute(f"PRAGMA busy_timeout={_busy_ms(BUSY_TIMEOUT_MS)}")
 
     def in_own_transaction(self) -> bool:
         """This thread has a transaction open (it keeps the write lock to its end)."""

@@ -66,11 +66,11 @@ def window(qapp, vault, tmp_path, monkeypatch):
 def _settle(window, seconds=5.0):
     switch = window._ai_switch
     deadline = time.monotonic() + seconds
-    while switch.worker is not None and time.monotonic() < deadline:
-        switch.worker.join(0.05)
+    while switch.jobs and time.monotonic() < deadline:
+        switch.jobs[0].join(0.05)
         QCoreApplication.processEvents()
     QCoreApplication.processEvents()
-    assert switch.worker is None, "AI switch job did not finish"
+    assert not switch.jobs, "AI switch job did not finish"
 
 
 def _state(tmp_path):

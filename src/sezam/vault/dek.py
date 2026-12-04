@@ -645,8 +645,9 @@ class DEKManager:
         finally:
             raw[:] = b"\x00" * len(raw)
 
-    def classify_legacy_foreign_deks(self) -> None:
-        """Upgrade old sync databases that predate explicit foreign-DEK metadata."""
+    def classify_legacy_foreign_deks(self, store: bool = True) -> None:
+        """Upgrade old sync databases that predate explicit foreign-DEK metadata.
+        ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
         if self._db.get_meta("foreign_dek_ids") is not None:
             return
 
@@ -657,13 +658,17 @@ class DEKManager:
                 continue
             if not self.can_unwrap(row["id"], row["encrypted_dek"], row["version"]):
                 foreign_dek_ids.add(row["id"])
-        self._db.set_meta_json("foreign_dek_ids", sorted(foreign_dek_ids))
+        if store:
+            self._db.set_meta_json("foreign_dek_ids", sorted(foreign_dek_ids))
+        else:
+            self._unstored_foreign_dek_ids = foreign_dek_ids
 
     def unlock_all_deks(self) -> None:
         """Unlock every locally owned DEK; foreign personal wraps stay opaque."""
         from .team_log_local import team_key_ids
 
-        foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
+        stored = self._db.get_meta_json("foreign_dek_ids")
+        foreign_dek_ids = set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
         team_keys = team_key_ids(self._db)
         rows = self._db.fetchall("SELECT id FROM deks")
         for row in rows:

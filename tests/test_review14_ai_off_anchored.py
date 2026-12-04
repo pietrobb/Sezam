@@ -127,11 +127,11 @@ def test_the_gui_anchors_a_locked_window_brake_once_it_is_unlocked(laptop, monke
 
     def settle():
         deadline = time.monotonic() + 15
-        while switch.worker is not None and time.monotonic() < deadline:
-            switch.worker.join(0.05)
+        while switch.jobs and time.monotonic() < deadline:
+            switch.jobs[0].join(0.05)
             QCoreApplication.processEvents()
         QCoreApplication.processEvents()
-        assert switch.worker is None
+        assert not switch.jobs
 
     try:
         switch.turn_off()
