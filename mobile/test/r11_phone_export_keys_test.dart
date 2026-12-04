@@ -96,6 +96,10 @@ void main() {
           await sync.sync();
         }
 
+        // The file stands alone: a phone that kept no key for it (a reinstall
+        // of the same account) reads it with the keys it carries.
+        await DatabaseService().deleteSetting(VaultService.unsentKeysSetting);
+        await vault.reloadData();
         final bytes = await File(path!).readAsBytes();
         final result = await vault.reapplyUnsentChanges(
           parseUnsentExport(bytes),
