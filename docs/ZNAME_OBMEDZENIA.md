@@ -67,6 +67,11 @@ Známe pády hĺbkového testu v tejto oblasti:
 | ručný beh 47009352588 (32ffff8), TeamLogMachine | Zariadenie po obnove servera zo zálohy hlási „The server went back…“ a nič nepošle, kým sa nespustí `sezam pull --full-resync`. Toto je zamýšľané správanie, test však čakal automatické ustálenie. |
 | lokálny gate (seed 66), SecondAdminMachine | Server stratil denník, obnovil sa bez posledného re-key priečinka. Po plnom resyncu web nemôže vytvoriť položku v tom priečinku („sealed with another folder's team key“). |
 | uložené programy/seedy vyradené z push behu v #528 (R18 #518 3f75395: „m7 rejoin write_acl denied…“, „m6 sync raises Invalid audit signature…“; R19 #523 46984167524; programy `r18-0-folder-key-moved-retry`, `r19-phone-resync-own-key`, `r19-phone-rejoin-lost-folder`), SecondAdminMachine/TeamLogMachine | Strata databázy servera alebo obnova zo zálohy, reseed, rejoin a k tomu odovzdanie admin roly alebo čakajúci re-key priečinka. Po plnom resyncu podľa pravidla (b) chýba priečinok, ktorý napísalo iné zariadenie („written on A is gone everywhere“), člen nemá obálku k zdieľanému priečinku, alebo web odmietne premenovanie („folder waits for a re-key“). Dáta sú v uloženej kópii; zdieľanie a re-key admin urobí znova (krok 4). |
+| nočný beh 47257938954 (de4a889), SecondAdminMachine, blob `AXicjVDLCsJADEyKBUUvalV6…` | Dve straty databázy servera, dva reseedy z rôznych zariadení, rejoin, strata tímového denníka a falšovanie záznamov členom. Desktop člena m6 potom nepošle tri položky („sealed with a key this push may not add“). |
+| nočný beh 47257938954 (de4a889), TeamLogMachine, blob `AXiclZDdSoJREEX39jPRUEJE…` | Dve straty databázy servera a reseedy z rôznych zariadení, medzi nimi prevzatie rotovaných kľúčov a zmazanie zdieľaného priečinka. Člen m6 nemá živú obálku k zdieľanému priečinku; admin ho zdieľa znova (krok 4). |
+| review 11, SecondAdminMachine seed 424243 (2 bloby) | Strata tímového denníka a obnova zo zálohy počas odovzdávania admin roly cez dvoch členov, k tomu server, ktorý podpisuje objekty uniknutým (retired) kľúčom. Člen m7 príde o obálku zdieľaného priečinka, alebo sa sync neustáli (zmena čaká ako `held_for_retired_key`). |
+| review 11, SecondAdminMachine seed 31415 | Rotácia identity, AI „off“ offline, odovzdanie roly členovi so starým kľúčom admina a konflikt „keep server“ po podpise uniknutým kľúčom. Člen m6 nemá obálky priečinka („Dropped the pending re-key for member None“). |
+| review 11, TeamLogMachine seed 20261204 (a SyncMachine 11041204) | Server podpíše starú verziu uniknutým (retired) kľúčom a zmena čaká ako `held_for_retired_key`; po plnom resyncu sa stratí bez konfliktu. Rieši R11-P1-5 (cesta von z `held_for_retired_key`). Blob 11041204 sa lokálne neprejaví ani na de4a889. |
 | `test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant` (R16-Z SM24a), SecondAdminMachine | Zdieľaný priečinok zmaže iné zariadenie a GC jeho tombstone zozbiera; zariadenie, ktoré ho medzitým premenovalo, ho po plnom resyncu podľa (b) nevráti. Tímový denník ho však stále vedie: keď druhý admin potom odoberie člena, ktorý ho mal, re-key nemá čo prekľúčovať a odovzdanie roly admina hlási „1 team folder(s) wait for a re-key“. Do RC1 to blokovalo len automatické vrátenie priečinka. |
 
 ## Súbežná rotácia identity na dvoch zariadeniach jedného účtu
@@ -75,9 +80,19 @@ Známe pády hĺbkového testu v tejto oblasti:
 |---|---|
 | ručný beh 47009352588 (32ffff8), SecondAdminMachine | Zariadenie A rotuje identitu, odpoveď sa stratí. Zariadenie B prevezme kľúče a pošle zmeny. Ďalší push z A skončí chybou 409 „Atomic batch conflict“. |
 | ručný beh 47009352588 (32ffff8), SecondAdminMachine | Po rotácii na inom zariadení B nevypne AI („Local key epoch is stale“), kým sa neprihlási aktuálnym heslom. Hláška vedie k riešeniu. |
+| review 11, TeamLogMachine seed 777001 (a SyncMachine 515151) | To isté: „off“ sa neukotví na serveri, kým zariadenie neprevezme kľúče rotované inde. Lokálne „off“ platí hneď (R11-P0-5). Blob 515151 sa lokálne neprejaví ani na de4a889. |
 
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom
   priečinku. Server zmenu odmietal a nikdy neodišla
   (`tests/test_rc1_member_edits_admin_item.py`).
+
+## Opravené z nočného behu 47257938954 (review 11)
+
+- „A nevie dešifrovať“ (SecondAdminMachine): zariadenie prevzalo rotovanú
+  identitu uprostred pullu. Model po prevzatí nepullol, `sezam pull` to robí.
+  Po pulle zariadenie číta (`tests/property_seeds.txt`, R11-P0-6).
+- Zmena z webu stratená bez konfliktu (TeamLogMachine, stateful-phone): na
+  de4a889 červené, opravené pravidlom (b) v R11-P0-1 a P0-4
+  (`test_sync_state_machine_phone_keeps_the_web_change`).

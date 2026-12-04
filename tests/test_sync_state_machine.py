@@ -2891,6 +2891,7 @@ class SyncMachine(RuleBasedStateMachine):
         keys = lambda: (meta.get_meta("kek_dek_id"), meta.get_meta("argon2_salt"),  # noqa: E731
                         meta.get_meta("argon2_params"))
         before = keys()
+        held_pk = bytes(dev.vault.keypair.encryption_pk)
         epoch = int(meta.get_meta("key_epoch") or 0)
         self.honest_scopes: dict[str, str | None] = {}
         self.revived = None
@@ -2985,6 +2986,14 @@ class SyncMachine(RuleBasedStateMachine):
             assert bound is None or bound["dek_id"] == folder_dek, (
                 f"{device}: the lie {lie} bound folder {folder} to {bound['dek_id']}, not its key {folder_dek}\n"
                 + self._trace())
+        if took_over and bytes(dev.vault.keypair.encryption_pk) != held_pk:
+            # R11-P0-6 (nightly 47257938954, SecondAdminMachine): the pull the
+            # lie rode on stopped at the key epoch, before the envelopes sealed
+            # again to the identity taken over. 'sezam pull' pulls again once it
+            # took the keys over (as _take_over_account_keys does).
+            coverage_event("a takeover inside a lying pull pulls the envelopes sealed again")
+            self.takeover_unpulled.add(device)
+            self._pull(device)
         self._observe(device)
 
     @rule(data=st.data(), trigger=st.sampled_from(["check_token", "gone"]), old_wraps=st.booleans())
@@ -7551,6 +7560,28 @@ def test_sync_state_machine_phone_reads_through_own_archive(loopback_server):
     _PhoneSignsInWithTheWeb.server = loopback_server
     property_seeds.replay_machine(
         _PhoneSignsInWithTheWeb,
+        seed,
+        settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
+    )
+
+
+def test_sync_state_machine_phone_keeps_the_web_change(loopback_server, monkeypatch):
+    """R11-P0-6 (nightly stateful-phone 47257938954 on de4a889, TeamLogMachine):
+    the web user's change was lost without a conflict (red on de4a889; R11-P0-1
+    and P0-4 keep what the server lacks or has older before the server's state
+    is taken). The phone's rules are on, so the blob lives here, not in
+    property_seeds.txt, whose replay runs with the phone off."""
+    _phone_or_skip()
+    monkeypatch.setattr(sys.modules[__name__], "PHONE", True)
+    TeamLogMachine.server = loopback_server
+    seed = property_seeds.Seed(
+        "test_sync_state_machine.py", "TeamLogMachine", "6.170.15",
+        "AXicbZHrSgNRDIQz3XpXtEUQsSD2j3hBtNSKIq0fKPgGvv+bmEvXZbHsOSEnk0wmWeMHxBZ7zMyUX5wyeVVeBteAPP0UM/a54Frc9kq7"
+        "yl5h4Yy4w7ylov5e7AaBI345sAg+Gvny+HEinnUo3pm3dPqnr+uyluGlNyTdi3X9VjyxDMfPQFwlkH3dTngQ3232wNjmmcYzx1bvhRiK"
+        "qYU/C4xRDrlh8rC+lmRqapy5lZ438SHnPtpYyzRyPlOIKDHebulNGXYkufavCK4C3uHMasIJl5yI81qE2j/WX9Xfxnh1uibk6RdwBSko",
+        "web change lost without a conflict", 0)
+    property_seeds.replay_machine(
+        TeamLogMachine,
         seed,
         settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
     )

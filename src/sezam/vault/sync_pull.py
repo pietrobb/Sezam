@@ -111,25 +111,27 @@ class PullMixin:
                 if row["id"] not in served
             ]
 
+        def drop(table: str, ids: list[str]) -> None:
+            for obj_id in ids:
+                if table == "entries":
+                    self._db.execute("DELETE FROM entry_history WHERE entry_id = ?", (obj_id,))
+                self._db.execute(f"DELETE FROM {table} WHERE id = ?", (obj_id,))
+                self._db.execute("DELETE FROM object_server_seq WHERE object_id = ?", (obj_id,))
+                self._db.execute("DELETE FROM object_server_time WHERE object_id = ?", (obj_id,))
+
         gone = collected("entries")
-        while True:
-            nodes = collected(
-                "nodes",
-                " AND NOT EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = t.id)"
-                " AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.node_id = t.id)",
-            )
-            for table, ids in (("entries", gone), ("nodes", nodes)):
-                for obj_id in ids:
-                    if table == "entries":
-                        self._db.execute("DELETE FROM entry_history WHERE entry_id = ?", (obj_id,))
-                    self._db.execute(f"DELETE FROM {table} WHERE id = ?", (obj_id,))
-                    self._db.execute("DELETE FROM object_server_seq WHERE object_id = ?", (obj_id,))
-                    self._db.execute("DELETE FROM object_server_time WHERE object_id = ?", (obj_id,))
-            if gone:
-                logger.info("Dropped %d item(s) deleted while this device was away", len(gone))
-            gone = []
-            if not nodes:
-                return
+        drop("entries", gone)
+        if gone:
+            logger.info("Dropped %d item(s) deleted while this device was away", len(gone))
+        # A folder goes once nothing is left in it: after its items, then its
+        # emptied subfolders (R11-P0-6: the folders were asked for before
+        # their items went and stayed).
+        while nodes := collected(
+            "nodes",
+            " AND NOT EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = t.id)"
+            " AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.node_id = t.id)",
+        ):
+            drop("nodes", nodes)
 
     # ── Pull ──
 
