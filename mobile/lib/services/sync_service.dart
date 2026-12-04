@@ -1059,6 +1059,12 @@ class SyncService {
 
   Future<PushResult> _push() async {
     _ensureAuthenticated();
+    if (await _db.getSetting(serverRollbackSetting) != null) {
+      // R11-P0-4 (review 11 of de4a8891): a phone that saw the server go back
+      // pushed on as if nothing happened. The pull first: one that matches
+      // this phone's checkpoint clears the flag, else it throws.
+      await _pull(fullResync: false);
+    }
     // INV-7: a log refused at unlock holds back the team's rows only, each
     // reported with the refusal (its cause and way out); the personal tree's go.
     final refused = _vault.userId == null ? null : _vault.teamLogRefusal;
@@ -1899,14 +1905,9 @@ class SyncService {
     // Review d150605 #5: once the server went back behind the checkpoint,
     // what it commits again reuses sequence numbers this device has passed;
     // a delta pull would skip it even after the head moves on.
+    // R11-P0-4 (review 11 of de4a8891): the flag no longer stops the pull
+    // before it asks; a reply that matches the checkpoint clears it.
     final rollbackHead = await _db.getSetting(serverRollbackSetting);
-    if (!fullResync && rollbackHead != null) {
-      throw FullResyncRequiredException(
-        'The server went back to commit_seq $rollbackHead, below this '
-        "device's checkpoint $lastSeq (restored from a backup?); a full "
-        'resync is required',
-      );
-    }
     if (!fullResync &&
         await _db.getSetting(forgottenLogResyncSetting) != null) {
       throw const FullResyncRequiredException(
@@ -1930,21 +1931,52 @@ class SyncService {
     _checkResponse(response, 'pull');
 
     var data = jsonDecode(response.body) as Map<String, dynamic>;
-    final head = data['head_commit_seq'];
     // May the reply be applied: the shared sync core decides
     // (core/src/gate.rs), as on the desktop and the web. A full resync is
     // applied anyway; the answer tells it whether the server went back.
-    final gate =
-        (syncCore('gate', {
-              'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
-              'reply': {
-                'gone': false, // a 410 threw FullResyncRequiredException above
-                'head_commit_seq': head is int ? head : null,
-                'check_token': data['check_token'],
-              },
-              'rollback_pending': rollbackHead != null,
-            })
-            as Map<String, Object?>)['gate'];
+    Object? gateOf(Map<String, dynamic> reply, bool recheck) {
+      final head = reply['head_commit_seq'];
+      return (syncCore('gate', {
+            'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
+            'reply': {
+              'gone': false, // a 410 threw FullResyncRequiredException above
+              'head_commit_seq': head is int ? head : null,
+              'check_token': reply['check_token'],
+            },
+            'rollback_pending': !fullResync && rollbackHead != null,
+            'recheck': recheck,
+          })
+          as Map<String, Object?>)['gate'];
+    }
+
+    var gate = gateOf(data, false);
+    if (gate == 'recheck') {
+      // R11-P0-4: one unsigned reply does not make the server one that went
+      // back; the same request is asked again.
+      response = await _http.get(
+        Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
+        headers: _authHeaders(),
+      );
+      if (response.statusCode == 410) {
+        throw const FullResyncRequiredException(
+          'Server compacted past the authenticated checkpoint; explicit full resync is required',
+        );
+      }
+      _checkResponse(response, 'pull');
+      data = jsonDecode(response.body) as Map<String, dynamic>;
+      gate = gateOf(data, true);
+    }
+    final head = data['head_commit_seq'];
+    if (!fullResync && gate == 'apply' && rollbackHead != null) {
+      await _db.deleteSetting(serverRollbackSetting);
+    }
+    if (!fullResync && gate == 'rollback_pending') {
+      throw FullResyncRequiredException(
+        'The server went back to commit_seq $rollbackHead, below this '
+        "device's checkpoint $lastSeq (restored from a backup?); a full "
+        'resync is required',
+      );
+    }
     if (!fullResync && gate == 'head_behind') {
       await _db.setSetting(serverRollbackSetting, head.toString());
       throw FullResyncRequiredException(

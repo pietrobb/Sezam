@@ -572,8 +572,9 @@ def pending_states(vault: "Vault") -> list[PendingState]:
         # 'status' said nothing was waiting.
         states.append(PendingState(
             "server_rollback",
-            "The server went back to an older state (restored from a backup?): this "
-            "device neither pulls nor pushes until a full resync.",
+            "The server went back to an older state (restored from a backup, or an "
+            "attack): this device neither pulls nor pushes until a pull finds the "
+            "commit it last saw on the server again ('sezam pull' asks), or a full resync.",
             FULL_RESYNC_HINT,
             None,
         ))
@@ -835,4 +836,15 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "'sezam push' sends them.",
                 None,
             ))
+    if any(state.key == "server_rollback" for state in states):
+        # R11-P0-4 (review 11 of de4a8891): with the server gone back 'status'
+        # still said 'sezam push' sends them; no push goes out until then.
+        states = [
+            state if state.key == "server_rollback" or "sezam push" not in state.resolve
+            else PendingState(
+                state.key, state.summary,
+                "Not while the server went back (see above): " + state.resolve, state.drop,
+            )
+            for state in states
+        ]
     return states

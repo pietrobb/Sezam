@@ -309,6 +309,7 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
   name, [...rows.entries()].map(([key, value]) => ({ [keyPaths[name]]: key, __json: pack(value) })),
 ]));
 
+let sessionPassword = null;
 async function runCommand(step) {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;
@@ -325,6 +326,10 @@ async function runCommand(step) {
   const failure = step.fail ? { ...step.fail } : null;
   failNext = failure;
   confirmAnswer = !!step.confirm;
+  // The password dialog (R11-P0-4): a confirming user types the account's
+  // password, the one this step signs in with or the last sign-in's.
+  if (step.action === 'login' && step.password) sessionPassword = step.password;
+  passwordAnswer = !step.confirm ? null : step.takeover_password ?? sessionPassword;
   let error;
   let timer;
   try {
@@ -341,6 +346,7 @@ async function runCommand(step) {
   }
   failNext = null;
   confirmAnswer = false;
+  passwordAnswer = null;
   const view = pageView();
   view.set_aside = await setAside();
   reply({

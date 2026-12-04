@@ -492,6 +492,16 @@ def _server_register_and_upload(
         _poll_for_approval(server_url, vault, password)
 
 
+FULL_RESYNC_WARNING = (
+    "WARNING: Full resync replaces the local vault snapshot with the server's. "
+    "A server that went back may be a replica restored from an old backup - or an "
+    "attack: whoever controls the server can show an older state to undo a change "
+    "made since (a removed member, a new key). Continue only if you know why the "
+    "server went back. An encrypted copy of this vault is saved to a file first "
+    "(--export-dirty PATH chooses where; 'sezam restore PATH' opens it)."
+)
+
+
 def _echo_pull_warnings(result: dict) -> None:
     from .vault.sync_client import pull_warnings
 
@@ -2965,7 +2975,7 @@ def push(server: Optional[str]):
                     err=True,
                 )
                 vault.lock()
-                return
+                sys.exit(1)
             click.echo(
                 "The server refuses this device's password change. Way out: "
                 f"{key_reset_way_out(vault.db, vault.db.get_meta('user_id'))}; "
@@ -2973,7 +2983,12 @@ def push(server: Optional[str]):
                 "(needs the password the server has now).",
                 err=True,
             )
+        vault.lock()
+        sys.exit(1)
     vault.lock()
+    if result.get("rollback_warning"):
+        # R11-P0-4 (review 11 of de4a8891): nothing went out; a script saw 0.
+        sys.exit(1)
 
 
 def _check_org_recovery_registration(vault: Vault) -> None:
@@ -3213,11 +3228,7 @@ def pull(
             if blocker:
                 raise RuntimeError(blocker)
             dirty_count = client.dirty_object_count()
-            click.echo(
-                "WARNING: Full resync replaces the local vault snapshot with the "
-                "server's. An encrypted copy of this vault is saved to a file first "
-                "(--export-dirty PATH chooses where; 'sezam restore PATH' opens it)."
-            )
+            click.echo(FULL_RESYNC_WARNING)
             if dirty_count:
                 click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
             confirmed = yes or click.confirm("Continue with full resync?", default=False)
@@ -3225,6 +3236,12 @@ def pull(
                 click.echo("Full resync cancelled.")
                 vault.lock()
                 return
+            # R11-P0-4 (review 11 of de4a8891): a yes alone (or --yes from a
+            # script an agent runs in an unlocked session) is no confirmation.
+            if not vault.verify_password(_get_password("Master password to confirm the full resync: ")):
+                click.echo("Wrong password; full resync cancelled.", err=True)
+                vault.lock()
+                sys.exit(1)
 
         adopted = False
         while True:
@@ -3271,7 +3288,12 @@ def pull(
             )
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)
+        vault.lock()
+        sys.exit(1)
     vault.lock()
+    if result.get("rollback_warning"):
+        # R11-P0-4: the pull was refused; a script saw 0.
+        sys.exit(1)
 
 
 # ── Share commands ──

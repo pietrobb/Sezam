@@ -47,6 +47,9 @@ class Net extends http.BaseClient {
   String? refusePath;
   int refuseStatus = 401;
 
+  /// The next GET to this path answers with these fields over the server's.
+  ({String path, Map<String, Object?> fields})? patchGet;
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     paths.add(request.url.path);
@@ -69,6 +72,22 @@ class Net extends http.BaseClient {
     _inFlight++;
     try {
       final response = await _inner.send(request);
+      final patch = patchGet;
+      if (patch != null &&
+          request.method == 'GET' &&
+          request.url.path == patch.path &&
+          response.statusCode == 200) {
+        // The server's reply with [patch.fields] over it (an unsigned field lies).
+        patchGet = null;
+        final body =
+            jsonDecode(await response.stream.bytesToString())
+                as Map<String, dynamic>;
+        return http.StreamedResponse(
+          Stream.value(utf8.encode(jsonEncode({...body, ...patch.fields}))),
+          200,
+          headers: response.headers,
+        );
+      }
       if (dropResponsePath != null &&
           request.method == 'POST' &&
           request.url.path == dropResponsePath) {

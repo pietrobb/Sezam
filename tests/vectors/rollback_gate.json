@@ -1,0 +1,103 @@
+{
+  "about": "R11-P0-4 (review 11 of de4a8891): may a pull reply be applied, and when has the server gone back. One reply is not enough: a reply that shows a rollback is fetched again (recheck) and only a second one that shows it too sets the device's flag. A later reply consistent with the checkpoint's anchor clears the flag (apply). Input: checkpoint, reply, rollback_pending, recheck (this reply is the fresh fetch after one that showed a rollback). Expect: the core's gate.",
+  "cases": [
+    {
+      "name": "a matching reply is applied",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": "t9"},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "apply"}
+    },
+    {
+      "name": "a first pull has nothing to compare",
+      "checkpoint": {"seq": 0},
+      "reply": {"gone": false, "head_commit_seq": 3},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "apply"}
+    },
+    {
+      "name": "one reply with a lower head is fetched again",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t9"},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "recheck"}
+    },
+    {
+      "name": "the fresh fetch with a lower head too is a restore",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t9"},
+      "rollback_pending": false, "recheck": true,
+      "expect": {"gate": "head_behind", "head": 4, "checkpoint": 9}
+    },
+    {
+      "name": "one reply with another token is fetched again",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": "other"},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "recheck"}
+    },
+    {
+      "name": "the fresh fetch with another token too is a restore",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": "other"},
+      "rollback_pending": false, "recheck": true,
+      "expect": {"gate": "reissued"}
+    },
+    {
+      "name": "a missing token on the fresh fetch is a restore",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12},
+      "rollback_pending": false, "recheck": true,
+      "expect": {"gate": "reissued"}
+    },
+    {
+      "name": "a fresh fetch that matches is applied",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": "t9"},
+      "rollback_pending": false, "recheck": true,
+      "expect": {"gate": "apply"}
+    },
+    {
+      "name": "a later consistent reply clears a pending rollback",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": "t9"},
+      "rollback_pending": true, "recheck": false,
+      "expect": {"gate": "apply"}
+    },
+    {
+      "name": "a pending rollback without an anchor keeps blocking",
+      "checkpoint": {"seq": 9},
+      "reply": {"gone": false, "head_commit_seq": 12},
+      "rollback_pending": true, "recheck": false,
+      "expect": {"gate": "rollback_pending"}
+    },
+    {
+      "name": "a pending rollback with an empty anchor keeps blocking",
+      "checkpoint": {"seq": 9, "anchor_token": ""},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": ""},
+      "rollback_pending": true, "recheck": false,
+      "expect": {"gate": "rollback_pending"}
+    },
+    {
+      "name": "a pending rollback still shown needs no second fetch",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 12, "check_token": "other"},
+      "rollback_pending": true, "recheck": false,
+      "expect": {"gate": "reissued"}
+    },
+    {
+      "name": "a pending rollback with the head still behind",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t9"},
+      "rollback_pending": true, "recheck": false,
+      "expect": {"gate": "head_behind", "head": 4, "checkpoint": 9}
+    },
+    {
+      "name": "a compacted cursor needs a full pull",
+      "checkpoint": {"seq": 5, "anchor_token": "t5"},
+      "reply": {"gone": true},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "full_resync_required"}
+    }
+  ]
+}

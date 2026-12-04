@@ -71,7 +71,11 @@ function makeElement(id) {
     style: {}, dataset: {}, children: [], childNodes: [], files: undefined,
     classList: {
       add: (...c) => c.forEach(x => classes.add(x)),
-      remove: (...c) => c.forEach(x => classes.delete(x)),
+      remove: (...c) => {
+        c.forEach(x => classes.delete(x));
+        // The user answers the password dialog (R11-P0-4) once it shows.
+        if (id === 'password-confirm-modal' && c.includes('hidden')) later(answerPasswordDialog);
+      },
       contains: c => classes.has(c),
       toggle: (c, force) => {
         const on = force === undefined ? !classes.has(c) : !!force;
@@ -114,6 +118,13 @@ let failNext = null;
 // What the user answers to window.confirm.
 let confirmAnswer = false;
 const confirms = [];
+// What the user types into the password dialog; null cancels it.
+let passwordAnswer = null;
+function answerPasswordDialog() {
+  if (passwordAnswer === null) { elements['password-confirm-cancel'].onclick(); return; }
+  elements['password-confirm-input'].value = passwordAnswer;
+  elements['password-confirm-form'].onsubmit({ preventDefault() {} });
+}
 const context = {
   console, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, BigInt, Promise, AbortSignal,
   WebAssembly, URL, URLSearchParams, Buffer, crypto: webcrypto, clearTimeout,
@@ -158,8 +169,14 @@ const context = {
       if (failure.mode === 'before') throw new Error('network down (injected)');
       // 'status': the server answers failure.status without handling it.
       if (failure.mode === 'status') {
-        return new Response(JSON.stringify({ detail: 'injected' }),
+        return new Response(JSON.stringify({ detail: failure.detail || 'injected' }),
           { status: failure.status, headers: { 'Content-Type': 'application/json' } });
+      }
+      // 'patch': the server's reply with failure.patch over it (an unsigned field lies).
+      if (failure.mode === 'patch') {
+        const real = await (await fetch(url, options)).json();
+        return new Response(JSON.stringify({ ...real, ...failure.patch }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
       failure.reply = await (await fetch(url, options)).json().catch(() => null);
       throw new Error('reply lost (injected)');

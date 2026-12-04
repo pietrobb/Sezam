@@ -50,6 +50,8 @@ struct GateIn {
     reply: ReplyHead,
     /// Always named (review c78fd19): left out, a pending rollback passed.
     rollback_pending: bool,
+    /// R11-P0-4: always named, as the flag: left out, one reply set it.
+    recheck: bool,
 }
 
 #[derive(Deserialize)]
@@ -147,7 +149,12 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
         "version" => json!(crate::VERSION),
         "gate" => {
             let i: GateIn = parse(input)?;
-            json!(gate::gate(&i.checkpoint, &i.reply, i.rollback_pending))
+            json!(gate::gate(
+                &i.checkpoint,
+                &i.reply,
+                i.rollback_pending,
+                i.recheck
+            ))
         }
         "next_cursor" => {
             let i: CursorIn = parse(input)?;
@@ -270,14 +277,14 @@ mod tests {
         assert_eq!(
             ok(
                 "gate",
-                json!({"checkpoint": {"seq": 9, "anchor_token": "t"}, "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t"}, "rollback_pending": false})
+                json!({"checkpoint": {"seq": 9, "anchor_token": "t"}, "reply": {"gone": false, "head_commit_seq": 4, "check_token": "t"}, "rollback_pending": false, "recheck": true})
             ),
             json!({"gate": "head_behind", "head": 4, "checkpoint": 9})
         );
         assert_eq!(
             ok(
                 "gate",
-                json!({"checkpoint": {"seq": 1}, "reply": {"gone": true}, "rollback_pending": false})
+                json!({"checkpoint": {"seq": 1}, "reply": {"gone": true}, "rollback_pending": false, "recheck": false})
             ),
             json!({"gate": "full_resync_required"})
         );
@@ -387,7 +394,7 @@ mod tests {
         assert!(error.contains("unknown field"), "{error}");
         let error = refused(
             "gate",
-            json!({"checkpoint": {"seq": 1}, "reply": {"gone": false}, "rollback_pending": false, "rollback": true}),
+            json!({"checkpoint": {"seq": 1}, "reply": {"gone": false}, "rollback_pending": false, "recheck": false, "rollback": true}),
         );
         assert!(error.contains("unknown field"), "{error}");
     }
@@ -398,7 +405,11 @@ mod tests {
         for (op, input) in [
             (
                 "gate",
-                json!({"checkpoint": {"seq": 1}, "reply": {}, "rollback_pending": false}),
+                json!({"checkpoint": {"seq": 1}, "reply": {}, "rollback_pending": false, "recheck": false}),
+            ),
+            (
+                "gate",
+                json!({"checkpoint": {"seq": 1}, "reply": {"gone": false}, "rollback_pending": false}),
             ),
             (
                 "gate",

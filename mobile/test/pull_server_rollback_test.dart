@@ -72,11 +72,12 @@ void main() {
     );
 
     // Another device pushed past the old checkpoint: still a full resync,
-    // and no delta is fetched that would skip the reused numbers.
+    // and no delta is applied that would skip the reused numbers. R11-P0-4:
+    // one fetch asks whether the server holds the checkpoint again.
     head = 14;
     final before = requests;
     await expectLater(sync.pull(), throwsA(isA<FullResyncRequiredException>()));
-    expect(requests, before);
+    expect(requests, before + 1);
     expect(await DatabaseService().getLastCommitSeq(), 10);
   });
 }

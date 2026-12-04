@@ -160,29 +160,49 @@ class PullMixin:
         last_seq = int(self._db.get_meta("last_known_commit_seq") or "0")
         anchor = self._commit_anchor()
 
-        try:
-            resp = self._fetch_pull_pages(last_seq, check=anchor)
-        except RuntimeError as e:
-            if server_error(e, 410):
-                raise RuntimeError(
-                    "Server compacted past the local checkpoint; explicit full resync "
-                    "with dirty-data warning and confirmation is required"
-                ) from e
-            raise
+        def fetch() -> dict:
+            try:
+                return self._fetch_pull_pages(last_seq, check=anchor)
+            except RuntimeError as e:
+                if server_error(e, 410):
+                    raise RuntimeError(
+                        "Server compacted past the local checkpoint; explicit full resync "
+                        "with dirty-data warning and confirmation is required"
+                    ) from e
+                raise
 
+        resp = fetch()
         rollback_head = self._db.get_meta(SERVER_ROLLBACK_META)
+
+        def gate(resp: dict, recheck: bool) -> str:
+            head = resp.get("head_commit_seq")
+            return sync_core.call(
+                "gate",
+                checkpoint={"seq": last_seq, "anchor_token": anchor[1]},
+                reply={
+                    "gone": False,  # a 410 ended above
+                    "head_commit_seq": head if isinstance(head, int) else None,
+                    "check_token": resp.get("check_token"),
+                },
+                rollback_pending=rollback_head is not None,
+                recheck=recheck,
+            )["gate"]
+
+        verdict = gate(resp, False)
+        if verdict == "recheck":
+            # R11-P0-4 (review 11 of de4a8891): one unsigned reply does not
+            # make the server one that went back; the head is asked again.
+            resp = fetch()
+            verdict = gate(resp, True)
         head = resp.get("head_commit_seq")
-        verdict = sync_core.call(
-            "gate",
-            checkpoint={"seq": last_seq, "anchor_token": anchor[1]},
-            reply={
-                "gone": False,  # a 410 ended above
-                "head_commit_seq": head if isinstance(head, int) else None,
-                "check_token": resp.get("check_token"),
-            },
-            rollback_pending=bool(rollback_head),
-        )["gate"]
-        if verdict == "rollback_pending":
+        if verdict == "apply" and rollback_head is not None:
+            # The server still holds the commit this device saw at its anchor.
+            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (SERVER_ROLLBACK_META,))
+            rollback_head = None
+            logger.info("A pull matched this device's checkpoint again; the rollback flag is cleared")
+        if verdict == "rollback_pending" or (
+            rollback_head is not None and verdict in ("head_behind", "reissued")
+        ):
             self._put_back_lost_team_log(resp.get("team_log_head"))
             # The server went back and has since moved on: what it committed
             # again reuses sequence numbers this device has already passed,

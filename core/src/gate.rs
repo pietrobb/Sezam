@@ -52,32 +52,49 @@ pub enum Gate {
     Reissued,
     /// A rollback was seen before and not yet accepted: a delta pull would
     /// skip what the server committed again under numbers already passed.
+    /// Only without an anchor: with one, a reply matching it clears the flag.
     RollbackPending,
+    /// R11-P0-4 (review 11 of de4a8891): this one reply shows a rollback.
+    /// One unsigned reply does not set the flag: fetch the head again and
+    /// ask with `recheck`.
+    Recheck,
 }
 
-/// The gate before a delta pull is applied. A full resync is not gated: the
-/// user confirmed taking the server as it is.
-pub fn gate(checkpoint: &Checkpoint, reply: &ReplyHead, rollback_pending: bool) -> Gate {
+/// The gate before a pull reply is applied.
+///
+/// `recheck`: this reply is the fresh fetch after one that showed a
+/// rollback. `rollback_pending`: the device's flag (set by a confirmed
+/// rollback, or by a push reply). `Apply` clears the flag: the server
+/// still holds the commit this device saw at its anchor seq.
+pub fn gate(
+    checkpoint: &Checkpoint,
+    reply: &ReplyHead,
+    rollback_pending: bool,
+    recheck: bool,
+) -> Gate {
     if reply.gone {
         return Gate::FullResyncRequired;
     }
-    if rollback_pending {
-        return Gate::RollbackPending;
+    let anchor = checkpoint
+        .anchor_token
+        .as_deref()
+        .filter(|anchor| !anchor.is_empty());
+    let shown = match reply.head_commit_seq {
+        Some(head) if head < checkpoint.seq => Some(Gate::HeadBehind {
+            head,
+            checkpoint: checkpoint.seq,
+        }),
+        _ => anchor
+            .filter(|anchor| reply.check_token.as_deref() != Some(*anchor))
+            .map(|_| Gate::Reissued),
+    };
+    match shown {
+        Some(_) if !recheck && !rollback_pending => Gate::Recheck,
+        Some(rollback) => rollback,
+        // Nothing to compare the flag against: it stays.
+        None if rollback_pending && anchor.is_none() => Gate::RollbackPending,
+        None => Gate::Apply,
     }
-    if let Some(head) = reply.head_commit_seq {
-        if head < checkpoint.seq {
-            return Gate::HeadBehind {
-                head,
-                checkpoint: checkpoint.seq,
-            };
-        }
-    }
-    if let Some(anchor) = &checkpoint.anchor_token {
-        if !anchor.is_empty() && reply.check_token.as_deref() != Some(anchor.as_str()) {
-            return Gate::Reissued;
-        }
-    }
-    Gate::Apply
 }
 
 /// The cursor after an applied pull. A first pull (or a full resync) whose
@@ -202,15 +219,26 @@ mod tests {
             gone: true,
             ..ReplyHead::default()
         };
-        assert_eq!(gate(&cp(5, None), &gone, false), Gate::FullResyncRequired);
+        assert_eq!(
+            gate(&cp(5, None), &gone, false, false),
+            Gate::FullResyncRequired
+        );
         // Even with a rollback pending: 410 says more.
-        assert_eq!(gate(&cp(5, None), &gone, true), Gate::FullResyncRequired);
+        assert_eq!(
+            gate(&cp(5, None), &gone, true, false),
+            Gate::FullResyncRequired
+        );
     }
 
     #[test]
-    fn a_head_behind_the_checkpoint_is_a_restore() {
+    fn a_head_behind_the_checkpoint_twice_is_a_restore() {
+        let behind = reply(Some(4), Some("t9"));
         assert_eq!(
-            gate(&cp(9, Some("t9")), &reply(Some(4), Some("t9")), false),
+            gate(&cp(9, Some("t9")), &behind, false, false),
+            Gate::Recheck
+        );
+        assert_eq!(
+            gate(&cp(9, Some("t9")), &behind, false, true),
             Gate::HeadBehind {
                 head: 4,
                 checkpoint: 9
@@ -219,22 +247,40 @@ mod tests {
     }
 
     #[test]
-    fn another_commit_under_the_anchor_seq_is_a_restore() {
+    fn another_commit_under_the_anchor_seq_twice_is_a_restore() {
         // SM7 / SM71: the head moved past the checkpoint again.
-        assert_eq!(
-            gate(&cp(9, Some("t9")), &reply(Some(12), Some("other")), false),
-            Gate::Reissued
-        );
-        assert_eq!(
-            gate(&cp(9, Some("t9")), &reply(Some(12), None), false),
-            Gate::Reissued
-        );
+        for token in [Some("other"), None] {
+            let other = reply(Some(12), token);
+            assert_eq!(
+                gate(&cp(9, Some("t9")), &other, false, false),
+                Gate::Recheck
+            );
+            assert_eq!(
+                gate(&cp(9, Some("t9")), &other, false, true),
+                Gate::Reissued
+            );
+            // The flag already set: no second fetch.
+            assert_eq!(
+                gate(&cp(9, Some("t9")), &other, true, false),
+                Gate::Reissued
+            );
+        }
     }
 
     #[test]
-    fn an_unaccepted_rollback_keeps_blocking_delta_pulls() {
+    fn a_consistent_reply_clears_a_pending_rollback() {
         assert_eq!(
-            gate(&cp(9, Some("t9")), &reply(Some(12), Some("t9")), true),
+            gate(
+                &cp(9, Some("t9")),
+                &reply(Some(12), Some("t9")),
+                true,
+                false
+            ),
+            Gate::Apply
+        );
+        // Without an anchor nothing shows the server kept the commit.
+        assert_eq!(
+            gate(&cp(9, None), &reply(Some(12), None), true, false),
             Gate::RollbackPending
         );
     }
@@ -242,12 +288,26 @@ mod tests {
     #[test]
     fn a_matching_reply_is_applied() {
         assert_eq!(
-            gate(&cp(9, Some("t9")), &reply(Some(12), Some("t9")), false),
+            gate(
+                &cp(9, Some("t9")),
+                &reply(Some(12), Some("t9")),
+                false,
+                false
+            ),
+            Gate::Apply
+        );
+        assert_eq!(
+            gate(
+                &cp(9, Some("t9")),
+                &reply(Some(12), Some("t9")),
+                false,
+                true
+            ),
             Gate::Apply
         );
         // No anchor yet (first pull): nothing to compare.
         assert_eq!(
-            gate(&cp(0, None), &reply(Some(3), None), false),
+            gate(&cp(0, None), &reply(Some(3), None), false, false),
             Gate::Apply
         );
     }

@@ -127,7 +127,7 @@ def test_cli_full_resync_names_the_saved_copy_and_sends_nothing(server, tmp_path
     monkeypatch.setattr(cli, "_unlock_vault", lambda vault: None)
     monkeypatch.setattr(laptop, "lock", lambda: None)
 
-    result = CliRunner().invoke(cli.main, ["pull", "--full-resync"], input="y\n")
+    result = CliRunner().invoke(cli.main, ["pull", "--full-resync"], input=f"y\n{PASSWORD}\n")
     assert result.exit_code == 0, result.output
     assert "This device's copy from before the resync was saved to" in result.output
     assert "Push them to the server now?" not in result.output

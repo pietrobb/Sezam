@@ -27,9 +27,9 @@ ROLLBACK = "server went back"
 WAY_OUT = "sezam pull --full-resync"
 
 
-def _run(args, extra_input: str = "") -> str:
+def _run(args, extra_input: str = "", code: int = 0) -> str:
     result = CliRunner().invoke(cli.main, args, input=f"{PASSWORD}\n{extra_input}")
-    assert result.exit_code == 0, (args, result.output)
+    assert result.exit_code == code, (args, result.output)
     return result.output
 
 
@@ -49,12 +49,12 @@ def test_push_and_status_name_the_rollback_and_the_way_out(server, tmp_path, mon
     phone.lock()
 
     _cli_env(tmp_path / "laptop", monkeypatch)
-    pushed = _run(["push"])
+    pushed = _run(["push"], code=1)  # R11-P0-4: refused is no success
     assert "ROLLBACK WARNING" in pushed and WAY_OUT in pushed, pushed
     status = _run(["status"])
     assert ROLLBACK in status and WAY_OUT in status, status
     assert "Nothing is waiting" not in status
 
-    _run(["pull", "--full-resync"], "y\n")
+    _run(["pull", "--full-resync"], f"y\n{PASSWORD}\n")
     _run(["push"])
     assert ROLLBACK not in _run(["status"])

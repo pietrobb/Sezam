@@ -380,48 +380,79 @@ class _VaultScreenState extends State<VaultScreen>
     }
   }
 
+  /// R11-P0-4: the warning says it may be an attack, and the account
+  /// password confirms taking the server's state.
+  Future<String?> _askFullResyncPassword(int dirtyCount) async {
+    if (!mounted) return null;
+    final controller = TextEditingController();
+    try {
+      return await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Full resync required'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  "A full resync replaces this phone's data with the server's. "
+                  'The server may have been restored from an older backup, be a '
+                  'stale replica, or be under attack: whoever controls it can show '
+                  'an older state to undo a change made since (a removed member, '
+                  'a new key). Continue only if you know why. '
+                  '${dirtyCount > 0 ? '$dirtyCount unsent change(s) are not sent; ' : ''}'
+                  "this phone's copy is saved to an encrypted file first "
+                  '(Settings → Import unsent changes brings it back by hand).',
+                ),
+                TextField(
+                  controller: controller,
+                  obscureText: true,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Account password',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(controller.text),
+              child: const Text('Export & full resync'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      controller.dispose();
+    }
+  }
+
   Future<void> _confirmAndRunFullResync() async {
     final dirtyCount = await _sync.getDirtyObjectCount();
     if (!mounted) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Full resync required'),
-        content: Text(
-          dirtyCount > 0
-              ? 'Máte $dirtyCount nesynchronizovaných zmien. Full resync ich prepíše stavom servera. '
-                    'Pred pokračovaním sa uložia do šifrovanej zálohy (Nastavenia → Import '
-                    'unsent changes ich vie vrátiť ručne). Ak server prišiel o dáta: admin '
-                    'najprv obnoví tímový log, ostatní sa znova pripoja.'
-              : 'Server odstránil staré tombstones. Full resync nahradí celý lokálny snapshot.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Export & full resync'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+    void refused(String error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    }
 
     try {
-      final result = await fullResyncTakingPasswordOver(
-        fullResync: () => _sync.fullResync(confirmed: true),
-        askPassword: _askServerPassword,
-        takeOver: (password) =>
-            _auth.adoptPasswordChangedElsewhere(currentPassword: password),
-        onRefused: (error) {
-          if (!mounted) return;
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text(error)));
-        },
+      final result = await fullResyncConfirmedByPassword(
+        askPassword: () => _askFullResyncPassword(dirtyCount),
+        passwordOk: _auth.passwordOpensUnlockedVault,
+        onRefused: refused,
+        fullResync: () => fullResyncTakingPasswordOver(
+          fullResync: () => _sync.fullResync(confirmed: true),
+          askPassword: _askServerPassword,
+          takeOver: (password) =>
+              _auth.adoptPasswordChangedElsewhere(currentPassword: password),
+          onRefused: refused,
+        ),
       );
       if (result == null || !mounted) return;
       setState(() {});

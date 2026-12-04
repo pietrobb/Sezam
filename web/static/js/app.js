@@ -2803,15 +2803,40 @@ async function handleImportUnsentFile(event) {
     }
 }
 
-async function confirmWebFullResync() {
-    const outbox = Object.values(state.outbox || {});
-    const warning = outbox.length
-        ? t('sync.full_resync_dirty', { count: outbox.length })
-        : t('sync.full_resync_clean');
-    if (!window.confirm(warning)) {
-        throw new Error(t('sync.full_resync_cancelled'));
-    }
-    setAsideWebCopiesForServerState();
+/**
+ * R11-P0-4 (review 11 of de4a8891): taking the state of a server that went
+ * back sets this browser's unsent work aside, and one click did it. Whoever
+ * controls the server can show an older state to undo a change made since
+ * (a removed member, a new key); the account password confirms it.
+ */
+async function confirmWebServerTakeover(detail) {
+    if (!window.confirm(t('sync.rollback_confirm', { detail }))) return false;
+    const password = await askWebPassword(t('sync.rollback_password'));
+    if (password === null) return false;
+    if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);
+    return true;
+}
+
+function askWebPassword(message) {
+    const modal = document.getElementById('password-confirm-modal');
+    const form = document.getElementById('password-confirm-form');
+    const input = document.getElementById('password-confirm-input');
+    const cancel = document.getElementById('password-confirm-cancel');
+    document.getElementById('password-confirm-message').textContent = message;
+    input.value = '';
+    return new Promise(resolve => {
+        const finish = value => {
+            modal.classList.add('hidden');
+            input.value = '';
+            form.onsubmit = null;
+            cancel.onclick = null;
+            resolve(value);
+        };
+        form.onsubmit = event => { event.preventDefault(); finish(input.value); };
+        cancel.onclick = () => finish(null);
+        modal.classList.remove('hidden');
+        input.focus();
+    });
 }
 
 /**
@@ -3006,10 +3031,14 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         // No ETag (sync redesign S2): the checkpoint is the only pull state.
         data = await apiFetch(`/api/sync?since_commit_seq=${sinceSeq}${checkQuery}`);
     } catch (err) {
-        // W2: Handle 410 Gone — server compacted past our checkpoint, full resync
-        if (err.message && err.message.includes('410')) {
-            console.warn('Server returned 410 Gone — explicit full resync is required');
-            await confirmWebFullResync();
+        // The server collected tombstones past this browser's checkpoint (it
+        // was away longer than they are kept). R11-P0-4 (review 11 of
+        // de4a8891): only the status says so, never the text ("84102" did),
+        // and it is no rollback: the full pull is gated like any other, so
+        // only one that shows the server went back asks; the queue stays and
+        // is sent again.
+        if (err.status === 410) {
+            console.warn('Server returned 410 Gone: a full pull follows');
             isFullPull = true;
             data = await apiFetch(`/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`);
         } else {
@@ -3021,18 +3050,33 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         throw new Error('Invalid sync response');
     }
     // May the reply be applied: the shared sync core decides (core/src/gate.rs).
+    const gateOf = (reply, recheck) => {
+        const head = Number(reply.head_commit_seq);
+        return globalThis.SezamSyncCore.call('gate', {
+            checkpoint: { seq: checkSeq, anchor_token: checkToken },
+            // A 410 was turned into a confirmed full pull above; a rollback is
+            // asked about at once below, never left pending in this browser.
+            reply: {
+                gone: false,
+                head_commit_seq: Number.isSafeInteger(head) ? head : null,
+                check_token: reply.check_token ?? null,
+            },
+            rollback_pending: false,
+            recheck,
+        }).gate;
+    };
+    let gate = gateOf(data, false);
+    if (gate === 'recheck') {
+        // R11-P0-4 (review 11 of de4a8891): one unsigned reply does not make
+        // the server one that went back; the same request is asked again.
+        const again = await apiFetch(isFullPull && sinceSeq !== 0
+            ? `/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`
+            : `/api/sync?since_commit_seq=${sinceSeq}${checkQuery}`);
+        if (!again || !Array.isArray(again.objects)) throw new Error('Invalid sync response');
+        data = again;
+        gate = gateOf(data, true);
+    }
     const replyHead = Number(data.head_commit_seq);
-    const gate = globalThis.SezamSyncCore.call('gate', {
-        checkpoint: { seq: checkSeq, anchor_token: checkToken },
-        // A 410 was turned into a confirmed full pull above; a rollback is
-        // asked about at once below, never left pending in this browser.
-        reply: {
-            gone: false,
-            head_commit_seq: Number.isSafeInteger(replyHead) ? replyHead : null,
-            check_token: data.check_token ?? null,
-        },
-        rollback_pending: false,
-    }).gate;
     const restoredDetail = gate === 'reissued'
         ? `ROLLBACK DETECTED: the server no longer holds commit ${checkSeq} as this browser saw it`
         : gate === 'head_behind' ? `ROLLBACK DETECTED: server seq ${replyHead} < stored ${checkSeq}` : null;
@@ -3042,7 +3086,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         // restored history holds, so the DAG check refused it ("missing
         // parent") before the rollback below was ever asked about.
         const detail = restoredDetail;
-        if (!window.confirm(t('sync.rollback_confirm', { detail }))) {
+        if (!(await confirmWebServerTakeover(detail))) {
             throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
         }
         setAsideWebCopiesForServerState();
@@ -3381,7 +3425,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         // with 'sezam pull --full-resync', the user may accept the server's
         // state as it is now; the full pull below is verified as usual.
         if (!/^(ROLLBACK DETECTED|STATE MISMATCH)/.test(err.message || '')) throw err;
-        if (!window.confirm(t('sync.rollback_confirm', { detail: err.message }))) {
+        if (!(await confirmWebServerTakeover(err.message))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
         setAsideWebCopiesForServerState();
@@ -7298,10 +7342,11 @@ async function apiFetch(path, options = {}) {
                 headers: retryHeaders,
                 body: options.body ? JSON.stringify(options.body) : undefined,
             });
-            if (retryResp.status === 410) throw new Error('410 Gone — full resync required');
             if (!retryResp.ok) {
                 const err = await retryResp.json().catch(() => ({ detail: retryResp.statusText }));
-                throw new Error(err.detail || `HTTP ${retryResp.status}`);
+                const error = new Error(err.detail || `HTTP ${retryResp.status}`);
+                error.status = retryResp.status;
+                throw error;
             }
             return retryResp.json();
         }
@@ -7313,11 +7358,8 @@ async function apiFetch(path, options = {}) {
         throw new Error(t('error.session_ended'));
     }
 
-    // W2: 410 Gone — propagate as error for caller to handle
-    if (resp.status === 410) {
-        throw new Error('410 Gone — full resync required');
-    }
-
+    // A 410 (full resync required) is told by err.status, never by the text
+    // (R11-P0-4: a 502 whose message held "410" started a full resync).
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
         const error = new Error(err.detail || `HTTP ${resp.status}`);

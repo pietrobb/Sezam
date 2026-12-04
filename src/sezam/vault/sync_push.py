@@ -84,6 +84,21 @@ class PushMixin:
         request; a refused one is a conflict of its envelope.
         """
         self._require_current_kek()
+        if self._db.get_meta(SERVER_ROLLBACK_META) is not None:
+            # R11-P0-4 (review 11 of de4a8891): a device that saw the server go
+            # back pushed on as if nothing happened. The pull first: a reply
+            # that matches this device's checkpoint clears the flag.
+            try:
+                pulled = self.pull()
+            except RuntimeError as e:
+                if self._db.get_meta(SERVER_ROLLBACK_META) is None:
+                    raise
+                pulled = {"rollback_warning": str(e)}
+            if self._db.get_meta(SERVER_ROLLBACK_META) is not None:
+                return {"accepted": [], "conflicts": [], "rollback_warning": pulled.get("rollback_warning") or (
+                    f"Sync rollback detected: the server went back (restored from a backup). "
+                    f"{FULL_RESYNC_HINT}"
+                )}
         if self._db.get_meta(pending_states.JOINED_UNPULLED):
             # Review e443cbc R15 (goal #429): a device joining an account whose
             # connect pull was refused (a pinned log the server had lost) pushed

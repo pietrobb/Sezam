@@ -1,0 +1,154 @@
+"""R11-P0-4 (review 11 of de4a8891), desktop: one reply is not a rollback.
+
+One unsigned pull reply with a lower head (or another check_token) set a
+lasting flag: every later pull and push stopped until a full resync, which
+set this device's unsent work aside. A push went out regardless of the flag.
+
+Now the core's gate asks for the head again; only a second reply showing the
+rollback sets the flag, a later reply matching the checkpoint clears it, and
+while it stands nothing is pushed.
+"""
+
+from __future__ import annotations
+
+import copy
+
+from click.testing import CliRunner
+
+from sezam import cli
+from sezam.vault.sync_client import SERVER_ROLLBACK_META, SyncClient
+from tests.test_ai_r1_snapshots import _cli_env
+from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+    PASSWORD,
+    _client,
+    server,
+)
+from tests.test_rollback_commit_token_sm7 import _add, _names, _restore, _two_devices
+
+
+def _lie_once(monkeypatch, **fields):
+    real = SyncClient._fetch_pull_pages
+    left = [1]
+
+    def fetch(self, since, *args, **kwargs):
+        resp = real(self, since, *args, **kwargs)
+        if left[0] and since:
+            left[0] -= 1
+            resp = {**resp, **fields}
+        return resp
+
+    monkeypatch.setattr(SyncClient, "_fetch_pull_pages", fetch)
+    return left
+
+
+def _synced(url, tmp_path):
+    laptop, phone = _two_devices(url, tmp_path)
+    client = _client(laptop, url)
+    _add(laptop, "a")
+    client.push()
+    client.pull()
+    return laptop, phone, client
+
+
+def test_one_lower_head_then_honest_replies_leave_nothing(server, tmp_path, monkeypatch):  # noqa: F811
+    url, _db = server
+    laptop, phone, client = _synced(url, tmp_path)
+    left = _lie_once(monkeypatch, head_commit_seq=0)
+    _add(laptop, "b")
+
+    result = client.pull()
+
+    assert left == [0]
+    assert not result.get("rollback_warning"), result
+    assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
+    assert client.push()["accepted"]
+    _client(phone, url).pull()
+    assert {"a", "b"} <= _names(phone)
+
+
+def test_one_other_token_then_honest_replies_leave_nothing(server, tmp_path, monkeypatch):  # noqa: F811
+    url, _db = server
+    laptop, _phone, client = _synced(url, tmp_path)
+    _lie_once(monkeypatch, check_token="made-up")
+
+    assert not client.pull().get("rollback_warning")
+    assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
+
+
+def test_a_consistent_reply_clears_the_flag_and_the_push_goes_out(server, tmp_path):  # noqa: F811
+    url, _db = server
+    laptop, phone, client = _synced(url, tmp_path)
+    # As a push reply alone sets it.
+    laptop.db.set_meta(SERVER_ROLLBACK_META, "1")
+    _add(laptop, "b")
+
+    pushed = client.push()
+
+    assert not pushed.get("rollback_warning"), pushed
+    assert pushed["accepted"]
+    assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
+    _client(phone, url).pull()
+    assert "b" in _names(phone)
+
+
+def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
+    url, db = server
+    laptop, phone = _two_devices(url, tmp_path)
+    backup = copy.deepcopy(db._storage)
+    client = _client(laptop, url)
+    _add(laptop, "lost")
+    client.push()
+    client.pull()
+    _restore(db, backup)
+    phone_client = _client(phone, url)
+    for name in ("p1", "p2", "p3"):
+        _add(phone, name)
+        phone_client.push()
+
+    assert client.pull().get("rollback_warning")
+    assert laptop.db.get_meta(SERVER_ROLLBACK_META) is not None
+    _add(laptop, "x")
+    pushed = client.push()
+
+    assert pushed.get("rollback_warning") and not pushed["accepted"], pushed
+    phone_client.pull()
+    assert "x" not in _names(phone)
+
+
+def test_the_cli_fails_on_a_rollback_and_a_full_resync_needs_the_password(
+    server, tmp_path, monkeypatch,  # noqa: F811
+):
+    url, db = server
+    laptop, phone = _two_devices(url, tmp_path)
+    backup = copy.deepcopy(db._storage)
+    _add(laptop, "lost")
+    _client(laptop, url).push()
+    _restore(db, backup)
+    phone_client = _client(phone, url)
+    for name in ("p1", "p2", "p3"):
+        _add(phone, name)
+        phone_client.push()
+    _add(laptop, "x")
+    laptop.lock()
+    phone.lock()
+    _cli_env(tmp_path / "laptop", monkeypatch)
+
+    def run(args, extra=""):
+        return CliRunner().invoke(cli.main, args, input=f"{PASSWORD}\n{extra}")
+
+    pushed = run(["push"])
+    assert pushed.exit_code == 1 and "ROLLBACK WARNING" in pushed.output, pushed.output
+    pulled = run(["pull"])
+    assert pulled.exit_code == 1, pulled.output
+    status = run(["status"]).output
+    assert "or an attack" in status, status
+    assert "Not while the server went back (see above): 'sezam push' sends them." in status, status
+
+    refused = run(["pull", "--full-resync", "--yes"], "not the password\n")
+    assert refused.exit_code == 1 and "Wrong password" in refused.output, refused.output
+    assert "or an attack" in refused.output
+    assert "server went back" in run(["status"]).output
+
+    done = run(["pull", "--full-resync", "--yes"], f"{PASSWORD}\n")
+    assert done.exit_code == 0, done.output
+    assert "server went back" not in run(["status"]).output
