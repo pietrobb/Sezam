@@ -85,53 +85,6 @@ class TeamKeyRefused(CryptoError, RuntimeError):
     """A stored key no longer has authority in the trusted team log."""
 
 
-SHARED_BEFORE_TEAM_LOG = (
-    "This folder was shared with you before the organisation had a team log. This "
-    "device takes another account's key only through the log: ask an admin to run "
-    "'sezam team-log init', then confirm their fingerprint with 'sezam team-log "
-    "confirm-founder FINGERPRINT' and pull. The admin does not need to share it again."
-)
-
-
-def shared_before_team_log(db: VaultDB, user_id: str) -> set[str]:
-    """Keys other accounts shared with ``user_id`` while the organisation has
-    no team log. Review 8595ec1 (low): the desktop never opened them and the
-    member got a bare "Decryption failed"; founding the log carries them over."""
-    from .team_log_local import GENESIS_META, TeamLogMismatch, local_team_state
-
-    if not user_id or db.get_meta(GENESIS_META):
-        return set()
-    try:
-        if local_team_state(db) is not None:
-            return set()
-    except TeamLogMismatch:
-        return set()  # capability run 406: a log this device refuses is still a log
-    from .sync_common import DETACHED_DEKS_META
-    from .sync_writers import BELOW_REFUSED_WRITES_META, NO_LOG_WRITES_META
-
-    # S6.4: without a log the pull holds another account's folders back (and
-    # what is below them), so they are not in nodes and their keys are
-    # detached; those keys wait for the log just the same.
-    folders = {
-        obj_id
-        for meta in (NO_LOG_WRITES_META, BELOW_REFUSED_WRITES_META)
-        for obj_id, obj in (db.get_meta_json(meta) or {}).items()
-        if obj.get("object_type") == "node" and not obj.get("is_deleted")
-    }
-    held = sorted(
-        dek_id for dek_id, folder in (db.get_meta_json(DETACHED_DEKS_META) or {}).items() if folder in folders
-    )
-    return {
-        row["dek_id"] for row in db.fetchall(
-            "SELECT dek_id FROM access_envelopes WHERE user_id = ? AND created_by != ? "
-            "AND id NOT IN (SELECT envelope_id FROM withdrawn_envelopes) "
-            "AND (dek_id IN (SELECT dek_id FROM nodes WHERE is_deleted = 0) "
-            f"OR dek_id IN ({','.join('?' * len(held))}))",
-            (user_id, user_id, *held),
-        )
-    }
-
-
 class DEKManager:
     """Manages the KEK/DEK hierarchy."""
 
@@ -423,9 +376,6 @@ class DEKManager:
             # "Decryption failed" instead of saying to unlock again.
             self._wrapping_kek_id()
             if team is None or self._identity is None:
-                if self._identity is not None and dek_id in shared_before_team_log(
-                        self._db, self._identity()[0]):
-                    raise TeamKeyRefused(SHARED_BEFORE_TEAM_LOG) from None
                 raise
             try:
                 raw_dek = self._open_team_envelope(dek_id, team)

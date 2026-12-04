@@ -52,6 +52,14 @@ def test_a_rise_needs_an_entry_and_a_fall_lowers_the_baseline():
     assert mr.problems(mr.update(copy.deepcopy(register), fell), fell) == []
 
 
+def test_the_no_log_metric_sees_every_name_of_the_mode():
+    """R11 part 3: it looked for NO_LOG alone, so NO_LOG_WRITES_META and
+    _NO_LOG_GRANT, the mode's last names, were not counted."""
+    pattern = {m.name: m for m in _mr().METRICS}["no_log_and_pre_log"].pattern
+    for text in ("NO_LOG", "NO_LOG_WRITES_META", "_NO_LOG_GRANT", "noLog", "pre-log", "preLog"):
+        assert _mr().re.search(pattern, text), text
+
+
 def test_the_patterns_see_what_they_name():
     mr = _mr()
     by = {m.name: mr.re.compile(m.pattern) for m in mr.METRICS}

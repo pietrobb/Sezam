@@ -27,20 +27,14 @@ SOURCES = {
     "mobile": "\n".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "mobile/lib").rglob("*.dart"))),
 }
 
-# Open INV-3 findings in the web and mobile clients: access_level is the
-# vault without a log (S6).
-KNOWN_CLIENT_DECIDES = {
-    ("web", "PullObject.access_level"),
-    ("mobile", "PullObject.access_level"),
-}
+# Open INV-3 findings in the web and mobile clients. R11 part 3: access_level
+# was the vault without a log (S6); no client takes it as a grant any more.
+KNOWN_CLIENT_DECIDES: set = set()
 
 # Open INV-3 findings: a client decision rests on these unsigned fields.
-# Remove a field here only when its entry stops being DECIDES.
-# access_level is the vault without a log (ROOT_CAUSE_PLAN S6, phase 3);
-# goal #443 closed retired_seq and commit_seq on all three clients.
-KNOWN_DECIDES = {
-    "PullObject.access_level",
-}
+# Add a field here only with its finding; goal #443 closed retired_seq and
+# commit_seq on all three clients, R11 part 3 access_level.
+KNOWN_DECIDES: set = set()
 
 
 def _models(annotation, found: dict) -> None:

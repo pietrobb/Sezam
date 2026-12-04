@@ -50,8 +50,8 @@ _LOG = ("teamlog:_passed", "teamlog:replay")
 _TOKEN = "a bearer token for the server itself; a lie only fails the next request"
 _ID = "the server's own row id; the client acts on it only towards the server"
 _SHOWN = "shown to the user only"
-_NO_LOG_GRANT = ("with a team log the level is checked against it; a vault without one (several users "
-                 "before the log) takes an envelope's 'write' as a write grant: ROOT_CAUSE_PLAN S6, phase 3")
+_ACCESS_LEVEL = ("an envelope's level counts only as the team log sets it (R11 part 3: without a log the "
+                 "organisation is one account and no client takes a level as a grant); ")
 _FORGET_FROM_HEAD = ("a cause that offers to forget the pin (log_gone, other_genesis, confirmed_genesis) is "
                      "named only as far as the records served from seq 0 bear it out: a first record that is "
                      "this device's genesis makes the head a lie (head_genesis, no offer), and the forget asks "
@@ -216,7 +216,9 @@ FIELDS: dict[str, Field] = {
         HINT, "only refuses a local edit of another account's folder or item (spec 3.4): a lie refuses an "
         "edit or lets through one the server refuses ('not owner (read-only)')"),
     "PullObject.access_level": Field(
-        DECIDES, _NO_LOG_GRANT + " (SyncClient write_grant in sync_writers.py)", (), ("server_lies:access_up",)),
+        HINT, _ACCESS_LEVEL + "a level this device sealed is kept from its own envelope (vouched_access_level); "
+        "a lie only shows a level the log refuses", ("vault.sync_common:vouched_access_level",),
+        ("server_lies:access_up",)),
     "PullObject.scope": Field(
         HINT, "a DEK's role is derived by the device; the label only names a key it did not hold",
         (), ("server_lies:scope", "server_lies:dek_order")),
@@ -458,9 +460,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "MetaResponse.argon2_web_params": Field(
             HINT, "clamped to the hard floor and refused above the account maximum", ("normalizeKdfParams",)),
         "PullObject.access_level": Field(
-            DECIDES, _NO_LOG_GRANT + " (unauthorizedWrites); with a log keyEnvelopesForUser checks it "
-            "(envelopeValid), a re-key carries 'write' only from an envelope this browser made",
-            ("unauthorizedWrites", "keyEnvelopesForUser")),
+            HINT, _ACCESS_LEVEL + "keyEnvelopesForUser checks it (envelopeValid), a re-key carries 'write' "
+            "only from an envelope this browser made; otherwise it only gates the edit UI",
+            ("keyEnvelopesForUser",)),
         "PullObject.owner_id": Field(
             HINT, "who wrote a copy is its verified signer (pullAndBuildTreeLocked's verifiedSigner: the "
             "signature checked at pull, "
@@ -637,8 +639,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "MetaResponse.argon2_web_params": Field(
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "PullObject.access_level": Field(
-            DECIDES, _NO_LOG_GRANT + " (unauthorizedWrites); with a log TeamLog.envelopeValid checks it, "
-            "VaultEntry.canEdit only gates the edit UI", ("unauthorizedWrites", "envelopeValid")),
+            HINT, _ACCESS_LEVEL + "TeamLog.envelopeValid checks it, VaultEntry.canEdit only gates the edit UI",
+            ("envelopeValid",)),
         "PullObject.owner_id": Field(
             HINT, "a DEK's owner is the verified signer (verifiedOwnerId), the signer fallback is checked "
             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "

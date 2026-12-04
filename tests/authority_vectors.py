@@ -269,6 +269,10 @@ def main() -> None:
         case["team_admins"] = answer["team_admins"]
         for obj in case["objects"] + (case["previous"] or []):
             obj.pop("payload")
+            # The reference read them as a write grant without a log; the core
+            # takes no unsigned envelope field (R11 part 3).
+            obj.pop("access_level")
+            obj.pop("target_user_id")
         case["dek_ids"] = answer["dek_ids"]
         case["blocked"] = answer["blocked"]
         case["by_team_log"] = answer["by_team_log"]

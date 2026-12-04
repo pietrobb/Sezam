@@ -1164,19 +1164,6 @@ def list_tree(path: str):
             click.echo(line)
     else:
         click.echo("(empty)")
-    if node_id is None:
-        from .vault.pending_states import closed_shared_before_team_log
-
-        # Review 4acfdde R11 (low): their names are sealed under keys that open
-        # only through the team log, so the list said just "(empty)".
-        closed = closed_shared_before_team_log(vault)
-        if closed:
-            click.echo(
-                f"\n{len(closed)} folder(s) shared with you before the organisation had a team "
-                "log are not listed: they open only through the log. An admin runs "
-                "'sezam team-log init'; then 'sezam team-log confirm-founder FINGERPRINT' "
-                "and 'sezam pull' ('sezam status' says the same)."
-            )
 
     vault.lock()
 

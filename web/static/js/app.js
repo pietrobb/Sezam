@@ -9502,8 +9502,6 @@ function authorityObjects(syncObjects) {
         parent_ref: rec.parent_ref || null,
         is_deleted: !!rec.is_deleted,
         signer: rec.signer || rec.owner_id || null,
-        access_level: rec.access_level ?? null,
-        target_user_id: rec.target_user_id ?? null,
         dek_id: ['node', 'entry'].includes(rec.object_type) ? sealingDekId(rec) : null,
     }));
 }

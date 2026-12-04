@@ -64,8 +64,6 @@ void main() {
         'parent_ref': o['parent_ref'],
         'is_deleted': o['is_deleted'],
         'signer_id': o['signer'],
-        'access_level': o['access_level'],
-        'target_user_id': o['target_user_id'],
         'payload': fromHex(o['head'] as String),
       },
   ];

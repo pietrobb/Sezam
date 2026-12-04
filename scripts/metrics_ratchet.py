@@ -54,7 +54,7 @@ METRICS = (
     Metric("personal_tree_functions", PY + JS + DART,
            r"(?:def|function|bool|void|Future<\w+>)\s+\w*[Pp]ersonal_?[Tt]ree\w*\s*\(",
            "functions deciding the personal tree (one rule, review 9 W2)"),
-    Metric("no_log_and_pre_log", PY + JS + DART, r"\bNO_LOG\b|\bnoLog\b|pre[-_ ]?log|preLog",
+    Metric("no_log_and_pre_log", PY + JS + DART, r"\b_?NO_LOG\w*|\bnoLog\b|pre[-_ ]?log|preLog",
            "references to the no-log mode and pre-log grants (S6 narrows them)"),
     Metric("team_log_replays_outside_core", PY + JS + DART,
            r"(?:def|function|\w[\w<>?, ]*)\s+_?(?:replay\w*|apply_record\w*|applyRecord\w*|_?check_rules\w*)\s*\(",

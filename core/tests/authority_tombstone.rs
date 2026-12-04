@@ -25,7 +25,7 @@ fn team() -> Value {
 fn entry(signer: &str, dek_id: Option<&str>, deleted: bool) -> Value {
     json!({
         "id": ITEM, "object_type": "entry", "parent_ref": F1, "signer": signer,
-        "access_level": null, "target_user_id": null, "is_deleted": deleted as u8,
+        "is_deleted": deleted as u8,
         "dek_id": dek_id,
     })
 }
@@ -160,7 +160,7 @@ fn removal_blocked(signer: &str, with_log: bool) -> Value {
     let input = json!({
         "objects": [{
             "id": ITEM, "object_type": "entry", "parent_ref": PERSONAL, "signer": signer,
-            "access_level": null, "target_user_id": null, "is_deleted": 1, "dek_id": null,
+            "is_deleted": 1, "dek_id": null,
         }],
         "own_user_id": OWN,
         "team": if with_log { team() } else { Value::Null },

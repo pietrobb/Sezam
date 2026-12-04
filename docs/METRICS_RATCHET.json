@@ -30,8 +30,8 @@
     "exceptions": []
   },
   "no_log_and_pre_log": {
-    "what": "references to the no-log mode and pre-log grants (S6 narrows them)",
-    "baseline": 6,
+    "what": "references to the no-log mode and pre-log grants (S6 narrows them; R11 part 3 counts every NO_LOG* name)",
+    "baseline": 13,
     "exceptions": []
   },
   "team_log_replays_outside_core": {

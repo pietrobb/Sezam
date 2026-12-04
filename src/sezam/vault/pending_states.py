@@ -453,24 +453,6 @@ class PendingState:
     drop: Optional[str]
 
 
-def closed_shared_before_team_log(vault: "Vault") -> set[str]:
-    """Keys shared with this account before the organisation had a team log
-    that do not open here. Only those: a no-log member whose own KEK wraps the
-    DEK (it has the key already) is not waiting on anything."""
-    from .dek import shared_before_team_log
-
-    db = vault.db
-    dek_mgr = getattr(vault, "_dek_mgr", None)
-    if not db.get_meta("server_url") or dek_mgr is None:
-        return set()
-    shared = set()
-    for dek_id in shared_before_team_log(db, db.get_meta("user_id") or ""):
-        row = db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,))
-        if row is None or not dek_mgr.can_unwrap(dek_id, bytes(row["encrypted_dek"]), row["version"]):
-            shared.add(dek_id)
-    return shared
-
-
 REFUSED_WRITES_META = "writes_refused_last_push"
 # R18-M3: why a refusal with code team_log_required is noted (the server's own
 # error, 'admin only', named no way out).
@@ -683,18 +665,6 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             if db.get_meta("org_recovery_signing_pk") else
             "'sezam org-recovery-setup' (the next 'sezam push' names the key in the team "
             "log), or 'sezam team-log hand-over USER_ID' to a member you trust.",
-            None,
-        ))
-
-    shared = closed_shared_before_team_log(vault)
-    if shared:
-        states.append(PendingState(
-            "shared_before_team_log",
-            f"{len(shared)} folder(s) shared with this account before the organisation had a "
-            "team log do not open here: this device takes another account's key only "
-            "through the log.",
-            "An admin runs 'sezam team-log init'; then 'sezam team-log confirm-founder "
-            "FINGERPRINT' (the admin's device shows it) and 'sezam pull'.",
             None,
         ))
 

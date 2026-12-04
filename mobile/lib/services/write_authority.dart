@@ -166,8 +166,6 @@ Map<String, Object?> _authorityObject(
     'parent_ref': parent == null || parent.isEmpty ? null : parent,
     'is_deleted': row['is_deleted'] == 1,
     'signer': _signer(row, ownUserId),
-    'access_level': row['access_level'],
-    'target_user_id': row['target_user_id'],
     'dek_id': kind == 'node' || kind == 'entry' ? sealingDekId(row) : null,
   };
 }

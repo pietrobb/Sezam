@@ -9,10 +9,9 @@
 //! Judged by signatures (the account whose signature verified, not the
 //! unsigned owner_id). Without a team log the organisation is one account
 //! (ROOT_CAUSE_PLAN S6: the log is founded before a second one joins), so a
-//! folder or item another account signed is not applied (`no_log`: the
-//! caller judges it again once a log is held). No account is an admin by
-//! what it signed or by the server's word, and no unsigned access_level
-//! grants write. With a team log a folder or item in a team folder is the
+//! folder or item another account signed is refused ([NO_TEAM_LOG]). No
+//! account is an admin by what it signed or by the server's word, and no
+//! unsigned envelope field grants write (R11 part 3: the core takes none). With a team log a folder or item in a team folder is the
 //! log's alone (rules::item_refusal, sealing false), a removal needs write
 //! access where it was (in `previous`), and outside team folders only the
 //! log's admins count: directly below a top-level folder writes this account,
@@ -28,6 +27,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::teamlog::{rules, State};
+
+/// Why another account's folder or item is refused while no log is held.
+pub const NO_TEAM_LOG: &str = "signed by another account while this device holds no team log";
 
 /// Depth bound of every walk up a tree (as each client had it).
 const MAX_DEPTH: usize = 64;
@@ -45,10 +47,6 @@ pub struct Obj {
     /// The account whose signature verified (the client's fallback included).
     #[serde(default)]
     pub signer: Option<String>,
-    #[serde(default)]
-    pub access_level: Option<String>,
-    #[serde(default)]
-    pub target_user_id: Option<String>,
     /// The key the sealed meta's header names (`sealing_dek_id`).
     #[serde(default)]
     pub dek_id: Option<String>,
@@ -198,9 +196,6 @@ pub struct Verdict {
     pub below_refused: BTreeSet<String>,
     /// The context's personal trees after this call.
     pub personal_trees: BTreeMap<String, String>,
-    /// Without a log: blocked because another account signed it (S6); to be
-    /// judged again once a log is held.
-    pub no_log: BTreeSet<String>,
     /// The signer of each key that names no folder (the context's and this call's).
     pub personal_dek_signers: BTreeMap<String, String>,
     /// Held back below a folder not known here (H2): neither applied nor
@@ -228,7 +223,6 @@ struct Judged {
     by_team_log: BTreeSet<String>,
     refusals: BTreeMap<String, String>,
     below_refused: BTreeSet<String>,
-    no_log: BTreeSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -447,7 +441,7 @@ impl<'a> Ctx<'a> {
         if self.team.is_none() && !self.is_own(author) {
             // S6: without a log there is no second account, whatever the
             // server says or has someone sign.
-            j.no_log.insert(rec.id.clone());
+            j.refusals.insert(rec.id.clone(), NO_TEAM_LOG.to_string());
             return true;
         }
         // The log decides first, a top-level folder too (a team folder's
@@ -640,7 +634,6 @@ pub fn unauthorized_writes(
         refusals: judged.refusals,
         below_refused: judged.below_refused,
         personal_trees: judged.personal_trees,
-        no_log: judged.no_log,
         personal_dek_signers: dek_signers_out,
         held: held.iter().map(|r| r.id.clone()).collect(),
     }
@@ -952,7 +945,6 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                     "refusals": v.refusals,
                     "below_refused": v.below_refused,
                     "personal_trees": v.personal_trees,
-                    "no_log": v.no_log,
                     "personal_dek_signers": v.personal_dek_signers,
                     "held": v.held,
                 })

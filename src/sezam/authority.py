@@ -297,7 +297,6 @@ FUNCTIONS: dict[str, Op] = {
     "outbox:queue_write": local("queues a local object for the next push", "tests/test_pending_states_status.py"),
     "pending_states:blocker": read("tests/test_pending_states_blocks.py"),
     "pending_states:change_lacks_server_proof": read("tests/test_review11_pre_proof_change.py"),
-    "pending_states:closed_shared_before_team_log": read(part_of=("sezam.cli:list_tree",)),
     "pending_states:key_change_journal": read("tests/test_review9_team_identity.py"),
     "pending_states:key_reset_way_out": read("tests/test_review10_single_admin.py"),
     "pending_states:mark_bootstrap_upload_pending": local("notes an unfinished key upload", "tests/test_pending_states_blocks.py"),

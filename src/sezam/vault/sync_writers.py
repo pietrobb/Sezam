@@ -60,9 +60,6 @@ UNKNOWN_KEY = "sealed with a key the team log does not know"
 # and the member lost the folder ('No authorized team envelope opens this key').
 UNKNOWN_KEY_ENVELOPES_META = "envelopes_on_keys_the_log_lacks"
 BELOW_REFUSED_WRITES_META = "writes_below_refused_folders"
-# ROOT_CAUSE_PLAN S6: id -> pulled folder or item another account signed while
-# this device held no team log; judged again once it holds one.
-NO_LOG_WRITES_META = "writes_of_others_without_log"
 # id -> [version, payload_hash] of the server copy last refused here (not
 # applied). R16-Z SM4: a refused re-key batch builds on it when it rebases.
 REFUSED_COPIES_META = "refused_server_copies"
@@ -115,20 +112,17 @@ class WritersMixin:
     def _with_writes_the_log_now_allows(self, objects: list[dict]) -> list[dict]:
         """``objects`` plus the writes refused for want of write access whose
         author the team log now lets write in the team folder above them, the
-        ones refused for a key the log now names, the ones another account
-        wrote while this device held no log (S6), and what was below them."""
+        ones refused for a key the log now names, and what was below them."""
         self._revived_write_ids: set[str] = set()
         refused = self._db.get_meta_json(LOG_REFUSED_WRITES_META) or {}
         unknown_key = self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
-        without_log = self._db.get_meta_json(NO_LOG_WRITES_META) or {}
         envelopes = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
-        team = self.team_state() if refused or unknown_key or below or without_log or envelopes else None
+        team = self.team_state() if refused or unknown_key or below or envelopes else None
         if team is None:
             return objects
         in_batch = {obj.get("id") for obj in objects}
-        revived = [obj for obj_id, obj in without_log.items() if obj_id not in in_batch]
-        revived += [
+        revived = [
             obj for obj_id, obj in envelopes.items()
             if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
         ]
@@ -186,7 +180,6 @@ class WritersMixin:
         no_access = stored(LOG_REFUSED_WRITES_META)
         unknown_key = stored(UNKNOWN_KEY_WRITES_META)
         below_refused = stored(BELOW_REFUSED_WRITES_META)
-        no_log = stored(NO_LOG_WRITES_META)
         refused_copies = stored(REFUSED_COPIES_META)
         judged = self._order_pulled_objects(objects)
         was_held = set(deferred)
@@ -196,7 +189,6 @@ class WritersMixin:
                 no_access.pop(obj["id"], None)
                 unknown_key.pop(obj["id"], None)
                 below_refused.pop(obj["id"], None)
-                no_log.pop(obj["id"], None)
 
         team = self.team_state()
         previous = self._authority_previous(judged)
@@ -233,7 +225,6 @@ class WritersMixin:
         blocked = set(verdict["blocked"])
         refusals = verdict["refusals"]
         below = set(verdict["below_refused"])
-        without_log = set(verdict["no_log"])
         for obj in judged:
             if obj.get("object_type") not in ("node", "entry") or obj["id"] in held:
                 continue
@@ -244,13 +235,6 @@ class WritersMixin:
                 continue
             if obj_id in below:
                 below_refused[obj_id] = obj
-            elif obj_id in without_log:
-                logger.warning(
-                    "Pulled %s %s by %s while this device holds no team log: only this "
-                    "account writes without one; not applied until a log is held",
-                    obj["object_type"], obj_id, self._signer_id(obj),
-                )
-                no_log[obj_id] = obj
             elif obj_id in refusals:
                 refusal = refusals[obj_id]
                 logger.warning(
@@ -271,7 +255,6 @@ class WritersMixin:
             refused_copies[obj_id] = [obj.get("version"), obj.get("payload_hash")]
 
         self._db.set_meta_json(REFUSED_COPIES_META, refused_copies)
-        self._db.set_meta_json(NO_LOG_WRITES_META, no_log)
         self._db.set_meta_json(DEK_SIGNERS_META, verdict["personal_dek_signers"])
         self._db.set_meta_json(IGNORED_WRITES_META, ignored)
         self._db.set_meta_json(PERSONAL_TREES_META, verdict["personal_trees"])
@@ -292,8 +275,6 @@ class WritersMixin:
             "parent_ref": obj.get("parent_ref"),
             "is_deleted": bool(obj.get("is_deleted")),
             "signer": self._signer_id(obj),
-            "access_level": obj.get("access_level"),
-            "target_user_id": obj.get("target_user_id"),
             "head": _head(obj),
         }
 
