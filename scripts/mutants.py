@@ -349,6 +349,21 @@ MUTANTS = (
         ("tests/test_r17_s6_no_log_lone_account.py",),
         "R17-S6.3: without a log the cache names the admin only for the lone account",
     ),
+    # Review 11 (de4a8891) R11-P0-1: rule (b) on the web saves before it takes.
+    Mutant(
+        "RB1", "revert", "web/static/js/app.js",
+        "    if (objects.length) exportWebDirtyObjects(objects);\n    if (queued.length || conflicts.length)",
+        "    if (queued.length || conflicts.length)",
+        ("tests/test_r11_web_restore_export.py",),
+        "R11-P0-1: an accepted server restore on the web takes the server's state with no file",
+    ),
+    Mutant(
+        "RB2", "revert", "web/static/js/app.js",
+        "    for (const { id, base } of lost) {\n",
+        "    for (const { id, base } of []) {\n",
+        ("tests/test_r11_web_restore_export.py",),
+        "R11-P0-1: the web saves its queue alone; what it sent and the restored server lost is gone",
+    ),
     Mutant(
         "G1", "open", "src/sezam/vault/revocation.py",
         "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",
@@ -361,7 +376,7 @@ MUTANTS = (
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
-PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2")
+PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2")
 
 
 def _apply(work: Path, mutant: Mutant) -> str:

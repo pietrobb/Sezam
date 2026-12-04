@@ -177,6 +177,64 @@ pub fn equivocation_warning(mut ids: Vec<String>) -> String {
     )
 }
 
+/// A copy this client holds when it takes a restored server's state (rule
+/// (b), RC1 #528).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldCopy {
+    pub id: String,
+    pub version: i64,
+    pub is_deleted: bool,
+    /// The client checked its signature: this account signed this copy.
+    pub own: bool,
+}
+
+/// The server's copy of an object, as the full pull served it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServedCopy {
+    pub id: String,
+    pub version: i64,
+    pub hash: String,
+}
+
+/// A held copy the server lost, and the server's copy it builds on now
+/// (none: the server has no copy).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LostCopy {
+    pub id: String,
+    pub base: Option<Version>,
+}
+
+/// R11-P0-1 (review 11 of de4a8891): what a client must save to a file
+/// before it takes a restored server's state. The web saved its queue alone,
+/// and what it had sent and the server lost was gone. Every copy this
+/// account signed that the server does not hold, or holds at an older
+/// version, is saved; a delete is not (an import never sends one). A newer
+/// copy on the server, or another copy of the same version, is not a loss.
+/// In the order held.
+pub fn lost_by_server(held: &[HeldCopy], served: &[ServedCopy]) -> Vec<LostCopy> {
+    let served: std::collections::HashMap<&str, &ServedCopy> =
+        served.iter().map(|s| (s.id.as_str(), s)).collect();
+    held.iter()
+        .filter(|h| h.own && !h.is_deleted)
+        .filter_map(|h| match served.get(h.id.as_str()) {
+            None => Some(LostCopy {
+                id: h.id.clone(),
+                base: None,
+            }),
+            Some(s) if s.version < h.version => Some(LostCopy {
+                id: h.id.clone(),
+                base: Some(Version {
+                    version: s.version,
+                    hash: s.hash.clone(),
+                }),
+            }),
+            Some(_) => None,
+        })
+        .collect()
+}
+
 /// A key archive of the batch and the key that replaces it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

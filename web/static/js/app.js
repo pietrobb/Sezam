@@ -29,6 +29,7 @@ let state = {
     syncCheckpoint: null,   // authenticated rollback checkpoint loaded from IndexedDB
     syncCheckpointLoaded: false,
     syncObjects: null,      // raw ciphertext objects keyed by id; null until a full snapshot exists
+    serverTakeover: null,   // {held}: copies kept aside while a taken server state is pulled (R11-P0-1)
     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
     equivocationWarning: null,  // the EQUIVOCATION last told (webEquivocationWarning)
@@ -2494,6 +2495,7 @@ function resetSession() {
     state.syncCheckpointLoaded = false;
     state.syncObjects = null;
     state.fullPullHeld = null;
+    state.serverTakeover = null;
     state.teamLog = null;
     state.teamLogRefusal = null;
     state.equivocationWarning = null;
@@ -2721,7 +2723,8 @@ const UNSENT_SIGNED_FIELDS = ['id', 'object_type', 'parent_ref', 'target_user_id
  * Review c02cc47 R17-L: queue again what exportWebDirtyObjects saved (a forget
  * or a full resync). The file is not trusted: only a folder or item whose
  * signature is this account's current key and whose payload matches its hash
- * comes back (a delete, a share or a key never), and none queued or in a
+ * comes back, or a folder key this account's KEK opens (R11-P0-1; a delete
+ * or a share never), and none queued or in a
  * conflict here. Its base is not signed: it counts only when it is the copy
  * this browser holds now; else the held copy and the import are a conflict
  * the user settles. The push then sends it under today's rules (the log, the
@@ -2739,7 +2742,8 @@ async function importWebUnsentChangesLocked(text, _sodium) {
             ? Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(raw, k)).map(k => [k, raw[k]]))
             : null;
         const held = object && state.syncObjects?.[object.id];
-        if (!object || !['node', 'entry'].includes(object.object_type) || object.is_deleted ||
+        if (!object || !['node', 'entry', 'dek'].includes(object.object_type) || object.is_deleted ||
+                (object.object_type === 'dek' && !webKekOpensKey(object, _sodium)) ||
                 typeof object.payload !== 'string' || outbox[object.id] || conflicts[object.id] ||
                 held?.payload_hash === object.payload_hash ||
                 await sha256hexBytes(base64ToBytes(object.payload)) !== object.payload_hash ||
@@ -2769,6 +2773,18 @@ async function importWebUnsentChangesLocked(text, _sodium) {
     return { queued, conflicted, skipped };
 }
 
+// R11-P0-1: a folder's own key comes back from the file only sealed under
+// this account's KEK (the items saved with it are sealed under it).
+function webKekOpensKey(object, _sodium) {
+    try {
+        unwrapDEK(base64ToBytes(object.payload), state.kek, object.id, Number(object.version), _sodium);
+    } catch (err) {
+        console.warn(`The import skips key ${object.id}: ${err.message}`);
+        return false;
+    }
+    return true;
+}
+
 async function handleImportUnsentFile(event) {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -2795,22 +2811,60 @@ async function confirmWebFullResync() {
     if (!window.confirm(warning)) {
         throw new Error(t('sync.full_resync_cancelled'));
     }
-    await dropWebUnsentForServerState();
+    setAsideWebCopiesForServerState();
 }
 
 /**
  * RC1 rule (b), operator 2026-12-03: a full resync or an accepted server
- * restore takes the server's state. Unsent changes are not merged back: they
- * are downloaded to a file first (Settings imports it again by hand) and leave
- * the queue. Queued re-keys stay (they are not item data).
+ * restore takes the server's state. Nothing is merged back, and nothing is
+ * dropped yet: the copies this page holds are kept aside until the full pull
+ * has brought what the server holds now (saveWebServerTakeover).
  */
-async function dropWebUnsentForServerState() {
-    const outbox = Object.values(state.outbox || {});
-    if (outbox.length) exportWebDirtyObjects(outbox);
-    if (!outbox.length && !Object.keys(state.syncConflicts || {}).length) return;
-    await saveWebDirtyState({}, {}, await ensureSodium());
+function setAsideWebCopiesForServerState() {
+    state.serverTakeover ??= { held: state.syncObjects || state.fullPullHeld || {} };
+}
+
+/**
+ * R11-P0-1 (review 11 of de4a8891): the page saved its queue alone, and what
+ * it had sent and the restored server lost was gone. With every page of the
+ * full pull in, the file gets the queue, the changes in a conflict, and every
+ * copy this account signed that the server lacks or holds older (the core
+ * decides which, lost_by_server), folder keys with them (sealed under the
+ * KEK). Settings imports the file again by hand. Then the queue empties.
+ * Queued re-keys stay (they are not item data).
+ */
+async function saveWebServerTakeover(servedObjects) {
+    const takeover = state.serverTakeover;
+    if (!takeover) return;
+    const _sodium = await ensureSodium();
+    const held = Object.values(takeover.held).filter(obj => ['node', 'entry', 'dek'].includes(obj.object_type));
+    const lost = globalThis.SezamSyncCore.call('lost_by_server', {
+        held: held.map(obj => ({
+            id: obj.id, version: Number(obj.version), is_deleted: !!obj.is_deleted,
+            own: (obj.signature_user_id || obj.owner_id) === state.userId &&
+                verifyObjectSignature(obj, state.keypair?.signingPk, _sodium),
+        })),
+        served: servedObjects.map(obj => ({ id: obj.id, version: Number(obj.version), hash: obj.payload_hash || '' })),
+    });
+    const queued = Object.values(state.outbox || {});
+    const conflicts = Object.values(state.syncConflicts || {});
+    const objects = [...queued, ...conflicts.map(c => c.local_object)];
+    const listed = new Set(objects.map(obj => obj.id));
+    for (const { id, base } of lost) {
+        if (listed.has(id)) continue;
+        const obj = takeover.held[id];
+        objects.push({
+            ...Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(obj, k)).map(k => [k, obj[k]])),
+            signature: obj.client_signature || obj.signature,
+            write_policy: obj.write_policy,
+            ...(base ? { base_version: base.version, base_payload_hash: base.hash } : {}),
+        });
+    }
+    if (objects.length) exportWebDirtyObjects(objects);
+    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);
     state.outbox = {};
     state.syncConflicts = {};
+    state.serverTakeover = null;
 }
 
 function parseCanonicalAuditRecord(syncObject) {
@@ -2991,7 +3045,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         if (!window.confirm(t('sync.rollback_confirm', { detail }))) {
             throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
         }
-        await dropWebUnsentForServerState();
+        setAsideWebCopiesForServerState();
         state.syncCheckpoint = null;
         state.fullPullHeld = null;  // the user takes the restored server's state
         state.syncObjects = null;
@@ -3017,6 +3071,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         pagedObjects.push(...data.objects);
     }
     data.objects = pagedObjects;
+    // R11-P0-1: the server's whole state is in: what it lost goes to a file.
+    if (isFullPull) await saveWebServerTakeover(data.objects);
     // Review 1141a20 (R9-G): the last page's head, as on the desktop. Objects
     // of a later page can need log records the first page's head has not
     // reached yet (a team folder shared while the pages were fetched).
@@ -3328,13 +3384,14 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         if (!window.confirm(t('sync.rollback_confirm', { detail: err.message }))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
-        await dropWebUnsentForServerState();
+        setAsideWebCopiesForServerState();
         state.syncCheckpoint = null;
         state.fullPullHeld = null;  // M7: an accepted restore takes the server's state
         if (!isFullPull || Object.keys(keptHeld).length) {
             state.syncObjects = null;
             return pullAndBuildTreeLocked(session);
         }
+        await saveWebServerTakeover(data.objects);
     }
     const syncPosition = syncPositionAfter(isFullPull ? 0 : sinceSeq, pulledSeqs);
 

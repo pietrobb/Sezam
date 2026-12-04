@@ -101,6 +101,13 @@ struct HeldIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LostIn {
+    held: Vec<pull::HeldCopy>,
+    served: Vec<pull::ServedCopy>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IdsIn {
     ids: Vec<String>,
 }
@@ -174,6 +181,10 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
                 .iter()
                 .map(|x| pull::against_held(x.held.as_ref(), &x.pulled, i.gc_floor_seq))
                 .collect::<Vec<_>>())
+        }
+        "lost_by_server" => {
+            let i: LostIn = parse(input)?;
+            json!(pull::lost_by_server(&i.held, &i.served))
         }
         "equivocation_warning" => {
             let i: IdsIn = parse(input)?;
@@ -406,6 +417,11 @@ mod tests {
                 json!({"rows": [{"id": "E", "object_type": "entry"}]}),
             ),
             ("against_held", json!({"items": []})),
+            ("lost_by_server", json!({"held": []})),
+            (
+                "lost_by_server",
+                json!({"held": [{"id": "E", "version": 1, "is_deleted": false}], "served": []}),
+            ),
             ("equivocation_warning", json!({})),
         ] {
             let error = refused(op, input);

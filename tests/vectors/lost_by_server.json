@@ -1,0 +1,69 @@
+{
+  "about": "R11-P0-1: what a client saves to a file before it takes a restored server's state (core/src/pull.rs lost_by_server). Every client asks the core; the web (app.js), the desktop and the phone run these cases.",
+  "cases": [
+    {
+      "name": "nothing_held",
+      "held": [],
+      "served": [{"id": "A", "version": 1, "hash": "a"}],
+      "expect": []
+    },
+    {
+      "name": "own_copy_the_server_lost",
+      "held": [{"id": "F", "version": 1, "is_deleted": false, "own": true}],
+      "served": [],
+      "expect": [{"id": "F", "base": null}]
+    },
+    {
+      "name": "own_edit_the_server_holds_older",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true}],
+      "served": [{"id": "R", "version": 2, "hash": "r2"}],
+      "expect": [{"id": "R", "base": {"version": 2, "hash": "r2"}}]
+    },
+    {
+      "name": "the_same_version_is_no_loss",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true}],
+      "served": [{"id": "R", "version": 3, "hash": "other"}],
+      "expect": []
+    },
+    {
+      "name": "a_newer_copy_on_the_server_is_no_loss",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true}],
+      "served": [{"id": "R", "version": 4, "hash": "r4"}],
+      "expect": []
+    },
+    {
+      "name": "another_accounts_copy_is_not_saved",
+      "held": [{"id": "M", "version": 2, "is_deleted": false, "own": false}],
+      "served": [],
+      "expect": []
+    },
+    {
+      "name": "a_delete_is_not_saved",
+      "held": [{"id": "D", "version": 4, "is_deleted": true, "own": true}],
+      "served": [{"id": "D", "version": 3, "hash": "d3"}],
+      "expect": []
+    },
+    {
+      "name": "a_folder_its_key_and_items_in_the_order_held",
+      "held": [
+        {"id": "K", "version": 1, "is_deleted": false, "own": true},
+        {"id": "F", "version": 1, "is_deleted": false, "own": true},
+        {"id": "S", "version": 1, "is_deleted": false, "own": true},
+        {"id": "f1", "version": 1, "is_deleted": false, "own": true},
+        {"id": "c1", "version": 1, "is_deleted": false, "own": true},
+        {"id": "r1", "version": 2, "is_deleted": false, "own": true}
+      ],
+      "served": [
+        {"id": "S", "version": 1, "hash": "s1"},
+        {"id": "r1", "version": 1, "hash": "r1v1"}
+      ],
+      "expect": [
+        {"id": "K", "base": null},
+        {"id": "F", "base": null},
+        {"id": "f1", "base": null},
+        {"id": "c1", "base": null},
+        {"id": "r1", "base": {"version": 1, "hash": "r1v1"}}
+      ]
+    }
+  ]
+}

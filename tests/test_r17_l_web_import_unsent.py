@@ -69,7 +69,9 @@ SCRIPT = """
 """
 
 NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectMessage", "idBytes26",
-         "signSyncObject", "sha256hexBytes", "bytesToBase64", "hexToBytes"]
+         "signSyncObject", "sha256hexBytes", "bytesToBase64", "hexToBytes",
+         # R11-P0-1: a key only when this account's KEK opens it (ID(8) is no key wrap).
+         "webKekOpensKey", "unwrapDEK", "base64ToBytes"]
 
 
 @pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")

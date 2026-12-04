@@ -27,6 +27,12 @@ process.on('unhandledRejection', err => rejections.push(String(err && err.messag
 const page = name => vm.runInContext(name, context);
 const PAUSED = '@@PAUSED@@';
 let releasePaused = null;
+// What the page handed the browser to download (a Blob behind an object URL).
+const downloads = [];
+context.URL = class extends URL {
+  static createObjectURL(blob) { downloads.push(blob); return `blob:sezam/${downloads.length}`; }
+  static revokeObjectURL() {}
+};
 
 // What the state machine's web device does, on top of the actions above.
 const tabActions = {
@@ -212,6 +218,13 @@ const tabActions = {
     return shown.length ? null : 'no key change to accept';
   },
   async view() { return null; },
+  // Settings → import unsent changes, with the file the page downloaded.
+  async import_unsent(step) {
+    const text = step.text;
+    await page('handleImportUnsentFile')({ target: { value: '', files: [{ size: text.length, text: async () => text }] } });
+    const out = document.getElementById('import-unsent-result').textContent;
+    return out.startsWith('sync.import_unsent_done') ? null : out;
+  },
   // The key buffers the page holds now; keys_left later names those the page
   // let go of without wiping them (still in memory, unreferenced by it).
   async keys_mark() {
@@ -307,6 +320,7 @@ async function runCommand(step) {
   const alertsAt = alerts.length;
   const callsAt = calls.length;
   const confirmsAt = confirms.length;
+  const downloadsAt = downloads.length;
   const failure = step.fail ? { ...step.fail } : null;
   failNext = failure;
   confirmAnswer = !!step.confirm;
@@ -331,6 +345,7 @@ async function runCommand(step) {
   reply({
     error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
     confirms: confirms.slice(confirmsAt), shares,
+    downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
     rejections: rejections.splice(0),
   });
