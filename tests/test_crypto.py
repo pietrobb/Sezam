@@ -1932,6 +1932,8 @@ class TestExplicitFullResync:
         assert result["max_commit_seq"] == 500
 
     def test_delta_pull_410_never_auto_resyncs(self):
+        """R11-P0-4: a 410 (tombstones collected past the checkpoint) pulls
+        from 0, never a full resync; a 410 to that pull too is an error."""
         from sezam.vault.sync_client import ServerError, SyncClient
 
         class MetaDB:
@@ -1941,13 +1943,19 @@ class TestExplicitFullResync:
             def get_meta(self, key):
                 return "5" if key == "last_known_commit_seq" else None
 
+        paths = []
+
+        def request(method, path, **kwargs):
+            paths.append(path)
+            raise ServerError(410, "")
+
         client = SyncClient(MetaDB(), "http://localhost", generate_keypair(), new_ulid())
         client._token = "token"
-        client._request = lambda *args, **kwargs: (_ for _ in ()).throw(
-            ServerError(410, "")
-        )
-        with pytest.raises(RuntimeError, match="explicit full resync"):
+        client._request = request
+        with pytest.raises(ServerError):
             client.pull()
+        assert [p.split("&")[0] for p in paths] == ["/api/sync?since_commit_seq=5", "/api/sync?since_commit_seq=0"]
+        assert not any("full_resync" in p for p in paths)
 
 
 class TestCrossClientExplicitFullResync:
@@ -1966,11 +1974,13 @@ class TestCrossClientExplicitFullResync:
         pull = src.split("async function pullAndBuildTreeLocked(", 1)[1].split(
             "async function performTOFUChecks", 1
         )[0]
-        assert "await confirmWebFullResync()" in pull
+        # R11-P0-4: a 410 (tombstones collected) pulls in full without asking,
+        # gated like any reply; only a server that went back is confirmed.
+        assert "await confirmWebServerTakeover(" in pull
         assert "since_commit_seq=0&full_resync=true" in pull
         assert "exportWebDirtyObjects(outbox)" in src
         assert "state.outbox[vaultObj.id] = vaultObj" in src
-        assert "delete state.outbox[vaultObj.id]" in src
+        assert "delete state.outbox[sent.id]" in src
         assert src.count("apiFetch('/api/sync'") >= 2
         assert "const candidateEntries = isFullPull ? {}" in pull
         assert "await saveSyncCheckpoint(withheld" in pull
@@ -2025,8 +2035,10 @@ class TestWebPushConflictHandling:
         src = (self._repo_root() / "web" / "static" / "js" / "app.js").read_text(
             encoding="utf-8"
         )
-        # The response body is now captured (was a bare `await apiFetch(...)`).
-        assert "const resp = await apiFetch('/api/sync'" in src
+        # The response body is now captured (was a bare `await apiFetch(...)`);
+        # R11-P0-2: a folder key goes with its folder in one atomic batch.
+        push = src.split("async function pushEncryptedVaultObjectLocked(", 1)[1].split("\nasync function ", 1)[0]
+        assert "const resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
         # Conflicts are inspected and surfaced as a distinguishable error.
         assert "resp.conflicts" in src
         assert "isSyncConflict" in src

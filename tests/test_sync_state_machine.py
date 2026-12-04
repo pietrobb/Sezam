@@ -5844,12 +5844,12 @@ def test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant(loopback
         machine.track_member_keys()
         # Since S6.1 the second admin revokes through A's handover, which
         # wants A in step.
+        # R11-P0-4: the 410 pulls from 0, no full resync; A's unsent rename is
+        # work the server never had, so it stays and is sent (it was set
+        # aside in the saved copy before).
         machine.pull(_Scripted(device="A"), None)
-        assert "A" in machine.resync_due, machine._trace()
-        machine._full_resync("A")
-        # RC1 #528 rule (b): the server collected the folder; A's rename went
-        # to the saved copy and nothing sends the folder back.
-        assert not machine.devices["A"].vault.db.fetchone(
+        assert "A" not in machine.resync_due, machine._trace()
+        assert machine.devices["A"].vault.db.fetchone(
             "SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (folder,)), machine._trace()
         machine.push(_Scripted(device="A"), None)
         machine.track_member_keys()
