@@ -905,11 +905,11 @@ class Vault:
         # Build FTS index from decrypted metadata
         self._rebuild_search_index()
 
-        from .ai_access import flush_pending_audit, settle_marker
+        from .ai_access import HELD_ELSEWHERE, flush_pending_audit, settle_marker
 
         try:
             settle_marker(self)  # R11-P0-5: an 'off' only the marker holds
-        except Exception:
+        except HELD_ELSEWHERE:
             logger.warning("The AI 'off' marker is not in the vault rows yet", exc_info=True)
         try:
             flush_pending_audit(self)

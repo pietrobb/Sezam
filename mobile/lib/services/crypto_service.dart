@@ -170,12 +170,15 @@ class CryptoService {
     // The core's AAD (docs/CORE_UNIFICATION.md U6); a field it cannot hold
     // exactly is refused (ArgumentError), never cut into another id.
     try {
-      return _hexToBytes(syncCore('aad', {
-        'blob_kind': blobKind,
-        'dek_id': dekId,
-        'object_id': objectId,
-        'version': version,
-      }) as String);
+      return _hexToBytes(
+        syncCore('aad', {
+              'blob_kind': blobKind,
+              'dek_id': dekId,
+              'object_id': objectId,
+              'version': version,
+            })
+            as String,
+      );
     } on StateError catch (e) {
       throw ArgumentError(e.message);
     }
@@ -462,6 +465,20 @@ class CryptoService {
     return envelope;
   }
 
+  /// [unwrapDEK] of a base64 wrap, or null when it is no key wrapped under
+  /// [kek] (another account's export file, a KEK before a password change).
+  Uint8List? unwrapDEKOrNull(String wrapped, Uint8List kek, String dekId) {
+    try {
+      return unwrapDEK(base64Decode(wrapped), kek, dekId);
+    } on SodiumException {
+      return null;
+    } on ArgumentError {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
   /// Unwrap (decrypt) a DEK from its envelope using KEK.
   ///
   /// [dekId] is the actual DEK's ULID (from vault_objects.id), used as
@@ -501,8 +518,9 @@ class CryptoService {
   // password that opened it then. The anchored bundle (SZACCT02) records each
   // such password state as salt(16) || time, memory, lanes (u32be) ||
   // SHA-256(label || KEK); no client may move the account back to one.
-  Uint8List preAnchorCheck(Uint8List kek) =>
-      sha256Bytes(Uint8List.fromList([...ascii.encode('sezam-pre-anchor-kek-v1'), ...kek]));
+  Uint8List preAnchorCheck(Uint8List kek) => sha256Bytes(
+    Uint8List.fromList([...ascii.encode('sezam-pre-anchor-kek-v1'), ...kek]),
+  );
 
   // The states' format is the core's (docs/CORE_UNIFICATION.md U6e); the
   // check of a KEK is this phone's own hash. A refusal is a FormatException.
@@ -517,45 +535,78 @@ class CryptoService {
   static String? _statesHex(Uint8List? blob) =>
       blob == null || blob.isEmpty ? null : bytesToHex(blob);
 
-  List<({Uint8List raw, Uint8List salt, int timeCost, int memoryCost, int parallelism, Uint8List check})>
-      parsePreAnchor(Uint8List? blob) => [
-            for (final e in (_bundleCore('pre_anchor_parse', {'blob': _statesHex(blob)}) as List)
-                .cast<Map<String, dynamic>>())
-              (
-                raw: hexToBytes(e['raw'] as String),
-                salt: hexToBytes(e['salt'] as String),
-                timeCost: e['time_cost'] as int,
-                memoryCost: e['memory_cost'] as int,
-                parallelism: e['parallelism'] as int,
-                check: hexToBytes(e['check'] as String),
-              ),
-          ];
+  List<
+    ({
+      Uint8List raw,
+      Uint8List salt,
+      int timeCost,
+      int memoryCost,
+      int parallelism,
+      Uint8List check,
+    })
+  >
+  parsePreAnchor(Uint8List? blob) => [
+    for (final e
+        in (_bundleCore('pre_anchor_parse', {'blob': _statesHex(blob)}) as List)
+            .cast<Map<String, dynamic>>())
+      (
+        raw: hexToBytes(e['raw'] as String),
+        salt: hexToBytes(e['salt'] as String),
+        timeCost: e['time_cost'] as int,
+        memoryCost: e['memory_cost'] as int,
+        parallelism: e['parallelism'] as int,
+        check: hexToBytes(e['check'] as String),
+      ),
+  ];
 
   /// [kept] plus the states only [other] records, newest last (never forgets one).
   Uint8List? mergePreAnchor(Uint8List? kept, Uint8List? other) {
-    final merged = _bundleCore('pre_anchor_merge', {'kept': _statesHex(kept), 'other': _statesHex(other)});
+    final merged = _bundleCore('pre_anchor_merge', {
+      'kept': _statesHex(kept),
+      'other': _statesHex(other),
+    });
     return merged == null ? null : hexToBytes(merged as String);
   }
 
-  Uint8List? addPreAnchor(Uint8List? blob, Uint8List salt, int timeCost, int memoryCost,
-          int parallelism, Uint8List kek) =>
-      hexToBytes(_bundleCore('pre_anchor_add', {
-        'blob': _statesHex(blob),
-        'salt': bytesToHex(salt),
-        'time_cost': timeCost,
-        'memory_cost': memoryCost,
-        'parallelism': parallelism,
-        'check': bytesToHex(preAnchorCheck(kek)),
-      }) as String);
+  Uint8List? addPreAnchor(
+    Uint8List? blob,
+    Uint8List salt,
+    int timeCost,
+    int memoryCost,
+    int parallelism,
+    Uint8List kek,
+  ) => hexToBytes(
+    _bundleCore('pre_anchor_add', {
+          'blob': _statesHex(blob),
+          'salt': bytesToHex(salt),
+          'time_cost': timeCost,
+          'memory_cost': memoryCost,
+          'parallelism': parallelism,
+          'check': bytesToHex(preAnchorCheck(kek)),
+        })
+        as String,
+  );
 
   /// Does [password] (any of its KDF forms) derive a recorded pre-anchor KEK?
-  Future<bool> passwordReopensPreAnchor(String password, Uint8List? blob) async {
+  Future<bool> passwordReopensPreAnchor(
+    String password,
+    Uint8List? blob,
+  ) async {
     for (final e in parsePreAnchor(blob)) {
       for (final form in passwordForms(password)) {
-        final derived = await deriveBackupKEK(form, e.salt,
-            timeCost: e.timeCost, memoryCost: e.memoryCost, parallelism: e.parallelism, exact: true);
+        final derived = await deriveBackupKEK(
+          form,
+          e.salt,
+          timeCost: e.timeCost,
+          memoryCost: e.memoryCost,
+          parallelism: e.parallelism,
+          exact: true,
+        );
         try {
-          if (bytesToHex(preAnchorCheck(Uint8List.sublistView(derived, 0, 32))) == bytesToHex(e.check)) {
+          if (bytesToHex(
+                preAnchorCheck(Uint8List.sublistView(derived, 0, 32)),
+              ) ==
+              bytesToHex(e.check)) {
             return true;
           }
         } finally {
@@ -569,17 +620,22 @@ class CryptoService {
   // SZACCT01 || signing_seed(32) || encryption_sk(32) || confirmed genesis(32);
   // with recorded pre-anchor password states SZACCT02 || the same || states.
   // Callers establish trust independently; a legacy bundle has no anchor.
-  Uint8List encodeAccountKeypair(Uint8List keys, String confirmedGenesis,
-      [Uint8List? preAnchor]) {
+  Uint8List encodeAccountKeypair(
+    Uint8List keys,
+    String confirmedGenesis, [
+    Uint8List? preAnchor,
+  ]) {
     if (keys.length != 64 && keys.length != 96) {
       throw const FormatException(
         'Invalid account keypair keys or confirmed genesis',
       );
     }
-    final parts = _bundleCore('account_bundle_encode', {
-      'confirmed_genesis': confirmedGenesis,
-      'pre_anchor': _statesHex(preAnchor),
-    }) as Map<String, dynamic>;
+    final parts =
+        _bundleCore('account_bundle_encode', {
+              'confirmed_genesis': confirmedGenesis,
+              'pre_anchor': _statesHex(preAnchor),
+            })
+            as Map<String, dynamic>;
     final decoded = decodeAccountKeypair(keys);
     try {
       return Uint8List.fromList([
@@ -594,15 +650,20 @@ class CryptoService {
 
   /// The bundle's kind is the core's; the keys stay here (a bundle shorter
   /// than 104 bytes is all key, so only its length goes).
-  ({Uint8List keypairData, String? confirmedGenesis, Uint8List? preAnchor}) decodeAccountKeypair(
-    Uint8List payload,
-  ) {
+  ({Uint8List keypairData, String? confirmedGenesis, Uint8List? preAnchor})
+  decodeAccountKeypair(Uint8List payload) {
     final whole = payload.length >= 104;
-    final kind = _bundleCore('account_bundle_decode', {
-      'length': payload.length,
-      'version': whole ? bytesToHex(Uint8List.sublistView(payload, 0, 8)) : null,
-      'tail': whole ? bytesToHex(Uint8List.sublistView(payload, 72)) : null,
-    }) as Map<String, dynamic>;
+    final kind =
+        _bundleCore('account_bundle_decode', {
+              'length': payload.length,
+              'version': whole
+                  ? bytesToHex(Uint8List.sublistView(payload, 0, 8))
+                  : null,
+              'tail': whole
+                  ? bytesToHex(Uint8List.sublistView(payload, 72))
+                  : null,
+            })
+            as Map<String, dynamic>;
     switch (kind['kind']) {
       case 'anchored' || 'v1':
         final states = kind['pre_anchor'] as String?;
@@ -612,7 +673,11 @@ class CryptoService {
           preAnchor: states == null ? null : hexToBytes(states),
         );
       case 'legacy64':
-        return (keypairData: Uint8List.fromList(payload), confirmedGenesis: null, preAnchor: null);
+        return (
+          keypairData: Uint8List.fromList(payload),
+          confirmedGenesis: null,
+          preAnchor: null,
+        );
     }
     if (payload.length == 96) {
       final pk = signingPublicKeyFromSeed(
@@ -655,11 +720,8 @@ class CryptoService {
     }
   }
 
-  ({Uint8List keypairData, String? confirmedGenesis, Uint8List? preAnchor}) openAccountKeypair(
-    Uint8List envelope,
-    Uint8List kek,
-    String userObjectId,
-  ) {
+  ({Uint8List keypairData, String? confirmedGenesis, Uint8List? preAnchor})
+  openAccountKeypair(Uint8List envelope, Uint8List kek, String userObjectId) {
     if (envelope.length < 69 ||
         ![
           userObjectId,
@@ -866,9 +928,11 @@ class CryptoService {
   Uint8List signAuthChallenge(Uint8List challenge, Uint8List signingSecretKey) {
     final String hex;
     try {
-      hex = syncCore('auth_challenge_message', {
-        'challenge': bytesToHex(challenge),
-      }) as String;
+      hex =
+          syncCore('auth_challenge_message', {
+                'challenge': bytesToHex(challenge),
+              })
+              as String;
     } on StateError {
       throw ArgumentError(
         'Server sent a malformed login challenge (${challenge.length} bytes)',
@@ -1072,7 +1136,10 @@ class CryptoService {
   static Uint8List idBytes26(String id) {
     if (id.length > 26 || id.codeUnits.any((c) => c == 0 || c > 0x7f)) {
       throw ArgumentError.value(
-          id, 'id', 'must be at most 26 ASCII characters without NUL');
+        id,
+        'id',
+        'must be at most 26 ASCII characters without NUL',
+      );
     }
     return Uint8List(26)..setRange(0, id.length, id.codeUnits);
   }

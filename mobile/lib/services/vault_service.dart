@@ -621,12 +621,11 @@ class VaultService {
           !TeamLog.mayHoldKey(team, _userId!, dekId)) {
         continue;
       }
-      try {
-        _deks[dekId] = _crypto.unwrapDEK(base64Decode(wrapped), _kek!, dekId);
-        _keptOnly.add(dekId);
-      } catch (_) {
-        // Wrapped under a KEK before a password change this phone missed.
-      }
+      // Null: wrapped under a KEK before a password change this phone missed.
+      final dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
+      if (dek == null) continue;
+      _deks[dekId] = dek;
+      _keptOnly.add(dekId);
     }
   }
 
@@ -1903,15 +1902,9 @@ class VaultService {
     final adopted = <String, String>{};
     for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
       if (readDeks.containsKey(dekId)) continue;
-      try {
-        readDeks[dekId] = _crypto.unwrapDEK(
-          base64Decode(wrapped),
-          _kek!,
-          dekId,
-        );
-      } catch (_) {
-        continue; // another account's file, or a KEK before a password change
-      }
+      final dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
+      if (dek == null) continue; // another account's file, or an older KEK
+      readDeks[dekId] = dek;
       if (team != null &&
           teamLogRefusal == null &&
           TeamLog.mayHoldKey(team, _userId!, dekId)) {

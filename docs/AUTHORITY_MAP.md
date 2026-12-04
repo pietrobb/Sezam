@@ -298,13 +298,18 @@ Keyed `module:function` under `sezam.vault`.
 | `ai_access:anchor_mac` | — | — | — | run by `sezam.mcp.remote_policy:ServerAnchor.sync`<br>`sezam.mcp.remote_policy:ServerAnchor.anchor_off` |
 | `ai_access:disable` | turns AI access off (signed local switch) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review7_two_brokers_disable.py |
 | `ai_access:enable` | turns AI access on (signed local switch) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_ai_enable_race.py |
+| `ai_access:flush_pending_audit` | writes the AI 'off' audit record the brake queued (R11-P0-5) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_inv6_every_writer_locked.py |
 | `ai_access:legacy_anchor_id` | — | — | — | run by `sezam.mcp.remote_policy:ServerAnchor.sync` |
+| `ai_access:mark_off` | the AI 'off' marker next to the vault, no SQLite (R11-P0-5) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r11_ai_off_without_sqlite.py |
 | `ai_access:name_server` | seals the AI anchor home with the server a vault connects to (R16-H3) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_inv6_every_writer_locked.py |
+| `ai_access:off_marker` | — | — | — | test_review7_ai_switch_replay_h6.py |
 | `ai_access:raise_floor` | raises the AI switch's epoch floor | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.mcp.broker:MCPBroker.raise_floor` |
 | `ai_access:read_state` | — | — | — | test_review6_ai_switch_mac.py |
 | `ai_access:record_remote_applied` | notes the remote kill switch's epoch applied | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.mcp.remote_policy:apply_policy` |
 | `ai_access:remote_applied_epoch` | — | — | — | run by `sezam.mcp.remote_policy:apply_policy` |
+| `ai_access:rows_hold_off` | — | — | — | run by `sezam.mcp.control:_in_vault` |
 | `ai_access:seal_new_vault` | the AI switch of a vault imported under a new KEK | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:import_key` |
+| `ai_access:settle_marker` | writes an 'off' only the marker holds into the vault rows (R11-P0-5) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.mcp.control:settle_after_brake` |
 | `ai_access:verified_on_epoch` | — | — | — | test_review9_ai_snapshot_switch.py |
 | `crud:open_server_keypair` | — | — | — | test_account_anchor_bundle.py |
 | `crud:recover_refusal` | — | — | — | test_recover_refusal_v2.py |
@@ -317,6 +322,7 @@ Keyed `module:function` under `sezam.vault`.
 | `onboarding:parse_invitation` | — | — | — | test_s6_members_need_team_log.py |
 | `onboarding:pin_invited_genesis` | pins the genesis the admin's invitation link names (#g=) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_s6_members_need_team_log.py |
 | `oplock:exclusive` | — (the vault's operation lock) | — | — | test_review6_vault_oplock.py |
+| `oplock:patience` | — (how long the operation lock waits after the AI brake (R11-P0-5)) | — | — | run by `sezam.mcp.control:pull_brake` |
 | `org_recovery_server:register_while_password_known` | the recovery blob on the server | an admin on the server (users.is_admin), with the password | `POST /api/org-recovery/store` | test_org_recovery_server_replace.py |
 | `org_recovery_server:registration_issue` | — | — | — | test_org_recovery_stale_told.py |
 | `org_recovery_server:setup_and_register` | the recovery shares, the blob on the server and the log's org.recovery | the team admin in the local team log; the server takes only records the log allows; an admin on the server (users.is_admin) for the blob | `POST /api/org-recovery/store`<br>`POST /api/team-log` | test_review10_single_admin.py |

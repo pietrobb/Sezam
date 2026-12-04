@@ -1437,12 +1437,8 @@ class SyncService {
     for (final MapEntry(:key, :value) in keys.entries) {
       final dekId = key as String;
       out[dekId] = value as String;
-      final Uint8List raw;
-      try {
-        raw = _crypto.unwrapDEK(base64Decode(value), oldKek, dekId);
-      } catch (_) {
-        continue;
-      }
+      final raw = _crypto.unwrapDEKOrNull(value, oldKek, dekId);
+      if (raw == null) continue;
       out[dekId] = base64Encode(_crypto.wrapDEK(raw, dekId, newKek, kekDekId));
       _crypto.zeroize(raw);
       any = true;
@@ -1459,12 +1455,13 @@ class SyncService {
     for (final file in dir.listSync().whereType<File>()) {
       final name = p.basename(file.path);
       if (!name.endsWith('.json') || !isExportFileName(name)) continue;
-      final Map<String, dynamic> body;
+      final Object? body;
       try {
-        body = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      } catch (_) {
+        body = jsonDecode(await file.readAsString());
+      } on FormatException {
         continue; // not an export this phone wrote
       }
+      if (body is! Map<String, dynamic>) continue;
       final keys = body['keys'];
       if (keys is! Map) continue;
       final moved = _rewrapKeys(keys, oldKek, newKek, kekDekId);

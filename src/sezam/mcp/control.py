@@ -920,7 +920,7 @@ def _in_vault(vault) -> bool:
 
     try:
         return ai_access.rows_hold_off(vault)
-    except Exception:
+    except ai_access.HELD_ELSEWHERE:
         return False
 
 
@@ -935,12 +935,12 @@ def settle_after_brake(vault, result: BrakeResult) -> BrakeResult:
             try:
                 state = ai_access.settle_marker(vault) or result.state
                 result = dataclasses.replace(result, state=state, in_vault=_in_vault(vault))
-            except Exception:
+            except ai_access.HELD_ELSEWHERE:
                 logger.warning("The AI 'off' waits in its marker for the vault rows", exc_info=True)
         if vault.is_unlocked:
             try:
                 ai_access.flush_pending_audit(vault)
-            except Exception:
+            except ai_access.HELD_ELSEWHERE:
                 logger.warning("The AI 'off' audit record waits for the next unlock", exc_info=True)
     return result
 

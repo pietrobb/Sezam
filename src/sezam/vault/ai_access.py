@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -155,6 +156,9 @@ def rewrap_macs(db: VaultDB, old_kek: bytes | bytearray, new_kek: bytes | bytear
 # password) removes it. The file only ever turns access off, so it needs no
 # MAC: whatever it holds, even unreadable, counts as off.
 OFF_MARKER_SUFFIX = ".ai-off"
+# What leaves the vault rows of an 'off' for later: another program inside
+# SQLite's write transaction, or holding the vault lock.
+HELD_ELSEWHERE = (sqlite3.OperationalError, oplock.VaultBusy)
 
 
 def off_marker(db_path) -> str:
@@ -517,7 +521,7 @@ def disable(
         mark_off(vault.db.path, source, extra)
     try:
         return _disable_rows(vault, detail)
-    except Exception:
+    except HELD_ELSEWHERE:
         logger.warning("AI access is off (marker); the vault records it later", exc_info=True)
         return read_state(vault)
 
