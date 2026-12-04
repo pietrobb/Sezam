@@ -604,7 +604,7 @@ pip install -r requirements.txt</pre><button class="copy-btn" onclick="copyCode(
     <tr><td><code>SEZAM_HOST</code></td><td><code>0.0.0.0</code></td><td>Server bind host</td></tr>
     <tr><td><code>SEZAM_PORT</code></td><td><code>8000</code></td><td>Server bind port</td></tr>
     <tr><td><code>SEZAM_BASE_URL</code></td><td><code>http://localhost:8000</code></td><td>Public base URL</td></tr>
-    <tr><td><code>SEZAM_HMAC_SECRET</code></td><td>(empty)</td><td>HMAC secret for IP hashing and fake salt generation</td></tr>
+    <tr><td><code>SEZAM_HMAC_SECRET</code></td><td>(required)</td><td>HMAC secret for IP hashing and fake salt generation; at least 32 bytes</td></tr>
     <tr><td><code>SEZAM_CORS_ORIGINS</code></td><td>(empty)</td><td>Allowed CORS origins (comma-separated)</td></tr>
 </table>
 

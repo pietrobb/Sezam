@@ -137,9 +137,17 @@ def test_rotated_member_gets_no_envelope_under_a_key_a_queued_removal_retires(te
             raise RuntimeError("Network error: connection refused")
         return real(method, path, *a, **k)
 
-    monkeypatch.setattr(admin_client, "_request", offline)
+    def all_offline(method, path, *a, **k):
+        if path.startswith("/api/sync"):
+            raise RuntimeError("Network error: connection refused")
+        return offline(method, path, *a, **k)
+
+    # Offline, the removal's own pull does not learn of the rotation: it is
+    # pulled below, while the removal waits.
+    monkeypatch.setattr(admin_client, "_request", all_offline)
     with pytest.raises(revocation.RekeyPending):
         revocation.revoke_member(admin, admin_client, carol_id)
+    monkeypatch.setattr(admin_client, "_request", offline)
     _pull_confirming(admin_client)
     sealed_here = admin.db.fetchall(
         "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ? AND created_by = ?",

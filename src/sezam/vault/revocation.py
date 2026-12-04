@@ -11,8 +11,15 @@ from .crud import RekeyBlockedByConflicts
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
-from .sync_common import ServerError, queued_for_removal, server_error
-from .team_log_local import PRE_LOG_GRANTS_META, local_team_state, projected_team_state, unlogged_folder_keys
+from .sync_common import (
+    ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, TEAM_LOG_REQUIRED, ServerError, queued_for_removal, server_error,
+)
+from .team_log_local import (
+    TeamLogMismatch,
+    local_team_state,
+    projected_team_state,
+    unlogged_folder_keys,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,37 +81,24 @@ def grant_member(
     refuses is withdrawn locally, so the folder is never shown as shared
     when it is not. Returns the envelope id.
     """
+    # S6: decided on the pulled log, as revoke_member (b18d7ac). On a stale
+    # one the grant sealed for a member key the log has replaced (review
+    # 688edcb #270) or under a folder key another admin's re-key superseded,
+    # which the server refuses (409 team_log_envelope; Review 10 follow-up,
+    # withheld_archive_then_a_stale_grant). Offline: the local log.
+    try:
+        client.pull()
+    except (RuntimeError, OSError) as exc:
+        logger.warning("Grant to %s decided without a pull: %s", user_id, exc)
     team = local_team_state(vault.db)
     if team is not None:
-        return _grant_in_team_log(vault, client, team, user_id, node_id, access_level)
-    member = next((u for u in client.list_users() if u.get("id") == user_id), None)
-    if member is None or member.get("status") != "active":
-        raise ValueError("Only an approved member can be given access to a folder")
-    pinned_before = vault.db.fetchone(
-        "SELECT 1 FROM known_keys WHERE user_id = ?", (user_id,)
-    ) is not None
-    encryption_pk = client.verified_encryption_pk(user_id)
-    fingerprint = vault.db.fetchone(
-        "SELECT fingerprint FROM known_keys WHERE user_id = ?", (user_id,)
-    )["fingerprint"]
-    confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-    if confirmed.get(user_id) != fingerprint:
-        if confirm_fingerprint is None or not confirm_fingerprint(fingerprint):
-            if not pinned_before:
-                # Review 7c10379: the key this grant pinned was not confirmed
-                # as the member's. Kept, a key the server swapped in stayed
-                # pinned, and the member's real one then failed every pull of
-                # this device as a key change.
-                client.unpin_member_key(user_id)
-            raise MemberKeyUnconfirmed(user_id, fingerprint)
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
-    with vault.db.transaction(immediate=True):
-        envelope_id = vault.grant_folder_access(node_id, user_id, encryption_pk, access_level)
-        # A log founded before this push lands makes it a team grant (log_pre_log_grants).
-        marked = list(vault.db.get_meta_json(PRE_LOG_GRANTS_META) or [])
-        vault.db.set_meta_json(PRE_LOG_GRANTS_META, marked + [envelope_id])
-    return _push_grant(vault, client, envelope_id)
+        return _grant_in_team_log(vault, client, team, user_id, node_id, access_level, confirm_fingerprint)
+    # ROOT_CAUSE_PLAN S6.2 (INV-9): no grant outside the team log. Before, a
+    # share sealed without a log went to the server as a bare envelope and a
+    # later log had to adopt or withdraw it.
+    raise RuntimeError(
+        "The organisation has no team log yet: start it ('sezam team-log init') before sharing a folder."
+    )
 
 
 def _push_grant(vault: Vault, client: SyncClient, envelope_id: str) -> str:
@@ -121,15 +115,37 @@ def _push_grant(vault: Vault, client: SyncClient, envelope_id: str) -> str:
     return envelope_id
 
 
+def _add_to_team_log(
+    vault: Vault, client: SyncClient, user_id: str, confirm_fingerprint: Optional[Callable[[str], bool]],
+) -> None:
+    from .team_migration import _member_keys, add_member
+
+    if not any(u.get("id") == user_id and u.get("status") == "active" for u in client.list_users()):
+        raise ValueError("Only an approved member can be given access to a folder")
+    pinned_before = vault.db.fetchone("SELECT 1 FROM known_keys WHERE user_id = ?", (user_id,)) is not None
+    _, _, fingerprint = _member_keys(vault, client, user_id)
+    confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+    if confirmed.get(user_id) != fingerprint and (
+        confirm_fingerprint is None or not confirm_fingerprint(fingerprint)
+    ):
+        if not pinned_before:
+            client.unpin_member_key(user_id)  # as for a grant before the log (review 7c10379)
+        raise MemberKeyUnconfirmed(user_id, fingerprint)
+    add_member(vault, client, user_id, lambda fp: fp == fingerprint)
+
+
 def _grant_in_team_log(
     vault: Vault, client: SyncClient, team, user_id: str, node_id: str, access_level: str,
+    confirm_fingerprint: Optional[Callable[[str], bool]] = None,
 ) -> str:
     """A grant once the organisation has a team log (docs/DESIGN_TEAM_LOG.md §4.3.1).
 
     The member and their key come from the log (an admin added them with a
     confirmed fingerprint), never from /api/users; the access is an
     ``access.set`` record that lands before the envelope, the first grant of a
-    folder also records its key (``folder.key`` gen 0).
+    folder also records its key (``folder.key`` gen 0). An approved account
+    the log never named is added first (ROOT_CAUSE_PLAN S6): its fingerprint
+    is confirmed as for 'sezam team-log add-member', or MemberKeyUnconfirmed.
     """
     from .. import teamlog
 
@@ -144,6 +160,11 @@ def _grant_in_team_log(
     # reported as "goes with the next push", it then never reached the member.
     projected = projected_team_state(vault.db, vault.db.get_meta("user_id"))
     member = projected.members.get(user_id)
+    if member is None and user_id not in queued_for_removal(vault.db):
+        _add_to_team_log(vault, client, user_id, confirm_fingerprint)
+        team = local_team_state(vault.db)
+        projected = projected_team_state(vault.db, vault.db.get_meta("user_id"))
+        member = projected.members.get(user_id)
     if member is None or not member.active:
         if user_id in queued_for_removal(vault.db):
             raise ValueError("This member is queued for removal and gets no new key")
@@ -422,10 +443,14 @@ def finish_queued_revocations(vault: Vault, client: SyncClient) -> dict[str, int
 def finish_queued_into(
     vault: Vault, client: SyncClient, rekeyed: dict[str, int], blocked: dict[str, list[str]],
     too_large: Optional[dict[str, str]] = None,
-) -> None:
+) -> Optional[str]:
     """finish_queued_revocations, collecting the re-keyed and the members that
     wait for conflicts (``blocked`` is replaced) or whose re-key the server
-    can never take (``too_large``, replaced) instead of raising for them."""
+    can never take (``too_large``, replaced) instead of raising for them.
+
+    Review c02cc47 R17-N4 (INV-7 rule 1): a refused team log holds back only
+    the queue, which is the team's part: the refusal is returned (the queue
+    stays as it is) and the push of the personal tree goes on."""
     if too_large is None:
         too_large = {}
 
@@ -435,8 +460,8 @@ def finish_queued_into(
         for user_id, count in done.items():
             rekeyed[user_id] = rekeyed.get(user_id, 0) + count
 
-    queue_revoked_holders(vault, client)
     try:
+        queue_revoked_holders(vault, client)
         add(finish_queued_revocations(vault, client))
         blocked.clear()
         too_large.clear()
@@ -446,6 +471,9 @@ def finish_queued_into(
         blocked.update(exc.blocked)
         too_large.clear()
         too_large.update(exc.too_large)
+    except TeamLogMismatch as exc:
+        return str(exc)
+    return None
 
 
 @oplock.held  # INV-6: writes the revocation queue (oplock.require)
@@ -493,22 +521,89 @@ def finish_handover_rekeys(vault: Vault, client: SyncClient) -> dict[str, int]:
 
 @oplock.held  # INV-6: writes the revocation queue (oplock.require)
 def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
-    """A push that also finishes the revocation queue, as 'sezam push' does
-    (review 526419e S4: the GUI never did), and the re-key after an admin
-    handover. Returns the push result plus ``rekeyed`` (member -> folders),
-    ``blocked`` (member -> conflict ids) and ``handover_rekeyed`` (former
-    admin -> folders)."""
+    """The push of 'sezam push' and the GUI (review c02cc47 R17-N4: one entry
+    point): it also finishes the revocation queue (review 526419e S4: the GUI
+    never did) and the re-key after an admin handover. Returns the push
+    result plus ``rekeyed`` (member -> folders), ``blocked`` (member ->
+    conflict ids), ``too_large``, ``handover_rekeyed`` (former admin ->
+    folders) and, when a refused team log held the queue back,
+    ``queue_refused`` (the refusal)."""
     rekeyed: dict[str, int] = {}
     blocked: dict[str, list[str]] = {}
     too_large: dict[str, str] = {}
-    finish_queued_into(vault, client, rekeyed, blocked, too_large)
+    refused = finish_queued_into(vault, client, rekeyed, blocked, too_large)
     result = dict(client.push())
-    finish_queued_into(vault, client, rekeyed, blocked, too_large)
+    refused = finish_queued_into(vault, client, rekeyed, blocked, too_large) or refused
+    if refused:
+        result["queue_refused"] = refused
     result["handover_rekeyed"] = finish_handover_rekeys(vault, client)
     result["rekeyed"] = rekeyed
     result["blocked"] = blocked
     result["too_large"] = too_large
     return result
+
+
+ORG_RECOVERY_REWRAP_WARNING = (
+    "Warning: the server still holds the org recovery blob of the old password, so "
+    "the shares do not work there (web) yet. The next 'sezam push' sends the new one; "
+    "'sezam status' shows it while it waits."
+)
+
+
+def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
+    """What ``push_with_queued_revocations`` did and what waits, as
+    (is_warning, line): one list for 'sezam push' and the GUI's Finish
+    Re-keys (review 9 E3: the GUI dropped the handover re-keys, the re-key
+    waits, the rollback and org recovery warnings 'sezam push' shows)."""
+    from .org_recovery_server import SUPERSEDED_NOTE
+    from .personal_root import PERSONAL_ROOTS_WAITING_META
+    from .sync_client import pull_warnings
+
+    lines: list[tuple[bool, str]] = []
+    if result.get("rollback_warning"):
+        # Review 7c10379 Y7: nothing was sent and the push said only that.
+        lines += [(True, w) for w in pull_warnings({"rollback_warning": result["rollback_warning"]})]
+    if result.get("org_recovery_rewrap_pending"):
+        lines.append((True, ORG_RECOVERY_REWRAP_WARNING))
+    if result.get("org_recovery_superseded"):
+        lines.append((True, f"Warning: {SUPERSEDED_NOTE}"))
+    if vault.db.get_meta_json(PERSONAL_ROOTS_WAITING_META):
+        # Review 4acfdde R11 (low): a server older than this app.
+        lines.append((True,
+            "Warning: your personal folder(s) stay on this device: the server is older than "
+            "this app and takes no personal folder of a member yet ('sezam status')."
+        ))
+    # R17-N4: the personal tree went out; the team's part waits.
+    for reason in dict.fromkeys((result.get("team_log_refused"), result.get("queue_refused"))):
+        if reason:
+            lines.append((True, f"Warning: the team's changes wait for the team log: {reason}"))
+    if any(c.get("code") == TEAM_LOG_REQUIRED for c in result.get("conflicts") or []):
+        waits = NO_LOG_ADMIN_WAITS if local_team_state(vault.db) is None else ADMIN_WAITS_FOR_LOG
+        lines.append((True, f"Warning: {waits}"))
+    blocked, too_large = result.get("blocked") or {}, result.get("too_large") or {}
+    lines += [(True, f"Warning: {blocked_message(user_id, ids)}") for user_id, ids in blocked.items()]
+    if result.get("rekey_waits"):
+        lines.append((True, f"Warning: {result['rekey_waits']['message']}"))
+    if result.get("reseal_waits"):
+        lines.append((True,
+            f"Warning: {len(result['reseal_waits'])} change(s) wait for their folder's new key, "
+            "which this device does not hold yet; they go out with a later sync."
+        ))
+    if result.get("rekey_too_large") and not too_large:
+        lines.append((True, f"Warning: {result['rekey_too_large']}"))
+    lines += [
+        (True, f"Warning: the re-key of revoked user {user_id} waits: {reason}")
+        for user_id, reason in too_large.items()
+    ]
+    lines += [
+        (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")
+        for user_id, count in (result.get("rekeyed") or {}).items()
+    ]
+    lines += [
+        (False, f"Re-keyed {count} folder(s) the former admin {user_id} held.")
+        for user_id, count in (result.get("handover_rekeyed") or {}).items()
+    ]
+    return lines
 
 
 def blocked_message(user_id: str, object_ids: list[str]) -> str:
@@ -530,21 +625,41 @@ def _handover_rekey_before_removal(vault: Vault, client: SyncClient, team, user_
     still goes now. The local log may predate the handover (another device
     of this account took it), so the log is read again first, and only for
     a former admin are the folders pulled.
+
+    Manual stateful-deep 46855934415 (R19): with this device's password
+    change or another batch not sent yet, the re-key was skipped and the
+    removal went on, which ended the only envelope of the key. They go
+    first now; if they cannot, the removal is refused while a folder still
+    waits for this re-key (RekeyPending, nothing sent).
     """
-    if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
-        return
     try:
         client._refresh_team_log()
         team = local_team_state(vault.db) or team
         if not any(user_id in users for users in team.former_admins.values()):
+            return
+        if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
+            try:
+                client.push()  # the password change or the earlier batch goes first
+            except (RekeyBlockedByConflicts, SyncUnitTooLarge, RuntimeError, OSError) as exc:
+                logger.warning("The push before removing %s did not land: %s", user_id, exc)
+        if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
+            team = local_team_state(vault.db) or team
+            if teamlog.is_admin(team, vault.db.get_meta("user_id")) and vault._handover_rekey_rows(team, user_id):
+                raise RekeyPending(
+                    f"{user_id} was the admin for a while and made keys the admins hold only through "
+                    "them; removed now, nobody could open those folders. Nothing was sent: "
+                    "'sezam push' first, then remove them again."
+                )
             return
         client.pull()
         team = local_team_state(vault.db)
         if pending_states.rekey_batch(vault.db) or team is None \
                 or not teamlog.is_admin(team, vault.db.get_meta("user_id")):
             return
-        if vault.rekey_after_handover(user_id, removing=True):
+        if vault.rekey_after_handover(user_id):
             client.push()
+    except RekeyPending:
+        raise
     except (RekeyBlockedByConflicts, SyncUnitTooLarge, RuntimeError, OSError) as exc:
         logger.warning("The re-key after the handover of %s did not land before the removal: %s", user_id, exc)
 
@@ -564,6 +679,19 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
     Without a server only the local re-key runs. Returns the folders re-keyed.
     """
     if client is not None:
+        # S6: another device of an admin may have granted the member a folder
+        # since this one pulled. Decided on a stale log, the removal went out
+        # as a bare revocation the server refuses for a logged member; and
+        # without the envelopes the re-key cannot withdraw them (SM23). An
+        # envelope of this account's to a member already removed that the
+        # pull refused is queued for its re-key, which withdraws it (R16-N8).
+        # A pull that fails (offline, as flush_team_log below) leaves the
+        # removal decided on the local log and queued, as before the pull.
+        try:
+            client.pull()
+            queue_revoked_holders(vault, client)
+        except (RuntimeError, OSError) as exc:
+            logger.warning("Removal of %s decided without a pull: %s", user_id, exc)
         team = local_team_state(vault.db)
         member = team.members.get(user_id) if team is not None else None
         if member is not None and member.active:

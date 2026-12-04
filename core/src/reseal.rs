@@ -109,15 +109,61 @@ pub enum Reseal {
     Wait { key: String },
 }
 
+/// The end of each chain of signed archives (`successors`, old key to new
+/// key), found once for all keys. Review c02cc47 (R17, open from review 9):
+/// each unsent write walked its chain again, so a batch over one long chain
+/// was quadratic. A key on a loop ends at the key before it on the loop, as
+/// the walk that stops at the first key seen again answered.
+pub fn chain_ends(successors: &BTreeMap<String, String>) -> HashMap<&str, &str> {
+    let mut ends: HashMap<&str, &str> = HashMap::new();
+    for start in successors.keys() {
+        if ends.contains_key(start.as_str()) {
+            continue;
+        }
+        let mut path: Vec<&str> = vec![start];
+        let mut on_path: HashMap<&str, usize> = HashMap::from([(start.as_str(), 0)]);
+        let end = loop {
+            let at = path[path.len() - 1];
+            let Some(next) = successors.get(at) else {
+                break at;
+            };
+            let next = next.as_str();
+            if let Some(&known) = ends.get(next) {
+                break known;
+            }
+            if let Some(&entry) = on_path.get(next) {
+                let last = path.len() - 1;
+                for at in entry..=last {
+                    ends.insert(
+                        path[at],
+                        if at == entry {
+                            path[last]
+                        } else {
+                            path[at - 1]
+                        },
+                    );
+                }
+                break path[last];
+            }
+            on_path.insert(next, path.len());
+            path.push(next);
+        };
+        for key in path {
+            ends.entry(key).or_insert(end);
+        }
+    }
+    ends
+}
+
 /// The key an unsent write sealed under `sealed` goes out under.
 ///
 /// A team folder's replaced key: the folder's current key, if the log lets
 /// the account hold it and this device holds it open. Any other key: the end
-/// of the chain of signed archives (`successors`, old key to new key), if
-/// this device holds it.
+/// of its chain of signed archives (`ends`, from [`chain_ends`]), if this
+/// device holds it.
 pub fn reseal_target(
     team: Option<&TeamIndex>,
-    successors: &BTreeMap<String, String>,
+    ends: &HashMap<&str, &str>,
     held: &HashSet<String>,
     sealed: &str,
 ) -> Reseal {
@@ -134,14 +180,7 @@ pub fn reseal_target(
             };
         }
     }
-    let mut seen = HashSet::from([sealed]);
-    let mut at = sealed;
-    while let Some(next) = successors.get(at) {
-        if !seen.insert(next.as_str()) {
-            break;
-        }
-        at = next;
-    }
+    let at = ends.get(sealed).copied().unwrap_or(sealed);
     if at == sealed {
         Reseal::AsIs
     } else if held.contains(at) {
@@ -180,7 +219,7 @@ mod tests {
         sealed: &str,
     ) -> Reseal {
         let index = t.map(Team::index);
-        reseal_target(index.as_ref(), chain, &set(held), sealed)
+        reseal_target(index.as_ref(), &chain_ends(chain), &set(held), sealed)
     }
 
     fn reseal(key: &str) -> Reseal {
@@ -287,7 +326,7 @@ mod tests {
         let held: HashSet<String> = t.may_hold.iter().cloned().collect();
         let started = std::time::Instant::now();
         let index = t.index();
-        let none = BTreeMap::new();
+        let none = HashMap::new();
         for i in 0..40_000 {
             let to = reseal_target(Some(&index), &none, &held, &format!("old{i}"));
             assert_eq!(to, reseal(&format!("new{i}")));
@@ -297,6 +336,32 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_key_on_a_loop_ends_at_the_key_before_it_as_the_walk_did() {
+        let chain: BTreeMap<String, String> = [
+            ("a", "b"),
+            ("b", "c"),
+            ("c", "a"),
+            ("x", "b"),
+            ("y", "x"),
+            ("s", "s"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let ends = chain_ends(&chain);
+        for (key, end) in [
+            ("a", "c"),
+            ("b", "a"),
+            ("c", "b"),
+            ("x", "a"),
+            ("y", "a"),
+            ("s", "s"),
+        ] {
+            assert_eq!(ends.get(key).copied(), Some(end), "{key}");
+        }
     }
 
     #[test]

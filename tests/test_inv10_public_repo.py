@@ -57,15 +57,19 @@ def _dependabot_entries() -> set[tuple[str, str]]:
 
 def test_every_dependency_manifest_has_a_dependabot_entry():
     needed = set()
-    for name in _tracked():
+    tracked = _tracked()
+    for name in tracked:
         path = Path(name)
         if path.name in _ECOSYSTEMS:
+            # A workspace member (no lock of its own) is the root's entry.
+            if path.name == "Cargo.toml" and (path.parent / "Cargo.lock").as_posix() not in tracked:
+                continue
             directory = "/" + path.parent.as_posix().strip(".").strip("/")
             needed.add((_ECOSYSTEMS[path.name], directory))
     if any(n.startswith(".github/workflows/") for n in _tracked()):
         needed.add(("github-actions", "/"))
     assert needed, "no manifests found"
-    # Every crate keeps its own Cargo.lock, so each needs its own entry.
+    # Every crate with its own Cargo.lock needs its own entry.
     assert needed - _dependabot_entries() == set()
 
 

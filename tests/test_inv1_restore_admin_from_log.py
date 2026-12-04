@@ -50,3 +50,40 @@ def test_the_restored_logs_admin_puts_it_back():
     records, storage = _lost_log_with_a_stale_cache()
     REFUSED.clear()
     assert restore(_db(storage), records, IDS["C"]), REFUSED
+
+
+def _held_handover_with_a_stale_cache() -> tuple[list, dict]:
+    """The server kept the log up to the handover and lost only B's rotation;
+    the users rows still name A (mutant B5 of scripts/mutants.py: the cache as
+    a second source of admin next to the log the server holds)."""
+    honest = Honest(Keys())
+    for name in ("B", "C"):
+        assert honest._commit("A", [("member.add", "A", {
+            "user_id": IDS[name], "signing_pk": honest.current(name).pk,
+            "encryption_pk": honest.current(name).enc, "role": "member",
+        })])
+    assert honest._commit("A", [
+        ("member.role", "A", {"user_id": IDS["C"], "role": "admin"}),
+        ("member.role", "A", {"user_id": IDS["A"], "role": "member"}),
+    ])
+    kept, storage = honest.snapshots[-1]  # before B's rotation
+    storage = copy.deepcopy(storage)
+    new_b = honest.keys.new()
+    assert honest._commit("B", [_rotation(honest.state, "B", new_b)], rotate=new_b)
+    assert storage["team_log"], "the server holds the log up to the handover"
+    rows = {u["id"]: u for u in storage["users"]}
+    rows[IDS["A"]]["is_admin"], rows[IDS["C"]]["is_admin"] = 1, 0
+    return honest.records[kept:], storage
+
+
+def test_with_a_held_log_the_cached_admin_does_not_put_back_a_lost_rotation():
+    records, storage = _held_handover_with_a_stale_cache()
+    REFUSED.clear()
+    assert not restore(_db(storage), records, IDS["A"]), "the stale users.is_admin decided over the held log"
+    assert "only the team admin puts back the key rotation" in str(REFUSED[-1:]), REFUSED
+
+
+def test_with_a_held_log_its_admin_puts_the_rotation_back():
+    records, storage = _held_handover_with_a_stale_cache()
+    REFUSED.clear()
+    assert restore(_db(storage), records, IDS["C"]), REFUSED

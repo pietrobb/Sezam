@@ -1,8 +1,9 @@
 // Review d615826 (mobile): the server was restored from a backup taken before
 // a password change the phone had taken over, so its key_epoch is lower than
 // the phone's. Every pull refused it ("rolled-back key_epoch"), for good. The
-// phone now asks for the password the server has, takes the older epoch over
-// and sends what it edited offline.
+// phone now asks for the password the server has and takes the older epoch
+// over; what it edited offline is exported (RC1 #528 rule b), the user
+// imports it and it goes out.
 // tests/test_review6_phone_lowered_key_epoch.py starts the server, plays
 // desktop A, restores the server between the steps and runs this file with
 // SEZAM_X3_* set; without them the test is skipped.
@@ -16,6 +17,7 @@ import 'package:sezam_mobile/models/vault_models.dart';
 import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/sync_recovery.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
+import 'package:sezam_mobile/services/unsent_changes.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
 
 import 'support/real_server_phone.dart';
@@ -99,6 +101,14 @@ void main() {
         expect(full, isNotNull);
         await vault.reloadData();
         await net.settle();
+        // RC1 #528 rule (b): the server's state wins; the offline edit is in
+        // the export alone until the user imports it (Settings).
+        expect(passwords(vault), {'db01': 's3cret'});
+        final export = full!.dirtyExportPath;
+        expect(export, isNotNull);
+        await vault.reapplyUnsentChanges(
+          parseUnsentExport(await File(export!).readAsBytes()),
+        );
         final result = await sync.sync();
         expect(result.push.errors, isEmpty);
         expect(result.push.conflicts, 0);

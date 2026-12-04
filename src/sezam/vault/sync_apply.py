@@ -11,7 +11,7 @@ import struct
 import time
 from typing import Optional
 
-from .. import teamlog
+from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import outbox, pending_states, sync_core
@@ -25,6 +25,7 @@ from .sync_common import (
     STALE_OWN_WRAPS_META,
     logger,
 )
+from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
 
 
 class ApplyMixin:
@@ -41,6 +42,13 @@ class ApplyMixin:
         payload_hash = obj.get("payload_hash")
 
         local_row = None
+        if object_type in {"node", "entry"} and obj.get("owner_id"):
+            # Hints for the local edit check (crud _require_owner_write).
+            self._db.execute(
+                "INSERT OR REPLACE INTO object_write_policy (object_id, owner_id, write_policy) "
+                "VALUES (?, ?, ?)",
+                (obj_id, obj["owner_id"], obj.get("write_policy") or "owner_only"),
+            )
         if object_type in {"node", "entry"}:
             table = "nodes" if object_type == "node" else "entries"
             parent = "parent_id" if table == "nodes" else "node_id"
@@ -121,6 +129,7 @@ class ApplyMixin:
         seq = self._db.fetchone(
             "SELECT commit_seq FROM object_server_seq WHERE object_id = ?", (obj_id,)
         )
+        local_hash, payload_hash = self._copy_hashes(obj_id, existing, version, local_hash, payload_hash)
         decision = sync_core.call(
             "against_held",
             gc_floor_seq=self._gc_floor,
@@ -142,7 +151,42 @@ class ApplyMixin:
                 "id": obj_id, "type": kind, "version": version,
                 "local_hash": local_hash[:16], "server_hash": payload_hash[:16],
             })
+        if decision in ("keep_held", "equivocation"):
+            # The copy held stays: what the pulled one's signer signed is not
+            # held here, so no voucher names it.
+            self._verified_entries.pop(obj_id, None)
         return decision != "apply"
+
+    def _copy_hashes(
+        self, obj_id: str, existing, version: int, local_hash: str,
+        payload_hash: Optional[str],
+    ) -> tuple[str, Optional[str]]:
+        """What against_held compares (R17-N1): at the version held, the
+        whole signed message with its signer and key (held_signed, and the
+        entry of the pulled copy that verified), so the same version with
+        another parent, tombstone flag or signer is an equivocation, never
+        the copy held. A folder or entry held from before held_signed (an
+        upgraded vault) compares its own parent and tombstone flag beside the
+        payload, as the web and the phone (heldCopyKey); a DEK its payload."""
+        verified = self._verified_entries.get(obj_id)
+        if verified is None or version != existing["version"]:
+            return local_hash, payload_hash
+        held = {
+            row["digest"] for row in self._db.fetchall(
+                "SELECT digest FROM held_signed WHERE object_id = ? AND version = ?",
+                (obj_id, version),
+            )
+        }
+        entry = key_vouchers.object_entry(*verified)
+        if held and entry is not None:
+            return (entry[2] if entry[2] in held else min(held)), entry[2]
+        if "parent" not in existing.keys():
+            return local_hash, payload_hash
+        pulled = verified[0]
+        return (
+            f"{local_hash}|{existing['parent'] or ''}|{int(bool(existing['is_deleted']))}",
+            f"{payload_hash or ''}|{pulled.get('parent_ref') or ''}|{int(bool(pulled.get('is_deleted')))}",
+        )
 
     def _apply_node(
         self, obj_id: str, parent_ref: Optional[str],
@@ -151,7 +195,7 @@ class ApplyMixin:
     ) -> None:
         """UPSERT node — only if server version > local version."""
         existing = self._db.fetchone(
-            f"SELECT version, encrypted_meta, is_deleted, {outbox.queued('nodes')} AS queued "
+            f"SELECT version, encrypted_meta, is_deleted, parent_id AS parent, {outbox.queued('nodes')} AS queued "
             "FROM nodes WHERE id = ?",
             (obj_id,),
         )
@@ -242,7 +286,7 @@ class ApplyMixin:
     ) -> None:
         """UPSERT entry — parse length-prefixed payload to get meta + data."""
         existing = self._db.fetchone(
-            "SELECT version, encrypted_meta, encrypted_data, is_deleted, "
+            "SELECT version, encrypted_meta, encrypted_data, is_deleted, node_id AS parent, "
             f"{outbox.queued('entries')} AS queued FROM entries WHERE id = ?",
             (obj_id,),
         )
@@ -437,6 +481,9 @@ class ApplyMixin:
         sealed the folder's new key to them). The author is the account whose
         key the signature was verified with, not the unsigned owner_id."""
         lost = dict(outbox.items(self._db, outbox.WITHDRAWAL, outbox.HELD))
+        waiting = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
+        if waiting.pop(obj_id, None) is not None:  # this copy decides now
+            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
         if is_deleted:
             # Stateful test SM24a: another device of this account withdrew a
             # grant with no folder to re-key (tombstone GC took it there); this
@@ -451,6 +498,9 @@ class ApplyMixin:
                 "SELECT 1 FROM nodes WHERE dek_id = ? AND is_deleted = 0", (held["dek_id"],)
             ):
                 pending_states.note_withdrawn_holder(self._db, held["dek_id"], held["user_id"])
+            if self.hold_own_envelope(obj_id):
+                outbox.sent(self._db, outbox.WITHDRAWAL, obj_id)
+                return
             self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (obj_id,))
             self._db.execute(
                 "INSERT OR IGNORE INTO withdrawn_envelopes (envelope_id) VALUES (?)", (obj_id,)
@@ -495,7 +545,11 @@ class ApplyMixin:
         elif team is not None and created_by != self._user_id:
             # Review 1141a20 H6: with a log, another account's key reaches
             # this one only through the log (§9), not by who signed the tree.
-            logger.warning("Envelope %s on a key the team log does not know; ignored", obj_id)
+            # R19: kept, and applied once the log names the key (a server
+            # that lost the records naming it puts them back later).
+            logger.warning("Envelope %s on a key the team log does not know; held until it does", obj_id)
+            waiting[obj_id] = obj
+            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
             return
         # Save only a signature verified with the log's current key at receipt,
         # never a key picked from the server's archive after it was retired.
@@ -620,12 +674,7 @@ class ApplyMixin:
 
     def _apply_audit(self, obj_id: str, payload: bytes, obj: dict) -> None:
         """Verify and insert one complete, append-only audit DAG record."""
-        if obj.get("version", 1) != 2:
-            raise ValueError(
-                f"Legacy audit object {obj_id} is not independently verifiable; "
-                "migrate it from an authoritative local vault before pulling"
-            )
-        record = self._verify_audit_payload(obj_id, payload)
+        record = self._verify_audit_payload(obj_id, payload, obj.get("version", 1))
 
         existing = self._db.fetchone(
             "SELECT id, parent_ids, actor_id, action, encrypted_details, timestamp, "

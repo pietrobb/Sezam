@@ -5,9 +5,7 @@ Part of SyncClient (sync_client.py); split out without a change of behaviour.
 
 from __future__ import annotations
 
-import hashlib
 import struct
-import time
 from typing import Optional, Union
 
 from nacl.exceptions import CryptoError
@@ -15,7 +13,10 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states, sync_core
-from .rekey_abandon import abandon_pending_rekey, superseded_rekey
+from .rekey_abandon import (
+    abandon_pending_rekey,
+    superseded_rekey,
+)
 from .schema import row_payload_hash
 from .sealed import open_sealed
 
@@ -26,7 +27,7 @@ from .sync_common import (
     reseal_key_row,
     vouched_access_level,
 )
-from .sync_writers import REFUSED_COPIES_META
+from .sync_writers import REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
 from .team_log_local import local_team_state, projected_team_state
 from .team_log_state import log_read_once, rekey_waiting_for_log_key
 
@@ -35,6 +36,20 @@ ROTATION_SEALED_META = "team_rotation_sealed_seq"
 
 # Same as server/app/routers/sync_held.py MAX_HELD_IDS.
 HELD_IDS_PER_REQUEST = 200
+
+# This account's own envelopes a pulled re-key withdrew, kept here until this
+# device's own items sealed with their key are sealed again on the new one.
+
+# Unsent, or this device's own write the server holds (SM28).
+_MINE = (
+    "(EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'write' AND o.object_id = {t}.id) "
+    "OR EXISTS (SELECT 1 FROM object_sent_version s "
+    "WHERE s.object_id = {t}.id AND s.version = {t}.version))"
+)
+
+
+class FolderKeyNotHeld(RuntimeError):
+    """An item's folder has a key this device does not hold yet: it waits."""
 
 
 class RekeyMixin:
@@ -157,6 +172,12 @@ class RekeyMixin:
             return
         pending = pending_states.rekey_batch(self._db)
         dek_map = pending.get("dek_map")
+        if not dek_map and self._dek_mgr is not None and not pending.get("identity_rotation"):
+            # R17-N8, capability finding 689: a batch with no new key (a level
+            # change: an envelope and its access.set) has nothing to re-seal.
+            # The pull just made may have changed it (a removal took its
+            # access); it goes out again as it is now.
+            return
         if not dek_map or self._dek_mgr is None:
             raise RuntimeError(
                 "Atomic re-key batch was refused and this device cannot rebase it"
@@ -555,6 +576,48 @@ class RekeyMixin:
         for obj_id in settled | tombstoned:
             self._push_cache.pop(obj_id, None)
 
+    def _withdraw_batch_envelopes_of_removed(self, state) -> None:
+        """A removed member's unsent envelope leaves the pending batch.
+
+        R17-N8 (state machine seed 20261127): the admin raised a member to
+        write (the new envelope and its access.set wait in an atomic batch,
+        the old envelope withdrawn in it) and removed the member before the
+        batch landed. The removal takes the queued access (resolve_change);
+        the new envelope went on in the batch, so the server refused the batch
+        on every push and the member's folders were never re-keyed. It is
+        dropped (never sent); the old envelope's withdrawal still goes.
+        """
+        self._withdraw_batch_envelopes_to(queued_for_removal(self._db) | {
+            user_id for user_id, member in (state.members.items() if state is not None else ())
+            if not member.active
+        })
+
+    def _withdraw_batch_envelopes_to(self, removed: set) -> None:
+        """The pending batch's unsent envelopes to ``removed`` leave it (never sent)."""
+        pending = pending_states.rekey_batch(self._db)
+        object_ids = list(pending.get("object_ids") or [])
+        if not object_ids or not removed or pending.get("identity_rotation"):
+            return  # a rotation's envelopes are judged by its own rules (key vouchers)
+        withdrawn = {t["id"] for t in pending.get("envelope_tombstones") or []}
+        with self._db.transaction(immediate=True):
+            dropped = [
+                row["id"] for row in self._db.fetchall(
+                    f"SELECT id, user_id FROM access_envelopes WHERE created_by = ? "
+                    f"AND id IN ({','.join('?' * len(object_ids))})",
+                    (self._user_id, *object_ids),
+                )
+                if row["user_id"] in removed and row["id"] not in withdrawn
+            ]
+            if not dropped:
+                return
+            for envelope_id in dropped:
+                logger.warning("The removed member's unsent envelope %s leaves the re-key batch", envelope_id)
+                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (envelope_id,))
+                outbox.sent(self._db, outbox.ENVELOPE, envelope_id)
+                self._push_cache.pop(envelope_id, None)
+            pending_states.set_rekey_batch(
+                self._db, {**pending, "object_ids": [i for i in object_ids if i not in dropped]})
+
     def _reseal_team_rekey(self, state) -> bool:
         """Seal a pending re-key's new team keys to the recipients of ``state``.
 
@@ -594,6 +657,13 @@ class RekeyMixin:
                     "WHERE dek_id = ? AND created_by = ? ORDER BY id",
                     (new_dek_id, self._user_id),
                 ):
+                    if outbox.body(self._db, outbox.TEAM_GRANT, row["id"]) is not None:
+                        # R17 #500: a grant made under the new key while the
+                        # re-key waited is not in the batch; its access.set is
+                        # queued with it (_push_team_grants, after the batch).
+                        # Taken for a stale batch envelope it was deleted and
+                        # the grant, reported done, never reached the member.
+                        continue
                     target = want.get(row["user_id"])
                     current = False
                     if target is not None and target[1] == row["access_level"] and row["user_id"] not in have:
@@ -637,35 +707,7 @@ class RekeyMixin:
             raise
         return changed
 
-    def _archive_held_edit(self, entry_id: str, edit: dict) -> None:
-        """Keep a held entry edit that is not coming back as the local copy in
-        the entry's local history, under the key it was sealed with."""
-        if edit["kind"] != "entry" or "data" not in edit:
-            return
-        blob = bytes.fromhex(edit["data"])
-        raw_dek_id = parse_envelope(blob).dek_id
-        dek_id = bytes_to_ulid(raw_dek_id)
-        dek = self._dek_mgr.unlock_dek(dek_id)
-        plain = decrypt(
-            blob, dek, ulid_to_bytes(entry_id), int(edit["version"]),
-            enable_padding=True, expected_blob_kind=BlobKind.ENTRY_DATA,
-        )
-        snapshot_id = new_ulid()
-        self._db.execute(
-            "INSERT INTO entry_history (id, entry_id, encrypted_snapshot, dek_id, changed_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (
-                snapshot_id, entry_id,
-                encrypt(
-                    plain, dek, raw_dek_id, ulid_to_bytes(snapshot_id), version=1,
-                    blob_kind=BlobKind.HISTORY_SNAPSHOT, enable_padding=True,
-                ),
-                dek_id, int(time.time() * 1000),
-            ),
-        )
-        logger.warning("Kept an edit of %s held by a re-key in its history", entry_id)
-
-    def _reseal_under_successors(self) -> None:
+    def _reseal_under_successors(self) -> dict[str, str]:
         """Seal unsent items again under the key their folder has now.
 
         Stateful test SM26: the laptop created a folder in a shared folder,
@@ -680,16 +722,22 @@ class RekeyMixin:
         that the server holds under a retired DEK is sealed again one version
         up and sent as a change: by the writer, and by the folder's owner for
         any writer's item (capability review run 134).
+
+        Review 9 E3: an item whose folder has a key this device does not hold
+        yet waits, alone: it is returned (id -> why) and left out of the push
+        (``_reseal_waits``). Before, its error failed every push and pull.
         """
+        self._reseal_waits: dict[str, str] = {}
         if self._dek_mgr is None:
-            return
+            return self._reseal_waits
         retired = {
             row["id"] for row in self._db.fetchall(
                 "SELECT id FROM deks WHERE scope = 'folder' AND node_id IS NULL"
             )
         }
         if not retired:
-            return
+            self._release_held_own_envelopes()
+            return self._reseal_waits
 
         def retired_dek(blob: bytes) -> Optional[bytes]:
             try:
@@ -724,12 +772,7 @@ class RekeyMixin:
                 version=new_version, blob_kind=kind,
             )
 
-        # Unsent, or this device's own write the server holds (SM28).
-        mine = (
-            "(EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'write' AND o.object_id = {t}.id) "
-            "OR EXISTS (SELECT 1 FROM object_sent_version s "
-            "WHERE s.object_id = {t}.id AND s.version = {t}.version)) AS mine"
-        )
+        mine = _MINE + " AS mine"
         # Capability review run 134: the writer's own record of its write can
         # be lost (a web tab signed in again after a password change elsewhere,
         # a new tab, a device never used again), and then nothing resealed it.
@@ -767,6 +810,26 @@ class RekeyMixin:
                 # Review c78fd19 (R13-8): a new admin's handover re-key moves a
                 # folder whose name the former admin sealed with the root key
                 # of theirs (unbound here). Nothing of this device's is under it.
+                return None
+
+        # R19 (SecondAdminMachine@43): a newer server copy held back until the
+        # log names its key (a server that lost those records) is not this
+        # device's write the server holds. A member that sealed it as the
+        # interim admin sealed it again here, on a key the log had moved past
+        # and over another account's item it may no longer write: refused on
+        # every push, it never went out.
+        held_newer = {
+            obj_id: obj.get("version") or 0
+            for obj_id, obj in (self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}).items()
+        }
+
+        def waits_or_due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
+            if not row["queued"] and held_newer.get(row["id"], 0) > row["version"]:
+                return None
+            try:
+                return due(row, blob, folder_id)
+            except FolderKeyNotHeld as exc:
+                self._reseal_waits[row["id"]] = str(exc)
                 return None
 
         def trashed(row) -> int:
@@ -810,7 +873,7 @@ class RekeyMixin:
                 for row in nodes:
                     blob = bytes(row["encrypted_meta"])
                     # A folder's name is sealed with its parent's key (a root's with its own).
-                    found = due(row, blob, row["parent_id"] or row["id"])
+                    found = waits_or_due(row, blob, row["parent_id"] or row["id"])
                     if found is None:
                         continue
                     old_id, new_id, new = found
@@ -826,7 +889,7 @@ class RekeyMixin:
                     resealed.append(row["id"])
                 for row in entries:
                     meta = bytes(row["encrypted_meta"])
-                    found = due(row, meta, row["node_id"])
+                    found = waits_or_due(row, meta, row["node_id"])
                     if found is None:
                         continue
                     old_id, new_id, new = found
@@ -857,69 +920,8 @@ class RekeyMixin:
             raise
         for object_id in resealed:
             self._push_cache.pop(object_id, None)
-
-    def _rotation_envelopes_on_successors(self) -> None:
-        """R16-Z SM20 (deep stateful run): an unsent identity rotation re-sealed
-        a grant under a folder key another device's re-key has since replaced
-        (pulled after the rotation was built). The server takes no live
-        envelope under a key that names no folder any more ('envelope
-        references unknown DEK') and refused the whole rotation on every push.
-        As for a grant outside the rotation (SM19c, _grant_again_on_successors):
-        the retired copy leaves the unit; a member the re-key neither withdrew
-        nor gave the current key gets it on that key, in the unit."""
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation") or self._dek_mgr is None or self._keypair is None:
-            return
-        from ulid import ULID
-
-        from ..crypto.envelope_crypto import create_envelope
-
-        tombstoned = {item["id"] for item in pending.get("envelope_tombstones") or []}
-        resealed = [i for i in pending.get("object_ids") or [] if i not in tombstoned]
-        if not resealed:
-            return
-        rows = self._db.fetchall(
-            "SELECT e.id, e.dek_id, e.user_id, e.access_level FROM access_envelopes e "
-            "JOIN deks d ON d.id = e.dek_id WHERE d.scope = 'folder' AND d.node_id IS NULL "
-            f"AND e.id IN ({','.join('?' * len(resealed))})",
-            tuple(resealed),
-        )
-        object_ids = list(pending["object_ids"])
-        withheld = queued_for_removal(self._db)
-        own_sk = self._keypair.to_nacl_private_key().encode()
-        changed = False
-        with self._db.transaction():
-            for env in rows:
-                current, withdrawn = current_folder_key(
-                    self._db, self._dek_mgr, env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds
-                )
-                if current is None:
-                    continue
-                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
-                object_ids.remove(env["id"])
-                self._push_cache.pop(env["id"], None)
-                changed = True
-                key_row = self._db.fetchone(
-                    "SELECT encryption_pk FROM known_keys WHERE user_id = ?", (env["user_id"],)
-                )
-                if withdrawn or key_row is None or env["user_id"] in withheld or self._db.fetchone(
-                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                    (current, env["user_id"]),
-                ):
-                    continue
-                new_id = new_ulid()
-                self._db.execute(
-                    "INSERT INTO access_envelopes "
-                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (new_id, current, env["user_id"], self._user_id, env["access_level"],
-                     create_envelope(self._dek_mgr.unlock_dek(current), own_sk, bytes(key_row["encryption_pk"]))),
-                )
-                object_ids.append(new_id)
-                # Envelopes are pushed with their folder.
-                outbox.queue_writes(self._db, "nodes", "id = (SELECT node_id FROM deks WHERE id = ?)", (current,))
-            if changed:
-                pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids})
+        self._release_held_own_envelopes()
+        return self._reseal_waits
 
     def _grant_again_on_successors(self) -> None:
         """Give a member granted under a key a re-key replaced the folder's current key.
@@ -957,8 +959,8 @@ class RekeyMixin:
             return  # the pending re-key decides about these members
         from ulid import ULID
 
-        def current_key(dek_id: str, user_id: str, granted_at: int) -> tuple[Optional[str], bool]:
-            return current_folder_key(self._db, self._dek_mgr, dek_id, user_id, granted_at)
+        def current_key(dek_id: str, user_id: str, granted_at: int, by_time: bool) -> tuple[Optional[str], bool]:
+            return current_folder_key(self._db, self._dek_mgr, dek_id, user_id, granted_at, by_time)
 
         # R16-Z SM19c: a grant never sent under a key a re-key replaced. Once
         # the folder's current key holds the member (or the re-key withdrew
@@ -967,8 +969,36 @@ class RekeyMixin:
         # references unknown DEK'), so sent it would wait forever.
         def drop_unsent(env_id: str) -> None:
             if outbox.is_pending(self._db, outbox.ENVELOPE, env_id):
-                # The outbox row goes with it (schema trigger).
+                # The outbox row goes with it (schema trigger); its grant's
+                # queued log records too (not a trigger: a kept grant moves).
                 self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env_id,))
+                outbox.sent(self._db, outbox.TEAM_GRANT, env_id)
+
+        # Manual stateful-deep 46855934415 (R19, TeamLogMachine@55): a grant
+        # not sent yet (its access.set waits with it) under a key a handover
+        # re-key replaced. That re-key, sealed to the log's recipients, knew
+        # nothing of the grant: it removed nobody (no removal tag), yet the
+        # time rule took the grant as withdrawn, and the member, who held the
+        # current key only as the admin for a while, as settled. The
+        # access.set went with it and the member lost the folder. For a member
+        # the log holds active, only a re-key tagged as their removal
+        # withdraws such a grant, and holding the key is not the access the
+        # grant gives: it goes on the current key.
+        state = self.team_state()
+
+        def records_wait(env) -> bool:
+            member = state.members.get(env["user_id"]) if state is not None else None
+            return member is not None and member.active and any(
+                kind == "access.set"
+                and state.access.get(data["folder"], {}).get(data["user_id"]) != data["level"]
+                for kind, data in outbox.body(self._db, outbox.TEAM_GRANT, env["id"]) or []
+            )
+
+        def holds_current(env, current: str) -> bool:
+            return self._db.fetchone(
+                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+                (current, env["user_id"]),
+            ) is not None and not records_wait(env)
 
         candidates = []
         settled = []
@@ -980,14 +1010,12 @@ class RekeyMixin:
             (self._user_id, self._user_id),
         ):
             current, withdrawn = current_key(
-                env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds
+                env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds,
+                not records_wait(env),
             )
             if current is None:
                 continue
-            if withdrawn or self._db.fetchone(
-                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                (current, env["user_id"]),
-            ):
+            if withdrawn or holds_current(env, current):
                 settled.append(env["id"])
                 continue
             candidates.append((env, current))
@@ -1014,24 +1042,33 @@ class RekeyMixin:
                 )
                 if key_row is None:
                     continue
-                if env["user_id"] in revoked | withheld or self._db.fetchone(
-                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                    (current, env["user_id"]),
-                ):
+                if env["user_id"] in revoked | withheld or holds_current(env, current):
                     drop_unsent(env["id"])
                     continue
+                new_id = new_ulid()
                 self._db.execute(
                     "INSERT INTO access_envelopes "
                     "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (
-                        new_ulid(), current, env["user_id"], self._user_id, env["access_level"],
+                        new_id, current, env["user_id"], self._user_id, env["access_level"],
                         create_envelope(
                             self._dek_mgr.unlock_dek(current), own_sk, bytes(key_row["encryption_pk"])
                         ),
                     ),
                 )
+                grant = outbox.body(self._db, outbox.TEAM_GRANT, env["id"])
                 drop_unsent(env["id"])
+                if grant is not None:
+                    # A grant still waiting with its log records (S6: every
+                    # grant) stays one on the new key: its access.set goes in
+                    # the new envelope's atomic request. Sent bare, the server
+                    # refused it ('team log gives this account no access') and
+                    # the member never got the folder. A first folder.key of
+                    # the retired key has no place after the re-key's.
+                    kept = [change for change in grant if change[0] != "folder.key"]
+                    if kept:
+                        outbox.put(self._db, outbox.TEAM_GRANT, kept, new_id)
                 # Envelopes are pushed with their folder.
                 outbox.queue_writes(
                     self._db, "nodes", "id = (SELECT node_id FROM deks WHERE id = ?)", (current,)
@@ -1047,72 +1084,59 @@ class RekeyMixin:
         it), once per member.keys record; the marker moves in the same
         transaction as the envelopes, which go out with their folder.
         """
-        from .. import teamlog
         from ..crypto.envelope_crypto import create_envelope, open_envelope
 
         if self._dek_mgr is None or self._keypair is None:
             return
         state = self.team_state()
-        if state is None or pending_states.blocker(self._db, pending_states.GRANT_AGAIN):
-            return  # a pending re-key seals its keys to the log's current recipients
-        done = int(self._db.get_meta(ROTATION_SEALED_META) or -1)
-        rotated = {
-            teamlog.parse_body(row["body"])["data"]["user_id"]
-            for row in self._db.fetchall(
-                "SELECT body FROM team_log WHERE seq > ? AND seq <= ? ORDER BY seq",
-                (done, state.head_seq),
-            )
-            if teamlog.parse_body(row["body"])["type"] == "member.keys"
-        } - {self._user_id}
-        if not rotated:
-            if done < state.head_seq:
-                self._db.set_meta(ROTATION_SEALED_META, str(state.head_seq))
+        if state is None:
             return
-        if teamlog.is_admin(state, self._user_id) and not self.team_log_trusted(state):
-            return  # nothing is sealed until the founder is confirmed; retried after
-        own_sk = self._keypair.to_nacl_private_key().encode()
-        withheld = queued_for_removal(self._db)
-        # docs/SYNC_SINGLE_SOURCE.md 3.5: a folder a queued removal leaves
-        # stale gets no envelope under the key that removal retires; its
-        # re-key seals to the rotated keys. Until then this is not done.
+        done = int(self._db.get_meta(ROTATION_SEALED_META) or -1)
+        if done >= state.head_seq:
+            return  # no record since: nothing to ask (team_log_trusted opens old keys)
+        bodies = [row["body"] for row in self._db.fetchall(
+            "SELECT body FROM team_log WHERE seq > ? AND seq <= ? ORDER BY seq",
+            (done, state.head_seq),
+        )]
         projected = projected_team_state(self._db, self._user_id)
-        waiting = False
+        # docs/CORE_UNIFICATION.md U7e: who gets an envelope, and whether the
+        # marker moves, is the core's (core/src/teamlog/rotated.rs).
+        plan = sync_core.call(
+            "team_log_rotated_seals", state=state.to_core(), done=done, bodies=bodies,
+            user_id=self._user_id, trusted=bool(self.team_log_trusted(state)),
+            blocked=bool(pending_states.blocker(self._db, pending_states.GRANT_AGAIN)),
+            withheld=sorted(queued_for_removal(self._db)),
+            projected=None if projected is None else projected.to_core(),
+        )
+        own_sk = self._keypair.to_nacl_private_key().encode()
         with self._db.transaction():
-            for folder in sorted(state.folders) if teamlog.is_admin(state, self._user_id) else ():
-                dek_id = teamlog.current_key(state, folder)
-                if teamlog.may_seal(state, folder) and not teamlog.may_seal(projected, folder):
-                    waiting = True
-                    continue
-                if not teamlog.may_seal(state, folder) or not self._db.fetchone(
-                    "SELECT 1 FROM deks WHERE id = ?", (dek_id,)
+            for seal in plan["seal"]:
+                dek_id, uid, level = seal["dek_id"], seal["user_id"], seal["level"]
+                if not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
+                    continue  # another admin holds it
+                pk = bytes.fromhex(seal["encryption_pk"])
+                sealed = False
+                for env in self._db.fetchall(
+                    "SELECT encrypted_dek, access_level FROM access_envelopes "
+                    "WHERE dek_id = ? AND user_id = ? AND created_by = ?",
+                    (dek_id, uid, self._user_id),
                 ):
-                    continue  # a re-key seals to the current keys; another admin holds it
-                for uid, encryption_pk, level in teamlog.key_recipients(state, folder):
-                    if uid not in rotated or uid in withheld:
-                        continue
-                    pk = bytes.fromhex(encryption_pk)
-                    sealed = False
-                    for env in self._db.fetchall(
-                        "SELECT encrypted_dek, access_level FROM access_envelopes "
-                        "WHERE dek_id = ? AND user_id = ? AND created_by = ?",
-                        (dek_id, uid, self._user_id),
-                    ):
-                        try:
-                            open_envelope(bytes(env["encrypted_dek"]), own_sk, pk)[:] = bytes(32)
-                            sealed = sealed or env["access_level"] == level
-                        except CryptoError:
-                            pass
-                    if sealed:
-                        continue  # a retry after a crash, or a grant made after the rotation
-                    self._db.execute(
-                        "INSERT INTO access_envelopes "
-                        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
-                        (new_ulid(), dek_id, uid, self._user_id, level,
-                         create_envelope(self._dek_mgr.unlock_dek(dek_id), own_sk, pk)),
-                    )
-                    outbox.queue_write(self._db, folder)
-            if not waiting:
+                    try:
+                        open_envelope(bytes(env["encrypted_dek"]), own_sk, pk)[:] = bytes(32)
+                        sealed = sealed or env["access_level"] == level
+                    except CryptoError:
+                        pass
+                if sealed:
+                    continue  # a retry after a crash, or a grant made after the rotation
+                self._db.execute(
+                    "INSERT INTO access_envelopes "
+                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (new_ulid(), dek_id, uid, self._user_id, level,
+                     create_envelope(self._dek_mgr.unlock_dek(dek_id), own_sk, pk)),
+                )
+                outbox.queue_write(self._db, seal["folder"])
+            if plan["advance"]:
                 self._db.set_meta(ROTATION_SEALED_META, str(state.head_seq))
 
     def _successor_dek(
@@ -1144,6 +1168,13 @@ class RekeyMixin:
         took minutes. The log is read and the core asked once for all.
         """
         asks: dict[tuple[bytes, Optional[str]], Union[tuple[str, str, bytearray], Exception]] = {}
+        # Stateful run p518: the folder's key here is the one this device's
+        # pending re-key made; its folder.key lands in the same request as
+        # the items it already sealed under it. An item sent again (a
+        # tombstone GC collected) goes under that key too; asked of the log,
+        # which does not name it yet, it waited for ever.
+        batch_keys = set((pending_states.rekey_batch(self._db).get("dek_map") or {}).values())
+        own: dict = {}
         for dek_id, folder_id in dict.fromkeys(wanted):
             row = self._db.fetchone(
                 "SELECT scope, node_id FROM deks WHERE id = ?", (bytes_to_ulid(dek_id),)
@@ -1157,9 +1188,12 @@ class RekeyMixin:
             except Exception as exc:  # raised where this write is sealed, as before
                 asks[(dek_id, folder_id)] = exc
                 continue
-            if current_id is not None:
+            if current_id is not None and current_id in batch_keys:
+                own[(dek_id, folder_id)] = (current_id, current)
+            elif current_id is not None:
                 asks[(dek_id, folder_id)] = (bytes_to_ulid(dek_id), current_id, current)
         out: dict = {pair: ask for pair, ask in asks.items() if isinstance(ask, Exception)}
+        out.update(own)
         # One core call per set of asks whose keys do not chain into each other
         # or name one retired key with two current ones (in practice one call).
         rounds: list[tuple[dict[tuple, tuple[str, str, bytearray]], dict[str, str], set[str]]] = []
@@ -1194,103 +1228,10 @@ class RekeyMixin:
                 if to["send"] == "wait" or (to["send"] == "reseal" and to["key"] != current_id):
                     # Review c78fd19: this went out under the retired key, which
                     # the removed member still reads.
-                    out[pair] = RuntimeError(
+                    out[pair] = FolderKeyNotHeld(
                         f"Folder {pair[1]} has a new key this device does not hold yet; "
                         "the change waits. Sync again."
                     )
                 elif to["send"] == "reseal":
                     out[pair] = (current_id, current)
         return out
-
-    def _restore_held_edits(self, held: dict, resp: dict) -> None:
-        """Bring back the local edits a rebased re-key held, as conflicts (M1).
-
-        Runs in the transaction that marks the landed batch clean. The copy the
-        server now has becomes the conflict shadow; the held edit is sealed at
-        the same version, so it is not pushed over the other device's change
-        until the user picks one (resolve_conflict).
-        """
-        commit_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
-        for object_id, edit in held.items():
-            is_node = edit["kind"] == "node"
-            table = "nodes" if is_node else "entries"
-            parent_column = "parent_id" if is_node else "node_id"
-            row = self._db.fetchone(
-                f"SELECT {parent_column} AS parent, encrypted_meta, "
-                + ("" if is_node else "encrypted_data, ")
-                + f"version, is_deleted FROM {table} WHERE id = ?",
-                (object_id,),
-            )
-            # SM41: the batch took the server's delete of a folder edited here
-            # (SM63: a dropped re-key, of any item).
-            server_deleted = bool(edit.get("server_deleted")) and row is not None
-            if row is not None and row["is_deleted"] and not server_deleted:
-                row = None
-            if row is None:
-                # Deleted here meanwhile (review e4cd15a S1): the delete
-                # stands, the held edit is kept in the entry's history (trash
-                # restore brings both back).
-                self._archive_held_edit(object_id, edit)
-                continue
-            version = row["version"]
-            payload = bytes(row["encrypted_meta"])
-            if not is_node:
-                payload = struct.pack(">I", len(payload)) + payload + bytes(row["encrypted_data"])
-            self._db.execute(
-                "INSERT OR REPLACE INTO sync_conflicts "
-                "(object_id, object_type, local_version, server_version, server_payload, "
-                "server_parent_ref, server_is_deleted, server_payload_hash, "
-                "server_commit_seq, detected_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    # Stateful test SM73: what the batch sent, not what the
-                    # rebase saw - a folder deleted there that holds unsent work
-                    # went back live, and 'Use server' then deleted it here only.
-                    object_id, edit["kind"], version, version, payload, row["parent"],
-                    int(bool(row["is_deleted"])),
-                    hashlib.sha256(payload).hexdigest(), commit_seqs.get(object_id),
-                    int(time.time() * 1000),
-                ),
-            )
-            if edit.get("deleted") and "meta" not in edit:
-                # The local copy is the delete; the server copy's blobs stay
-                # (a tombstone's blobs are read at or below its version).
-                outbox.queue_write(self._db, object_id)
-                self._db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (object_id,))
-                continue
-
-            def reseal(blob_hex: str, kind: BlobKind) -> bytes:
-                blob = bytes.fromhex(blob_hex)
-                dek_id = parse_envelope(blob).dek_id
-                dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
-                # A held delete's blobs are sealed at or below its version (R16-N23).
-                plain = open_sealed(
-                    blob, dek, object_id, int(edit["version"]), kind, deleted=bool(edit.get("deleted")),
-                )[0]
-                dek_id, dek = self._successor_dek(
-                    dek_id, dek, (edit["parent"] or object_id) if is_node else edit["parent"]
-                )
-                return encrypt(
-                    plaintext=plain, dek=dek, dek_id=dek_id,
-                    object_id=ulid_to_bytes(object_id), version=version, blob_kind=kind,
-                )
-
-            # A held delete that carries its own change stays a delete, with it.
-            deleted = int(bool(edit.get("deleted")))
-            outbox.queue_write(self._db, object_id)
-            if is_node:
-                self._db.execute(
-                    "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, "
-                    "is_deleted = ? WHERE id = ?",
-                    (edit["parent"], reseal(edit["meta"], BlobKind.NODE_META), deleted, object_id),
-                )
-            else:
-                self._db.execute(
-                    "UPDATE entries SET node_id = ?, encrypted_meta = ?, encrypted_data = ?, "
-                    "is_deleted = ? WHERE id = ?",
-                    (
-                        edit["parent"], reseal(edit["meta"], BlobKind.ENTRY_META),
-                        reseal(edit["data"], BlobKind.ENTRY_DATA), deleted, object_id,
-                    ),
-                )
-        if held:
-            self._resolve_entry_deks()

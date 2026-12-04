@@ -303,7 +303,7 @@ def test_revocations_and_team_changes_keep_queue_order(tmp_path):
     _set_queued_changes(vault.db, [["a", {}], ["b", {}]])
     _set_aside(vault.db, [{"change": ["c", {}], "reason": "r"}])
     assert queued_changes(vault.db) == [["a", {}], ["b", {}]]
-    assert retry_set_aside(vault.db) == 1
+    assert retry_set_aside(vault.db) == (1, [])
     assert queued_changes(vault.db) == [["a", {}], ["b", {}], ["c", {}]]
     vault.lock()
 

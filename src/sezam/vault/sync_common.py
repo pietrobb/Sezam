@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import logging
-import struct
 from typing import Optional
 
 from nacl.signing import VerifyKey
 
-from ..models import ulid_to_bytes
-from . import outbox, pending_states
+from . import outbox, pending_states, sync_core
 
 # Kept under the original module name (log filters, review 6 R6-H split).
 logger = logging.getLogger("sezam.vault.sync_client")
@@ -26,11 +23,6 @@ KDF_REPORTED_META_KEY = "kdf_params_reported_salt"
 # {user_id: fingerprint} this admin confirmed out of band before sharing.
 CONFIRMED_MEMBER_KEYS_META = "confirmed_member_keys"
 # The org_recovery_pk the server is known to hold (review 526419e V5).
-_AUDIT_PAYLOAD_FORMAT = "sezam-audit-v1"
-_KEY_ROTATION_CONTEXT = b"sezam-key-rotation-v1"
-# Must match server/app/auth.py:AUTH_SIGNATURE_CONTEXT.
-_AUTH_SIGNATURE_CONTEXT = b"sezam-auth-challenge-signature-v1"
-_AUTH_CHALLENGE_LENGTH = 40
 
 
 # Review d150605 #5: the server head was seen behind this device's checkpoint.
@@ -44,10 +36,31 @@ NO_SERVER_COPY_HASH = "0" * 64
 # DEKs this account signed that arrived wrapped under a KEK it no longer has
 # (an older copy the server kept); a delta pull never sends the current one.
 STALE_OWN_WRAPS_META = "stale_own_dek_wraps"
+# RC1 rule (b), operator 2026-12-03: recovery after the server lost data is
+# manual, nothing is merged back automatically.
 FULL_RESYNC_HINT = (
-    "If the server was restored from a backup, run 'sezam pull --full-resync': "
-    "items this device has and the server lost are kept and sent again."
+    "If the server lost data (restored from a backup), recover by hand: "
+    "1) if the server is empty, an admin runs 'sezam server reseed' on the device with the newest team log; "
+    "2) every other member runs 'sezam server rejoin'; "
+    "3) every device runs 'sezam pull --full-resync'. The server's state wins: "
+    "what this device has not sent is saved to a file first ('sezam restore PATH' opens it); "
+    "4) the admin shares again what the server lost ('sezam grant-access')."
 )
+
+
+def confirm_member_keys(db, fingerprints: dict[str, str]) -> None:
+    """Record member fingerprints confirmed out of band (review 9 E3).
+
+    Callers read the list, asked the user and the server, then wrote their
+    whole copy back: what another Sezam program confirmed in between was
+    lost. Read and written here in one transaction, only these members change.
+    """
+    if not fingerprints:
+        return
+    with db.transaction(immediate=True):
+        confirmed = dict(db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+        confirmed.update(fingerprints)
+        db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
 
 
 def queued_for_removal(db) -> set[str]:
@@ -122,11 +135,12 @@ def vouched_access_level(db, envelope_id: str, level: Optional[str]) -> str:
 
 
 def current_folder_key(
-    db, dek_mgr, dek_id: str, user_id: str, granted_at: int
+    db, dek_mgr, dek_id: str, user_id: str, granted_at: int, by_time: bool = True,
 ) -> tuple[Optional[str], bool]:
     """The current key of the folder a retired ``dek_id`` was replaced
     for (None if there is none), and whether a re-key on the way withdrew
-    ``user_id`` (granted at ``granted_at`` ms)."""
+    ``user_id`` (granted at ``granted_at`` ms). Without ``by_time`` only a
+    re-key tagged as this member's removal withdrew them."""
     from ulid import ULID
 
     from .dek import archive_removed
@@ -140,7 +154,7 @@ def current_folder_key(
         dek_id, archive_id = link
         removed = archive_removed(archive_id, dek_id, dek_mgr.unlock_dek(dek_id), user_id)
         if removed is None:
-            removed = granted_at <= ULID.from_str(dek_id).milliseconds
+            removed = by_time and granted_at <= ULID.from_str(dek_id).milliseconds
         withdrawn = withdrawn or removed
         row = db.fetchone("SELECT node_id, scope FROM deks WHERE id = ?", (dek_id,))
         if row is not None and row["node_id"] and row["scope"] in ("folder", "root"):
@@ -178,14 +192,19 @@ TEAM_LOG_ENVELOPE = "team_log_envelope"
 COLLECTED_OBJECT = "collected_object"
 FOLDER_KEY_MOVED = "folder_key_moved"
 FOLDER_MOVE_CYCLE = "folder_move_cycle"
+PARENT_DELETED = "parent_deleted"
 ACCOUNT_EXISTS = "account_exists"
 USERNAME_TAKEN = "username_taken"
 ORG_RECOVERY_SUPERSEDED = "org_recovery_superseded"
 INVALID_KEY_VOUCHERS = "invalid_key_vouchers"
 KEY_VOUCHERS_INCOMPLETE = "key_vouchers_incomplete"
+KEY_VOUCHERS_FULL = "key_vouchers_full"
 # SHA-256 of the server's encrypted keypair at the key epoch this device holds:
 # what its key-change push sent, or what it took over (stateful test SM30).
 SERVER_KEY_MATERIAL_META = "server_key_material_hash"
+# The unsigned account name a 409 'Identity key rotated' carried: the takeover
+# tries it and keeps it only once /auth/recover under it opens this account.
+ROTATED_USERNAME_META = "rotated_username"
 # Items shown below the root because their folder was gone: id -> [kind, folder, version].
 REATTACHED_META = "reattached_parents"
 # Folder DEKs unbound because their folder was gone: dek id -> folder id (SM59).
@@ -194,6 +213,29 @@ DETACHED_DEKS_META = "detached_dek_folders"
 # held by it: a password change does not carry them (review d615826 E8).
 REFUSED_DEKS_META = "refused_folder_deks"
 INVALID_PERSONAL_DEK = "invalid personal DEK metadata"
+# Stateful run p521: a folder or item sealed with a key the same push had refused.
+SEALED_WITH_REFUSED_KEY = "sealed with a key this push may not add"
+# S6.3: what a refused unit with code team_log_required tells the admin.
+ADMIN_WAITS_FOR_LOG = (
+    "The server has no team log, and next to the organisation's other accounts it "
+    "takes nobody as the admin without one. An admin device that holds the log puts "
+    "it back on its next sync ('sezam team-log init' founds one for an organisation "
+    "an older server made); this change waits until then."
+)
+# R18-M3: the same refusal on a device that holds no log (an organisation an
+# older server made): the push showed bare conflicts, 'status' an unsent change.
+NO_LOG_ADMIN_WAY_OUT = (
+    "'sezam team-log init' founds the team log (it asks you to confirm each member's "
+    "key fingerprint); the next 'sezam push' sends these changes"
+)
+NO_LOG_ADMIN_WAITS = (
+    "This organisation has no team log yet, and next to its other accounts the server "
+    f"takes nobody as the admin without one: {NO_LOG_ADMIN_WAY_OUT}."
+)
+
+
+class AdminWaitsForTeamLog(RuntimeError):
+    """S6.3: the server refused admin objects because it has no team log."""
 
 
 def unsent_envelope_count(db) -> int:
@@ -216,14 +258,16 @@ def sign_auth_challenge(signing_key, challenge_hex: str) -> str:
     the server's fixed layout, so a server cannot have it sign bytes of its
     choosing (a sync object or a policy) under the guise of a login.
     """
-    challenge = bytes.fromhex(challenge_hex)
-    if len(challenge) != _AUTH_CHALLENGE_LENGTH:
-        raise RuntimeError(f"Server sent a malformed login challenge ({len(challenge)} bytes)")
-    return signing_key.sign(_AUTH_SIGNATURE_CONTEXT + challenge).signature.hex()
+    return signing_key.sign(auth_challenge_message(challenge_hex)).signature.hex()
 
 
-# Must match server/app/auth.py:CURRENT_KEY_PROOF_CONTEXT.
-_CURRENT_KEY_PROOF_CONTEXT = b"sezam-current-key-proof-v1"
+def auth_challenge_message(challenge_hex: str, current_key: bool = False) -> bytes:
+    """The bytes a login signs (the core's, docs/CORE_UNIFICATION.md U6c)."""
+    try:
+        return bytes.fromhex(sync_core.call(
+            "auth_challenge_message", challenge=challenge_hex, current_key=current_key))
+    except ValueError as exc:
+        raise RuntimeError(f"Server sent a malformed login challenge: {exc}") from exc
 
 
 def auth_verify_body(username: str, challenge_hex: str, signing_key, current_signing_key=None) -> dict:
@@ -240,7 +284,7 @@ def auth_verify_body(username: str, challenge_hex: str, signing_key, current_sig
     }
     if current_signing_key is not None:
         body["current_key_signature"] = current_signing_key.sign(
-            _CURRENT_KEY_PROOF_CONTEXT + bytes.fromhex(challenge_hex)
+            auth_challenge_message(challenge_hex, current_key=True)
         ).signature.hex()
     return body
 
@@ -309,31 +353,69 @@ def key_rotation_message(
     new_signing_pk: bytes,
     new_encryption_pk: bytes,
 ) -> bytes:
-    """Bytes the successor signing key signs to certify an archived key.
+    """Bytes the successor signing key signs to certify an archived key (the
+    core's, docs/CORE_UNIFICATION.md U6c)."""
+    return bytes.fromhex(sync_core.call(
+        "key_rotation_message", user_id=user_id,
+        old_signing_pk=bytes(old_signing_pk).hex(), old_encryption_pk=bytes(old_encryption_pk).hex(),
+        new_signing_pk=bytes(new_signing_pk).hex(), new_encryption_pk=bytes(new_encryption_pk).hex(),
+    ))
 
-    Must match server/app/auth.py:key_rotation_message.
-    """
-    return (
-        _KEY_ROTATION_CONTEXT
-        + ulid_to_bytes(user_id)
-        + bytes(old_signing_pk)
-        + bytes(old_encryption_pk)
-        + bytes(new_signing_pk)
-        + bytes(new_encryption_pk)
-    )
+
+# R18 #513: this account's retired identity keys with their rotation
+# certificates, in the shape GET /api/users/:id/keys lists them. A reseed or
+# rejoin sends them back, so a device still on a retired key gets the 409
+# "Identity key rotated" from the emptied server instead of a plain 401.
+OWN_IDENTITY_ARCHIVES_META = "own_identity_archives"
+_ARCHIVE_FIELDS = (
+    "signing_pk", "encryption_pk", "successor_signing_pk",
+    "rotation_signature", "authorization_signature",
+)
+
+
+def keep_own_identity_archives(db, archives) -> None:
+    kept = {a["signing_pk"]: a for a in db.get_meta_json(OWN_IDENTITY_ARCHIVES_META) or []}
+    for archive in archives:
+        if isinstance(archive, dict) and all(isinstance(archive.get(f), str) for f in _ARCHIVE_FIELDS):
+            kept.setdefault(archive["signing_pk"], {f: archive[f] for f in _ARCHIVE_FIELDS})
+    db.set_meta_json(OWN_IDENTITY_ARCHIVES_META, list(kept.values())[-64:])
+
+
+def own_identity_archives(db) -> list[dict]:
+    return list(db.get_meta_json(OWN_IDENTITY_ARCHIVES_META) or [])
+
+
+# A checkpoint's "state_v": the formula its state_hash was made with.
+STATE_HASH_VERSION = 2
+
+
+def _state_hash(objects, legacy: bool) -> str:
+    return sync_core.call("state_hash", legacy=legacy, objects=[
+        {"id": object_id, "version": version, "payload_hash": hashlib.sha256(payload).hexdigest(),
+         "parent_ref": signed[0] if signed else None, "is_deleted": bool(signed[1]) if signed else False}
+        for object_id, version, payload, *signed in objects
+    ])
 
 
 def compute_state_hash(objects) -> str:
-    """Spec 8.3 state_hash over (object_id, version, payload) triples.
+    """Spec 8.3 state_hash over (object_id, version, payload, parent_ref,
+    is_deleted) of every sync object: the core's formula
+    (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g).
+    R17-N1: the parent and the deleted flag are signed and count."""
+    return _state_hash(objects, False)
 
-    SHA-256(concat(sorted by object_id: id(26) || u32be(version) || SHA-256(payload))).
-    Web and mobile compute the same over the raw server objects.
-    """
-    elements = sorted(
-        ulid_to_bytes(object_id) + struct.pack(">I", version) + hashlib.sha256(payload).digest()
-        for object_id, version, payload in objects
-    )
-    return hashlib.sha256(b"".join(elements)).hexdigest()
+
+def legacy_state_hash(objects) -> str:
+    """The state_hash of a checkpoint without "state_v" (before R17-N1)."""
+    return _state_hash(objects, True)
+
+
+def equivocation_warning(ids: list[str]) -> str:
+    """Review c02cc47 R17-R9s: what every client tells the user when the
+    server served a version it holds with other signed content (core
+    pull::against_held "equivocation"); only the desktop logged it.
+    The words are the core's (core/src/pull.rs), as on the web and the phone."""
+    return sync_core.call("equivocation_warning", ids=list(ids))
 
 
 def pull_warnings(result: dict) -> list[str]:
@@ -350,6 +432,20 @@ def pull_warnings(result: dict) -> list[str]:
             f"{warning['user_id']} (old {warning['old_fingerprint']}, "
             f"new {warning['new_fingerprint']}). Verify the new fingerprint."
         )
+    if result.get("held_for_key_change"):
+        warnings.append(
+            f"{result['held_for_key_change']} change(s) signed by an account whose keys changed "
+            "are held back until its new fingerprint is accepted ('sezam pull' asks); the rest "
+            "of the pull came in."
+        )
+    if result.get("held_for_retired_key"):
+        warnings.append(
+            f"{result['held_for_retired_key']} change(s) signed by a key the team log retired are "
+            "held back until that account syncs the device that changed its key; the rest of the "
+            "pull came in."
+        )
+    if result.get("equivocations"):
+        warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
     if result.get("conflicts"):
         warnings.append(
             f"SYNC CONFLICT: {len(result['conflicts'])} item(s) were changed both here "
@@ -441,70 +537,37 @@ def _batch_conflicts(exc: Exception) -> list[dict]:
     return [c for c in conflicts if isinstance(c, dict)] if isinstance(conflicts, list) else []
 
 
-def key_ring_from_response(
+def key_ring(
     user_id: str,
     current_signing_pk: bytes,
     current_encryption_pk: bytes,
     response: dict,
 ) -> tuple[bytes, ...]:
-    """Current key plus archived keys reachable by rotation certificates.
+    """Current signing key plus the archived ones reachable by rotation
+    certificates, in chain order; ValueError on a malformed response.
 
-    An archived key is trusted only if its successor key (the current one
-    or an already trusted archive) signed key_rotation_message(), so the
-    server cannot inject "historical" keys to forge old records. When the
-    server has the old key's authorization of that rotation (rotations
-    since review 688edcb V4), it must verify too. Which objects an archived
-    key may still vouch for is named by the current key's voucher lists
-    (sync_vouchers, goal #443).
+    The rule is the core's (core/src/keyring.rs, capability review 716, the
+    copy the web and the phone use); this only verifies the signatures it
+    names. Which objects an archived key may still vouch for is named by the
+    current key's voucher lists (sync_vouchers, goal #443).
     """
-    archives = response.get("archived_keys", [])
-    if not isinstance(archives, list):
-        raise ValueError("Malformed archived key list")
-
-    candidates = []
-    for archive in archives:
-        if not isinstance(archive, dict):
-            raise ValueError("Malformed archived key")
-        fields = [archive.get(name) for name in (
-            "signing_pk", "encryption_pk", "key_fingerprint",
-            "successor_signing_pk", "rotation_signature",
-        )]
-        if not all(isinstance(value, str) for value in fields):
-            continue  # uncertified legacy archive: never trusted
-        signing_pk, encryption_pk = bytes.fromhex(fields[0]), bytes.fromhex(fields[1])
-        if len(signing_pk) != 32 or len(encryption_pk) != 32:
-            raise ValueError("Archived public keys must be 32 bytes")
-        if hashlib.sha256(signing_pk + encryption_pk).hexdigest() != fields[2]:
-            raise ValueError("Archived key fingerprint mismatch")
-        authorization = archive.get("authorization_signature")
-        if authorization is not None and not isinstance(authorization, str):
-            raise ValueError("Malformed archived key authorization")
-        candidates.append((
-            signing_pk, encryption_pk, bytes.fromhex(fields[3]), bytes.fromhex(fields[4]),
-            bytes.fromhex(authorization) if authorization else None,
-        ))
-
-    trusted = {current_signing_pk: current_encryption_pk}
-    keys = [current_signing_pk]
-    progress = True
-    while progress:
-        progress = False
-        for signing_pk, encryption_pk, successor_pk, cert, authorization in candidates:
-            if signing_pk in trusted or successor_pk not in trusted:
-                continue
-            message = key_rotation_message(
-                user_id, signing_pk, encryption_pk, successor_pk, trusted[successor_pk]
+    args = {
+        "user_id": user_id,
+        "current_signing_pk": bytes(current_signing_pk).hex(),
+        "current_encryption_pk": bytes(current_encryption_pk).hex(),
+        "archived_keys": response.get("archived_keys"),
+    }
+    verified = []
+    for check in sync_core.call("key_ring_checks", **args):
+        try:
+            VerifyKey(bytes.fromhex(check["public_key"])).verify(
+                bytes.fromhex(check["message"]), bytes.fromhex(check["signature"])
             )
-            try:
-                VerifyKey(successor_pk).verify(message, cert)
-                if authorization is not None:
-                    VerifyKey(signing_pk).verify(message, authorization)
-            except Exception:
-                continue
-            trusted[signing_pk] = encryption_pk
-            keys.append(signing_pk)
-            progress = True
-    return tuple(keys)
+            verified.append(True)
+        except Exception:
+            verified.append(False)
+    trusted = sync_core.call("key_ring", verified=verified, **args)
+    return tuple(bytes.fromhex(pair["signing_pk"]) for pair in trusted)
 
 
 def withdraw_from_removed_members(db, team, user_id: str) -> None:
@@ -547,18 +610,13 @@ def serialize_audit_row(row) -> bytes:
         isinstance(parent_id, str) for parent_id in parent_ids
     ):
         raise ValueError(f"Invalid audit parent list for {row['id']}")
-    record = {
-        "action": row["action"],
-        "actor_id": row["actor_id"],
-        "encrypted_details": base64.b64encode(
-            bytes(row["encrypted_details"] or b"")
-        ).decode("ascii"),
-        "format": _AUDIT_PAYLOAD_FORMAT,
-        "id": row["id"],
-        "parent_ids": sorted(parent_ids),
-        "signature": bytes(row["signature"]).hex(),
-        "timestamp": row["timestamp"],
-    }
-    return json.dumps(record, sort_keys=True, separators=(",", ":")).encode(
-        "utf-8"
-    )
+    return sync_core.call(
+        "audit_payload",
+        id=row["id"],
+        actor_id=row["actor_id"],
+        parent_ids=parent_ids,
+        action=row["action"],
+        timestamp=row["timestamp"],
+        encrypted_details=bytes(row["encrypted_details"] or b"").hex(),
+        signature=bytes(row["signature"]).hex(),
+    ).encode("ascii")

@@ -43,6 +43,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // INV-7: the forget tile shows only where this phone, judging the server's
   // log now, refuses it as lost for good (teamLogMismatchForget).
   bool _teamLogLost = false;
+  // R17-N9: this account's team changes the log or the server no longer took.
+  List<Map<String, dynamic>> _teamChangesSetAside = const [];
 
   @override
   void initState() {
@@ -78,7 +80,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _keptAside = keptAside;
       });
     }
-    if (!_vault.isUnlocked || serverUrl == null) return;
+    if (!_vault.isUnlocked) return;
+    final setAside = await _sync.teamChangesSetAside();
+    if (mounted) setState(() => _teamChangesSetAside = setAside);
+    if (serverUrl == null) return;
     var lost = false;
     try {
       lost = (await _sync.teamLogRefusal())?.offersForget ?? false;
@@ -96,6 +101,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
       icon: Icons.report_problem_outlined,
       title: 'Tímový denník odmietnutý',
       subtitle: '$refusal',
+    );
+  }
+
+  /// R18-M2: an organisation without a team log yet, and the way out.
+  Widget? _noTeamLogTile() {
+    final notice = _vault.noTeamLogNotice;
+    if (notice.isEmpty) return null;
+    return _settingsTile(
+      icon: Icons.history_toggle_off_outlined,
+      title: 'Organizácia bez tímového denníka',
+      subtitle: notice.join('\n\n'),
+    );
+  }
+
+  /// R18-H3 (goal #514): work queued in a folder another device deleted,
+  /// whose key this phone cannot open, and its way out (the desktop's
+  /// 'sezam discard-unopened').
+  Widget? _unopenedFolderWorkTile() {
+    final folders = _vault.unopenedDeletedFolders;
+    if (folders.isEmpty) return null;
+    return _settingsTile(
+      icon: Icons.folder_off_outlined,
+      title: 'Neodoslané zmeny v neotvoriteľnom priečinku',
+      subtitle:
+          '${folders.length} priečinok/priečinky zmazané na inom zariadení '
+          'majú neodoslané zmeny zapečatené kľúčom, ktorý tento telefón '
+          'nevie otvoriť; neodošlú sa ani sa nedajú prečítať. Ťuknutím ich '
+          'zahodíte.',
+      onTap: _discardUnopenedFolderWork,
+    );
+  }
+
+  Future<void> _discardUnopenedFolderWork() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Zahodiť zmeny v neotvoriteľnom priečinku?'),
+        content: const Text(
+          'Bez kľúča tohto priečinka ich tento telefón nevie odoslať ani '
+          'prečítať a nikto ich nevie vrátiť. Zahodia sa len z tohto telefónu.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Zrušiť'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Zahodiť'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final dropped = await _vault.discardWorkInUnopenedFolders();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('Zahodených zmien: $dropped')));
+  }
+
+  /// R17-N9: what the log or the server no longer took, and why (the
+  /// desktop's 'sezam team-log queue'); before, nothing showed it.
+  Widget? _teamChangesSetAsideTile() {
+    if (_teamChangesSetAside.isEmpty) return null;
+    return _settingsTile(
+      icon: Icons.playlist_remove_outlined,
+      title: 'Odložené tímové zmeny (${_teamChangesSetAside.length})',
+      subtitle: [
+        for (final item in _teamChangesSetAside)
+          '${item['type']} ${(item['data'] as Map?)?['user_id'] ?? ''}: ${item['reason']}',
+      ].join('\n'),
     );
   }
 
@@ -207,7 +285,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
@@ -218,7 +298,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       if (pinned.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Telefón nemá pripnutý žiadny tímový denník.')));
+          const SnackBar(
+            content: Text('Telefón nemá pripnutý žiadny tímový denník.'),
+          ),
+        );
         return;
       }
       await showDialog<bool>(
@@ -228,7 +311,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
   }
@@ -294,7 +379,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final result = await _auth.provisionFromQR(
         provisionToken: token,
-        genesisFragment: uri?.scheme == 'sezam' && uri?.host == 'provision' ? uri!.fragment : '',
+        genesisFragment: uri?.scheme == 'sezam' && uri?.host == 'provision'
+            ? uri!.fragment
+            : '',
         username: username ?? '',
         password: password,
         serverUrl: serverUrl ?? _serverUrl ?? '',
@@ -550,9 +637,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete the set-aside vault?'),
-        content: const Text(
-          'Anything only in this vault is lost for good.',
-        ),
+        content: const Text('Anything only in this vault is lost for good.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -746,6 +831,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onTap: _confirmTeamFounder,
         ),
         ?_teamLogRefusalTile(),
+        ?_noTeamLogTile(),
+        ?_unopenedFolderWorkTile(),
+        ?_teamChangesSetAsideTile(),
         if (_teamLogLost)
           _settingsTile(
             icon: Icons.link_off_rounded,

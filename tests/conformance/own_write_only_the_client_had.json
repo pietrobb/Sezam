@@ -1,5 +1,5 @@
 {
-  "about": "The server is restored from a backup older than writes only the client sent (no other device pulled them): a new item, a new folder with an item, an edit. After the restore is accepted the client sends them again.",
+  "about": "RC1 rule (b): the server is restored from a backup older than writes only the client sent (no other device pulled them): a new item, a new folder with an item, an edit. After the restore is accepted the server's state wins: the client does not send them again (they are saved to a file first).",
   "steps": [
     {"on": "ref", "do": "create_folder", "name": "R"},
     {"on": "ref", "do": "create_entry", "name": "r1", "folder": "R", "password": "1"},
@@ -14,5 +14,5 @@
     {"on": "server", "do": "restore"},
     {"on": "client", "do": "accept_restore"}
   ],
-  "expect": {"R": null, "R/r1": "2", "R/c1": "c", "F": null, "F/f1": "f"}
+  "expect": {"R": null, "R/r1": "1"}
 }

@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
@@ -142,6 +142,10 @@ class _Session:
     # The entry's secrets never reach the agent through the output.
     stdout_filter: RedactingStream
     stderr_filter: RedactingStream
+    # Review 10 A4: one read at a time, from the channel through the filter.
+    # Two side by side each took a part of a secret off the channel and fed
+    # it after the other's, so neither filter saw the whole secret.
+    read_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 class SSHManager:
@@ -209,6 +213,7 @@ class SSHManager:
             redactor = Redactor.for_entry(entry)
             stdout = redactor.redact(stdout, truncated=truncated)
             stderr = redactor.redact(stderr, truncated=truncated)
+            stdout, stderr = redactor.redact_split(stdout, stderr)
             return {
                 "status": "ok",
                 "stdout": stdout.decode("utf-8", errors="replace"),
@@ -325,7 +330,10 @@ class SSHManager:
         max_bytes = _bounded_int(max_bytes, 1, self._max_output_bytes, "max_bytes")
         wait_ms = _bounded_int(wait_ms, 0, 5000, "wait_ms")
         session = self._get_session(session_id, owner)
-        deadline = time.monotonic() + wait_ms / 1000
+        with session.read_lock:
+            return self._read_locked(session, max_bytes, time.monotonic() + wait_ms / 1000)
+
+    def _read_locked(self, session: _Session, max_bytes: int, deadline: float) -> dict:
         stdout = bytearray()
         stderr = bytearray()
 

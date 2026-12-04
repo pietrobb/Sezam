@@ -40,9 +40,12 @@ def test_rebase_gives_no_new_key_to_a_member_revoked_meanwhile(
     revocation.grant_member(laptop, laptop_client, carol, folder, confirm_fingerprint=yes)
     laptop.update_entry(entry, fields=[{"key": "password", "value": "ops-pw-2", "sensitive": True}])
     laptop_client.push()
-    laptop_client.revoke_user(carol)
+    # S6: a logged member is revoked on the server by a signed member.remove.
+    laptop_client.queue_team_changes([("member.remove", {"user_id": carol})])
+    laptop_client.flush_team_log()
 
-    assert revocation.revoke_member(phone, phone_client, bob) == 1
+    # The folder is re-keyed once, with carol's queued re-key or with bob's.
+    assert revocation.revoke_member(phone, phone_client, bob) in (0, 1)
     assert not (pending_states.rekey_batch(phone.db) or None)
     assert not _bob_envelopes_live(db, bob)
     assert not _bob_envelopes_live(db, carol)

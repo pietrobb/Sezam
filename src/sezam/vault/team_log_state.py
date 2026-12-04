@@ -13,7 +13,7 @@ import logging
 import re
 from typing import Iterator, Optional
 from .. import teamlog
-from . import outbox
+from . import outbox, sync_core
 from ..crypto.keys import compute_fingerprint
 from .sync_common import CONFIRMED_MEMBER_KEYS_META, TEAM_LOG_REFUSED, server_error
 
@@ -55,28 +55,11 @@ TEAM_LOG_APPEND_MAX = 1000  # records per append the server takes (TeamLogAppend
 
 # INV-7 (docs/ROOT_CAUSE_PLAN.md): the one list of why a device refuses the
 # server's team log, and for which of them "forget the pinned team log" is
-# offered: only where the log this device holds is missing or a new log
-# starts (another server, a reseed). A fork, a log going back or one that does
-# not replay is a server that lies, never forgotten. INV-8: a server can drop
-# its log or serve a new genesis on its own, and no device tells that from a
-# reseed, so every offer carries RISK_MARKER (no cause is offered plainly). The web page
-# (TEAM_LOG_MISMATCH_FORGET in app.js) and the phone (teamLogMismatchForget in
-# team_log_client.dart) carry the same list; tests/vectors/team_log_mismatch.json
-# is it, and every client must give its cases' answers.
-MISMATCH_CAUSES = {
-    "confirmed_genesis": True,   # not the genesis confirmed out of band
-    "log_gone": True,            # the server has no log, this device holds or pins one
-    "other_genesis": True,       # the server's log starts with another genesis
-    "left_earlier_log": False,   # no log, and this device left one: it waits for the new one
-    "went_back": False,          # the server's head is behind what this device saw
-    "differs": False,            # another record at a seq this device saw (a fork)
-    "does_not_replay": False,
-    "short_of_head": False,      # the records served do not reach the announced head
-    "head_genesis": False,       # the records start with another genesis than the head names
-    "refused_at_head": False,    # TL7: a head the server must refuse
-    "local_damaged": False,      # this device's own copy does not replay or fails its stored hashes
-    "anchor_conflict": True,     # the account keys name another log than this device holds or pins
-}
+# offered (only where the log is missing or a new one starts; INV-8: every
+# offer carries RISK_MARKER). It is the core's (core/src/teamlog/follow.rs,
+# docs/CORE_UNIFICATION.md U7b), as the page and the phone take it;
+# tests/vectors/team_log_mismatch.json holds it and every client's answers.
+MISMATCH_CAUSES: dict = sync_core.call("team_log_mismatch_causes")
 # INV-7 (capability run 397): no cause keeps the vault locked. The log is
 # checked where the team is used (local_team_state), never in the unlock; a
 # damaged copy is fetched again under its pins at the next pull
@@ -135,14 +118,38 @@ def _set_aside(db, aside: list[dict]) -> None:
     outbox.replace_items(db, outbox.TEAM_CHANGE, [(None, item) for item in aside], outbox.REFUSED)
 
 
-def retry_set_aside(db) -> int:
-    """Put every set-aside change back at the end of the queue; how many."""
+def retry_set_aside(db) -> tuple[int, list[dict]]:
+    """Put the set-aside changes back at the end of the queue: (how many, the dropped ones).
+
+    R18-M5 (review f474fc4, deep case 0): a change the log can never take
+    (resolve_change: folder_key_moved, removed_meanwhile, ...) went back in
+    the queue and was set aside again at the next push, on every retry. It is
+    dropped here, with the changes made with it (one _batch), each with why.
+    """
+    state = local_team_state(db)
     with db.transaction(immediate=True):
         aside = set_aside_changes(db)
+        moot: dict[int, str] = {}
+        for index, item in enumerate(aside):
+            kind, data = item["change"]
+            try:
+                if state is not None:
+                    resolve_change(state, kind, data)
+            except teamlog.TeamLogError as exc:
+                moot[index] = f"the team log can never take it: {exc}"
+        for index in list(moot):
+            batch = aside[index]["change"][1].get("_batch")
+            for partner, item in enumerate(aside):
+                if partner not in moot and batch is not None and item["change"][1].get("_batch") == batch:
+                    moot[partner] = f"made with a change the team log can never take: {moot[index]}"
+        dropped = [{"change": item["change"], "reason": moot[i]} for i, item in enumerate(aside) if i in moot]
+        kept = [item["change"] for i, item in enumerate(aside) if i not in moot]
         if aside:
-            _set_queued_changes(db, queued_changes(db) + [item["change"] for item in aside])
+            _set_queued_changes(db, queued_changes(db) + kept)
             _set_aside(db, [])
-    return len(aside)
+    for item in dropped:
+        logger.warning("Set-aside team change %s dropped: %s", item["change"], item["reason"])
+    return len(kept), dropped
 
 
 def discard_set_aside(db, numbers: Optional[list[int]] = None) -> list[dict]:
@@ -247,36 +254,70 @@ def local_team_state(db) -> Optional[teamlog.TeamState]:
     return _read_once(db, "state", lambda: _local_team_state(db))
 
 
-def _local_team_state(db) -> Optional[teamlog.TeamState]:
-    forgotten_genesis(db)
-    anchor = db.get_meta(ACCOUNT_ANCHOR_META)
-    if anchor is not None and _anchor_conflicts(db, anchor):
+def no_log_held(db) -> None:
+    """None for a device that holds no team log; refused (left_earlier_log)
+    when it left one. Review c02cc47 R17-R9s T2: read as "no log ever", every
+    team operation after forget-pin went the pre-log way (the server's member
+    list, envelopes outside any log) until the team's new log was followed.
+    Whether and why is the core's (core/src/teamlog/local.rs none_held)."""
+    refused = sync_core.call("team_log_none_held", forgotten=forgotten_genesis(db), who="this device")
+    if refused is not None:
+        detail = refused["detail"]
         raise TeamLogMismatch(
-            "The account keys name another team log than the one this device holds or pins.", "anchor_conflict"
+            f"{detail[0].upper()}{detail[1:]} ('sezam team-log init' on the admin's device, then 'sezam pull').",
+            refused["cause"],
         )
-    rows = db.fetchall("SELECT seq, body, sig, hash FROM team_log ORDER BY seq")
-    if not rows:
-        return None
-    # Review e443cbc (goal #438): only the replay is kept, under every byte
-    # of the rows; the checks above run on each call. A cache under the head
-    # row alone outlived damage below it and every refusal by the pins.
-    key = hashlib.sha256(repr([tuple(r) for r in rows]).encode()).digest()
-    if (state := _REPLAYED.get(key)) is not None:
-        return copy.deepcopy(state)
-    # A local copy that does not replay was accepted by no version of this
-    # code: refuse rather than decide from part of it.
+    return None
+
+
+def _local_team_state(db) -> Optional[teamlog.TeamState]:
+    unreadable = None
     try:
-        state = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in rows])
-    except teamlog.TeamLogError as exc:
-        raise TeamLogMismatch(f"This device's copy of the team log does not replay ({exc}).{LOCAL_DAMAGED_HINT}",
-                              "local_damaged") from exc
-    if rows[-1]["seq"] != state.head_seq or any(
-            teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) != r["hash"] for r in rows):
-        raise TeamLogMismatch("This device's copy of the team log does not match its stored hashes."
-                              + LOCAL_DAMAGED_HINT, "local_damaged")
-    if len(_REPLAYED) >= _REPLAYED_MAX:
-        _REPLAYED.clear()
-    _REPLAYED[key] = copy.deepcopy(state)
+        forgotten = forgotten_genesis(db)
+    except TeamLogMismatch as exc:
+        unreadable, forgotten = exc, []
+    rows = db.fetchall("SELECT seq, body, sig, hash FROM team_log ORDER BY seq")
+    state, copy_error, fresh = None, None, False
+    if rows:
+        # Review e443cbc (goal #438): only the replay is kept, under every
+        # byte of the rows; the refusal below is asked on each call. A cache
+        # under the head row alone outlived damage below it and every
+        # refusal by the pins.
+        key = hashlib.sha256(repr([tuple(r) for r in rows]).encode()).digest()
+        if (cached := _REPLAYED.get(key)) is not None:
+            state = copy.deepcopy(cached)
+        else:
+            # A local copy that does not replay was accepted by no version
+            # of this code: refused rather than decided from part of it.
+            try:
+                state, fresh = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in rows]), True
+            except teamlog.TeamLogError as exc:
+                copy_error = f"This device's copy of the team log does not replay ({exc}).{LOCAL_DAMAGED_HINT}"
+            if state is not None and (rows[-1]["seq"] != state.head_seq or any(
+                    teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) != r["hash"] for r in rows)):
+                state, fresh = None, False
+                copy_error = "This device's copy of the team log does not match its stored hashes." + LOCAL_DAMAGED_HINT
+    # docs/CORE_UNIFICATION.md U7f: whether and why it is refused is the core's.
+    refusal = local_refusal(
+        db, db.get_meta(ACCOUNT_ANCHOR_META), forgotten, state=state, copy_error=copy_error,
+        unreadable=None if unreadable is None else str(unreadable),
+    )
+    if refusal is not None:
+        if refusal["what"] == "trust":
+            raise unreadable
+        if refusal["what"] == "anchor":
+            raise TeamLogMismatch(
+                "The account keys name another team log than the one this device holds or pins.", "anchor_conflict"
+            )
+        raise TeamLogMismatch(refusal["detail"], refusal["cause"])
+    if not rows:
+        return no_log_held(db)
+    if state is None:
+        return None
+    if fresh:
+        if len(_REPLAYED) >= _REPLAYED_MAX:
+            _REPLAYED.clear()
+        _REPLAYED[key] = copy.deepcopy(state)
     return state
 
 
@@ -298,27 +339,24 @@ def team_key_ids(db) -> set[str]:
 
 def _team_key_ids(db) -> set[str]:
     ids = {row["dek_id"] for row in db.fetchall("SELECT DISTINCT dek_id FROM access_envelopes")}
-    for row in db.fetchall("SELECT body FROM team_log"):
-        try:
-            data = teamlog.parse_body(row["body"])["data"]
-            named = (data.get("dek_id"), data.get("prev_dek_id"))
-        except (teamlog.TeamLogError, KeyError, TypeError, AttributeError, ValueError):
-            continue
-        ids.update(dek_id for dek_id in named if isinstance(dek_id, str))
-    return ids
+    bodies = [row["body"] for row in db.fetchall("SELECT body FROM team_log")]
+    return ids | set(sync_core.call("authority_team_key_ids", bodies=bodies))
 
 
 def team_folder_at_or_above(db, team: Optional[teamlog.TeamState], node_id: Optional[str]) -> Optional[str]:
-    """The team folder of ``team`` at or above ``node_id`` (None: in none)."""
-    current = node_id
-    for _ in range(64):
-        if current is None or team is None:
-            return None
-        if teamlog.is_team_folder(team, current):
-            return current
+    """The team folder of ``team`` at or above ``node_id`` (None: in none);
+    the core's walk over the folders above it here."""
+    if team is None or node_id is None:
+        return None
+    parents: dict[str, Optional[str]] = {}
+    current: Optional[str] = node_id
+    while current is not None and current not in parents and len(parents) < 64:
         row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
-        current = row["parent_id"] if row else None
-    return None
+        if row is None:
+            break
+        parents[current] = row["parent_id"]
+        current = row["parent_id"]
+    return teamlog.team_folder_above(team, parents, node_id)
 
 
 def unlogged_folder_keys(db, logged, node_id: str) -> list[tuple[str, str]]:
@@ -434,45 +472,65 @@ def received_envelope_sender(db, env, receipt: dict) -> str:
         raise CryptoError("Invalid team envelope receipt") from exc
 
 
-def held_genesis(db) -> Optional[str]:
-    """The genesis the local copy holds: its first record's stored hash while
-    the record still hashes to it. Capability run 418: a damaged first record
-    named its own hash as another genesis, so local damage (repaired by the
-    next pull, under the pins) was refused as anchor_conflict instead."""
+def _held(db, state: Optional[teamlog.TeamState] = None) -> Optional[dict]:
+    """The local copy's first record for the core: its genesis replayed
+    (signature checked; ``state``: the whole copy, replayed already) and the
+    hash stored with it."""
     first = db.fetchone("SELECT body, sig, hash FROM team_log WHERE seq = 0")
     if first is None:
         return None
-    try:
-        own = teamlog.record_hash({"body": first["body"], "sig": first["sig"]})
-    except ValueError:
-        return None
-    return first["hash"] if own == first["hash"] else None
+    genesis = state.genesis_hash if state is not None else None
+    if genesis is None:
+        try:
+            genesis = teamlog.replay([{"body": first["body"], "sig": first["sig"]}]).genesis_hash
+        except (teamlog.TeamLogError, ValueError):
+            genesis = None
+    return {"genesis": genesis, "stored": first["hash"]}
 
 
-def _anchor_conflicts(db, genesis: str) -> bool:
-    """A pin or the genesis the local copy holds is another than ``genesis``."""
-    return any(pin is not None and pin != genesis
-               for pin in (db.get_meta(CONFIRMED_GENESIS_META), db.get_meta(GENESIS_META), held_genesis(db)))
+def held_genesis(db) -> Optional[str]:
+    """The genesis the local copy holds (core/src/teamlog/local.rs held_genesis)."""
+    held = _held(db)
+    return None if held is None else sync_core.call("team_log_held_genesis", **held)
+
+
+def local_refusal(db, anchor: Optional[str], forgotten: list[str], *, unreadable: Optional[str] = None,
+                  copy_error: Optional[str] = None, state: Optional[teamlog.TeamState] = None) -> Optional[dict]:
+    """INV-7: the core's refusal of this device's own log (U7f,
+    core/src/teamlog/local.rs): null, or {cause, what, detail, forget}."""
+    return sync_core.call(
+        "team_log_local_refusal", unreadable=unreadable, anchor=anchor, forgotten=forgotten,
+        confirmed=db.get_meta(CONFIRMED_GENESIS_META), pins=[db.get_meta(GENESIS_META)],
+        held=_held(db, state), copy_error=copy_error,
+    )
+
+
+def anchor_pin(db, anchor: Optional[str]) -> dict:
+    """The core's {note, pin, conflict} for the genesis the account keys name
+    (core/src/teamlog/local.rs anchor_pin, capability run 709)."""
+    forgotten = readable_forgotten_genesis(db)
+    return sync_core.call(
+        "team_log_anchor_pin", unreadable=None if forgotten is not None else "list of logs left",
+        anchor=anchor, forgotten=forgotten or [], confirmed=db.get_meta(CONFIRMED_GENESIS_META),
+        pins=[db.get_meta(GENESIS_META)], held=_held(db),
+    )
 
 
 def record_account_anchor(db, keypair) -> None:
-    """At unlock: note the genesis the account keys name, and pin it unless
-    this device holds or pins another (INV-7: then team operations are
-    refused as anchor_conflict, the unlock never is)."""
-    genesis = keypair.confirmed_genesis
-    forgotten = readable_forgotten_genesis(db)
-    if genesis is not None and genesis in (forgotten or []):
-        # The user left this log here; the server's bundle still names it.
-        keypair.confirmed_genesis, keypair.pre_anchor = None, b""
-        genesis = None
-    if genesis is None:
+    """At unlock: note the genesis the account keys name, and pin it as the
+    core says (INV-7: a conflict refuses team operations as anchor_conflict,
+    never the unlock)."""
+    to = anchor_pin(db, keypair.confirmed_genesis)
+    if to["note"] is None:
+        if keypair.confirmed_genesis is not None:
+            # The user left this log here; the server's bundle still names it.
+            keypair.confirmed_genesis, keypair.pre_anchor = None, b""
         # Legacy account keys convey no trust, even after a successful login.
         db.execute("DELETE FROM vault_meta WHERE key = ?", (ACCOUNT_ANCHOR_META,))
         return
-    db.set_meta(ACCOUNT_ANCHOR_META, genesis)
-    # An unreadable list may hold this genesis: not pinned from the keys then.
-    if forgotten is not None and not _anchor_conflicts(db, genesis):
-        db.set_meta(CONFIRMED_GENESIS_META, genesis)
+    db.set_meta(ACCOUNT_ANCHOR_META, to["note"])
+    if to["pin"]:
+        db.set_meta(CONFIRMED_GENESIS_META, to["note"])
 
 
 def keep_identity_continuation(db, kek: bytes, user_id: str, old_private: bytes) -> None:
@@ -548,9 +606,7 @@ def member_keys_record(state: teamlog.TeamState, user_id: str, old, new) -> dict
 def import_account_anchor(db, keypair) -> None:
     """Adopt an authenticated bundle anchor without replacing local continuity:
     account keys from the server naming another log are not taken."""
-    genesis = keypair.confirmed_genesis
-    if (genesis is not None and genesis not in (readable_forgotten_genesis(db) or [])
-            and _anchor_conflicts(db, genesis)):
+    if anchor_pin(db, keypair.confirmed_genesis)["conflict"]:
         raise TeamLogMismatch("The account anchor conflicts with this device's team log.", "anchor_conflict")
     record_account_anchor(db, keypair)
 
@@ -558,16 +614,10 @@ def import_account_anchor(db, keypair) -> None:
 def log_admins(db, state: teamlog.TeamState) -> set[str]:
     """Accounts the log ever made admin that are still active members: what
     they wrote outside team folders while admin stays valid after a handover
-    (review 1141a20); an account the server calls admin is not one."""
-    ever: set[str] = set()
-    for row in db.fetchall("SELECT body FROM team_log ORDER BY seq"):
-        body = teamlog.parse_body(row["body"])
-        data = body["data"]
-        if body["type"] == "genesis":
-            ever.add(data["user_id"])
-        elif body["type"] in ("member.add", "member.role") and data.get("role") == "admin":
-            ever.add(data["user_id"])
-    return {uid for uid in ever if uid in state.members and state.members[uid].active}
+    (review 1141a20); an account the server calls admin is not one. The
+    core's rule (core/src/authority.rs log_admins)."""
+    bodies = [row["body"] for row in db.fetchall("SELECT body FROM team_log ORDER BY seq")]
+    return set(sync_core.call("authority_log_admins", bodies=bodies, **teamlog.core_argument(state)))
 
 
 def founder_key_lineage(db) -> tuple[str, set[tuple[str, str]]]:
@@ -595,6 +645,16 @@ def founder_key_lineage(db) -> tuple[str, set[tuple[str, str]]]:
     return founder_id, known
 
 
+def log_retired_signing_keys(db, state: Optional[teamlog.TeamState], user_id: str) -> set[str]:
+    """Signing keys the local log named for ``user_id`` and has since retired."""
+    named = set()
+    for row in db.fetchall("SELECT body FROM team_log ORDER BY seq"):
+        data = teamlog.parse_body(row["body"])["data"]
+        if data.get("user_id") == user_id and isinstance(data.get("signing_pk"), str):
+            named.add(data["signing_pk"])
+    return {pk for pk in named if teamlog.signing_key_retired(state, user_id, pk)}
+
+
 def log_trusted(db, user_id: str, keypair, state: Optional[teamlog.TeamState]) -> bool:
     """Is the pinned genesis anchored by our identity or a confirmed founder key?"""
     if state is None:
@@ -602,7 +662,9 @@ def log_trusted(db, user_id: str, keypair, state: Optional[teamlog.TeamState]) -
     confirmed_genesis = db.get_meta(CONFIRMED_GENESIS_META)
     if confirmed_genesis is not None:
         return confirmed_genesis == state.genesis_hash
-    founder_id, known = founder_key_lineage(db)
+    # Review 8bc70f7 M8: asked on every team key unlock of a reseal pass (a
+    # founder device has no confirmed genesis); read once with the log.
+    founder_id, known = _read_once(db, "founder_key_lineage", lambda: founder_key_lineage(db))
     own = (bytes(keypair.signing_pk).hex(), bytes(keypair.encryption_pk).hex())
     if founder_id == user_id and own in known:
         return True
@@ -638,62 +700,9 @@ def publishable_anchor(db, user_id: str, keypair) -> Optional[str]:
 
 
 def resolve_change(state: teamlog.TeamState, kind: str, data: dict) -> Optional[dict]:
-    """The record data for a queued change on ``state``, or None if the log has it.
-
-    A queued ``folder.key`` names the key and its predecessor; its generation
-    is counted here. When the folder moved on to another key meanwhile, the
-    change cannot land (two re-keys of one folder): TeamLogError.
-    """
-    member = state.members.get(data.get("user_id", ""))
-    seen = data.get("_seen")  # the member as the log had it when the change was queued
-    data = {k: v for k, v in data.items() if not k.startswith("_")}
-    if kind == "genesis":
-        if state.head_seq < 0:
-            return data
-        if state.org == data["org"]:
-            return None  # sent before, its reply lost
-        # Review 8595ec1: another device founded the log first; built onto it,
-        # this founding's access.set lowered members it gave write to read.
-        raise teamlog.TeamLogError(
-            "founded_elsewhere", state.head_seq + 1, "another device founded the team log first",
-        )
-    if kind == "member.add":
-        done = member is not None and member.active and (member.signing_pk, member.encryption_pk) == (
-            data["signing_pk"], data["encryption_pk"])
-        if not done and member is not None and not member.active and seen not in (None, "removed"):
-            # Review 8595ec1: queued before another device removed the member;
-            # sent now it would bring the member back.
-            raise teamlog.TeamLogError(
-                "removed_meanwhile", state.head_seq + 1, f"member {data['user_id']} was removed meanwhile",
-            )
-        return None if done else data
-    if kind == "member.role":
-        return None if member is not None and member.role == data["role"] else data
-    if kind == "member.remove":
-        return None if member is None or not member.active else data
-    if kind == "member.keys":
-        done = member is not None and (member.signing_pk, member.encryption_pk) == (
-            data["signing_pk"], data["encryption_pk"])
-        return None if done else data
-    if kind == "access.set":
-        current = state.access.get(data["folder"], {}).get(data["user_id"])
-        return None if current == data["level"] else data
-    if kind == "folder.key":
-        if data["dek_id"] in state.dek_index:
-            return None
-        current = teamlog.current_key(state, data["folder"])
-        if current != data["prev_dek_id"]:
-            raise teamlog.TeamLogError(
-                "folder_key_moved", state.head_seq + 1,
-                f"folder {data['folder']} is at key {current}, not {data['prev_dek_id']}",
-            )
-        gens = state.folders.get(data["folder"])
-        return {**data, "gen": len(gens) if gens else 0}
-    if kind == "org.recovery":  # only queued by this device's admin, for a new key
-        return None if data["recovery_pk"] in state.org_recovery.values() else data
-    if kind == "org.recovery.wrap":  # R16-M5: made again after a fork lost it
-        return None if data in state.org_recovery_wrap.values() else data
-    return data
+    """The record data for a queued change on ``state``, or None if the log has it
+    (the core's, docs/CORE_UNIFICATION.md U7a). TeamLogError: it can never land."""
+    return teamlog.resolve_change(state, kind, data)
 
 
 def rekey_changes(state: Optional[teamlog.TeamState], batch: dict) -> list[list]:

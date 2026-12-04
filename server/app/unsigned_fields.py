@@ -41,10 +41,12 @@ class Field:
     lies: tuple[str, ...] = ()
 
 
+_VOUCHER_NEXT = ("paging (R17-N10): a lie ends the lists early (what a left-out list names is not "
+                 "vouched for) or repeats a page; at most MAX_PAGES pages")
 _OBJECT_SIG = ("vault.sync_client:SyncClient._verify_object_signature",)
 _TOFU = ("vault.sync_client:SyncClient._get_signing_pk",)
 _KDF = ("vault.crud:server_account_kdf",)
-_LOG = ("teamlog:_verify", "teamlog:apply_record")
+_LOG = ("teamlog:_passed", "teamlog:replay")
 _TOKEN = "a bearer token for the server itself; a lie only fails the next request"
 _ID = "the server's own row id; the client acts on it only towards the server"
 _SHOWN = "shown to the user only"
@@ -133,16 +135,22 @@ FIELDS: dict[str, Field] = {
         SIGNED,
         "each key is certified by its successor; retired_seq is not read: a retired key counts only for "
         "what the current key's voucher lists name (goal #443)",
-        ("vault.sync_common:key_ring_from_response", "vault.sync_vouchers:VoucherMixin._remember_retired_keys",
+        ("vault.sync_common:key_ring", "vault.sync_vouchers:VoucherMixin._remember_retired_keys",
          "vault.sync_vouchers:VoucherMixin._vouched")),
     "GET /api/users/{user_id}/key-vouchers .signing_pk": Field(
         UNREAD, "the lists are checked against the signer's pinned current key, not this one"),
     "GET /api/users/{user_id}/key-vouchers .lists": _signed("key_vouchers:vouched"),
+    "GET /api/users/{user_id}/key-vouchers .next": Field(
+        HINT, _VOUCHER_NEXT, ("vault.sync_vouchers:VoucherMixin._lists_of",)),
     "POST /api/users/me/key-vouchers .status": Field(UNREAD),
     "GET /api/users/me/signed-objects .objects": Field(
-        HINT, "a voucher list names only entries whose signature this device verifies: under the current "
-        "key, or under a retired one where a list of the current key already names them; a lie only leaves "
-        "an object out", ("key_vouchers:vouched",)),
+        HINT, "only which ids to look at: a voucher list names an entry (the digest of the whole signed "
+        "message, its signer and key, R17-N1) only for a version this device holds (held_signed, or its own "
+        "copy with every signed field the same: type, parent, target, tombstone flag, version, payload) whose "
+        "signature it verifies, under the retiring "
+        "key, or a retired one where a list or the held copy already names it; a lie leaves an object out, "
+        "and the server then refuses the rotation naming it",
+        ("key_vouchers:object_entry", "vault.sync_vouchers:VoucherMixin._rotation_vouchers")),
     "GET /api/users/me/signed-objects .more": Field(HINT, "a lie only ends the paging early or asks for an empty page"),
     "POST /api/users/{user_id}/unlock-recovery .expires_at": Field(UNREAD, _SHOWN),
     "POST /api/users/{user_id}/unlock-recovery .status": Field(UNREAD),
@@ -202,9 +210,12 @@ FIELDS: dict[str, Field] = {
         HINT, "only picks whose pinned keys verify the signature; a wrong one fails the check", _OBJECT_SIG),
     "PullObject.owner_id": Field(
         HINT, "only names the signer when signature_user_id is missing, and a wrong one fails the signature "
-        "check; whose DEK it is comes from the verified signer (tests/test_inv3_resync_owner_id.py)",
+        "check; whose DEK it is comes from the verified signer (tests/test_inv3_resync_owner_id.py); "
+        "with write_policy it only refuses a local edit the server refuses anyway (spec 3.4)",
         _OBJECT_SIG),
-    "PullObject.write_policy": Field(UNREAD, "not read by the desktop"),
+    "PullObject.write_policy": Field(
+        HINT, "only refuses a local edit of another account's folder or item (spec 3.4): a lie refuses an "
+        "edit or lets through one the server refuses ('not owner (read-only)')"),
     "PullObject.access_level": Field(
         DECIDES, _NO_LOG_GRANT + " (SyncClient write_grant in sync_writers.py)", (), ("server_lies:access_up",)),
     "PullObject.scope": Field(
@@ -428,6 +439,11 @@ _HELD_NOT_ASKED = {key: Field(UNREAD, "this client never calls /api/objects/held
     "HeldResponse.objects", "HeldObject.id", "HeldObject.object_type", "HeldObject.version",
     "HeldObject.is_deleted")}
 
+# The only ``note`` read is the core's anchor-pin answer (team_log_anchor_pin:
+# note, pin, conflict), not this server's.
+_ANCHOR_NOTE = {key: Field(UNREAD, "the name is the core's anchor-pin answer, not the server's") for key in (
+    "DELETE /api/users/{user_id} .note", "PATCH /api/users/{user_id}/reactivate .note")}
+
 CLIENT_FIELDS: dict[str, dict[str, Field]] = {
     "web": {
         "VerifyResponse.is_admin": Field(
@@ -460,9 +476,10 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "order; every choice is a key this account holds",
             ("migrateLegacyPersonalDescendants",)),
         "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (against_held, next_cursor); a lower floor sends "
-            "this browser's own signed copies again, a higher one does not (withholding)",
-            ("webPulledIsStale", "syncPositionAfter", "requeueWritesTheServerLost")),
+            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
+            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
+            "a wrong floor withholds or asks for a full resync (withholding)",
+            ("webPulledIsStale", "syncPositionAfter")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)", ("syncPositionAfter",)),
@@ -488,6 +505,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **_pull_fields(("verifyObjectSignature", "pullAndBuildTreeLocked"), "pullAndBuildTreeLocked",
                        "syncWebTeamLog", Field(HINT, _HELD_SEQ + _NO_BOUND, ("webPulledIsStale",))),
         "PullObject.modified_at": Field(UNREAD, "the name is a field of a decrypted entry, not the server's"),
+        **_ANCHOR_NOTE,
         **_log_fields("syncWebTeamLog", "webTeamLogRefusal", "replay"),
         **_HELD_NOT_ASKED,
         "PushResponse.accepted": Field(
@@ -559,10 +577,11 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             HINT, "pinned with the signing key", ("getUserSigningPks", "getVerifiedEncryptionPkForRekey")),
         "GET /api/users/{user_id}/keys .archived_keys": Field(
             SIGNED, "certified by their successor as on the desktop; retired_seq is not read: " + _NO_BOUND,
-            ("getUserSigningPks", "verifyArchivedKeyChain", "fetchVouchedEntries")),
+            ("getUserSigningPks", "keyRing", "fetchVouchedEntries")),
         "GET /api/users/{user_id}/key-vouchers .signing_pk": Field(
             UNREAD, "the lists are checked against the signer's pinned current key, not this one"),
         "GET /api/users/{user_id}/key-vouchers .lists": _signed("vouchedEntries", "fetchVouchedEntries"),
+        "GET /api/users/{user_id}/key-vouchers .next": Field(HINT, _VOUCHER_NEXT, ("fetchVouchedEntries",)),
         **_not_called("/api/users/me/key-vouchers and signed-objects (only the desktop rotates identities)",
                       *_VOUCHER_FIELDS[2:]),
         # ── Shares, audit, AI ──
@@ -626,8 +645,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "like signature_user_id; otherwise VaultEntry.canEdit's edit UI, and every receiver checks the "
             "write against the team log", ("verifiedOwnerId",)),
         "PullResponse.gc_floor_seq": Field(
-            HINT, "into the shared core as on the desktop (next_cursor); a lower floor sends this phone's own "
-            "signed rows again, a higher one does not (withholding)", ("rowsTheServerLost",)),
+            HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
+            "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "
+            "a wrong floor withholds or asks for a full resync (withholding)", ("heldDecision", "_pull")),
         "PullResponse.head_commit_seq": Field(
             HINT, "into the shared core as on the desktop (gate, next_cursor): a lower head asks for a full "
             "resync, a higher one hides a rollback (withholding)"),
@@ -638,7 +658,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
                                            "comes from the pull's max_token"),
         "RecoverResponse.key_epoch": Field(UNREAD, "the recover reply's epoch is not read; the pull's is"),
         **_pull_fields(("buildSyncSignatureData", "keyMayVouch"), "_pull", "syncTeamLog",
-                       Field(HINT, _HELD_SEQ + _NO_BOUND, ("rowsTheServerLost",))),
+                       Field(HINT, _HELD_SEQ + _NO_BOUND, ("heldDecision",))),
         "PullObject.modified_at": Field(
             HINT, "kept as the row's time; the queue orders only this phone's own edits, stamped here"),
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
@@ -654,10 +674,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.commit_seq": Field(
             HINT, "the accepted copy's seq (markClean): it drops held-aside copies below it, which the server "
-            "could have withheld; one at or below the GC floor lets a full resync drop this phone's copy the "
-            "server then lacks instead of sending it again (rowsTheServerLost): that guards against a server "
-            "restored from a backup (review d615826 H6), not one that drops writes, which it may (withholding)",
-            ("markClean", "rowsTheServerLost")),
+            "could have withheld; a full resync takes the server's state whatever it says (RC1 rule b), so a "
+            "lie only drops a write the server may drop anyway (withholding)",
+            ("markClean",)),
         "PushObjectResult.server_payload_hash": Field(
             HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
             "lie leaves a wrap the server did not keep, as dropping it would (withholding)",
@@ -705,7 +724,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             ("resolveAuthorSigningKeys", "keyMayVouch", "vouchedEntries")),
         "GET /api/users/{user_id}/key-vouchers .signing_pk": Field(
             UNREAD, "the lists are checked against the signer's pinned current key, not this one"),
-        "GET /api/users/{user_id}/key-vouchers .lists": _signed("vouchedEntries", "_fetchKeyVoucherLists"),
+        "GET /api/users/{user_id}/key-vouchers .lists": _signed("vouchedEntries", "fetchKeyVoucherLists"),
+        "GET /api/users/{user_id}/key-vouchers .next": Field(HINT, _VOUCHER_NEXT, ("fetchKeyVoucherLists",)),
         # Capability review run 482: the phone posts what it holds, as the desktop.
         "POST /api/users/me/key-vouchers .status": Field(UNREAD),
         **_not_called("/api/users/me/signed-objects (only the desktop rotates identities)",
@@ -737,6 +757,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             "OrgRecoveryStatusResponse.stale")},
         **{key: Field(UNREAD, "the names read are a signed team log record's") for key in (
             "OrgRecoveryStatusResponse.threshold", "OrgRecoveryStatusResponse.total_shares")},
+        **_ANCHOR_NOTE,
         **_not_called("/api/org-recovery/blob or /keypair (recovery is the desktop's and the web's)",
                       "OrgRecoveryBlobResponse.stale", "OrgRecoveryBlobResponse.wrapped_kek",
                       "OrgRecoveryKeypairResponse.argon2_salt", "OrgRecoveryKeypairResponse.encrypted_keypair",

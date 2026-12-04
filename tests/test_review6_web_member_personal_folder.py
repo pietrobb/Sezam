@@ -70,7 +70,7 @@ def test_member_creates_a_personal_folder_on_the_web(server, tmp_path, monkeypat
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     admin_client.approve_user(bob.db.get_meta("user_id"))
     bob.lock()

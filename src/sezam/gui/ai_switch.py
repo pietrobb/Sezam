@@ -8,6 +8,7 @@ seconds so a change from the CLI or a running broker shows up.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
@@ -135,12 +136,16 @@ class AIAccessSwitch(QObject):
         def job():
             vault = Vault(self._vault_path)
             try:
-                if kek is not None:
-                    try:
-                        vault.unlock_with_kek(kek)  # audit at once, not at the next unlock
-                    except ValueError:
-                        pass
-                return control.pull_brake(vault, "gui")
+                # R17-N3: brake first; the unlock (audit at once, anchor) after it.
+                unlock = None if kek is None else (lambda: vault.unlock_with_kek(kek))
+                result = control.brake_then_unlock(vault, "gui", unlock)
+                # Review 10 A4: the unlocked window ends the AI's agent logins too.
+                try:
+                    logins = control.end_agent_logins(vault)
+                except Exception as exc:
+                    logger.warning("Ending the AI's SSH logins failed", exc_info=True)
+                    logins = (("SSH logins", f"not checked: {exc}"),)
+                return dataclasses.replace(result, agent_logins=logins)
             finally:
                 vault.lock()
                 if kek is not None:
@@ -220,6 +225,15 @@ class AIAccessSwitch(QObject):
                 self.last_message += (
                     f" Not anchored on the sync server yet ({result.unanchored}); "
                     "it is once the vault is unlocked here."
+                )
+            if result.agent_logins is None:
+                self.last_message += (
+                    " SSH logins the AI made through 'sezam ssh-agent' are ended only "
+                    "with the vault unlocked."
+                )
+            elif result.agent_logins:
+                self.last_message += " SSH logins through 'sezam ssh-agent': " + "; ".join(
+                    f"{target}: {outcome}" for target, outcome in result.agent_logins
                 )
         else:
             self._unanchored_epoch = None

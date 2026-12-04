@@ -12,7 +12,9 @@ BROWSER_PRELUDE = r"""
 const fs = require('fs');
 const vm = require('vm');
 const { webcrypto } = require('crypto');
-const input = JSON.parse(Buffer.from(process.argv[4], 'base64').toString('utf8'));
+// '-': the input on stdin (a browser's IndexedDB outgrows a Windows command line).
+const input = JSON.parse(process.argv[4] === '-'
+    ? fs.readFileSync(0, 'utf8') : Buffer.from(process.argv[4], 'base64').toString('utf8'));
 
 // IndexedDB of one browser profile; it outlives a single node run as JSON.
 const isBytes = v => Object.prototype.toString.call(v) === '[object Uint8Array]';
@@ -141,7 +143,11 @@ const context = {
     }
     const call = { method: options.method || 'GET', path: url.slice(input.origin.length).split('?')[0] };
     if (call.method === 'POST' && call.path === '/api/sync') {
-      try { call.objects = JSON.parse(options.body).objects.map(o => o.id); } catch (_) { /* not JSON */ }
+      try {
+        const objects = JSON.parse(options.body).objects;
+        call.objects = objects.map(o => o.id);
+        call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
+      } catch (_) { /* not JSON */ }
     }
     const failure = failNext && call.method === failNext.method && call.path === failNext.path ? failNext : null;
     if (failure) {

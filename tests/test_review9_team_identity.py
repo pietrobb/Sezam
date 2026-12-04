@@ -138,6 +138,7 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
     folder = _ops(admin)
     item = admin.create_entry(folder, "first-receipt", [{"key": "password", "value": "current-sender"}])
     uid = bob.db.get_meta("user_id")
+    client.pull()  # a device that synced before its grant (legacy lists posted)
     grant_member(admin, client, uid, folder, "read")
     _confirm_founder(admin, bob)
     client.prepare_key_change()

@@ -22,6 +22,10 @@ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _ops, _server_head
+from tests.legacy_org import legacy_grant, before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def _yes(_fp: str) -> bool:
@@ -33,14 +37,15 @@ def _approved(url, admin_client, path, name, monkeypatch):
     invitation = admin_client.create_invitation()
     vault = _vault(path, name)
     cli._server_register_and_upload(
-        url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, vault, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     admin_client.approve_user(vault.db.get_meta("user_id"))
     return vault
 
 
 @pytest.fixture
-def org(team, server, tmp_path, monkeypatch):  # noqa: F811
+def org(before_s6, team, server, tmp_path, monkeypatch):  # noqa: F811
+    """A pre-S6 organisation: members approved and shared with before any team log."""
     url, _ = server
     db, admin, admin_client, bob, bob_client = team
     carol = _approved(url, admin_client, tmp_path / "carol", "carol", monkeypatch)
@@ -49,8 +54,8 @@ def org(team, server, tmp_path, monkeypatch):  # noqa: F811
     admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw"}])
     assert admin_client.push()["conflicts"] == []
     ids = {name: v.db.get_meta("user_id") for name, v in (("bob", bob), ("carol", carol), ("dan", dan))}
-    revocation.grant_member(admin, admin_client, ids["bob"], ops, "write", confirm_fingerprint=_yes)
-    revocation.grant_member(admin, admin_client, ids["carol"], ops, "read", confirm_fingerprint=_yes)
+    legacy_grant(admin, admin_client, ids["bob"], ops, "write")
+    legacy_grant(admin, admin_client, ids["carol"], ops, "read")
     assert admin_client.team_state() is None
     yield db, admin, admin_client, bob, bob_client, carol, ids, ops, dan
     carol.lock()

@@ -176,6 +176,27 @@ const tabActions = {
     await page('confirmRevokeUser')(step.user_id);
     return alerts.length > before ? alerts.slice(before).join('; ') : null;
   },
+  // The same Revoke, with a full pull (a sign-in's, or one after a restore)
+  // ending while the re-key is built: after the new key's object, before the
+  // old key goes into the archive. The re-key holds no sync lock.
+  async revoke_with_full_pull_during_rekey(step) {
+    const build = context.buildSignedSyncObject;
+    let armed = true;
+    context.buildSignedSyncObject = async (...args) => {
+      const out = await build(...args);
+      if (armed && args[1]?.object_type === 'dek') {
+        armed = false;
+        page('state').syncObjects = null;
+        await page('pullAndBuildTree')();
+      }
+      return out;
+    };
+    try {
+      return await tabActions.revoke(step);
+    } finally {
+      context.buildSignedSyncObject = build;
+    }
+  },
   // The key-change dialog of a periodic pull, answered "accept" (the user
   // checked the member's new fingerprint with them).
   async accept_key_change() {
@@ -191,6 +212,20 @@ const tabActions = {
     return shown.length ? null : 'no key change to accept';
   },
   async view() { return null; },
+  // The key buffers the page holds now; keys_left later names those the page
+  // let go of without wiping them (still in memory, unreferenced by it).
+  async keys_mark() {
+    const state = page('state');
+    context.__markedKeys = [...Object.entries(state.deks || {}), ...Object.entries(state.supersededDeks || {})];
+    return null;
+  },
+  async keys_left() {
+    const state = page('state');
+    const held = new Set([...Object.values(state.deks || {}), ...Object.values(state.supersededDeks || {})]);
+    const left = (context.__markedKeys || [])
+      .filter(([, key]) => !held.has(key) && key.some(b => b !== 0)).map(([id]) => id);
+    return left.length ? `not wiped: ${left.join(', ')}` : null;
+  },
   async select_entry(step) {
     page('renderEntry')(page('state').entries[step.id]);
     return null;
@@ -247,6 +282,8 @@ function pageView() {
       id: e.id, name: e.name, parent_ref: e.parent_ref || null, undecryptable: !!e._undecryptable,
       password: ((e.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     })),
+    noTeamLog: state.noTeamLog || [],
+    heldForRetiredKey: Object.keys(state.heldForRetiredKey || {}),
     dirty: Object.keys(state.outbox || {}),
     conflicts: Object.keys(state.syncConflicts || {}),
     selectedPassword: ((state.selectedEntry?.fields || []).find(f => f.key === 'password') || {}).value ?? null,
@@ -254,16 +291,18 @@ function pageView() {
   })`, context);
 }
 
-const reply = obj => process.stdout.write('@@TAB@@' + JSON.stringify(obj) + '\n');
+const reply = (obj, done) => process.stdout.write('@@TAB@@' + JSON.stringify(obj) + '\n', done);
 const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows]) => [
   name, [...rows.entries()].map(([key, value]) => ({ [keyPaths[name]]: key, __json: pack(value) })),
 ]));
 
 async function runCommand(step) {
   await context.sodium.ready;
+  await context.SezamSyncCore.ready;
   if (step.action === 'close') {
-    reply({ idb: idbDump() });
-    process.exit(0);
+    // On a Linux pipe a write past 64 KiB finishes later: exit only once it is out.
+    reply({ idb: idbDump() }, () => process.exit(0));
+    return new Promise(() => {});
   }
   const alertsAt = alerts.length;
   const callsAt = calls.length;
@@ -367,5 +406,6 @@ class WebTab:
     def kill(self) -> None:
         if self.proc.poll() is None:
             self.proc.kill()
-        self.proc.wait(timeout=10)
+        # A loaded Windows machine has taken over 10 s to reap a terminated node.
+        self.proc.wait(timeout=60)
         self._log.close()

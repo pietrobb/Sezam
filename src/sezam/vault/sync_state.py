@@ -12,17 +12,21 @@ import struct
 import time
 from typing import Optional
 
+from nacl.exceptions import CryptoError
+
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 
-from . import outbox, sync_core
+from . import outbox, pending_states, sync_core
 from .schema import row_payload_hash
 from .sealed import open_sealed
 from .sync_common import (
     _CHECKPOINT_META_KEY,
     COMMIT_ANCHOR_META,
     compute_state_hash,
+    legacy_state_hash,
     logger,
+    STATE_HASH_VERSION,
     SyncRollbackWarning,
 )
 
@@ -46,86 +50,128 @@ class SyncStateMixin:
     # ── Sync Checkpoint (spec 8.3) ──
 
     def _compute_state_hash(self) -> str:
-        """Compute state_hash over all local vault objects.
+        """Compute state_hash (sync_common.compute_state_hash) over all local
+        vault objects with their parent and deleted flag (R17-N1).
 
-        state_hash = SHA-256( concat( sort_by_object_id(
-            object_id(26B) || u32be(version) || SHA-256(payload)(32B)
-        )))
-
-        Each element is 62 bytes fixed. Sort lexicographically by object_id bytes.
         Includes every locally represented sync object, including tombstones,
         access envelopes, DEK archives, and audit records.
         """
         return compute_state_hash(self._local_objects())
 
     def _held_entries(self) -> set[tuple[str, int, str]]:
-        """(id, version, payload_hash) of every server copy this device holds
+        """(id, version, digest) of every server copy this device holds
         (goal #443: what it may vouch for under the account's current key).
+
+        R17-N1: the digest of the message its signer signed (held_signed,
+        written when the copy verified or the server took it), and only while
+        the copy held is that version and payload: what the server serves
+        again with other signed fields matches none.
 
         A queued row is its server copy only when a conflict keeps one; a
         version this device made and has not sent is none (R16-Z: a voucher of
-        an unsent tombstone let a retired key sign that version live)."""
+        an unsent tombstone let a retired key sign that version live), but
+        the server copy that version builds on stays held (R17-P1: a folder
+        restored here after its sent deletion left the deletion out of the
+        identity rotation's lists, and the server refused every push)."""
         unsent = {
             row["object_id"] for row in self._db.fetchall(
                 "SELECT object_id FROM outbox WHERE kind = 'write' AND object_id NOT IN "
                 "(SELECT object_id FROM sync_conflicts)"
             )
         }
-        return {
-            (obj_id, version, hashlib.sha256(payload).hexdigest())
-            for obj_id, version, payload in self._local_objects()
-            if obj_id not in unsent
-        }
+        signed: dict[str, list] = {}
+        for row in self._db.fetchall("SELECT object_id, version, payload_hash, digest FROM held_signed"):
+            signed.setdefault(row["object_id"], []).append(
+                (row["version"], row["payload_hash"], row["digest"])
+            )
+        bases = self._all_bases() if unsent else {}
+        out = set()
+        local = set()
+        for obj_id, version, payload, *_signed in self._local_objects():
+            local.add(obj_id)
+            if obj_id not in signed:
+                continue
+            if obj_id in unsent:
+                if obj_id not in bases:
+                    continue
+                version, payload_hash = bases[obj_id][0], str(bases[obj_id][1]).lower()
+            else:
+                payload_hash = hashlib.sha256(payload).hexdigest()
+            out.update(
+                (obj_id, version, digest) for held_version, held_hash, digest in signed[obj_id]
+                if held_version == version and held_hash == payload_hash
+            )
+        # A copy with no row left here is held as the message it verified or
+        # the server took: an envelope withdrawn here (that digest names the
+        # deleted flag, no live version matches it; it keeps the live version
+        # it withdrew, _hold_signed), or one the cache lost. Review 10
+        # follow-up (rotation_reissues_from_log_for_first_receipt, a device
+        # that synced before its grant): the lost envelope was vouched for by
+        # no list and the server refused the identity rotation for good.
+        for obj_id, held in signed.items():
+            if obj_id not in local and obj_id not in unsent:
+                out.update((obj_id, version, digest) for version, _hash, digest in held)
+        return out
 
-    def _local_objects(self) -> list[tuple[str, int, bytes]]:
-        """(id, version, payload) of every locally represented sync object, as
-        the server holds it (a queued row's server copy)."""
-        objects: list[tuple[str, int, bytes]] = []
+    def _local_objects(self) -> list[tuple[str, int, bytes, Optional[str], int]]:
+        """(id, version, payload, parent_ref, is_deleted) of every locally
+        represented sync object, as the server holds it (a queued row's server
+        copy)."""
+        objects: list[tuple[str, int, bytes, Optional[str], int]] = []
         server_shadows = {
             row["object_id"]: row
             for row in self._db.fetchall(
-                "SELECT object_id, server_version, server_payload FROM sync_conflicts"
+                "SELECT object_id, server_version, server_payload, server_parent_ref, "
+                "server_is_deleted FROM sync_conflicts"
             )
         }
 
-        # Nodes: payload = encrypted_meta
-        for row in self._db.fetchall(
-            f"SELECT id, version, encrypted_meta, {outbox.queued('nodes')} AS queued FROM nodes"
-        ):
+        def shadowed(row) -> bool:
             shadow = server_shadows.get(row["id"]) if row["queued"] else None
             if shadow:
-                objects.append((row["id"], shadow["server_version"], bytes(shadow["server_payload"])))
-            else:
-                objects.append((row["id"], row["version"], bytes(row["encrypted_meta"])))
+                objects.append((
+                    row["id"], shadow["server_version"], bytes(shadow["server_payload"]),
+                    shadow["server_parent_ref"], shadow["server_is_deleted"],
+                ))
+            return bool(shadow)
+
+        # Nodes: payload = encrypted_meta
+        for row in self._db.fetchall(
+            "SELECT id, parent_id, version, is_deleted, encrypted_meta, "
+            f"{outbox.queued('nodes')} AS queued FROM nodes"
+        ):
+            if not shadowed(row):
+                objects.append((
+                    row["id"], row["version"], bytes(row["encrypted_meta"]),
+                    row["parent_id"], row["is_deleted"],
+                ))
 
         # Entries: payload = u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
         for row in self._db.fetchall(
-            "SELECT id, version, encrypted_meta, encrypted_data, "
+            "SELECT id, node_id, version, is_deleted, encrypted_meta, encrypted_data, "
             f"{outbox.queued('entries')} AS queued FROM entries"
         ):
-            shadow = server_shadows.get(row["id"]) if row["queued"] else None
-            if shadow:
-                objects.append((row["id"], shadow["server_version"], bytes(shadow["server_payload"])))
-            else:
+            if not shadowed(row):
                 meta_bytes = bytes(row["encrypted_meta"])
                 payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + bytes(row["encrypted_data"])
-                objects.append((row["id"], row["version"], payload))
+                objects.append((row["id"], row["version"], payload, row["node_id"], row["is_deleted"]))
 
-        # DEKs and archived DEKs: payload = encrypted_dek
-        for table in ("deks", "dek_archive"):
-            for row in self._db.fetchall(f"SELECT id, version, encrypted_dek FROM {table}"):
-                objects.append((row["id"], row["version"], bytes(row["encrypted_dek"])))
+        # DEKs (parent: the folder) and archived DEKs (parent: the successor):
+        # payload = encrypted_dek
+        for table, parent in (("deks", "node_id"), ("dek_archive", "replaced_by")):
+            for row in self._db.fetchall(f"SELECT id, version, encrypted_dek, {parent} AS parent FROM {table}"):
+                objects.append((row["id"], row["version"], bytes(row["encrypted_dek"]), row["parent"], 0))
 
-        # Access envelopes: payload = encrypted_dek, protocol version = 1
-        for row in self._db.fetchall("SELECT id, encrypted_dek FROM access_envelopes"):
-            objects.append((row["id"], 1, bytes(row["encrypted_dek"])))
+        # Access envelopes: payload = encrypted_dek, parent: the key, protocol version = 1
+        for row in self._db.fetchall("SELECT id, dek_id, encrypted_dek FROM access_envelopes"):
+            objects.append((row["id"], 1, bytes(row["encrypted_dek"]), row["dek_id"], 0))
 
         # Audit objects hash the complete canonical signed record, not only details.
         for row in self._db.fetchall(
             "SELECT id, parent_ids, actor_id, action, encrypted_details, timestamp, "
             "signature FROM audit_log"
         ):
-            objects.append((row["id"], 2, self._serialize_audit_row(row)))
+            objects.append((row["id"], 2, self._serialize_audit_row(row), None, 0))
         return objects
 
     def _get_checkpoint_dek(self) -> tuple[Optional[str], Optional[bytearray]]:
@@ -141,6 +187,15 @@ class SyncStateMixin:
             logger.warning("Audit DEK not available for checkpoint encryption")
             return None, None
 
+    @staticmethod
+    def _checkpoint_record(commit_seq: int, state_hash: str) -> dict:
+        return {
+            "last_sync_seq": commit_seq,
+            "state_hash": state_hash,
+            "state_v": STATE_HASH_VERSION,
+            "timestamp": int(time.time() * 1000),
+        }
+
     def _save_sync_checkpoint(self, commit_seq: int, state_hash: str) -> None:
         """Encrypt and store sync checkpoint in vault_meta.
 
@@ -153,11 +208,7 @@ class SyncStateMixin:
 
         Encrypted with audit DEK, base64-encoded for TEXT storage.
         """
-        checkpoint = {
-            "last_sync_seq": commit_seq,
-            "state_hash": state_hash,
-            "timestamp": int(time.time() * 1000),
-        }
+        checkpoint = self._checkpoint_record(commit_seq, state_hash)
         checkpoint_json = json.dumps(checkpoint, separators=(",", ":")).encode("utf-8")
 
         dek_id, dek = self._get_checkpoint_dek()
@@ -229,6 +280,9 @@ class SyncStateMixin:
         old_checkpoint = self._load_sync_checkpoint()
         old_seq = (old_checkpoint or {}).get("last_sync_seq", 0)
         old_hash = (old_checkpoint or {}).get("state_hash", "")
+        if old_checkpoint is not None and old_checkpoint.get("state_v") != STATE_HASH_VERSION:
+            # R17-N1: a checkpoint from before is compared by its own formula.
+            new_state_hash = legacy_state_hash(self._local_objects())
         verdict = sync_core.call(
             "check_state",
             stored=None if old_checkpoint is None else {"seq": old_seq, "state_hash": old_hash},
@@ -297,42 +351,6 @@ class SyncStateMixin:
         )
         return version if row is None else row["base_version"]
 
-    def _written_without_my_write(self, object_id: str, version: int, server_copy: dict) -> bool:
-        """The server's older copy was made past the base of this device's writes.
-
-        Stateful test SM17: a restored server lost this device's writes up to
-        ``version`` and another device then wrote on top of the backup. Its
-        copy has a lower version when this device wrote several times, so it
-        looked like a copy this device had already superseded, and the next
-        push overwrote it without a conflict.
-        """
-        server_version = int(server_copy.get("version", 1))
-        return server_version > self._sent_from(object_id, version) and not self._own_sent_version(
-            object_id, server_version, server_copy.get("payload_hash")
-        )
-
-    @staticmethod
-    def _committed_after(server_copy: dict, confirmed: tuple) -> bool:
-        """The server's older copy was committed after this device's newer one.
-
-        Nightly stateful-deep run on adc393a: a restored server lost a version
-        another device wrote and this one pulled; a third device then wrote a
-        lower version on top of the backup. One history commits a lower
-        version before a higher one, so a copy committed later was made
-        without this device's: building on it overwrote it unseen. The
-        restored server counts commit_seq again from the backup, so a write
-        made there can sit below the confirmed seq; its server clock cannot.
-        ``confirmed`` is (commit_seq, modified_at) of this device's copy.
-        """
-        seq, modified_at = confirmed
-        server_seq = server_copy.get("commit_seq")
-        server_time = server_copy.get("modified_at")
-        return (
-            isinstance(server_seq, int) and isinstance(seq, int) and server_seq > seq
-        ) or (
-            isinstance(server_time, int) and isinstance(modified_at, int) and server_time > modified_at
-        )
-
     def _base(self, object_id: str) -> Optional[tuple[int, str]]:
         """The server copy (version, payload_hash) the local row builds on.
 
@@ -376,32 +394,6 @@ class SyncStateMixin:
     def _base_version(self, object_id: str) -> Optional[int]:
         base = self._base(object_id)
         return None if base is None else base[0]
-
-    def _lost_same_version(self, object_id: str, server_copy: dict) -> bool:
-        """The server holds another write of a version this device wrote (SM13)."""
-        row = self._db.fetchone(
-            "SELECT payload_hash FROM object_sent_version WHERE object_id = ? AND version = ?",
-            (object_id, server_copy.get("version", 1)),
-        )
-        return row is not None and row["payload_hash"] != server_copy.get("payload_hash")
-
-    def _is_server_copy(self, table: str, object_id: str, server_copy: dict) -> bool:
-        """The local row is the server's copy at its own version.
-
-        Stateful test SM60: a delete a dropped re-key held came back at the
-        server copy's version (its blobs, the same payload hash), and a full
-        resync took it for an unsent change of that copy. Sent at a version
-        the server holds with another delete flag, it was refused on every
-        push, and no conflict was left to settle it.
-        """
-        parent_column = "parent_id" if table == "nodes" else "node_id"
-        row = self._db.fetchone(
-            f"SELECT {parent_column} AS parent, is_deleted FROM {table} WHERE id = ?",
-            (object_id,),
-        )
-        return row is not None and bool(row["is_deleted"]) == bool(
-            server_copy.get("is_deleted")
-        ) and (row["parent"] or None) == (server_copy.get("parent_ref") or None)
 
     def _own_sent_version(self, object_id: str, version, payload_hash) -> bool:
         if not isinstance(version, int) or not payload_hash:
@@ -468,37 +460,61 @@ class SyncStateMixin:
         left this device. The folder is restored one version above the
         tombstone, as the trash does, and goes out ahead of the item.
         """
+        unopened: set[str] = set()
+        try:
+            self._revive_round(unopened)
+        finally:
+            # R18-H3: what stays below a folder this device cannot open is
+            # named by 'status' (pending_states.UNOPENED_DELETED_FOLDERS_META).
+            if sorted(unopened) != (self._db.get_meta_json(pending_states.UNOPENED_DELETED_FOLDERS_META) or []):
+                self._db.set_meta_json(pending_states.UNOPENED_DELETED_FOLDERS_META, sorted(unopened))
+
+    def _revive_round(self, unopened: set[str]) -> None:
         for _ in range(64):  # one level of folders per round
-            rows = self._db.fetchall(
-                "SELECT n.id, n.encrypted_meta, n.version FROM nodes n WHERE n.is_deleted = 1 "
-                "AND (EXISTS (SELECT 1 FROM entries e WHERE e.node_id = n.id "
-                f"AND {outbox.queued('e')} AND e.is_deleted = 0) "
-                "OR EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = n.id "
-                f"AND {outbox.queued('c')} AND c.is_deleted = 0))"
+            parents = (
+                f"SELECT e.node_id AS p FROM entries e WHERE {outbox.queued('e')} "
+                "AND e.is_deleted = 0 AND e.node_id IS NOT NULL UNION "
+                f"SELECT c.parent_id AS p FROM nodes c WHERE {outbox.queued('c')} "
+                "AND c.is_deleted = 0 AND c.parent_id IS NOT NULL"
             )
-            if not rows:
+            rows = {row["id"]: row for row in self._db.fetchall(
+                "SELECT n.id, n.encrypted_meta, n.version, "
+                "(SELECT MAX(version) FROM object_sent_version s WHERE s.object_id = n.id) AS sent "
+                f"FROM nodes n WHERE n.is_deleted = 1 AND n.id IN ({parents})"
+            ) if row["id"] not in unopened}
+            work_in = list(rows)  # the deleted ones among the parents of queued work
+            # docs/CORE_UNIFICATION.md U7e: which come back, at which version
+            # (above every version this device sent too, R16-Z SM18), is the
+            # core's (core/src/revive.rs).
+            due = sync_core.call(
+                "revive_folders", work_in=work_in,
+                deleted=[{"id": i, "version": r["version"], "sent": r["sent"]} for i, r in rows.items()],
+            )
+            if not due:
                 return
             if self._dek_mgr is None:
                 raise RuntimeError("Unlock the vault to keep work in a folder deleted elsewhere")
-            for row in rows:
+            for revive in due:
+                row = rows[revive["id"]]
                 blob = bytes(row["encrypted_meta"])
-                dek_id = parse_envelope(blob).dek_id
-                dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
-                meta = open_sealed(
-                    blob, dek, row["id"], row["version"], BlobKind.NODE_META, deleted=True
-                )[0]
-                # R16-Z SM18: above every version this device sent, too, as
-                # _rebase_local does (SM22). A rename this device sent at the
-                # tombstone's version + 1 can be on the server (its reply lost
-                # or lied about); revived at that version, a second content of
-                # it went out, the server's copy no longer read as this
-                # device's own write, and the folder was refused on every push
-                # with no conflict left to settle.
-                sent = self._db.fetchone(
-                    "SELECT MAX(version) AS v FROM object_sent_version WHERE object_id = ?",
-                    (row["id"],),
-                )["v"]
-                version = max(row["version"], sent or 0) + 1
+                try:
+                    dek_id = parse_envelope(blob).dek_id
+                    dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
+                    meta = open_sealed(
+                        blob, dek, row["id"], row["version"], BlobKind.NODE_META, deleted=True
+                    )[0]
+                except (CryptoError, KeyError, ValueError) as exc:
+                    # Review f474fc4 R18-H3: a key this device no longer opens
+                    # (an envelope the log does not vouch for, a key replaced
+                    # since) raised out of every sync; the new admin's revoke
+                    # stayed pending. That folder stays deleted, the rest goes on.
+                    unopened.add(row["id"])
+                    logger.warning(
+                        "Folder %s was deleted on another device and holds unsent work here, "
+                        "but this device cannot open its key (%s); it stays deleted", row["id"], exc,
+                    )
+                    continue
+                version = revive["version"]
                 outbox.queue_write(self._db, row["id"])
                 self._db.execute(
                     "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = 0 "
@@ -516,8 +532,19 @@ class SyncStateMixin:
                 )
 
     def _revived_ancestors(self, object_ids: set[str]) -> set[str]:
-        """Revived folders not sent yet that hold one of the given objects."""
+        """Revived folders not sent yet that hold one of the given objects.
+
+        Stateful test (TeamLogMachine, p515 tl1): during a reseed's push the
+        emptied server holds none of this device's folders, so every unsent
+        folder above them counts. A pending re-key went first without its
+        parent folder and was refused on every run ('parent folder is deleted
+        or missing')."""
         revived = outbox.revived_folders(self._db)
+        if (pending_states.reseed_state(self._db) or "").startswith("push "):
+            revived |= {
+                row["id"] for row in self._db.fetchall(
+                    f"SELECT id FROM nodes WHERE is_deleted = 0 AND {outbox.queued('nodes')}")
+            }
         found: set[str] = set()
         for obj_id in object_ids:
             row = self._db.fetchone(

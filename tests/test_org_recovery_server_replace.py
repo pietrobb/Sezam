@@ -56,11 +56,22 @@ def _second_admin(url, db, admin, path, monkeypatch):
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(path, "bob")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     _client(admin, url).approve_user(bob_id)
-    next(u for u in db._storage["users"] if u["id"] == bob_id)["is_admin"] = 1
+    # S6.1: the invitation founded the team log, so the role is the log's
+    # (one admin, TL7): the admin hands it over to Bob.
+    _client(admin, url).append_team_log([
+        ("member.add", {
+            "user_id": bob_id,
+            "signing_pk": bytes(bob.keypair.signing_pk).hex(),
+            "encryption_pk": bytes(bob.keypair.encryption_pk).hex(),
+            "role": "member",
+        }),
+        ("member.role", {"user_id": bob_id, "role": "admin"}),
+        ("member.role", {"user_id": admin.db.get_meta("user_id"), "role": "member"}),
+    ])
     _client(bob, url).pull()
     return bob
 
@@ -75,7 +86,9 @@ def test_replace_over_another_admin_names_the_way_out(server, tmp_path, monkeypa
 
     result = _cli(tmp_path / "bob", monkeypatch, [*SETUP, "--replace"])
     assert result.exit_code == 1, result.output
-    assert "--replace-other-admin" in result.output and "allow-key-reset" in result.output
+    # The log has one admin: nobody can allow a key reset (review 8595ec1 #3).
+    assert "--replace-other-admin" in result.output and "(former) admin" in result.output
+    assert "allow-key-reset" not in result.output
     assert "409" not in result.output
     assert _blob(db)["created_by"] == admin_id
 

@@ -2,8 +2,9 @@
 // the server's unsigned is_admin (sezam_is_admin, kept for offline unlock too)
 // as the admin flag, and VaultEntry.canEdit opened another's item on it. Once
 // a team log is known, admin is who the verified log says (as on the desktop);
-// a refused log makes nobody admin; only a vault with no log at all keeps the
-// server's role. The web side: tests/test_r15_admin_from_log.py.
+// a refused log makes nobody admin, and since ROOT_CAUSE_PLAN S6.4 (goal #499)
+// no log does too: the server's role decides nothing on the phone. The web
+// side: tests/test_r15_admin_from_log.py.
 
 import 'dart:convert';
 import 'dart:io';
@@ -70,7 +71,7 @@ void main() {
       'member the server calls admin': no,
       'admin the server calls member': yes,
       'refused log': no,
-      'no log, server admin': yes,
+      'no log, server admin': no,
       'no log, server member': no,
     });
   });

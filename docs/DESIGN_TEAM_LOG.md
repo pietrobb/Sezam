@@ -179,6 +179,14 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   člena v tíme. Rotujúci admin ju vráti zo svojho zariadenia a potom sa znova prihlási (session
   dokazovala kľúč, ktorý vrátený `member.keys` práve vyradil). 409 (hlava nie je tá, ktorú server ohlásil: súbeh dvoch
   obnovujúcich zariadení alebo lož v pulle) nechá tento pull ako mismatch; ďalší porovná znova.
+- **Stiahnuté záznamy sú zoznam zariadenia (známa hranica, review `f474fc4` R18-L6):** záznamy
+  účtu, ktoré zariadenie poslalo a stiahlo (server ich odmietol, fork, ktorý nasledovalo, šiel bez
+  nich, zahodená zmena), si pamätá len ono (desktop `team_log_withdrawn`, web a mobil rovnako) a
+  jadro odmietne denník, ktorý taký záznam drží (R16-H1, R18-H1). Iné zariadenie toho istého účtu
+  zoznam nepozná: ten istý denník zo servera môže nasledovať, kým ho toto odmieta, takže zariadenia
+  účtu chvíľu vidia rôzny stav. Zdieľať zoznam by vyžadovalo nosič pre celý účet, ktorý čítajú
+  všetci klienti (balík účtu SZACCT01 sa zapisuje len s heslom); čaká na rozhodnutie. Test, ktorý
+  hranicu drží: `tests/test_r18_l6_withdrawn_per_device.py` (strict xfail).
 - **Server R9-F (review `1141a20`):**
   - *Rezervované ID:* `folder.key` ohlási priečinok a kľúč skôr, než prídu ich objekty. Nový objekt
     s takým ID vytvorí len admin alebo autor záznamu, a len ako typ, ktorý denník uvádza (priečinok =
@@ -697,7 +705,9 @@ založený neskôr to končí (vektory `handover_*`). Pole nie je v `to_json`, s
 Re-key robí nový admin (review c78fd19 R13-8, inak by starý admin kľúče a výnimku držal navždy): desktop
 `hand_over_admin` pošle v jednej atomickej požiadavke s `member.role` novému adminovi obálku každého kľúča,
 ktorý nemá (bez `access.set`: kľúče drží rolou, `may_hold_key`, review 8bc70f7 M1), a jeho najbližší push (`finish_handover_rekeys`, `sezam push` aj GUI) re-keyuje každý priečinok, kde je
-starý admin vo `former_admins` a nemá zápis z `access.set`. Nový kľúč dostanú príjemcovia z denníka, starý
+starý admin vo `former_admins` a nemá zápis z `access.set`, a aj taký so zápisom, ktorého aktuálny kľúč urobil
+starý admin (R19, ručný stateful-deep 46855934415: admini ho držali len cez jeho obálku a po strate databázy
+servera ho reseed nevrátil, rejoin člena kľúč priečinka neposiela). Nový kľúč dostanú príjemcovia z denníka, starý
 admin len so svojím `access.set`; archív nemení nikoho za odobratého.
 
 **Strom mimo tímových priečinkov s denníkom (review 1141a20 H5/H6):** neplatí nepodpísaný `access_level` ani

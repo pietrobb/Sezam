@@ -20,7 +20,8 @@ PHONE_TEST = "test/phone_forged_root_folder_test.dart"
 
 def test_phone_leaves_out_a_members_folder_sealed_with_the_shared_key(forged, tmp_path):  # noqa: F811
     url, laptop, _root, _folder, _items, _personal, _alice = forged
+    client = _client(laptop, url)  # the fixture founded the team log (S6)
     servers = laptop.create_node("Servers")
     laptop.create_entry(servers, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
-    _client(laptop, url).push()
+    assert client.push()["conflicts"] == []
     _phone(url, tmp_path, {"username": "admin", "password": PASSWORD}, {}, PHONE_TEST)

@@ -17,7 +17,6 @@ Worker (node's Argon2id with the same parameters).
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -78,6 +77,7 @@ process.on('beforeExit', () => {
       name: e.name, undecryptable: !!e._undecryptable,
       password: ((e.fields || []).find(f => f.key === 'password') || {}).value ?? null,
     })),
+    heldForRetiredKey: Object.keys(state.heldForRetiredKey || {}),
   })`, context);
   result.error = error.classList.contains('hidden') ? null : error.textContent;
   result.shares = shares;
@@ -101,9 +101,9 @@ def _web(origin: str, browser: dict, *steps: dict) -> dict:
             str(VENDOR / "libsodium-sumo.min.js"),
             str(VENDOR / "libsodium-wrappers.min.js"),
             str(APP_JS),
-            base64.b64encode(payload.encode()).decode(),
+            "-",
         ],
-        capture_output=True, text=True, timeout=120,
+        input=payload, capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
     assert out.returncode == 0, out.stderr
     result = json.loads(out.stdout.strip().splitlines()[-1])

@@ -78,3 +78,41 @@ def test_a_grant_made_while_the_rekey_waited_survives_abandon(server, tmp_path):
     assert _opens_for(laptop, carol, current) == bytes(laptop.dek_mgr.unlock_dek(new_dek))
     laptop.lock()
     phone.lock()
+
+
+def test_a_waiting_grant_keeps_its_log_records_through_abandon(server, tmp_path):  # noqa: F811
+    """Manual stateful-deep 46855934415 (R19): a team grant (its access.set
+    waits with its envelope) on a new key of a batch the server has not taken
+    was sent, refused and dropped. It waits for the batch, and a dropped batch
+    seals it again on the folder's key with its records."""
+    from sezam.vault import outbox, pending_states
+
+    url, db = server
+    laptop, phone, folder, _entry, old_dek, bob = _folder_shared_with_member(url, tmp_path, db)
+    carol_id, carol = _pinned_member(db, laptop)
+
+    assert laptop.rekey_after_revocation(bob) == 1
+    laptop.grant_folder_access(folder, carol_id, carol.encryption_pk, "write")
+    batch_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
+    assert batch_dek in (pending_states.rekey_batch(laptop.db).get("dek_map") or {}).values()
+    grant = laptop.db.fetchone(
+        "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (batch_dek, carol_id)
+    )["id"]
+    records = [["access.set", {"folder": folder, "user_id": carol_id, "level": "write"}]]
+    with laptop.db.transaction():
+        outbox.put(laptop.db, outbox.TEAM_GRANT, records, grant)
+
+    client = _client(laptop, url)
+    assert client._push_team_grants() == []
+    assert outbox.body(laptop.db, outbox.TEAM_GRANT, grant) == records, "the waiting grant was sent"
+
+    abandon_pending_rekey(client)
+
+    envelope = laptop.db.fetchone(
+        "SELECT * FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (old_dek, carol_id)
+    )
+    assert envelope is not None
+    assert outbox.body(laptop.db, outbox.TEAM_GRANT, envelope["id"]) == records
+    assert outbox.body(laptop.db, outbox.TEAM_GRANT, grant) is None
+    laptop.lock()
+    phone.lock()

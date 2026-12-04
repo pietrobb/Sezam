@@ -11,6 +11,7 @@ import '../widgets/search_bar.dart';
 import '../widgets/team_log_errors.dart';
 import '../widgets/unsent_changes_dialog.dart';
 import '../models/vault_models.dart';
+import '../services/database_service.dart' show equivocationWarning;
 import '../services/vault_service.dart';
 import '../services/sync_service.dart';
 import '../services/sync_limits.dart';
@@ -151,6 +152,29 @@ class _VaultScreenState extends State<VaultScreen>
           ),
         );
       }
+      if (mounted && result.equivocations.isNotEmpty) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Server not to be trusted'),
+            content: Text(equivocationWarning(result.equivocations)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        );
+      }
+      if (mounted && result.heldForRetiredKey.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(retiredKeyHeldWarning(result.heldForRetiredKey)),
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
       if (mounted && result.conflicts.isNotEmpty) {
         await _resolveConflicts(result.conflicts);
       }
@@ -196,7 +220,10 @@ class _VaultScreenState extends State<VaultScreen>
         while (mounted && rejoined.usernameTaken) {
           final name = await _askNewUsername(rejoined.error ?? '');
           if (name == null || name.isEmpty) break;
-          rejoined = await _auth.rejoinServer(password: password, newUsername: name);
+          rejoined = await _auth.rejoinServer(
+            password: password,
+            newUsername: name,
+          );
         }
         if (mounted) {
           if (rejoined.success) {
@@ -304,7 +331,9 @@ class _VaultScreenState extends State<VaultScreen>
     if (!mounted) return null;
     return showPasswordPrompt(
       context,
-      title: reason == null ? 'Password changed' : 'Account missing on the server',
+      title: reason == null
+          ? 'Password changed'
+          : 'Account missing on the server',
       message:
           reason ??
           'The server has another master password (changed on another '
@@ -361,9 +390,10 @@ class _VaultScreenState extends State<VaultScreen>
         title: const Text('Full resync required'),
         content: Text(
           dirtyCount > 0
-              ? 'Máte $dirtyCount nesynchronizovaných zmien. Full resync ich prepíše. '
-                    'Pred pokračovaním sa exportujú ako šifrovaná záloha, po resyncu sa vrátia '
-                    'späť a zálohu si môžete uložiť mimo aplikácie.'
+              ? 'Máte $dirtyCount nesynchronizovaných zmien. Full resync ich prepíše stavom servera. '
+                    'Pred pokračovaním sa uložia do šifrovanej zálohy (Nastavenia → Import '
+                    'unsent changes ich vie vrátiť ručne). Ak server prišiel o dáta: admin '
+                    'najprv obnoví tímový log, ostatní sa znova pripoja.'
               : 'Server odstránil staré tombstones. Full resync nahradí celý lokálny snapshot.',
         ),
         actions: [
@@ -410,7 +440,6 @@ class _VaultScreenState extends State<VaultScreen>
       await showUnsentChangesResult(
         context,
         title: 'Full resync complete',
-        result: result.reapplied,
         exportPath: exportPath,
       );
     } catch (e) {

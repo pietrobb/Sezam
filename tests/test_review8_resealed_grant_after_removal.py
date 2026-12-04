@@ -56,7 +56,8 @@ def test_a_resealed_grant_pulled_after_the_removal_is_withdrawn(
     assert not _bob_envelopes_live(db, bob_id)
 
     laptop_client.pull()
-    assert not pending_states.pending_states(laptop)
+    # A lone admin's advisory (no org recovery) is no unfinished work.
+    assert not [s for s in pending_states.pending_states(laptop) if s.key != "lone_admin_without_recovery"]
     revocation.push_with_queued_revocations(laptop, laptop_client)
     assert not _bob_envelopes_live(db, bob_id)
     assert not revocation.queued_revocations(laptop)

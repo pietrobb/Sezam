@@ -24,20 +24,11 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/vault_models.dart';
 import 'password_forms.dart';
+import 'sync_core.dart';
 
-/// Size a padded blob of [n] bytes takes (spec 2.6): the next power of two,
-/// at least 32; where that needs more padding than the u16 prefix holds, the
-/// next multiple of 64 KiB. Review 18c300f R16-L3: padding stopped at 0xFFFF
-/// bytes there and the blob told its exact length. Python
-/// padding.padded_size and web paddedSize: the same.
-int paddedSize(int n) {
-  var target = 32;
-  while (target < n) {
-    target *= 2;
-  }
-  if (target - n > 0xFFFF) target = (n + 0xFFFF) ~/ 0x10000 * 0x10000;
-  return target;
-}
+/// Size a padded blob of [n] bytes takes (spec 2.6, review 18c300f R16-L3):
+/// the core's rule (docs/CORE_UNIFICATION.md U6).
+int paddedSize(int n) => syncCore('padded_size', {'n': n}) as int;
 
 /// A JSON text padded with trailing spaces to [paddedSize], for blobs read as
 /// JSON without the u16 prefix (share links); every JSON parser reads it.
@@ -176,19 +167,18 @@ class CryptoService {
   ///
   /// Format: alg(1) + schema(1) + kind(1) + dekId(26) + objectId(26) + version_u32be(4)
   Uint8List buildAAD(int blobKind, String dekId, String objectId, int version) {
-    final aad = Uint8List(EnvelopeConstants.aadLen);
-    aad[0] = EnvelopeConstants.algXChaCha20Poly1305;
-    aad[1] = EnvelopeConstants.schemaVersion;
-    aad[2] = blobKind;
-
-    aad.setRange(3, 29, idBytes26(dekId));
-    aad.setRange(29, 55, idBytes26(objectId));
-
-    // Version as u32 big-endian
-    final versionBytes = ByteData(4)..setUint32(0, version, Endian.big);
-    aad.setRange(55, 59, versionBytes.buffer.asUint8List());
-
-    return aad;
+    // The core's AAD (docs/CORE_UNIFICATION.md U6); a field it cannot hold
+    // exactly is refused (ArgumentError), never cut into another id.
+    try {
+      return _hexToBytes(syncCore('aad', {
+        'blob_kind': blobKind,
+        'dek_id': dekId,
+        'object_id': objectId,
+        'version': version,
+      }) as String);
+    } on StateError catch (e) {
+      throw ArgumentError(e.message);
+    }
   }
 
   /// Pad plaintext to [paddedSize] of 2 + its length.
@@ -511,68 +501,52 @@ class CryptoService {
   // password that opened it then. The anchored bundle (SZACCT02) records each
   // such password state as salt(16) || time, memory, lanes (u32be) ||
   // SHA-256(label || KEK); no client may move the account back to one.
-  static const preAnchorEntryLen = 60;
-  static const preAnchorMax = 8;
-
   Uint8List preAnchorCheck(Uint8List kek) =>
       sha256Bytes(Uint8List.fromList([...ascii.encode('sezam-pre-anchor-kek-v1'), ...kek]));
 
-  List<({Uint8List raw, Uint8List salt, int timeCost, int memoryCost, int parallelism, Uint8List check})>
-      parsePreAnchor(Uint8List? blob) {
-    if (blob == null || blob.isEmpty) return const [];
-    final count = blob[0];
-    if (count < 1 || count > preAnchorMax || blob.length != 1 + count * preAnchorEntryLen) {
-      throw const FormatException('Invalid account keypair pre-anchor states');
+  // The states' format is the core's (docs/CORE_UNIFICATION.md U6e); the
+  // check of a KEK is this phone's own hash. A refusal is a FormatException.
+  static Object? _bundleCore(String op, Map<String, Object?> args) {
+    try {
+      return syncCore(op, args);
+    } on StateError catch (e) {
+      throw FormatException(e.message);
     }
-    return [
-      for (var i = 0; i < count; i++)
-        () {
-          final raw = Uint8List.fromList(
-            blob.sublist(1 + i * preAnchorEntryLen, 1 + (i + 1) * preAnchorEntryLen),
-          );
-          final view = ByteData.sublistView(raw);
-          final entry = (
-            raw: raw,
-            salt: Uint8List.fromList(raw.sublist(0, 16)),
-            timeCost: view.getUint32(16, Endian.big),
-            memoryCost: view.getUint32(20, Endian.big),
-            parallelism: view.getUint32(24, Endian.big),
-            check: Uint8List.fromList(raw.sublist(28)),
-          );
-          if (entry.timeCost < 1 || entry.timeCost > 20 || entry.memoryCost < 8192 ||
-              entry.memoryCost > 1048576 || entry.parallelism < 1 || entry.parallelism > 16) {
-            throw const FormatException('Invalid account keypair pre-anchor KDF params');
-          }
-          return entry;
-        }(),
-    ];
   }
+
+  static String? _statesHex(Uint8List? blob) =>
+      blob == null || blob.isEmpty ? null : bytesToHex(blob);
+
+  List<({Uint8List raw, Uint8List salt, int timeCost, int memoryCost, int parallelism, Uint8List check})>
+      parsePreAnchor(Uint8List? blob) => [
+            for (final e in (_bundleCore('pre_anchor_parse', {'blob': _statesHex(blob)}) as List)
+                .cast<Map<String, dynamic>>())
+              (
+                raw: hexToBytes(e['raw'] as String),
+                salt: hexToBytes(e['salt'] as String),
+                timeCost: e['time_cost'] as int,
+                memoryCost: e['memory_cost'] as int,
+                parallelism: e['parallelism'] as int,
+                check: hexToBytes(e['check'] as String),
+              ),
+          ];
 
   /// [kept] plus the states only [other] records, newest last (never forgets one).
   Uint8List? mergePreAnchor(Uint8List? kept, Uint8List? other) {
-    final raws = parsePreAnchor(kept).map((e) => bytesToHex(e.raw)).toList();
-    for (final e in parsePreAnchor(other)) {
-      final hex = bytesToHex(e.raw);
-      if (!raws.contains(hex)) raws.add(hex);
-    }
-    final last = raws.length > preAnchorMax ? raws.sublist(raws.length - preAnchorMax) : raws;
-    if (last.isEmpty) return null;
-    return Uint8List.fromList([last.length, for (final hex in last) ...hexToBytes(hex)]);
+    final merged = _bundleCore('pre_anchor_merge', {'kept': _statesHex(kept), 'other': _statesHex(other)});
+    return merged == null ? null : hexToBytes(merged as String);
   }
 
   Uint8List? addPreAnchor(Uint8List? blob, Uint8List salt, int timeCost, int memoryCost,
-      int parallelism, Uint8List kek) {
-    if (salt.length != 16) throw const FormatException('Invalid pre-anchor salt');
-    final one = Uint8List(1 + preAnchorEntryLen);
-    one[0] = 1;
-    one.setRange(1, 17, salt);
-    final view = ByteData.sublistView(one);
-    view.setUint32(17, timeCost, Endian.big);
-    view.setUint32(21, memoryCost, Endian.big);
-    view.setUint32(25, parallelism, Endian.big);
-    one.setRange(29, 61, preAnchorCheck(kek));
-    return mergePreAnchor(blob, one);
-  }
+          int parallelism, Uint8List kek) =>
+      hexToBytes(_bundleCore('pre_anchor_add', {
+        'blob': _statesHex(blob),
+        'salt': bytesToHex(salt),
+        'time_cost': timeCost,
+        'memory_cost': memoryCost,
+        'parallelism': parallelism,
+        'check': bytesToHex(preAnchorCheck(kek)),
+      }) as String);
 
   /// Does [password] (any of its KDF forms) derive a recorded pre-anchor KEK?
   Future<bool> passwordReopensPreAnchor(String password, Uint8List? blob) async {
@@ -597,55 +571,48 @@ class CryptoService {
   // Callers establish trust independently; a legacy bundle has no anchor.
   Uint8List encodeAccountKeypair(Uint8List keys, String confirmedGenesis,
       [Uint8List? preAnchor]) {
-    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(confirmedGenesis) ||
-        (keys.length != 64 && keys.length != 96)) {
+    if (keys.length != 64 && keys.length != 96) {
       throw const FormatException(
         'Invalid account keypair keys or confirmed genesis',
       );
     }
-    final states = preAnchor != null && preAnchor.isNotEmpty ? preAnchor : null;
-    parsePreAnchor(states);
+    final parts = _bundleCore('account_bundle_encode', {
+      'confirmed_genesis': confirmedGenesis,
+      'pre_anchor': _statesHex(preAnchor),
+    }) as Map<String, dynamic>;
     final decoded = decodeAccountKeypair(keys);
     try {
       return Uint8List.fromList([
-        ...ascii.encode(states != null ? 'SZACCT02' : 'SZACCT01'),
+        ...hexToBytes(parts['version'] as String),
         ...decoded.keypairData,
-        ...hexToBytes(confirmedGenesis),
-        ...?states,
+        ...hexToBytes(parts['tail'] as String),
       ]);
     } finally {
       zeroize(decoded.keypairData);
     }
   }
 
+  /// The bundle's kind is the core's; the keys stay here (a bundle shorter
+  /// than 104 bytes is all key, so only its length goes).
   ({Uint8List keypairData, String? confirmedGenesis, Uint8List? preAnchor}) decodeAccountKeypair(
     Uint8List payload,
   ) {
-    if (payload.length > 104 &&
-        utf8.decode(payload.sublist(0, 8), allowMalformed: true) == 'SZACCT02') {
-      final preAnchor = Uint8List.fromList(payload.sublist(104));
-      if (parsePreAnchor(preAnchor).isEmpty) {
-        throw const FormatException('Invalid account keypair pre-anchor states');
-      }
-      return (
-        keypairData: Uint8List.fromList(payload.sublist(8, 72)),
-        confirmedGenesis: bytesToHex(payload.sublist(72, 104)),
-        preAnchor: preAnchor,
-      );
-    }
-    if (payload.length == 104) {
-      if (utf8.decode(payload.sublist(0, 8), allowMalformed: true) !=
-          'SZACCT01') {
-        throw const FormatException('Invalid account keypair bundle version');
-      }
-      return (
-        keypairData: Uint8List.fromList(payload.sublist(8, 72)),
-        confirmedGenesis: bytesToHex(payload.sublist(72)),
-        preAnchor: null,
-      );
-    }
-    if (payload.length == 64) {
-      return (keypairData: Uint8List.fromList(payload), confirmedGenesis: null, preAnchor: null);
+    final whole = payload.length >= 104;
+    final kind = _bundleCore('account_bundle_decode', {
+      'length': payload.length,
+      'version': whole ? bytesToHex(Uint8List.sublistView(payload, 0, 8)) : null,
+      'tail': whole ? bytesToHex(Uint8List.sublistView(payload, 72)) : null,
+    }) as Map<String, dynamic>;
+    switch (kind['kind']) {
+      case 'anchored' || 'v1':
+        final states = kind['pre_anchor'] as String?;
+        return (
+          keypairData: Uint8List.fromList(payload.sublist(8, 72)),
+          confirmedGenesis: kind['confirmed_genesis'] as String,
+          preAnchor: states == null ? null : hexToBytes(states),
+        );
+      case 'legacy64':
+        return (keypairData: Uint8List.fromList(payload), confirmedGenesis: null, preAnchor: null);
     }
     if (payload.length == 96) {
       final pk = signingPublicKeyFromSeed(
@@ -891,26 +858,23 @@ class CryptoService {
     );
   }
 
-  /// Must match server/app/auth.py:AUTH_SIGNATURE_CONTEXT.
-  static final Uint8List authSignatureContext = Uint8List.fromList(
-    utf8.encode('sezam-auth-challenge-signature-v1'),
-  );
-  static const int authChallengeLength = 40;
-
   /// Answer a server login challenge. The identity key signs only
   /// context || challenge, and only a challenge of the server's fixed layout,
   /// so a server cannot have it sign bytes of its choosing (a sync object, a
-  /// policy) under the guise of a login.
+  /// policy) under the guise of a login. The message is the core's
+  /// (docs/CORE_UNIFICATION.md U6c).
   Uint8List signAuthChallenge(Uint8List challenge, Uint8List signingSecretKey) {
-    if (challenge.length != authChallengeLength) {
+    final String hex;
+    try {
+      hex = syncCore('auth_challenge_message', {
+        'challenge': bytesToHex(challenge),
+      }) as String;
+    } on StateError {
       throw ArgumentError(
         'Server sent a malformed login challenge (${challenge.length} bytes)',
       );
     }
-    final message = Uint8List(authSignatureContext.length + challenge.length)
-      ..setAll(0, authSignatureContext)
-      ..setAll(authSignatureContext.length, challenge);
-    return signChallenge(message, signingSecretKey);
+    return signChallenge(_hexToBytes(hex), signingSecretKey);
   }
 
   /// Verify an Ed25519 detached signature.
@@ -952,44 +916,26 @@ class CryptoService {
     required int version,
     required String payloadHashHex,
   }) {
-    // R15 #428 (INV-3): a value the u8/u32 fields cannot hold exactly is
-    // refused, never truncated into one a signature covers.
-    if (isDeleted != 0 && isDeleted != 1) {
-      throw ArgumentError.value(isDeleted, 'isDeleted', 'must be 0 or 1');
+    // R15 #428 (INV-3): a value the message cannot hold exactly is refused
+    // (ArgumentError), never truncated into one a signature covers. The
+    // core's key_voucher_signed_message builds it.
+    final Object? hex;
+    try {
+      hex = syncCore('key_voucher_signed_message', {
+        'object': {
+          'id': id,
+          'object_type': objectType,
+          'parent_ref': parentRef,
+          'target_user_id': targetUserId,
+          'is_deleted': isDeleted,
+          'version': version,
+          'payload_hash': payloadHashHex,
+        },
+      });
+    } on StateError catch (e) {
+      throw ArgumentError(e.message);
     }
-    if (version < 0 || version > 0xFFFFFFFF) {
-      throw ArgumentError.value(version, 'version', 'must fit a u32');
-    }
-    final idBytes = idBytes26(id);
-    final otBytes = utf8.encode(objectType);
-    final parentBytes =
-        parentRef != null ? idBytes26(parentRef) : Uint8List(26);
-    final targetBytes =
-        targetUserId != null ? idBytes26(targetUserId) : Uint8List(26);
-    final payloadHash = _hexToBytes(payloadHashHex);
-
-    final versionBytes = ByteData(4)..setUint32(0, version, Endian.big);
-
-    // Total: 26 + 1 + otBytes.length + 26 + 26 + 1 + 4 + 32
-    final result = Uint8List(26 + 1 + otBytes.length + 26 + 26 + 1 + 4 + 32);
-    var offset = 0;
-    result.setRange(offset, offset + 26, idBytes);
-    offset += 26;
-    result[offset] = otBytes.length;
-    offset += 1;
-    result.setRange(offset, offset + otBytes.length, otBytes);
-    offset += otBytes.length;
-    result.setRange(offset, offset + 26, parentBytes);
-    offset += 26;
-    result.setRange(offset, offset + 26, targetBytes);
-    offset += 26;
-    result[offset] = isDeleted;
-    offset += 1;
-    result.setRange(offset, offset + 4, versionBytes.buffer.asUint8List());
-    offset += 4;
-    result.setRange(offset, offset + 32, payloadHash);
-
-    return result;
+    return _hexToBytes(hex as String);
   }
 
   /// Sign a sync object with Ed25519.

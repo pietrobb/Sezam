@@ -312,6 +312,17 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
   is made only for a live entry with unsent edits of its own or an export
   without a base.
 
+  **RC1 #528 (operator 2026-12-03, rule (b)) replaces the re-sending above.**
+  A full resync (desktop, phone) and an accepted restore (page) take the
+  server's state; nothing unsent or lost by the restore is sent again — it is
+  saved first (desktop: an encrypted vault copy; phone and page: the
+  set-aside backup in Settings; `planUnsentReapply` now runs only when the
+  user restores it there). `requeueWritesTheServerLost` and the desktop's
+  kept-local merge are gone, and with them the scenario `resync_older_edit_at_same_version`;
+  `own_write_only_the_client_had` and `server_restored_from_backup` now expect
+  the server's state. A server after data loss is brought back by hand
+  (`docs/ZNAME_OBMEDZENIA.md`).
+
   **Team steps (capability run 361).** The scenarios could not share,
   revoke or rotate on the client, so what S3 moved into the outbox had no
   three-client test. Client steps now also `grant` (share folder T with a
@@ -398,7 +409,10 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
   `core/` and checks that the web and desktop bindings answer every
   operation alike. To rebuild: `rustup target add wasm32-unknown-unknown`,
   `cargo install wasm-bindgen-cli` at the version `core/wasm/Cargo.toml`
-  pins, then `python core/build_web.py`. Switched in `app.js`: the pull gate
+  pins, then `python core/build_web.py`. The module does not depend on the
+  checkout's path (review c02cc47, R17): `core/wasm` is a member of core's
+  workspace, and CI builds it a second time at `--at /elsewhere/checkout`
+  and compares. Switched in `app.js`: the pull gate
   (`gate`; a head behind the checkpoint now takes the same early path as a
   reissued commit, before the audit check), the state check
   (`checkPulledStateAgainstCheckpoint` → `check_state`, with the web's

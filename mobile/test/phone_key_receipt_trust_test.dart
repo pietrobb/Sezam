@@ -69,6 +69,12 @@ void main() {
         expect(connected.success, isTrue, reason: connected.error);
         await net.settle();
         await sync.sync();
+        if (mode == 'kek-conflict') {
+          // Review 9 Q3: two keys named for one folder key hold that key back;
+          // the vault stays open (before, the reload locked it).
+          expect(vault.isUnlocked, isTrue);
+          expect(vault.teamLog, isNotNull);
+        }
         if (mode.startsWith('portable-connect')) {
           expect(passwords(vault)['anchor-secret'], isNull);
           expect(await readConfirmedTeamGenesis(cfg['user_id'] as String), isNull);
@@ -141,6 +147,7 @@ void main() {
           password: cfg['password'] as String,
         );
         expect(restarted.success, isTrue, reason: restarted.error);
+        if (mode == 'kek-conflict') expect(vault.isUnlocked, isTrue);
         readable(mode.endsWith('honest') || mode == 'portable-storage' || cached);
         if (mode.startsWith('portable-')) {
           expect(await readConfirmedTeamGenesis(cfg['user_id'] as String), cfg['genesis']);

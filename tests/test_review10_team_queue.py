@@ -28,6 +28,7 @@ from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_review9_team_log_durability import _post_elsewhere
 from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _carol, _member, _ops, _server_head
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
 
 
 def _registered_not_approved(url, admin_client, tmp_path, monkeypatch):
@@ -35,7 +36,7 @@ def _registered_not_approved(url, admin_client, tmp_path, monkeypatch):
     invitation = admin_client.create_invitation()
     dave = _vault(tmp_path / "dave", "dave")
     cli._server_register_and_upload(
-        url, dave, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, dave, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     return dave
 
@@ -244,6 +245,7 @@ def _found_elsewhere(real, admin, changes) -> None:
     real("POST", "/api/team-log", {"records": records}, auth=True)
 
 
+@pytest.mark.usefixtures("before_s6")  # founds the log over an older server's member
 def test_a_founding_that_lost_the_race_does_not_lower_access(team, monkeypatch):  # noqa: F811
     from sezam.models import new_ulid
 

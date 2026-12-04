@@ -5,7 +5,7 @@ restored from a backup made before. The server knew only the key from before,
 so every login of the phone failed with a bare 401 and nothing told the way
 out. Now the device is told to take over the key material the server holds
 (with the account password, through /auth/recover), and the full resync that
-follows signs the records the server lost again with the key it knows.
+follows takes the server's state.
 """
 
 from __future__ import annotations
@@ -44,11 +44,11 @@ def test_rotation_lost_by_restore_has_a_way_out(server, tmp_path):  # noqa: F811
         phone_client.authenticate()
     phone_client.adopt_rotated_key_material(phone, PASSWORD)
     phone_client.full_resync(confirmed=True)
-    # The audit records the server lost go out again, signed with a key it knows.
+    # RC1 #528 rule (b): what the server lost is not sent again.
     phone_client.push()
     laptop_client = _client(laptop, url)
     laptop_client.pull()
-    assert "after-rotation" in _names(laptop)
+    assert "after-rotation" not in _names(laptop) | _names(phone)
     phone.lock()
     phone.unlock(PASSWORD)
     phone.lock()

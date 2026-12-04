@@ -15,10 +15,12 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from ..models import ulid_to_bytes
+from .. import teamlog
 from ..usernames import normalize_username
-from . import ai_access, oplock, outbox, pending_states
+from . import ai_access, oplock, outbox, pending_states, sync_core
+from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
+from .schema import row_payload_hash
 from .snapshots import take_snapshot
 from .sync_client import (
     _CHECKPOINT_META_KEY,
@@ -28,15 +30,16 @@ from .sync_client import (
     ServerError,
     SyncClient,
 )
-from .sync_common import USERNAME_TAKEN, server_error
+from .sync_common import (
+    INVALID_PERSONAL_DEK, PARENT_DELETED, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
+    key_rotation_message, own_identity_archives, server_error,
+)
 
 if TYPE_CHECKING:
     from .crud import Vault
 
 logger = logging.getLogger(__name__)
 
-RESEED_CONTEXT = b"sezam-reseed-v1"
-REJOIN_CONTEXT = b"sezam-rejoin-v1"
 
 
 class ReseedError(RuntimeError):
@@ -50,20 +53,51 @@ def reseed_message(
     signing_pk: bytes,
     encryption_pk: bytes,
     key_epoch: int,
-    context: bytes = RESEED_CONTEXT,
+    rejoin: bool = False,
 ) -> bytes:
-    """Must equal server.app.auth.reseed_message byte for byte."""
-    name = username.encode("utf-8")
-    return (
-        context
-        + bytes(challenge)
-        + ulid_to_bytes(user_id)
-        + len(name).to_bytes(2, "big")
-        + name
-        + bytes(signing_pk)
-        + bytes(encryption_pk)
-        + int(key_epoch).to_bytes(8, "big")
-    )
+    """What the identity key signs for a reseed or, with ``rejoin``, a rejoin
+    (the core's, docs/CORE_UNIFICATION.md U6c; the server verifies the same)."""
+    return bytes.fromhex(sync_core.call(
+        "reseed_message", rejoin=rejoin, challenge=bytes(challenge).hex(), user_id=user_id,
+        username=username, signing_pk=bytes(signing_pk).hex(),
+        encryption_pk=bytes(encryption_pk).hex(), key_epoch=int(key_epoch),
+    ))
+
+
+def _archives_to_send(db, user_id: str, keypair) -> list[dict]:
+    """The kept rotation certificates whose chain verifies and ends at this
+    vault's keys (R18 #513). One a lying server once listed is left out:
+    the emptied server would refuse the whole reseed over it."""
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
+
+    stored = {a["signing_pk"]: a for a in own_identity_archives(db)}
+    encryption_of = {a: s["encryption_pk"] for a, s in stored.items()}
+    encryption_of[keypair.signing_pk.hex()] = keypair.encryption_pk.hex()
+    valid = {}
+    for signing, archive in stored.items():
+        successor = archive["successor_signing_pk"]
+        if successor not in encryption_of or successor == signing:
+            continue
+        try:
+            message = key_rotation_message(
+                user_id, bytes.fromhex(signing), bytes.fromhex(archive["encryption_pk"]),
+                bytes.fromhex(successor), bytes.fromhex(encryption_of[successor]),
+            )
+            VerifyKey(bytes.fromhex(signing)).verify(
+                message, bytes.fromhex(archive["authorization_signature"]))
+            VerifyKey(bytes.fromhex(successor)).verify(
+                message, bytes.fromhex(archive["rotation_signature"]))
+        except (BadSignatureError, ValueError):
+            continue
+        valid[signing] = archive
+    reaching = {keypair.signing_pk.hex()}
+    while True:
+        more = {s for s, a in valid.items() if s not in reaching and a["successor_signing_pk"] in reaching}
+        if not more:
+            break
+        reaching |= more
+    return [a for s, a in valid.items() if s in reaching]
 
 
 @oplock.held
@@ -140,7 +174,7 @@ def rejoin_server(vault: Vault, server_url: str, password: str, username: str | 
         )["challenge"]
         message = reseed_message(
             bytes.fromhex(challenge_hex), user_id, username,
-            keypair.signing_pk, keypair.encryption_pk, key_epoch, REJOIN_CONTEXT,
+            keypair.signing_pk, keypair.encryption_pk, key_epoch, rejoin=True,
         )
         pending_states.set_reseed_state(db, f"rejoin {server_url}")
         # The sign-in and a resumed run use the vault's name: the new one
@@ -155,6 +189,7 @@ def rejoin_server(vault: Vault, server_url: str, password: str, username: str | 
                 "key_epoch": key_epoch,
                 "challenge": challenge_hex,
                 "signature": keypair.to_nacl_signing_key().sign(message).signature.hex(),
+                "archived_keys": _archives_to_send(db, user_id, keypair),
             })
         except RuntimeError as exc:
             if resumed and server_error(exc, 409) and not server_error(exc, 409, USERNAME_TAKEN):
@@ -184,22 +219,145 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     client = complete_bootstrap_upload(vault, server_url, password)
     ai_access.name_server(vault, server_url)
     if state.startswith(("bootstrap ", "rejoin ")):
+        if state.startswith("rejoin "):
+            # The log the reseed put back judges what the member may send:
+            # it names the folders' current keys (R19).
+            client._refresh_team_log()
         # A rejoining member sends only its own items: envelopes, key
         # archives and audit records are the admin's to send.
         _mark_everything_for_push(vault, client, server_url, admin=state.startswith("bootstrap "))
     result = client.push()
     # 'admin only': no run of this device can send it (a member's audit record).
-    conflicts = [c for c in result.get("conflicts") or [] if c.get("error") != "admin only"]
+    # A member's folder key the server never held (its metadata names a
+    # folder): every sync of the device is refused it the same way and
+    # records it (REFUSED_DEKS_META); no run of the rejoin changes that, nor
+    # for what is sealed with it (SEALED_WITH_REFUSED_KEY, p521).
+    refused = set(db.get_meta_json(REFUSED_DEKS_META) or [])
+    conflicts = [c for c in result.get("conflicts") or [] if c.get("error") != "admin only"
+                 and not (c.get("error") == INVALID_PERSONAL_DEK and c.get("id") in refused)
+                 and not (c.get("error") == SEALED_WITH_REFUSED_KEY and refused)]
+    # Review 10 section 6: the admin's envelopes for a member the emptied
+    # server has no account for yet wait for that member's own 'sezam server
+    # rejoin'; the push keeps them queued and out of its conflicts (R18-M7).
+    waiting = pending_states.envelopes_waiting_for_rejoin(db)
+    below_held = _below_a_folder_another_account_sends(db, conflicts)
+    behind = _unchanged_copies_the_server_holds_newer(db, conflicts)
+    if behind:
+        with db.transaction():
+            for obj_id in behind:
+                outbox.drop_write(db, obj_id)  # the closing pull brings the newer copy
+    conflicts = [c for c in conflicts if c.get("id") not in below_held and c.get("id") not in behind]
     if conflicts:
         # Stays journalled: the next run pushes what is still dirty.
         return {
             "pushed": len(result.get("accepted", [])),
             "conflicts": conflicts,
             "resumed": resumed,
+            "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u}),
         }
     client.pull()
     pending_states.clear_reseed_state(db)
-    return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed}
+    _finish_handover_rekeys(vault, client)
+    return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed,
+            "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u})}
+
+
+def _finish_handover_rekeys(vault: Vault, client: SyncClient) -> None:
+    """The admin's re-keys a handover still owes, right after the reseed.
+
+    Manual stateful-deep 46855934415 on 7ec9040 (R19): the former admin
+    re-keyed a folder it held only as admin and handed the role back; the
+    server lost its database before the admin's push made the owed re-key.
+    The reseed does not send a folder under another account's key, and the
+    former admin, with no access to it, does not either: the folder and
+    everything in it were missing on the server, a full resync dropped them
+    on the admin's other devices and the admin's identity rotation could no
+    longer reissue the key. The reseeding device still opens it: it makes
+    the re-key now, and the folder goes back under the admin's own key.
+    (A member's rejoin: finish_handover_rekeys does nothing for a member.)"""
+    from .revocation import finish_handover_rekeys
+
+    try:
+        finish_handover_rekeys(vault, client)
+    except (RuntimeError, OSError) as exc:
+        logger.warning("The re-key a handover owes did not land with the reseed: %s", exc)
+
+
+def _unchanged_copies_the_server_holds_newer(db, conflicts: list[dict]) -> set[str]:
+    """The version conflicts on folders and items this device has not changed
+    since the server copy they build on, while the server holds a newer one.
+
+    Manual stateful-deep 46855934415 on 7ec9040 (R19): a member that had not
+    pulled the admin's re-key yet rejoined after the reseed. The rejoin sends
+    what the member may write, the admin's items in a folder it may write
+    included; the reseed had put them back re-keyed, at a higher version,
+    and each one was a conflict that stopped the rejoin for good. They were
+    no change of the member's: the server's copy is the one to take."""
+    behind = set()
+    for c in conflicts:
+        server_version = c.get("server_version")
+        if c.get("error") != "conflict" or not isinstance(server_version, int):
+            continue
+        row = db.fetchone(
+            "SELECT version, base_version, base_hash, encrypted_meta, NULL AS encrypted_data "
+            "FROM nodes WHERE id = ?", (c.get("id"),),
+        ) or db.fetchone(
+            "SELECT version, base_version, base_hash, encrypted_meta, encrypted_data "
+            "FROM entries WHERE id = ?", (c.get("id"),),
+        )
+        if (row is not None and server_version > row["version"] and row["base_version"] == row["version"]
+                and row["base_hash"] == row_payload_hash(row["encrypted_meta"], row["encrypted_data"])):
+            behind.add(c["id"])
+    return behind
+
+
+def _below_a_folder_another_account_sends(db, conflicts: list[dict]) -> dict[str, str]:
+    """The PARENT_DELETED conflicts below a folder this device holds live but
+    does not send, each with the account that sends it ('' if unknown).
+
+    Manual stateful-deep 46855934415 on 7ec9040 (R19): a member that was the
+    admin for a while re-keyed a folder it may write, so the folder's key is
+    the member's (foreign here) and the member's 'sezam server rejoin' sends
+    it. The admin's own items below it were refused on the emptied server
+    ('parent folder is deleted or missing'). As conflicts they stopped the
+    reseed before its closing pull, which puts the team log back, and the
+    server takes a rejoin only for the keys its log names: nothing came back.
+    They stay queued and go with the first push after that rejoin; an item
+    below such an item (refused for the same missing folder) waits with it."""
+    parent_of = {}
+    for c in conflicts:
+        if c.get("code") != PARENT_DELETED:
+            continue
+        row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (c.get("id"),)) or db.fetchone(
+            "SELECT node_id AS parent_id FROM entries WHERE id = ?", (c.get("id"),))
+        if row and row["parent_id"]:
+            parent_of[c["id"]] = row["parent_id"]
+    foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+
+    def sender(folder: str) -> str | None:
+        row = db.fetchone("SELECT dek_id, is_deleted FROM nodes WHERE id = ?", (folder,))
+        if row is None or row["is_deleted"] or outbox.has_write(db, folder):
+            return None  # gone here too, or this device sends it
+        if row["dek_id"] not in foreign:
+            return ""
+        envelope = db.fetchone(
+            "SELECT created_by FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+            (row["dek_id"], db.get_meta("user_id")),
+        )
+        return (envelope["created_by"] if envelope else None) or ""
+
+    waiting: dict[str, str] = {}
+    changed = True
+    while changed:
+        changed = False
+        for obj_id, parent in parent_of.items():
+            if obj_id in waiting:
+                continue
+            owner = waiting.get(parent) if parent in waiting else sender(parent)
+            if owner is not None:
+                waiting[obj_id] = owner
+                changed = True
+    return waiting
 
 
 def _bootstrap(vault: Vault, client: SyncClient, server_url: str,
@@ -227,6 +385,7 @@ def _bootstrap(vault: Vault, client: SyncClient, server_url: str,
             "key_epoch": key_epoch,
             "challenge": challenge_hex,
             "signature": signature.hex(),
+            "archived_keys": _archives_to_send(db, user_id, keypair),
         }) or {}
     except RuntimeError as exc:
         if isinstance(exc, ServerError) and 400 <= exc.status < 500:
@@ -250,9 +409,31 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
     """
     db = vault.db
     foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+    # Stateful run p518 (m6-rejoin): a member that was the admin for a while
+    # re-keyed the admin's folders, so their keys are its own. Its rejoin sent
+    # them, and the server refused each (write_acl denied) on every run. A
+    # member sends what the log lets it write, as for a new write
+    # (Vault._require_log_write_access).
+    team = None if admin else local_team_state(db)
+    user_id = db.get_meta("user_id")
+
+    def writable(row) -> bool:
+        if team is None:
+            return True
+        found = team.dek_index.get(row["dek_id"]) if row["dek_id"] else None
+        if found and teamlog.current_key(team, found[0]) != row["dek_id"]:
+            # Manual stateful-deep 46855934415 (R19): a folder this member
+            # re-keyed as admin for a while and the admin re-keyed again
+            # after taking the role back. The copy under the superseded key
+            # is no change of the member's; sent, it was refused (write_acl
+            # denied) on every run. The closing pull brings the current one.
+            return False
+        folder = found[0] if found else team_folder_at_or_above(db, team, row["id"])
+        return folder is None or teamlog.may_write(team, folder, user_id)
+
     node_ids = [
         row["id"] for row in db.fetchall("SELECT id, dek_id FROM nodes")
-        if row["dek_id"] not in foreign
+        if row["dek_id"] not in foreign and writable(row)
     ]
     archive_ids = [
         row["id"] for row in db.fetchall("SELECT id, replaced_by FROM dek_archive")
@@ -270,6 +451,13 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
             logger.warning("Reseed keeps unverifiable audit record %s local", row["id"])
             continue
         audit_ids.append(row["id"])
+
+    # R18 #513 (deep run 46488037634): the bootstrap registered the keys held
+    # now; a rotation the lost server never took leaves the log naming the old
+    # ones. Kept, they sign the member.keys the log goes back with
+    # (_identity_link) once the journal is dropped below.
+    log_keys = client._pending_old_keypair()
+    keep = log_keys is not None and client._named_by_team_log(log_keys)
 
     db.begin()
     try:
@@ -289,6 +477,13 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         db.set_meta("last_known_commit_seq", "0")
         pending_states.set_last_pushed_key_epoch(db, db.get_meta("key_epoch") or "0")
         pending_states.clear_key_change_journal(db)
+        if pending_states.rekey_batch(db).get("identity_rotation"):
+            # Its tombstones name envelopes the empty server never held (a
+            # member not rejoined yet: 'unknown target user', the atomic batch
+            # refused for good); its new envelopes are queued above.
+            pending_states.clear_rekey_batch(db)
+        settle_lost_rotation_keys(db, vault.dek_mgr._kek, user_id, log_keys, keep)
+        log_keys = None
         # Review a159e97: a rollback flagged on the old server stopped the
         # closing pull here for good, so the reseed never finished.
         for key in (_CHECKPOINT_META_KEY, COMMIT_ANCHOR_META, SERVER_ROLLBACK_META):
@@ -297,4 +492,6 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         db.commit()
     except Exception:
         db.rollback()
+        if log_keys is not None:
+            log_keys.zeroize()
         raise

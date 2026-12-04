@@ -28,8 +28,11 @@ from tests.test_revoke_second_member_8b import _admin_with_two_members, _envelop
 def _queued_with_conflict_on_bob(url, db, tmp_path, monkeypatch):
     admin, bob_id, carol_id = _admin_with_two_members(url, db, tmp_path, monkeypatch)
     client = _client(admin, url)
-    client.revoke_user(bob_id)
-    client.revoke_user(carol_id)
+    # S6: both are logged members, so the server revokes them through signed
+    # member.remove records (as revoke_member does before its re-key).
+    client.queue_team_changes([("member.remove", {"user_id": bob_id}),
+                               ("member.remove", {"user_id": carol_id})])
+    client.flush_team_log()
     with oplock.exclusive(admin.db.path):  # INV-6
         pending_states.set_revocation_queue(admin.db, [bob_id, carol_id])
     entry = admin.db.fetchone(  # in bob's folder (Ops)

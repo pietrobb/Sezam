@@ -45,7 +45,8 @@ def team(server, tmp_path, monkeypatch):  # noqa: F811
 
 
 def _found_with_bob(admin_client, bob) -> None:
-    admin_client.found_team_log(new_ulid())
+    if admin_client.team_state() is None:  # S6: the invitation founded it
+        admin_client.found_team_log(new_ulid())
     admin_client.append_team_log([("member.add", {
         "user_id": bob.db.get_meta("user_id"),
         "signing_pk": bytes(bob.keypair.signing_pk).hex(),
@@ -66,11 +67,11 @@ def _forget_server_cache() -> None:
     team_log.forget_cache()
 
 
-@pytest.mark.parametrize("with_log", [False, True])
-def test_invitation_exports_only_locally_trusted_genesis(team, monkeypatch, with_log):
+def test_invitation_exports_only_locally_trusted_genesis(team, monkeypatch):
+    # S6 (INV-9): the fixture's invitation founded the log; there is no
+    # invitation without one any more.
     _, admin, admin_client, bob, bob_client = team
-    if with_log:
-        _found_with_bob(admin_client, bob)
+    _found_with_bob(admin_client, bob)
     original = admin_client._request
 
     def lying_response(method, path, *args, **kwargs):
@@ -81,22 +82,18 @@ def test_invitation_exports_only_locally_trusted_genesis(team, monkeypatch, with
 
     monkeypatch.setattr(admin_client, "_request", lying_response)
     invitation = admin_client.create_invitation()
-    expected = admin_client.team_state().genesis_hash if with_log else None
-    assert invitation.get("genesis_hash") == expected
-    if with_log:
-        bob_client._refresh_team_log()
-        calls = []
-        monkeypatch.setattr(bob_client, "_request", lambda *a, **k: calls.append(a))
-        with pytest.raises(RuntimeError, match="founder.*not confirmed"):
-            bob_client.create_invitation()
-        assert calls == []
+    assert invitation.get("genesis_hash") == admin_client.team_state().genesis_hash
+    bob_client._refresh_team_log()
+    calls = []
+    monkeypatch.setattr(bob_client, "_request", lambda *a, **k: calls.append(a))
+    with pytest.raises(RuntimeError, match="founder.*not confirmed"):
+        bob_client.create_invitation()
+    assert calls == []
 
 
-@pytest.mark.parametrize("with_log", [False, True])
-def test_provisioning_exports_only_locally_trusted_genesis(team, monkeypatch, with_log):
+def test_provisioning_exports_only_locally_trusted_genesis(team, monkeypatch):
     _, admin, client, bob, bob_client = team
-    if with_log:
-        _found_with_bob(client, bob)
+    _found_with_bob(client, bob)
     original = client._request
 
     def lying_response(method, path, *args, **kwargs):
@@ -107,38 +104,35 @@ def test_provisioning_exports_only_locally_trusted_genesis(team, monkeypatch, wi
 
     monkeypatch.setattr(client, "_request", lying_response)
     issued = client.create_provisioning_token()
-    expected = client.team_state().genesis_hash if with_log else None
+    expected = client.team_state().genesis_hash
     assert issued.get("genesis_hash") == expected
-    if with_log:
-        bob_client._refresh_team_log()
-        calls = []
-        monkeypatch.setattr(bob_client, "_request", lambda *a, **k: calls.append(a))
-        with pytest.raises(RuntimeError, match="founder.*not confirmed"):
-            bob_client.create_provisioning_token()
-        assert calls == []
-        _confirm_founder(admin, bob)
-        bob.lock()
-        bob.unlock(PASSWORD)
-        assert _client(bob, bob.db.get_meta("server_url")).create_provisioning_token()["genesis_hash"] == expected
+    bob_client._refresh_team_log()
+    calls = []
+    monkeypatch.setattr(bob_client, "_request", lambda *a, **k: calls.append(a))
+    with pytest.raises(RuntimeError, match="founder.*not confirmed"):
+        bob_client.create_provisioning_token()
+    assert calls == []
+    _confirm_founder(admin, bob)
+    bob.lock()
+    bob.unlock(PASSWORD)
+    assert _client(bob, bob.db.get_meta("server_url")).create_provisioning_token()["genesis_hash"] == expected
 
 
-@pytest.mark.parametrize("with_log", [False, True])
-def test_cli_provisioning_link_carries_trusted_anchor(team, monkeypatch, with_log):
+def test_cli_provisioning_link_carries_trusted_anchor(team, monkeypatch):
     from click.testing import CliRunner
     from urllib.parse import parse_qs, urlsplit
     from sezam import cli
 
     _, admin, client, bob, _ = team
-    if with_log:
-        _found_with_bob(client, bob)
-    expected = client.team_state().genesis_hash if with_log else None
+    _found_with_bob(client, bob)
+    expected = client.team_state().genesis_hash
     monkeypatch.setattr(cli, "_open_vault", lambda: admin)
     monkeypatch.setattr(cli, "_unlock_vault", lambda vault: None)
     result = CliRunner().invoke(cli.main, ["provision-device"])
     assert result.exit_code == 0, result.output
     link = next(line for line in result.output.splitlines() if line.startswith("sezam://"))
     parsed = urlsplit(link)
-    assert parse_qs(parsed.fragment) == ({"g": [expected]} if with_log else {})
+    assert parse_qs(parsed.fragment) == {"g": [expected]}
     assert "g" not in parse_qs(parsed.query)
     assert parse_qs(parsed.query)["username"] == ["admin"]
     admin.unlock(PASSWORD)
@@ -189,9 +183,13 @@ def test_external_genesis_anchor_survives_restart_and_rejects_server_lies(team, 
 
 @pytest.mark.parametrize("operation", ["invite", "provision", "sign", "push", "create_node"])
 def test_expected_but_not_downloaded_log_cannot_authorize_writes(team, operation):
-    from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
+    from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, GENESIS_META
 
     _, admin, client, _, _ = team
+    # S6: the fixture's invitation founded the log; this device has not
+    # downloaded the one it pins.
+    admin.db.execute("DELETE FROM team_log")
+    admin.db.execute("DELETE FROM vault_meta WHERE key = ?", (GENESIS_META,))
     admin.db.set_meta(CONFIRMED_GENESIS_META, "a" * 64)
     before = admin.db.fetchall("SELECT id FROM nodes")
     # 662ebe2 pulls a pinned log before the write: the server serving no log
@@ -252,10 +250,8 @@ def test_desktop_invitation_dialog_copies_anchor_fragment(monkeypatch, genesis):
 
 def test_member_follows_the_log_and_trusts_it_once_the_founder_is_confirmed(team):
     db, admin, admin_client, bob, bob_client = team
-    assert bob_client.pull() is not None
-    assert bob_client.team_state() is None
     _found_with_bob(admin_client, bob)
-    assert admin_client.team_log_trusted()  # founded it
+    assert admin_client.team_log_trusted()  # founded it (S6: with the invitation)
     with pytest.raises(RuntimeError, match="founder.*not confirmed"):
         bob_client.pull()
     assert bob_client.team_state().to_json() == admin_client.team_state().to_json()

@@ -26,6 +26,7 @@ aiomysql = pytest.importorskip("aiomysql")
 from server.app.database import Database  # noqa: E402
 from server.app.models.schemas import PushRequest, SyncObject  # noqa: E402
 from server.app.routers.sync import sync_push  # noqa: E402
+from tests.test_server_spec import team_log_exists  # noqa: E402,F401  (fixture)
 
 _DSN = os.environ.get("SEZAM_TEST_MARIADB", "")
 
@@ -108,6 +109,7 @@ async def _push(db: Database, user_id: str, objects: list[SyncObject]):
     )
 
 
+@pytest.mark.usefixtures("team_log_exists")  # S6.3: a log names both cached admins
 @pytest.mark.asyncio
 async def test_concurrent_new_object_pushes_from_two_users_never_deadlock(mariadb):
     """Review: 25/60 concurrent pushes of 2 users failed with a deadlock (500).

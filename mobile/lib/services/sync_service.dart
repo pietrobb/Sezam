@@ -14,6 +14,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -54,192 +55,68 @@ class CanonicalAuditRecord {
   });
 }
 
-bool _isAsciiId(String value) =>
-    value.length == 26 && value.codeUnits.every((unit) => unit <= 0x7f);
-
+/// The complete, canonical audit record a pulled sync object carries: the
+/// core's parse (docs/CORE_UNIFICATION.md U6d).
 CanonicalAuditRecord parseCanonicalAuditRecord(
   String objectId,
   Uint8List payload,
-  int version,
-) {
-  if (version != 2) {
-    throw SyncIntegrityException(
-      'REJECT audit $objectId — audit records require version 2',
-    );
-  }
-  late String payloadText;
-  late Object? decoded;
+  int version, {
+  bool isDeleted = false,
+}) {
+  late Map<String, dynamic> parsed;
   try {
-    payloadText = utf8.decode(payload, allowMalformed: false);
-    decoded = jsonDecode(payloadText);
-  } catch (e) {
-    throw SyncIntegrityException(
-      'REJECT audit $objectId — invalid audit payload',
-    );
+    parsed =
+        syncCore('audit_parse', {
+              'id': objectId,
+              'version': version,
+              'is_deleted': isDeleted,
+              'payload': bytesToHex(payload),
+            })
+            as Map<String, dynamic>;
+  } on StateError catch (e) {
+    throw SyncIntegrityException('REJECT audit $objectId — ${e.message}');
   }
-  const expectedFields = {
-    'action',
-    'actor_id',
-    'encrypted_details',
-    'format',
-    'id',
-    'parent_ids',
-    'signature',
-    'timestamp',
-  };
-  if (decoded is! Map<String, dynamic> ||
-      decoded.length != expectedFields.length ||
-      !decoded.keys.every(expectedFields.contains)) {
-    throw SyncIntegrityException(
-      'REJECT audit $objectId — incomplete audit payload',
-    );
-  }
-  final record = decoded;
-  final canonical = <String, dynamic>{
-    'action': record['action'],
-    'actor_id': record['actor_id'],
-    'encrypted_details': record['encrypted_details'],
-    'format': record['format'],
-    'id': record['id'],
-    'parent_ids': record['parent_ids'],
-    'signature': record['signature'],
-    'timestamp': record['timestamp'],
-  };
-  if (payloadText != jsonEncode(canonical) ||
-      record['format'] != 'sezam-audit-v1' ||
-      record['id'] != objectId) {
-    throw SyncIntegrityException(
-      'REJECT audit $objectId — non-canonical or mismatched payload',
-    );
-  }
-
-  final actorId = record['actor_id'];
-  final action = record['action'];
-  final timestamp = record['timestamp'];
-  final rawParents = record['parent_ids'];
-  final detailsBase64 = record['encrypted_details'];
-  final signatureHex = record['signature'];
-  if (actorId is! String ||
-      !_isAsciiId(actorId) ||
-      action is! String ||
-      action.isEmpty ||
-      utf8.encode(action).length > 65535 ||
-      timestamp is! int ||
-      timestamp < 0 ||
-      timestamp > 0x7fffffffffffffff ||
-      rawParents is! List ||
-      rawParents.any((parent) => parent is! String || !_isAsciiId(parent)) ||
-      detailsBase64 is! String ||
-      signatureHex is! String ||
-      !RegExp(r'^[0-9a-f]{128}$').hasMatch(signatureHex)) {
+  final timestamp = parsed['timestamp'];
+  if (timestamp is! int) {
+    // Above 2**63 - 1, which a Dart int does not hold.
     throw SyncIntegrityException(
       'REJECT audit $objectId — invalid audit fields',
     );
   }
-  final parentIds = rawParents.cast<String>();
-  final canonicalParents = parentIds.toSet().toList()..sort();
-  if (parentIds.length != canonicalParents.length ||
-      !List.generate(
-        parentIds.length,
-        (i) => parentIds[i] == canonicalParents[i],
-      ).every((same) => same) ||
-      parentIds.contains(objectId)) {
-    throw SyncIntegrityException(
-      'REJECT audit $objectId — invalid audit parents',
-    );
-  }
-
-  late Uint8List encryptedDetails;
-  late Uint8List signature;
-  try {
-    encryptedDetails = base64Decode(detailsBase64);
-    signature = hexToBytes(signatureHex);
-    if (base64Encode(encryptedDetails) != detailsBase64 ||
-        bytesToHex(signature) != signatureHex ||
-        signature.length != 64) {
-      throw const FormatException('non-canonical encoding');
-    }
-  } catch (e) {
-    throw SyncIntegrityException(
-      'REJECT audit $objectId — invalid audit encoding',
-    );
-  }
-
   return CanonicalAuditRecord(
     id: objectId,
-    actorId: actorId,
-    parentIds: parentIds,
-    action: action,
+    actorId: parsed['actor_id'] as String,
+    parentIds: (parsed['parent_ids'] as List).cast<String>(),
+    action: parsed['action'] as String,
     timestamp: timestamp,
-    encryptedDetails: encryptedDetails,
-    signature: signature,
+    encryptedDetails: hexToBytes(parsed['encrypted_details'] as String),
+    signature: hexToBytes(parsed['signature'] as String),
   );
 }
 
-Uint8List buildAuditCanonical(
-  CanonicalAuditRecord record,
-  CryptoService crypto,
-) {
-  final id = ascii.encode(record.id);
-  final actor = ascii.encode(record.actorId);
-  final parents = utf8.encode(jsonEncode(record.parentIds));
-  final action = utf8.encode(record.action);
-  final detailsHash = record.encryptedDetails.isEmpty
-      ? Uint8List(32)
-      : crypto.sha256Bytes(record.encryptedDetails);
-  final result = Uint8List(
-    26 + 26 + 2 + parents.length + 2 + action.length + 8 + 32,
-  );
-  final view = ByteData.sublistView(result);
-  var offset = 0;
-  result.setRange(offset, offset + 26, id);
-  offset += 26;
-  result.setRange(offset, offset + 26, actor);
-  offset += 26;
-  view.setUint16(offset, parents.length, Endian.big);
-  offset += 2;
-  result.setRange(offset, offset + parents.length, parents);
-  offset += parents.length;
-  view.setUint16(offset, action.length, Endian.big);
-  offset += 2;
-  result.setRange(offset, offset + action.length, action);
-  offset += action.length;
-  view.setUint64(offset, record.timestamp, Endian.big);
-  offset += 8;
-  result.setRange(offset, offset + 32, detailsHash);
-  return result;
-}
+/// The bytes the actor's key signs (the core's audit message, U6d).
+Uint8List buildAuditCanonical(CanonicalAuditRecord record) => hexToBytes(
+  syncCore('audit_message', {
+        'id': record.id,
+        'actor_id': record.actorId,
+        'parent_ids': record.parentIds,
+        'action': record.action,
+        'timestamp': record.timestamp,
+        'encrypted_details': bytesToHex(record.encryptedDetails),
+      })
+      as String,
+);
 
+/// Every parent present and no cycle (the core's audit DAG check, U6d).
 void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
-  final byId = {for (final record in records) record.id: record};
-  final children = {for (final id in byId.keys) id: <String>[]};
-  final indegree = <String, int>{};
-  for (final record in byId.values) {
-    if (record.parentIds.any((parent) => !byId.containsKey(parent))) {
-      throw SyncIntegrityException(
-        'REJECT audit DAG ${record.id} — missing parent',
-      );
-    }
-    indegree[record.id] = record.parentIds.length;
-    for (final parent in record.parentIds) {
-      children[parent]!.add(record.id);
-    }
-  }
-  final ready = indegree.entries
-      .where((entry) => entry.value == 0)
-      .map((entry) => entry.key)
-      .toList();
-  var visited = 0;
-  while (ready.isNotEmpty) {
-    final parent = ready.removeLast();
-    visited++;
-    for (final child in children[parent]!) {
-      indegree[child] = indegree[child]! - 1;
-      if (indegree[child] == 0) ready.add(child);
-    }
-  }
-  if (visited != byId.length) {
-    throw const SyncIntegrityException('REJECT audit DAG — cycle detected');
+  try {
+    syncCore('audit_dag', {
+      'records': [
+        for (final r in records) {'id': r.id, 'parent_ids': r.parentIds},
+      ],
+    });
+  } on StateError catch (e) {
+    throw SyncIntegrityException('REJECT audit DAG — ${e.message}');
   }
 }
 
@@ -250,54 +127,6 @@ void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
 bool isServerConfirmedRow(Map<String, dynamic> row) =>
     !(row['queued'] == 1 && row['commit_seq'] == null);
 
-/// Review d615826 H6: what a full resync keeps of a server that lost it.
-///
-/// After a tombstone GC the server is ahead, and an object it no longer has
-/// was deleted elsewhere. A server restored from a backup lost what this
-/// phone had confirmed, and the resync deleted it here too; desktop keeps it
-/// and sends it again (`_local_objects_ahead_of`). Kept are this user's live
-/// folders, entries and keys ([ownSigned]: the stored signature verifies with
-/// this user's key, so the server takes it back) that the server
-/// - lacks although it confirmed them above the GC floor (a GC'd delete
-///   leaves no row above it, a newer delete leaves a tombstone), or
-/// - holds at an older version, when the server went back ([rolledBack]).
-/// Unsent rows are not here: the resync exports and re-applies them. A row
-/// whose parent neither the server nor the kept rows have is dropped (the
-/// server would refuse it on every push).
-List<Map<String, dynamic>> rowsTheServerLost(
-  List<Map<String, dynamic>> localRows,
-  Map<String, int> serverVersions, {
-  required int gcFloor,
-  required bool rolledBack,
-  required bool Function(Map<String, dynamic> row) ownSigned,
-}) {
-  final kept = <String, Map<String, dynamic>>{};
-  for (final row in localRows) {
-    if (!const {'node', 'entry', 'dek'}.contains(row['object_type'])) continue;
-    if (row['queued'] == 1 || row['is_deleted'] == 1) continue;
-    final id = row['id'] as String;
-    final version = row['version'] as int;
-    final server = serverVersions[id];
-    final lost = server == null && ((row['commit_seq'] as int?) ?? 0) > gcFloor;
-    final newer = rolledBack && version > (server ?? 0);
-    if ((lost || newer) && ownSigned(row)) kept[id] = row;
-  }
-  var changed = true;
-  while (changed) {
-    changed = false;
-    for (final id in kept.keys.toList()) {
-      final parent = kept[id]!['parent_ref'] as String?;
-      if (parent != null &&
-          !serverVersions.containsKey(parent) &&
-          !kept.containsKey(parent)) {
-        kept.remove(id);
-        changed = true;
-      }
-    }
-  }
-  return kept.values.toList();
-}
-
 /// Local owner_id of a pulled object whose signature already verified. A DEK
 /// is wrapped under its owner's KEK, so its owner is the user whose signature
 /// verified — never the server's unsigned owner_id. A forged one would hide
@@ -306,39 +135,43 @@ List<Map<String, dynamic>> rowsTheServerLost(
 String verifiedOwnerId(PullObject obj) =>
     obj.objectType == 'dek' ? obj.signatureUserId : obj.ownerId;
 
-/// Spec 8.3 state_hash over raw sync objects ({id, version, payload}):
-/// SHA-256(concat(sorted by id: id(26) || u32be(version) || SHA-256(payload))).
-/// Desktop and web compute the same (tests/vectors/cross_client.json).
+/// The formula of a checkpoint's state_hash ('state_v'; none: [legacy]).
+const stateHashVersion = 2;
+
+/// Spec 8.3 state_hash over raw sync objects ({id, version, payload,
+/// parent_ref, is_deleted}): the core's formula (core/src/formats.rs
+/// state_hash, docs/CORE_UNIFICATION.md U6g). R17-N1: the signed parent and
+/// deleted flag count. [legacy]: a checkpoint without state_v.
 String computeStateHash(
   Iterable<Map<String, dynamic>> objects,
-  CryptoService crypto,
-) {
-  final elements = <Uint8List>[];
-  for (final object in objects) {
-    final id = object['id'] as String;
-    final idBytes = CryptoService.idBytes26(id);
-    final versionBytes = ByteData(4)
-      ..setUint32(0, object['version'] as int, Endian.big);
-    final payloadHash = crypto.sha256Bytes(object['payload'] as Uint8List);
-    final element = Uint8List(62)
-      ..setRange(0, 26, idBytes)
-      ..setRange(26, 30, versionBytes.buffer.asUint8List())
-      ..setRange(30, 62, payloadHash);
-    elements.add(element);
-  }
-  elements.sort((left, right) {
-    for (var i = 0; i < 26; i++) {
-      final comparison = left[i].compareTo(right[i]);
-      if (comparison != 0) return comparison;
-    }
-    return 0;
-  });
-  final canonical = BytesBuilder(copy: false);
-  for (final element in elements) {
-    canonical.add(element);
-  }
-  return crypto.sha256Hex(canonical.toBytes());
+  CryptoService crypto, {
+  bool legacy = false,
+}) {
+  bool deleted(Object? d) => d == true || (d is int && d != 0);
+  return syncCore('state_hash', {
+        'legacy': legacy,
+        'objects': [
+          for (final object in objects)
+            {
+              'id': object['id'] as String,
+              'version': object['version'] as int,
+              'payload_hash': crypto.sha256Hex(object['payload'] as Uint8List),
+              'parent_ref': object['parent_ref'],
+              'is_deleted': deleted(object['is_deleted']),
+            },
+        ],
+      })
+      as String;
 }
+
+/// The state hash fields of a vault_objects row or a server copy.
+Map<String, dynamic> stateObject(Map<String, Object?> row) => {
+  'id': row['id'] as String,
+  'version': row['version'] as int,
+  'payload': Uint8List.fromList(row['payload'] as List<int>),
+  'parent_ref': row['parent_ref'],
+  'is_deleted': row['is_deleted'],
+};
 
 class SyncService {
   static final SyncService _instance = SyncService._();
@@ -347,6 +180,11 @@ class SyncService {
 
   /// SharedPreferences key of the account name this phone signs in with.
   static const usernamePrefKey = 'sezam_username';
+
+  /// The unsigned account name a 409 'Identity key rotated' carried (review
+  /// c02cc47 R17-L): the takeover tries it and keeps it only once
+  /// /auth/recover under it opens this account.
+  static const rotatedUsernamePrefKey = 'sezam_rotated_username';
 
   final _crypto = CryptoService();
   final _db = DatabaseService();
@@ -396,6 +234,27 @@ class SyncService {
         : serverUrl;
   }
 
+  /// The signing keys the team log [log] names for member [userId], the
+  /// current one first; empty when it names no such member. Each key record
+  /// links a key to the one before it. Only for a log this phone trusts.
+  static List<Uint8List> logMemberSigningKeys(LocalTeamLog log, String userId) {
+    final member = log.team.members[userId];
+    if (member == null || member.signingPk.isEmpty) return const [];
+    final named = <String>[member.signingPk];
+    for (final record in log.records.reversed) {
+      final body = jsonDecode(record['body'] as String) as Map;
+      final data = body['data'];
+      if ((body['type'] == 'member.add' || body['type'] == 'member.keys') &&
+          data is Map &&
+          data['user_id'] == userId &&
+          data['signing_pk'] is String &&
+          !named.contains(data['signing_pk'])) {
+        named.add(data['signing_pk'] as String);
+      }
+    }
+    return [for (final pk in named) hexToBytes(pk)];
+  }
+
   static Future<List<Uint8List>> resolveAuthorSigningKeys({
     required String ownerId,
     required String currentUserId,
@@ -431,98 +290,18 @@ class SyncService {
         throw const FormatException('public keys must be 32 bytes');
       }
 
-      final archives = remote['archived_keys'] ?? const [];
-      if (archives is! List || archives.length > 64) {
-        throw const FormatException('malformed archived key list');
-      }
-      final candidates = <_ArchivedKeyCandidate>[];
-      for (final archive in archives) {
-        if (archive is! Map<String, dynamic>) {
-          throw const FormatException('malformed archived key');
-        }
-        // Uncertified legacy archives are never trusted.
-        final successorHex = archive['successor_signing_pk'];
-        final certificateHex = archive['rotation_signature'];
-        if (successorHex is! String || certificateHex is! String) continue;
-        final archivedSigningPk = hexToBytes(archive['signing_pk'] as String);
-        final archivedEncryptionPk = hexToBytes(
-          archive['encryption_pk'] as String,
-        );
-        if (archivedSigningPk.length != 32 ||
-            archivedEncryptionPk.length != 32) {
-          throw const FormatException('archived public keys must be 32 bytes');
-        }
-        final archivedFingerprint = CryptoService().computeFingerprint(
-          archivedSigningPk,
-          archivedEncryptionPk,
-        );
-        if (archive['key_fingerprint'] != archivedFingerprint) {
-          throw const FormatException('archived key fingerprint mismatch');
-        }
-        final authorizationHex = archive['authorization_signature'];
-        if (authorizationHex != null && authorizationHex is! String) {
-          throw const FormatException('malformed archived key authorization');
-        }
-        candidates.add(
-          _ArchivedKeyCandidate(
-            signingPk: archivedSigningPk,
-            encryptionPk: archivedEncryptionPk,
-            successorSigningPk: hexToBytes(successorHex),
-            certificate: hexToBytes(certificateHex),
-            authorization:
-                authorizationHex is String && authorizationHex.isNotEmpty
-                ? hexToBytes(authorizationHex)
-                : null,
-          ),
-        );
-      }
       // Trust an archived key only through a rotation certificate signed by
-      // its successor (the current key or an already trusted archive), so
-      // the server cannot inject historical keys. The current key is the
-      // root; callers below reject the response if it is not trusted.
-      final trusted = <MapEntry<Uint8List, Uint8List>>[
-        MapEntry(signingPk, encryptionPk),
-      ];
-      var progress = true;
-      while (progress) {
-        progress = false;
-        for (final c in candidates) {
-          if (trusted.any((t) => _sameBytes(t.key, c.signingPk))) continue;
-          MapEntry<Uint8List, Uint8List>? successor;
-          for (final t in trusted) {
-            if (_sameBytes(t.key, c.successorSigningPk)) successor = t;
-          }
-          if (successor == null || c.certificate.length != 64) continue;
-          final message = keyRotationMessage(
-            ownerId,
-            c.signingPk,
-            c.encryptionPk,
-            successor.key,
-            successor.value,
-          );
-          final valid = CryptoService().verifyDetached(
-            signature: c.certificate,
-            message: message,
-            publicKey: successor.key,
-          );
-          if (!valid) continue;
-          // Review 688edcb V4: when the server kept the old key's own
-          // authorization of the rotation, it must verify as well.
-          final authorization = c.authorization;
-          if (authorization != null &&
-              (authorization.length != 64 ||
-                  !CryptoService().verifyDetached(
-                    signature: authorization,
-                    message: message,
-                    publicKey: c.signingPk,
-                  ))) {
-            continue;
-          }
-          trusted.add(MapEntry(c.signingPk, c.encryptionPk));
-          archivedSigningKeys.add(c.signingPk);
-          progress = true;
-        }
-      }
+      // its successor (core/src/keyring.rs). The current key is the root;
+      // callers below reject the response if it is not trusted.
+      archivedSigningKeys.addAll([
+        for (final (archived, _) in keyRing(
+          ownerId,
+          signingPk,
+          encryptionPk,
+          remote['archived_keys'],
+        ).skip(1))
+          archived,
+      ]);
     } catch (e) {
       throw SyncIntegrityException(
         'REJECT owner $ownerId — malformed public keys: $e',
@@ -639,24 +418,24 @@ class SyncService {
     return vouched().contains(entryKey);
   }
 
-  /// Must match server/app/auth.py:key_rotation_message.
+  /// The successor key's certificate over an archived key: the core's
+  /// message (docs/CORE_UNIFICATION.md U6c).
   static Uint8List keyRotationMessage(
     String userId,
     Uint8List oldSigningPk,
     Uint8List oldEncryptionPk,
     Uint8List newSigningPk,
     Uint8List newEncryptionPk,
-  ) {
-    final userIdBytes = CryptoService.idBytes26(userId);
-    return Uint8List.fromList([
-      ...utf8.encode('sezam-key-rotation-v1'),
-      ...userIdBytes,
-      ...oldSigningPk,
-      ...oldEncryptionPk,
-      ...newSigningPk,
-      ...newEncryptionPk,
-    ]);
-  }
+  ) => hexToBytes(
+    syncCore('key_rotation_message', {
+          'user_id': userId,
+          'old_signing_pk': bytesToHex(oldSigningPk),
+          'old_encryption_pk': bytesToHex(oldEncryptionPk),
+          'new_signing_pk': bytesToHex(newSigningPk),
+          'new_encryption_pk': bytesToHex(newEncryptionPk),
+        })
+        as String,
+  );
 
   static bool _sameBytes(Uint8List left, Uint8List right) {
     if (left.length != right.length) return false;
@@ -668,28 +447,76 @@ class SyncService {
   }
 
   /// keyVoucherKey of every version this phone holds as the server copy (it
-  /// verified them): a queued row's base, and the row itself only when
-  /// nothing is queued for it. A version this phone made and has not sent is
-  /// no server copy (R16-Z, desktop: _held_entries): a voucher of an unsent
-  /// tombstone let a retired key sign that version live.
-  static Set<String> heldVoucherKeys(List<Map<String, dynamic>> rows) => {
-    for (final row in rows) ...[
+  /// verified them): a row only when nothing is queued for it. A version this
+  /// phone made and has not sent is no server copy (R16-Z, desktop:
+  /// _held_entries): a voucher of an unsent tombstone let a retired key sign
+  /// that version live.
+  ///
+  /// R17-N1: an entry names the whole signed message and its signer, under
+  /// each key of the signer's ring ([ringOf]); a queued row's base is left
+  /// out, the phone does not keep that copy's other signed fields.
+  static Set<String> heldVoucherKeys(
+    List<Map<String, dynamic>> rows,
+    List<Uint8List> Function(String signerId) ringOf,
+  ) => {
+    for (final row in rows)
       if (row['queued'] != 1 &&
           row['payload_hash'] is String &&
-          row['version'] is int)
-        keyVoucherKey(
-          row['id'] as String,
-          row['version'] as int,
-          row['payload_hash'] as String,
-        ),
-      if (row['base_hash'] is String && row['base_version'] is int)
-        keyVoucherKey(
-          row['id'] as String,
-          row['base_version'] as int,
-          row['base_hash'] as String,
-        ),
-    ],
+          row['version'] is int &&
+          _signerOf(row) != null)
+        for (final key in ringOf(_signerOf(row)!))
+          if (keyVoucherObjectEntry(
+                id: row['id'] as String,
+                objectType: '${row['object_type']}',
+                parentRef: row['parent_ref'] as String?,
+                targetUserId: row['target_user_id'] as String?,
+                isDeleted: (row['is_deleted'] as int?) ?? 0,
+                version: row['version'] as int,
+                payloadHash: row['payload_hash'] as String,
+                signerId: _signerOf(row)!,
+                signingPk: key,
+              )
+              case final entry?)
+            keyVoucherKey(entry.$1, entry.$2, entry.$3),
   };
+
+  /// The account whose signature a held row carried (write_authority.dart).
+  static String? _signerOf(Map<String, dynamic> row) =>
+      (row['signer_id'] ?? row['owner_id']) as String?;
+
+  /// [heldVoucherKeys] with the key ring of every signer the rows name, and
+  /// the key this phone pinned for it (what verified the rows it holds, also
+  /// while a rotation of that signer waits to be confirmed here).
+  Future<Set<String>> _heldVoucherKeysOfAll(
+    List<Map<String, dynamic>> rows,
+    String currentUserId,
+    Uint8List signingPk,
+  ) async {
+    final rings = <String, List<Uint8List>>{};
+    for (final signer in {for (final row in rows) _signerOf(row)}) {
+      if (signer == null) continue;
+      final ring = rings[signer] = <Uint8List>[
+        if (signer == currentUserId) signingPk,
+      ];
+      final pinned = await _db.getKnownKey(signer);
+      if (pinned?['signing_pk'] case final Uint8List key) ring.add(key);
+      try {
+        ring.addAll(
+          await resolveAuthorSigningKeys(
+            ownerId: signer,
+            currentUserId: currentUserId,
+            currentUserSigningPk: signingPk,
+            loadKnownKey: _db.getKnownKey,
+            fetchPublicKeys: _fetchPublicKeys,
+            saveKnownKey: _db.upsertKnownKey,
+          ),
+        );
+      } on Exception {
+        continue; // the pinned key only
+      }
+    }
+    return heldVoucherKeys(rows, (signer) => rings[signer] ?? const []);
+  }
 
   /// R16-M4: the desktop's legacy_post_allowed (sync_vouchers.py), checked
   /// against tests/vectors/key_voucher_post.json on both.
@@ -745,17 +572,33 @@ class SyncService {
 
   /// The voucher lists of [userId]'s current key (goal #443); a server from
   /// before them has none, which vouches for nothing.
-  Future<Object?> _fetchKeyVoucherLists(String userId) async {
-    final response = await _http.get(
-      Uri.parse(
-        '$_serverUrl/api/users/${Uri.encodeComponent(userId)}/key-vouchers',
-      ),
-      headers: _authHeaders(),
-    );
-    if (response.statusCode == 404) return const [];
-    _checkResponse(response, 'fetchKeyVouchers');
-    return (jsonDecode(response.body) as Map<String, dynamic>)['lists'];
+  /// R17-N10: the server pages them; `next` is '' after the last page (at
+  /// most [keyVoucherMaxPages], src/sezam/key_vouchers.py MAX_PAGES).
+  @visibleForTesting
+  Future<Object?> fetchKeyVoucherLists(String userId) async {
+    final lists = <Object?>[];
+    var after = '';
+    for (var page = 0; page < keyVoucherMaxPages; page++) {
+      final query = after.isEmpty ? '' : '?after=${Uri.encodeComponent(after)}';
+      final response = await _http.get(
+        Uri.parse(
+          '$_serverUrl/api/users/${Uri.encodeComponent(userId)}/key-vouchers$query',
+        ),
+        headers: _authHeaders(),
+      );
+      if (response.statusCode == 404) return const [];
+      _checkResponse(response, 'fetchKeyVouchers');
+      final body = jsonDecode(response.body) as Map<String, dynamic>;
+      final served = body['lists'];
+      if (served is! List) return served;
+      lists.addAll(served);
+      after = body['next'] is String ? body['next'] as String : '';
+      if (after.isEmpty) break;
+    }
+    return lists;
   }
+
+  static const keyVoucherMaxPages = 64;
 
   /// The keys of this account and its team the phone last posted its list
   /// under, and every retired key it has seen (as the desktop's
@@ -798,7 +641,11 @@ class SyncService {
     );
     final checked = await _db.getSetting(keyVouchersCheckedSetting);
     if (checked == fingerprint) return;
-    final held = heldVoucherKeys(await _db.getAllObjects());
+    final held = await _heldVoucherKeysOfAll(
+      await _db.getAllObjects(),
+      userId,
+      signingPk,
+    );
     final serverOwn = held.isEmpty
         ? null
         : (await _fetchPublicKeys(userId))['signing_pk'];
@@ -815,7 +662,7 @@ class SyncService {
     final own = vouchedEntries(
       userId,
       signingPk,
-      await _fetchKeyVoucherLists(userId),
+      await fetchKeyVoucherLists(userId),
     );
     final entries = <List<Object>>[];
     for (final key in legacyVoucherEntries(held, own)) {
@@ -851,6 +698,12 @@ class SyncService {
         }),
       );
       if (response.statusCode == 404) return; // a server from before #443
+      // R17-N10: the key holds as many lists as the server keeps; what this
+      // phone holds it vouches for itself.
+      if (response.statusCode == 413 &&
+          _errorCode(response) == 'key_vouchers_full') {
+        return;
+      }
       _checkResponse(response, 'postKeyVouchers');
     }
     await _db.setSetting(keyVouchersCheckedSetting, fingerprint);
@@ -929,11 +782,12 @@ class SyncService {
     if (verifyResp.statusCode == 409 &&
         verifyResp.body.contains('Identity key rotated')) {
       // Review 526419e N8: a renamed account is taken over under its current
-      // name, not the old one another account holds now.
+      // name, not the old one another account holds now. R17-L: the name
+      // is unsigned, only a candidate the takeover tries.
       final currentName = _rotatedAccountName(verifyResp.body);
       if (currentName != null && currentName != username) {
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(usernamePrefKey, currentName);
+        await prefs.setString(rotatedUsernamePrefKey, currentName);
       }
       throw const KeyEpochStaleException();
     }
@@ -1407,6 +1261,8 @@ class SyncService {
     Object? teamLog,
     Uint8List? kek,
     String? userId,
+    // R17-N1: the formula [stateHash] was made with (null: legacy).
+    int? stateV = stateHashVersion,
   }) {
     kek ??= _vault.currentKek;
     if (kek == null) throw StateError('Vault must be unlocked');
@@ -1415,6 +1271,7 @@ class SyncService {
         jsonEncode({
           'last_sync_seq': seq,
           'state_hash': stateHash,
+          'state_v': ?stateV,
           'timestamp': DateTime.now().millisecondsSinceEpoch,
           'commit_token': ?commitToken,
           if (commitTokenSeq != null && commitTokenSeq != seq)
@@ -1607,12 +1464,13 @@ class SyncService {
     return data;
   });
 
-  /// Org recovery state (public): whether this account set it up.
+  /// Org recovery state: whether this account set it up (signed in: the
+  /// server tells who set it up only to a session).
   Future<Map<String, dynamic>> orgRecoveryStatus() async {
     _ensureConfigured();
     final response = await _http.get(
       Uri.parse('$_serverUrl/api/org-recovery/status'),
-      headers: _headers(),
+      headers: _authHeaders(),
     );
     _checkResponse(response, 'org recovery status');
     return jsonDecode(response.body) as Map<String, dynamic>;
@@ -1678,12 +1536,7 @@ class SyncService {
         final stateHash = await _computeStateHash(
           replacements: [
             for (final row in changed)
-              if (isServerConfirmedRow(row))
-                {
-                  'id': row['id'],
-                  'version': row['version'],
-                  'payload': row['payload'],
-                },
+              if (isServerConfirmedRow(row)) stateObject(row),
           ],
         );
         checkpointKey = _checkpointKey(checkpointUserId);
@@ -1710,31 +1563,35 @@ class SyncService {
   Future<String> _computeStateHash({
     List<Map<String, dynamic>> replacements = const [],
     bool replaceAll = false,
+    bool legacy = false,
   }) async {
     final objects = <String, Map<String, dynamic>>{};
     if (!replaceAll) {
       for (final row in await _db.getAllObjects()) {
         if (!isServerConfirmedRow(row)) continue;
-        objects[row['id'] as String] = {
-          'id': row['id'] as String,
-          'version': row['version'] as int,
-          'payload': Uint8List.fromList(row['payload'] as List<int>),
-        };
+        objects[row['id'] as String] = stateObject(row);
       }
       for (final conflict in await _db.getSyncConflicts()) {
+        // The server copy's signed fields (server_row; none kept before it).
+        final raw = conflict['server_row'];
+        final server = raw is String
+            ? jsonDecode(raw) as Map<String, dynamic>
+            : const <String, dynamic>{};
         objects[conflict['object_id'] as String] = {
           'id': conflict['object_id'] as String,
           'version': conflict['server_version'] as int,
           'payload': Uint8List.fromList(
             conflict['server_payload'] as List<int>,
           ),
+          'parent_ref': server['parent_ref'],
+          'is_deleted': server['is_deleted'],
         };
       }
     }
     for (final replacement in replacements) {
       objects[replacement['id'] as String] = replacement;
     }
-    return computeStateHash(objects.values, _crypto);
+    return computeStateHash(objects.values, _crypto, legacy: legacy);
   }
 
   /// The keypair this phone stores is the one the server holds now
@@ -1772,59 +1629,6 @@ class SyncService {
     } catch (_) {
       return false;
     }
-  }
-
-  /// Review 7c10379 H9: taking a password over re-wraps this user's keys in
-  /// place (planLocalDekRekey); a confirmed row keeps the signature of its
-  /// old wrap. A full resync after a server restore then dropped the key and
-  /// kept its folder, which nobody could read. Only this account's KEK makes
-  /// a wrap that KEK opens, so such a key is this user's like a signed row.
-  bool _ownRewrappedKey(Map<String, dynamic> row) {
-    final kek = _vault.currentKek;
-    if (row['object_type'] != 'dek' ||
-        kek == null ||
-        _vault.signingSecretKey == null) {
-      return false;
-    }
-    try {
-      _crypto.zeroize(
-        _crypto.unwrapDEK(
-          Uint8List.fromList(row['payload'] as List<int>),
-          kek,
-          row['id'] as String,
-          version: row['version'] as int,
-        ),
-      );
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// [row] signed with this account's key over its current payload, as the
-  /// server takes it on the next push.
-  Map<String, dynamic> _signedForPush(
-    Map<String, dynamic> row,
-    Uint8List signingPk,
-  ) {
-    if (_signedByMe(row, signingPk)) return row;
-    final payloadHash = _crypto.sha256Hex(
-      Uint8List.fromList(row['payload'] as List<int>),
-    );
-    return {
-      ...row,
-      'payload_hash': payloadHash,
-      'client_signature': _crypto.signSyncObject(
-        id: row['id'] as String,
-        objectType: row['object_type'] as String,
-        parentRef: row['parent_ref'] as String?,
-        targetUserId: row['target_user_id'] as String?,
-        isDeleted: row['is_deleted'] as int? ?? 0,
-        version: row['version'] as int,
-        payloadHashHex: payloadHash,
-        signingSecretKey: _vault.signingSecretKey!,
-      ),
-    };
   }
 
   Future<int> getDirtyObjectCount() async =>
@@ -1878,24 +1682,18 @@ class SyncService {
     }
     _ensureAuthenticated();
     final dirtyCount = await getDirtyObjectCount();
+    if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
     final export = await _exportDirtyObjects();
     final pullResult = await _pull(fullResync: true);
     await _db.deleteSetting(serverRollbackSetting);
     await _db.deleteSetting(forgottenLogResyncSetting);
-    var reapplied = UnsentReapplyResult.empty;
-    if (_vault.isUnlocked) {
-      await _vault.reloadData();
-      // The resync replaced the unsent changes; put them back on top of
-      // the server copy (lockout review M4). The export file stays.
-      if (export != null) {
-        reapplied = await _vault.reapplyUnsentChanges(export.objects);
-      }
-    }
+    // RC1 rule (b): the server's state wins; the unsent changes stay only in
+    // the export file (Settings can apply them again by hand).
+    if (_vault.isUnlocked) await _vault.reloadData();
     return FullResyncResult(
       pull: pullResult,
       dirtyCount: dirtyCount,
       dirtyExportPath: export?.path,
-      reapplied: reapplied,
     );
   }
 
@@ -2088,7 +1886,8 @@ class SyncService {
     final authorKeys = <String, List<Uint8List>>{};
     final vouchedBySigner = <String, Set<String>>{};
     final listsByPoster = <String, Set<String>>{};
-    Set<String>? held;
+    List<Map<String, dynamic>>? heldRows;
+    bool? voucherLogTrusted;
     final verified = <Map<String, dynamic>>[];
     final stateReplacements = <Map<String, dynamic>>[];
     // Review 8595ec1 (R10-C): what the log refused for want of write access
@@ -2113,11 +1912,30 @@ class SyncService {
               if (!inBatch.contains(obj['id'])) obj,
           ];
     final revivedIds = {for (final obj in revived) obj['id'] as String};
+    // #517, as the desktop's RETIRED_KEY_HELD_META (f8e2297): what a key the
+    // log retired signed waits, never applied, and is judged again on every
+    // pull (a delta pull does not send it again); a full resync holds only
+    // what the server still serves (a lie it no longer serves goes).
+    final heldBefore = fullResync
+        ? const <Map<String, dynamic>>[]
+        : [
+            for (final obj
+                in (jsonDecode(
+                          await _db.getSetting(retiredKeyHeldSetting) ?? '{}',
+                        )
+                        as Map)
+                    .values)
+              if (!inBatch.contains((obj as Map)['id']) &&
+                  !revivedIds.contains(obj['id']))
+                Map<String, dynamic>.from(obj),
+          ];
+    final heldForRetiredKey = <String, Map<String, dynamic>>{};
 
     // Verify the complete response before mutating local state. Any malformed,
     // unsigned, unknown-key, payload-hash-mismatched or forged object aborts the
     // whole pull, preserving both checkpoint and sequence.
-    for (final obj in [...revived, ...objects]) {
+    final judged = [...revived, ...heldBefore, ...objects];
+    for (final obj in judged) {
       try {
         final pullObj = PullObject.fromJson(obj as Map<String, dynamic>);
         late Uint8List payloadBytes;
@@ -2162,13 +1980,27 @@ class SyncService {
               listsByPoster['$poster:${bytesToHex(key)}'] ??= vouchedEntries(
                 poster,
                 key,
-                await _fetchKeyVoucherLists(poster),
+                await fetchKeyVoucherLists(poster),
               );
           final out = {
             ...await listsOf(signerId, authorPks.first),
             ...await listsOf(currentUserId, signingPk),
           };
-          final team = teamLog?.team;
+          // Review c02cc47 R17-L: admins only of a log this phone trusts
+          // (§7), as the desktop's; an unconfirmed founder's log names
+          // whatever admins the server chose.
+          voucherLogTrusted ??=
+              teamLog != null &&
+              localTeamLogTrusted(
+                teamLog,
+                await readConfirmedTeamGenesis(currentUserId),
+                currentUserId,
+                bytesToHex(signingPk),
+                _vault.encryptionPublicKey == null
+                    ? null
+                    : bytesToHex(_vault.encryptionPublicKey!),
+              );
+          final team = voucherLogTrusted ? teamLog?.team : null;
           for (final MapEntry(key: adminId, value: member)
               in team?.members.entries ?? <MapEntry<String, TeamMember>>[]) {
             if (TeamLog.isAdmin(team!, adminId) &&
@@ -2176,16 +2008,35 @@ class SyncService {
               out.addAll(await listsOf(adminId, hexToBytes(member.signingPk)));
             }
           }
-          held ??= heldVoucherKeys(await _db.getAllObjects());
-          vouchedBySigner[signerId] = out..addAll(held);
+          heldRows ??= await _db.getAllObjects();
+          vouchedBySigner[signerId] = out
+            ..addAll(
+              heldVoucherKeys([
+                for (final row in heldRows)
+                  if (_signerOf(row) == signerId) row,
+              ], (_) => authorPks),
+            );
         }
-        final entryKey = keyVoucherKey(
-          pullObj.id,
-          pullObj.version,
-          pullObj.payloadHash,
-        );
+        // R17-N1: the entry names the whole signed message, signer and key.
+        String entryKey(Uint8List key) {
+          final entry = keyVoucherObjectEntry(
+            id: pullObj.id,
+            objectType: pullObj.objectType,
+            parentRef: pullObj.parentRef,
+            targetUserId: pullObj.targetUserId,
+            isDeleted: pullObj.isDeleted,
+            version: pullObj.version,
+            payloadHash: pullObj.payloadHash,
+            signerId: signerId,
+            signingPk: key,
+          );
+          return entry == null
+              ? ''
+              : keyVoucherKey(entry.$1, entry.$2, entry.$3);
+        }
 
         bool sigValid;
+        var retiredSigned = false;
         try {
           final signature = hexToBytes(sigHex);
           final message = _crypto.buildSyncSignatureData(
@@ -2203,7 +2054,7 @@ class SyncService {
                   authorPk,
                   authorPks,
                   () => vouchedBySigner[signerId] ?? const <String>{},
-                  entryKey,
+                  entryKey(authorPk),
                 ) &&
                 (!_sameBytes(authorPks.first, authorPk) ||
                     !TeamLog.signingKeyRetired(
@@ -2217,10 +2068,28 @@ class SyncService {
                   publicKey: authorPk,
                 ),
           );
+          retiredSigned =
+              !sigValid &&
+              _signedByALogRetiredKey(
+                teamLog?.team,
+                signerId,
+                signature,
+                message,
+              );
         } catch (e) {
           sigValid = false;
         }
         if (!sigValid) {
+          // #517, as the desktop's pull (f8e2297): what verifies only under
+          // a signing key the log named for its signer and has retired (a
+          // server restored behind that account's key change, or a forgery
+          // under a leaked retired key) waits; the rest comes in.
+          if (retiredSigned && !revivedIds.contains(pullObj.id)) {
+            heldForRetiredKey[pullObj.id] = Map<String, dynamic>.from(
+              obj as Map,
+            );
+            continue;
+          }
           throw SyncIntegrityException(
             'REJECT object ${pullObj.id} — invalid Ed25519 signature',
           );
@@ -2231,6 +2100,8 @@ class SyncService {
           'id': pullObj.id,
           'version': pullObj.version,
           'payload': payloadBytes,
+          'parent_ref': pullObj.parentRef,
+          'is_deleted': pullObj.isDeleted,
         });
       } on SyncIntegrityException {
         // A kept copy that no longer verifies (its key retired since) is
@@ -2239,6 +2110,24 @@ class SyncService {
         if (!revivedIds.remove(id)) rethrow;
         noWriteAccess.remove(id);
       }
+    }
+    final heldIds = {...heldForRetiredKey.keys};
+    if (heldForRetiredKey.isNotEmpty) {
+      final rows = {
+        for (final row in await _db.getAllObjects()) row['id'] as String: row,
+      };
+      // The copy this phone holds at that version (or later) stays; a
+      // retired key signing it again is nothing to wait for.
+      heldForRetiredKey.removeWhere(
+        (id, obj) =>
+            rows[id] != null &&
+            (rows[id]!['version'] as int) >= (obj['version'] as int? ?? 0),
+      );
+      _holdAuditChildren(verified, heldForRetiredKey, {
+        for (final obj in judged) (obj as Map)['id'] as String: obj,
+      });
+      heldIds.addAll(heldForRetiredKey.keys);
+      stateReplacements.removeWhere((r) => heldIds.contains(r['id']));
     }
 
     final candidateAudits = <String, Map<String, Object>>{};
@@ -2255,14 +2144,10 @@ class SyncService {
     for (final item in verified) {
       final pullObj = item['object'] as PullObject;
       if (pullObj.objectType == 'audit') {
-        if (pullObj.isDeleted != 0) {
-          throw SyncIntegrityException(
-            'REJECT audit ${pullObj.id} — audit records are append-only',
-          );
-        }
         candidateAudits[pullObj.id] = {
           'payload': item['payload'] as Uint8List,
           'version': pullObj.version,
+          'is_deleted': pullObj.isDeleted != 0,
         };
       }
     }
@@ -2273,19 +2158,54 @@ class SyncService {
         entry.key,
         entry.value['payload']! as Uint8List,
         entry.value['version']! as int,
+        isDeleted: entry.value['is_deleted'] == true,
       );
-      final actorPks =
-          authorKeys[record.actorId] ??
-          await resolveAuthorSigningKeys(
+      var actorPks = authorKeys[record.actorId];
+      if (actorPks == null) {
+        var unavailable = false;
+        try {
+          actorPks = await resolveAuthorSigningKeys(
             ownerId: record.actorId,
             currentUserId: currentUserId,
             currentUserSigningPk: signingPk,
             loadKnownKey: _db.getKnownKey,
-            fetchPublicKeys: _fetchPublicKeys,
+            fetchPublicKeys: (userId) async {
+              try {
+                return await _fetchPublicKeys(userId);
+              } catch (_) {
+                unavailable = true;
+                rethrow;
+              }
+            },
             saveKnownKey: _db.upsertKnownKey,
           );
-      authorKeys[record.actorId] = actorPks;
-      final canonical = buildAuditCanonical(record, _crypto);
+        } on SyncIntegrityException {
+          // R19 (manual stateful-deep 46855934415, SecondAdminMachine@48):
+          // after a reseed the emptied server has no account for a member
+          // until its own 'sezam server rejoin', and the reseed sent back
+          // the audit record of a re-key that member made as admin. The
+          // keys the trusted log names for it, as the desktop's
+          // _log_member_key_ring and the web's webLogMemberSigningPks.
+          voucherLogTrusted ??=
+              teamLog != null &&
+              localTeamLogTrusted(
+                teamLog,
+                await readConfirmedTeamGenesis(currentUserId),
+                currentUserId,
+                bytesToHex(signingPk),
+                _vault.encryptionPublicKey == null
+                    ? null
+                    : bytesToHex(_vault.encryptionPublicKey!),
+              );
+          final logged = unavailable && voucherLogTrusted
+              ? logMemberSigningKeys(teamLog!, record.actorId)
+              : const <Uint8List>[];
+          if (logged.isEmpty) rethrow;
+          actorPks = logged;
+        }
+        authorKeys[record.actorId] = actorPks;
+      }
+      final canonical = buildAuditCanonical(record);
       if (!actorPks.any(
         (actorPk) => _crypto.verifyDetached(
           signature: record.signature,
@@ -2301,54 +2221,24 @@ class SyncService {
     }
     validateAuditDag(auditRecords);
 
-    // Review d615826 H6: a full resync is how the phone recovers from a
-    // server that went back; checking the old checkpoint here refused it
-    // every time. It keeps what the restored server lost instead.
-    // The last commit seen, not a cursor moved up to the GC floor.
-    final previousSeq = checkpoint == null ? null : _commitTokenSeq(checkpoint);
-    var kept = const <Map<String, dynamic>>[];
-    // The server copy a kept row is sent on top of (S1: version and hash).
-    final serverHashes = <String, String>{};
-    final serverVersions = <String, int>{};
-    if (fullResync) {
-      for (final item in verified) {
-        final obj = item['object'] as PullObject;
-        serverVersions[obj.id] = obj.version;
-        serverHashes[obj.id] = obj.payloadHash;
-      }
-      final gcFloor = data['gc_floor_seq'];
-      // Review a159e97: after an identity rotation this user's confirmed rows
-      // carry the previous key's signature. Its archive is trusted only
-      // through a rotation certificate chained to the current key, so the
-      // server cannot add one; a row stored here passed its pull check.
-      final ownKeys = await resolveAuthorSigningKeys(
-        ownerId: currentUserId,
-        currentUserId: currentUserId,
-        currentUserSigningPk: signingPk,
-        loadKnownKey: _db.getKnownKey,
-        fetchPublicKeys: _fetchPublicKeys,
-        saveKnownKey: _db.upsertKnownKey,
-      );
-      kept = rowsTheServerLost(
-        await _db.getAllObjects(),
-        serverVersions,
-        gcFloor: gcFloor is int ? gcFloor : 0,
-        rolledBack:
-            previousSeq != null && maxSeq < previousSeq || gate != 'apply',
-        ownSigned: (row) =>
-            ownKeys.any((pk) => _signedByMe(row, pk)) || _ownRewrappedKey(row),
-      );
-      final keptIds = {for (final row in kept) row['id'] as String};
-      verified.removeWhere(
-        (item) => keptIds.contains((item['object'] as PullObject).id),
-      );
-      stateReplacements.removeWhere((r) => keptIds.contains(r['id']));
-    }
+    // RC1 rule (b), operator 2026-12-03: a full resync takes the server's
+    // state; nothing the server lost is kept or sent again (the unsent rows
+    // are in the export file).
 
     // TL5 (§4.3.4, §6): follow the server's team log, then let it decide
     // what lands in a team folder. A change it refuses is not applied; the
     // copy this phone held stays (a full resync keeps it too).
     final heldBack = <Map<String, dynamic>>[];
+    if (fullResync && heldIds.isNotEmpty) {
+      // The copy this phone held of what waits stays as it is (the
+      // desktop's full resync keeps its row).
+      for (final row in await _db.getAllObjects()) {
+        if (heldIds.contains(row['id'])) {
+          heldBack.add(Map<String, dynamic>.from(row));
+          stateReplacements.add(stateObject(row));
+        }
+      }
+    }
     final refusalReasons = <String, String>{};
     if (teamLog != null) {
       final held = {
@@ -2382,7 +2272,10 @@ class SyncService {
       for (final item in verified) {
         final pullObj = item['object'] as PullObject;
         noWriteAccess.remove(pullObj.id); // this copy decides now
-        if (refusalReasons[pullObj.id] == teamLogNoWriteAccess &&
+        if (const {
+              teamLogNoWriteAccess,
+              teamLogUnknownKey,
+            }.contains(refusalReasons[pullObj.id]) &&
             pullObj.isDeleted == 0) {
           noWriteAccess[pullObj.id] = served[pullObj.id];
         }
@@ -2396,17 +2289,13 @@ class SyncService {
           for (final id in refused)
             if (held[id] != null) held[id]!,
         ]) {
-          final id = row['id'] as String;
           heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add({
-            'id': id,
-            'version': row['version'],
-            'payload': row['payload'],
-          });
+          stateReplacements.add(stateObject(row));
         }
       }
     }
 
+    final equivocations = <String>[];
     if (!fullResync) {
       // Review c78fd19: an older copy (or another one of the version held)
       // does not replace the server copy this phone holds.
@@ -2414,17 +2303,27 @@ class SyncService {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
       };
       final floor = data['gc_floor_seq'];
-      final stale = {
+      final decisions = {
         for (final item in verified)
-          if (pulledIsStale(
+          (item['object'] as PullObject).id: heldDecision(
             held[(item['object'] as PullObject).id],
             objectType: (item['object'] as PullObject).objectType,
             version: (item['object'] as PullObject).version,
             hash: (item['object'] as PullObject).payloadHash,
             gcFloor: floor is int ? floor : 0,
-          ))
-            (item['object'] as PullObject).id,
+            parentRef: (item['object'] as PullObject).parentRef,
+            targetUserId: (item['object'] as PullObject).targetUserId,
+            isDeleted: (item['object'] as PullObject).isDeleted == 1,
+          ),
       };
+      final stale = {
+        for (final e in decisions.entries)
+          if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
+      };
+      equivocations.addAll([
+        for (final e in decisions.entries)
+          if (e.value == 'equivocation') e.key,
+      ]);
       verified.removeWhere(
         (item) => stale.contains((item['object'] as PullObject).id),
       );
@@ -2449,7 +2348,14 @@ class SyncService {
                 'stored': {'seq': previousSeq, 'state_hash': previousHash},
                 'candidate': {
                   'max_commit_seq': maxSeq,
-                  'state_hash': candidateStateHash,
+                  // R17-N1: a checkpoint from before is compared by its
+                  // own formula.
+                  'state_hash': checkpoint['state_v'] == stateHashVersion
+                      ? candidateStateHash
+                      : await _computeStateHash(
+                          replacements: stateReplacements,
+                          legacy: true,
+                        ),
                   'served': servedNow || revivedIds.isEmpty,
                 },
               })
@@ -2488,17 +2394,6 @@ class SyncService {
       });
     }
     rowsToApply.addAll(heldBack);
-    // Sent again with the next push; unconfirmed, so outside the checkpoint.
-    for (final row in kept) {
-      final id = row['id'] as String;
-      rowsToApply.add({
-        ..._signedForPush(row, signingPk),
-        'queued': 1,
-        'commit_seq': null,
-        'base_version': serverVersions[id],
-        'base_hash': serverHashes[id],
-      });
-    }
 
     // data is the last page here: its max_token is the token of maxSeq.
     final maxToken = data['max_token'];
@@ -2574,6 +2469,14 @@ class SyncService {
         jsonEncode(noWriteAccess),
       );
     }
+    if (heldForRetiredKey.isEmpty) {
+      await _db.deleteSetting(retiredKeyHeldSetting);
+    } else {
+      await _db.setSetting(
+        retiredKeyHeldSetting,
+        jsonEncode(heldForRetiredKey),
+      );
+    }
     if (adoptKeyEpoch) {
       await _db.setSetting('key_epoch', serverKeyEpoch.toString());
     }
@@ -2591,19 +2494,89 @@ class SyncService {
     }
     await _rememberRetiredKeysSeen(authorKeys);
 
+    if (equivocations.isNotEmpty) {
+      debugPrint(equivocationWarning(equivocations));
+    }
     return PullResult(
       newObjects: verified.length - conflicts.length,
       maxCommitSeq: maxSeq,
       conflicts: conflicts,
+      equivocations: equivocations,
+      heldForRetiredKey: {
+        for (final MapEntry(key: id, value: obj) in heldForRetiredKey.entries)
+          id: (obj['signature_user_id'] ?? obj['owner_id'] ?? '') as String,
+      },
     );
+  }
+
+  /// obj, signer: whether the signature verifies under a signing key the
+  /// log [team] named for [signerId] and has retired (#517, the desktop's
+  /// log_retired_signing_keys).
+  bool _signedByALogRetiredKey(
+    TeamState? team,
+    String signerId,
+    Uint8List signature,
+    Uint8List message,
+  ) {
+    if (team == null) return false;
+    for (final MapEntry(key: pkHex, value: owner) in team.seenKeys.entries) {
+      if (owner != signerId ||
+          !TeamLog.signingKeyRetired(team, signerId, pkHex)) {
+        continue;
+      }
+      // A key of the log that is no signing key verifies nothing (false);
+      // what throws aborts the caller's check as an invalid signature.
+      if (_crypto.verifyDetached(
+        signature: signature,
+        message: message,
+        publicKey: hexToBytes(pkHex),
+      )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// #517: an audit record whose parent waits waits with it (the audit DAG
+  /// refuses a record without its parents), as the desktop's
+  /// _hold_audit_children.
+  void _holdAuditChildren(
+    List<Map<String, dynamic>> verified,
+    Map<String, Map<String, dynamic>> held,
+    Map<String, dynamic> served,
+  ) {
+    var moved = true;
+    while (moved) {
+      moved = false;
+      for (final item in [...verified]) {
+        final pullObj = item['object'] as PullObject;
+        if (pullObj.objectType != 'audit' || pullObj.isDeleted != 0) continue;
+        final record = parseCanonicalAuditRecord(
+          pullObj.id,
+          item['payload'] as Uint8List,
+          pullObj.version,
+        );
+        if (record.parentIds.any(held.containsKey)) {
+          held[pullObj.id] = Map<String, dynamic>.from(
+            served[pullObj.id] as Map,
+          );
+          verified.remove(item);
+          moved = true;
+        }
+      }
+    }
   }
 
   /// The organisation's log at the pull's [head] (TL5, §6); a log that does
   /// not continue what this phone saw ([checkpoint]'s pin) aborts the pull.
+  /// [judgeOnly] (review c02cc47 R17-L): the judgment without a write, as if
+  /// the server refused a restore and a re-send of lost changes; nothing is
+  /// posted to the log and nothing withdrawn here.
   Future<LocalTeamLog?> _syncTeamLog(
     Object? head,
-    Map<String, dynamic>? checkpoint,
-  ) async {
+    Map<String, dynamic>? checkpoint, {
+    bool judgeOnly = false,
+  }) async {
     // INV-7: conflicting pins are forgotten together, never followed; a
     // damaged copy (local_damaged) is fetched again below under its pins.
     final refused = _vault.teamLogRefusal;
@@ -2613,7 +2586,7 @@ class SyncService {
     try {
       return await syncTeamLog(
         log: TeamLog(_vault.verifyEd25519),
-        head: head is Map<String, dynamic> ? head : null,
+        head: head, // R17-R9s T4: no longer "no log" when it is no map
         local: _vault.teamLog,
         pin: checkpoint?['team_log'] as Map<String, dynamic>?,
         confirmedGenesis: await readConfirmedTeamGenesis(_vault.userId!),
@@ -2643,6 +2616,7 @@ class SyncService {
         },
         // R9-E: put back what a server restored from a backup lost.
         restore: (records) async {
+          if (judgeOnly) throw StateError('judged: no restore'); // as refused
           final response = await _http.post(
             Uri.parse('$_serverUrl/api/team-log/restore'),
             headers: _authHeaders(),
@@ -2654,10 +2628,11 @@ class SyncService {
           return (jsonDecode(response.body) as Map<String, dynamic>)['head']
               as Map<String, dynamic>?;
         },
-        remake: _teamLogRemake(),
+        // Judged: a fork with lost changes stays a mismatch (never a forget).
+        remake: judgeOnly ? null : _teamLogRemake(),
         withdrawn: await _teamLogWithdrawn(),
         // Capability finding 505: what a fork it follows left behind.
-        withdraw: _withdrawTeamRecords,
+        withdraw: judgeOnly ? (_) async {} : _withdrawTeamRecords,
       );
     } on TeamLogMismatch catch (e) {
       throw SyncIntegrityException('$e', teamLog: e);
@@ -2668,11 +2643,22 @@ class SyncService {
   /// lost go out again, signed with the account's key, when the phone
   /// follows the fork (on 18c300f it waited for them for good).
   TeamLogRemake? _teamLogRemake() {
-    final secret = _vault.signingSecretKey;
-    if (secret == null) return null;
+    if (_vault.signingSecretKey == null) return null;
+    // R17-N9: lock() zeroes the key in place; a remake signed with the live
+    // reference after a lock signed with zeros. The key is read at each
+    // signature, under the lock generation the pull started with.
+    final generation = _vault.lockGeneration;
     return TeamLogRemake(
-      sign: (body) =>
-          TeamLog.signRecord(body, (m) => _crypto.signChallenge(m, secret)),
+      sign: (body) {
+        final secret = _vault.signingSecretKey;
+        if (secret == null || _vault.lockGeneration != generation) {
+          throw const VaultLockedMeanwhile();
+        }
+        return TeamLog.signRecord(
+          body,
+          (m) => _crypto.signChallenge(m, secret),
+        );
+      },
       append: (records) async {
         final response = await _http.post(
           Uri.parse('$_serverUrl/api/team-log'),
@@ -2685,7 +2671,12 @@ class SyncService {
           // (desktop: _note_not_taken). The phone still holds the changes.
           return RemakeOutcome.moved;
         }
-        if (response.statusCode >= 400 && response.statusCode < 500) {
+        // R17-N9: only the log's own refusal (400 team_log_refused, as the
+        // desktop's _refusal_from_server) sets them aside. Any other answer
+        // (401, 429, 5xx) throws: the phone keeps them and makes them again
+        // at the next pull; a 401 signs in again (sync).
+        if (response.statusCode == 400 &&
+            _errorCode(response) == 'team_log_refused') {
           // Taken by none: a server that keeps them is not followed (R16-H1).
           await _withdrawTeamRecords([
             for (final r in records) TeamLog.recordHash(r),
@@ -2722,6 +2713,20 @@ class SyncService {
   static const teamLogSetAsideSetting = 'team_log_set_aside';
   static const teamLogWithdrawnSetting = 'team_log_withdrawn';
 
+  @visibleForTesting
+  TeamLogRemake? teamLogRemakeForTest() => _teamLogRemake();
+
+  /// R17-N9: this account's team changes the log or the server no longer
+  /// took (type, data, reason); settings show them (nothing read them).
+  Future<List<Map<String, dynamic>>> teamChangesSetAside() async {
+    final stored = await _db.getSetting(teamLogSetAsideSetting);
+    if (stored == null) return const [];
+    return [
+      for (final item in jsonDecode(stored) as List)
+        Map<String, dynamic>.from(item as Map),
+    ];
+  }
+
   /// Hashes of the records this phone sent and the server did not take, and
   /// of this account's records a fork it followed went on without.
   Future<Set<String>> _teamLogWithdrawn() async {
@@ -2750,9 +2755,18 @@ class SyncService {
   /// Why this phone refuses the server's team log now (the pull's own
   /// judgment), or null: it follows it. INV-8: forgetting the pin asks this;
   /// INV-7: settings offer the forget only where [TeamLogMismatch.offersForget].
-  Future<TeamLogMismatch?> teamLogRefusal() => _exclusive(_teamLogRefusal);
+  /// Review c02cc47 R17-L: opening Settings only asks; it writes nothing.
+  Future<TeamLogMismatch?> teamLogRefusal() =>
+      _exclusive(() => _teamLogRefusal(judgeOnly: true));
 
-  Future<TeamLogMismatch?> _teamLogRefusal() async {
+  /// Review 9 Q5: Settings and the forget asked with the session's token
+  /// only; once it was revoked (a rotation elsewhere) every ask failed with
+  /// 401, nothing was judged and the forget never went on. They sign in
+  /// again as the sync does.
+  Future<TeamLogMismatch?> _teamLogRefusal({bool judgeOnly = false}) =>
+      _signedIn(() => _teamLogRefusalOnce(judgeOnly: judgeOnly));
+
+  Future<TeamLogMismatch?> _teamLogRefusalOnce({bool judgeOnly = false}) async {
     final response = await _http.get(
       Uri.parse(
         '$_serverUrl/api/team-log?since=${_vault.teamLog?.team.headSeq ?? -1}',
@@ -2762,7 +2776,11 @@ class SyncService {
     _checkResponse(response, 'team log');
     final head = (jsonDecode(response.body) as Map<String, dynamic>)['head'];
     try {
-      await _syncTeamLog(head, await _loadSyncCheckpoint());
+      await _syncTeamLog(
+        head,
+        await _loadSyncCheckpoint(),
+        judgeOnly: judgeOnly,
+      );
     } on SyncIntegrityException catch (e) {
       if (e.teamLog != null) return e.teamLog;
       rethrow;
@@ -2824,7 +2842,7 @@ class SyncService {
     final first = await page(-1);
     final verified = await syncTeamLog(
       log: TeamLog(_vault.verifyEd25519),
-      head: first['head'] as Map<String, dynamic>?,
+      head: first['head'],
       local: null,
       pin: pin,
       confirmedGenesis: genesis,
@@ -2939,10 +2957,14 @@ class SyncService {
     }
     // INV-8: only a log this phone refuses as lost now (teamLogMismatchForget),
     // never a fork; asked before any unsent change is dropped.
-    final refusal = await _teamLogRefusal();
-    if (refusal == null || !refusal.offersForget) throw TeamLogNotLost(refusal);
+    // R17-L: asked first without a write; the pull's own judgment (a restore
+    // the server takes makes the log not lost) only once the forget goes on.
+    final judged = await _teamLogRefusal(judgeOnly: true);
+    if (judged == null || !judged.offersForget) throw TeamLogNotLost(judged);
     final unsent = (await _db.getDirtyObjects()).length;
     if (unsent > 0 && !discardUnsent) throw UnsentChangesBlockForget(unsent);
+    final refusal = await _teamLogRefusal();
+    if (refusal == null || !refusal.offersForget) throw TeamLogNotLost(refusal);
     // Only what the file holds is dropped: an edit saved meanwhile stays queued.
     final exported = unsent > 0 ? await _exportDirtyObjects() : null;
     final dropped = [
@@ -2962,6 +2984,7 @@ class SyncService {
               checkpoint['state_hash'] as String,
               commitToken: checkpoint['commit_token'] as String?,
               commitTokenSeq: _commitTokenSeq(checkpoint),
+              stateV: checkpoint['state_v'] as int?,
             ),
       dropWrites: dropped,
       resyncSetting: forgottenLogResyncSetting,
@@ -2974,17 +2997,19 @@ class SyncService {
   /// Full sync cycle: push dirty, then pull new.
   Future<SyncResult> sync() => _exclusive(_sync);
 
-  Future<SyncResult> _sync() async {
+  Future<SyncResult> _sync() => _signedIn(_syncOnce);
+
+  /// Review d615826: an identity rotation or password change elsewhere
+  /// revokes this session's token. Every sync failed with 401 and nothing
+  /// signed in again, so the phone never learned of the rotation and its
+  /// unsent changes never went out. Signing in again reports it
+  /// (KeyEpochStaleException) or gives a fresh session.
+  Future<T> _signedIn<T>(Future<T> Function() call) async {
     try {
-      return await _syncOnce();
+      return await call();
     } on SyncException catch (e) {
-      // Review d615826: an identity rotation or password change elsewhere
-      // revokes this session's token. Every sync failed with 401 and nothing
-      // signed in again, so the phone never learned of the rotation and its
-      // unsent changes never went out. Signing in again reports it
-      // (KeyEpochStaleException) or gives a fresh session.
       if (e.statusCode != 401 || !await _signInAgain()) rethrow;
-      return _syncOnce();
+      return call();
     }
   }
 
@@ -3283,15 +3308,36 @@ class PullConflict {
   );
 }
 
+/// #517: what a key the team log retired signed, held back and judged
+/// again on every pull (id → the served object).
+const retiredKeyHeldSetting = 'held_for_retired_key';
+
+/// #517: told to the user as on the desktop (sync_common) and the web.
+String retiredKeyHeldWarning(Map<String, String> held) =>
+    '${held.length} change(s) signed by a key the team log retired '
+    '(${({...held.values}.toList()..sort()).join(', ')}) are held back until '
+    'that account syncs the device that changed its key; the rest of the '
+    'pull came in. If no device of that account changed its key, the server '
+    'may be lying: the changes stay out.';
+
 class PullResult {
   final int newObjects;
   final int maxCommitSeq;
   final List<PullConflict> conflicts;
 
+  /// Ids the server served at a version held with other signed content
+  /// (equivocationWarning tells the user, as the desktop and the web do).
+  final List<String> equivocations;
+
+  /// #517: held back, signed by a key the log retired (id → signer).
+  final Map<String, String> heldForRetiredKey;
+
   const PullResult({
     required this.newObjects,
     required this.maxCommitSeq,
     required this.conflicts,
+    this.equivocations = const [],
+    this.heldForRetiredKey = const {},
   });
 }
 
@@ -3306,13 +3352,11 @@ class FullResyncResult {
   final PullResult pull;
   final int dirtyCount;
   final String? dirtyExportPath;
-  final UnsentReapplyResult reapplied;
 
   const FullResyncResult({
     required this.pull,
     required this.dirtyCount,
     required this.dirtyExportPath,
-    this.reapplied = UnsentReapplyResult.empty,
   });
 }
 
@@ -3443,7 +3487,8 @@ class AccountLostOnServerException extends SyncException {
       );
 }
 
-/// Must equal server.app.auth.reseed_message(..., REJOIN_CONTEXT) byte for byte.
+/// What the identity key signs to bring back a member account a restore
+/// lost: the core's message (docs/CORE_UNIFICATION.md U6c).
 Uint8List rejoinMessage(
   Uint8List challenge,
   String userId,
@@ -3451,34 +3496,15 @@ Uint8List rejoinMessage(
   Uint8List signingPk,
   Uint8List encryptionPk,
   int keyEpoch,
-) {
-  final name = utf8.encode(username);
-  final id = CryptoService.idBytes26(userId);
-  final epoch = ByteData(8)..setUint64(0, keyEpoch);
-  return (BytesBuilder(copy: false)
-        ..add(utf8.encode('sezam-rejoin-v1'))
-        ..add(challenge)
-        ..add(id)
-        ..add([(name.length >> 8) & 0xff, name.length & 0xff])
-        ..add(name)
-        ..add(signingPk)
-        ..add(encryptionPk)
-        ..add(epoch.buffer.asUint8List()))
-      .toBytes();
-}
-
-class _ArchivedKeyCandidate {
-  _ArchivedKeyCandidate({
-    required this.signingPk,
-    required this.encryptionPk,
-    required this.successorSigningPk,
-    required this.certificate,
-    this.authorization,
-  });
-
-  final Uint8List signingPk;
-  final Uint8List encryptionPk;
-  final Uint8List successorSigningPk;
-  final Uint8List certificate;
-  final Uint8List? authorization;
-}
+) => hexToBytes(
+  syncCore('reseed_message', {
+        'rejoin': true,
+        'challenge': bytesToHex(challenge),
+        'user_id': userId,
+        'username': username,
+        'signing_pk': bytesToHex(signingPk),
+        'encryption_pk': bytesToHex(encryptionPk),
+        'key_epoch': keyEpoch,
+      })
+      as String,
+);

@@ -10,17 +10,27 @@ tests/test_unsigned_fields.py.
 
 from __future__ import annotations
 
+import json
 import re
 
 from fastapi.routing import APIRoute
 
 from server.app.main import app
-from server.app.unsigned_fields import FIELDS, HINT, SIGNED
+from server.app.unsigned_fields import CLIENT_FIELDS, FIELDS, HINT, SIGNED
 from tests.test_unsigned_fields import _models
 
+
+def _generic(fields) -> list[str]:
+    return sorted(key for key, entry in fields.items() if entry.trust in (HINT, SIGNED) and not entry.lies)
+
+
 # The hints and signed fields without a rule of their own: a lie in a signed
-# one must be refused by its check.
-GENERIC = sorted(key for key, entry in FIELDS.items() if entry.trust in (HINT, SIGNED) and not entry.lies)
+# one must be refused by its check. The desktop's, and (review 10 section 7
+# point 4) the web's and the phone's, which a lying server reaches through
+# the server itself (ReplyLiar), not through a client's request method.
+GENERIC = _generic(FIELDS)
+CLIENT_GENERIC = {client: _generic(fields) for client, fields in CLIENT_FIELDS.items()}
+_KEYS = set(FIELDS).union(*CLIENT_FIELDS.values())
 
 
 def _targets() -> dict[str, list[tuple[str, re.Pattern, frozenset | None, str]]]:
@@ -35,7 +45,7 @@ def _targets() -> dict[str, list[tuple[str, re.Pattern, frozenset | None, str]]]
         if route.response_model is None:
             for method in methods:
                 prefix = f"{method} {route.path} ."
-                for key in FIELDS:
+                for key in _KEYS:
                     if key.startswith(prefix):
                         targets.setdefault(key, []).append((method, pattern, None, key[len(prefix):]))
             continue
@@ -95,3 +105,60 @@ def tamper(key: str, method: str, path: str, reply, how: int) -> int:
         if want == method and pattern.match(path):
             changed += _walk(reply, fields, field, how, True)
     return changed
+
+
+class ReplyLiar:
+    """An ASGI wrapper around the server: while ``lie`` is (key, how, lied),
+    every JSON reply carrying ``key`` has it changed (tamper) and the request
+    is added to ``lied``. Whichever client asks, the browser's fetch or the
+    phone's http, gets the lie; None passes everything through."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.lie: tuple[str, int, list] | None = None
+        # The server is unreachable: every request gets 503 (the state
+        # machine's kill switch with the server down).
+        self.down = False
+
+    async def __call__(self, scope, receive, send):
+        if self.down and scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 503,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b'{"detail": "down (test)"}'})
+            return
+        lie = self.lie
+        if lie is None or scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        key, how, lied = lie
+        query = scope.get("query_string") or b""
+        path = scope["path"] + (f"?{query.decode()}" if query else "")
+        start: dict = {}
+        chunks: list[bytes] = []
+
+        async def capture(message):
+            if message["type"] == "http.response.start":
+                start.update(message)
+                return
+            if message["type"] != "http.response.body":
+                await send(message)
+                return
+            chunks.append(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            body = b"".join(chunks)
+            headers = list(start.get("headers", []))
+            if dict(headers).get(b"content-type", b"").startswith(b"application/json") and body:
+                try:
+                    reply = json.loads(body)
+                except ValueError:
+                    reply = None
+                if reply is not None and tamper(key, scope["method"], path, reply, how):
+                    lied.append(f"{scope['method']} {scope['path']}")
+                    body = json.dumps(reply).encode()
+                    headers = [(k, v) for k, v in headers if k.lower() != b"content-length"]
+                    headers.append((b"content-length", str(len(body)).encode()))
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": body})
+
+        await self.inner(scope, receive, capture)

@@ -8,9 +8,11 @@
 // in a setting and replayed (signatures checked) when the vault unlocks.
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'sync_core.dart';
 import 'write_authority.dart';
 import 'team_log.dart';
 
@@ -22,7 +24,9 @@ const forgetPinMinChars = 16;
 // device-local trust, not the portable encrypted account anchor.
 const _trustStorage = FlutterSecureStorage(
   aOptions: AndroidOptions(encryptedSharedPreferences: true),
-  iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+  iOptions: IOSOptions(
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+  ),
 );
 
 String _genesisHash(Object? value) {
@@ -35,21 +39,27 @@ String _genesisHash(Object? value) {
 String? provisioningGenesis(String fragment) {
   if (fragment.isEmpty) return null; // Legacy QR without a team log.
   final fields = Uri.splitQueryString(fragment);
-  if (fields.length != 1 || !fields.containsKey('g') ||
+  if (fields.length != 1 ||
+      !fields.containsKey('g') ||
       fragment.contains('&')) {
     throw TeamLogMismatch('has an invalid QR genesis fragment');
   }
   return _genesisHash(fields['g']);
 }
 
-({String token, String? genesis}) invitationDetails(String input, String serverUrl) {
+({String token, String? genesis}) invitationDetails(
+  String input,
+  String serverUrl,
+) {
   final uri = Uri.parse(input.trim());
   String token;
   if (uri.hasScheme) {
     final server = Uri.parse(serverUrl);
     if ((uri.scheme != 'http' && uri.scheme != 'https') ||
-        uri.origin != server.origin || uri.userInfo.isNotEmpty ||
-        uri.path.replaceFirst(RegExp(r'/$'), '') != server.path.replaceFirst(RegExp(r'/$'), '')) {
+        uri.origin != server.origin ||
+        uri.userInfo.isNotEmpty ||
+        uri.path.replaceFirst(RegExp(r'/$'), '') !=
+            server.path.replaceFirst(RegExp(r'/$'), '')) {
       throw const FormatException('Invitation belongs to another server');
     }
     final values = uri.queryParametersAll['invite'];
@@ -58,7 +68,8 @@ String? provisioningGenesis(String fragment) {
     }
     token = values.single;
   } else {
-    if (uri.hasAuthority || uri.hasQuery) throw const FormatException('Invalid invitation');
+    if (uri.hasAuthority || uri.hasQuery)
+      throw const FormatException('Invalid invitation');
     token = uri.path;
   }
   if (token.isEmpty || RegExp(r'\s').hasMatch(token)) {
@@ -71,17 +82,20 @@ String? provisioningGenesis(String fragment) {
 // refuses the team (local_damaged), never the unlock, and is no password
 // error; the founder confirmed again replaces it (confirmTeamFounder).
 TeamLogMismatch _unreadableTrust(String what, Object error) => TeamLogMismatch(
-      "anchor held on this phone cannot be read ($what: $error); confirming the team's founder "
+  "anchor held on this phone cannot be read ($what: $error); confirming the team's founder "
       'again (Settings → Team trust) replaces it',
-      'local_damaged',
-    );
+  'local_damaged',
+);
 
 Future<String?> readConfirmedTeamGenesis(String userId) async {
-  final raw = await _trustStorage.read(key: 'sezam_confirmed_team_genesis:$userId');
+  final raw = await _trustStorage.read(
+    key: 'sezam_confirmed_team_genesis:$userId',
+  );
   if (raw == null) return null;
   try {
     final value = jsonDecode(raw) as Map<String, dynamic>;
-    if (value['user_id'] != userId) throw const FormatException('another account');
+    if (value['user_id'] != userId)
+      throw const FormatException('another account');
     return _genesisHash(value['genesis_hash']);
   } catch (e) {
     throw _unreadableTrust('confirmed genesis', e);
@@ -90,8 +104,12 @@ Future<String?> readConfirmedTeamGenesis(String userId) async {
 
 /// [replaceUnreadable]: the founder confirmed again on purpose replaces a pin
 /// or a list of left genesis hashes that cannot be read.
-Future<void> confirmTeamGenesis(String userId, String genesis,
-    {void Function()? beforeWrite, bool replaceUnreadable = false}) async {
+Future<void> confirmTeamGenesis(
+  String userId,
+  String genesis, {
+  void Function()? beforeWrite,
+  bool replaceUnreadable = false,
+}) async {
   _genesisHash(genesis);
   String? previous;
   try {
@@ -115,7 +133,10 @@ Future<void> confirmTeamGenesis(String userId, String genesis,
     if (!replaceUnreadable) rethrow;
   }
   if (forgotten == null || forgotten.contains(genesis)) {
-    await _writeForgottenTeamGenesis(userId, (forgotten ?? const []).where((g) => g != genesis));
+    await _writeForgottenTeamGenesis(
+      userId,
+      (forgotten ?? const []).where((g) => g != genesis),
+    );
   }
   if (replaceUnreadable) {
     try {
@@ -131,11 +152,14 @@ Future<void> confirmTeamGenesis(String userId, String genesis,
 // (SyncService.forgetTeamLogPin). The account bundle on the server may still
 // name one; it is then not pinned again from there.
 Future<List<String>> readForgottenTeamGenesis(String userId) async {
-  final raw = await _trustStorage.read(key: 'sezam_forgotten_team_genesis:$userId');
+  final raw = await _trustStorage.read(
+    key: 'sezam_forgotten_team_genesis:$userId',
+  );
   if (raw == null) return const [];
   try {
     final value = jsonDecode(raw) as Map<String, dynamic>;
-    if (value['user_id'] != userId) throw const FormatException('another account');
+    if (value['user_id'] != userId)
+      throw const FormatException('another account');
     return [for (final g in value['genesis'] as List) _genesisHash(g)];
   } catch (e) {
     throw _unreadableTrust('genesis hashes this phone left', e);
@@ -151,37 +175,98 @@ Future<List<String>?> _readableForgottenTeamGenesis(String userId) async {
   }
 }
 
-Future<void> _writeForgottenTeamGenesis(String userId, Iterable<String> genesis) async {
+Future<void> _writeForgottenTeamGenesis(
+  String userId,
+  Iterable<String> genesis,
+) async {
   final key = 'sezam_forgotten_team_genesis:$userId';
   final list = genesis.toSet().toList()..sort();
   if (list.isEmpty) {
     await _trustStorage.delete(key: key);
   } else {
-    await _trustStorage.write(key: key, value: jsonEncode({'user_id': userId, 'genesis': list}));
+    await _trustStorage.write(
+      key: key,
+      value: jsonEncode({'user_id': userId, 'genesis': list}),
+    );
   }
 }
 
 /// Leave [genesis]: remembered as left, the confirmed pin removed.
-Future<void> forgetConfirmedTeamGenesis(String userId, Iterable<String> genesis) async {
+Future<void> forgetConfirmedTeamGenesis(
+  String userId,
+  Iterable<String> genesis,
+) async {
   // An unreadable list is replaced, never in the way of leaving (run 411).
-  await _writeForgottenTeamGenesis(userId, [...?await _readableForgottenTeamGenesis(userId), ...genesis]);
+  await _writeForgottenTeamGenesis(userId, [
+    ...?await _readableForgottenTeamGenesis(userId),
+    ...genesis,
+  ]);
   await _trustStorage.delete(key: 'sezam_confirmed_team_genesis:$userId');
 }
 
-/// The genesis an account bundle names, unless this phone left that log.
-Future<void> importAccountTeamGenesis(String userId, String genesis) async {
-  // Capability run 412: a pin or list that cannot be read pins nothing and
-  // never fails the unlock; the team is refused where it is used
-  // (local_damaged) until the founder is confirmed again. A readable pin of
-  // another log still refuses these keys before anything is written.
-  final forgotten = await _readableForgottenTeamGenesis(userId);
-  if (forgotten == null || forgotten.contains(genesis)) return;
-  try {
-    await readConfirmedTeamGenesis(userId);
-  } on TeamLogMismatch {
-    return;
+/// The core's {note, pin, conflict} for [genesis] named by account keys
+/// (core/src/teamlog/local.rs anchor_pin, capability run 709). [held]: the
+/// copy and checkpoint this phone holds (VaultService.heldTeamLogPins).
+/// Capability runs 411/412: a pin or list that cannot be read pins nothing
+/// and never fails the unlock; the team is refused where it is used
+/// (local_damaged) until the founder is confirmed again.
+Future<Map> anchorPin(
+  String userId,
+  String? genesis,
+  Map<String, Object?> held,
+) async {
+  var unreadable = held['unreadable'] as String?;
+  Future<T?> trust<T>(Future<T?> Function(String) read) async {
+    try {
+      return await read(userId);
+    } on TeamLogMismatch catch (e) {
+      unreadable ??= e.detail;
+      return null;
+    }
   }
-  await confirmTeamGenesis(userId, genesis);
+
+  final forgotten = await trust(readForgottenTeamGenesis);
+  final confirmed = await trust(readConfirmedTeamGenesis);
+  return syncCore('team_log_anchor_pin', {
+        'unreadable': unreadable,
+        'anchor': genesis,
+        'forgotten': forgotten ?? const <String>[],
+        'confirmed': confirmed,
+        'pins': held['pins'] ?? const [],
+        'held': held['held'],
+      })
+      as Map;
+}
+
+/// Keys this phone is taking: noted and pinned as at unlock, but a genesis
+/// that conflicts with what this phone pins or holds refuses them before
+/// anything is written.
+Future<void> importAccountTeamGenesis(
+  String userId,
+  String genesis, {
+  Map<String, Object?> held = const {},
+}) async {
+  _genesisHash(genesis);
+  if ((await anchorPin(userId, genesis, held))['conflict'] == true) {
+    throw TeamLogMismatch(
+      'names another genesis than the account keys (another server, or a log left elsewhere)',
+      'anchor_conflict',
+    );
+  }
+  await recordAccountTeamGenesis(userId, genesis, held: held);
+}
+
+/// Capability run 416: the anchor this phone's own keys named, before the
+/// server's keys named another, stays pinned as the core says.
+Future<void> keepAccountTeamGenesis(
+  String userId,
+  String genesis, {
+  Map<String, Object?> held = const {},
+}) async {
+  _genesisHash(genesis);
+  if ((await anchorPin(userId, genesis, held))['pin'] == true) {
+    await confirmTeamGenesis(userId, genesis);
+  }
 }
 
 // INV-7: the genesis the account keys name, noted at every unlock from the
@@ -190,33 +275,27 @@ Future<void> importAccountTeamGenesis(String userId, String genesis) async {
 String _accountAnchorKey(String userId) => 'sezam_account_team_anchor:$userId';
 
 /// At unlock: note the genesis the account keys name ([genesis], null: none)
-/// and pin it unless this phone pins another. Never refuses: a conflict is
-/// refused where the team is used, as anchor_conflict (VaultService).
-Future<void> recordAccountTeamGenesis(String userId, String? genesis) async {
-  List<String>? forgotten = const [];
-  if (genesis != null) {
-    _genesisHash(genesis);
-    // Capability run 411: unguarded, an unreadable list read "Wrong password".
-    forgotten = await _readableForgottenTeamGenesis(userId);
-    if (forgotten != null && forgotten.contains(genesis)) genesis = null;
-  }
-  if (genesis == null) {
+/// and pin it as the core says. Never refuses: a conflict is refused where
+/// the team is used, as anchor_conflict (VaultService).
+Future<void> recordAccountTeamGenesis(
+  String userId,
+  String? genesis, {
+  Map<String, Object?> held = const {},
+}) async {
+  if (genesis != null) _genesisHash(genesis);
+  final to = await anchorPin(userId, genesis, held);
+  final note = to['note'] as String?;
+  if (note == null) {
     await _trustStorage.delete(key: _accountAnchorKey(userId));
     return;
   }
+  // Pinned first: a store that fails there leaves an import's keys untaken
+  // with nothing written (sezam_key_import_crash_test).
+  if (to['pin'] == true) await confirmTeamGenesis(userId, note);
   await _trustStorage.write(
     key: _accountAnchorKey(userId),
-    value: jsonEncode({'user_id': userId, 'genesis_hash': genesis}),
+    value: jsonEncode({'user_id': userId, 'genesis_hash': note}),
   );
-  // An unreadable list may hold it: not pinned from the keys then (local_damaged).
-  if (forgotten == null) return;
-  String? confirmed;
-  try {
-    confirmed = await readConfirmedTeamGenesis(userId);
-  } on TeamLogMismatch {
-    return; // an unreadable pin is refused where the team is used (local_damaged)
-  }
-  if (confirmed == null) await confirmTeamGenesis(userId, genesis);
 }
 
 /// The genesis [recordAccountTeamGenesis] noted, unless this phone left it since.
@@ -226,17 +305,21 @@ Future<String?> readAccountTeamGenesis(String userId) async {
   final String genesis;
   try {
     final value = jsonDecode(raw) as Map<String, dynamic>;
-    if (value['user_id'] != userId) throw const FormatException('another account');
+    if (value['user_id'] != userId)
+      throw const FormatException('another account');
     genesis = _genesisHash(value['genesis_hash']);
   } catch (e) {
     throw _unreadableTrust('account anchor', e);
   }
-  return (await readForgottenTeamGenesis(userId)).contains(genesis) ? null : genesis;
+  return (await readForgottenTeamGenesis(userId)).contains(genesis)
+      ? null
+      : genesis;
 }
 
 // Review c78fd19: the way out once the team's log is lost for good. INV-8:
 // every offer is marked as a risk (RISK_MARKER in team_log_local.py).
-const lostTeamLogHint = '. RISK: a hostile server can cause this on purpose (drop its log, serve a new genesis) '
+const lostTeamLogHint =
+    '. RISK: a hostile server can cause this on purpose (drop its log, serve a new genesis) '
     'so that this phone drops its pin. Only if your admin confirms out of band that the team\'s log '
     'is lost for good (another server, a reseed), '
     'Settings → "Zabudnúť pripnutý tímový denník" leaves it on this phone';
@@ -251,13 +334,11 @@ void requireConfirmedGenesis(String? confirmed, String? actual) {
 // log, and for which causes "Zabudnúť pripnutý tímový denník" is offered: only
 // where the log is missing or a new one starts (another server, a reseed); a
 // fork, a log going back or one that does not replay is a lying server, never
-// forgotten. The same list as MISMATCH_CAUSES in team_log_local.py and
-// TEAM_LOG_MISMATCH_FORGET in app.js (tests/vectors/team_log_mismatch.json).
-const teamLogMismatchForget = <String, bool>{
-  'confirmed_genesis': true, 'log_gone': true, 'other_genesis': true,
-  'left_earlier_log': false, 'went_back': false, 'differs': false, 'does_not_replay': false,
-  'short_of_head': false, 'head_genesis': false, 'refused_at_head': false,
-  'local_damaged': false, 'anchor_conflict': true,
+// forgotten. The core's list (core/src/teamlog/follow.rs, U7b), as the
+// desktop and the page take it (tests/vectors/team_log_mismatch.json).
+final Map<String, bool> teamLogMismatchForget = {
+  for (final e in (syncCore('team_log_mismatch_causes', {}) as Map).entries)
+    e.key as String: e.value as bool,
 };
 
 class TeamLogMismatch implements Exception {
@@ -265,7 +346,11 @@ class TeamLogMismatch implements Exception {
   /// state, never offered); [offersForget] and the hint follow from it alone.
   TeamLogMismatch(this.detail, [this.cause]) {
     if (cause != null && !teamLogMismatchForget.containsKey(cause)) {
-      throw ArgumentError.value(cause, 'cause', 'unknown team log mismatch cause');
+      throw ArgumentError.value(
+        cause,
+        'cause',
+        'unknown team log mismatch cause',
+      );
     }
   }
   final String detail;
@@ -274,7 +359,8 @@ class TeamLogMismatch implements Exception {
   bool get offersForget => cause != null && teamLogMismatchForget[cause]!;
 
   @override
-  String toString() => "TEAM LOG MISMATCH: the server's team log $detail${offersForget ? lostTeamLogHint : ''}";
+  String toString() =>
+      "TEAM LOG MISMATCH: the server's team log $detail${offersForget ? lostTeamLogHint : ''}";
 }
 
 /// A change the log refuses: never queued, the server would refuse it for good.
@@ -294,20 +380,32 @@ class LocalTeamLog {
 
 // Only call with a signature-verified replay. A checkpoint is continuity,
 // not independent authority for a server-chosen founder.
-bool localTeamLogTrusted(LocalTeamLog? local, String? confirmedGenesis,
-    String userId, String? signingPk, String? encryptionPk) {
+bool localTeamLogTrusted(
+  LocalTeamLog? local,
+  String? confirmedGenesis,
+  String userId,
+  String? signingPk,
+  String? encryptionPk,
+) {
   if (local == null || local.records.isEmpty) return false;
-  if (confirmedGenesis != null) return local.team.genesisHash == confirmedGenesis;
+  if (confirmedGenesis != null)
+    return local.team.genesisHash == confirmedGenesis;
   if (signingPk == null || encryptionPk == null) return false;
   final founder = teamFounderLineage(local);
-  return founder.userId == userId && founder.keys.contains((signingPk, encryptionPk));
+  return founder.userId == userId &&
+      founder.keys.contains((signingPk, encryptionPk));
 }
 
 // Input must be a freshly signature-verified log, never a server key directory.
-({String userId, List<(String, String)> keys}) teamFounderLineage(LocalTeamLog local) {
-  final genesis = (jsonDecode(local.records.first['body'] as String) as Map)['data'] as Map;
+({String userId, List<(String, String)> keys}) teamFounderLineage(
+  LocalTeamLog local,
+) {
+  final genesis =
+      (jsonDecode(local.records.first['body'] as String) as Map)['data'] as Map;
   final userId = genesis['user_id'] as String;
-  final known = <(String, String)>[(genesis['signing_pk'] as String, genesis['encryption_pk'] as String)];
+  final known = <(String, String)>[
+    (genesis['signing_pk'] as String, genesis['encryption_pk'] as String),
+  ];
   var linked = true;
   for (final record in local.records) {
     final body = jsonDecode(record['body'] as String) as Map;
@@ -318,7 +416,10 @@ bool localTeamLogTrusted(LocalTeamLog? local, String? confirmedGenesis,
     } else if (body['type'] == 'member.add') {
       linked = known.contains((data['signing_pk'], data['encryption_pk']));
     } else if (body['type'] == 'member.keys' && linked) {
-      known.add((data['signing_pk'] as String, data['encryption_pk'] as String));
+      known.add((
+        data['signing_pk'] as String,
+        data['encryption_pk'] as String,
+      ));
     }
   }
   return (userId: userId, keys: known);
@@ -344,7 +445,8 @@ Future<Map<String, dynamic>?> _restoreTeamLog(
   Map<String, dynamic>? head,
   LocalTeamLog local,
   Map<String, dynamic>? pin,
-  Future<Map<String, dynamic>?> Function(List<Map<String, dynamic>> records) restore,
+  Future<Map<String, dynamic>?> Function(List<Map<String, dynamic>> records)
+  restore,
 ) async {
   final localSeq = local.team.headSeq;
   final serverSeq = head == null ? -1 : head['seq'];
@@ -358,10 +460,20 @@ Future<Map<String, dynamic>?> _restoreTeamLog(
   }
   try {
     var current = head;
-    for (var start = serverSeq + 1; start < local.records.length; start += teamLogPages) {
-      final end = start + teamLogPages < local.records.length ? start + teamLogPages : local.records.length;
+    final bodies = [
+      for (var seq = 0; seq < local.records.length; seq++)
+        TeamLog.parseBody(local.records[seq]['body'], seq),
+    ];
+    // R17-L: a part ends nowhere inside a readmit (its share links).
+    for (
+      var start = serverSeq + 1, end = 0;
+      start < local.records.length;
+      start = end
+    ) {
+      end = TeamLog.restorePartEnd(bodies, start, teamLogPages);
       current = await restore([
-        for (final r in local.records.sublist(start, end)) {'body': r['body'], 'sig': r['sig']},
+        for (final r in local.records.sublist(start, end))
+          {'body': r['body'], 'sig': r['sig']},
       ]);
     }
     return current;
@@ -384,7 +496,8 @@ LocalTeamLog verifiedTeamLogCopy(
 ) {
   if (raw == null) throw const FormatException('cached log is missing');
   final records = [
-    for (final r in jsonDecode(raw) as List) Map<String, dynamic>.from(r as Map),
+    for (final r in jsonDecode(raw) as List)
+      Map<String, dynamic>.from(r as Map),
   ];
   if (records.isEmpty) throw const FormatException('cached log is empty');
   final team = TeamLog(verify).replay(records);
@@ -406,7 +519,7 @@ LocalTeamLog verifiedTeamLogCopy(
 /// organisation has no log. [fetchPage] returns the records after a seq.
 Future<LocalTeamLog?> syncTeamLog({
   required TeamLog log,
-  required Map<String, dynamic>? head,
+  required Object? head,
   required LocalTeamLog? local,
   required Map<String, dynamic>? pin,
   String? confirmedGenesis,
@@ -414,79 +527,117 @@ Future<LocalTeamLog?> syncTeamLog({
   String? ownUserId,
   List<String>? ownKeys,
   required Future<List<Map<String, dynamic>>> Function(int since) fetchPage,
-  Future<Map<String, dynamic>?> Function(List<Map<String, dynamic>> records)? restore,
+  Future<Map<String, dynamic>?> Function(List<Map<String, dynamic>> records)?
+  restore,
   TeamLogRemake? remake,
   Set<String> withdrawn = const {},
   Future<void> Function(List<String> hashes)? withdraw,
 }) async {
-  Never fail(String detail, String cause) => throw TeamLogMismatch(detail, cause);
-  // Goal #440: a cause that offers to forget the pin only as far as the
-  // records served bear it out, never on the unsigned head alone. No record
-  // while the head says none is the log gone; a first record that is
-  // [genesis] makes the head a lie; another genesis is the loss named.
-  Future<Never> failAsServed(
-      Map<String, dynamic>? shownHead, String? genesis, String detail, String cause) async {
-    final served = await fetchPage(-1);
-    if (served.isEmpty) {
-      if (shownHead == null) fail(detail, cause);
-      fail('does not reach the head it announced', 'short_of_head');
+  void refuse(Object? answer) {
+    final refused = (answer as Map)['refused'] as Map?;
+    if (refused != null) {
+      throw TeamLogMismatch(
+        refused['detail'] as String,
+        refused['cause'] as String,
+      );
     }
-    final String first;
-    try {
-      first = log.replay(served.take(1).toList()).genesisHash;
-    } catch (e) {
-      fail('does not replay: $e', 'does_not_replay');
-    }
-    if (first == genesis) {
-      fail('head names another genesis than the records it serves', 'head_genesis');
-    }
-    if (cause == 'log_gone') {
-      fail('starts with another genesis than this device saw', 'other_genesis');
-    }
-    fail(detail, cause);
   }
 
+  // Review c02cc47 R17-R9s T4: a head of another type was "no log" here.
+  final malformed = syncCore('team_log_head_check', {'head': head});
+  if (malformed != null) refuse(malformed);
+  var announced = head == null ? null : Map<String, dynamic>.from(head as Map);
   if (restore != null && local != null) {
     // R9-E: a server restored from a backup lost records this phone
     // accepted. It puts them back onto a prefix of its copy; any other
     // server log (fork, another genesis, a refused upload) stays a
     // mismatch below.
-    head = await _restoreTeamLog(head, local, pin, restore);
+    announced = await _restoreTeamLog(announced, local, pin, restore);
   }
-  if (confirmedGenesis != null && confirmedGenesis != head?['genesis_hash']) {
-    await failAsServed(head, confirmedGenesis, 'does not match the confirmed genesis', 'confirmed_genesis');
-  }
-  if (head == null) {
-    if (local != null || pin != null) {
-      await failAsServed(null, local?.team.genesisHash ?? pin?['genesis_hash'] as String?,
-          'is gone (a server restored from a backup, or another server)', 'log_gone');
+  // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
+  final pins = [
+    if (pin != null && pin['seq'] is int)
+      {
+        'seq': pin['seq'],
+        'hashes': [pin['hash']],
+      },
+  ];
+  final plan =
+      syncCore('team_log_follow_plan', {
+            'head': announced,
+            'local': local == null
+                ? null
+                : {
+                    'seq': local.team.headSeq,
+                    'hash': local.team.headHash,
+                    'genesis_hash': local.team.genesisHash,
+                  },
+            'pins': pins,
+            'pinned_genesis': pin?['genesis_hash'],
+            'confirmed_genesis': confirmedGenesis,
+            'left_earlier_log': leftEarlierLog,
+            'who': 'this phone',
+          })
+          as Map;
+  if (plan['check_served'] != null) {
+    // Goal #440: a cause that offers to forget the pin only as far as the
+    // records served bear it out, never on the unsigned head alone.
+    final served = await fetchPage(-1);
+    Map<String, Object?>? first;
+    if (served.isNotEmpty) {
+      try {
+        first = {'genesis': log.replay(served.take(1).toList()).genesisHash};
+      } catch (e) {
+        first = {'error': '$e'};
+      }
     }
-    // Review 8bc70f7 M2: a phone that left a log does not fall back to the
-    // rules from before any log because a server sends none.
-    if (leftEarlierLog) {
-      fail("is missing, and this phone left an earlier team log: it waits for the team's "
-          'new log (the admin founds it) and its confirmed founder', 'left_earlier_log');
-    }
-    return null;
+    refuse(
+      syncCore('team_log_follow_served', {
+        'check': plan['check_served'],
+        'head_shown': announced != null,
+        'first': first,
+      }),
+    );
   }
-  final pinned = local?.team.genesisHash ?? pin?['genesis_hash'] as String?;
-  if (pinned != null && head['genesis_hash'] != pinned) {
-    await failAsServed(head, pinned, 'starts with another genesis than this device saw', 'other_genesis');
-  }
+  if (plan['none'] == true) return null;
   try {
-    return await _catchUpTeamLog(log, head, local, pin, fetchPage, withdrawn);
+    refuse(
+      plan,
+    ); // went back, or differs at a head seen: maybe a fork to follow
+    if (plan['same'] == true) return local;
+    return await _catchUpTeamLog(
+      log,
+      announced!,
+      local,
+      pins,
+      plan['fetch'] as Map,
+      fetchPage,
+      withdrawn,
+      refuse,
+    );
   } on TeamLogMismatch catch (e) {
-    if (local == null ||
-        ownUserId == null ||
-        !const ['went_back', 'differs', 'does_not_replay'].contains(e.cause)) {
+    if (local == null || !TeamLog.forkFollows(e.cause)) {
       rethrow;
     }
     final LocalTeamLog? followed;
     try {
-      followed = await _followFork(log, head, local, pin, ownUserId, ownKeys, fetchPage, remake, withdrawn, withdraw);
+      followed = await _followFork(
+        log,
+        announced!,
+        local,
+        pin,
+        ownUserId,
+        ownKeys,
+        fetchPage,
+        remake,
+        withdrawn,
+        withdraw,
+      );
     } on _ForkRefused catch (refused) {
       throw TeamLogMismatch(
-          "${e.detail}; it forks from this phone's copy and is not followed: ${refused.reason}", e.cause);
+        "${e.detail}; it forks from this phone's copy and is not followed: ${refused.reason}",
+        e.cause,
+      );
     }
     if (followed == null) rethrow;
     return followed;
@@ -498,7 +649,7 @@ Future<LocalTeamLog?> syncTeamLog({
 /// what this phone holds. Review 18c300f R16-H1: the server keeps what a
 /// device of this account withdrew (a hand-over the server refused, a
 /// dropped rotation), so a fork is followed only as far as
-/// [TeamLog.forkRefusal] allows; a member's phone follows once every change
+/// the core allows (U7d); a member's phone follows once every change
 /// it saw is on the server's side (on 18c300f: 'does not replay' for good).
 /// Null: the mismatch stands; [_ForkRefused]: it stands, and why.
 Future<LocalTeamLog?> _followFork(
@@ -515,77 +666,93 @@ Future<LocalTeamLog?> _followFork(
 ) async {
   final headSeq = head['seq'];
   if (headSeq is! int || headSeq < 0) return null;
-  if (pin != null) {
-    final pinSeq = pin['seq'];
-    if (pinSeq is! int ||
-        pinSeq < 0 ||
-        pinSeq > local.team.headSeq ||
-        TeamLog.recordHash(local.records[pinSeq]) != pin['hash']) {
-      return null;
-    }
-  }
   final served = <Map<String, dynamic>>[];
   for (var page = 0; page < teamLogPages && served.length <= headSeq; page++) {
-    final got = (await fetchPage(served.length - 1)).take(headSeq + 1 - served.length).toList();
+    final got = (await fetchPage(
+      served.length - 1,
+    )).take(headSeq + 1 - served.length).toList();
     if (got.isEmpty) break;
     served.addAll(got);
   }
-  var fork = 0;
-  while (fork < served.length &&
-      fork < local.records.length &&
-      TeamLog.recordHash(served[fork]) == TeamLog.recordHash(local.records[fork])) {
-    fork++;
-  }
-  if (fork == 0 || fork == served.length || fork == local.records.length) return null;
+  // U7d: where it forks, whether it is followed and what is made again are
+  // the core's (core/src/teamlog/fork_follow.rs). [withdrawn]: what this
+  // phone sent and the server refused, and this account's records a fork
+  // it followed went on without.
+  final pins = [
+    if (pin != null && pin['seq'] is int)
+      {
+        'seq': pin['seq'],
+        'hashes': [pin['hash']],
+      },
+  ];
+  final split = TeamLog.forkSplit(
+    local.records,
+    served,
+    pins,
+    ownUserId,
+    ownKeys,
+    withdrawn,
+  );
+  if (split['refusal'] != null) throw _ForkRefused(split['refusal'] as String);
+  if (split['stand'] == true) return null;
+  final fork = split['fork'] as int;
   final TeamState team;
-  final List<int> missing;
   try {
-    // [withdrawn]: what this phone sent and the server refused, and this
-    // account's records a fork it followed went on without.
-    final (refusal, lostOwn) = TeamLog.forkRefusal(
-        local.records.sublist(fork), served.sublist(fork), ownUserId, ownKeys, withdrawn);
-    if (refusal != null) throw _ForkRefused(refusal);
-    missing = lostOwn;
     team = log.replay(served);
-  } on _ForkRefused {
-    rethrow;
   } catch (_) {
     return null;
   }
-  if (team.headSeq != headSeq || team.headHash != head['hash'] || TeamLog.adminPolicyRefusal(team) != null) {
-    return null;
-  }
+  // This phone keeps no unpushed identity rotation: a lost one is not
+  // linked again.
+  final take = TeamLog.forkTake(
+    team,
+    head,
+    local.records.sublist(fork),
+    split['missing'] as List,
+    ownUserId,
+    ownKeys,
+    null,
+  );
+  if (take['stand'] == true) return null;
+  final plan = take['follow'] as Map;
   // Capability finding 505 (desktop: _follow_fork): this account's records
   // left behind are withdrawn - a server serving them again later is not
   // followed (their changes went out again, or aside).
-  final abandoned = TeamLog.forkAbandoned(local.records.sublist(fork), ownUserId);
+  final abandoned = List<String>.from(plan['abandoned'] as List);
   Future<LocalTeamLog> follow(LocalTeamLog followed) async {
     if (abandoned.isNotEmpty) {
-      if (withdraw == null) throw StateError('a phone following a fork withdraws what it left behind');
+      if (withdraw == null)
+        throw StateError(
+          'a phone following a fork withdraws what it left behind',
+        );
       await withdraw(abandoned);
     }
     return followed;
   }
 
-  if (missing.isEmpty) return follow(LocalTeamLog(served, team));
-  if (ownUserId == null || remake == null) return null;
   final bodies = [
-    for (final r in local.records.sublist(fork))
-      if (missing.contains(TeamLog.parseBody(r['body'], -1)['seq'])) TeamLog.parseBody(r['body'], -1),
+    for (final body in plan['remake'] as List)
+      Map<String, dynamic>.from(body as Map),
   ];
+  if (bodies.isEmpty) return follow(LocalTeamLog(served, team));
+  if (ownUserId == null || remake == null) return null;
   // Review 18c300f R16-M5 (desktop: _follow_fork queues them again): this
   // account's lost changes go out again on the server's head; the phone made
   // them, or nobody else holds them, and on 18c300f it waited for good.
-  if (bodies.any((body) => !TeamLog.remadeKinds.contains(body['type']))) return null;
   var after = team;
   final records = <Map<String, dynamic>>[];
   String? setAside;
   try {
     for (final body in bodies) {
-      final data =
-          TeamLog.resolveChange(after, body['type'] as String, Map<String, dynamic>.from(body['data'] as Map));
+      final data = TeamLog.resolveChange(
+        after,
+        body['type'] as String,
+        Map<String, dynamic>.from(body['data'] as Map),
+      );
       if (data == null) continue;
-      final record = remake.sign(TeamLog.nextBody(after, body['type'] as String, ownUserId, data));
+      final record = remake.sign(
+        TeamLog.nextBody(after, body['type'] as String, ownUserId, data),
+      );
       after = log.replay([record], after);
       records.add(record);
     }
@@ -615,10 +782,16 @@ enum RemakeOutcome { taken, moved, refused }
 /// onto the server's head, [setAside] reports the changes the log or the
 /// server no longer takes (the desktop's 'sezam team-log queue').
 class TeamLogRemake {
-  TeamLogRemake({required this.sign, required this.append, required this.setAside});
+  TeamLogRemake({
+    required this.sign,
+    required this.append,
+    required this.setAside,
+  });
   final Map<String, dynamic> Function(Map<String, Object?> body) sign;
-  final Future<RemakeOutcome> Function(List<Map<String, dynamic>> records) append;
-  final Future<void> Function(List<Map<String, dynamic>> changes, String reason) setAside;
+  final Future<RemakeOutcome> Function(List<Map<String, dynamic>> records)
+  append;
+  final Future<void> Function(List<Map<String, dynamic>> changes, String reason)
+  setAside;
 }
 
 class _ForkRefused implements Exception {
@@ -630,60 +803,49 @@ Future<LocalTeamLog> _catchUpTeamLog(
   TeamLog log,
   Map<String, dynamic> head,
   LocalTeamLog? local,
-  Map<String, dynamic>? pin,
+  List<Map<String, Object?>> pins,
+  Map fetch,
   Future<List<Map<String, dynamic>>> Function(int since) fetchPage,
   Set<String> withdrawn,
+  void Function(Object? answer) refuse,
 ) async {
-  Never fail(String detail, String cause) => throw TeamLogMismatch(detail, cause);
-  final localSeq = local?.team.headSeq ?? -1;
-  final pinSeq = pin?['seq'] as int? ?? -1;
-  final seen = localSeq > pinSeq ? localSeq : pinSeq;
-  final headSeq = head['seq'];
-  if (headSeq is! int || headSeq < seen) {
-    fail('went back (head $headSeq < $seen)', 'went_back');
-  }
-  if (local != null && headSeq == localSeq) {
-    if (head['hash'] != local.team.headHash) {
-      fail('differs at record $localSeq', 'differs');
-    }
-    return local;
-  }
+  final upto = fetch['upto'] as int;
   var team = local?.team ?? TeamState();
   final records = [...?local?.records];
-  for (var page = 0; page < teamLogPages && team.headSeq < headSeq; page++) {
+  final fetched = <String>[];
+  String? error;
+  for (var page = 0; page < teamLogPages && team.headSeq < upto; page++) {
     final got = await fetchPage(team.headSeq);
     if (got.isEmpty) break;
     // Appended after this pull's head: the next pull takes it.
-    final batch = got.take(headSeq - team.headSeq).toList();
+    final batch = got.take(upto - team.headSeq).toList();
     try {
       team = log.replay(batch, team); // prev of the first = this phone's head
     } catch (e) {
-      fail('does not replay: $e', 'does_not_replay');
-    }
-    final start = team.headSeq - batch.length + 1;
-    if (pin != null &&
-        pinSeq >= start &&
-        pinSeq <= team.headSeq &&
-        TeamLog.recordHash(batch[pinSeq - start]) != pin['hash']) {
-      fail('differs at record $pinSeq', 'differs');
+      error = '$e';
+      break;
     }
     records.addAll(batch);
+    fetched.addAll(batch.map(TeamLog.recordHash));
   }
-  if (team.headSeq != headSeq || team.headHash != head['hash']) {
-    fail('does not reach the head it announced', 'short_of_head');
-  }
-  if (team.genesisHash != head['genesis_hash']) {
-    fail('genesis differs from the head it announced', 'head_genesis');
-  }
-  for (var seq = localSeq + 1; withdrawn.isNotEmpty && seq < records.length; seq++) {
-    // R16-M5 (R16-H1 for what the phone now sends): the server kept a record it refused.
-    if (withdrawn.contains(TeamLog.recordHash(records[seq]))) {
-      fail('holds record $seq, which this phone withdrew (the server refused it)', 'differs');
-    }
-  }
-  // TL7: the server refuses such an append; a head with it is not followed.
-  final refusal = TeamLog.adminPolicyRefusal(team);
-  if (refusal != null) fail('is refused at its head: $refusal', 'refused_at_head');
+  final reached = team.headSeq >= 0;
+  refuse(
+    syncCore('team_log_follow_caught_up', {
+      'head': head,
+      'since': fetch['since'],
+      'pins': pins,
+      'fetched': fetched,
+      'replay_error': error,
+      'state': {
+        'seq': team.headSeq,
+        'hash': reached ? team.headHash : null,
+        'genesis_hash': reached ? team.genesisHash : null,
+      },
+      'withdrawn': [...withdrawn],
+      'admin_refusal': reached ? TeamLog.adminPolicyRefusal(team) : null,
+      'who': 'this phone',
+    }),
+  );
   return LocalTeamLog(records, team);
 }
 
@@ -700,7 +862,18 @@ Set<String> teamLogRefusedPulls(
   Map<String, String>? reasons,
 }) {
   final after = {...held, for (final row in pulled) row['id'] as String: row};
-  final ownKeys = ownKeySigners(after.values, ownUserId);
+  final judged = [
+    for (final row in pulled)
+      if (row['object_type'] == 'node' || row['object_type'] == 'entry') row,
+  ];
+  final verdicts = teamLogVerdicts(
+    judged,
+    held,
+    team,
+    ownUserId: ownUserId,
+    sealing: false,
+    after: after,
+  );
   return {
     for (final row in pulled)
       if (row['object_type'] == 'envelope' &&
@@ -717,24 +890,10 @@ Set<String> teamLogRefusedPulls(
                 : team.members[row['target_user_id']]?.encryptionPk ?? '',
           ))
         row['id'] as String,
-    for (final row in pulled)
-      if ((row['object_type'] == 'node' || row['object_type'] == 'entry') &&
-          _noted(
-                reasons,
-                row['id'] as String,
-                teamLogVerdict(
-                  row,
-                  after,
-                  team,
-                  ownKeys: ownKeys,
-                  ownUserId: ownUserId,
-                  sealing: false,
-                  held: held[row['id']],
-                  heldRows: held,
-                ).refusal,
-              ) !=
-              null)
-        row['id'] as String,
+    for (var i = 0; i < judged.length; i++)
+      if (_noted(reasons, judged[i]['id'] as String, verdicts[i].refusal) !=
+          null)
+        judged[i]['id'] as String,
   };
 }
 
@@ -746,8 +905,15 @@ String? _noted(Map<String, String>? reasons, String id, String? refusal) {
 /// The log's refusal of a write whose signer has no write access there.
 const teamLogNoWriteAccess = 'team log gives no write access here';
 
-/// Setting: pulled writes refused with [teamLogNoWriteAccess] (id -> the
-/// object as served), judged again once the log gives their author write.
+/// R19 #523 (capability run 823), as the desktop's UNKNOWN_KEY (R16-Z
+/// SM26a): a write sealed with a key a server that lost the log's records
+/// does not name yet. Dropped, a delta pull never sent it again once the
+/// records were put back, and the phone lost the folder's content.
+const teamLogUnknownKey = 'sealed with a key the team log does not know';
+
+/// Setting: pulled writes refused with [teamLogNoWriteAccess] or
+/// [teamLogUnknownKey] (id -> the object as served), judged again once the
+/// log gives their author write or names their key.
 const teamLogNoWriteAccessSetting = 'team_log_writes_without_access';
 
 /// Review 8595ec1 (R10-C): pulled folders/items the log refused only for
@@ -761,9 +927,26 @@ List<Map<String, dynamic>> writesTheLogNowAllows(
   TeamState team,
 ) => [
   for (final obj in refused.values.whereType<Map>())
-    if (_nowWritable(Map<String, dynamic>.from(obj), rows, team))
+    if (_nowWritable(Map<String, dynamic>.from(obj), rows, team) ||
+        _keyNowKnown(Map<String, dynamic>.from(obj), team))
       Map<String, dynamic>.from(obj),
 ];
+
+bool _keyNowKnown(Map<String, dynamic> obj, TeamState team) {
+  final payload = obj['payload'];
+  if (payload is! String) return false;
+  final Uint8List bytes;
+  try {
+    bytes = base64Decode(payload);
+  } on FormatException {
+    return false;
+  }
+  final dekId = sealingDekId({
+    'object_type': obj['object_type'],
+    'payload': bytes,
+  });
+  return dekId != null && team.dekIndex.containsKey(dekId);
+}
 
 bool _nowWritable(
   Map<String, dynamic> obj,
@@ -793,10 +976,21 @@ void requireTrustedTeamWrites(
   Map<String, Map<String, dynamic>> held,
 ) {
   requireConfirmedGenesis(confirmedGenesis, local?.team.genesisHash);
-  if (local == null || localTeamLogTrusted(local, confirmedGenesis, userId, signingPk, encryptionPk)) return;
+  if (local == null ||
+      localTeamLogTrusted(
+        local,
+        confirmedGenesis,
+        userId,
+        signingPk,
+        encryptionPk,
+      ))
+    return;
   final team = local.team;
   final after = {...held, for (final row in writes) row['id'] as String: row};
-  bool touches(Map<String, dynamic> row, Map<String, Map<String, dynamic>> rows) =>
+  bool touches(
+    Map<String, dynamic> row,
+    Map<String, Map<String, dynamic>> rows,
+  ) =>
       TeamLog.isTeamFolder(team, row['id'] as String) ||
       teamFolderAbove(rows, team, row['parent_ref'] as String?) != null ||
       team.dekIndex.containsKey(row['id']) ||
@@ -819,15 +1013,11 @@ String? teamLogWriteRefusal(
   Map<String, dynamic> row,
   Map<String, Map<String, dynamic>> rows,
 ) {
-  final after = {...rows, row['id'] as String: row};
-  return teamLogVerdict(
-    row,
-    after,
+  return teamLogVerdicts(
+    [row],
+    rows,
     team,
-    ownKeys: ownKeySigners(after.values, userId),
     ownUserId: userId,
     sealing: true,
-    held: rows[row['id']],
-    heldRows: rows,
-  ).refusal;
+  ).single.refusal;
 }

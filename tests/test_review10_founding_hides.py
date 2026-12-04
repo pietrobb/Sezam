@@ -22,8 +22,12 @@ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_review7_forged_root_folder_desktop_h4 import _login, _push
 from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_pull import _entry_payload
-from tests.test_team_log_migration import _approved, _as, _yes
+from tests.test_team_log_migration import _approved, _as
 from tests.test_team_log_desktop_changes import _ops
+from tests.legacy_org import legacy_grant, before_s6  # noqa: F401  (fixture)
+
+# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+pytestmark = pytest.mark.usefixtures("before_s6")
 
 
 def _bob_wrote_then_lowered(team, server, tmp_path, monkeypatch):  # noqa: F811
@@ -34,13 +38,15 @@ def _bob_wrote_then_lowered(team, server, tmp_path, monkeypatch):  # noqa: F811
     carol = _approved(url, admin_client, tmp_path / "carol", "carol", monkeypatch)
     ops = _ops(admin)
     ids = {name: v.db.get_meta("user_id") for name, v in (("bob", bob), ("carol", carol))}
-    revocation.grant_member(admin, admin_client, ids["bob"], ops, "write", confirm_fingerprint=_yes)
-    revocation.grant_member(admin, admin_client, ids["carol"], ops, "read", confirm_fingerprint=_yes)
+    legacy_grant(admin, admin_client, ids["bob"], ops, "write")
+    legacy_grant(admin, admin_client, ids["carol"], ops, "read")
     sk = bob.keypair.to_nacl_signing_key()
     entry = new_ulid()
     _push(url, _login(url, sk, "bob"), sk, entry, "entry", ops, _entry_payload(admin.dek_mgr.get_dek_for_node(ops)[0]))
     admin_client.pull()
-    assert admin.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry,))  # the old rules took it
+    # S6.4: without a log the desktop applies nothing another account signed;
+    # it keeps Bob's item for the log to judge (the founding's plan below).
+    assert not admin.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry,))
     admin.db.execute(
         "UPDATE access_envelopes SET access_level = 'read' WHERE user_id = ? AND created_by = ?",
         (ids["bob"], admin.db.get_meta("user_id")),

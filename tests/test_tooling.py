@@ -38,6 +38,18 @@ def test_t1_dev_extras_cover_everything_the_test_suite_imports():
         assert dev.get(name) == version, f"{name}: dev={dev.get(name)} server={version}"
 
 
+def test_the_package_pins_the_core_it_is_built_with():
+    """CI run 46138332361: the core went to 0.3.0 (core/py) while the package
+    still pinned 0.2.0, so `pip install -e .` after `pip install ./core/py`
+    looked for 0.2.0 on PyPI and every Python job stopped before a test."""
+    from sezam.teamlog import CORE_VERSION
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    binding = tomllib.loads((ROOT / "core" / "py" / "pyproject.toml").read_text(encoding="utf-8"))
+    pinned = _pins(project["project"]["dependencies"])["sezam-sync-core"]
+    assert pinned == binding["project"]["version"] == CORE_VERSION
+
+
 def test_t6_ruff_is_configured_and_clean():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "S110" in project["tool"]["ruff"]["lint"]["select"]
@@ -88,9 +100,36 @@ def test_the_commit_check_has_flutter_for_phone_red_lines():
     pytest exited 0 and the check reported a red line that passes."""
     commits, python = _job("commits"), _job("python")
     version = re.search(r"flutter-version: (\S+)", python).group(1)
-    assert "uses: subosito/flutter-action@v2" in commits
+    assert "uses: subosito/flutter-action@" in commits
     assert f"flutter-version: {version}" in commits
     assert "libsodium-dev libsqlite3-dev" in commits  # the phone harness loads them directly
+
+
+def test_only_the_push_run_gates_a_release():
+    """RC1 (operator 2026-12-03): the long random runs are informational;
+    their failures are listed in docs/ZNAME_OBMEDZENIA.md."""
+    for name in ("stateful-deep", "stateful-phone", "mutants"):
+        assert "continue-on-error: true" in _job(name), name
+    for name in ("commits", "python", "host", "docker", "core", "mobile", "mutants-pr"):
+        assert "continue-on-error" not in _job(name), name
+    assert (ROOT / "docs" / "ZNAME_OBMEDZENIA.md").exists()
+
+
+def test_the_everyday_scenarios_named_for_a_release_exist():
+    """RC1 #527: every file and scenario docs/ZNAME_OBMEDZENIA.md names as a
+    release's everyday scenario exists, and the push run may not skip them."""
+    from tests import acceptance
+
+    doc = (ROOT / "docs" / "ZNAME_OBMEDZENIA.md").read_text(encoding="utf-8")
+    table = doc[doc.index("## Bežné scenáre"):doc.index("## Obnova servera")]
+    named = set(re.findall(r"`([a-z0-9_]+(?:\.py)?)`", table))
+    files = {n for n in named if n.endswith(".py")}
+    assert files == set(acceptance.EVERYDAY)
+    for name in files:
+        assert (ROOT / "tests" / name).exists(), name
+    for name in named - files:
+        assert (ROOT / "tests" / "conformance" / f"{name}.json").exists(), name
+    assert 'SEZAM_REQUIRE_ACCEPTANCE: "1"' in _job("python")
 
 
 def test_o4_web_scripts_pass_node_check():

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import base64
-import re
+import json
 import time
-import unicodedata
-from typing import Annotated, Any, Literal, Optional
+from typing import Annotated, Any, ClassVar, Literal, Optional
 
+import sezam_sync_core
 from argon2 import Type, extract_parameters
 from argon2.exceptions import InvalidHashError
 from pydantic import (
@@ -36,12 +36,15 @@ MAX_USERNAME_LENGTH = 255
 # the union of what every client trims (Python str.strip, JS/Dart trim: NBSP,
 # BOM, NEL, \x1c-\x1f, zero-width space), and the name is NFC, so "Šimon"
 # typed as NFD on one device and NFC on another is one account, not two
-# identical-looking ones. Must equal sezam.usernames / app.js / Dart.
-_USERNAME_EDGE = re.compile(r"^[\s\ufeff\u200b\x1c-\x1f\x85]+|[\s\ufeff\u200b\x1c-\x1f\x85]+$")
+# identical-looking ones. The core's rule (docs/CORE_UNIFICATION.md U6), the
+# same bytes as every client and the reseed signature.
 
 
 def normalize_username(value: str) -> str:
-    return _USERNAME_EDGE.sub("", unicodedata.normalize("NFC", value))
+    out = json.loads(sezam_sync_core.call("normalize_username", json.dumps({"value": value})))
+    if "error" in out:
+        raise ValueError(out["error"])
+    return out["ok"]
 
 
 Username = Annotated[
@@ -142,8 +145,6 @@ class RecoverRequest(BaseModel):
     unlock_code: Optional[str] = Field(default=None, pattern=r"^[0-9a-fA-F]{20}$")
 
 
-ACCOUNT_KDF_MAX_MEMORY_KIB = 262_144  # 256 MiB
-
 
 class AccountKdfParams(BaseModel):
     """Argon2id parameters that derive an account's KEK + auth proof.
@@ -153,20 +154,31 @@ class AccountKdfParams(BaseModel):
     """
 
     model_config = ConfigDict(extra="ignore")
+    _stored: ClassVar[bool] = False
 
-    time_cost: int = Field(ge=2, le=20)
-    # One cap for the server and every client (lockout review #6): mobile
-    # cannot derive above 256 MiB, so an account stored with more locked it out.
-    memory_cost: int = Field(ge=65_536, le=ACCOUNT_KDF_MAX_MEMORY_KIB)  # KiB
-    parallelism: int = Field(ge=1, le=8)
+    # The bounds are the core's (core/src/kdf.rs), one copy for the server and
+    # every client; one cap (lockout review #6): mobile cannot derive above
+    # 256 MiB, so an account stored with more locked it out.
+    time_cost: int
+    memory_cost: int  # KiB
+    parallelism: int
     hash_len: Literal[64] = 64
+
+    @model_validator(mode="after")
+    def _within_core_bounds(self):
+        fields = ("time_cost", "memory_cost", "parallelism", "hash_len")
+        out = json.loads(sezam_sync_core.call("account_kdf_refusal", json.dumps(
+            {**{k: getattr(self, k) for k in fields}, "stored": self._stored})))
+        if out.get("error") or out.get("ok") is not None:
+            raise ValueError(f"Argon2 params {out.get('error') or out['ok']}")
+        return self
 
 
 class StoredAccountKdfParams(AccountKdfParams):
     """Read side: params stored before the 256 MiB cap are still reported as
     they are (any other value would derive a KEK that opens nothing)."""
 
-    memory_cost: int = Field(ge=65_536, le=1_048_576)
+    _stored: ClassVar[bool] = True
 
 
 DEFAULT_ACCOUNT_KDF = {
@@ -286,6 +298,17 @@ class BootstrapStatusResponse(BaseModel):
     # not redo: the explanation to show instead of a login nobody can pass.
     unfinished_setup: Optional[str] = None
 
+class ArchivedIdentityKey(BaseModel):
+    """A retired identity key with its rotation certificate, as GET
+    /api/users/:id/keys lists it; a reseed or rejoin brings it back (R18 #513)."""
+
+    signing_pk: str = Field(pattern=HEX_KEY)
+    encryption_pk: str = Field(pattern=HEX_KEY)
+    successor_signing_pk: str = Field(pattern=HEX_KEY)
+    rotation_signature: str = Field(pattern=HEX_SIGNATURE)
+    authorization_signature: str = Field(pattern=HEX_SIGNATURE)
+
+
 class BootstrapRequest(BaseModel):
     username: Username
     signing_pk: str = Field(pattern=HEX_KEY)
@@ -297,6 +320,7 @@ class BootstrapRequest(BaseModel):
     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     challenge: Optional[str] = Field(default=None, pattern=HEX_CHALLENGE)
     signature: Optional[str] = Field(default=None, pattern=HEX_SIGNATURE)
+    archived_keys: list[ArchivedIdentityKey] = Field(default_factory=list, max_length=64)
 
 class BootstrapResponse(BaseModel):
     user_id: str
@@ -312,6 +336,7 @@ class RejoinRequest(BaseModel):
     key_epoch: int = Field(default=0, ge=0, le=2**31 - 1)
     challenge: str = Field(pattern=HEX_CHALLENGE)
     signature: str = Field(pattern=HEX_SIGNATURE)
+    archived_keys: list[ArchivedIdentityKey] = Field(default_factory=list, max_length=64)
 
 
 # ── Users ──

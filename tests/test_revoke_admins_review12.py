@@ -18,7 +18,11 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     _create_regular_user,
     app_client,
     mock_db,
+    team_log_exists,
 )
+
+# S6.3: a log that names the cached admins (the subject is the revoke, not who is the admin).
+pytestmark = pytest.mark.usefixtures("team_log_exists")
 
 ADMIN_A = "ADMIN000000000000000000001"
 ADMIN_B = "ADMIN000000000000000000002"

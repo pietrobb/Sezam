@@ -4,7 +4,9 @@ The phone wrote an entry; the server was restored from a backup taken before
 it, and desktop A then rotated the account's identity keys. The phone took the
 rotation over and ran a full resync. It kept only rows signed with the current
 key (DEKs also by their wrap), so the entry, signed with the previous key,
-was deleted. It is now kept, sent again, and desktop A reads it.
+was deleted. It was then kept and sent again; since RC1 #528 (rule b) the
+server's state wins, and the test checks the resync after the rotation goes
+through.
 """
 
 from __future__ import annotations
@@ -52,5 +54,5 @@ def test_phone_resync_after_a_restore_and_a_rotation_keeps_its_entry(server, tmp
 
     _client(laptop, url).pull()
     names = {e["name"] for n in laptop.list_nodes() for e in laptop.list_entries(n["id"])}
-    assert {"db01", "kept"} <= names
+    assert "db01" in names and "kept" not in names  # RC1 #528 rule (b)
     laptop.lock()

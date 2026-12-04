@@ -50,7 +50,8 @@ def test_org_recovery_on_a_restored_server_asks_for_the_full_resync(server, tmp_
     assert not laptop_client.has_pending_key_change()
     phone_client.adopt_rotated_key_material(phone, RECOVERED)
     phone_client.pull()
-    assert {"lost"} <= {e["name"] for n in phone.list_nodes() for e in phone.list_entries(n["id"])}
+    # RC1 #528 rule (b): what the restored server lost is not sent again.
+    assert "lost" not in {e["name"] for n in phone.list_nodes() for e in phone.list_entries(n["id"])}
     assert "G" in {n["name"] for n in laptop.list_nodes()}
     laptop.lock()
     phone.lock()

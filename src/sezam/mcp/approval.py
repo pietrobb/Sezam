@@ -45,6 +45,7 @@ class ApprovalManager:
         self._lock = threading.Lock()
         self._default_ttl = default_ttl
         self._on_request_callback = None
+        self._on_cancel_callback = None
 
     def set_on_request(self, callback) -> None:
         """Set callback for when a new approval request is created.
@@ -144,10 +145,27 @@ class ApprovalManager:
         for k in expired:
             del self._requests[k]
 
+    def set_on_cancel(self, callback) -> None:
+        """Set callback for when the waiting requests are cancelled (the
+        desktop handler closes the dialog it shows)."""
+        self._on_cancel_callback = callback
+
+    def cancel_pending(self) -> None:
+        """Refuse every waiting request: AI access went off or the vault
+        locked (review 10 A3: the dialogs were still shown after 'ai off')."""
+        with self._lock:
+            for req in self._requests.values():
+                if req.status == "pending":
+                    req.status = "denied"
+        if self._on_cancel_callback:
+            self._on_cancel_callback()
+
     def clear_all(self) -> None:
         """Clear all approvals (lock/restart)."""
         with self._lock:
             self._requests.clear()
+        if self._on_cancel_callback:
+            self._on_cancel_callback()
 
 
 _ESCAPED_CATEGORIES = {"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"}
@@ -255,10 +273,37 @@ def grant_message(request: ApprovalRequest) -> str:
     )
 
 
+# Review 10 A3: set when the waiting requests are cancelled (AI access off,
+# vault locked); the dialog on screen polls it and closes itself as No.
+_dialogs_closed = threading.Event()
+
+
+def _answer_no_while_closed(thread_id: int, finished: threading.Event) -> None:
+    """Windows: press No on the thread's message box once the requests are
+    cancelled (a Yes/No box ignores WM_CLOSE)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    WM_COMMAND, IDNO = 0x0111, 7
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def answer_no(hwnd, _lparam):
+        user32.PostMessageW(hwnd, WM_COMMAND, IDNO, 0)
+        return True
+
+    while not finished.wait(0.2):
+        if _dialogs_closed.is_set():
+            user32.EnumThreadWindows(thread_id, answer_no, 0)
+
+
 def _ask(message: str) -> bool:
-    """A local Yes/No dialog with No as the default; any error is No."""
+    """A local Yes/No dialog with No as the default; any error is No. It
+    closes as No when the requests are cancelled (``_dialogs_closed``)."""
     import sys
 
+    if _dialogs_closed.is_set():
+        return False
     try:
         if sys.platform == "win32":
             import ctypes
@@ -267,17 +312,34 @@ def _ask(message: str) -> bool:
             MB_ICONWARNING = 0x00000030
             MB_DEFBUTTON2 = 0x00000100  # "No" is the default button
             MB_SETFOREGROUND = 0x00010000
-            return ctypes.windll.user32.MessageBoxW(
-                None,
-                message,
-                "Sezam AI approval",
-                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
-            ) == 6
+            finished = threading.Event()
+            threading.Thread(
+                target=_answer_no_while_closed,
+                args=(ctypes.windll.kernel32.GetCurrentThreadId(), finished),
+                daemon=True,
+            ).start()
+            try:
+                return ctypes.windll.user32.MessageBoxW(
+                    None,
+                    message,
+                    "Sezam AI approval",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+                ) == 6 and not _dialogs_closed.is_set()
+            finally:
+                finished.set()
         import tkinter
         from tkinter import messagebox
 
         root = tkinter.Tk()
         root.withdraw()
+
+        def poll() -> None:
+            if _dialogs_closed.is_set():
+                root.destroy()  # takes the dialog with it; the answer is No
+            else:
+                root.after(200, poll)
+
+        root.after(200, poll)
         try:
             return messagebox.askyesno(
                 "Sezam AI approval",
@@ -285,9 +347,12 @@ def _ask(message: str) -> bool:
                 icon="warning",
                 default=messagebox.NO,
                 parent=root,
-            ) is True
+            ) is True and not _dialogs_closed.is_set()
         finally:
-            root.destroy()
+            try:
+                root.destroy()
+            except tkinter.TclError:
+                pass
     except Exception:
         return False
 
@@ -299,11 +364,14 @@ def install_desktop_approval_handler(manager: ApprovalManager) -> None:
     Requests from parallel agent calls are asked one at a time, each with
     its own grant question right after it, so an answer can never land on a
     different request than the one shown. A request that expired or was
-    cleared while waiting for its turn is not shown at all."""
+    cleared while waiting for its turn is not shown at all, and the one on
+    screen closes as No when the requests are cancelled (review 10 A3)."""
     one_dialog = threading.Lock()
 
     def handle(request: ApprovalRequest) -> None:
         with one_dialog:
+            # First the flag, then the check: a cancel after it closes the dialog.
+            _dialogs_closed.clear()
             if not manager.is_pending(request.request_id):
                 return
             if not _ask(approval_message(request)):
@@ -313,3 +381,4 @@ def install_desktop_approval_handler(manager: ApprovalManager) -> None:
             manager.approve(request.request_id, grant=grant)
 
     manager.set_on_request(handle)
+    manager.set_on_cancel(_dialogs_closed.set)

@@ -225,7 +225,11 @@ void main() {
           await forgetConfirmedTeamGenesis(b, [genesis, otherGenesis]);
           await db.deleteSetting(teamLogRecordsSetting);
           await vault.reloadData();
-          expect(vault.teamLogRefusal, isNull);
+          // R17-R9s T2 (Q2): a phone that left the log holds none and waits
+          // for the team's new one; it is never back to the rules before a log.
+          expect(vault.teamLogRefusal?.cause, 'left_earlier_log');
+          expect(vault.teamLogRefusal!.offersForget, isFalse);
+          expect(vault.isUnlocked, isTrue);
           expect(await readAccountTeamGenesis(b), isNull, reason: 'a left anchor names nothing');
         }
       } finally {
@@ -271,8 +275,10 @@ void main() {
         expect(vault.teamLogRefusal?.cause, 'anchor_conflict');
         expect(vault.teamLogRefusal!.offersForget, isTrue);
         expect(await readAccountTeamGenesis(uid), otherGenesis);
-        expect(await readConfirmedTeamGenesis(uid), pinned ? genesis : otherGenesis,
-            reason: 'a pin held here is never replaced by the account keys');
+        // Capability run 709: nor is the copy held here (the core's anchor_pin,
+        // as on the desktop); the phone pinned the keys' genesis over it.
+        expect(await readConfirmedTeamGenesis(uid), pinned ? genesis : null,
+            reason: 'a pin or copy held here is never replaced by the account keys');
         await expectLater(
             vault.createEntry(parentRef: personal.id, name: 'offline', fields: const []), completes);
         vault.lock();

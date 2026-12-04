@@ -137,7 +137,7 @@ def withdrawn_holder_keys(db, user_id: Optional[str] = None) -> dict[str, list[s
 
 # Capability review run 638 (R16-N19): keys of this account a member got through
 # a share a server without its log took alone and the log then would not take
-# (log_pre_log_grants, _push_team_grants), {dek_id: [user_id, ...]}. The member
+# (_push_team_grants), {dek_id: [user_id, ...]}. The member
 # may hold the key; the admin's handover re-key replaces it (crud._handover_rekey_rows).
 LEAKED_GRANTS_META = "leaked_grant_keys"
 
@@ -471,20 +471,74 @@ def closed_shared_before_team_log(vault: "Vault") -> set[str]:
     return shared
 
 
-def _sent_pre_log_grants(db) -> int:
-    """Shares a server without its log took alone; with the log here the next
-    push puts them in it (log_pre_log_grants, R16-N16)."""
-    from . import outbox
-    from .team_log_local import PRE_LOG_GRANTS_META
+REFUSED_WRITES_META = "writes_refused_last_push"
+# R18-M3: why a refusal with code team_log_required is noted (the server's own
+# error, 'admin only', named no way out).
+WAITS_FOR_TEAM_LOG = "the server takes no admin next to other accounts without a team log"
+# Review f474fc4 R18-H3: folders deleted elsewhere that hold unsent work here
+# but whose key this device cannot open (sync_state._revive_folders_of_unsent).
+UNOPENED_DELETED_FOLDERS_META = "unopened_deleted_folders"
+# Review f474fc4 R18-M7: envelope id -> member id, queued envelopes the server
+# refused as 'unknown target user' (a reseeded server before the member's
+# rejoin); sync_push._envelopes_for_unknown_accounts keeps it.
+ENVELOPES_WAITING_FOR_REJOIN_META = "envelopes_waiting_for_rejoin"
+# R18-M8: {id: object} a pull held back, signed by an account whose keys changed.
+KEY_CHANGE_HELD_META = "held_for_key_change"
+# #513 capability run 792: {id: object} a pull held back, signed by a key the
+# team log retired (a device of that account behind its own key change).
+RETIRED_KEY_HELD_META = "held_for_retired_key"
 
-    marked = db.get_meta_json(PRE_LOG_GRANTS_META) or []
-    if not marked or db.fetchone("SELECT 1 FROM team_log LIMIT 1") is None:
-        return 0
-    return sum(
-        1 for envelope_id in marked
-        if not outbox.is_pending(db, outbox.ENVELOPE, envelope_id)
-        and db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (envelope_id,))
-    )
+
+def discard_work_in_unopened_folders(db) -> int:
+    """Drop this device's unsent changes below folders deleted elsewhere whose
+    key it cannot open (R18-H3, capability review 768). No one can bring them
+    back: the new admin holds no key to share or restore, the former admin may
+    no longer write there. Their content is sealed with that key, so this
+    device cannot read it either. Returns how many changes were dropped."""
+    folders = [
+        i for i in db.get_meta_json(UNOPENED_DELETED_FOLDERS_META) or []
+        if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 1", (i,))
+    ]
+    dropped = 0
+    with db.transaction(immediate=True):
+        for folder in folders:
+            for table, column in (("entries", "node_id"), ("nodes", "parent_id")):
+                for row in db.fetchall(
+                    f"SELECT id FROM {table} WHERE {column} = ? AND is_deleted = 0", (folder,)
+                ):
+                    if outbox.has_write(db, row["id"]):
+                        outbox.drop_write(db, row["id"])
+                        dropped += 1
+                    db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (row["id"],))
+        db.set_meta_json(UNOPENED_DELETED_FOLDERS_META, [])
+    return dropped
+
+
+def envelopes_waiting_for_rejoin(db) -> dict[str, str]:
+    return {
+        i: u for i, u in (db.get_meta_json(ENVELOPES_WAITING_FOR_REJOIN_META) or {}).items()
+        if outbox.is_pending(db, outbox.ENVELOPE, i)
+    }
+
+
+def note_refused_writes(db, sent: dict, conflicts: list[dict], accepted) -> None:
+    """Remember which queued writes the last push had refused, and why
+    (review f474fc4 R18-H2: 'status' said the next push sends them while the
+    server refused them on every push). A version conflict is not a refusal:
+    it carries the server's version and goes to the conflicts."""
+    from .sync_common import TEAM_LOG_REQUIRED
+
+    before = db.get_meta_json(REFUSED_WRITES_META) or {}
+    now = {i: e for i, e in before.items() if i not in accepted and i not in sent}
+    now.update({
+        c["id"]: WAITS_FOR_TEAM_LOG if c.get("code") == TEAM_LOG_REQUIRED else c["error"]
+        for c in conflicts
+        if c.get("id") in sent and sent[c["id"]]["object_type"] in ("node", "entry")
+        and c.get("server_version") is None and c.get("error")
+    })
+    now = {i: e for i, e in now.items() if outbox.has(db, outbox.WRITE, i)}
+    if now != before:
+        db.set_meta_json(REFUSED_WRITES_META, now)
 
 
 def pending_states(vault: "Vault") -> list[PendingState]:
@@ -499,7 +553,9 @@ def pending_states(vault: "Vault") -> list[PendingState]:
     # state below (the key-reset way out too) is decided from this read.
     read = read_team(db)
 
-    from .sync_common import SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META
+    from .sync_common import (
+        FULL_RESYNC_HINT, NO_LOG_ADMIN_WAY_OUT, SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META,
+    )
 
     if connected and db.get_meta_json(STALE_OWN_WRAPS_META):
         states.append(PendingState(
@@ -518,8 +574,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             "server_rollback",
             "The server went back to an older state (restored from a backup?): this "
             "device neither pulls nor pushes until a full resync.",
-            "'sezam pull --full-resync' takes the server's state over; items this "
-            "device has and the server lost are kept and sent again.",
+            FULL_RESYNC_HINT,
             None,
         ))
 
@@ -701,9 +756,78 @@ def pending_states(vault: "Vault") -> list[PendingState]:
         ))
 
     if connected:
+        unopened = [
+            i for i in db.get_meta_json(UNOPENED_DELETED_FOLDERS_META) or []
+            if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 1", (i,))
+        ]
+        if unopened:
+            states.append(PendingState(
+                "work_in_unopened_deleted_folder",
+                f"{len(unopened)} folder(s) deleted on another device hold unsent changes of this "
+                "device, sealed with a key it can no longer open; they are not sent.",
+                "Without that key this device can neither send nor read them: "
+                "'sezam discard-unopened' drops them from this device.",
+                None,
+            ))
+        refused = {
+            i: e for i, e in (db.get_meta_json(REFUSED_WRITES_META) or {}).items()
+            if outbox.has(db, outbox.WRITE, i)
+        }
+        if refused:
+            no_log = WAITS_FOR_TEAM_LOG in refused.values() and team is None and refusal is None
+            states.append(PendingState(
+                "writes_refused",
+                f"{len(refused)} local change(s) the server refused on the last push stay on "
+                "this device: " + "; ".join(sorted(set(refused.values()))) + ".",
+                (f"{NO_LOG_ADMIN_WAY_OUT}. " if no_log else "")
+                + "'sezam push' tries them again; while the server refuses them they are on "
+                "this device only (back it up with 'sezam export').",
+                None,
+            ))
+        held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}
+        if held:
+            signers = sorted({
+                o.get("signature_user_id") or o.get("owner_id") or o.get("user_id") or "?"
+                for o in held.values()
+            })
+            states.append(PendingState(
+                "held_for_key_change",
+                f"{len(held)} change(s) signed by {', '.join(signers)} are held back: the "
+                "server names other keys for them than this device pinned.",
+                "Compare their new fingerprint with them (in person or by phone); 'sezam pull' "
+                "shows it and asks to accept it, and the held changes then come in.",
+                "If they did not change their keys the server may be lying: do not accept it.",
+            ))
+        retired = db.get_meta_json(RETIRED_KEY_HELD_META) or {}
+        if retired:
+            signers = sorted({
+                o.get("signature_user_id") or o.get("owner_id") or o.get("user_id") or "?"
+                for o in retired.values()
+            })
+            states.append(PendingState(
+                "held_for_retired_key",
+                f"{len(retired)} change(s) signed by {', '.join(signers)} are held back: they "
+                "carry a key the team log retired (a device of that account behind its key change).",
+                "They come in on the next pull after that account syncs the device that changed "
+                "its key; ask them to open Sezam there.",
+                "If no device of that account changed its key, the server may be lying: the "
+                "changes stay out, and 'sezam pull --full-resync' clears this once the server "
+                "no longer serves them.",
+            ))
+        waiting = envelopes_waiting_for_rejoin(db)
+        if waiting:
+            states.append(PendingState(
+                "envelopes_wait_for_rejoin",
+                f"{len(waiting)} access grant(s) wait: the server has no account yet for "
+                + ", ".join(sorted(set(waiting.values())))
+                + " (it lost its database and was reseeded).",
+                "Each of them runs 'sezam server rejoin' on their device; the next "
+                "'sezam push' after that sends the grants.",
+                "'sezam revoke-user USER_ID' for a member who will not come back.",
+            ))
         dirty = db.fetchone(
             "SELECT COUNT(*) AS n FROM outbox WHERE kind = 'write'"
-        )["n"] + unsent_envelope_count(db) + _sent_pre_log_grants(db)
+        )["n"] - len(refused) + unsent_envelope_count(db) - len(waiting)
         if dirty:
             states.append(PendingState(
                 "unpushed",

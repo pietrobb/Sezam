@@ -103,8 +103,14 @@ def test_a_former_admin_still_pushes(team, server):  # noqa: F811
     assert result["rekeyed"] == {} and not result["blocked"]
 
 
-def test_a_former_admin_with_write_access_keeps_the_key(team, server):  # noqa: F811
-    """A folder the former admin may write anyway is not re-keyed for them."""
+def test_a_former_admin_with_write_access_gets_the_new_key(team, server):  # noqa: F811
+    """A folder the former admin may write anyway whose current key they made
+    is re-keyed all the same, and the new key goes to them by their access.
+
+    Manual stateful-deep 46855934415 (R19): left as it was, the admins held
+    the key only through the former admin's envelope. After the server lost
+    its database the reseed had neither, and the former admin's rejoin sends
+    no folder key: the folder and the admins' items in it never came back."""
     _db, admin, admin_client, bob, bob_client = team
     _found_with_bob(admin_client, bob)
     admin_id, bob_id = admin.db.get_meta("user_id"), bob.db.get_meta("user_id")
@@ -117,5 +123,10 @@ def test_a_former_admin_with_write_access_keeps_the_key(team, server):  # noqa: 
     bob_client.append_team_log([("access.set", {"folder": ops, "user_id": admin_id, "level": "write"})])
     key = teamlog.current_key(bob_client.team_state(), ops)
     result = revocation.push_with_queued_revocations(bob, bob_client)
-    assert result["handover_rekeyed"] == {}
-    assert teamlog.current_key(bob_client.team_state(), ops) == key
+    assert result["handover_rekeyed"] == {admin_id: 1}
+    state = bob_client.team_state()
+    new_key = teamlog.current_key(state, ops)
+    assert new_key != key and state.folders[ops][-1][1] == bob_id
+    assert teamlog.may_hold_key(state, admin_id, new_key)
+    # Nothing more to re-key: the next push makes no batch.
+    assert revocation.push_with_queued_revocations(bob, bob_client)["handover_rekeyed"] == {}

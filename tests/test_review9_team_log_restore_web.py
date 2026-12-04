@@ -73,9 +73,9 @@ def test_a_fork_of_this_accounts_own_records_is_followed_once_nothing_is_lost():
     then made the lost changes again. Before they are back the fork stays
     'went back'; once each is on the server's side it is followed. Review
     18c300f R16-H1: also with a record of another account on that side (a
-    member's rotation the server took first); never with a role change or a
-    member added by this account that was not lost here, also next to every
-    lost change made again (capability finding 498)."""
+    member's rotation the server took first). Review f474fc4 R18-H1: also
+    with a member added or a role changed by this account that was not lost
+    here (another device of the account), unless this browser withdrew it."""
     own = "state.userId = ids.A; const got = await attempt(); return { ...got, posted };"
     shorter = Log().genesis().member(B).key(F2, 0, K[2], None)
     assert "went back (head 2 < 4)" in _restore(own, shorter)["error"]
@@ -83,17 +83,14 @@ def test_a_fork_of_this_accounts_own_records_is_followed_once_nothing_is_lost():
     result = _restore(own, again)
     assert result == {"seq": 5, "posted": []}, result
     added = Log().genesis().member(B).member(D).member(C).key(F1, 0, K[1], None).access(F1, B, "write")
-    assert "its record 2 adds a member this device did not lose" in _restore(own, added)["error"]
-    for extra in (lambda log: log.member(D),
-                  lambda log: log.add("member.role", A, {"user_id": B.uid, "role": "admin"})):
-        more = extra(Log().genesis().member(B).key(F2, 0, K[2], None).member(C).key(F1, 0, K[1], None)
-                     .access(F1, B, "write"))
-        assert "this device did not lose" in _restore(own, more)["error"], extra
+    assert _restore(own, added) == {"seq": 5, "posted": []}
+    assert _restore(own, again.member(D)) == {"seq": 6, "posted": []}
+    # A second admin next to A breaks the single-admin rule: that log is not
+    # built on, whoever made it.
+    two_admins = again.add("member.role", A, {"user_id": B.uid, "role": "admin"})
+    assert "does not replay" in _restore(own, two_admins)["error"]
     other = Log().genesis().member(B).rotate(B, D).member(C).key(F1, 0, K[1], None).access(F1, B, "write")
     assert _restore(own, other) == {"seq": 5, "posted": []}
-    handed = Log().genesis().member(B).add("member.role", A, {"user_id": B.uid, "role": "admin"}).add(
-        "member.role", A, {"user_id": A.uid, "role": "member"}).member(C, by=B)
-    assert "changes a role this device did not lose" in _restore(own, handed)["error"]
 
 
 def test_a_refused_upload_stays_a_mismatch():

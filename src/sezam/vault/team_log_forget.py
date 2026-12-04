@@ -17,10 +17,11 @@ back from there (``import_account_anchor``). Confirming that genesis again
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from ..models import ulid_to_bytes
-from . import outbox, pending_states
+from . import oplock, outbox, pending_states
 from .sync_rekey import ROTATION_SEALED_META
 from .team_log_local import (
     ACCOUNT_ANCHOR_META, CONFIRMED_GENESIS_META, FORGOTTEN_GENESIS_META, GENESIS_META, held_genesis,
@@ -54,8 +55,6 @@ def forget_team_log_pin(vault: Vault, typed: str, client: SyncClient) -> set[str
     unless ``client`` follows the server's log now and refuses it as lost
     (MISMATCH_CAUSES): never for a server that forks or goes back.
     """
-    from ..crypto.aead import encrypt_keypair_wrap
-
     db = vault.db
     pins = pinned_genesis(vault)
     if not pins:
@@ -70,6 +69,20 @@ def forget_team_log_pin(vault: Vault, typed: str, client: SyncClient) -> set[str
             f"Type the pinned genesis, every one (at least its first {MIN_CONFIRM_CHARS} characters), to forget it: "
             + ", ".join(sorted(pins))
         )
+    # Review 9 E3: the checks below and the drop are one step under the sync
+    # lock. Outside it a push or pull of another Sezam program could queue a
+    # team change or pin a log between the check and the drop.
+    path = getattr(db, "path", None)
+    with oplock.exclusive(path) if path is not None else nullcontext():
+        if pinned_genesis(vault) != pins:
+            raise RuntimeError("The pinned team log changed meanwhile; nothing was forgotten. Try again.")
+        return _forget_held(vault, pins, client)
+
+
+def _forget_held(vault: Vault, pins: set[str], client: SyncClient) -> set[str]:
+    from ..crypto.aead import encrypt_keypair_wrap
+
+    db = vault.db
     waiting = []
     if queued_changes(db) or outbox.items(db, outbox.TEAM_GRANT):
         waiting.append("team changes not sent yet ('sezam push', or 'sezam team-log discard')")

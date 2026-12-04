@@ -21,6 +21,7 @@ from nacl.signing import SigningKey
 pytest.importorskip("aiomysql")
 
 from tests.test_review2_server_mariadb import _add_user, mariadb  # noqa: E402,F401
+from tests.test_server_spec import team_log_exists  # noqa: E402,F401  (fixture)
 
 
 async def _client(db, tmp_path):
@@ -187,6 +188,7 @@ async def _object_kept(db, obj_id: str) -> bool:
             return bool(await cur.fetchone())
 
 
+@pytest.mark.usefixtures("team_log_exists")  # S6.3: a log names the admin next to bob
 @pytest.mark.asyncio
 async def test_an_account_granted_an_object_keeps_its_name(mariadb, tmp_path):  # noqa: F811
     """Dropping the abandoned account cascaded into vault_objects: the
@@ -206,6 +208,7 @@ async def test_an_account_granted_an_object_keeps_its_name(mariadb, tmp_path):  
     assert await _object_kept(mariadb, granted.id)
 
 
+@pytest.mark.usefixtures("team_log_exists")  # S6.3: a log names the admin next to bob
 @pytest.mark.asyncio
 async def test_a_push_racing_the_drop_of_its_target_account(mariadb, tmp_path):  # noqa: F811
     """The push checked its target user without a lock: a registration that

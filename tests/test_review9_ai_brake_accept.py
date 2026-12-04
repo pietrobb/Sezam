@@ -40,6 +40,7 @@ import pytest
 from sezam.mcp import control
 from sezam.mcp import server as mcp_server
 from sezam.mcp import service
+from sezam.mcp.approval import ApprovalManager
 from sezam.mcp.broker import MCPBroker
 from tests.test_ai_s1b_control import _endpoint, _FakeSSH, env  # noqa: F401
 from tests.test_review_cli_ipc import _bare_server
@@ -258,7 +259,7 @@ def test_a_trickling_peer_is_cut_at_the_connection_deadline():
 
 
 def test_a_silent_flood_does_not_hold_back_the_brake_or_the_gui_switch(env, monkeypatch):  # noqa: F811
-    broker = MCPBroker(env.vault, None, _FakeSSH())
+    broker = MCPBroker(env.vault, ApprovalManager(), _FakeSSH())
     server = env.serve(broker)
     flood = [_connect(server.path) for _ in range(3 * control.MAX_CONNECTIONS)]
     try:

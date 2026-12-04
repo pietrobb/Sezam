@@ -36,7 +36,7 @@ from sezam.crypto.keys import (
     generate_keypair,
     import_sezam_key,
 )
-from sezam.crypto.padding import _next_power_of_2, pad, unpad
+from sezam.crypto.padding import pad, unpad
 from sezam.models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from tests.node_support import node_cmd
 from sezam.vault import outbox
@@ -221,6 +221,8 @@ for (const path of process.argv.slice(1, 4)) {
 }
 (async () => {
   await context.sodium.ready;
+  vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'sezam-sync-core.js'), 'utf8'), context);
+  await context.SezamSyncCore.ready;
   const api = context.SezamKeyBackup;
   const kek = context.Uint8Array.from(Buffer.from(process.argv[5], 'base64'));
   const salt = context.Uint8Array.from(Buffer.from(process.argv[6], 'base64'));
@@ -387,14 +389,6 @@ class TestPadding:
         with pytest.raises(ValueError):
             unpad(b"\xff\xff" + b"\x00")  # padding_len = 65535, but only 1 byte
 
-    def test_next_power_of_2(self):
-        assert _next_power_of_2(1) == 1
-        assert _next_power_of_2(2) == 2
-        assert _next_power_of_2(3) == 4
-        assert _next_power_of_2(5) == 8
-        assert _next_power_of_2(17) == 32
-        assert _next_power_of_2(32) == 32
-        assert _next_power_of_2(33) == 64
 
 
 # ── AEAD Encryption ──
@@ -517,6 +511,8 @@ for (const path of process.argv.slice(1, 4)) {
 }
 (async () => {
   await context.sodium.ready;
+  vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'sezam-sync-core.js'), 'utf8'), context);
+  await context.SezamSyncCore.ready;
   const dek = context.Uint8Array.from({ length: 32 }, (_, i) => i);
   const dekId = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
   const objectId = '01ARZ3NDEKTSV4RRFFQ69G5FB0';
@@ -984,7 +980,7 @@ class TestPullSignatureFailClosed:
         vouched = signed_object(old_keypair)
         lists.append(key_vouchers.sign_vouchers(
             owner_id, current_keypair.to_nacl_signing_key(),
-            [(vouched["id"], vouched["version"], vouched["payload_hash"])],
+            [key_vouchers.object_entry(vouched, owner_id, old_keypair.signing_pk)],
         ))
         assert client._verify_object_signature(vouched) is True
         # Goal #443: the archived key counts only for a version a list of the
@@ -1280,7 +1276,7 @@ class TestDesktopAuditDagSync:
                     parent_ids_json,
                     "write",
                     2,
-                    b"\x00" * 32,
+                    b"",
                 )
                 signature = keypair.to_nacl_signing_key().sign(canonical).signature
                 payload = json.dumps({
@@ -1834,6 +1830,7 @@ class TestExplicitFullResync:
             "VALUES (?, NULL, ?, ?, 1, 0)",
             (node_id, b"old-node", dek_id),
         )
+        db.set_meta("root_node_id", node_id)
         client = SyncClient(db, "http://localhost", generate_keypair(), new_ulid())
         client.set_dek_manager(self._FakeDEKManager(dek_id))
         client._token = "token"
@@ -1886,8 +1883,8 @@ class TestExplicitFullResync:
             assert requested_paths[0] == "/api/sync?since_commit_seq=0&full_resync=true"
             # Goal #443: then only the account's keys, for its key voucher list.
             assert all(p.startswith("/api/users/") for p in requested_paths[1:]), requested_paths
-            # Review d150605 #6: an encrypted copy of the vault, and the unsent
-            # root (with its key) is kept for the next push.
+            # RC1 #528 rule (b): an encrypted copy of the vault; the vault's own
+            # root (with its key) is structure, not unsent work: it goes up.
             copy = sqlite3.connect(export_path)
             assert copy.execute("SELECT id FROM nodes").fetchall() == [(node_id,)]
             copy.close()
@@ -2407,6 +2404,8 @@ for (const path of process.argv.slice(1, 5)) {
 }
 (async () => {
   await context.sodium.ready;
+  vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'sezam-sync-core.js'), 'utf8'), context);
+  await context.SezamSyncCore.ready;
   const entry = await context.SezamShare.fetchAndDecryptShare({
     shareId: process.argv[5],
     shareKey: context.Uint8Array.from(Buffer.from(process.argv[6], 'base64')),
@@ -2517,7 +2516,9 @@ class TestWebRollbackCheckpoint:
         )[0]
         assert "Object.values(syncObjects)" in body
         assert "base64ToBytes(obj.payload" in body
-        assert "objects.length * 62" in body
+        # The formula is the core's (U6g), pinned by the state_hash vectors.
+        assert "SezamSyncCore.call('state_hash'" in body
+        assert "parent_ref" in body and "is_deleted" in body
         assert "state.allNodes" not in body
         assert "state.allEntries" not in body
         assert "candidateSyncObjects[obj.id]" in src
@@ -2623,13 +2624,13 @@ class TestMobileRollbackCheckpoint:
         )[0]
         assert "_db.getAllObjects()" in state_hash
         assert "replacements" in state_hash
-        assert "return computeStateHash(objects.values, _crypto);" in state_hash
+        assert "return computeStateHash(objects.values, _crypto, legacy: legacy);" in state_hash
         # The hashing itself is pinned byte for byte by the state_hash vector
         # (mobile/test/cross_client_vectors_test.dart).
         hashing = src.split("String computeStateHash(", 1)[1].split("\nclass ", 1)[0]
         assert "object['payload'] as Uint8List" in hashing
-        assert "crypto.sha256Bytes" in hashing
-        assert "Uint8List(62)" in hashing
+        assert "crypto.sha256Hex" in hashing
+        assert "syncCore('state_hash'" in hashing
 
     def test_checkpoint_is_user_bound_aead_and_committed_atomically(self):
         sync_src = self._source("sync_service.dart")
@@ -2662,7 +2663,11 @@ class TestMobileRollbackCheckpoint:
         assert "await _db.applyPullAndCommitCheckpoint" in pull
         assert "await _db.upsertObject" not in pull
         assert "await _db.setLastCommitSeq(maxSeq)" not in pull
-        assert "continue;" not in pull
+        # The one object the pull passes over is what a key the log retired
+        # signed: held back and judged again (#517), not dropped.
+        before, *after = pull.split("bool _signedByALogRetiredKey(", 1)[0].split("continue;")
+        assert len(after) == 1
+        assert "heldForRetiredKey[pullObj.id] = " in before[-250:]
 
 
 class TestMobileConflictPreservation:
@@ -2725,11 +2730,19 @@ class TestDesktopTeamDashboard:
         return Path(__file__).resolve().parents[1]
 
     def test_sync_client_admin_operations_use_authenticated_server_routes(self):
+        from types import SimpleNamespace
+
         from sezam.vault.sync_client import SyncClient
+        from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
 
         class MetaDB:
             def get_meta(self, key):
+                if key == CONFIRMED_GENESIS_META:
+                    return "00" * 32  # the held log below is trusted
                 return "admin" if key == "username" else None
+
+            def get_meta_json(self, key):
+                return None  # this device left no team log (#480: none_held)
 
             def fetchone(self, query, params=()):
                 return None
@@ -2743,6 +2756,9 @@ class TestDesktopTeamDashboard:
             return [] if path in ("/api/users", "/api/shares") else {"status": "ok"}
 
         client._request = fake_request
+        # S6 (c8af65a): an invitation needs the team log; this device holds
+        # one here (founding it is tested in test_s6_members_need_team_log.py).
+        client.team_state = lambda: SimpleNamespace(genesis_hash="00" * 32)
         client.list_users()
         client.create_invitation()
         client.approve_user("user-1")
@@ -2984,8 +3000,10 @@ class TestPasswordChangeRecovery:
 
         assert "await getUserSigningPks(signerId)" in pull
         assert "await vouches(sigPk) && verifyObjectSignature(obj, sigPk, _sodium)" in pull
-        assert "data.archived_keys || []" in resolver
-        assert "Archived key fingerprint mismatch" in resolver
+        # Capability review 716: the archives' chain is the core's key_ring
+        # (tests/test_key_ring_vectors.py runs the web's keyRing on it).
+        assert "keyRing(userId, current, currentEncryption, data.archived_keys" in resolver
+        assert "SezamSyncCore.call('key_ring'" in src
         assert "userPks.some(userPk =>" in audit
 
     def test_mobile_qr_provisioning_binds_and_journals_canonical_user_id(self):
@@ -3079,9 +3097,12 @@ console.log(JSON.stringify(shares.map(([index, bytes]) =>
         helpers = "function buildAAD" + src.split("function buildAAD", 1)[1].split(
             "// ── Init", 1
         )[0]
+        helpers += "function hexToBytes" + src.split("function hexToBytes", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
         kek_dek_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
         dek_id = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+        core_js = self._repo_root() / "web" / "static" / "js" / "vendor" / "sezam-sync-core.js"
         script = f"""
+globalThis.SezamSyncCore = eval(require('fs').readFileSync({json.dumps(str(core_js))}, 'utf8') + ';SezamSyncCore');
 const crypto = require('node:crypto').webcrypto;
 const ENVELOPE_ALG = 1;
 const SCHEMA_VERSION = 1;
@@ -3104,6 +3125,7 @@ const sodium = {{
     return Uint8Array.from(ciphertext);
   }},
 }};
+SezamSyncCore.ready.then(() => {{
 const dek = Uint8Array.from(Array.from({{length: 32}}, (_, i) => i));
 const wrapped = wrapDEK(dek, '{dek_id}', 7, new Uint8Array(32), sodium);
 const unwrapped = unwrapDEK(wrapped, new Uint8Array(32), '{dek_id}', 7, sodium);
@@ -3114,6 +3136,7 @@ console.log(JSON.stringify({{
   paddedLength: encryptedPlaintext.length,
   unwrapped: Array.from(unwrapped),
 }}));
+}});
 """
         # stdin, not argv: Windows refuses command lines over 32 KB (WinError 206).
         result = subprocess.run(
@@ -3237,6 +3260,8 @@ console.log(JSON.stringify({{
         helpers += "\nfunction webPinnedTeamGenesis" + src.split(
             "function webPinnedTeamGenesis", 1
         )[1].split("\n}\n", 1)[0] + "\n}\n"
+        # This browser holds no log and left none (the core's answer, #480).
+        helpers += "\nfunction webLocalTeamLogRefusal() { return null; }\n"
         harness = f"""
 let state = {{
   isAdmin: false,
@@ -3334,6 +3359,8 @@ for (const path of process.argv.slice(1, 3)) {
 vm.runInContext(Buffer.from(process.argv[3], 'base64').toString('utf8'), context);
 (async () => {
   await context.sodium.ready;
+  vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), 'sezam-sync-core.js'), 'utf8'), context);
+  await context.SezamSyncCore.ready;
   const actor = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
   const rootId = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
   const childId = '01ARZ3NDEKTSV4RRFFQ69G5FB3';

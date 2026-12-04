@@ -17,9 +17,9 @@ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F4
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
     "syncWebTeamLog", "catchUpWebTeamLog", "followWebTeamLogFork", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "sealingDekId",
-    "isEncryptedEnvelope", "teamLogRefusedError", "assertTeamLogAllowsWrite", "payloadDekId",
+    "isEncryptedEnvelope", "teamLogRefusedError", "assertTeamLogAllowsWrite", "webWriteState", "payloadDekId",
     "nearestFolderDekId", "keyAuthors", "folderTreeOwner", "provenDekSuccessors", "ulidTimeMs", "webTeamLogTrusted", "webFounderLineage",
-    "webLogAdmins", "restoreWebTeamLog", "remakeWebLostTeamChanges",
+    "webLogAdmins", "restoreWebTeamLog", "remakeWebLostTeamChanges", "webTeamLogRefusedAnswer",
 ]
 ROOT = "01JR0000000000000000000001"
 OTHER = "01JR0000000000000000000002"  # a folder outside every team folder
@@ -256,13 +256,16 @@ def test_a_refused_removal_or_move_out_keeps_what_was_shown():
     assert result["intoAdminFolder"]["blocked"] == ["BOB_ITEM2"]
 
 
-def test_without_a_log_the_old_rules_still_decide():
+def test_without_a_log_another_accounts_write_is_held_back():
+    """S6.4 (INV-9): the pre-log rule that took a write sealed under a key
+    the admin enveloped to its author is gone; without a log only this
+    account's own writes count."""
     result = _run(SNAPSHOT + """
       put(rec('ENV2', 'envelope', ids.K1, ids.A, null, { target_user_id: ids.C, access_level: 'write' }),
           rec('CAROL_ITEM', 'entry', ids.F1, ids.C, ids.K1));
       return [...unauthorizedWrites(objects, ids.A)];
     """, TEAM)
-    assert result == []
+    assert result == ["CAROL_ITEM"]
 
 
 # ── What the browser seals ───────────────────────────────────────────────

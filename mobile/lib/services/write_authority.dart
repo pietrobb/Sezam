@@ -4,48 +4,51 @@
 // company's own; a lying server can serve such objects again.
 //
 // The server's _has_write_authority, judged by signatures (the account whose
-// signature verified, not the unsigned owner_id): directly below a top-level
-// folder writes this account, an account that signed what only an admin may
-// push (a top-level folder, envelope, key archive, folder key, audit record),
-// a member with a write grant on a key of that folder, and - a folder only -
-// its author under a key of the author's own (a personal folder). Inside a
-// member's personal folder everything is sealed with that member's keys.
-// Desktop (sync_writers.py) and web (unauthorizedWrites) apply the same.
+// signature verified, not the unsigned owner_id). Without a team log the
+// organisation is one account (ROOT_CAUSE_PLAN S6): what another account
+// signed is not shown. With one, directly below a top-level folder writes
+// this account, an admin of the log, and - a folder only - its author under
+// a key of the author's own (a personal folder). Inside a member's personal
+// folder everything is sealed with that member's keys.
+// The rules are the core's (core/src/authority.rs, docs/CORE_UNIFICATION.md
+// U5); this file hands it the phone's rows.
 
-import 'dart:convert';
 import 'dart:typed_data';
 
+import 'sync_core.dart';
 import 'team_log.dart';
 
 /// The account that signed [row]: what the pull verified, for rows from
-/// before that was kept the server's owner, for unsent rows this account.
-String? _signer(Map<String, dynamic> row, String? ownUserId) =>
-    row['signer_id'] as String? ?? row['owner_id'] as String? ?? ownUserId;
-
-/// [row] is this account's: its verified signer, or a row never pulled
-/// written before this vault was connected (the temporary 'local' identity).
-bool isOwnRow(Map<String, dynamic> row, String? ownUserId) {
-  final signer = _signer(row, ownUserId);
-  return ownUserId != null &&
-      (signer == ownUserId || (row['signer_id'] == null && signer == 'local'));
+/// before that was kept the server's owner, for unsent rows this account -
+/// also a row never pulled written before this vault was connected (the
+/// temporary 'local' identity).
+String? _signer(Map<String, dynamic> row, String? ownUserId) {
+  final verified = row['signer_id'] as String?;
+  if (verified != null) return verified;
+  final owner = row['owner_id'] as String?;
+  return owner == null || owner == 'local' ? ownUserId ?? owner : owner;
 }
 
-bool _isEnvelope(Uint8List bytes) =>
-    bytes.length >= 53 && bytes[0] == 1 && bytes[1] == 1;
+/// [row] is this account's (by [_signer]).
+bool isOwnRow(Map<String, dynamic> row, String? ownUserId) =>
+    ownUserId != null && _signer(row, ownUserId) == ownUserId;
 
-/// The DEK id a sealed folder meta or item meta names in its header.
+String _hex(List<int> bytes) =>
+    bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+/// The DEK id a sealed folder meta or item meta names in its header (the
+/// core's rule, core/src/authority.rs: 57 bytes of the payload suffice).
 String? sealingDekId(Map<String, dynamic> row) {
   final payload = row['payload'];
   if (payload is! Uint8List) return null;
-  var bytes = payload;
-  if (row['object_type'] == 'entry' && !_isEnvelope(bytes)) {
-    if (bytes.length < 4) return null;
-    bytes = bytes.sublist(4); // u32be(meta_len) || meta envelope || data
-  }
-  if (!_isEnvelope(bytes)) return null;
-  return ascii
-      .decode(bytes.sublist(3, 29), allowInvalid: true)
-      .replaceAll('\u0000', '');
+  final head = payload.length > 57
+      ? Uint8List.sublistView(payload, 0, 57)
+      : payload;
+  return syncCore('authority_sealing_dek_id', {
+        'object_type': row['object_type'],
+        'head': _hex(head),
+      })
+      as String?;
 }
 
 // ── Signed team log (TL5; docs/DESIGN_TEAM_LOG.md §4.3.4) ──
@@ -56,254 +59,142 @@ String? sealingDekId(Map<String, dynamic> row) {
 // move out of a team folder: finding 205) needs write access where it was.
 // Write envelopes and accounts the server takes for admins decide nothing there.
 
-/// The team folder at or above node [nodeId] in [rows], or null.
+String? _parent(Map<String, dynamic> row) {
+  final parent = row['parent_ref'] as String?;
+  return parent == null || parent.isEmpty ? null : parent;
+}
+
+/// The team folder at or above node [nodeId] in [rows], or null (the
+/// core's walk).
 String? teamFolderAbove(
   Map<String, Map<String, dynamic>> rows,
   TeamState team,
   String? nodeId,
 ) {
-  var current = nodeId;
-  for (var i = 0; i < 64 && current != null && current.isNotEmpty; i++) {
-    if (TeamLog.isTeamFolder(team, current)) return current;
-    final row = rows[current];
-    if (row == null || row['object_type'] != 'node') return null;
-    current = row['parent_ref'] as String?;
-  }
-  return null;
+  if (nodeId == null || nodeId.isEmpty) return null;
+  return syncCore('authority_team_folder_above', {
+        'node_id': nodeId,
+        'parents': {
+          for (final row in rows.values)
+            if (row['object_type'] == 'node') row['id'] as String: _parent(row),
+        },
+        ...team.coreArgument(),
+      })
+      as String?;
 }
 
-/// Signer of each key with no folder (an account's own key).
-Map<String, String?> ownKeySigners(
-  Iterable<Map<String, dynamic>> rows,
-  String? ownUserId,
-) => {
-  for (final row in rows)
-    if (row['object_type'] == 'dek' &&
-        ((row['parent_ref'] as String?) ?? '').isEmpty)
-      row['id'] as String: _signer(row, ownUserId),
-};
-
-/// The log's verdict on folder/item [row] in [rows] (the state with it):
-/// `decided` false when the log has no say (outside every team folder,
-/// sealed with a key it does not know); else `refusal` null when valid, or
-/// why not. [held] is the copy this device had before, [heldRows] the rows
-/// it sat in. [sealing] false for a pulled copy (design §4.3.4).
-({bool decided, String? refusal}) teamLogVerdict(
-  Map<String, dynamic> row,
+/// What the core's write rule reads of [rows]: the folders, the keys and
+/// who signed them, and the copies of [ids].
+List<Map<String, Object?>> _writeState(
   Map<String, Map<String, dynamic>> rows,
+  Set<String> ids,
+  String? ownUserId,
+) => [
+  for (final row in rows.values)
+    if (row['object_type'] == 'node' ||
+        row['object_type'] == 'dek' ||
+        ids.contains(row['id']))
+      ids.contains(row['id'])
+          ? _authorityObject(row, ownUserId)
+          : {
+              'id': row['id'],
+              'object_type': row['object_type'],
+              'parent_ref': _parent(row),
+              'is_deleted': row['is_deleted'] == 1,
+              'signer': _signer(row, ownUserId),
+            },
+];
+
+/// The log's verdict on each folder/item of [writes] (core/src/authority.rs
+/// write_refusals): `decided` false when the log has no say (outside every
+/// team folder, sealed with a key it does not know); else `refusal` null
+/// when valid, or why not. [before] holds the copies this device had and
+/// the folders they sat in, [after] the state they land in (default:
+/// [before] with them). [sealing] false for a pulled copy (design §4.3.4).
+List<({bool decided, String? refusal})> teamLogVerdicts(
+  List<Map<String, dynamic>> writes,
+  Map<String, Map<String, dynamic>> before,
   TeamState team, {
-  required Map<String, String?> ownKeys,
   required String? ownUserId,
   required bool sealing,
-  Map<String, dynamic>? held,
-  Map<String, Map<String, dynamic>>? heldRows,
+  Map<String, Map<String, dynamic>>? after,
 }) {
-  final author = _signer(row, ownUserId) ?? '';
-  final folder = teamFolderAbove(rows, team, row['parent_ref'] as String?);
-  final before = held != null && held['is_deleted'] != 1 ? held : null;
-  bool known(String? dekId) =>
-      dekId != null && team.dekIndex.containsKey(dekId);
-  if (row['is_deleted'] == 1) {
-    final stored = before == null ? null : sealingDekId(before);
-    if (folder == null && !known(stored))
-      return (decided: false, refusal: null);
-    return (
-      decided: true,
-      refusal: TeamLog.tombstoneRefusal(team, author, stored),
-    );
-  }
-  final left = before == null
-      ? null
-      : teamFolderAbove(
-          heldRows ?? rows,
-          team,
-          before['parent_ref'] as String?,
-        );
-  final dekId = sealingDekId(row);
-  // TL7 (review 1141a20): a personal object (sealed, before and now, with one
-  // key outside the log) may leave for the personal root, as the server and
-  // the desktop decide. Only its author holds that key.
-  final stored = before == null ? null : sealingDekId(before);
-  final ownPersonal = stored != null && stored == dekId && !known(stored);
-  final moved = TeamLog.moveRefusal(team, author, left, folder, ownPersonal);
-  if (moved != null) return (decided: true, refusal: moved);
-  if (folder == null && !known(dekId)) return (decided: false, refusal: null);
-  final ownDek =
-      dekId != null && ownKeys.containsKey(dekId) && ownKeys[dekId] == author;
-  return (
-    decided: true,
-    refusal: TeamLog.itemRefusal(
-      team,
-      author,
-      row['id'] as String,
-      folder,
-      dekId,
-      ownDek,
-      sealing,
-    ),
-  );
+  if (writes.isEmpty) return const [];
+  final ids = {for (final row in writes) row['id'] as String};
+  final out =
+      syncCore('authority_write_refusal', {
+            'writes': [
+              for (final row in writes) _authorityObject(row, ownUserId),
+            ],
+            'objects': _writeState(before, ids, ownUserId),
+            if (after != null) 'after': _writeState(after, const {}, ownUserId),
+            'sealing': sealing,
+            ...team.coreArgument(),
+          })
+          as List;
+  return [
+    for (final v in out.cast<Map>())
+      (decided: v['decided'] as bool, refusal: v['refusal'] as String?),
+  ];
 }
 
 /// Accounts the log [records] ever made admin that are still active members
 /// of [team]: what they wrote outside team folders while admin stays valid
-/// after a handover (review 1141a20), an account the server calls admin is not.
-Set<String> logAdmins(List<Map<String, dynamic>> records, TeamState team) {
-  final ever = <String>{};
-  for (final record in records) {
-    final body = jsonDecode(record['body'] as String) as Map<String, dynamic>;
-    final data = body['data'] as Map<String, dynamic>;
-    final type = body['type'];
-    if (type == 'genesis') {
-      ever.add(body['author'] as String);
-    } else if ((type == 'member.add' || type == 'member.role') && data['role'] == 'admin') {
-      ever.add(data['user_id'] as String);
-    }
-  }
-  return {for (final id in ever) if (team.members[id]?.active == true) id};
+/// after a handover (review 1141a20), an account the server calls admin is
+/// not. The core's rule (core/src/authority.rs).
+Set<String> logAdmins(List<Map<String, dynamic>> records, TeamState team) => {
+  for (final id
+      in syncCore('authority_log_admins', {
+            'bodies': [for (final record in records) record['body']],
+            ...team.coreArgument(),
+          })
+          as List)
+    id as String,
+};
+
+/// The fields core/src/authority.rs judges [row] by: the account that
+/// signed it (as [isOwnRow] has it) and the key its header names.
+Map<String, Object?> _authorityObject(
+  Map<String, dynamic> row,
+  String? ownUserId,
+) {
+  final kind = row['object_type'] as String;
+  final parent = row['parent_ref'] as String?;
+  return {
+    'id': row['id'],
+    'object_type': kind,
+    'parent_ref': parent == null || parent.isEmpty ? null : parent,
+    'is_deleted': row['is_deleted'] == 1,
+    'signer': _signer(row, ownUserId),
+    'access_level': row['access_level'],
+    'target_user_id': row['target_user_id'],
+    'dek_id': kind == 'node' || kind == 'entry' ? sealingDekId(row) : null,
+  };
 }
 
-/// Ids of folders and items (and all below them) not to show. With [team]
-/// (the organisation's log), a team folder's content is the log's to decide,
-/// and outside team folders only [teamAdmins] (default: the log's current
-/// admin) count as admins: no signed envelope or top-level folder makes an
-/// account the server invented an admin, and no unsigned access_level grants
-/// write (review 1141a20 H6).
+/// Ids of folders and items (and all below them) not to show: the core's
+/// rule (core/src/authority.rs; review 7c10379 H4, a159e97 H4, 1141a20
+/// H5/H6, TL5, TL7). With [team] (the organisation's log) a team folder's
+/// content is the log's to decide, and outside team folders only
+/// [teamAdmins] (default: the log's current admins) count as admins.
 Set<String> unauthorizedWrites(
   List<Map<String, dynamic>> rows,
   String? ownUserId, {
   TeamState? team,
   Set<String>? teamAdmins,
 }) {
-  final byId = {for (final row in rows) row['id'] as String: row};
-  final ownKeys = team == null
-      ? const <String, String?>{}
-      : ownKeySigners(rows, ownUserId);
-  final admins = <String?>{};
-  final personalDekSigners = <String, String?>{};
-  final dekFolders = <String, String>{};
-  for (final row in rows) {
-    final kind = row['object_type'];
-    final parent = row['parent_ref'] as String?;
-    if (const {'envelope', 'dek_archive', 'audit'}.contains(kind)) {
-      admins.add(_signer(row, ownUserId));
-    } else if (kind == 'dek') {
-      if (parent != null) {
-        admins.add(_signer(row, ownUserId));
-        dekFolders[row['id'] as String] = parent;
-      } else {
-        personalDekSigners[row['id'] as String] = _signer(row, ownUserId);
-      }
-    }
-  }
-  // Only an admin writes a top-level node sealed with a folder's key. TL7:
-  // one sealed with a key of its signer's own that names no folder is that
-  // account's own tree (a member's personal root); it makes no admin. (A
-  // web-made org root is sealed so too: its admin counts by what else they
-  // signed, the envelopes that share it.)
-  for (final row in rows) {
-    if (row['object_type'] != 'node' || row['parent_ref'] != null) continue;
-    final signer = _signer(row, ownUserId);
-    final dekId = sealingDekId(row);
-    if (dekId == null || personalDekSigners[dekId] != signer) {
-      admins.add(signer);
-    }
-  }
-  final writeGrants = team != null
-      ? const <String>{}
-      : {
-          for (final row in rows)
-            if (row['object_type'] == 'envelope' &&
-                row['is_deleted'] != 1 &&
-                row['access_level'] == 'write')
-              '${row['target_user_id']}|${dekFolders[row['parent_ref']] ?? ''}',
-        };
-  if (team != null) {
-    admins
-      ..clear()
-      ..addAll(teamAdmins ??
-          {for (final id in team.members.keys) if (TeamLog.isAdmin(team, id)) id});
-  }
-  final verdicts = <String, bool>{}; // id -> blocked
-  final personalOwner = <String, String?>{};
-
-  bool blocked(Map<String, dynamic> row, int depth) {
-    final id = row['id'] as String;
-    final known = verdicts[id];
-    if (known != null) return known;
-    final parentId = row['parent_ref'] as String?;
-    final parent = parentId == null ? null : byId[parentId];
-    var result = false;
-    final underNode =
-        parent != null && parent['object_type'] == 'node' && depth < 64;
-    final decided = team == null
-        ? null
-        : teamLogVerdict(
-            row,
-            byId,
-            team,
-            ownKeys: ownKeys,
-            ownUserId: ownUserId,
-            sealing: false,
-          );
-    if (underNode && blocked(parent, depth + 1)) {
-      result = true;
-    } else if (team != null &&
-        parentId == null &&
-        row['object_type'] == 'node' &&
-        row['is_deleted'] != 1) {
-      // A top-level folder is the admin's (the organisation's root) or its
-      // signer's own tree under a key of their own; not one the server
-      // re-signed under another account (review 1141a20 H5).
-      final author = _signer(row, ownUserId);
-      result = author != ownUserId &&
-          !admins.contains(author) &&
-          personalDekSigners[sealingDekId(row)] != author;
-    } else if (decided != null && decided.decided) {
-      result = decided.refusal != null;
-    } else if (underNode) {
-      final author = _signer(row, ownUserId);
-      final sealedBy = personalDekSigners[sealingDekId(row)];
-      final deleted = row['is_deleted'] == 1;
-      if (parent['parent_ref'] != null) {
-        final owner = personalOwner[parentId];
-        if (owner != null &&
-            owner != ownUserId &&
-            !deleted &&
-            sealedBy != owner) {
-          result = true;
-        }
-        if (owner != null && row['object_type'] == 'node') {
-          personalOwner[id] = owner;
-        }
-        if (team != null &&
-            owner == null &&
-            !deleted &&
-            author != ownUserId &&
-            !admins.contains(author)) {
-          // Review 1141a20 H6: below the first level of the organisation's
-          // own tree (no team folder, no personal tree) only its admin writes.
-          result = true;
-        }
-      } else if (author == ownUserId ||
-          admins.contains(author) ||
-          writeGrants.contains('$author|$parentId')) {
-        result = false;
-      } else if (row['object_type'] == 'node' && sealedBy == author) {
-        personalOwner[id] = author;
-      } else if (!deleted) {
-        result = true;
-      }
-    }
-    verdicts[id] = result;
-    return result;
-  }
-
-  return {
-    for (final row in rows)
-      if ((row['object_type'] == 'node' || row['object_type'] == 'entry') &&
-          blocked(row, 0))
-        row['id'] as String,
-  };
+  final out =
+      syncCore('authority_unauthorized_writes', {
+            'objects': [
+              for (final row in rows) _authorityObject(row, ownUserId),
+            ],
+            'own_user_id': ownUserId,
+            if (team != null) ...team.coreArgument(),
+            if (team != null && teamAdmins != null)
+              'team_admins': teamAdmins.toList()..sort(),
+          })
+          as Map;
+  return {for (final id in out['blocked'] as List) id as String};
 }
 
 /// INV-7, rule 3 of the INV-5/INV-7 precedence (docs/ROOT_CAUSE_PLAN.md):
@@ -312,8 +203,7 @@ Set<String> unauthorizedWrites(
 /// it holds, and what it signed below, under that root's key (an item also
 /// under a tier-2 key of its own it holds). No rule from before the log
 /// decides: a folder the server brings, a plaintext one and the
-/// organisation's tree do not show. Parity with the web's
-/// refusedLogPersonalKeys and webInPersonalTree.
+/// organisation's tree do not show. The core's authority_personal_tree.
 Set<String> refusedLogPersonalTree(
   List<Map<String, dynamic>> rows,
   String? ownUserId, {
@@ -322,48 +212,43 @@ Set<String> refusedLogPersonalTree(
   required Set<String> heldDekIds,
   required Set<String> tier2Entries,
 }) {
-  final byId = {for (final row in rows) row['id'] as String: row};
+  if (ownUserId == null) return {};
   // A row never pulled (no verified signer) written before this vault was
   // connected names the temporary 'local' identity.
-  bool own(Map<String, dynamic> row) => isOwnRow(row, ownUserId);
-  final rootKeys = <String, String?>{};
+  final objects = [
+    for (final row in rows)
+      if (dekIds.containsKey(row['id']) &&
+          (row['object_type'] == 'node' || row['object_type'] == 'entry'))
+        {
+          'id': row['id'],
+          'object_type': row['object_type'],
+          'parent_ref': row['parent_ref'],
+          'signer': isOwnRow(row, ownUserId) ? ownUserId : null,
+          'dek_id': dekIds[row['id']],
+          'personal': personalNodes.contains(row['id']),
+          'opened': heldDekIds.contains(dekIds[row['id']]),
+          'tier2': tier2Entries.contains(row['id']),
+        },
+  ];
+  return personalTree(objects, ownUserId)['shown']!;
+}
 
-  /// The key of the personal root above folder [id] (itself included), when
-  /// each folder on the way is this account's, under that key.
-  String? rootKey(String id) {
-    if (rootKeys.containsKey(id)) return rootKeys[id];
-    rootKeys[id] = null; // a cycle names no root
-    final row = byId[id];
-    final dekId = dekIds[id];
-    String? key;
-    if (row != null && row['object_type'] == 'node' && dekId != null && own(row)) {
-      final parent = row['parent_ref'] as String?;
-      if (parent == null) {
-        key = personalNodes.contains(id) && heldDekIds.contains(dekId) ? dekId : null;
-      } else {
-        final above = rootKey(parent);
-        key = above == dekId ? above : null;
-      }
-    }
-    return rootKeys[id] = key;
-  }
-
-  final shown = <String>{};
-  for (final row in rows) {
-    final id = row['id'] as String;
-    if (!dekIds.containsKey(id)) continue;
-    if (row['object_type'] == 'node') {
-      if (rootKey(id) != null) shown.add(id);
-    } else if (row['object_type'] == 'entry' && own(row)) {
-      final parent = row['parent_ref'] as String?;
-      final key = parent == null ? null : rootKey(parent);
-      final dekId = dekIds[id];
-      if (key != null &&
-          (dekId == key ||
-              (tier2Entries.contains(id) && dekId != null && heldDekIds.contains(dekId)))) {
-        shown.add(id);
-      }
-    }
-  }
-  return shown;
+/// The core's authority_personal_tree: `roots`, `root_keys`, `tree`, `shown`.
+/// [ownUserId] null: folders this phone holds, signers not checked again.
+Map<String, Set<String>> personalTree(
+  List<Map<String, dynamic>> objects,
+  String? ownUserId, {
+  Set<String> teamKeys = const {},
+}) {
+  final out =
+      syncCore('authority_personal_tree', {
+            'objects': objects,
+            'own_user_id': ownUserId,
+            'team_keys': teamKeys.toList()..sort(),
+          })
+          as Map;
+  return {
+    for (final e in out.entries)
+      e.key as String: {for (final id in e.value as List) id as String},
+  };
 }

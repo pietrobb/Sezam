@@ -21,7 +21,7 @@ from nacl.signing import SigningKey
 
 from server.app import team_log
 from server.app.auth import generate_bound_challenge
-from sezam.vault.reseed import REJOIN_CONTEXT, reseed_message
+from sezam.vault.reseed import reseed_message
 from tests.test_review2_server_mariadb import mariadb  # noqa: F401  (fixture)
 from tests.test_server_spec import MockCursor, app_client, mock_db  # noqa: F401  (fixtures)
 from tests.test_team_log_server import ADMIN, BOB, FOLDER, Team, _append, _auth, _founded
@@ -84,9 +84,9 @@ async def _with_logged_recovery(app_client, mock_db) -> tuple[Team, str]:  # noq
 
 @pytest.mark.asyncio
 async def test_recovery_status_reads_no_log_records_once_replayed(app_client, mock_db, queries):  # noqa: F811
-    _team, recovery_pk = await _with_logged_recovery(app_client, mock_db)
+    team, recovery_pk = await _with_logged_recovery(app_client, mock_db)
     team_log.forget_cache()
-    first = (await app_client.get("/api/org-recovery/status")).json()
+    first = (await app_client.get("/api/org-recovery/status", headers=_auth(team.token[BOB]))).json()
     assert first["configured"] and first["recovery_signing_pk"] == recovery_pk, first
     queries.clear()
     for path in ("/api/org-recovery/status", f"/api/org-recovery/blob?recovery_signing_pk={recovery_pk}"):
@@ -100,7 +100,7 @@ async def test_recovery_status_reads_no_log_records_once_replayed(app_client, mo
 async def test_the_last_logged_recovery_seq_still_ranks_against_the_stored_blob(app_client, mock_db):  # noqa: F811
     """The org.recovery record is seq 3: a blob stored at log head 2 is older,
     one stored at head 22 newer (review 4acfdde R11 #2)."""
-    _team, logged_pk = await _with_logged_recovery(app_client, mock_db)
+    team, logged_pk = await _with_logged_recovery(app_client, mock_db)
     other_pk = bytes(SigningKey.generate().verify_key).hex()
     for log_seq, expected in ((2, logged_pk), (22, other_pk)):
         mock_db._storage["org_recovery_blobs"] = [{
@@ -108,7 +108,7 @@ async def test_the_last_logged_recovery_seq_still_ranks_against_the_stored_blob(
             "threshold": 2, "total_shares": 3, "created_by": ADMIN, "created_at": 1,
             "key_epoch": 0, "log_seq": log_seq,
         }]
-        status = (await app_client.get("/api/org-recovery/status")).json()
+        status = (await app_client.get("/api/org-recovery/status", headers=_auth(team.token[BOB]))).json()
         assert status["recovery_signing_pk"] == expected, (log_seq, status)
 
 
@@ -160,7 +160,7 @@ async def test_a_rejoin_with_keys_the_log_does_not_hold_takes_no_lock(app_client
         signing_pk = bytes(sk.verify_key)
         encryption_pk = bytes.fromhex(team.state.members[ADMIN].encryption_pk) if keys else os.urandom(32)
         challenge, _ = generate_bound_challenge(SECRET, "bob")
-        message = reseed_message(challenge, user_id, "bob", signing_pk, encryption_pk, 0, REJOIN_CONTEXT)
+        message = reseed_message(challenge, user_id, "bob", signing_pk, encryption_pk, 0, rejoin=True)
         queries.clear()
         resp = await app_client.post("/api/auth/rejoin", json={
             "username": "bob", "user_id": user_id, "signing_pk": signing_pk.hex(),

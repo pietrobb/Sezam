@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/database_service.dart';
+import 'package:sezam_mobile/services/sync_service.dart';
 import 'package:sezam_mobile/services/team_log_client.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
 
@@ -17,7 +18,8 @@ void main() {
   final server = env['SEZAM_X3_SERVER'];
   final dir = env['SEZAM_X3_DIR'];
   test(
-    'a write signed by a key the team log retired never lands on the phone',
+    'a write signed by a key the team log retired waits, never lands on the '
+    'phone, and the rest of the pull comes in',
     () async {
       final cfg =
           jsonDecode(File('$dir/config.json').readAsStringSync())
@@ -39,18 +41,36 @@ void main() {
           username: cfg['username'] as String,
         );
         await net.settle();
-        // The first pull refuses the object; the phone keeps nothing of it.
-        expect(c.outcome, ConnectOutcome.error, reason: c.message);
-        final forged = (cfg['forged'] as List).cast<String>();
-        expect(c.message, contains('SyncIntegrityException'));
-        expect(c.message, contains('invalid Ed25519 signature'));
-        expect(forged.any((id) => c.message.contains(id)), isTrue);
-        final ids = {
-          for (final row in await DatabaseService().getAllObjects())
-            row['id'] as String,
-        };
-        expect(ids.intersection(forged.toSet()), isEmpty);
-        expect(vault.isUnlocked, isFalse);
+        // #517, as the desktop (f8e2297): the object waits, never applied;
+        // the rest of the pull comes in.
+        expect(c.outcome, ConnectOutcome.connected, reason: c.message);
+        final forged = (cfg['forged'] as List).cast<String>().toSet();
+        final db = DatabaseService();
+        Future<void> heldNotApplied() async {
+          final ids = {
+            for (final row in await db.getAllObjects()) row['id'] as String,
+          };
+          expect(ids.intersection(forged), isEmpty);
+          expect(ids, contains(cfg['after'] as String));
+          final held =
+              jsonDecode(await db.getSetting(retiredKeyHeldSetting) ?? '{}')
+                  as Map;
+          expect(held.keys, contains(cfg['written'] as String));
+        }
+
+        await heldNotApplied();
+        final sync = SyncService();
+        // A delta pull does not send it again: judged again, still held.
+        final pulled = await sync.pull();
+        expect(pulled.heldForRetiredKey, contains(cfg['written'] as String));
+        await heldNotApplied();
+        // A full resync holds what the server still serves.
+        final resynced = await sync.fullResync(confirmed: true);
+        expect(
+          resynced.pull.heldForRetiredKey,
+          contains(cfg['written'] as String),
+        );
+        await heldNotApplied();
         await net.settle();
       }, () => net);
     },

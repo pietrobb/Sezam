@@ -20,20 +20,18 @@ import urllib.error
 from nacl.signing import VerifyKey
 from nacl.exceptions import BadSignatureError
 
+from ..crypto.envelope_crypto import create_envelope
 from ..crypto.kdf import Argon2Params
 from ..crypto.keys import KeyPair
+from ..models import new_ulid
 from ..usernames import normalize_username
 from . import oplock, pending_states
 from .db import VaultDB
+from .rekey_abandon import OWN_LOCAL_ENVELOPES_META
 from .key_rotation import (
     open_auth_proof,
     open_current_auth_proof,
     open_old_keypair,
-    open_recovery_secret,
-    org_recovery_rewrap_message,
-    org_recovery_server_wrap,
-    org_recovery_signing_key,
-    org_recovery_version,
 )
 
 if TYPE_CHECKING:
@@ -46,10 +44,11 @@ from .sync_common import (
     COMMIT_ANCHOR_META,
     compute_state_hash,
     CONFIRMED_MEMBER_KEYS_META,
+    confirm_member_keys,
     FULL_RESYNC_HINT,
     IDENTITY_KEY_ROTATED,
     KDF_REPORTED_META_KEY,
-    key_ring_from_response,
+    key_ring,
     key_rotation_message,
     KeyEpochStale,
     logger,
@@ -57,6 +56,7 @@ from .sync_common import (
     RESEED_ARCHIVES_META,
     _rotated_account_name,
     server_error,
+    ROTATED_USERNAME_META,
     SERVER_KEY_MATERIAL_META,
     SERVER_ROLLBACK_META,
     ServerError,
@@ -69,14 +69,20 @@ from .sync_common import (
     unsent_envelope_count,
 )
 from .sync_apply import ApplyMixin
+from .sync_collect import CollectMixin
+from .sync_held_edits import HeldEditsMixin
+from .sync_org_recovery import OrgRecoveryMixin
+from .sync_own_keys import OwnKeysMixin
 from .sync_pull import PullMixin
 from .sync_push import PushMixin
 from .sync_rekey import RekeyMixin
 from .sync_resync import ResyncMixin
 from .sync_state import SyncStateMixin
-from .sync_vouchers import VoucherMixin, voucher_entry
+from .. import key_vouchers, teamlog
+from .sync_vouchers import VoucherMixin
 from .sync_writers import WritersMixin
-from .team_log_local import TeamLogMixin, keep_identity_continuation, settle_lost_rotation_keys
+from .team_log_local import TeamLogMixin, settle_lost_rotation_keys
+from .team_log_state import TeamLogMismatch
 
 # Re-exported: callers import these from sync_client.
 __all__ = [
@@ -98,8 +104,8 @@ __all__ = [
 
 
 class SyncClient(
-    PushMixin, RekeyMixin, PullMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
-    TeamLogMixin, VoucherMixin,
+    PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
+    TeamLogMixin, VoucherMixin, OrgRecoveryMixin, HeldEditsMixin,
 ):
     """Handles sync operations with the Sezam server."""
 
@@ -117,17 +123,12 @@ class SyncClient(
         self._tofu_checked_user_ids: set[str] = set()
         self._tofu_warnings: list[dict] = []
         self._signing_key_rings: dict[str, tuple[bytes, ...]] = {}
-        # Goal #443: each signer's retired keys, the key whose voucher lists
-        # count (its current one) and what those lists name.
+        # Goal #443: each signer's retired keys and the key whose voucher lists count.
         self._retired_keys: dict[str, frozenset[bytes]] = {}
         self._voucher_keys: dict[str, bytes] = {}
-        self._vouched_cache: dict[str, frozenset] = {}
-        self._lists_cache: dict[tuple[str, bytes], frozenset] = {}
-        self._held_cache: Optional[frozenset] = None
-        # Objects a retired key signed that no list names: id -> signer.
-        self._unvouched: dict[str, str] = {}
-        # The server's key for this account that signed this device's pending
-        # identity rotation (it is current there until the rotation lands).
+        self._held_index: dict[tuple[str, int], frozenset] = {}
+        self._reset_vouchers()  # the per-pull voucher state (sync_vouchers)
+        # The server's key for this account that signed the pending identity rotation.
         self._rotation_authorizer: Optional[bytes] = None
         self._signs_in_rotated = False
         self._pulled_dek_ids: list[str] = []
@@ -199,10 +200,11 @@ class SyncClient(
                         # is taken over like a password change made elsewhere.
                         # A renamed account is taken over under its current
                         # name, not the old one another account holds now
-                        # (review 526419e N8).
+                        # (review 526419e N8). The name is unsigned (review
+                        # c02cc47 R17-L): only a candidate the takeover tries.
                         current_name = _rotated_account_name(exc)
                         if current_name:
-                            self._db.set_meta("username", current_name)
+                            self._db.set_meta(ROTATED_USERNAME_META, current_name)
                         raise KeyEpochStale() from exc
                     if refused and pending_states.last_pushed_key_epoch(self._db) > 0:
                         # Stateful test SM14: the server lost an identity
@@ -340,13 +342,43 @@ class SyncClient(
         return self._request("GET", "/api/users", auth=True)
 
     def create_invitation(self) -> dict:
-        """Create an invitation anchored only by this device's trusted log."""
+        """Create an invitation anchored only by this device's trusted log.
+
+        ROOT_CAUSE_PLAN S6 (INV-1): no member joins an organisation without a
+        team log, so an admin alone on the server founds it first."""
         self.require_trusted_team_log()
-        state = self.team_state()
         if not self._token:
             self.authenticate()
-        response = self._request("POST", "/api/users/invite", auth=True)
-        return {**response, "genesis_hash": state.genesis_hash if state is not None else None}
+        if self.team_state() is None:
+            self._found_team_log_alone()
+        state = self.team_state()
+        try:
+            response = self._request("POST", "/api/users/invite", auth=True)
+        except ServerError as exc:
+            # R18-L9: a server that lost the log takes nobody as the admin
+            # (INV-1). This device puts back what it holds, as a pull does
+            # (INV-7), and asks once more; a log it refuses raises its
+            # mismatch with the way out, not a raw 403.
+            if not server_error(exc, 403):
+                raise
+            self._refresh_team_log()
+            response = self._request("POST", "/api/users/invite", auth=True)
+        return {**response, "genesis_hash": state.genesis_hash}
+
+    def _found_team_log_alone(self) -> None:
+        from ..models import new_ulid
+
+        self.pull()
+        if self.team_state() is not None:
+            return
+        others = [u.get("id") for u in self.list_users()
+                  if u.get("id") != self._user_id and u.get("status") == "active"]
+        if others:
+            raise RuntimeError(
+                "This organisation has other accounts but no team log: start it with "
+                "'sezam team-log init', which confirms their fingerprints, then invite."
+            )
+        self.found_team_log(new_ulid())
 
     def create_provisioning_token(self) -> dict:
         """One-time device token anchored only by this device's trusted log."""
@@ -572,25 +604,43 @@ class SyncClient(
 
         from .crud import open_server_keypair, recover_with_password, server_account_kdf
 
-        username = self._get_username()
-        meta = self._request("GET", f"/api/meta?username={quote(username)}") or {}
-        if not meta.get("argon2_salt"):
-            raise RuntimeError("Server did not return the account KDF parameters")
-        salt = bytes.fromhex(meta["argon2_salt"])
-        params = server_account_kdf(meta, self._db)
+        # Review c02cc47 R17-L: the name a 409 'Identity key rotated' carried
+        # is unsigned. It is tried first and kept only once /auth/recover
+        # under it opens this account; a lie falls back to the stored name.
+        stored = self._get_username()
+        candidate = normalize_username(self._db.get_meta(ROTATED_USERNAME_META) or "")
+        names = [name for name in dict.fromkeys((candidate, stored)) if name]
+        for index, username in enumerate(names):
+            try:
+                meta = self._request("GET", f"/api/meta?username={quote(username)}") or {}
+                if not meta.get("argon2_salt"):
+                    raise RuntimeError("Server did not return the account KDF parameters")
+                salt = bytes.fromhex(meta["argon2_salt"])
+                params = server_account_kdf(meta, self._db)
+                try:
+                    kek, resp = recover_with_password(
+                        lambda body: self._request("POST", "/api/auth/recover", body),
+                        username, account_password, salt, params,
+                    )
+                except RuntimeError as exc:
+                    if server_error(exc, 401) or server_error(exc, 403):
+                        raise RuntimeError("Wrong current account password") from exc
+                    raise
+                if resp.get("user_id") != self._db.get_meta("user_id"):
+                    kek[:] = b"\x00" * len(kek)
+                    raise RuntimeError("Server returned a different account")
+            except RuntimeError:
+                if index + 1 < len(names):
+                    continue
+                raise
+            break
+        if candidate:
+            if username == candidate and candidate != stored:
+                self._db.set_meta("username", candidate)
+            self._db.set_meta(ROTATED_USERNAME_META, "")
+        server_keypair = former_sk = None
+        carried: dict = {}
         try:
-            kek, resp = recover_with_password(
-                lambda body: self._request("POST", "/api/auth/recover", body),
-                username, account_password, salt, params,
-            )
-        except RuntimeError as exc:
-            if server_error(exc, 401) or server_error(exc, 403):
-                raise RuntimeError("Wrong current account password") from exc
-            raise
-        server_keypair = None
-        try:
-            if resp.get("user_id") != self._db.get_meta("user_id"):
-                raise RuntimeError("Server returned a different account")
             if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
                 raise RuntimeError("Server changed the account salt during recovery")
             server_keypair = open_server_keypair(resp, kek)
@@ -627,27 +677,41 @@ class SyncClient(
             ) and (server_keypair.signing_pk, server_keypair.encryption_pk) == (
                 vault.keypair.signing_pk, vault.keypair.encryption_pk
             )
-            vault.adopt_account_kek(
-                kek, salt, params, key_epoch=key_epoch, own_rotation_landed=own_rotation_landed
-            )
-            self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(
-                bytes.fromhex(resp["encrypted_keypair"])
-            ).hexdigest())
-        finally:
-            kek[:] = b"\x00" * len(kek)
-        local = vault.keypair
-        former_sk = None
-        if (server_keypair.signing_pk, server_keypair.encryption_pk) != (
-            local.signing_pk, local.encryption_pk
-        ):
             # Org recovery replaced the account keypair; it opened under the
             # account KEK, so it is the account's own.
-            former_sk = bytearray(local.to_nacl_private_key().encode())
-            if log_named is not None:
-                # R15 (goal #429): the log names the keys held here, not the
-                # new ones; they link them (continue_identity_in_log).
-                keep_identity_continuation(self._db, self._dek_mgr._kek, self._user_id, bytes(log_named))
-            vault.rebind_server_identity(resp["user_id"], server_keypair)
+            rebind = (server_keypair.signing_pk, server_keypair.encryption_pk) != (
+                vault.keypair.signing_pk, vault.keypair.encryption_pk)
+            former_sk = bytearray(vault.keypair.to_nacl_private_key().encode()) if rebind else None
+            carried = self.rotation_carried_keys() if rebind else {}
+
+            def bind() -> None:  # Review c02cc47 R17-N5: one transaction with the takeover
+                self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(
+                    bytes.fromhex(resp["encrypted_keypair"])).hexdigest())
+                if rebind:
+                    vault.bind_taken_over_identity(resp["user_id"], server_keypair, log_named)
+                    self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, [
+                        item for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
+                        if item["dek_id"] not in carried
+                    ] + [
+                        {"id": new_ulid(), "dek_id": dek_id, "user_id": resp["user_id"],
+                         "created_by": resp["user_id"], "access_level": level,
+                         "encrypted_dek": create_envelope(
+                             raw, server_keypair.to_nacl_private_key().encode(),
+                             bytes(server_keypair.encryption_pk)).hex()}
+                        for dek_id, (raw, level) in sorted(carried.items())
+                    ])
+
+            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch,
+                                    own_rotation_landed=own_rotation_landed, before_commit=bind)
+        except BaseException:
+            if former_sk is not None:
+                former_sk[:] = b"\x00" * len(former_sk)
+            raise
+        finally:
+            kek[:] = b"\x00" * len(kek)
+            for raw, _level in carried.values():
+                raw[:] = b"\x00" * len(raw)
+        if rebind:
             self._keypair = vault.keypair
             # Stateful test SM11: the ring loaded before held only the old
             # key, so the records just re-signed with the new one were
@@ -824,166 +888,6 @@ class SyncClient(
             if current_proof is not None:
                 current_proof[:] = b"\x00" * len(current_proof)
 
-    def _recovery_proof(self, journal: dict, user_id: str) -> dict:
-        """Org recovery's reset proof (review e4cd15a #1): a fresh server
-        challenge signed by the key derived from the rebuilt recovery secret.
-        It authorizes the change without the old password or another admin;
-        empty when the journal has no secret or the server has no recovery."""
-        secret = open_recovery_secret(journal, self._dek_mgr._kek, user_id)
-        if secret is None:
-            return {}
-        try:
-            try:
-                challenge = self._request("POST", "/api/org-recovery/challenge", {})["challenge"]
-            except RuntimeError as exc:
-                logger.warning("No org recovery proof for the password change: %s", exc)
-                return {}
-            signing_key = org_recovery_signing_key(secret, self._org_recovery_version(secret))
-            signature = signing_key.sign(bytes.fromhex(challenge)).signature
-            return {"recovery_challenge": challenge, "recovery_signature": signature.hex()}
-        finally:
-            secret[:] = b"\x00" * len(secret)
-
-    def _org_recovery_version(self, secret: bytes) -> int:
-        """R16-L4: the key version of this vault's recovery (the one its Ed25519
-        key is); a recovery with no such key here is version 1."""
-        return org_recovery_version(secret, self._db.get_meta("org_recovery_signing_pk")) or 1
-
-    def _restore_org_recovery_blob(self, journal: dict, key_epoch: int) -> None:
-        """After an org recovery's change landed, wrap the new KEK into the
-        server blob under the same recovery key, so the shares keep working
-        (web too) and the server does not report the recovery stale."""
-        user_id = self._db.get_meta("user_id")
-        secret = open_recovery_secret(journal, self._dek_mgr._kek, user_id)
-        if secret is None:
-            return
-        try:
-            version = self._org_recovery_version(secret)
-            wrapped = org_recovery_server_wrap(self._dek_mgr._kek, secret, version)
-            signing_key = org_recovery_signing_key(secret, version)
-            threshold = int(self._db.get_meta("org_recovery_threshold") or "2")
-            total = int(self._db.get_meta("org_recovery_shares") or "2")
-            body = {
-                "wrapped_kek": wrapped.hex(),
-                "recovery_signing_pk": bytes(signing_key.verify_key).hex(),
-                "threshold": threshold,
-                "total_shares": total,
-                "key_epoch": key_epoch,
-                # Review d615826: without the password the server takes the
-                # same recovery key's blob only signed by that key.
-                "recovery_signature": signing_key.sign(org_recovery_rewrap_message(
-                    user_id, key_epoch, threshold, total, wrapped,
-                )).signature.hex(),
-            }
-        finally:
-            secret[:] = b"\x00" * len(secret)
-        # Capability run 316: the team log carries it too (next push).
-        self._db.set_meta_json("org_recovery_server_wrap", {k: v for k, v in body.items() if k != "recovery_signature"})
-        # Review 526419e N5: a failed re-wrap left the old KEK's blob on the server for
-        # good once the journal was gone, so the body is kept and every push retries it.
-        pending_states.set_org_recovery_rewrap(self._db, body)
-        self.retry_org_recovery_rewrap()
-
-    def retry_org_recovery_rewrap(self) -> bool:
-        """Send a server blob re-wrap that failed before. True when none waits."""
-        body = pending_states.org_recovery_rewrap(self._db)
-        if body is None:
-            return True
-        try:
-            self._request("POST", "/api/org-recovery/store", body, auth=True)
-        except RuntimeError as exc:
-            if server_error(exc, 409) or server_error(exc, 403):
-                # The account moved on (another password change or another
-                # admin's recovery): this wrap is void; unlock reports that the
-                # server lacks this vault's recovery key (review 526419e V5).
-                # 403: a body saved before review d615826 carries no recovery
-                # signature, and the server never takes it without one.
-                pending_states.clear_org_recovery_rewrap(self._db)
-            logger.warning("Could not re-wrap the server org recovery blob: %s", exc)
-            return False
-        pending_states.clear_org_recovery_rewrap(self._db)
-        return True
-
-    @classmethod
-    def register_org_recovery(
-        cls, vault: "Vault", password: str, *, replace_other_admin: bool = False,
-    ) -> bool:
-        """Register the recovery key the vault just set up on its server
-        (review e4cd15a #1). False when the vault is not connected; raises
-        ValueError for a wrong password, RuntimeError when the server refuses.
-        ``replace_other_admin`` replaces another admin's recovery (review 526419e S3)."""
-        with oplock.exclusive(vault.db.path):  # INV-6: the body sent is the one cleared
-            server_url = vault.db.get_meta("server_url")
-            user_id = vault.db.get_meta("user_id")
-            body = pending_states.org_recovery_registration(vault.db)
-            if not server_url or not user_id or body is None:
-                return False
-            if replace_other_admin:
-                body = {**body, "replace_other_admin": True}
-            proof = vault.current_auth_proof(password)
-            try:
-                client = cls(vault.db, server_url, vault.keypair, user_id)
-                client.set_dek_manager(vault.dek_mgr)
-                client.store_org_recovery(body, proof)
-            finally:
-                proof[:] = b"\x00" * len(proof)
-            pending_states.clear_org_recovery_registration(vault.db)
-            return True
-
-    @classmethod
-    def org_recovery_after_connect(cls, vault: "Vault", password: str) -> Optional[str]:
-        """Capability review run 91: an org recovery set up before 'connect'
-        is registered now. Returns what to tell the user, or None when org
-        recovery is not set up on this vault."""
-        if not vault.org_recovery_configured() or not vault.db.get_meta("server_url"):
-            return None
-        from .org_recovery_server import LOG_ADMIN_NOTE, OTHER_ADMIN_NOTE, _log_admin, server_status, superseded_note
-
-        status = server_status(vault)
-        owner = status.get("created_by") if status.get("configured") else None
-        if owner and owner != vault.db.get_meta("user_id"):
-            # Review 526419e S3: a registration (or '--replace') only gets a 409.
-            return LOG_ADMIN_NOTE if _log_admin(vault) else OTHER_ADMIN_NOTE
-        if note := superseded_note(vault.db, status):  # review c78fd19 R13-10
-            return note
-        try:
-            if cls.register_org_recovery(vault, password):
-                return ("The server knows this vault's org recovery: after 'sezam "
-                        "org-recovery' it accepts the new password without the old one.")
-        except (RuntimeError, ValueError) as exc:
-            if note := superseded_note(vault.db, exc=exc):
-                return note
-            return (f"Warning: the server did not take this vault's org recovery ({exc}). "
-                    "Run 'sezam org-recovery-setup --replace' and hand out the new shares.")
-        if owner and not status.get("stale"):
-            return None
-        return ("Warning: the server does not know this vault's org recovery (it was set "
-                "up before the vault took the server's account key). The shares would "
-                "reset this vault, but the server would refuse the new password. Run "
-                "'sezam org-recovery-setup --replace' and hand out the new shares.")
-
-    def store_org_recovery(self, body: dict, current_auth_proof: bytes) -> None:
-        """Register this vault's org recovery key on the server (review e4cd15a #1)."""
-        if not self._token:
-            self.authenticate()
-        self._request(
-            "POST", "/api/org-recovery/store",
-            {**body, "current_auth_proof": bytes(current_auth_proof).hex()}, auth=True,
-        )
-
-    def server_org_recovery_stale(self) -> bool:
-        """True when this account's org recovery on the server wraps an old KEK.
-
-        The blob is sealed under a recovery key only the share holders can
-        rebuild, so no client can re-wrap it after a password change: an
-        admin has to set org recovery up again.
-        """
-        try:
-            status = self._request("GET", "/api/org-recovery/status") or {}
-        except RuntimeError:
-            return False
-        return bool(status.get("stale")) and status.get("created_by") == self._user_id
-
     def _signer_id(self, obj: dict) -> str:
         """The account whose key ``_verify_object_signature`` checks.
 
@@ -1024,23 +928,27 @@ class SyncClient(
                 payload_hash=payload_hash,
             )
             signature_bytes = bytes.fromhex(signature_hex)
-            entry = voucher_entry(obj)
             for signing_pk in signing_pks:
                 if not self._is_retired(signer_id, signing_pk):
                     if self._log_retired_key(signer_id, signing_pk):
                         continue
-                elif entry is None or entry not in self._vouched(signer_id):
-                    # Goal #443: a retired key vouches only for what a voucher
-                    # list or this device's copy names, not for whatever the
-                    # server dates before its rotation (retired_seq, commit_seq).
-                    if self._signed_by(obj, signing_pk):
-                        self._unvouched[obj["id"]] = signer_id
-                    continue
+                else:
+                    # Goal #443: a retired key vouches only for what a voucher list
+                    # or this device's copy names (R17-N1: the whole signed message,
+                    # signer and key), not what the server dates before the rotation.
+                    entry = key_vouchers.object_entry(obj, signer_id, signing_pk)
+                    if entry is None or entry not in self._vouched(signer_id):
+                        if self._signed_by(obj, signing_pk):
+                            self._unvouched[obj["id"]] = signer_id
+                            if self._held_digests(obj["id"], obj.get("version", 1)):
+                                self._equivocated.add(obj["id"])
+                        continue
                 try:
                     VerifyKey(signing_pk).verify(canonical, signature_bytes)
-                    return True
                 except (BadSignatureError, ValueError):
                     continue
+                self._verified_entries[obj["id"]] = (obj, signer_id, bytes(signing_pk))
+                return True
             return False
         except (ValueError, KeyError) as exc:
             logger.warning("Signature verification failed for %s: %s", obj.get("id"), exc)
@@ -1078,16 +986,14 @@ class SyncClient(
             ),
         )
         # The caller verified this fingerprint, so sharing needs no second ask.
-        confirmed = dict(self._db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-        confirmed[change.user_id] = change.new_fingerprint
-        self._db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(self._db, {change.user_id: change.new_fingerprint})
         self._tofu_checked_user_ids.add(change.user_id)
         ring = change.signing_key_ring
         if not ring or ring[0] != change.signing_pk:
             ring = (change.signing_pk,)
         self._signing_key_rings[change.user_id] = ring
 
-    _key_ring_from_response = staticmethod(key_ring_from_response)
+    _key_ring_from_response = staticmethod(key_ring)
 
     def _authorized_our_rotation(self, signing_pk: bytes, encryption_pk: bytes) -> bool:
         """Whether these keys signed this device's pending identity rotation."""
@@ -1157,8 +1063,46 @@ class SyncClient(
             return ()
         return self._signing_key_rings.get(user_id, (signing_pk,))
 
+    def _pin_log_member_keys(self, user_id: str, served: tuple[bytes, bytes]):
+        """Pin the keys the trusted team log names for ``user_id`` when the
+        server serves others on first contact; returns the new known_keys row,
+        or None (no trusted log, not a member, or the same keys)."""
+        try:
+            state = self.team_state()
+            trusted = state is not None and self.team_log_trusted(state)
+        except (TeamLogMismatch, teamlog.TeamLogError):  # no log held: the server's word alone
+            return None
+        member = state.members.get(user_id) if trusted else None
+        if member is None:
+            return None
+        logged = (bytes.fromhex(member.signing_pk), bytes.fromhex(member.encryption_pk))
+        if logged == served:
+            return None
+        logger.warning(
+            "The server's keys for %s are not the ones the team log names; the log's are pinned",
+            user_id,
+        )
+        now_ms = int(time.time() * 1000)
+        self._db.execute(
+            "INSERT OR REPLACE INTO known_keys "
+            "(user_id, signing_pk, encryption_pk, fingerprint, first_seen, last_verified) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, logged[0], logged[1], hashlib.sha256(logged[0] + logged[1]).hexdigest(),
+             now_ms, now_ms),
+        )
+        return self._db.fetchone(
+            "SELECT signing_pk, encryption_pk, fingerprint, first_seen, last_verified "
+            "FROM known_keys WHERE user_id = ?",
+            (user_id,),
+        )
+
     def _get_signing_pk(self, user_id: str) -> Optional[bytes]:
-        """Resolve and TOFU-check a user's current Ed25519 signing public key."""
+        """Resolve and TOFU-check a user's current Ed25519 signing public key.
+
+        First use pins the server's keys, unless the trusted team log names
+        others for this member: then the log's are pinned and the server's
+        answer is a key change to confirm (review f474fc4 R18-M8), never a pin
+        made from a lie."""
         if user_id == self._user_id:
             return self._keypair.signing_pk
 
@@ -1175,6 +1119,20 @@ class SyncClient(
             if resp and resp.get("signing_pk") and resp.get("encryption_pk"):
                 signing_pk = bytes.fromhex(resp["signing_pk"])
                 encryption_pk = bytes.fromhex(resp["encryption_pk"])
+                retired = False
+                if existing is None:
+                    existing = self._pin_log_member_keys(user_id, (signing_pk, encryption_pk))
+                # A key the log retired is no change to confirm, on first contact
+                # or after it (#513 capability run 792: a device behind its
+                # account's rotation reseeded the server on it): the pinned keys
+                # answer, and what the retired key signed is held back.
+                try:
+                    retired = existing is not None and self._log_retired_key(user_id, signing_pk)
+                except (TeamLogMismatch, teamlog.TeamLogError):
+                    retired = False  # no trusted log: the pin and its TOFU check answer
+                if retired:
+                    signing_pk = bytes(existing["signing_pk"])
+                    encryption_pk = bytes(existing["encryption_pk"])
                 fingerprint = hashlib.sha256(signing_pk + encryption_pk).hexdigest()
                 now_ms = int(time.time() * 1000)
 
@@ -1232,10 +1190,13 @@ class SyncClient(
                         last_verified,
                     ),
                 )
-                self._signing_key_rings[user_id] = self._key_ring_from_response(
-                    user_id, signing_pk, encryption_pk, resp
-                )
-                self._remember_retired_keys(user_id, resp)
+                if retired:
+                    self._signing_key_rings[user_id] = (signing_pk,)
+                else:
+                    self._signing_key_rings[user_id] = self._key_ring_from_response(
+                        user_id, signing_pk, encryption_pk, resp
+                    )
+                    self._remember_retired_keys(user_id, resp)
                 self._tofu_checked_user_ids.add(user_id)
                 return signing_pk
         except TofuKeyChangeError:
@@ -1246,7 +1207,40 @@ class SyncClient(
         self._tofu_checked_user_ids.add(user_id)
         if existing:
             return bytes(existing["signing_pk"])
+        ring = self._log_member_key_ring(user_id)
+        if ring:
+            self._signing_key_rings[user_id] = ring
+            return ring[0]
         return None
+
+    def _log_member_key_ring(self, user_id: str) -> tuple[bytes, ...]:
+        """The signing keys the trusted team log named for member ``user_id``,
+        the current one first; empty without a trusted log naming it.
+
+        Manual stateful-deep 46855934415 on 7ec9040 (R19): after a reseed the
+        emptied server has no account for a member until its own 'sezam
+        server rejoin'. Another member's rejoin pulled the audit record of a
+        re-key that member made while it was the admin; with no key pinned and
+        none served the record was 'Invalid audit signature' and the rejoin,
+        and every sync after it, failed. The log is where the server's keys are
+        checked against anyway (_pin_log_member_keys); its key records link
+        each key to the one before it, as the archived keys' certificates do."""
+        try:
+            state = self.team_state()
+            trusted = state is not None and self.team_log_trusted(state)
+        except (TeamLogMismatch, teamlog.TeamLogError):
+            return ()
+        member = state.members.get(user_id) if trusted else None
+        if member is None:
+            return ()
+        named = [member.signing_pk]
+        for row in self._db.fetchall("SELECT body FROM team_log ORDER BY seq DESC"):
+            body = teamlog.parse_body(row["body"])
+            data = body.get("data") or {}
+            if (body.get("type") in ("member.add", "member.keys") and data.get("user_id") == user_id
+                    and isinstance(data.get("signing_pk"), str) and data["signing_pk"] not in named):
+                named.append(data["signing_pk"])
+        return tuple(bytes.fromhex(pk) for pk in named)
 
     # ── HTTP helpers ──
 

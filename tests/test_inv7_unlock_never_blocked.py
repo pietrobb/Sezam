@@ -55,6 +55,9 @@ class _Server(TeamLogMixin):
     """The desktop's team log follower over the vault's database; the server
     serves ``served`` and refuses every restore (a restore that lands is INV-2)."""
 
+    def carry_keys_of_removed(self, removed):
+        """A log follower only: no vault keys to carry (SyncClient: OwnKeysMixin)."""
+
     def __init__(self, vault, served: str):
         self._db = vault.db
         self._served, self._head = SERVERS[served]
@@ -320,7 +323,9 @@ def test_a_damaged_copy_is_fetched_again_under_its_pins(tmp_path, state, served)
              "forged": "does_not_replay", "two_admins": "refused_at_head",
              # Goal #440: what the records carry decides, not the unsigned head.
              "no_head_over_the_log": "head_genesis", "no_head_over_another_genesis": "confirmed_genesis",
-             "head_names_another_genesis": "head_genesis", "records_past_the_head": None}[served]
+             "head_names_another_genesis": "head_genesis", "records_past_the_head": None,
+             # R17-R9s T4: a head that is none, or names another record at a seq held.
+             "head_names_another_hash": "differs"}.get(served, "malformed_head" if served.startswith("malformed_head/") else served)
     assert (refusal.cause if refusal else None) == holds, str(refusal)
     if holds is None:  # followed up to the head the server announced
         assert local_team_state(vault.db).head_hash == SERVERS[served][1]["hash"]

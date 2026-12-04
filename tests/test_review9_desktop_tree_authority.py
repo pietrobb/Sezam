@@ -22,6 +22,7 @@ from sezam.models import new_ulid
 from sezam.vault import revocation
 from sezam.vault.sync_writers import IGNORED_WRITES_META
 from sezam.vault.team_log_local import TeamLogMismatch
+from tests.legacy_org import before_s6  # noqa: F401  (fixture)
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_review6_web_member_personal_folder import sealed
 from tests.test_review7_forged_root_folder_desktop_h4 import _login, _post, _server_base
@@ -104,6 +105,7 @@ def test_a_member_takes_no_key_the_log_does_not_know(team, monkeypatch):  # noqa
         bob.dek_mgr.unlock_dek(key)
 
 
+@pytest.mark.usefixtures("before_s6")  # shares before the log: an older server's organisation
 def test_a_rekey_seals_a_key_the_log_does_not_know_to_nobody_else(team, server, tmp_path, monkeypatch):  # noqa: F811
     """§9: who holds a key without a record in the log does not get the next one."""
     _db, admin, admin_client, bob, _bob_client = team

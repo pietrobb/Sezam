@@ -419,14 +419,23 @@ def _finish_bootstrap_upload(server_url: str, vault: Vault, password: str) -> No
 
 def _server_register_and_upload(
     server_url: str, vault: Vault, password: str, is_bootstrap: bool,
-    invitation_token: Optional[str] = None,
+    invitation_token: Optional[str] = None, genesis_hash: Optional[str] = None,
 ) -> None:
     """Register with server (bootstrap or invitation) and upload keypair.
 
     After this function, vault_meta will have server_url, user_id set.
+    INVITATION_TOKEN may be the admin's whole invitation link; its #g= (or
+    GENESIS_HASH) pins the team log's genesis, as on the web and the phone.
     """
     from .vault import pending_states
-    from .vault.onboarding import keypair_upload_body
+    from .vault.onboarding import keypair_upload_body, parse_invitation, pin_invited_genesis
+
+    if invitation_token:
+        try:
+            invitation_token, linked = parse_invitation(invitation_token)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        genesis_hash = genesis_hash or linked
 
     kp = vault.keypair
     signing_pk_hex = kp.signing_pk.hex()
@@ -456,6 +465,7 @@ def _server_register_and_upload(
     server_user_id = resp["user_id"]
     # encrypted_keypair is AAD-bound to user_id: re-wrap it for the server id
     # before uploading, so this and every other client can still open it.
+    pin_invited_genesis(vault, genesis_hash)
     vault.rebind_server_identity(server_user_id)
     ai_access.name_server(vault, server_url.rstrip("/"))
     if is_bootstrap:
@@ -678,7 +688,7 @@ def _server_connect_flow(
             # No account on this server — need invitation
             click.echo("Na tomto serveri nemas ucet.")
             if sys.stdin.isatty():
-                invitation_token = click.prompt("Zadaj invitation token (od admina)")
+                invitation_token = click.prompt("Zadaj odkaz pozvanky alebo invitation token (od admina)")
             else:
                 invitation_token = sys.stdin.readline().rstrip("\n")
 
@@ -856,6 +866,11 @@ def server_reseed(server_url: Optional[str]):
             "run 'sezam server reseed' again to retry them."
         )
     click.echo(f"Server reseeded: {result['pushed']} objects pushed.")
+    if result.get("waiting_for_rejoin"):
+        click.echo(
+            f"{len(result['waiting_for_rejoin'])} member(s) of the team log have no account here yet: "
+            "each runs 'sezam server rejoin' on their device; their access goes with your next push."
+        )
 
 
 @server_group.command("rejoin")
@@ -1248,7 +1263,7 @@ def change_password():
             client.set_dek_manager(vault.dek_mgr)
             try:
                 client.push()
-            except RuntimeError as exc:
+            except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
                 server_error = exc
     finally:
         if auth_proof is not None:
@@ -1324,7 +1339,7 @@ def rotate_identity():
         fingerprint = vault.keypair.fingerprint
         try:
             _client().push()
-        except RuntimeError as exc:
+        except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
             server_error = exc
     finally:
         if auth_proof is not None:
@@ -1628,11 +1643,6 @@ def _setup_reset_way_out(vault: Vault) -> str:
     return "another admin's 'sezam allow-key-reset'"
 
 
-_ORG_RECOVERY_REWRAP_WARNING = (
-    "Warning: the server still holds the org recovery blob of the old password, so "
-    "the shares do not work there (web) yet. The next 'sezam push' sends the new one; "
-    "'sezam status' shows it while it waits."
-)
 
 
 @main.command("org-recovery")
@@ -1706,7 +1716,9 @@ def org_recovery(share_inputs: tuple):
             result = client.push()
             click.echo("The new password was sent to the server.")
             if result.get("org_recovery_rewrap_pending"):
-                click.echo(_ORG_RECOVERY_REWRAP_WARNING, err=True)
+                from .vault.revocation import ORG_RECOVERY_REWRAP_WARNING
+
+                click.echo(ORG_RECOVERY_REWRAP_WARNING, err=True)
         except RuntimeError as e:
             hint = "The next 'sezam push' sends the new password."
             from .vault.sync_common import KEY_CHANGE_NEEDS_PROOF, server_error
@@ -2868,6 +2880,20 @@ def status():
             click.echo(f"    drop:    {state.drop}")
 
 
+@main.command("discard-unopened")
+def discard_unopened():
+    """Drop unsent changes below folders deleted elsewhere whose key this device cannot open."""
+    from .vault.pending_states import discard_work_in_unopened_folders
+
+    vault = _open_vault()
+    _unlock_vault(vault)
+    try:
+        dropped = discard_work_in_unopened_folders(vault.db)
+    finally:
+        vault.lock()
+    click.echo(f"Dropped {dropped} unsent change(s)." if dropped else "Nothing to drop.")
+
+
 @main.command()
 @click.option("--server", "-s", envvar="SEZAM_SERVER", help="Server URL")
 def push(server: Optional[str]):
@@ -2882,76 +2908,42 @@ def push(server: Optional[str]):
         vault.lock()
         sys.exit(1)
 
-    from .vault.revocation import blocked_message, finish_queued_into
+    from .vault.revocation import push_report, push_with_queued_revocations
     from .vault.sync_client import KeyEpochStale, SyncClient
+    from .vault.sync_common import TEAM_LOG_REQUIRED
     client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
     client.set_dek_manager(vault.dek_mgr)
     try:
         # Members revoked while another re-key waited (review 688edcb #8b):
         # a queued member's pending batch is sent and counted first, the
         # rest are re-keyed once the push landed the batch they waited for.
-        rekeyed: dict[str, int] = {}
-        blocked: dict[str, list[str]] = {}
-        too_large: dict[str, str] = {}
-
-        def finish_queued() -> None:
-            # Review e4cd15a #3: a re-key waits for open conflicts in its
-            # folders; the rest of the push (and of the queue, 526419e S4) goes on.
-            finish_queued_into(vault, client, rekeyed, blocked, too_large)
-
+        # Review e4cd15a #3: a re-key waits for open conflicts in its
+        # folders; the rest of the push (and of the queue, 526419e S4) goes on.
+        # Review c02cc47 R17-N4: the GUI's push, one entry point.
         try:
-            finish_queued()
-            result = client.push()
+            result = push_with_queued_revocations(vault, client)
         except KeyEpochStale:
             _adopt_rotation_prompt(client, vault)
-            result = client.push()
+            result = push_with_queued_revocations(vault, client)
+        blocked = result["blocked"]
         accepted = len(result.get("accepted", []))
         conflicts = len(result.get("conflicts", []))
         click.echo(f"Push: {accepted} accepted, {conflicts} conflicts.")
-        if result.get("rollback_warning"):
-            # Review 7c10379 Y7: nothing was sent and the push said only that.
-            _echo_pull_warnings({"rollback_warning": result["rollback_warning"]})
-        if result.get("org_recovery_rewrap_pending"):
-            click.echo(_ORG_RECOVERY_REWRAP_WARNING, err=True)
-        if result.get("org_recovery_superseded"):
-            from .vault.org_recovery_server import SUPERSEDED_NOTE
-
-            click.echo(f"Warning: {SUPERSEDED_NOTE}", err=True)
-        from .vault.personal_root import PERSONAL_ROOTS_WAITING_META
-
-        if vault.db.get_meta_json(PERSONAL_ROOTS_WAITING_META):
-            # Review 4acfdde R11 (low): a server older than this app.
-            click.echo(
-                "Warning: your personal folder(s) stay on this device: the server is older than "
-                "this app and takes no personal folder of a member yet ('sezam status').",
-                err=True,
-            )
-        finish_queued()
-        for user_id, object_ids in blocked.items():
-            click.echo(f"Warning: {blocked_message(user_id, object_ids)}", err=True)
+        for warning, line in push_report(vault, result):
+            click.echo(line, err=warning)
         if blocked:
             click.echo(
                 "Settle them with 'sezam conflicts resolve ID --keep local|server'.", err=True
             )
-        if result.get("rekey_waits"):
-            click.echo(f"Warning: {result['rekey_waits']['message']}", err=True)
-        if result.get("rekey_too_large") and not too_large:
-            click.echo(f"Warning: {result['rekey_too_large']}", err=True)
-        for user_id, reason in too_large.items():
-            click.echo(f"Warning: the re-key of revoked user {user_id} waits: {reason}", err=True)
-        for user_id, count in rekeyed.items():
-            click.echo(f"Re-keyed {count} folder(s) after revoking user {user_id}.")
-        from .vault.revocation import finish_handover_rekeys
-
-        for user_id, count in finish_handover_rekeys(vault, client).items():
-            click.echo(f"Re-keyed {count} folder(s) the former admin {user_id} held.")
         if conflicts:
             for c in result["conflicts"]:
                 click.echo(f"  Conflict: {c['id']} — {c.get('error', '')}", err=True)
-            click.echo(
-                "Run 'sezam pull', then 'sezam conflicts' to choose which copies to keep.",
-                err=True,
-            )
+            # R18-M3: a refusal for want of a team log has no copies to choose.
+            if any(c.get("code") != TEAM_LOG_REQUIRED for c in result["conflicts"]):
+                click.echo(
+                    "Run 'sezam pull', then 'sezam conflicts' to choose which copies to keep.",
+                    err=True,
+                )
         _check_org_recovery_registration(vault)
     except RuntimeError as e:
         click.echo(f"Push failed: {e}", err=True)
@@ -3223,17 +3215,11 @@ def pull(
             dirty_count = client.dirty_object_count()
             click.echo(
                 "WARNING: Full resync replaces the local vault snapshot with the "
-                "server's."
+                "server's. An encrypted copy of this vault is saved to a file first "
+                "(--export-dirty PATH chooses where; 'sezam restore PATH' opens it)."
             )
             if dirty_count:
-                click.echo(
-                    f"{dirty_count} unsynchronized object(s) on this device are kept "
-                    "and sent with the next push."
-                )
-                if export_dirty is None:
-                    click.echo(
-                        "Use --export-dirty PATH to save an encrypted copy of the vault first."
-                    )
+                click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
             confirmed = yes or click.confirm("Continue with full resync?", default=False)
             if not confirmed:
                 click.echo("Full resync cancelled.")
@@ -3250,6 +3236,10 @@ def pull(
                     )
                 else:
                     result = client.pull()
+                    if result.get("key_changes"):
+                        # R18-M8: the pull came in without what they signed; once
+                        # accepted, the next pull brings it.
+                        raise result["key_changes"][0]
                 break
             except KeyEpochStale:
                 if adopted:
@@ -3267,27 +3257,18 @@ def pull(
                     "Have you independently verified and accepted the new fingerprint?",
                     default=False,
                 ):
-                    raise RuntimeError("Public key change was not confirmed")
+                    raise RuntimeError(
+                        "Public key change was not confirmed; what that account signed stays "
+                        "held back ('sezam status')"
+                    )
                 client.confirm_tofu_key_change(change, change.new_fingerprint)
         _echo_pull_warnings(result)
         click.echo(f"Pull: {result['pulled']} objects, commit_seq={result['max_commit_seq']}.")
-        if result.get("kept_local"):
+        if full_resync:
             click.echo(
-                f"Kept {result['kept_local']} local folder(s)/entr(ies) the server "
-                "does not have yet."
+                f"This device's copy from before the resync was saved to {result['saved_to']} "
+                "('sezam restore PATH' opens it); the server's state now applies."
             )
-            # Review d150605 #6: offer to send them right away.
-            if yes or click.confirm("Push them to the server now?", default=True):
-                try:
-                    pushed = client.push()
-                    click.echo(
-                        f"Push: {len(pushed.get('accepted', []))} accepted, "
-                        f"{len(pushed.get('conflicts', []))} conflict(s)."
-                    )
-                except RuntimeError as exc:
-                    click.echo(f"Push failed: {exc}. Run 'sezam push' again.", err=True)
-            else:
-                click.echo("Run 'sezam push' to send them.")
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)
     vault.lock()
@@ -4065,9 +4046,10 @@ def ai_group():
 @ai_group.command("off")
 @click.option(
     "--terminate-remote", is_flag=True,
-    help="Also kill the sessions the AI opened through 'sezam ssh-agent' "
-         "(every other session of that server account; asks for the master "
-         "password after the brake if no CLI session is open).",
+    help="Ask for the master password after the brake if no CLI session is "
+         "open, so the sessions the AI opened through 'sezam ssh-agent' are "
+         "killed (every other session of that server account); with a CLI "
+         "session they are killed anyway.",
 )
 def ai_off(terminate_remote: bool):
     """Turn AI access off at once. Needs no password."""
@@ -4089,23 +4071,36 @@ def ai_off(terminate_remote: bool):
             click.echo(f"{len(replies) - stopped} broker(s) did not confirm.", err=True)
         return
     vault = _open_vault()
-    # With a live CLI session an audit record written here goes in now;
-    # otherwise it is queued for the next unlock. The brake never prompts.
+    # The brake never prompts and never waits for the vault's write lock
+    # (R17-N3); with a live CLI session the vault is unlocked only after it,
+    # for the audit record and the server anchor.
     kek = _load_session()
-    if kek is not None:
-        try:
-            vault.unlock_with_kek(kek)
-        except ValueError:
-            pass
-        finally:
-            kek[:] = b"\x00" * len(kek)
+
+    def unlock() -> None:
+        vault.unlock_with_kek(kek)
+
+    remote, remote_error = None, None
     try:
-        result = control.pull_brake(vault, "cli")
-        if terminate_remote and not vault.is_unlocked:
-            _unlock_vault(vault)  # only after the brake: it never waits on a prompt
-        remote = _ai_off_remote_logins(vault, terminate_remote) if vault.is_unlocked else None
+        result = control.unlock_after_brake(
+            vault, control.pull_brake(vault, "cli"), None if kek is None else unlock
+        )
+        if result.unanchored and not vault.is_unlocked and not terminate_remote and _interactive():
+            # Review c02cc47 A1: only the unlocked vault signs the anchor; asked after the brake.
+            result = control.unlock_after_brake(vault, result, lambda: _unlock_to_anchor(vault))
+        try:
+            if terminate_remote and not vault.is_unlocked:
+                _unlock_vault(vault)  # only after the brake: it never waits on a prompt
+            # Review c02cc47 R17-L: the AI's logins are ended before the anchor,
+            # whose requests wait up to 30 s each on a slow sync server.
+            # Review 10 A4: any unlocked vault ends them; the flag only asks for the password.
+            remote = control.end_agent_logins(vault)
+        except (oplock.VaultBusy, click.ClickException) as exc:
+            remote_error = exc  # the switch is off; say so before the error
+        result = control.anchor_after_brake(vault, result, None)
     finally:
         vault.lock()
+        if kek is not None:
+            kek[:] = b"\x00" * len(kek)
     message = f"AI access is OFF (epoch {result.state.epoch})."
     if result.stopped:
         message += f" {result.stopped} running MCP server(s) stopped."
@@ -4124,11 +4119,15 @@ def ai_off(terminate_remote: bool):
             "run 'sezam ai off' again then.",
             err=True,
         )
+    if remote_error is not None:
+        raise click.ClickException(
+            f"AI access is off, but its SSH logins were not checked: {remote_error}"
+        )
     if remote is None:
         click.echo(
             "SSH logins the AI made through 'sezam ssh-agent' are not ended by this; "
-            "with a CLI session open (sezam unlock) 'sezam ai off' lists them and "
-            "'--terminate-remote' ends them.",
+            "with a CLI session open (sezam unlock) 'sezam ai off' ends them, and "
+            "'--terminate-remote' asks for the master password to end them.",
             err=True,
         )
     elif remote:
@@ -4137,20 +4136,18 @@ def ai_off(terminate_remote: bool):
             click.echo(f"  {target}: {outcome}", err=True)
 
 
-def _ai_off_remote_logins(vault: Vault, terminate: bool) -> list[tuple[str, str]]:
-    """Review d615826: a shell the AI opened through the agent outlives the brake."""
-    from .mcp import agent_sessions
+def _interactive() -> bool:
+    return sys.stdin.isatty()
 
-    out = []
-    for login in agent_sessions.agent_logins(vault):
-        if terminate:
-            outcome = agent_sessions.terminate(vault, login)
-        elif login.certificate:
-            outcome = "may still be open (certificate: the host's reaper ends it when it expires)"
-        else:
-            outcome = "may still be open ('sezam ai off --terminate-remote' kills it)"
-        out.append((login.target, outcome))
-    return out
+
+def _unlock_to_anchor(vault: Vault) -> None:
+    password = click.prompt(
+        "AI access is off. Master password to anchor it on the sync server (Enter skips)",
+        hide_input=True, default="", show_default=False,
+    )
+    if not password:
+        raise RuntimeError("no master password given")
+    vault.unlock(password)
 
 
 @ai_group.command("on")
@@ -4167,7 +4164,17 @@ def ai_on(server_gone: bool):
     _unlock_vault_fresh(vault, "Master password (required to turn AI access on): ")
     try:
         server = vault.db.get_meta("server_url")
-        state = ai_access.enable(vault, "cli", server_gone=server_gone)
+        try:
+            state = ai_access.enable(vault, "cli", server_gone=server_gone)
+        except ai_access.UnsealedServer as exc:
+            # Review c02cc47 R17-L: the owner, who just typed the password, names the server.
+            if not _interactive() or not click.confirm(
+                f"This vault syncs with {exc.server_url}, which no master password confirmed "
+                "yet (a vault from an earlier version, or a program changed it). Anchor the "
+                "AI switch on that server?", default=False,
+            ):
+                raise
+            state = ai_access.enable(vault, "cli", confirmed_server=exc.server_url)
         home = ai_access.anchor_home(vault)
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -4351,7 +4358,8 @@ def _watch_session_and_lock(
     session (a fresh 'sezam unlock') unlocks it again. ``on_tick`` runs
     first on every tick (the kill switch backstop).
 
-    Returns a handle: ``set()`` stops watching, ``lock_now()`` locks.
+    Returns a handle: ``set()`` stops watching (and waits for a tick in
+    flight), ``lock_now()`` locks.
     """
     import threading
 
@@ -4424,9 +4432,17 @@ def _watch_session_and_lock(
                     if vault.is_unlocked:
                         lock("Watcher error")
 
+    def stop_watching() -> None:
+        # A tick in flight (an unlock) finishes before this returns, so the
+        # caller's vault.lock() after it is the last word.
+        stop.set()
+        if threading.current_thread() is not thread:
+            thread.join()
+
     tick()
-    threading.Thread(target=watch, name="sezam-session-watch", daemon=True).start()
-    return _SessionWatch(stop.set, lock_now)
+    thread = threading.Thread(target=watch, name="sezam-session-watch", daemon=True)
+    thread.start()
+    return _SessionWatch(stop_watching, lock_now)
 
 
 class _SessionWatch:

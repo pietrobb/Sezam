@@ -56,7 +56,17 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
     (since c7a0e49 m7's waits for the rotation to go out).
     A full resync re-sealed A's grant to m7 under the folder key that re-key
     replaces, and every push of A was refused ("envelope references unknown
-    DEK")."""
+    DEK").
+
+    Since S6.1 the second admin holds the folder and re-keys it (and its
+    subfolder) removing m7. A's rotation then reissued those keys to itself
+    while A revoked the second admin: the server took no envelope for a
+    folder waiting for a re-key, A opened nothing the revoked admin had
+    sealed, and the full resync dropped the subfolder the revoked admin had
+    last written, so the queued re-key never sealed it again.
+
+    Since R19 that removal is refused until the rotation is out (the second
+    admin's envelope is the only one of the key they made); it goes after."""
     SecondAdminMachine.server = loopback_server
     machine = SecondAdminMachine()
     try:
@@ -67,8 +77,11 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
         machine.rotate_identity(_Scripted(device="A"), "before")
         machine.revoke(_Scripted(device="A", member=admin), "before")
         # m7's re-key waits for A's unpushed rotation (c7a0e49,
-        # queue_revoked_holders); the second admin's revocation is queued.
-        assert admin in set(revocation_queue(machine.devices["A"].vault.db)), machine._trace()
+        # queue_revoked_holders). R19 (2eb4cb0): the second admin made the
+        # key of m7's folder, which A holds only through their envelope; with
+        # the rotation not sent the removal is refused, nothing sent.
+        assert machine._member_status(admin) == "active", machine._trace()
+        assert admin not in set(revocation_queue(machine.devices["A"].vault.db)), machine._trace()
         machine.full_resync(_Scripted(device="A"))
         # No key sealed for m7 since: what A holds for m7 is the server's.
         on_server = {obj["id"] for obj in machine.db._storage["vault_objects"]}
@@ -78,6 +91,10 @@ def test_a_full_resync_does_not_reseal_a_member_queued_for_removal(loopback_serv
             )
         }
         assert held <= on_server, machine._trace()
+        machine._settle(lambda _obj: "server")
+        # Once the rotation is out, the second admin's removal goes.
+        machine.revoke(_Scripted(device="A", member=admin), None)
+        assert admin in machine.revoked, machine._trace()
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()

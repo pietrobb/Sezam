@@ -233,7 +233,7 @@ crypto_box(message, nonce, recipient_pk, sender_sk)
 |---------|-------|--------|
 | Key fingerprint | `signing_pk \|\| encryption_pk` (64 B) | 256-bit hash (64 hex znakov) |
 | `payload_hash` | `payload` blob (celý šifrovaný objekt) | Bitwise integrity, nie semantic dedup |
-| `state_hash` | Sorted concat všetkých `object_id \|\| version \|\| SHA-256(payload)` | Rollback detection |
+| `state_hash` | Sorted concat všetkých `object_id \|\| version \|\| SHA-256(payload) \|\| is_deleted \|\| SHA-256(parent_ref)` (sekcia 8.2) | Rollback detection |
 | Audit `encrypted_details` hash | `SHA-256(encrypted_details)` | Vstup do signed_data kanonizácie |
 | Challenge hash | `SHA-256(challenge \|\| username)` | `spent_challenges` identifikátor |
 | Token hash | `SHA-256(token)` | Uloženie invitation/provisioning tokenov |
@@ -1046,7 +1046,7 @@ d) Atomic batch:
 | Stav | Kde | resolve | drop |
 |---|---|---|---|
 | kľúč účtu v kópii spred zmeny hesla (review 7c10379 R7-G) — pull stojí | `stale_own_dek_wraps` | `sezam pull --full-resync` (prevezme aktuálne kópie servera) | — |
-| server sa vrátil (obnova zo zálohy; review 7c10379 Y6) — pull aj push stoja | `server_rollback_head` | `sezam pull --full-resync` (čo server stratil, sa ponechá a pošle znova) | — |
+| server sa vrátil (obnova zo zálohy; review 7c10379 Y6) — pull aj push stoja | `server_rollback_head` | postup v `docs/ZNAME_OBMEDZENIA.md` (RC1 pravidlo b: vyhrá stav servera, neodoslané do súboru) | — |
 | neodoslaná zmena hesla/kľúča | `key_epoch > last_pushed_key_epoch` alebo `pending_key_rotation` | `sezam push` | `sezam abandon-pending-change` (heslo, ktoré má server) |
 | zmena hesla staršej verzie bez dôkazu hesla servera (spred 688edcb K1; review 4acfdde R11) | žurnál bez `current_auth_proof` aj `recovery_secret` | `sezam finish-pending-change` (heslo, ktoré má server; nové heslo ostane) | `sezam abandon-pending-change` (nové heslo zahodí) |
 | reset hesla cez org recovery | `pending_key_rotation.recovery_secret` | `sezam push` (podpis recovery kľúčom) | ak server odmietne: `sezam allow-key-reset` od iného admina; jediný admin bez denníka: `sezam team-log init` a `sezam push` (denník pomenuje recovery kľúč trezoru; review 4acfdde R11) |
@@ -1209,33 +1209,31 @@ Klient lokálne udržuje šifrovaný checkpoint v `vault_meta`:
 {
     "last_sync_seq": 42,
     "state_hash": "a3b7c2d9e4f1...",
+    "state_v": 2,
     "timestamp": 1710764400000
 }
 ```
 
 ### 8.2 state_hash computation
 
+`src/sezam/vault/sync_common.py` `compute_state_hash` (web `computeWebStateHash`, mobil `computeStateHash`, vektor `tests/vectors/cross_client.json` `state_hash_v2`):
+
 ```python
-def compute_state_hash(objects: list) -> str:
-    """
-    SHA-256 over sorted concatenation of all objects.
-    Každý element je 62B fixed:
+def compute_state_hash(objects) -> str:
+    """Každý element je 95B fixed:
       object_id(26B) + u32be(version)(4B) + SHA-256(payload)(32B)
+      + u8(is_deleted)(1B) + SHA-256(parent_ref)(32B, nuly bez rodiča)
     """
-    elements = []
-    for obj in objects:
-        element = (
-            obj.id_bytes          # 26B ULID raw
-            + struct.pack('>I', obj.version)  # 4B u32be
-            + sha256(obj.payload)  # 32B SHA-256
-        )  # 62B fixed per element
-        elements.append(element)
-
-    # Sort lexikograficky podľa object_id bytes (ULID je naturally sortable)
-    elements.sort()
-
-    return sha256(b''.join(elements)).hex()
+    elements = sorted(  # lexikograficky podľa object_id (ULID je naturally sortable)
+        ulid_to_bytes(object_id) + struct.pack(">I", version) + sha256(payload)
+        + (b"\x01" if is_deleted else b"\x00")
+        + (sha256(parent_ref.encode()) if parent_ref else bytes(32))
+        for object_id, version, payload, parent_ref, is_deleted in objects
+    )
+    return sha256(b"sezam-state-v2" + b"".join(elements)).hex()
 ```
+
+Rodič a príznak zmazania sú podpísané polia: držaná verzia, ktorú server pri tom istom `commit_seq` pošle presunutú alebo zmazanú, je iný stav (review c02cc47 R17-N1). Checkpoint bez `state_v` (zo staršej verzie) sa porovná podľa vzorca, ktorým vznikol (`legacy_state_hash`: bez prefixu, element 62B), takže prvý pull po aktualizácii neskončí falošným `STATE MISMATCH` a porovnanie sa nevynechá; nový checkpoint už nesie `state_v: 2`.
 
 ### 8.3 Detekcie
 
@@ -1246,7 +1244,7 @@ def compute_state_hash(objects: list) -> str:
 | Equivocation (rovnaká version, iný payload) | `state_hash` mismatch + per-object check |
 | Tombstone forgery | `client_signature` overenie (server nemá signing_sk) |
 
-**Obnova DB servera zo zálohy (review d150605 #5).** Server obnovený zo staršej zálohy znova pridelí sekvenčné čísla, ktoré už zariadenia prešli. Desktop, ktorý raz videl `head_commit_seq` pod svojím checkpointom, si to zapamätá (`vault_meta.server_rollback_head`). Každý ďalší delta pull potom odmietne a odkáže na `sezam pull --full-resync`, aj keď server medzitým prerástol checkpoint. Inak by pull preskočil, čo sa na serveri zapísalo znova. Rovnaký odkaz dostane chyba `Audit DAG missing parent`. Full resync si nechá a znova pošle aj záznamy, ktoré server prijal a stratil: desktop si pri pushi aj pulle pamätá `commit_seq` každého potvrdeného priečinka a záznamu (`object_server_seq`). Objekt, ktorý na serveri chýba a bol potvrdený nad `gc_floor_seq`, bol stratený, nie zmazaný GC. Mobil číta `head_commit_seq` a rollback hlási ako `FullResyncRequiredException`. Jeho full resync (review d615826 H6) predtým stále porovnal odpoveď so starým checkpointom a padol na „ROLLBACK DETECTED“, takže sa po obnove servera nikdy nedokončil; a zmazal, čo obnovený server stratil. Teraz kontrolu checkpointu vynechá a ponechá, ako desktop, vlastné živé priečinky, záznamy a kľúče (uložený podpis overený vlastným kľúčom), ktoré server nemá, hoci ich potvrdil nad `gc_floor_seq`, alebo ich má v staršej verzii, keď sa server vrátil (`rowsTheServerLost`); bez rodiča na serveri ani medzi ponechanými sa nič neponechá. Ponechané riadky sú neodoslané (mimo checkpointu) a odídu s ďalším pushom. Testy: `tests/test_review6_phone_resync_after_restore.py` (skutočný server, obnova zo zálohy, desktop potom záznamy telefónu vidí), `mobile/test/full_resync_keeps_lost_h6_test.dart`. Záloha spred zmeny hesla, ktorú telefón už prevzal, vráti serveru nižší `key_epoch` a staré kľúče. Mobil každý pull odmietol („rolled-back key_epoch“), slepá ulička. Teraz, ako desktop (SM12), hlási `KeyEpochStaleException` a pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere`; jej záverečný pull smie hlásiť full resync, zmena je už prevzatá). Nižšiu epochu prevezme, len keď telefón drží presne keypair servera (`key_material_hash`); KEK z prihlásenia pred obnovou ho nedrží. `sync()` pri `KeyEpochStaleException` z pushu s KEK zo serverovej soli najprv pullne (prevezme epochu) a až potom pošle neodoslané zmeny, inak ich push s vyššou epochou server odmietal donekonečna. Test: `tests/test_review6_phone_lowered_key_epoch.py` (offline úprava po obnove dorazí; nový desktop s heslom servera ju prečíta).
+**Obnova DB servera zo zálohy (review d150605 #5).** Server obnovený zo staršej zálohy znova pridelí sekvenčné čísla, ktoré už zariadenia prešli. Desktop, ktorý raz videl `head_commit_seq` pod svojím checkpointom, si to zapamätá (`vault_meta.server_rollback_head`). Každý ďalší delta pull potom odmietne a odkáže na `sezam pull --full-resync`, aj keď server medzitým prerástol checkpoint. Inak by pull preskočil, čo sa na serveri zapísalo znova. Rovnaký odkaz dostane chyba `Audit DAG missing parent`. Mobil číta `head_commit_seq` a rollback hlási ako `FullResyncRequiredException`; jeho full resync (review d615826 H6) kontrolu starého checkpointu vynechá, inak by po obnove servera padal na „ROLLBACK DETECTED“. **RC1 #528, pravidlo (b) (operátor 2026-12-03):** full resync na desktope aj mobile a prijatá obnova na webe prevezmú stav servera. Nič, čo zariadenie neodoslalo ani čo obnovený server stratil, sa znova neposiela; desktop najprv uloží šifrovanú kópiu trezoru (`sezam restore PATH`), mobil a web odložia neodoslané zmeny do zálohy v Nastaveniach. Server po strate dát sa obnovuje ručne (`docs/ZNAME_OBMEDZENIA.md`). Záloha spred zmeny hesla, ktorú telefón už prevzal, vráti serveru nižší `key_epoch` a staré kľúče. Mobil každý pull odmietol („rolled-back key_epoch“), slepá ulička. Teraz, ako desktop (SM12), hlási `KeyEpochStaleException` a pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere`; jej záverečný pull smie hlásiť full resync, zmena je už prevzatá). Nižšiu epochu prevezme, len keď telefón drží presne keypair servera (`key_material_hash`); KEK z prihlásenia pred obnovou ho nedrží. `sync()` pri `KeyEpochStaleException` z pushu s KEK zo serverovej soli najprv pullne (prevezme epochu) a až potom pošle neodoslané zmeny, inak ich push s vyššou epochou server odmietal donekonečna. Test: `tests/test_review6_phone_lowered_key_epoch.py` (offline úprava po obnove dorazí; nový desktop s heslom servera ju prečíta).
 
 **Mobil: vyššiu `key_epoch` len so zhodným `key_material_hash` (review 7c10379 H9).** Príznak `kekMatchesServer` z prihlásenia heslom platil celú reláciu, aj keď heslo potom zmenilo iné zariadenie. Server pri zmene odvolal token, opätovné prihlásenie na 401 (`_signInAgain`) uspelo s tým istým kľúčom identity a pull prevzal vyššiu epochu so starým KEK; telefón potom pushol kľúč nového osobného priečinka zabalený starým KEK, ktorý iné zariadenia neotvoria. Pull teraz epochu (vyššiu aj nižšiu) prevezme len vtedy, keď telefón drží presne keypair servera (`_holdsServerKeyMaterial`: SHA-256 uloženého `sezam_encrypted_keypair` = `key_material_hash` z `/api/sync`); inak `KeyEpochStaleException` a telefón pýta heslo, ktoré má server (`adoptPasswordChangedElsewhere` uloží nový keypair). Test `tests/test_review7_phone_epoch_key_material_h9.py` (+ `mobile/test/phone_epoch_needs_key_material_test.dart`; desktop otvorí kľúč, ktorý telefón pushol) zlyhá na kóde pred opravou. Stavový stroj mobil nemodeluje (#335).
 
@@ -1460,7 +1458,7 @@ def compute_state_hash(objects: list) -> str:
 
 **Záznam presunutý von z priečinka prekonaného re-keyu (stavový test SM88).** Obe zariadenia admina odobrali člena; re-key telefónu dorazil prvý. Notebook pred vlastným pushom presunul záznam z toho priečinka do podpriečinka s vlastným DEK a zapečatil ho jeho kľúčom. Dávku notebooku server odmietol ako prekonanú a `abandon_pending_rekey` ju zahodil; presun išiel von nad re-key telefónu (SM1), no zapečatený znova kľúčom serverovej kópie, teda novým kľúčom pôvodného priečinka, hoci záznam už leží v podpriečinku. Žiadne zariadenie ho tam neotvorilo („Decryption failed“). Záznam presunutý do priečinka mimo dávky (iný rodič než serverová kópia, nezapečatený kľúčom dávky) teraz ostane zapečatený kľúčom svojho nového priečinka.
 
-**Full resync a neodoslané zmeny (review d150605 #6).** Full resync po 410 (GC posunul `gc_floor_seq` za checkpoint) nahradil lokálnu kópiu serverovou a zahodil, čo zariadenie vytvorilo alebo upravilo offline. Desktop teraz pri full resyncu nechá každý vlastný neodoslaný (`is_dirty`) priečinok a záznam aj s ich kľúčmi a priečinkami nad nimi, ktoré server nemá. Výnimkou je len neodoslané zmazanie niečoho, čo server už nemá. Všetko ostane neodoslané a odíde ďalším pushom; novšia serverová kópia sa vráti ako konflikt. `sezam pull --full-resync` po resyncu ponúkne push. `--export-dirty PATH` uloží šifrovanú kópiu trezoru (ako `sezam export --format backup`), ktorú otvorí aktuálne heslo a `sezam restore PATH` ju načíta späť.
+**Full resync a neodoslané zmeny (RC1 pravidlo b, nahrádza review d150605 #6).** Full resync nahradí lokálnu kópiu serverovou. Neodoslané priečinky, záznamy, obálky a audit záznamy sa neodošlú: pred zmenou sa uloží šifrovaná kópia trezoru (ako `sezam export --format backup`; `--export-dirty PATH` alebo predvolene vedľa trezoru), ktorú otvorí aktuálne heslo a `sezam restore PATH` ju načíta. Čakajúca zmena hesla alebo re-key ho naďalej blokuje (`full_resync_blocker`); vlastné zabalenie DEK, ktoré KEK otvorí, sa nevymení za serverové, ktoré neotvorí (H1, ochrana pred zamknutím).
 
 ### 8.4 Known limitation: split-view
 
@@ -2206,7 +2204,9 @@ CREATE TABLE sync_state (
 - Pre existujúcich userov: vráti reálne salts
 - Pre neexistujúcich userov: vráti deterministický fake salt = `HMAC(server_secret, username)`
 - Rovnaký response time pre oba prípady
-- Útočník nemôže rozlíšiť existujúceho a neexistujúceho usera
+- Z jednej odpovede útočník nerozlíši existujúceho a neexistujúceho usera
+
+**Známa hranica (review f474fc4 R18-L2).** Dve odpovede pre to isté meno, pred registráciou a po nej, sa líšia: po nahratí kľúčov (`PUT /api/me/keypair`) server vracia salty, ktoré si zvolil klient, nie tie odvodené z mena. Kto sa pýta opakovane, zistí, kedy meno dostalo účet. Uzavrieť to vyžaduje zmenu protokolu vo všetkých klientoch (prvé nahratie kľúčov prevezme salty a parametre, ktoré `/api/meta` pre meno ohlásil; existujúci desktopový trezor by sa pod ne najprv pre-kľúčoval) a čaká na rozhodnutie. Test, ktorý hranicu drží: `tests/test_r18_l2_meta_before_after_registration.py` (strict xfail).
 
 ### 15.6 Error responses
 
@@ -2408,7 +2408,7 @@ Dôkaz overuje, že žiadateľ drží súkromný kľúč identity, ktorú navrhu
 
 **Ostatné zariadenia účtu** majú checkpoint z pôvodného servera s vyšším `commit_seq`. Nový server preto hlásia ako rollback a nechajú si lokálne dáta, lebo ho nevedia odlíšiť od útoku. Po overení, že reseed urobil vlastník, sa zosynchronizujú cez `sezam pull --full-resync`.
 
-**Reseed zo zastaraného zariadenia (lockout review M6).** Ak reseed urobilo zariadenie, ktorému chýbali neskoršie zmeny iných zariadení, nový server je za nimi. Desktop full resync to pozná podľa toho, že server má nižší `commit_seq` ako posledný známy, alebo staršiu verziu objektu, ktorý zariadenie už so serverom synchronizovalo. Vtedy si ponechá vlastné uzly a záznamy, ktoré server nemá alebo má staršie (aj mazania), ich DEK a obálky, označí ich na push a `sezam pull` vypíše, koľko ich ponechal. Ďalší `sezam push` ich pošle. Priečinky iných používateľov (cudzí DEK) sa riadia serverom. Pri bežnom full resyncu po GC tombstonov je server vpredu a objekt, ktorý nemá, bol zmazaný inde, takže sa lokálne odstráni ako doteraz.
+**Po reseede a po obnove zo zálohy vyhrá stav servera (RC1 pravidlo b, operátor 2026-12-03).** Automatické zlučovanie (lockout review M6 a stavové testy SM4–SM87, ktoré ponechávali a znova posielali, čo server stratil) bolo odstránené na desktope (`sync_resync.py`), mobile (`rowsTheServerLost`, opätovné aplikovanie neodoslaných) aj webe (`requeueWritesTheServerLost`). Full resync uloží neodoslané do súboru (desktop: šifrovaná kópia trezoru `*-unsent-before-full-resync.db` vedľa trezoru, alebo `--export-dirty PATH`) a prevezme stav servera. Postup obnovy je v `docs/ZNAME_OBMEDZENIA.md`.
 
 **Limity:** reseed obnoví jeden účet. Ostatní členovia tímu na prázdnom serveri neexistujú a musia sa pripojiť pozvánkou. Priečinky, ktoré im patria, a ich zdieľania musia obnoviť oni sami.
 
@@ -2436,7 +2436,7 @@ Zálohu chráňte ako tajomstvo: `jwt_key.bin` s databázou stačí na podpísan
 
 **Obnova:** zastaviť `sezam-api`, naliať dump do prázdnej databázy (`gunzip -c … | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'`), vrátiť `jwt_key.bin` a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api` (migrácie schémy prebehnú samy pod `GET_LOCK`). Zariadenia potom:
 
-- uvidia server ako rollback (nižší `commit_seq` ako ich checkpoint) a lokálne dáta si nechajú; po overení, že obnovu urobil prevádzkovateľ, `sezam pull --full-resync` (`16.6`, review M6: zmeny novšie ako záloha pošlú späť);
+- uvidia server ako rollback (nižší `commit_seq` ako ich checkpoint) a lokálne dáta si nechajú; po overení, že obnovu urobil prevádzkovateľ, `sezam pull --full-resync` (`16.6`; vyhrá stav servera, neodoslané sa uložia do súboru);
 - vrátia na server koniec tímového denníka, ktorý záloha nemá (`DESIGN_TEAM_LOG.md`, „Obnova servera“);
 - člen zaregistrovaný po zálohe: `sezam server rejoin` (denník ho menuje, `users` nie; review 8595ec1 #1). Ak si jeho meno medzitým zaregistroval iný účet, server odpovie `409 username_taken` a člen sa vráti pod iným menom: `sezam server rejoin URL --username NOVE_MENO`, na mobile ponúkne aplikácia nové meno (id a kľúče ostávajú, review 4acfdde R11);
 - člen, ktorý po zálohe rotoval identitu a zariadenie s novým kľúčom stratil: admin `sezam team-log readmit USER_ID --fingerprint FP`;
@@ -2541,7 +2541,7 @@ MCP nástroje `ssh_execute` (stdout aj stderr) a `ssh_session_read` (`sezam/mcp/
 - `ssh_session_read` drží späť len chvost, ktorý môže byť začiatkom tajomstva, a úplný výskyt kratšieho tajomstva, ktoré môže byť začiatkom dlhšieho. Vráti ho pri ďalšom čítaní, takže sa redigujú aj tajomstvá rozdelené na hranici dvoch čítaní. Ostatný výstup (napr. prompt shellu) sa vráti hneď. Na konci streamu sa chvost uvoľní.
 - `ssh_execute` s orezaným výstupom (`truncated`) rediguje aj začiatok tajomstva, na ktorom orezanie skončilo.
 
-Je to ochrana pred náhodným únikom (napr. `cat .env`, `env`, chybová hláška s heslom), nie hranica proti agentovi, ktorý chce tajomstvo zámerne vyniesť: iné kódovanie (hex, rozdelenie znakov, šifrovanie) redakcia nezachytí.
+Je to ochrana pred náhodným únikom (napr. `cat .env`, `env`, chybová hláška s heslom), nie hranica proti agentovi, ktorý chce tajomstvo zámerne vyniesť: iné kódovanie (hex, rozdelenie znakov, šifrovanie) redakcia nezachytí. Tajomstvo, ktorého začiatok jeden príkaz vypíše na stdout a zvyšok na stderr (alebo naopak), sa zredaguje v oboch (review f474fc4 R18-L5, test `tests/test_r18_l5_secret_split_across_streams.py`); rozdelené medzi dva príkazy nie.
 
 ### 17.7 Prehľad auditu: `sezam ai log`
 

@@ -20,6 +20,7 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
+import sezam_sync_core
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from ..auth import (
@@ -29,7 +30,7 @@ from ..auth import (
     key_rotation_message,
     unknown_name_mac,
 )
-from .. import key_vouchers, personal_tree, team_log
+from .. import authority, key_vouchers, personal_tree, team_log
 from ..config import JWTKeyManager, ServerConfig
 from ..database import Database, run_transaction
 from ..dependencies import get_config, get_db, get_jwt_manager, get_rotation_user
@@ -44,9 +45,11 @@ from ..errors import (
     KEY_CHANGE_MISSES_DEKS,
     KEY_CHANGE_NEEDS_PROOF,
     KEY_VOUCHERS_INCOMPLETE,
+    PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     STALE_KEY_EPOCH,
+    TEAM_LOG_REQUIRED,
     WRONG_CURRENT_PASSWORD,
     ApiError,
 )
@@ -121,38 +124,20 @@ def _refuse_base_by_version_only(objects) -> None:
 def _verify_sync_signature(
     obj: SyncObject, signature_bytes: bytes, signing_pk: bytes
 ) -> bool:
-    """Verify Ed25519 signature on a sync object.
-
-    Canonical signed data (spec 8.2):
-      id(26B) || u8(len(object_type)) || object_type
-      || parent_ref_or_zero(26B) || target_user_id_or_zero(26B)
-      || u8(is_deleted) || u32be(version) || payload_hash(32B)
-    """
+    """Verify Ed25519 signature on a sync object over the bytes the core's
+    key_voucher_signed_message builds (spec 8.2); a field the message cannot
+    hold exactly verifies nothing."""
     from nacl.signing import VerifyKey
-    from nacl.exceptions import BadSignatureError
 
-    # Build canonical signed data
-    id_bytes = obj.id.encode("utf-8").ljust(26, b"\x00")[:26]
-    ot_bytes = obj.object_type.encode("utf-8")
-    parent_bytes = obj.parent_ref.encode("utf-8").ljust(26, b"\x00")[:26] if obj.parent_ref else b"\x00" * 26
-    target_bytes = obj.target_user_id.encode("utf-8").ljust(26, b"\x00")[:26] if obj.target_user_id else b"\x00" * 26
-    payload_hash_bytes = bytes.fromhex(obj.payload_hash)
-
-    canonical = (
-        id_bytes
-        + bytes([len(ot_bytes)]) + ot_bytes
-        + parent_bytes
-        + target_bytes
-        + bytes([obj.is_deleted])
-        + obj.version.to_bytes(4, "big")
-        + payload_hash_bytes
-    )
-
+    fields = {name: getattr(obj, name, None) for name in (
+        "id", "object_type", "parent_ref", "target_user_id", "is_deleted", "version", "payload_hash")}
+    out = json.loads(sezam_sync_core.call("key_voucher_signed_message", json.dumps({"object": fields})))
+    if "ok" not in out:
+        return False
     try:
-        vk = VerifyKey(signing_pk)
-        vk.verify(canonical, signature_bytes)
+        VerifyKey(signing_pk).verify(bytes.fromhex(out["ok"]), signature_bytes)
         return True
-    except (BadSignatureError, Exception):
+    except Exception:
         return False
 
 
@@ -577,6 +562,28 @@ async def _sync_push(
         staged + list(req.objects),
         tuple(candidate_pks),
     )
+    # R17-N10: a rotation's voucher lists are checked here too, not under the lock.
+    # An unreadable key leaves them to the locked pass, which refuses it.
+    vouchers_pre = None
+    if identity_pre is not None and candidate_pks and candidate_pks[-1].hex() == identity_pre.new_signing_pk:
+        vouchers_pre = await key_vouchers.checked(
+            user_id, candidate_pks[-1], [vl.model_dump() for vl in identity_pre.key_vouchers]
+        )
+    # Review R17-R9s (V3): the team log records are parsed and replayed here,
+    # as POST /api/team-log does, not under the global lock; under it they
+    # are reused while the head is the same. A refusal found here is raised
+    # in the locked pass where the records were refused before (after the
+    # history check), so the answer stays the same.
+    team_log_records = [r.model_dump() for r in req.team_log] if req.team_log else []
+    log_prepared: Optional[team_log.Prepared] = None
+    log_refusal: Optional[ApiError] = None
+    if team_log_records:
+        try:
+            async with db.acquire() as conn:
+                async with conn.cursor() as cur:
+                    log_prepared = await team_log.prepare_append(cur, team_log_records, user_id)
+        except ApiError as exc:
+            log_refusal = exc
 
     # Lock order for every push: commit_counter → sync_state → vault_objects.
     # Taking the single commit_counter row first serializes pushes, so two of
@@ -605,17 +612,32 @@ async def _sync_push(
             # a refused record or a moved head refuses the whole push.
             # The objects below are then checked against the log as it stands
             # after these records (None: no log yet, the old rules apply).
-            if req.team_log:
+            if team_log_records:
+                if log_refusal is not None:
+                    raise log_refusal
                 identity_keys = (
                     (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
                     if identity_pre is not None else None
                 )
+                # U9: a handover's envelopes for the new admin come in the
+                # push of its member.role records; their sender is the admin
+                # of the log these records continue, not of the log after them.
+                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
                 team_state = await team_log.append(
-                    cur, [r.model_dump() for r in req.team_log], user_id,
-                    pending_identity=identity_keys,
+                    cur, team_log_records, user_id,
+                    pending_identity=identity_keys, prepared=log_prepared,
                 )
             else:
                 team_state = await team_log.load_state(cur)
+                is_admin = await authority.team_admin(cur, user_id, state=team_state)
+            # Review R17-R9s (V5): whether this account is the admin, from the
+            # log as it stands under this lock; the request's answer is from
+            # before it (a handover meanwhile).
+            # S6.3: the cache's admin next to other accounts and no log is no
+            # admin until the log is founded or put back; its admin objects are
+            # refused with that reason (team_log_required), not as a member's.
+            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
+                cur, user_id, state=team_state) else None
             # Everything an identity rotated by this push could still have
             # signed carries a commit_seq up to here (review 688edcb V4).
             seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
@@ -742,6 +764,9 @@ async def _sync_push(
                 frozenset() if is_admin
                 else await _own_batch_dek_ids(cur, user_id, objects, prechecked)
             )
+            refused_new_keys = (
+                {} if is_admin else await _refused_new_member_keys(cur, objects)
+            )
             if req.atomic_batch and req.check_token:
                 conflicts.extend(await _sibling_folder_keys(cur, objects, req.check_seq or 0))
             authority_cache: dict = {}
@@ -789,6 +814,20 @@ async def _sync_push(
                         id=obj.id, error="object_type is immutable"
                     ))
                     continue
+                # Stateful run p521 (TeamLogMachine on d2c212c, S6.3): the
+                # founder's device, no admin while the server had lost the log,
+                # pushed a new folder below the root it owns; the folder's key
+                # was refused (a member's key names no folder) but the folder
+                # and its items, sealed with it, landed without it, and the
+                # other devices could not open them. They wait with their key.
+                if refused_new_keys and stored_type in ("node", "entry") and not obj.is_deleted and (
+                    _sealing_dek_id(payload_bytes, entry=stored_type == "entry") in refused_new_keys
+                    or (stored_type == "node" and obj.id in refused_new_keys.values())
+                ):
+                    conflicts.append(PushObjectResult(
+                        id=obj.id, error="sealed with a key this push may not add", code=admin_code,
+                    ))
+                    continue
 
                 # Review d615826: a target user the server does not know broke
                 # the vault_objects foreign key and failed the whole push (500).
@@ -820,19 +859,13 @@ async def _sync_push(
                 # Shared envelopes, archives and audit records remain admin-only.
                 if not is_admin and stored_type in ("dek_archive", "envelope", "audit"):
                     conflicts.append(PushObjectResult(
-                        id=obj.id, error="admin only"
+                        id=obj.id, error="admin only", code=admin_code,
                     ))
                     continue
                 if not is_admin and stored_type == "dek":
-                    invalid_personal_dek = (
-                        obj.parent_ref is not None
-                        or obj.target_user_id is not None
-                        or obj.access_level is not None
-                        or obj.write_policy == "shared"
-                    )
-                    if invalid_personal_dek:
+                    if _not_a_personal_dek(obj):
                         conflicts.append(PushObjectResult(
-                            id=obj.id, error="invalid personal DEK metadata"
+                            id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                         ))
                         continue
                     if existing and existing[2] != user_id:
@@ -1038,16 +1071,18 @@ async def _sync_push(
                             id=obj.id,
                             error="parent folder is deleted or missing; restore the "
                                   "folder or move the item",
+                            code=PARENT_DELETED,
                         ))
                         continue
                 # R16-Z SM22: two devices each moved a folder below the other
                 # before seeing the other's move; both landed and every device
                 # held a parent cycle (unlock walked it forever). Pushes are
                 # serialized (commit_counter), so the stored chain is current.
+                # R17-N11: a new folder has nothing below it.
                 if (
-                    writes and stored_type == "node" and obj.parent_ref is not None
-                    and obj.parent_ref != (existing[5] if existing else None)
-                    and await _is_below(cur, obj.parent_ref, obj.id)
+                    writes and stored_type == "node" and obj.parent_ref is not None and existing
+                    and obj.parent_ref != existing[5]
+                    and await _is_below(cur, obj.parent_ref, obj.id, authority_cache)
                 ):
                     conflicts.append(PushObjectResult(
                         id=obj.id, code=FOLDER_MOVE_CYCLE,
@@ -1311,6 +1346,7 @@ async def _sync_push(
                     advances_epoch=req.key_epoch > server_key_epoch,
                     old_key_epoch=server_key_epoch,
                     retired_seq=seq_before_push,
+                    checked_vouchers=vouchers_pre,
                 )
 
             await cur.execute(
@@ -1398,7 +1434,8 @@ async def _archive_key_material(cur, user_id: str, key_epoch: int, now_ms: int) 
 
 
 async def _rotate_identity(
-    cur, user_id: str, identity, now_ms: int, retired_seq: int
+    cur, user_id: str, identity, now_ms: int, retired_seq: int,
+    checked_vouchers: Optional[list] = None,
 ) -> None:
     """Replace the account's public identity keys and archive the old ones.
 
@@ -1465,10 +1502,14 @@ async def _rotate_identity(
         ),
     )
     # Goal #443: what the old key signed, vouched for by the new one.
+    if checked_vouchers is None:
+        checked_vouchers = await key_vouchers.checked(
+            user_id, new_signing_pk, [vl.model_dump() for vl in identity.key_vouchers]
+        )
     vouched: set = set()
-    for voucher_list in identity.key_vouchers:
-        await key_vouchers.store(cur, user_id, new_signing_pk, voucher_list.model_dump(), now_ms)
-        vouched.update(key_vouchers.core.canonical_entries(voucher_list.entries))
+    for checked_list in checked_vouchers:
+        await key_vouchers.store(cur, user_id, new_signing_pk, checked_list, now_ms)
+        vouched.update(checked_list[1])
     await _require_vouched(cur, user_id, old_signing_pk, vouched)
 
 
@@ -1487,13 +1528,15 @@ async def _require_vouched(cur, user_id: str, old_signing_pk: bytes, vouched: se
     for obj_id, object_type, parent_ref, target_user_id, is_deleted, version, payload_hash, signature in (
         await cur.fetchall()
     ):
-        if not signature or (obj_id, version, str(payload_hash).lower()) in vouched:
+        fields = {
+            "id": obj_id, "object_type": object_type, "parent_ref": parent_ref,
+            "target_user_id": target_user_id, "is_deleted": int(is_deleted or 0),
+            "version": version, "payload_hash": payload_hash,
+        }
+        # R17-N1: the entry names the whole message the old key signed.
+        if not signature or key_vouchers.core.object_entry(fields, user_id, old_signing_pk) in vouched:
             continue
-        obj = SimpleNamespace(
-            id=obj_id, object_type=object_type, parent_ref=parent_ref, target_user_id=target_user_id,
-            is_deleted=int(is_deleted or 0), version=version, payload_hash=payload_hash,
-        )
-        if _verify_sync_signature(obj, bytes(signature), old_signing_pk):
+        if _verify_sync_signature(SimpleNamespace(**fields), bytes(signature), old_signing_pk):
             raise ApiError(
                 409, KEY_VOUCHERS_INCOMPLETE,
                 f"The identity rotation's key vouchers leave out {obj_id} version {version}, "
@@ -1604,6 +1647,7 @@ async def _authorize_key_material_change(
 async def _apply_key_rotation(
     cur, config: ServerConfig, user_id: str, username: str, signing_pk: bytes,
     rotation, *, advances_epoch: bool, old_key_epoch: int, retired_seq: int,
+    checked_vouchers: Optional[list] = None,
 ) -> Optional[int]:
     """Replace the account key material inside the push transaction.
 
@@ -1641,7 +1685,7 @@ async def _apply_key_rotation(
     kdf_json = require_kdf_params_json(rotation.argon2_params)
     new_token_epoch = int((row[1] if row else 0) or 0) + 1
     if identity is not None:
-        await _rotate_identity(cur, user_id, identity, now_ms, retired_seq)
+        await _rotate_identity(cur, user_id, identity, now_ms, retired_seq, checked_vouchers)
     await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
     await cur.execute(
         "UPDATE users SET "
@@ -1815,9 +1859,11 @@ async def _commit_token(cur, seq: int) -> Optional[str]:
 
 
 def _sealing_dek_id(payload: bytes, entry: bool = False) -> Optional[str]:
-    """The DEK id in a sealed blob's header (alg, schema, kind, 26-byte id, nonce).
+    """The DEK id in a sealed blob's header, by the clients' rule
+    (core/src/authority.rs sealing_dek_id; docs/CORE_UNIFICATION.md U5).
 
     An entry's payload is u32be(len(meta)) + meta + data: its meta's header.
+    A blob too short to carry its MAC names no key.
     """
     if entry:
         if len(payload) < 4:
@@ -1825,10 +1871,10 @@ def _sealing_dek_id(payload: bytes, entry: bool = False) -> Optional[str]:
         payload = payload[4:4 + int.from_bytes(payload[:4], "big")]
     if len(payload) < 53 + 16:
         return None
-    try:
-        return payload[3:29].decode("ascii")
-    except UnicodeDecodeError:
-        return None
+    out = json.loads(sezam_sync_core.call(
+        "authority_sealing_dek_id", json.dumps({"object_type": "node", "head": payload[:53].hex()})
+    ))
+    return out.get("ok")
 
 
 async def _team_log_refusal(
@@ -1850,37 +1896,62 @@ async def _team_log_refusal(
         return None
     if stored_type not in ("node", "entry"):
         return None
-    if obj.is_deleted:
-        if existing is None:
-            return None
+    # The push rule is the core's (authority::write_refusal, sealing): this
+    # gathers what it reads - the stored copy, the folders above both
+    # parents, the keys named and who signed them.
+    objects = []
+    stored = None
+    if existing is not None and not existing[8]:
         await cur.execute("SELECT payload FROM vault_objects WHERE id = %s", (obj.id,))
         row = await cur.fetchone()
         stored = _sealing_dek_id(bytes(row[0]), stored_type == "entry") if row and row[0] else None
-        refusal = team_log.tombstone_refusal(state, user_id, stored)
-        if refusal or obj.parent_ref == existing[5]:
-            return refusal
-        # Review c78fd19 (#1): a tombstone that also moves the object (a
-        # device deleted what it had moved) moves it as a live write would.
-        folder = await team_log.team_folder_above(cur, state, obj.parent_ref, cache)
-        old_folder = await team_log.team_folder_above(cur, state, existing[5], cache)
-        own_personal = old_folder is not None and await _own_personal_object(
-            cur, state, user_id, existing, obj.id
+        objects.append({
+            "id": obj.id, "object_type": existing[4], "parent_ref": existing[5], "dek_id": stored,
+        })
+    dek_id = None if obj.is_deleted else _sealing_dek_id(payload, stored_type == "entry")
+    for start in {obj.parent_ref, existing[5] if existing is not None else None} - {None}:
+        objects.extend(await _folders_above(cur, start, cache))
+    for key in {dek_id, stored} - {None}:
+        if key in batch_dek_ids:
+            objects.append({"id": key, "object_type": "dek", "parent_ref": None, "signer": user_id})
+            continue
+        await cur.execute(
+            "SELECT owner_id, parent_ref FROM vault_objects "
+            "WHERE id = %s AND object_type = 'dek' AND is_deleted = 0",
+            (key,),
         )
-        return team_log.move_refusal(state, user_id, old_folder, folder, own_personal)
-    folder = await team_log.team_folder_above(cur, state, obj.parent_ref, cache)
-    if existing is not None and not existing[8]:
-        # Finding 205: moving out of a team folder removes from it. TL7: one's
-        # own personal object may leave for the personal root.
-        old_folder = await team_log.team_folder_above(cur, state, existing[5], cache)
-        own_personal = old_folder is not None and await _own_personal_object(
-            cur, state, user_id, existing, obj.id
-        )
-        refusal = team_log.move_refusal(state, user_id, old_folder, folder, own_personal)
-        if refusal:
-            return refusal
-    dek_id = _sealing_dek_id(payload, stored_type == "entry")
-    own = dek_id in batch_dek_ids or await _own_personal_key(cur, state, user_id, dek_id)
-    return team_log.item_refusal(state, user_id, obj.id, folder, dek_id, own)
+        row = await cur.fetchone()
+        if row is not None:
+            objects.append({"id": key, "object_type": "dek", "parent_ref": row[1], "signer": row[0]})
+    write = {
+        "id": obj.id, "object_type": stored_type, "parent_ref": obj.parent_ref,
+        "is_deleted": bool(obj.is_deleted), "signer": user_id, "dek_id": dek_id,
+    }
+    return team_log.write_refusal(state, write, objects)[1]
+
+
+async def _folders_above(cur, node_id: Optional[str], cache: dict) -> list[dict]:
+    """The live folders from ``node_id`` up (64 at most), as the core walks
+    them. ``cache`` is the push's authority cache (``("node", id) -> (owner, parent)``)."""
+    out = []
+    current = node_id
+    seen = set()
+    while current is not None and current not in seen and len(out) < 64:
+        seen.add(current)
+        key = ("node", current)
+        if key not in cache:
+            await cur.execute(
+                "SELECT owner_id, parent_ref FROM vault_objects "
+                "WHERE id = %s AND object_type = 'node' AND is_deleted = 0",
+                (current,),
+            )
+            row = await cur.fetchone()
+            cache[key] = tuple(row) if row else None
+        if cache[key] is None:
+            break
+        out.append({"id": current, "object_type": "node", "parent_ref": cache[key][1]})
+        current = cache[key][1]
+    return out
 
 
 async def _own_personal_object(cur, state, user_id: str, existing, obj_id: str) -> bool:
@@ -1905,20 +1976,6 @@ async def _own_personal_object(cur, state, user_id: str, existing, obj_id: str) 
         (stored, user_id),
     )
     return bool(await cur.fetchone())
-
-
-async def _own_personal_key(cur, state, user_id: str, dek_id: Optional[str]) -> bool:
-    """Is ``dek_id`` the user's personal key: theirs, outside the log, bound to no
-    folder (an admin's folder key outside the log is not personal)?"""
-    if dek_id is None or dek_id in state.dek_index:
-        return False
-    await cur.execute(
-        "SELECT owner_id, parent_ref FROM vault_objects "
-        "WHERE id = %s AND object_type = 'dek' AND is_deleted = 0",
-        (dek_id,),
-    )
-    row = await cur.fetchone()
-    return row is not None and row[0] == user_id and row[1] is None
 
 
 async def _live_envelopes(cur, objects) -> frozenset[str]:
@@ -1977,6 +2034,27 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
                 code=FOLDER_KEY_MOVED,
             ))
     return refused
+
+
+def _not_a_personal_dek(obj) -> bool:
+    """A member pushes only personal DEKs: none names a folder, a user, a level or a share."""
+    return (
+        obj.parent_ref is not None or obj.target_user_id is not None
+        or obj.access_level is not None or obj.write_policy == "shared"
+    )
+
+
+async def _refused_new_member_keys(cur, objects) -> dict[str, Optional[str]]:
+    """The new DEKs of a member's push the push refuses (``_not_a_personal_dek``),
+    each with the folder it names."""
+    new: dict[str, Optional[str]] = {}
+    for obj in objects:
+        if obj.object_type != "dek" or obj.is_deleted or not _not_a_personal_dek(obj):
+            continue
+        await cur.execute("SELECT 1 FROM vault_objects WHERE id = %s", (obj.id,))
+        if await cur.fetchone() is None:
+            new[obj.id] = obj.parent_ref
+    return new
 
 
 async def _own_batch_dek_ids(cur, user_id: str, objects, prechecked) -> frozenset[str]:
@@ -2132,24 +2210,27 @@ async def _stored_object(cur, obj_id: str) -> Optional[PullObject]:
     return _pull_object(row) if row else None
 
 
-async def _is_below(cur, node_id: str, ancestor_id: str) -> bool:
+_MAX_MOVE_CHECK_DEPTH = 1024
+
+
+async def _is_below(cur, node_id: str, ancestor_id: str, cache: dict) -> bool:
     """Whether stored ``node_id`` is ``ancestor_id`` or lies below it.
 
     Stops at a chain that loops without reaching it (a cycle stored before
-    R16-Z SM22): such a move does not close a new one.
+    R16-Z SM22): such a move does not close a new one. R17-N11: it ran under
+    the global push lock with one SELECT per level for every moved folder;
+    the rows come from the push's authority cache now (shared with the
+    personal-tree walk, read again after the push writes a node), and a chain
+    deeper than _MAX_MOVE_CHECK_DEPTH counts as below (the move is refused).
     """
     seen = set()
     current = node_id
     while current is not None and current not in seen:
-        if current == ancestor_id:
+        if current == ancestor_id or len(seen) >= _MAX_MOVE_CHECK_DEPTH:
             return True
         seen.add(current)
-        await cur.execute(
-            "SELECT parent_ref FROM vault_objects WHERE id = %s AND object_type = 'node'",
-            (current,),
-        )
-        row = await cur.fetchone()
-        current = row[0] if row else None
+        row = await personal_tree.node_row(cur, current, cache)
+        current = row[1] if row else None
     return False
 
 
@@ -2216,7 +2297,29 @@ async def _top_folder_is_own(
     return cache[key]
 
 
-def unknown_name_kdf(name_mac: bytes, in_use: list[Optional[str]]) -> dict:
+# Review c02cc47 R17-L: every /api/meta with a name read every account's KDF
+# params, so its cost (and time) grew with the accounts on the server. The
+# spread of params in use is read at most once a minute per server.
+KDF_SPREAD_TTL_S = 60.0
+_kdf_spread_cache: "weakref.WeakKeyDictionary[object, tuple[float, dict[str, int]]]" = weakref.WeakKeyDictionary()
+
+
+async def _kdf_spread(cur, db) -> dict[str, int]:
+    """How many accounts use each KDF params (canonical JSON -> count)."""
+    now = time.monotonic()
+    cached = _kdf_spread_cache.get(db)
+    if cached is not None and now - cached[0] < KDF_SPREAD_TTL_S:
+        return cached[1]
+    await cur.execute("SELECT argon2_params FROM users")
+    counts: dict[str, int] = {}
+    for (stored,) in await cur.fetchall():
+        key = json.dumps(account_kdf_params(stored), sort_keys=True)
+        counts[key] = counts.get(key, 0) + 1
+    _kdf_spread_cache[db] = (now, counts)
+    return counts
+
+
+def unknown_name_kdf(name_mac: bytes, counts: dict[str, int]) -> dict:
     """KDF params to report for a name without an account (R16-L5).
 
     Real accounts carry the params of the device that set the password, and
@@ -2225,12 +2328,8 @@ def unknown_name_kdf(name_mac: bytes, in_use: list[Optional[str]]) -> dict:
     account as real. An unknown name now gets params of the accounts on this
     server, picked per name in proportion to how many use them, so a name's
     params say no more than that some account uses them. A server with no
-    account answers with a client default, as before.
+    account answers with a client default, as before. ``counts``: _kdf_spread.
     """
-    counts: dict[str, int] = {}
-    for stored in in_use:
-        key = json.dumps(account_kdf_params(stored), sort_keys=True)
-        counts[key] = counts.get(key, 0) + 1
     pick = int.from_bytes(name_mac[:8], "big")
     if not counts:
         return dict(CLIENT_DEFAULT_ACCOUNT_KDFS[pick % len(CLIENT_DEFAULT_ACCOUNT_KDFS)])
@@ -2271,10 +2370,9 @@ async def get_meta(
                     (username,),
                 )
                 row = await cur.fetchone()
-                # Review 18c300f R16-L5: run for every name, so the answer
-                # about an unknown one takes the same queries.
-                await cur.execute("SELECT argon2_params FROM users")
-                in_use = [stored for (stored,) in await cur.fetchall()]
+                # Review 18c300f R16-L5: for every name, so the answer about
+                # an unknown one takes the same queries (R17-L: cached).
+                in_use = await _kdf_spread(cur, db)
         # The column collation is case/accent-insensitive: "ADMIN" would find
         # "admin" and return its real salts, while a nonexistent name gets
         # fake ones — an enumeration oracle. Only an exact match is real.

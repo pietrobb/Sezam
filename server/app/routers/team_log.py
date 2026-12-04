@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 
 from .. import team_log
 from ..database import Database, run_transaction
-from ..dependencies import get_db, get_team_log_reader, require_full_jwt
+from ..dependencies import get_db, get_rotation_user, get_team_log_reader, require_full_jwt
 from ..models.schemas import TeamLogAppend, TeamLogResponse
 from .sync import _push_gate
 
@@ -67,9 +67,16 @@ async def append_team_log(
 async def restore_team_log(
     req: TeamLogAppend,
     db: Database = Depends(get_db),
-    user: dict = Depends(require_full_jwt),
+    user: dict = Depends(get_rotation_user),
 ) -> TeamLogResponse:
-    """Records this server lost, uploaded again by a device that holds them."""
+    """Records this server lost, uploaded again by a device that holds them.
+
+    Stateful test (TeamLogMachine, p515 resync-log-went-back): a server
+    restored from before an identity rotation signs the rotating device in
+    with the key_rotation scope (it proved the log's current key). Refused
+    here, the lost records after the server's head never came back and the
+    other devices found the log gone back. The records are checked by their
+    signatures and the server's prefix, not by who uploads them."""
     records = [r.model_dump() for r in req.records]
     prepared = await _prepare(db, team_log.prepare_restore, records, user["sub"])
 

@@ -187,7 +187,7 @@ def put_back(db, records: list) -> None:
     async def go(cur):
         state = await team_log.load_state(cur) or teamlog.TeamState()
         bodies = [team_log._parse(r) for r in records]
-        _, steps = team_log._replay_batch(state, records, bodies)
+        _, steps = team_log._replay_batch(state, records)
         for record, body, step in zip(records, bodies, steps):
             await cur.execute(
                 "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
@@ -472,10 +472,12 @@ RESTORE_EXCEPTIONS = {
     # server/app/team_log.py _refuse_superseded_recovery, uploader (review e443cbc H3).
     "E5 own org recovery": (
         "the uploader's own org.recovery naming a key its stored blob does not "
-        "hold: after a backup the blob is older than the log, and refusing it "
-        "locked the team out of its log. On the main path its author stores a "
-        "blob for any key (recovery.store) and names it; a member's restore of "
-        "another admin's such record is refused"
+        "hold, where the blob is older: the server's log or an earlier record "
+        "of the upload names the blob's key (after a backup; refusing it locked "
+        "the team out of its log). On the main path its author stores a blob "
+        "for any key (recovery.store) and names it. A blob the log never named "
+        "is newer than the record and stands (review c02cc47 R17-L); a "
+        "member's restore of another admin's such record is refused"
     ),
     # server/app/team_log.py _own_rotations, the membership left (review e443cbc
     # H3; recorded here on R16-N15, gate 32 deep run on f842e63).
@@ -735,15 +737,8 @@ class NormalPath:
 def _todays_rules_refuse(before: list, body: dict) -> str:
     """E4: the change of ``body`` replayed under today's rules on the log
     ``before`` it ('' when they take it)."""
-    if body["type"] == "genesis":
-        return ""  # a fresh log retired no key
-    state = teamlog.replay(before)
-    state.rules = teamlog.FORMAT_VERSION
-    try:
-        teamlog._apply_change(state, body["seq"], body["type"], body["author"], body["data"], body["prev"])
-    except teamlog.TeamLogError as exc:
-        return exc.code
-    return ""
+    refused = teamlog._call("team_log_rejudge", state=teamlog.replay(before).to_core(), body=body)
+    return refused["code"] if refused else ""
 
 
 @settings(

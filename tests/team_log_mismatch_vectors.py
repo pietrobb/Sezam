@@ -20,10 +20,15 @@ answer an oracle gives that knows nothing of any client's code:
   genesis" is what the served records carry, checked against the device's
   genesis. A head that says no log, or names another genesis, over records
   that start with the device's own genesis is a lie (head_genesis), and records
-  past the announced head were appended after the pull: followed up to it.
+  past the announced head were appended after the pull: followed up to it;
+* a head that is no head (not an object, a field missing or of another type,
+  a hash that is no lowercase 64-hex) is refused as malformed_head on every
+  device before anything else; one that names a hash no served record has at
+  its seq is short_of_head, or differs on a device that holds that seq.
 
 "causes" is the one list of why a device refuses, and whether forgetting is
-offered for it; the desktop (MISMATCH_CAUSES), the page and the phone carry it.
+offered for it; the core holds it (team_log_mismatch_causes, core/src/teamlog/follow.rs)
+and every client takes it from there (docs/CORE_UNIFICATION.md U7b).
 Run ``python -m tests.team_log_mismatch_vectors`` to write the file;
 tests/test_inv7_forget_offer.py checks the builder still gives it byte for byte.
 """
@@ -41,7 +46,7 @@ VECTORS_PATH = Path(__file__).parent / "vectors" / "team_log_mismatch.json"
 CAUSES = {
     "confirmed_genesis": True, "log_gone": True, "other_genesis": True,
     "left_earlier_log": False, "went_back": False, "differs": False, "does_not_replay": False,
-    "short_of_head": False, "head_genesis": False, "refused_at_head": False,
+    "short_of_head": False, "head_genesis": False, "refused_at_head": False, "malformed_head": False,
     "local_damaged": False, "anchor_conflict": True,
 }
 
@@ -81,6 +86,38 @@ def _servers() -> dict:
         "no_head_over_another_genesis": (reseeded, None),
         "head_names_another_genesis": (team, lying_genesis),
         "records_past_the_head": (extended, _head(team)),
+        # Review c02cc47 R17-R9s T4: a head that is not one (a field missing or
+        # of another type, a hash that is no lowercase 64-hex), or names a hash
+        # at its seq that no served record has. The clients answered 15 of 101
+        # such heads differently; each is a server that lies.
+        **{f"malformed_head/{name}": (team, head) for name, head in _malformed_heads(_head(team)).items()},
+        "head_names_another_hash": (team, _head(team) | {"hash": _head(extended)["hash"]}),
+    }
+
+
+def _malformed_heads(head: dict) -> dict:
+    def without(field: str) -> dict:
+        return {k: v for k, v in head.items() if k != field}
+
+    return {
+        "not_an_object": "head",
+        "a_list": [head],
+        "empty": {},
+        "no_seq": without("seq"),
+        "seq_text": head | {"seq": str(head["seq"])},
+        "seq_negative": head | {"seq": -1},
+        "seq_true": head | {"seq": True},
+        "seq_fraction": head | {"seq": head["seq"] + 0.5},
+        "seq_null": head | {"seq": None},
+        "no_hash": without("hash"),
+        "hash_null": head | {"hash": None},
+        "hash_not_hex": head | {"hash": "z" * 64},
+        "hash_short": head | {"hash": head["hash"][:62]},
+        "hash_upper": head | {"hash": head["hash"].upper()},
+        "no_genesis": without("genesis_hash"),
+        "genesis_null": head | {"genesis_hash": None},
+        "genesis_not_hex": head | {"genesis_hash": "z" * 64},
+        "genesis_upper": head | {"genesis_hash": head["genesis_hash"].upper()},
     }
 
 
@@ -91,6 +128,11 @@ def _oracle(device: str, server: str) -> dict:
     holds = device in ("holds", "holds_confirmed")
     confirmed = device in ("holds_confirmed", "confirmed_only")
     anchored = holds or confirmed  # the device names a genesis
+    if server.startswith("malformed_head/"):
+        return {"refused": "malformed_head", "forget": False}
+    if server == "head_names_another_hash":
+        # A device holding that seq saw another record there; others never reach the head.
+        return {"refused": "differs" if holds else "short_of_head", "forget": False}
     if server == "head_names_another_genesis":
         return {"refused": "head_genesis", "forget": False}
     if server == "records_past_the_head":

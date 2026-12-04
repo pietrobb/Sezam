@@ -21,6 +21,7 @@ from tests.test_server_spec import (  # noqa: F401  (fixtures)
     app_client,
     mock_db,
 )
+from tests.test_server_spec import team_log_exists  # noqa: F401  (fixture)
 
 APP_JS = Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "app.js"
 HOUR_MS = 3600 * 1000
@@ -88,6 +89,7 @@ async def _register(client, admin_token: str, username: str):
     })
 
 
+@pytest.mark.usefixtures("team_log_exists")
 @pytest.mark.asyncio
 async def test_failed_registration_frees_the_username_after_the_token_expired(
     app_client, mock_db
@@ -108,6 +110,7 @@ async def test_failed_registration_frees_the_username_after_the_token_expired(
     assert [u["id"] for u in bobs] == [again.json()["user_id"]]
 
 
+@pytest.mark.usefixtures("team_log_exists")
 @pytest.mark.asyncio
 async def test_registration_with_uploaded_keys_keeps_the_username(app_client, mock_db):
     _create_admin_user(mock_db._storage)

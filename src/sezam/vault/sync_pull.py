@@ -6,7 +6,6 @@ Part of SyncClient (sync_client.py); split out without a change of behaviour.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import time
 from typing import Optional
@@ -17,15 +16,14 @@ from nacl.exceptions import BadSignatureError, CryptoError
 from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
-from .personal_root import is_personal_root
+from .personal_root import is_personal_root, make_prejoin_root_personal, new_pristine_root
 from . import oplock, outbox, pending_states, sync_core
-from .audit import AuditLog
 from .sealed import open_sealed
 from .sync_writers import WRITES_AUDITED_META
+from .team_log_state import log_retired_signing_keys
 
 from .sync_common import (
     server_error,
-    _AUDIT_PAYLOAD_FORMAT,
     DETACHED_DEKS_META,
     FULL_RESYNC_HINT,
     logger,
@@ -34,6 +32,7 @@ from .sync_common import (
     SERVER_ROLLBACK_META,
     STALE_OWN_WRAPS_META,
     SyncRollbackWarning,
+    TofuKeyChangeError,
     withdraw_from_removed_members,
 )
 
@@ -42,75 +41,23 @@ class PullMixin:
     """SyncClient methods: pull: fetch, verify, order and bind what the server sent."""
 
     @staticmethod
-    def _parse_audit_payload(obj_id: str, payload: bytes) -> dict:
-        """Parse and validate the canonical, complete audit sync payload."""
+    def _parse_audit_payload(
+        obj_id: str, payload: bytes, version: int = 2, is_deleted: bool = False
+    ) -> dict:
+        """The complete, canonical audit record a sync object carries, with
+        the bytes its signature covers (the core's audit_parse, U6d)."""
         try:
-            record = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid audit payload for {obj_id}") from exc
-
-        expected_fields = {
-            "action",
-            "actor_id",
-            "encrypted_details",
-            "format",
-            "id",
-            "parent_ids",
-            "signature",
-            "timestamp",
-        }
-        if not isinstance(record, dict) or set(record) != expected_fields:
-            raise ValueError(f"Incomplete audit payload for {obj_id}")
-        canonical_payload = json.dumps(
-            record, sort_keys=True, separators=(",", ":")
-        ).encode("utf-8")
-        if payload != canonical_payload:
-            raise ValueError(f"Non-canonical audit payload for {obj_id}")
-        if record["format"] != _AUDIT_PAYLOAD_FORMAT or record["id"] != obj_id:
-            raise ValueError(f"Mismatched audit identity for {obj_id}")
-
-        actor_id = record["actor_id"]
-        action = record["action"]
-        parent_ids = record["parent_ids"]
-        timestamp = record["timestamp"]
-        if (
-            not isinstance(actor_id, str)
-            or len(actor_id) != 26
-            or not isinstance(action, str)
-            or not action
-            or len(action.encode("utf-8")) > 65535
-            or type(timestamp) is not int
-            or timestamp < 0
-            or not isinstance(parent_ids, list)
-            or not all(
-                isinstance(parent_id, str) and len(parent_id) == 26
-                for parent_id in parent_ids
+            record = sync_core.call(
+                "audit_parse", id=obj_id, version=version,
+                is_deleted=bool(is_deleted), payload=bytes(payload).hex(),
             )
-            or parent_ids != sorted(set(parent_ids))
-        ):
-            raise ValueError(f"Invalid audit fields for {obj_id}")
-
-        try:
-            actor_id.encode("ascii")
-            for parent_id in parent_ids:
-                parent_id.encode("ascii")
-            encrypted_details = base64.b64decode(
-                record["encrypted_details"], validate=True
-            )
-            signature = bytes.fromhex(record["signature"])
-        except (UnicodeEncodeError, ValueError, TypeError) as exc:
-            raise ValueError(f"Invalid audit encoding for {obj_id}") from exc
-        if len(signature) != 64 or record["signature"] != signature.hex():
-            raise ValueError(f"Invalid audit signature encoding for {obj_id}")
-
-        record["encrypted_details"] = encrypted_details
-        record["signature"] = signature
-        record["parent_ids_json"] = json.dumps(
-            parent_ids, separators=(",", ":")
-        )
+        except ValueError as exc:
+            raise ValueError(f"Invalid audit record {obj_id}: {exc}") from exc
+        for field in ("encrypted_details", "signature", "message"):
+            record[field] = bytes.fromhex(record[field])
         return record
 
-    def _verify_audit_payload(self, obj_id: str, payload: bytes) -> dict:
+    def _verify_audit_payload(self, obj_id: str, payload: bytes, version: int = 2) -> dict:
         """Return a parsed audit record only when its original signature verifies.
 
         Any key of the actor's ring counts here (goal #443): the sync object
@@ -118,23 +65,8 @@ class PullMixin:
         signature of that counts only for a vouched version
         (_verify_object_signature); another pusher sends again only records
         it took that way."""
-        record = self._parse_audit_payload(obj_id, payload)
-        if obj_id in record["parent_ids"]:
-            raise ValueError(f"Invalid self-referencing audit record {obj_id}")
-
-        details_hash = (
-            hashlib.sha256(record["encrypted_details"]).digest()
-            if record["encrypted_details"]
-            else b"\x00" * 32
-        )
-        canonical = AuditLog._build_canonical(
-            obj_id,
-            record["actor_id"],
-            record["parent_ids_json"],
-            record["action"],
-            record["timestamp"],
-            details_hash,
-        )
+        record = self._parse_audit_payload(obj_id, payload, version)
+        canonical = record["message"]
         signing_pks = self._get_signing_pks(record["actor_id"])
         for signing_pk in signing_pks:
             try:
@@ -159,30 +91,10 @@ class PullMixin:
                 raise ValueError(f"Invalid audit DAG parents for {row['id']}")
             parents_by_id[row["id"]] = parent_ids
 
-        known_ids = set(parents_by_id)
-        children: dict[str, list[str]] = {audit_id: [] for audit_id in known_ids}
-        indegree: dict[str, int] = {}
-        for audit_id, parent_ids in parents_by_id.items():
-            missing = set(parent_ids) - known_ids
-            if missing:
-                raise ValueError(
-                    f"Audit DAG record {audit_id} references missing parent(s)"
-                )
-            indegree[audit_id] = len(set(parent_ids))
-            for parent_id in set(parent_ids):
-                children[parent_id].append(audit_id)
-
-        ready = [audit_id for audit_id, degree in indegree.items() if degree == 0]
-        visited = 0
-        while ready:
-            parent_id = ready.pop()
-            visited += 1
-            for child_id in children[parent_id]:
-                indegree[child_id] -= 1
-                if indegree[child_id] == 0:
-                    ready.append(child_id)
-        if visited != len(known_ids):
-            raise ValueError("Audit DAG contains a cycle")
+        sync_core.call(
+            "audit_dag",
+            records=[{"id": i, "parent_ids": p} for i, p in parents_by_id.items()],
+        )
 
     # ── Pull ──
 
@@ -329,10 +241,8 @@ class PullMixin:
 
         pulled = 0
         skipped = 0
-        objects = resp.get("objects", [])
-        for obj in objects:
-            if not self._verify_object_signature(obj):
-                raise RuntimeError(f"Pull rejected object {obj.get('id', '?')}: {self._rejected(obj)}")
+        objects, held_for_key_change, held_for_retired_key, key_changes = self._verified_or_held(
+            resp.get("objects", []))
 
         max_seq = resp.get("max_commit_seq", last_seq)
         rollback_warning = None
@@ -356,7 +266,11 @@ class PullMixin:
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             objects = self._with_held_back_writes(objects)
+            self._revived_write_ids |= self._revived_key_change_ids
+            self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
+            self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, held_for_retired_key)
             unauthorized = self._unauthorized_writes(objects)
+            unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
             served = 0  # applied from what the server sent now, not re-judged here
             for obj in self._order_pulled_objects(objects):
                 if obj["id"] in unauthorized and obj.get("object_type") in ("node", "entry"):
@@ -367,6 +281,7 @@ class PullMixin:
                     self._record_server_seq(obj["id"], obj.get("commit_seq"), obj.get("modified_at"))
                 pulled += 1
                 served += obj["id"] not in self._revived_write_ids
+            self._hold_verified()
             self._refuse_archives_without_their_key()
             self._bind_pulled_deks()
             self._resolve_entry_deks()
@@ -442,12 +357,115 @@ class PullMixin:
             result["equivocations"] = list(self._equivocations)
         if self._tofu_warnings:
             result["tofu_warnings"] = list(self._tofu_warnings)
+        if key_changes and rollback_warning is None:
+            result["key_changes"] = key_changes
+            result["held_for_key_change"] = len(held_for_key_change)
+        if held_for_retired_key and rollback_warning is None:
+            result["held_for_retired_key"] = len(held_for_retired_key)
         if rollback_warning is None:
             self._audit_once(last_seq, result)
         conflicts = self.get_pull_conflicts()
         if conflicts:
             result["conflicts"] = conflicts
         return result
+
+    def _verified_or_held(self, served: list[dict]) -> tuple[list[dict], dict, dict, list]:
+        """The objects to apply, the ones held back for a key change, the ones
+        held back for a retired key, and the key changes behind them.
+
+        Review f474fc4 R18-M8: a signer whose keys changed since this device
+        pinned them (TofuKeyChangeError) held up the whole pull, every pull,
+        until the user confirmed the new fingerprint. Only what that signer
+        signed waits now (pending_states.KEY_CHANGE_HELD_META, judged again
+        on every pull, with what was held before); the rest comes in.
+        #513 capability run 792: so does what a key the log retired signed
+        while the server still calls it current (RETIRED_KEY_HELD_META): a
+        device of that account behind its own key change. Any other object
+        that does not verify still refuses the pull."""
+        held = self._db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {}
+        held.update(self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {})
+        in_batch = {obj.get("id") for obj in served}
+        before = [obj for obj_id, obj in held.items() if obj_id not in in_batch]
+        changed: dict[str, TofuKeyChangeError] = {}
+        verified: list[dict] = []
+        held_now: dict[str, dict] = {}
+        retired_now: dict[str, dict] = {}
+        signed_by_a_retired_key = self._retired_key_judge()
+        for obj in before + served:
+            signer = self._signer_id(obj)
+            if signer not in changed:
+                try:
+                    if self._verify_object_signature(obj):
+                        verified.append(obj)
+                        continue
+                except TofuKeyChangeError as change:
+                    changed[signer] = change
+                else:
+                    if not signed_by_a_retired_key(obj, signer):
+                        raise RuntimeError(f"Pull rejected object {obj.get('id', '?')}: {self._rejected(obj)}")
+                    retired_now[obj["id"]] = obj
+                    continue
+            held_now[obj["id"]] = obj
+        for obj_id in [i for i, o in retired_now.items() if self._holds_that_version(o)]:
+            # The copy this device verified at that version (or later) stays;
+            # a retired key signing it again is nothing to wait for.
+            logger.warning("Dropped %s: a retired key signed a version held here", obj_id)
+            del retired_now[obj_id]
+        self._hold_audit_children(verified, retired_now, held_now)
+        for signer, change in changed.items():
+            logger.warning(
+                "Held back what %s signed: its keys changed (old %s, new %s)",
+                signer, change.old_fingerprint, change.new_fingerprint,
+            )
+        if retired_now:
+            logger.warning(
+                "Held back %d object(s) signed by a key the team log retired (%s)",
+                len(retired_now), ", ".join(sorted({self._signer_id(o) for o in retired_now.values()})),
+            )
+        self._revived_key_change_ids = {
+            obj["id"] for obj in before if obj["id"] not in held_now and obj["id"] not in retired_now}
+        return verified, held_now, retired_now, list(changed.values())
+
+    def _retired_key_judge(self):
+        """obj, signer -> whether ``obj`` verifies under a signing key the local
+        team log named for ``signer`` and has retired (#513 capability run 792)."""
+        retired_keys: dict[str, set[str]] = {}
+
+        def signed_by_a_retired_key(obj: dict, signer: str) -> bool:
+            if signer not in retired_keys:
+                retired_keys[signer] = log_retired_signing_keys(self._db, self.team_state(), signer)
+            return any(self._signed_by(obj, bytes.fromhex(pk)) for pk in retired_keys[signer])
+
+        return signed_by_a_retired_key
+
+    def _holds_that_version(self, obj: dict) -> bool:
+        row = self._db.fetchone(
+            "SELECT MAX(version) AS v FROM held_signed WHERE object_id = ?", (obj.get("id"),))
+        return row is not None and row["v"] is not None and row["v"] >= int(obj.get("version") or 0)
+
+    def _hold_audit_children(self, verified: list[dict], *holders: dict) -> None:
+        """An audit record whose parent waits waits with it, in the parent's
+        holder (audit_dag refuses a record without its parents)."""
+        moved = True
+        while moved and any(holders):
+            moved = False
+            for obj in [o for o in verified if o.get("object_type") == "audit"]:
+                parents = self._audit_parent_ids(obj)
+                holder = next((h for h in holders if parents & h.keys()), None)
+                if holder is not None:
+                    verified.remove(obj)
+                    holder[obj["id"]] = obj
+                    moved = True
+
+    def _audit_parent_ids(self, obj: dict) -> set[str]:
+        """The parents an audit sync object names (none if it does not parse:
+        applying it refuses it then)."""
+        try:
+            payload = base64.b64decode(obj.get("payload") or "")
+            record = self._parse_audit_payload(obj["id"], payload, obj.get("version", 1))
+        except (ValueError, KeyError, TypeError):
+            return set()
+        return {p for p in record.get("parent_ids") or [] if isinstance(p, str)}
 
     def _audit_once(self, last_seq: int, result: dict) -> dict:
         """Capability run 174: once, for a vault an older client synced."""
@@ -800,7 +818,30 @@ class PullMixin:
                 self._db.execute(
                     "UPDATE deks SET scope = 'tier2' WHERE id = ?", (tier2,)
                 )
+        if team is not None:
+            self._bind_team_keys_held_by_now(team)
         self._retire_keys_taken_for_tier2()
+
+    def _bind_team_keys_held_by_now(self, team) -> None:
+        """A folder's current key pulled while the log gave this account no
+        hold on it, which it has now.
+
+        #500 (state machine seeds p509 sa4 and p512, second admin): a member
+        pulled a re-key's key while not an admin, so _bind_team_folder_dek left
+        the folder on the key before. Made admin later, it pulls nothing new
+        for that key, and its folder stayed on an older generation: its re-key
+        of a member's removal started from that one and the log refused it for
+        good (folder_key_moved), or found no folder on the current key and the
+        folder waited for a re-key nobody could make.
+        """
+        for folder in sorted(team.folders):
+            current = teamlog.current_key(team, folder)
+            node = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))
+            if node is None or not current or node["dek_id"] == current \
+                    or not teamlog.may_hold_key(team, self._user_id, current):
+                continue
+            if self._db.fetchone("SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):
+                self._bind_team_folder_dek(team, folder, current, node["dek_id"])
 
     def _retire_keys_taken_for_tier2(self) -> None:
         """A folder's old key, taken for a tier-2 key, is retired once its archive arrives.
@@ -862,9 +903,15 @@ class PullMixin:
         if teamlog.current_key(team, node_id) == dek_id:
             if not teamlog.may_hold_key(team, self._user_id, dek_id):
                 return
-            # Subfolders without a key of their own follow the folder.
+            # Subfolders without a key of their own follow the folder; no
+            # node outside it does (R19: a personal root on the same key).
             if current:
-                self._db.execute("UPDATE nodes SET dek_id = ? WHERE dek_id = ?", (dek_id, current))
+                self._db.execute(
+                    "WITH RECURSIVE sub(id) AS (SELECT ? UNION SELECT n.id FROM nodes n "
+                    "JOIN sub ON n.parent_id = sub.id) "
+                    "UPDATE nodes SET dek_id = ? WHERE dek_id = ? AND id IN (SELECT id FROM sub)",
+                    (node_id, dek_id, current),
+                )
                 self._db.execute(
                     "UPDATE deks SET node_id = NULL WHERE id = ? AND scope != 'tier2'", (current,)
                 )
@@ -1076,10 +1123,18 @@ class PullMixin:
         for obj_id, (kind, parent, version) in list(moved.items()):
             table, column = ("nodes", "parent_id") if kind == "node" else ("entries", "node_id")
             row = self._db.fetchone(
-                f"SELECT version, is_deleted FROM {table} WHERE id = ?", (obj_id,)
+                f"SELECT version, is_deleted, base_version, base_parent, {outbox.queued(table)} AS queued "
+                f"FROM {table} WHERE id = ?", (obj_id,)
             )
             folder = self._db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (parent,))
             if row is None or row["version"] != version:
+                del moved[obj_id]
+            elif not row["queued"] and row["base_version"] == version and row["base_parent"] is not None \
+                    and (row["base_parent"] or None) != parent:
+                # Stateful run p518 (second_admin): a folder made here below one
+                # then collected was new to the server, which took it at that
+                # version below the root. Moved back, this device held another
+                # copy of the server's version for good (the settle diverged).
                 del moved[obj_id]
             elif folder is not None and (row["is_deleted"] or not folder["is_deleted"]):
                 self._db.execute(f"UPDATE {table} SET {column} = ? WHERE id = ?", (parent, obj_id))
@@ -1177,27 +1232,41 @@ class PullMixin:
                 continue  # Not our tree (e.g. a member without an envelope yet).
             server_root = row
             break
+        pristine = local_root and self._db.fetchone(
+            f"SELECT dek_id FROM nodes WHERE id = ? AND {outbox.queued('nodes')} AND version = 1 "
+            "AND NOT EXISTS (SELECT 1 FROM nodes WHERE parent_id = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM entries WHERE node_id = ?)",
+            (local_root, local_root, local_root),
+        )
+        team = self.team_state()
+        joined = (server_root["dek_id"] in foreign) if server_root else (
+            team is not None and not teamlog.is_admin(team, self._user_id)
+        )
+        # R18-H2: a vault filled before joining someone's organisation; its
+        # root becomes the member's personal root. Without the organisation's
+        # root the vault gets the empty root a member who joined empty has.
+        turned = bool(local_root and not pristine and joined
+                      and make_prejoin_root_personal(self._db, self._dek_mgr, local_root))
         if server_root is None:
+            if turned:
+                new_pristine_root(self._db, self._dek_mgr)
             return
         if local_root:
-            pristine = self._db.fetchone(
-                f"SELECT dek_id FROM nodes WHERE id = ? AND {outbox.queued('nodes')} AND version = 1 "
-                "AND NOT EXISTS (SELECT 1 FROM nodes WHERE parent_id = ?) "
-                "AND NOT EXISTS (SELECT 1 FROM entries WHERE node_id = ?)",
-                (local_root, local_root, local_root),
-            )
-            if pristine is None:
+            if turned:
+                pass
+            elif pristine is None:
                 logger.warning(
                     "Server root %s differs from local root %s, which has content; "
                     "keeping the local root", server_root["id"], local_root,
                 )
                 return
-            self._db.execute("DELETE FROM nodes WHERE id = ?", (local_root,))
-            pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-            if pristine["dek_id"] not in pushed and not self._db.fetchone(
-                "SELECT 1 FROM nodes WHERE dek_id = ?", (pristine["dek_id"],)
-            ):
-                self._db.execute("DELETE FROM deks WHERE id = ?", (pristine["dek_id"],))
+            else:
+                self._db.execute("DELETE FROM nodes WHERE id = ?", (local_root,))
+                pushed = self._db.get_meta_json("pushed_dek_versions") or {}
+                if pristine["dek_id"] not in pushed and not self._db.fetchone(
+                    "SELECT 1 FROM nodes WHERE dek_id = ?", (pristine["dek_id"],)
+                ):
+                    self._db.execute("DELETE FROM deks WHERE id = ?", (pristine["dek_id"],))
         self._db.execute(
             # A new key's role came from the meta pulled with it: the root
             # node may come only with a later page (SM82).

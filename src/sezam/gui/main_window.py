@@ -360,6 +360,8 @@ class MainWindow(QMainWindow):
     def lock_vault(self):
         if self._vault is None:
             return  # already locked (the unlock dialog may be showing)
+        if self._wait_for_background(self.lock_vault, "Locking"):
+            return
         # Secrets on screen must disappear with the keys.
         self._close_open_dialogs()
         if self._vault.is_unlocked:
@@ -1037,7 +1039,19 @@ class MainWindow(QMainWindow):
         event.accept()
         self._quit()
 
+    def _wait_for_background(self, retry, doing: str) -> bool:
+        """Review 9 E3: Lock (button, Ctrl+L, tray) and Quit cut a running
+        server call off (a member re-key) the way the autolock did before
+        526419e S7. They wait for it too: True when ``retry`` runs later."""
+        if not background_busy():
+            return False
+        self._statusbar_label.setText(f"  {doing} once the server call finishes...")
+        QTimer.singleShot(AUTOLOCK_RETRY_MS, retry)
+        return True
+
     def _quit(self):
+        if self._wait_for_background(self._quit, "Quitting"):
+            return
         # A pending secret must not outlive the app (the timer dies with it).
         self._clear_clipboard()
         if self._vault and self._vault.is_unlocked:

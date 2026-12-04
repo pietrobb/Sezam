@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import hashlib
 
-import pytest
 from nacl.public import PrivateKey
 from nacl.signing import SigningKey
 from ulid import ULID
 
 from sezam.crypto.envelope_crypto import create_envelope
+from sezam.vault import pending_states
 from sezam.vault.crud import Vault
 from sezam.vault.revocation import grant_member
 from sezam.vault.sync_client import SyncClient, key_rotation_message
@@ -78,6 +78,24 @@ def _rotated_team(team, monkeypatch):  # noqa: F811
     return url, db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk
 
 
+def _held_back(vault, result: dict, object_id: str) -> None:
+    """#513 capability run 792: the pull goes on; what the retired key signed
+    is held back (not applied) and shown, with a way out."""
+    assert result.get("held_for_retired_key") == 1, result
+    assert list(vault.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META)) == [object_id]
+    assert "held_for_retired_key" in {s.key for s in pending_states.pending_states(vault)}
+    for table in ("nodes", "entries", "deks"):
+        assert not vault.db.fetchone(f"SELECT 1 FROM {table} WHERE id = ?", (object_id,))
+
+
+def _web_held_back(result: dict, object_id: str) -> None:
+    """#517, as the desktop's _held_back: the web session's pull goes on;
+    what the retired key signed is held back (not applied) and shown."""
+    assert result["error"] is None, result
+    assert object_id in result["heldForRetiredKey"], result
+    assert object_id not in {o["id"] for o in result["nodes"] + result["entries"]}
+
+
 def _bob_desktop(tmp_path, url):
     bob = Vault(tmp_path / "bob")
     bob.unlock(PASSWORD)
@@ -115,8 +133,8 @@ def test_member_desktop_rejects_an_envelope_the_leaked_key_signed_after_rotation
     try:
         # Before: the archived key verified it, and the member took the
         # attacker's DEK for the shared folder.
-        with pytest.raises(RuntimeError, match=forged):
-            client.pull()
+        _held_back(bob, client.pull(), forged)
+        assert bob.dek_mgr.get_dek_for_node(team[5]["Ops"])[1] != b"\x42" * 32
         # What the old key signed before the rotation still verifies.
         db._storage["vault_objects"] = [
             o for o in db._storage["vault_objects"] if o["id"] != forged
@@ -127,11 +145,15 @@ def test_member_desktop_rejects_an_envelope_the_leaked_key_signed_after_rotation
             if o["object_type"] == "entry" and o["parent_ref"] == team[5]["Ops"]
             and o["commit_seq"] <= retired_seq
         ]
-        assert client.pull()["pulled"] > 0
+        client.pull()
         assert old_key_signed and all(
             bob.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry_id,))
             for entry_id in old_key_signed
         )
+        # The server no longer serves it: a full resync is the way out.
+        client.full_resync(confirmed=True)
+        assert not bob.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META)
+        assert "held_for_retired_key" not in {s.key for s in pending_states.pending_states(bob)}
     finally:
         bob.lock()
 
@@ -148,11 +170,9 @@ def test_desktop_pins_the_bound_so_the_server_cannot_stretch_it(
         [archive] = db._storage["user_key_archives"]
         archive["retired_seq"] = 10**9
         forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
-        with pytest.raises(RuntimeError, match=forged):
-            client.pull()
+        _held_back(bob, client.pull(), forged)
         # A second process of the same vault keeps the pin too.
-        with pytest.raises(RuntimeError, match=forged):
-            _client(bob, url).pull()
+        _held_back(bob, _client(bob, url).pull(), forged)
     finally:
         bob.lock()
 
@@ -182,8 +202,8 @@ def test_member_web_rejects_the_forged_envelope(team, monkeypatch):  # noqa: F81
 
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
     member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is not None and forged in str(member["error"]), member
-    assert _readable_passwords(member) == {}
+    _web_held_back(member, forged)
+    assert _readable_passwords(member) == {"vpn": "ops-pw"}  # not the attacker's DEK
 
 
 def test_admin_desktop_delta_rejects_new_records_under_the_old_key(team, monkeypatch):  # noqa: F811
@@ -195,5 +215,4 @@ def test_admin_desktop_delta_rejects_new_records_under_the_old_key(team, monkeyp
     fresh.set_dek_manager(admin.dek_mgr)
     fresh.pull()
     forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
-    with pytest.raises(RuntimeError, match=forged):
-        fresh.pull()
+    _held_back(admin, fresh.pull(), forged)

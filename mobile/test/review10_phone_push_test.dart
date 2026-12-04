@@ -43,7 +43,8 @@ void main() {
         expect(unlocked.success, isTrue, reason: unlocked.error);
         await net.settle();
         await sync.sync();
-        expect(vault.teamLog, isNull);
+        // S6.1: the invitation founded the log; Bob joins it at 'founded'.
+        expect(vault.teamLog, isNotNull);
 
         await handshake(dir!, 'founded');
         await sync.pull();

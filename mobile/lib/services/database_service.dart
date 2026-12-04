@@ -93,12 +93,35 @@ List<({int version, String hash})> decodeSentVersions(String? body) {
   try {
     return [
       for (final item in jsonDecode(body) as List)
-        if (item is List && item.length == 2 && item[0] is int && item[1] is String)
+        if (item is List &&
+            item.length == 2 &&
+            item[0] is int &&
+            item[1] is String)
           (version: item[0] as int, hash: item[1] as String),
     ];
   } on FormatException {
     return const [];
   }
+}
+
+/// R17-N1: a copy is the whole message its signer signed, not its payload
+/// alone: the version held served with another parent or as deleted is an
+/// equivocation, never the copy held. As the web (heldCopyKey).
+String heldCopyKey(
+  String objectType,
+  String? parentRef,
+  String? targetUserId,
+  bool isDeleted,
+  String? payloadHash,
+) {
+  if (payloadHash == null || payloadHash.isEmpty) return '';
+  return [
+    objectType,
+    parentRef ?? '',
+    targetUserId ?? '',
+    isDeleted ? 1 : 0,
+    payloadHash.toLowerCase(),
+  ].join('|');
 }
 
 /// Review c78fd19 (as the web): a delta pull never takes a folder or entry
@@ -113,9 +136,42 @@ bool pulledIsStale(
   required int version,
   required String? hash,
   required int gcFloor,
+  String? parentRef,
+  String? targetUserId,
+  bool isDeleted = false,
 }) {
-  if (held == null || held['queued'] == 1) return false;
-  if (objectType != 'node' && objectType != 'entry') return false;
+  final decision = heldDecision(
+    held,
+    objectType: objectType,
+    version: version,
+    hash: hash,
+    gcFloor: gcFloor,
+    parentRef: parentRef,
+    targetUserId: targetUserId,
+    isDeleted: isDeleted,
+  );
+  return decision == 'keep_held' || decision == 'equivocation';
+}
+
+/// Review c02cc47 R17-R9s: told to the user as on the desktop
+/// and the web: the words are the core's (core/src/pull.rs).
+String equivocationWarning(List<String> ids) =>
+    syncCore('equivocation_warning', {'ids': ids}) as String;
+
+/// The shared core's decision on a pulled copy against the one held:
+/// 'apply', 'keep_held' or 'equivocation' (another copy of the version held).
+String heldDecision(
+  Map<String, dynamic>? held, {
+  required String objectType,
+  required int version,
+  required String? hash,
+  required int gcFloor,
+  String? parentRef,
+  String? targetUserId,
+  bool isDeleted = false,
+}) {
+  if (held == null || held['queued'] == 1) return 'apply';
+  if (objectType != 'node' && objectType != 'entry') return 'apply';
   final seq = held['commit_seq'];
   final decision =
       (syncCore('against_held', {
@@ -123,19 +179,34 @@ bool pulledIsStale(
                   {
                     'held': {
                       'version': held['version'] as int,
-                      'hash': held['payload_hash'] as String? ?? '',
+                      'hash': heldCopyKey(
+                        held['object_type'] as String? ?? objectType,
+                        held['parent_ref'] as String?,
+                        held['target_user_id'] as String?,
+                        held['is_deleted'] == 1,
+                        held['payload_hash'] as String?,
+                      ),
                       'is_deleted': held['is_deleted'] == 1,
                       'queued': false,
                       'commit_seq': seq is int ? seq : null,
                     },
-                    'pulled': {'version': version, 'hash': hash ?? ''},
+                    'pulled': {
+                      'version': version,
+                      'hash': heldCopyKey(
+                        objectType,
+                        parentRef,
+                        targetUserId,
+                        isDeleted,
+                        hash,
+                      ),
+                    },
                   },
                 ],
                 'gc_floor_seq': gcFloor,
               })
               as List)
           .first;
-  return decision == 'keep_held' || decision == 'equivocation';
+  return decision as String;
 }
 
 /// The verified server row behind a conflict shadow (payload is stored in
@@ -626,6 +697,72 @@ class DatabaseService {
     );
   }
 
+  /// Review f474fc4 R18-H3 (goal #514): drops the queued writes below
+  /// [folders] (deleted elsewhere, sealed with a key this phone cannot open)
+  /// and below the folders in them, and marks those items deleted here, as
+  /// the desktop's discard_work_in_unopened_folders. Returns how many queued
+  /// writes were dropped.
+  Future<int> discardWorkInFolders(Iterable<String> folders) async {
+    final db = await database;
+    var dropped = 0;
+    await db.transaction((txn) async {
+      final inside = {...folders};
+      var frontier = [...inside];
+      while (frontier.isNotEmpty) {
+        final next = <String>[];
+        for (final folder in frontier) {
+          final rows = await txn.query(
+            'vault_objects',
+            columns: ['id'],
+            where: 'parent_ref = ? AND is_deleted = 0',
+            whereArgs: [folder],
+          );
+          for (final row in rows) {
+            final id = row['id'] as String;
+            if (!inside.add(id)) continue;
+            dropped += await txn.delete(
+              'outbox',
+              where: "kind = 'write' AND object_id = ?",
+              whereArgs: [id],
+            );
+            await txn.delete(
+              'sync_conflicts',
+              where: 'object_id = ?',
+              whereArgs: [id],
+            );
+            await txn.update(
+              'vault_objects',
+              {'is_deleted': 1},
+              where: 'id = ?',
+              whereArgs: [id],
+            );
+            next.add(id);
+          }
+        }
+        frontier = next;
+      }
+    });
+    return dropped;
+  }
+
+  /// The highest version this phone sent of [id] while it waited in the
+  /// queue, if it knows one (the queued write's body, as decide_pulled reads).
+  Future<int?> highestSentVersion(String id) async {
+    final db = await database;
+    final rows = await db.query(
+      'outbox',
+      columns: ['body'],
+      where: "kind = 'write' AND object_id = ?",
+      whereArgs: [id],
+    );
+    final sent = decodeSentVersions(
+      rows.isEmpty ? null : rows.first['body'] as String?,
+    );
+    return sent.isEmpty
+        ? null
+        : sent.map((s) => s.version).reduce((a, b) => a > b ? a : b);
+  }
+
   /// A folder deleted elsewhere back as [version] (a queued write on the
   /// tombstone it replaces, docs/SYNC_SINGLE_SOURCE.md point 4a). The queued
   /// work below it is queued again behind it: the server refuses an item
@@ -851,7 +988,9 @@ class DatabaseService {
           where: 'id = ?',
           whereArgs: [id],
         );
-        Map<String, Object?> local = localRows.isEmpty ? const {} : localRows.first;
+        Map<String, Object?> local = localRows.isEmpty
+            ? const {}
+            : localRows.first;
         final queued = local['queued'] == 1;
         if (queued &&
             local['base_version'] == null &&
@@ -1075,7 +1214,8 @@ class DatabaseService {
     final db = await database;
     await db.transaction((txn) async {
       for (final object in objects) {
-        if (object['object_type'] != 'node' && object['object_type'] != 'entry') {
+        if (object['object_type'] != 'node' &&
+            object['object_type'] != 'entry') {
           continue;
         }
         final where = "kind = 'write' AND object_id = ?";
@@ -1189,17 +1329,25 @@ class DatabaseService {
   }) async {
     final db = await database;
     await db.transaction((txn) async {
-      await txn.delete('settings', where: 'key = ?', whereArgs: [recordsSetting]);
+      await txn.delete(
+        'settings',
+        where: 'key = ?',
+        whereArgs: [recordsSetting],
+      );
       for (final id in dropWrites) {
         await _dropWrite(txn, id);
       }
       if (dropWrites.isNotEmpty) {
-        await txn.insert('settings', {'key': resyncSetting, 'value': '1'},
-            conflictAlgorithm: ConflictAlgorithm.replace);
+        await txn.insert('settings', {
+          'key': resyncSetting,
+          'value': '1',
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
       if (encryptedCheckpoint != null) {
-        await txn.insert('sync_state', {'key': checkpointKey, 'value': encryptedCheckpoint},
-            conflictAlgorithm: ConflictAlgorithm.replace);
+        await txn.insert('sync_state', {
+          'key': checkpointKey,
+          'value': encryptedCheckpoint,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
   }
@@ -1221,5 +1369,6 @@ class StaleRowException implements Exception {
   const StaleRowException(this.id, this.expected, this.current);
 
   @override
-  String toString() => 'Object $id changed meanwhile (edited v$expected, now v$current)';
+  String toString() =>
+      'Object $id changed meanwhile (edited v$expected, now v$current)';
 }

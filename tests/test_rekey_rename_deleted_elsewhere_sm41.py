@@ -6,9 +6,15 @@ refused for the delete and rebased on the server's copy: the folder rode in
 the batch as the server had it (deleted) and the rename was gone without a
 conflict. The rename is now held and comes back as a conflict with the
 server's delete, as an entry edit does (SM37).
+
+Since S6 the grant goes through the team log, so the laptop pulls the
+phone's delete before the removal: the conflict is there first, the member
+is removed at once and the re-key waits for the conflict to be settled.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from sezam.vault import pending_states
 from sezam.vault import revocation
@@ -37,15 +43,21 @@ def test_rename_of_a_folder_deleted_elsewhere_survives_its_rekey(server, tmp_pat
 
     laptop.rename_node(sub, "Renamed")
     revocation.grant_member(laptop, laptop_client, bob_id, sub, confirm_fingerprint=lambda _fp: True)
-    assert revocation.revoke_member(laptop, laptop_client, bob_id) == 1
-    assert not (pending_states.rekey_batch(laptop.db) or None)
+    with pytest.raises(revocation.RekeyPending, match="conflicts"):
+        revocation.revoke_member(laptop, laptop_client, bob_id)
+    assert laptop_client.team_state().members[bob_id].active is False
+    assert revocation.queued_revocations(laptop) == [bob_id]
 
     conflicts = {c["id"]: c for c in laptop_client.get_pull_conflicts()}
     assert conflicts[sub]["server_is_deleted"] == 1
     assert "Renamed" in _names(laptop, parent)
 
+    old_dek = laptop.dek_mgr.get_dek_for_node(sub)[0]
     laptop_client.resolve_conflict(sub, "local")
-    laptop_client.push()
+    revocation.push_with_queued_revocations(laptop, laptop_client)
+    assert revocation.queued_revocations(laptop) == []
+    assert not (pending_states.rekey_batch(laptop.db) or None)
+    assert laptop.dek_mgr.get_dek_for_node(sub)[0] != old_dek
     phone_client.pull()
     assert "Renamed" in _names(phone, parent)
     laptop.lock()

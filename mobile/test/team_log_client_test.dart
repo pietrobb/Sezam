@@ -396,11 +396,10 @@ void main() {
       }
 
       expect(await from('own_fork_shorter'), contains('went back (head 2 < 4)'));
-      // Capability finding 498 (R16-H1): the other device added Dave there,
-      // a member this phone did not lose: refused, the forget offer stays.
-      // A fork with what was lost and nothing more is followed
-      // (r16_fork_following_test.dart, own_fork_again).
-      expect(await from('own_fork_again'), contains('its record 2 adds a member this device did not lose'));
+      // The other device added Dave there, a member this phone did not
+      // lose: on f474fc4 refused for good (review f474fc4 R18-H1); another
+      // device of the account made it, so it is followed.
+      expect((await from('own_fork_again') as LocalTeamLog).records, records('own_fork_again'));
       // Review 18c300f R16-H1: a member's rotation the server took first
       // takes nothing of this phone's; a member's phone follows too once
       // every change it saw is on the server's side (18c300f: 'does not
@@ -593,10 +592,14 @@ void main() {
       'DAN_DIR',
       'BELOW_DAN',
     });
-    expect(
-      unauthorizedWrites(rows, a),
-      isEmpty,
-    ); // before the log: Carol's write envelope
+    // Without a log the organisation is one account (ROOT_CAUSE_PLAN S6):
+    // Carol's write envelope grants nothing, all another account wrote is out.
+    expect(unauthorizedWrites(rows, a), {
+      'CAROL_ITEM',
+      'DAN_DIR',
+      'BELOW_DAN',
+      'BOB_ITEM',
+    });
   });
 
   test('outside team folders the log names the admin, not signatures or access_level', () {
@@ -623,7 +626,14 @@ void main() {
     expect(unauthorizedWrites(rows, b, team: team), {
       'DAN_OUT', 'CAROL_OUT', 'DAN_ROOT', 'BELOW_DAN_ROOT', 'DAN_DEEP',
     });
-    expect(unauthorizedWrites(rows, b), isEmpty, reason: 'before the log: the old rules');
+    expect(
+      unauthorizedWrites(rows, b),
+      {
+        for (final r in rows)
+          if (r['owner_id'] != b && {'node', 'entry'}.contains(r['object_type'])) r['id'],
+      },
+      reason: 'without a log no account is an admin by what it signed (S6)',
+    );
     expect(logAdmins(records('basic'), team), {a});
     final handover = log.replay(records('admin_handover'));
     final everAdmin = logAdmins(records('admin_handover'), handover);
@@ -721,7 +731,8 @@ void main() {
         queued: false,
       );
       await unlock();
-      expect(vault.nodes[f1]?.name, 'shared', reason: 'a legacy vault with no log or pin still opens');
+      expect(vault.nodes, isNot(contains(f1)),
+          reason: 'without a log another account\'s folder is not shown (S6); the vault still opens');
       vault.lock();
       await saveLog('basic');
       await unlock();

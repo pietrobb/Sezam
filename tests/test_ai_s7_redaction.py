@@ -146,6 +146,10 @@ class _Server(paramiko.ServerInterface):
                 channel.sendall(text[5:].encode() + b"\n")
             elif text.startswith("err "):
                 channel.sendall_stderr(text[4:].encode() + b"\n")
+            elif text.startswith("split "):  # "split A|B": A to stdout, B to stderr
+                first, _, second = text[6:].partition("|")
+                channel.sendall(first.encode())
+                channel.sendall_stderr(second.encode())
             elif text.startswith("b64 "):
                 channel.sendall(base64.b64encode(b"x" + text[4:].encode()) + b"\n")
             channel.send_exit_status(0)

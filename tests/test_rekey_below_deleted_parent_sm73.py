@@ -11,9 +11,16 @@ deleted') on every sync. The revived folders above the unit now go with it.
 Then the rename, held by the rebase, came back as a
 conflict whose server side was the delete the rebase had seen, not the live
 folder the unit had sent: 'Use server' deleted the folder on the laptop only.
+
+Since S6 the laptop pulls the log, and with it both deletes, before the
+removal: the rename is a conflict with the delete first and the re-key waits
+for it. Kept ('local'), the queued re-key unit brings both folders back live
+for the unsent entry.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from sezam.vault import pending_states
 from sezam.vault import revocation
@@ -46,16 +53,17 @@ def test_rekey_of_a_folder_deleted_with_its_parent_elsewhere_lands(server, tmp_p
 
     entry = laptop.create_entry(sub, "vpn", [{"key": "password", "value": "pw", "sensitive": True}])
     laptop.rename_node(sub, "Renamed")
-    revocation.revoke_member(laptop, laptop_client, bob_id)
+    with pytest.raises(revocation.RekeyPending, match="conflicts"):
+        revocation.revoke_member(laptop, laptop_client, bob_id)
+    conflicts = {c["id"]: c for c in laptop_client.get_pull_conflicts()}
+    assert conflicts[sub]["server_is_deleted"] == 1
+    laptop_client.resolve_conflict(sub, "local")
     for _ in range(3):
         revocation.push_with_queued_revocations(laptop, laptop_client)
         laptop_client.pull()
     assert not (pending_states.rekey_batch(laptop.db) or None)
-
-    conflicts = {c["id"]: c for c in laptop_client.get_pull_conflicts()}
-    assert conflicts[sub]["server_is_deleted"] == 0  # the unit sent the folder back live
-    laptop_client.resolve_conflict(sub, "server")
-    laptop_client.push()
+    assert revocation.queued_revocations(laptop) == []
+    assert not laptop_client.get_pull_conflicts()
     laptop_client.pull()
     phone_client.pull()
     store = {o["id"]: o for o in db._storage["vault_objects"]}
@@ -64,5 +72,6 @@ def test_rekey_of_a_folder_deleted_with_its_parent_elsewhere_lands(server, tmp_p
         assert _live(laptop, node_id) and _live(phone, node_id)
     assert not store[entry]["is_deleted"]
     assert phone.read_entry(entry)["node_id"] == sub
+    assert "Renamed" in {n["name"] for n in phone.list_nodes(parent)}
     laptop.lock()
     phone.lock()

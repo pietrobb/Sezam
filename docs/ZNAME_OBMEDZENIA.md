@@ -1,0 +1,83 @@
+# Známe obmedzenia
+
+Pravidlo od RC1 (2026-12-03): vydanie blokuje len beh CI pri pushi
+(`.github/workflows/tests.yml`, joby `commits`, `python`, `host`, `docker`,
+`core`, `mobile`). Obsahuje aj deterministický krátky beh stavového testu
+a uložené programy (`tests/property_programs.json`, `tests/property_seeds.txt`).
+
+Dlhé náhodné behy (`stateful-deep`, `stateful-phone`, `mutants`) bežia v noci
+a ručne len informačne. Workflow pri nich nezčervenie. Ich pády sa zapíšu sem.
+Do opravy sa berie iba pád, ktorý sa týka bežného používania:
+
+- jeden admin a členovia,
+- pozvanie a odobratie člena,
+- zdieľanie priečinka,
+- rotácia kľúča alebo zmena hesla,
+- sync medzi desktopom, webom a mobilom.
+
+Ostatné pády zostávajú v tomto zozname.
+
+## Bežné scenáre (blokujú vydanie)
+
+Pevné pomenované príbehy proti skutočnému serveru, bez náhodných kombinácií.
+Bežia pri každom pushi. Ich preskočenie v CI je chyba
+(`tests/acceptance.py`, `EVERYDAY`). Scenáre v `tests/conformance/*.json`
+bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
+
+| Oblasť | Scenáre |
+|---|---|
+| Jeden admin, viac zariadení | `basic_crud`, `rename_move_elsewhere`, `conflict_use_server`; nové zariadenie na konci každého scenára; `test_integration_client_server.py` (druhé zariadenie heslom) |
+| Pozvanie a odobratie člena | `client_grants_member`, `client_revokes_member`, `member_revoked_under_an_unsent_write`; `test_team_log_desktop_changes.py` |
+| Zdieľanie | `client_grants_member`, `member_writes_in_shared_folder`, `ref_shares_the_clients_folder` (priečinok z webu alebo mobilu zdieľa desktop); `test_rc1_member_edits_admin_item.py` |
+| Rotácia kľúča a hesla | `client_rotates_identity_with_a_member`, `ref_rotates_identity_with_a_member`, `member_rotates_identity`; zmena hesla desktop → web → mobil a späť (`test_cross_client_password_change.py`) |
+| Sync desktop, web, mobil | každý scenár vyššie na všetkých troch klientoch; nový mobil sa pripojí k účtu heslom (`test_cross_client_password_change.py`) |
+
+Web a mobil nezdieľajú ani nerotujú identitu (`CLIENT_LACKS`). Tieto kroky
+robí v scenári desktop toho istého účtu. Člen „bob“ je v scenároch desktop.
+
+## Obnova servera po strate dát
+
+Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
+znova naplní z jedného zariadenia (reseed). Pravidlo (b), operátor
+2026-12-03: **vyhrá stav servera.** Nič sa automaticky nezlučuje ani znova
+neposiela. Zariadenie hlási, že server išiel späť, a nič nepošle, kým
+používateľ nespraví tento postup:
+
+1. Admin na zariadení s najnovším tímovým denníkom: `sezam server reseed`
+   (prázdny server) alebo nič (server obnovený zo zálohy denník má).
+2. Ostatní členovia: `sezam server rejoin`.
+3. Každé zariadenie: `sezam pull --full-resync` (desktop), na webe a v mobile
+   potvrdiť otázku o obnove servera. Čo zariadenie neodoslalo alebo čo server
+   stratil, sa **neodošle**: pred prevzatím stavu servera sa uloží do súboru
+   (desktop: šifrovaná kópia trezoru vedľa trezoru, `--export-dirty PATH`
+   vyberie miesto, `sezam restore PATH` ju otvorí; web: stiahnutý JSON; mobil:
+   záloha v aplikácii). Web aj mobil ju vedia ručne vrátiť v Nastaveniach
+   (Import neodoslaných zmien).
+4. Admin znova zdieľa priečinky, ktorých zdieľanie server stratil
+   (`sezam grant-access`), keď sa členovia znova pripojili. Zmeny kľúčov (heslo,
+   rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
+
+Scenáre: `server_restored_from_backup`, `own_write_only_the_client_had`
+(`tests/conformance/`), na desktope, webe aj mobile.
+
+Známe pády hĺbkového testu v tejto oblasti:
+
+| Kde | Čo sa stane |
+|---|---|
+| ručný beh 47009352588 (32ffff8), TeamLogMachine | Zariadenie po obnove servera zo zálohy hlási „The server went back…“ a nič nepošle, kým sa nespustí `sezam pull --full-resync`. Toto je zamýšľané správanie, test však čakal automatické ustálenie. |
+| lokálny gate (seed 66), SecondAdminMachine | Server stratil denník, obnovil sa bez posledného re-key priečinka. Po plnom resyncu web nemôže vytvoriť položku v tom priečinku („sealed with another folder's team key“). |
+| uložené programy/seedy vyradené z push behu v #528 (R18 #518 3f75395: „m7 rejoin write_acl denied…“, „m6 sync raises Invalid audit signature…“; R19 #523 46984167524; programy `r18-0-folder-key-moved-retry`, `r19-phone-resync-own-key`, `r19-phone-rejoin-lost-folder`), SecondAdminMachine/TeamLogMachine | Strata databázy servera alebo obnova zo zálohy, reseed, rejoin a k tomu odovzdanie admin roly alebo čakajúci re-key priečinka. Po plnom resyncu podľa pravidla (b) chýba priečinok, ktorý napísalo iné zariadenie („written on A is gone everywhere“), člen nemá obálku k zdieľanému priečinku, alebo web odmietne premenovanie („folder waits for a re-key“). Dáta sú v uloženej kópii; zdieľanie a re-key admin urobí znova (krok 4). |
+| `test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant` (R16-Z SM24a), SecondAdminMachine | Zdieľaný priečinok zmaže iné zariadenie a GC jeho tombstone zozbiera; zariadenie, ktoré ho medzitým premenovalo, ho po plnom resyncu podľa (b) nevráti. Tímový denník ho však stále vedie: keď druhý admin potom odoberie člena, ktorý ho mal, re-key nemá čo prekľúčovať a odovzdanie roly admina hlási „1 team folder(s) wait for a re-key“. Do RC1 to blokovalo len automatické vrátenie priečinka. |
+
+## Súbežná rotácia identity na dvoch zariadeniach jedného účtu
+
+| Kde | Čo sa stane |
+|---|---|
+| ručný beh 47009352588 (32ffff8), SecondAdminMachine | Zariadenie A rotuje identitu, odpoveď sa stratí. Zariadenie B prevezme kľúče a pošle zmeny. Ďalší push z A skončí chybou 409 „Atomic batch conflict“. |
+| ručný beh 47009352588 (32ffff8), SecondAdminMachine | Po rotácii na inom zariadení B nevypne AI („Local key epoch is stale“), kým sa neprihlási aktuálnym heslom. Hláška vedie k riešeniu. |
+
+## Opravené z hĺbkového testu v RC1
+
+- Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom
+  priečinku. Server zmenu odmietal a nikdy neodišla
+  (`tests/test_rc1_member_edits_admin_item.py`).

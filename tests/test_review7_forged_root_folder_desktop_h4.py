@@ -5,9 +5,9 @@ shared root, sealed with the root's shared key, and items in it, which every
 colleague's desktop showed as the company's own ('IT - new VPN login').
 Such folders are still on the server, and a lying server can serve them
 again. The desktop now applies a folder or item directly below a top-level
-folder only when its signer could write it there (this account, an admin,
-a member with a write grant, or - a folder - one sealed with a key of the
-author's own), and nothing below a folder it left out.
+folder only when its signer could write it there (this account, an admin
+of the team log, or - a folder - one sealed with a key of the author's
+own), and nothing below a folder it left out.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from sezam import cli
 from sezam.models import new_ulid
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_writers import IGNORED_WRITES_META, WRITES_AUDITED_META
+from sezam.vault.team_migration import found_team_log
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -102,6 +103,10 @@ def forged(server, tmp_path, monkeypatch):  # noqa: F811
     alice = new_ulid()
     sk, _ = _create_regular_user(db._storage, alice, "alice")
     token = _login(url, sk, "alice")
+    # ROOT_CAUSE_PLAN S6: a second account only with a team log ('sezam
+    # team-log init' founds it over an older server's accounts); without one
+    # the desktop applies nothing another account signed.
+    found_team_log(laptop, _client(laptop, url), lambda _uid, _fp: True)
     # The server before b8c3cb8 (or a lying one) takes the member's folder.
     monkeypatch.setattr(server_sync, "_has_write_authority", _always)
     _push(url, token, sk, folder, "node", root, folder_payload)
@@ -205,7 +210,8 @@ def test_a_full_resync_removes_forgeries_an_older_client_applied(forged, monkeyp
     _only_the_honest_writes_left(laptop, root, folder, entry, own_item, shared_key_item, personal)
 
 
-def test_desktop_applies_what_a_member_with_a_write_grant_wrote_below_the_root(forged):
+def test_a_write_envelope_lets_no_member_write_below_the_root(forged):
+    """S6.4: only the log gives write; an envelope's access_level is unsigned."""
     url, laptop, root, folder, (entry, _own, _shared), _personal, (alice, _token, _sk) = forged
     # A write share on a key of the top-level folder: the server's write_acl.
     shared_key = new_ulid()
@@ -218,6 +224,6 @@ def test_desktop_applies_what_a_member_with_a_write_grant_wrote_below_the_root(f
         "VALUES (?, ?, ?, ?, 'write', ?)",
         (new_ulid(), shared_key, alice, laptop.db.get_meta("user_id"), b"\x00" * 72),
     )
-    assert _client(laptop, url).pull()["skipped"] == 0
-    assert laptop.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (folder,)) is not None
-    assert laptop.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry,)) is not None
+    assert _client(laptop, url).pull()["skipped"] == 3
+    assert laptop.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (folder,)) is None
+    assert laptop.db.fetchone("SELECT 1 FROM entries WHERE id = ?", (entry,)) is None

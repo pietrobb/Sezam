@@ -7,6 +7,10 @@ refused the batch, the pull bound the folder to the phone's key and the
 superseded batch was dropped. The subfolder took the server's copy and the
 rename was gone without a conflict. The rename is now held like any other
 local edit and comes back as a conflict with the server's copy.
+Since S6 the phone removes Bob by a member.remove in the team log; the laptop,
+same account, holds no re-key of its own for him, so its push is a plain push
+that the server refuses for the edited object. The edit stays local and the
+next pull brings it back as the conflict.
 """
 
 from __future__ import annotations
@@ -35,11 +39,11 @@ def test_rename_made_before_a_superseded_rekey_survives(server, tmp_path, monkey
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1
 
     revocation.push_with_queued_revocations(laptop, laptop_client)
+    laptop_client.pull()
     assert not (pending_states.rekey_batch(laptop.db) or None)
     assert "Renamed" in _names(laptop, parent), "the rename was dropped without the user"
-    conflicts = {c["id"] for c in laptop_client.get_pull_conflicts()}
-    if sub in conflicts:
-        laptop_client.resolve_conflict(sub, "local")
+    assert sub in {c["id"] for c in laptop_client.get_pull_conflicts()}
+    laptop_client.resolve_conflict(sub, "local")
     laptop_client.push()
     phone_client.pull()
     assert "Renamed" in _names(phone, parent)

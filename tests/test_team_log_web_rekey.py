@@ -26,13 +26,13 @@ TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js"
 FUNCTIONS = [
     "buildWebRekeyBatch", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
     "writesNotToSeal", "unauthorizedWrites", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "keyAuthors",
-    "folderTreeOwner", "provenDekSuccessors", "ulidTimeMs", "generateULID", "rekeyArchiveChars",
+    "folderTreeOwner", "provenDekSuccessors", "ulidTimeMs", "generateULID",
     "webLogAdmins", "removalArchiveId", "hexToBytes", "bytesToHex", "pushWebRekeyBatch", "handleInviteUser",
     "handleOnboarding", "normalizeUsername", "syncCheckpointKey", "idbKeysRequest",
     "invitationTeamGenesis", "loadConfirmedTeamGenesis", "saveConfirmedTeamGenesis",
-    "forgottenTeamGenesisAad", "loadForgottenTeamGenesis", "saveForgottenTeamGenesis", "importAccountTeamAnchor",
+    "forgottenTeamGenesisAad", "loadForgottenTeamGenesis", "saveForgottenTeamGenesis", "importAccountTeamAnchor", "anchorPin",
     "openTeamTrustModal", "closeTeamTrustModal", "handleConfirmTeamFounder",
-    "syncWebTeamLog", "catchUpWebTeamLog", "followWebTeamLogFork", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "pushEncryptedVaultObjectLocked", "renumberedAboveBase", "webBase", "withWebBase",
+    "syncWebTeamLog", "catchUpWebTeamLog", "followWebTeamLogFork", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "webInPersonalTree", "pushEncryptedVaultObjectLocked", "renumberedAboveBase", "webBase", "withWebBase",
     "encryptAccountKeypair", "encodeAccountKeypair", "decodeAccountKeypair", "parsePreAnchor",
 ]
 ROOT = "01JR0000000000000000000001"
@@ -696,17 +696,22 @@ def test_web_invitation_uses_verified_local_genesis_not_server_response():
         ensureSodium = async () => sodium;
         let link = null;
         showInviteModal = (_token, value) => { link = value; };
-        alert = message => { throw new Error(message); };
-        apiFetch = async () => ({ invitation_token: 'a&b', genesis_hash: 'f'.repeat(64) });
+        let refused = null, issued = 0;
+        t = (key, args) => args?.error || key;
+        alert = message => { refused = message; };
+        apiFetch = async () => { issued += 1; return { invitation_token: 'a&b', genesis_hash: 'f'.repeat(64) }; };
         const want = state.teamLog.team.genesisHash;
         await handleInviteUser();
         const anchored = link;
+        link = null;
         state.teamLog = null;
         await handleInviteUser();
-        return { anchored, legacy: link, want };
+        return { anchored, without_log: link, refused, issued, want };
     })()""", Log().genesis())
     assert result["anchored"] == f"https://sync.invalid/?invite=a%26b#g={result['want']}"
-    assert result["legacy"] == "https://sync.invalid/?invite=a%26b"
+    # ROOT_CAUSE_PLAN S6: without a team log there is no invitation (no link without #g).
+    assert result["without_log"] is None and result["issued"] == 1
+    assert result["refused"] == "team.log_required"
 
 
 def test_web_invitation_refuses_unconfirmed_log_before_issuing_token():
@@ -776,6 +781,20 @@ def test_a_team_folder_is_re_keyed_to_the_logs_recipients_only():
     assert result["legacy"] == [K[9]]
     # Only the root key (outside the log) asks the server for a member's key.
     assert result["askedPk"] == [B.uid]
+
+
+def test_the_rekey_does_not_sign_a_members_folder_below_the_root_again():
+    """Review a159e97 H4 with a log (S6.4: the only case left): Dan, no admin,
+    wrote a folder directly below the admin's root, sealed with the root's
+    key, and an item in it. The re-key left them out of view and signs
+    neither again as the admin's own."""
+    result = _run("""(async () => {
+        state.syncObjects.FORGED = rec('FORGED', 'node', ids.ROOT, ids.D, ids.K8);
+        state.syncObjects.FORGED_ITEM = rec('FORGED_ITEM', 'entry', 'FORGED', ids.D, ids.K8);
+        const batch = await attempt();
+        return batch.objects.filter(o => ['node', 'entry'].includes(o.object_type)).map(o => o.id).sort();
+    })()""", _team())
+    assert result == sorted([F1, ITEM, ROOT, OTHER])
 
 
 def test_the_admin_with_access_of_its_own_seals_the_new_key_to_itself_too():

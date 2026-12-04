@@ -18,7 +18,7 @@ import shutil
 
 import pytest
 
-from sezam.vault import revocation
+from sezam.vault import pending_states, revocation
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, server_error
@@ -115,6 +115,19 @@ def test_the_server_takes_nothing_but_reads_from_a_retired_key(team, server, tmp
 
 
 @pytest.mark.parametrize("who", ["member", "admin"])
+def test_a_retired_key_is_told_why_where_it_may_not_go(team, server, tmp_path, who):  # noqa: F811
+    """#513 (stateful-deep 46519984300): 'sezam push' on a device holding the
+    retired key asks for the users first (queued revocations); the server
+    answered 'Scoped JWT (key_retired) not allowed on this endpoint', with
+    neither the cause nor the way out its sync endpoints give."""
+    _, _, _, thief_client, _, _ = _steal_then_restore(team, server, tmp_path, who)
+    thief_client.authenticate()
+    with pytest.raises(RuntimeError) as refused:
+        thief_client.list_users()
+    assert server_error(refused.value, 403, IDENTITY_KEY_RETIRED), refused.value
+
+
+@pytest.mark.parametrize("who", ["member", "admin"])
 def test_a_retired_key_reads_nothing_written_after_the_restore(team, server, tmp_path, who, monkeypatch):  # noqa: F811
     """Capability run 300: the folder DEKs outlive a rotation, so whatever the
     K0 session pulls, a K0 device opens (its own checks off, as a thief runs it)."""
@@ -141,6 +154,52 @@ def test_a_retired_key_reads_nothing_written_after_the_restore(team, server, tmp
     assert "after-restore" not in {e["name"] for e in thief.list_entries(ops)}
 
 
+def test_the_rotated_device_puts_back_the_records_after_its_rotation(team, server, tmp_path, monkeypatch):  # noqa: F811
+    """Stateful test (TeamLogMachine, p515 resync-log-went-back): the records
+    the server lost go back in parts. Once the part with the admin's rotation
+    landed, the server called the account's key retired and the device's
+    session took the key_rotation scope; POST /api/team-log/restore refused it
+    (full session only), the records after it never came back and the other
+    devices found the log gone back."""
+    from sezam.vault import team_log_local
+    from sezam.vault.sync_client import KeyEpochStale
+    from tests.test_review9_team_identity import _rotate
+
+    url, _ = server
+    db, admin, admin_client, bob, bob_client = team
+    bob_id = bob.db.get_meta("user_id")
+    _found_with_bob(admin_client, bob)
+    ops = _ops(admin)
+    revocation.grant_member(admin, admin_client, bob_id, ops, "write")
+    _confirm_founder(admin, bob)
+    bob_client.pull()
+    backup = copy.deepcopy(db._storage)
+    rotated = _rotate(admin, _client(admin, url), url)
+    rotated.push()
+    hr = admin.create_node("HR")
+    rotated.push()
+    revocation.grant_member(admin, rotated, bob_id, hr, "write")  # a record after the rotation
+    rotated.push()
+    head = rotated.team_state().head_seq
+
+    db._storage.clear()
+    db._storage.update(copy.deepcopy(backup))
+    _forget_server_cache()
+    uid = admin.db.get_meta("user_id")
+    device = SyncClient(admin.db, url, admin.keypair, uid)
+    device.set_dek_manager(admin.dek_mgr)
+    with pytest.raises(KeyEpochStale):
+        device.authenticate()
+    device.adopt_rotated_key_material(admin, PASSWORD)
+    device = SyncClient(admin.db, url, admin.keypair, uid)
+    device.set_dek_manager(admin.dek_mgr)
+    monkeypatch.setattr(team_log_local, "TEAM_LOG_APPEND_MAX", 1)  # one record per request
+    device._put_back_lost_team_log(device._request("GET", "/api/team-log?since=999999", auth=True)["head"])
+    assert db._storage["team_log"][-1]["seq"] >= head
+    _client(bob, url).pull()  # the log did not go back for the member
+    assert bob_client.team_state().head_seq >= head
+
+
 def test_the_desktop_refuses_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
     from server.app import team_log as server_log
 
@@ -151,12 +210,14 @@ def test_the_desktop_refuses_a_retired_key_the_server_calls_current(team, server
     thief_client.push()
     assert _objects(db, written)
 
-    with pytest.raises(RuntimeError, match="unverifiable signature"):
-        _client(admin, admin_client._server_url).pull()  # no key change asked, none confirmed
+    # #513 capability run 792: held back, not applied; the rest of the pull comes in.
+    result = _client(admin, admin_client._server_url).pull()  # no key change asked, none confirmed
+    assert not result.get("key_changes"), result
+    assert written in (admin.db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}), result
     assert written not in {e["id"] for e in admin.list_entries(ops)}
 
 
-def test_the_phone_refuses_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
+def test_the_phone_holds_back_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
     """Capability run 300: TeamLog.signingKeyRetired in the phone's pull."""
     from server.app import team_log as server_log
     from tests.test_cross_client_password_change import _phone
@@ -170,30 +231,43 @@ def test_the_phone_refuses_a_retired_key_the_server_calls_current(team, server, 
     thief_client.push()
     forged = [o["id"] for o in db._storage["vault_objects"] if o["commit_seq"] > seq]
     assert written in forged
+    after = admin.create_entry(ops, "after-restore", [{"key": "password", "value": "secret2"}])
+    admin_client.push()
     out = _phone(url, tmp_path, {
         "username": "admin", "password": PASSWORD, "user_id": admin.db.get_meta("user_id"),
         "genesis": admin_client.team_state().genesis_hash, "forged": forged,
+        "written": written, "after": after,
     }, {}, "test/phone_retired_key_test.dart")
     assert "All tests passed!" in out, out
 
 
 @requires_node
-def test_the_browser_refuses_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
+def test_the_browser_holds_back_a_retired_key_the_server_calls_current(team, server, tmp_path, monkeypatch):  # noqa: F811
     from server.app import team_log as server_log
     from tests.web_tab import WebTab
 
     url, _ = server
-    db, ops, thief, thief_client, _, _ = _steal_then_restore(team, server, tmp_path, "member")
+    db, ops, thief, thief_client, admin, admin_client = _steal_then_restore(team, server, tmp_path, "member")
     monkeypatch.setattr(server_log, "key_retired", lambda *a: False)
     thief_client.authenticate()
-    thief.create_entry(ops, "by-retired-key", [{"key": "password", "value": "stolen"}])
+    written = thief.create_entry(ops, "by-retired-key", [{"key": "password", "value": "stolen"}])
     thief_client.push()
+    admin.create_entry(ops, "after-restore", [{"key": "password", "value": "secret2"}])
+    admin_client.push()
 
     tab = WebTab(url, tmp_path / "retired-key-tab.log")  # a fresh session: K0 is its first sight of bob
     try:
+        # #517, as the desktop (f8e2297): held back, never applied, shown;
+        # the rest of the pull comes in.
         seen = tab.do("login", username="admin", password=PASSWORD)
-        assert seen["error"] and "invalid Ed25519 signature" in seen["error"], seen
-        names = {e["name"] for e in (seen.get("view") or {}).get("entries", [])}
-        assert "by-retired-key" not in names
+        assert not seen["error"], seen
+        names = {e["name"] for e in seen["view"]["entries"]}
+        assert "by-retired-key" not in names and "after-restore" in names, names
+        assert written in seen["view"]["heldForRetiredKey"], seen["view"]
+        # A delta pull does not send it again: it is judged again, still held.
+        again = tab.do("refresh", confirm=True)
+        assert not again["error"], again
+        assert "by-retired-key" not in {e["name"] for e in again["view"]["entries"]}
+        assert again["view"]["heldForRetiredKey"] == seen["view"]["heldForRetiredKey"], again["view"]
     finally:
         tab.kill()

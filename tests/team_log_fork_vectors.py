@@ -49,7 +49,7 @@ def _from(log: Log) -> list[dict]:
 
 def _other(log: Log) -> Log:
     # What another device of the admin made on the server's side meanwhile: a
-    # new folder's key (never a member or a role, which a fork may not bring).
+    # new folder's key.
     return log.key(F2, 0, K[2], None)
 
 
@@ -102,9 +102,13 @@ def build_cases() -> list[dict]:
     removal = _from(_base().remove(B))
     handed = _from(_handover(_base()))
     # The reviewer's take-over: the admin sent a hand-over to Bob, the server
-    # refused it and kept it; the admin removed Bob; the server served the hand-over.
-    case("handover_the_server_kept", removal, handed,
-         refusal="its record 3 changes a role this device did not lose")
+    # refused it and kept it; the admin removed Bob; the server served the
+    # hand-over. The device withdrew what was refused: that is its proof.
+    # Without it the hand-over is another device of the account's (a server
+    # restored from a backup, review f474fc4 R18-H1): followed, the lost
+    # removal goes out again and the log decides it.
+    case("handover_of_another_device", removal, handed, missing=[3],
+         remade=[("member.remove", {"user_id": B.uid})], abandoned=[3])
     case("withdrawn_record", removal, handed, withdrawn=[_hash(handed[0])],
          refusal="its record 3 is one this device withdrew")
     case("withdrawn_removal", _from(_base().key(F1, 0, K[1], None)), removal, withdrawn=[_hash(removal[0])],
@@ -138,6 +142,16 @@ def build_cases() -> list[dict]:
          abandoned=[3, 4])
     case("own_fork_partly_again", own, _from(_other(_base()).key(F1, 0, K[1], None)), missing=[4],
          remade=[access_b], abandoned=[3, 4])
+    # R17-N8 (state machine seed 20261127): the access lost here went to a
+    # member another device removed since; the removal took it, so nothing
+    # is made again (made again, the log refused it as not_active for good).
+    case("own_fork_access_of_a_member_removed_since", own,
+         _from(_other(_base()).key(F1, 0, K[1], None).remove(B)), abandoned=[3, 4])
+    # Capability finding 689: removed and added back there, the member looks
+    # as if never removed; the fork is followed (R18-H1) but no lost access
+    # goes out to the member again (a desktop's waiting one: the pull drops it).
+    case("own_fork_access_of_a_member_removed_and_added_back_since", own,
+         _from(_other(_base()).key(F1, 0, K[1], None).remove(B).member(B)), abandoned=[3, 4])
     # Capability finding 505: the device followed the shorter copy, withdrew
     # its records 3 and 4, and set their changes aside (the server refused
     # them made again); a server that serves the originals again is refused.
@@ -153,13 +167,20 @@ def build_cases() -> list[dict]:
     case("own_fork_folder_keyed_elsewhere", _from(_base().key(F1, 0, K[1], None)),
          _from(_base().key(F1, 0, K[3], None)), missing=[3], remade="folder_key_moved", abandoned=[3])
     # Review 18c300f capability finding 498: every lost change made again and
-    # one more own record the server kept: a fork holds what was lost, not more.
+    # one more own record the server kept. A role change or member added is
+    # another device of the account's unless this one withdrew it (R18-H1);
+    # keys it does not hold are refused.
     def again() -> Log:
         return _other(_base()).key(F1, 0, K[1], None).access(F1, B, "write")
-    case("own_fork_again_and_a_handover", own, _from(_handover(again())),
-         refusal="its record 6 changes a role this device did not lose")
-    case("own_fork_again_and_a_member_added", own, _from(again().member(D)),
-         refusal="its record 6 adds a member this device did not lose")
+    case("own_fork_again_and_a_handover", own, _from(_handover(again())), abandoned=[3, 4])
+    case("own_fork_again_and_a_member_added", own, _from(again().member(D)), abandoned=[3, 4])
+    case("own_fork_again_and_a_withdrawn_member_added", own, _from(again().member(D)),
+         withdrawn=[_hash(_from(again().member(D))[-1])], refusal="its record 6 is one this device withdrew")
+    # Review f474fc4 R18-H1: the server restored from a backup; this device's
+    # grant was lost there and another device of the account added a member
+    # on the restored log. Followed; the grant goes out again.
+    case("sibling_added_a_member_after_a_restore", _from(_base().key(F1, 0, K[1], None).access(F1, B, "write")),
+         _from(_base().key(F1, 0, K[1], None).member(D)), missing=[4], remade=[access_b], abandoned=[3, 4])
     case("own_fork_again_and_a_rotation", own, _from(again().rotate(A, E)),
          refusal="its record 6 names keys this device does not hold")
     # A member's device (R16-H1, honest server): what it saw is on the

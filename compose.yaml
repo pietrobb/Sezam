@@ -1,6 +1,6 @@
 services:
   sezam-db:
-    image: mariadb:11.8.3
+    image: mariadb:11.8.3@sha256:ae6119716edac6998ae85508431b3d2e666530ddf4e94c61a10710caec9b0f71
     container_name: ${SEZAM_DB_CONTAINER_NAME:-sezam-db}
     restart: unless-stopped
     environment:
@@ -50,6 +50,9 @@ services:
       SEZAM_JWT_KEY_PATH: /app/data/jwt_key.bin
       SEZAM_BASE_URL: ${SEZAM_BASE_URL:-http://localhost:8000}
       SEZAM_CORS_ORIGINS: ${SEZAM_CORS_ORIGINS:-}
+      # Set to 1 in .env once the first admin exists: POST /api/bootstrap
+      # then answers 403 without touching the database.
+      SEZAM_BOOTSTRAP_DISABLED: ${SEZAM_BOOTSTRAP_DISABLED:-}
       # The host reverse proxy reaches the published port through the gateway
       # of sezam-net; trust X-Forwarded-For only from that one address. A
       # range like 172.16.0.0/12 also trusted every other container, which

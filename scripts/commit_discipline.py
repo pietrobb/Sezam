@@ -5,8 +5,10 @@ Every commit after FLOOR carries in its message:
 * the checklist of section 6: a line ``Checklist (docs/ROOT_CAUSE_PLAN.md
   section 6)`` followed by answers numbered 1. to 9.;
 * either a reproducible red line ``Red on <sha>: <command>`` (the command
-  fails on <sha>, the commit before the fix; text after `` -> `` is a note),
-  or ``No fix: <reason>`` for a commit that fixes nothing (docs, tooling).
+  fails on <sha>, the commit's parent; text after `` -> `` is a note),
+  or ``No fix: <reason>`` for a commit that fixes nothing (docs, tooling);
+* a commit that removes or changes an assert of the state machine oracle:
+  ``Oracle narrowed: INV-<n> <what>`` and ``Mutant: <name>`` (range mode).
 
 Modes:
   msg FILE                      check one message (the commit-msg hook)
@@ -36,8 +38,21 @@ CHECKLIST = re.compile(r"^Checklist \(docs/ROOT_CAUSE_PLAN\.md section 6\)", re.
 RED = re.compile(r"^Red on ([0-9a-f]{7,40}): (\S.*)$", re.M)
 NO_FIX = re.compile(r"^No fix: \S", re.M)
 SKIP_SUBJECT = re.compile(r"^(Merge |Revert \")")
+TEST_DIRS = ("tests", "mobile/test")
 # pytest options whose value is the next argument.
 VALUE_OPTIONS = {"-k", "-m", "-p", "-n", "-o", "-c", "-W", "--deselect", "--timeout", "--rootdir"}
+# Review 10 section 5: <sha> is the commit's parent, the code right before
+# the fix; on an older ancestor the test can fail for another reason. Only
+# commits whose parent's copy of this script has the marker are held to it.
+RED_ON_PARENT = "red-on-parent"
+# Review 10 section 8.5: about 16 commits only loosened the state machine's
+# oracle. One that removes or changes an assert there names the invariant it
+# narrows and a mutant (in its own scripts/mutants.py) the oracle still kills.
+# Held to it like RED_ON_PARENT: commits whose parent's script has the marker.
+ORACLE_NARROWED = "oracle-narrowed"
+ORACLE_FILES = ("tests/test_sync_state_machine.py",)
+ORACLE_LINE = re.compile(r"^Oracle narrowed: INV-\d+\b\S*\s+\S", re.M)
+MUTANT_LINE = re.compile(r"^Mutant: ([A-Z]+\d+)\s*$", re.M)
 
 
 def check_message(text: str) -> list[str]:
@@ -110,6 +125,56 @@ def commits(base: str, head: str, repo: Path) -> list[str]:
     return [c for c in listed if c not in old]
 
 
+def red_sha_problem(commit: str, sha: str, repo: Path) -> str:
+    """'' when ``sha`` is ``commit``'s parent (or the rule is newer than it)."""
+    try:
+        parent = _git("rev-parse", "--verify", f"{commit}^", cwd=repo).strip()
+        before = _git("show", f"{parent}:scripts/commit_discipline.py", cwd=repo)
+    except subprocess.CalledProcessError:
+        return ""  # a root commit, or no rule before it
+    if RED_ON_PARENT not in before:
+        return ""
+    try:
+        full = _git("rev-parse", "--verify", f"{sha}^{{commit}}", cwd=repo).strip()
+    except subprocess.CalledProcessError:
+        return f"red sha {sha} is not a commit here"
+    if full != parent:
+        return f"red sha {sha} is not the commit's parent {parent[:12]}"
+    return ""
+
+
+def oracle_problem(commit: str, text: str, repo: Path) -> str:
+    """'' unless ``commit`` loosens an oracle assert without naming why."""
+    try:
+        before = _git("show", f"{commit}^:scripts/commit_discipline.py", cwd=repo)
+    except subprocess.CalledProcessError:
+        return ""
+    if ORACLE_NARROWED not in before:
+        return ""
+    diff = _git("diff", "-U0", f"{commit}^", commit, "--", *ORACLE_FILES, cwd=repo)
+    # CI run 46847081767: 440b17c removed a comment ('the settle asserts it')
+    # with the exception it explained; a comment is not an assert.
+    removed = [line for line in diff.splitlines()
+               if line.startswith("-") and not line.startswith("---")
+               and "assert" in line[1:].split("#", 1)[0]]
+    if not removed:
+        return ""
+    if not ORACLE_LINE.search(text):
+        return (f"it removes or changes an assert of the state machine oracle ({removed[0][1:].strip()[:60]}) "
+                f"without 'Oracle narrowed: INV-<n> <what>'")
+    names = MUTANT_LINE.findall(text)
+    if not names:
+        return "an oracle narrowed without 'Mutant: <name>' (a mutant in scripts/mutants.py it still kills)"
+    try:
+        mutants = _git("show", f"{commit}:scripts/mutants.py", cwd=repo)
+    except subprocess.CalledProcessError:
+        mutants = ""
+    missing = [n for n in names if f'"{n}", ' not in mutants]
+    if missing:
+        return f"mutant {missing[0]} is not in scripts/mutants.py of this commit"
+    return ""
+
+
 def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) -> str:
     """'' when ``command`` fails on ``sha`` with the test files as of ``commit``."""
     try:
@@ -121,8 +186,10 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
     if why := command_problem(command):
         return why
     argv = shlex.split(command, posix=True)
-    # The commit's tests (added or changed under tests/) on the code before it.
-    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--", "tests", cwd=repo).split()
+    # The commit's tests (added or changed under tests/, and the phone's
+    # mobile/test/ a red line runs through _phone, 3c239f3) on the code before it.
+    changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
+                   *TEST_DIRS, cwd=repo).split()
     work = Path(tempfile.mkdtemp(prefix="sezam-red-"))
     try:
         _git("worktree", "add", "--detach", str(work), full, cwd=repo)
@@ -163,12 +230,16 @@ def check_range(base: str, head: str, repo: Path, verify: bool, timeout: int) ->
         subject = text.splitlines()[0] if text else ""
         for problem in check_message(text):
             problems.append(f"{commit[:12]} {subject[:60]}: {problem}")
-        if verify:
-            for sha, command in red_lines(text):
-                if command_problem(command):
-                    continue  # check_message named it
-                if why := verify_red(commit, sha, command, repo, timeout):
-                    problems.append(f"{commit[:12]} {subject[:60]}: {why}")
+        if not SKIP_SUBJECT.match(subject) and (why := oracle_problem(commit, text, repo)):
+            problems.append(f"{commit[:12]} {subject[:60]}: {why}")
+        for sha, command in red_lines(text):
+            if command_problem(command):
+                continue  # check_message named it
+            why = red_sha_problem(commit, sha, repo)
+            if not why and verify:
+                why = verify_red(commit, sha, command, repo, timeout)
+            if why:
+                problems.append(f"{commit[:12]} {subject[:60]}: {why}")
     return problems
 
 

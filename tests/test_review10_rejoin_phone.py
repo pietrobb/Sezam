@@ -13,7 +13,7 @@ import copy
 
 from sezam import cli
 from sezam.crypto.envelope_crypto import compute_fingerprint
-from sezam.vault import revocation
+from sezam.vault import pending_states, revocation
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -26,7 +26,7 @@ PHONE_TEST = "test/phone_rejoin_after_restore_test.dart"
 def test_a_member_with_only_a_phone_rejoins_after_the_restore(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
     admin = _vault(tmp_path / "admin", "admin")
-    admin.create_node("Ops")
+    admin.create_entry(admin.create_node("Ops"), "vpn", [{"key": "password", "value": "ops-pw"}])
     cli._server_connect_flow(url, admin, PASSWORD)
     client = _client(admin, url)
     backup = copy.deepcopy(db._storage)  # before bob registered
@@ -34,14 +34,13 @@ def test_a_member_with_only_a_phone_rejoins_after_the_restore(server, tmp_path, 
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")  # the device bob has lost by the restore
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     client.approve_user(bob_id)
     _client(bob, url).push()  # bob's root folder
     _found_with_bob(client, bob)
     ops = _ops(admin)
-    admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw"}])
     revocation.grant_member(admin, client, bob_id, ops, "read")
     _confirm_founder(admin, bob)
     bob.lock()
@@ -53,11 +52,14 @@ def test_a_member_with_only_a_phone_rejoins_after_the_restore(server, tmp_path, 
         # The admin's device puts the team log and its own objects back.
         client.pull()
         client.full_resync(confirmed=True)
-        assert [c["error"] for c in client.push()["conflicts"]] == ["unknown target user"]
+        # RC1 #528 rule (b): the grant the server lost is not sent again.
+        assert client.push()["conflicts"] == []
+        assert not pending_states.envelopes_waiting_for_rejoin(admin.db)
 
     def admin_sync():
-        # The admin's next sync sends bob's envelope the server refused
-        # while bob had no account.
+        # Step 4 of the manual procedure: after bob's rejoin the admin shares
+        # the folder again.
+        revocation.grant_member(admin, client, bob_id, ops, "read")
         assert client.push()["conflicts"] == []
         client.pull()
 
@@ -65,7 +67,7 @@ def test_a_member_with_only_a_phone_rejoins_after_the_restore(server, tmp_path, 
         user = next(u for u in db._storage["users"] if u["id"] == bob_id)
         assert user["encrypted_keypair"] and user["status"] == "active" and not user["is_admin"]
         # A new device of bob's signs in with the password and reads what
-        # the phone wrote after the backup.
+        # the phone wrote after the rejoin.
         fresh = _vault(tmp_path / "fresh", "bob")
         cli._server_connect_flow(url, fresh, PASSWORD)
         assert fresh.db.get_meta("user_id") == bob_id

@@ -83,6 +83,12 @@ def take_snapshot(db: VaultDB, reason: str, keep: int = KEEP_SNAPSHOTS) -> Path:
     return dest
 
 
+def unsent_copy_path(db: VaultDB) -> Path:
+    """Where a full resync saves the unsent changes (RC1 rule b): next to the
+    vault, outside ``snapshots`` so pruning never removes it."""
+    return _unique_path(db.path.parent, "unsent-before-full-resync")
+
+
 def _backup(db: VaultDB, dest: Path) -> None:
     """SQLite online backup into an owner-only file, published atomically.
 

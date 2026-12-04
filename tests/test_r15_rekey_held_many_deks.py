@@ -9,13 +9,11 @@ batch is atomic and its new DEK ids are sent nowhere else, so one id answers.
 
 from __future__ import annotations
 
-import os
 
 import pytest
 
 from sezam import cli
-from sezam.models import new_ulid
-from sezam.vault import outbox, pending_states
+from sezam.vault import pending_states, revocation
 from sezam.vault.rekey_abandon import abandon_pending_rekey
 from server.app.routers.sync_held import MAX_HELD_IDS
 from tests.test_integration_client_server import (
@@ -37,22 +35,13 @@ def _admin_with_member_on(url, tmp_path, monkeypatch, folders: int):
     member = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
         url, member, PASSWORD, is_bootstrap=False,
-        invitation_token=invitation["invitation_token"],
+        invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash"),
     )
     bob_id = member.db.get_meta("user_id")
     client.approve_user(bob_id)
     member.lock()
-    admin_id = admin.db.get_meta("user_id")
-    for folder in ids:
-        dek_id = admin.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
-        admin.db.execute(
-            "INSERT INTO access_envelopes "
-            "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-            "VALUES (?, ?, ?, ?, 'read', ?)",
-            (new_ulid(), dek_id, bob_id, admin_id, os.urandom(72)),
-        )
-        outbox.queue_write(admin.db, folder)
-    assert client.push()["conflicts"] == []
+    for folder in ids:  # S6: a member gets a key only with the log's access.set
+        revocation.grant_member(admin, client, bob_id, folder, "read", confirm_fingerprint=lambda _fp: True)
     return admin, client, bob_id
 
 
@@ -69,11 +58,17 @@ def _server_deks(db) -> set[str]:
     }
 
 
+def _remove(client, user_id):
+    """S6: a logged member is revoked on the server by a signed member.remove."""
+    client.queue_team_changes([("member.remove", {"user_id": user_id})])
+    client.flush_team_log()
+
+
 @pytest.mark.parametrize("folders", [3, MAX_HELD_IDS + 1])
 def test_a_rekey_over_the_lookup_cap_goes_out(server, tmp_path, monkeypatch, folders):  # noqa: F811
     url, db = server
     admin, client, bob_id = _admin_with_member_on(url, tmp_path, monkeypatch, folders)
-    client.revoke_user(bob_id)
+    _remove(client, bob_id)
     assert admin.rekey_after_revocation(bob_id) == folders
     pending = pending_states.rekey_batch(admin.db)
     new_deks = set(pending["dek_map"].values())
@@ -92,7 +87,7 @@ def test_a_rekey_over_the_lookup_cap_goes_out(server, tmp_path, monkeypatch, fol
 def test_abandon_over_the_lookup_cap_asks_the_server(server, tmp_path, monkeypatch, folders):  # noqa: F811
     url, db = server
     admin, client, bob_id = _admin_with_member_on(url, tmp_path, monkeypatch, folders)
-    client.revoke_user(bob_id)
+    _remove(client, bob_id)
     assert admin.rekey_after_revocation(bob_id) == folders
     new_deks = set(pending_states.rekey_batch(admin.db)["dek_map"].values())
 

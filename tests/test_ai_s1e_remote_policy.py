@@ -228,6 +228,30 @@ def test_poller_thread_brakes_within_seconds(vault):
     assert "close_all" in events
 
 
+def test_poller_stop_waits_for_the_thread_even_before_its_first_poll(vault, monkeypatch):
+    """mcp-serve/ssh-agent lock the vault right after poller.stop(). A stop that
+    lands before the first poll used to be wiped by poll_once's _wake.clear():
+    the thread then polled the vault after shutdown and slept a full interval,
+    running into whatever came next (a later test, in CI)."""
+    broker = MCPBroker(vault, ApprovalManager(), _FakeSSH([]))
+    poller = RemotePolicyPoller(vault, broker, interval=30.0, fetch=lambda: None)
+    go = threading.Event()
+    original = poller.poll_once
+
+    def held_poll():
+        go.wait(5)
+        return original()
+
+    monkeypatch.setattr(poller, "poll_once", held_poll)
+    poller.start()
+    threading.Timer(0.2, go.set).start()
+    started = time.monotonic()
+    poller.stop()
+    assert not poller._thread.is_alive(), "the poller thread outlived stop()"
+    assert time.monotonic() - started < 10
+    go.set()
+
+
 class _StubServer:
     """Just enough of the Sezam server: challenge auth and /api/ai-policy."""
 

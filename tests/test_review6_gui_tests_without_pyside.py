@@ -40,6 +40,8 @@ def test_gui_tests_skip_without_pyside6(tmp_path):
     (blocked / "__init__.py").write_text('raise ImportError("no PySide6 here")\n', encoding="ascii")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env.get("PYTHONPATH", "")
+    # A user without the gui extra, not the push CI that requires the acceptance files.
+    env.pop("SEZAM_REQUIRE_ACCEPTANCE", None)
     result = subprocess.run(
         # pytest-qt needs Qt too and is no dev dependency: off, as without it.
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "no:pytest-qt",

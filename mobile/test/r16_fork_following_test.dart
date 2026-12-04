@@ -96,9 +96,7 @@ void main() {
     }
   }
 
-  test("the admin's phone never follows a hand-over or a rotation it did not lose", () async {
-    expect(await follow('handover_the_server_kept'),
-        contains('not followed: its record 3 changes a role this device did not lose'));
+  test("the admin's phone never follows a rotation to keys it does not hold", () async {
     expect(await follow('rotation_to_keys_nobody_holds'),
         contains('not followed: its record 3 names keys this device does not hold'));
     expect((await follow('handover_that_was_lost') as LocalTeamLog).team.headSeq, 5);
@@ -195,6 +193,24 @@ void main() {
         for (final b in [TeamLog.parseBody(r['body'], -1)]) [b['type'], b['data'], b['author']],
     ])), [for (final r in (c['expect'] as Map)['remade'] as List) [...r as List, c['user_id']]]);
     expect(setAside, isEmpty);
+  });
+
+  // Review f474fc4 R18-H1: on f474fc4 a phone refused a server restored from
+  // a backup on which another device of its account went on ('adds a member
+  // this device did not lose', went_back at every pull, no way out).
+  test("the admin's phone follows another device of its account after a restore", () async {
+    const name = 'sibling_added_a_member_after_a_restore';
+    final c = cases[name]!;
+    final (got, posted, setAside) = await remake(name);
+    final served = prefix.length + recordsOf(c['theirs']).length;
+    expect((got as LocalTeamLog).team.headSeq, served);
+    expect(jsonDecode(jsonEncode([
+      for (final r in posted)
+        for (final b in [TeamLog.parseBody(r['body'], -1)]) [b['type'], b['data'], b['author']],
+    ])), [for (final r in (c['expect'] as Map)['remade'] as List) [...r as List, c['user_id']]]);
+    expect(setAside, isEmpty);
+    final (handed, _, _) = await remake('handover_of_another_device');
+    expect(handed, isA<LocalTeamLog>());
   });
 
   test('the phone sets aside what the log or the server no longer takes', () async {

@@ -16,8 +16,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from nacl.exceptions import CryptoError
+
 from .. import teamlog
-from . import oplock, outbox, pending_states, team_log_fork, team_log_withdrawn
+from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log_withdrawn
 from ..models import new_ulid
 from .sync_common import (
     ATOMIC_BATCH_CONFLICT,
@@ -54,6 +56,7 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     forgotten_genesis,
     readable_forgotten_genesis,
     local_team_state,
+    no_log_held,
     held_team_head,
     team_key_ids,
     team_folder_at_or_above,
@@ -62,7 +65,7 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     projected_team_state,
     received_envelope_sender,
     held_genesis,
-    _anchor_conflicts,
+    local_refusal,
     record_account_anchor,
     keep_identity_continuation,
     identity_continuation,
@@ -81,11 +84,6 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
 
 logger = logging.getLogger(__name__)
 
-# Envelope ids grant_member sealed while this device had no team log (R15
-# #441); log_pre_log_grants makes them team grants once a log is here.
-PRE_LOG_GRANTS_META = "pre_log_grants"
-
-
 class TeamLogMixin:
     """Mixed into SyncClient (``_db``, ``_request``, ``_user_id``, ``_keypair``)."""
 
@@ -98,7 +96,8 @@ class TeamLogMixin:
     def team_state(self) -> Optional[teamlog.TeamState]:
         """The replayed local log, or None while this device holds none."""
         if self._db.fetchone("SELECT 1 FROM team_log LIMIT 1") is None:
-            return None
+            # Founding the new log is the way out of left_earlier_log.
+            return None if self._founding_team_log else no_log_held(self._db)
         return local_team_state(self._db)
 
     def _named_by_team_log(self, keypair) -> bool:
@@ -283,6 +282,11 @@ class TeamLogMixin:
             )
 
     def _store_team_log(self, records: list[dict], state: teamlog.TeamState) -> None:
+        # The envelopes of a member these records remove lose their authority.
+        self.carry_keys_of_removed({
+            body["data"]["user_id"] for body in (teamlog.parse_body(r["body"]) for r in records)
+            if body["type"] == "member.remove"
+        })
         start = state.head_seq - len(records) + 1
         stored = {}
         for offset, record in enumerate(records):
@@ -295,8 +299,74 @@ class TeamLogMixin:
         if self._db.get_meta(GENESIS_META) is None:
             self._db.set_meta(GENESIS_META, state.genesis_hash)
 
+    def _drop_access_removed_since(self, records: list[dict]) -> None:
+        """A removal among ``records`` (pulled: made after everything waiting
+        here) takes the access this device still has waiting for that member.
+
+        R17-N8, capability finding 689: 0c5bf83 voided a waiting access.set
+        only while the log held the member as removed. Another device of the
+        admin removed Bob and later added him back: the raise to write waiting
+        here went out with its envelope and gave back what the removal took
+        (or, the removed member's folder waiting for its re-key, the server
+        refused the batch on every push). What was queued after a queued
+        removal of the member (a readmit made here) was made knowing it: kept.
+        """
+        removed = {
+            body["data"]["user_id"] for body in (teamlog.parse_body(r["body"]) for r in records)
+            if body["type"] == "member.remove"
+        }
+        if not removed:
+            return
+
+        def kept(changes: list) -> list[bool]:
+            out, readmitted = [], set()
+            for kind, data in changes:
+                if kind == "member.remove":
+                    readmitted.add(data.get("user_id"))
+                user_id = data.get("user_id")
+                out.append(not (kind == "access.set" and user_id in removed and user_id not in readmitted))
+            return out
+
+        def note(change) -> None:
+            logger.warning("A removal pulled from the team log takes the waiting %s %s", change[0], change[1])
+
+        queued = queued_changes(self._db)
+        keep = kept(queued)
+        if not all(keep):
+            for change, k in zip(queued, keep):
+                if not k:
+                    note(change)
+            _set_queued_changes(self._db, [c for c, k in zip(queued, keep) if k])
+        aside = set_aside_changes(self._db)
+        keep = kept([item["change"] for item in aside])
+        if not all(keep):
+            _set_aside(self._db, [item for item, k in zip(aside, keep) if k])
+        batch = pending_states.rekey_batch(self._db)
+        changes = [list(c) for c in batch.get("team_changes") or []]
+        keep = kept(changes)
+        if not all(keep):
+            for change, k in zip(changes, keep):
+                if not k:
+                    note(change)
+            pending_states.set_rekey_batch(
+                self._db, {**batch, "team_changes": [c for c, k in zip(changes, keep) if k]})
+        self._withdraw_batch_envelopes_to(removed)
+        for envelope_id, grant in sorted(self.pending_team_grants().items()):
+            if all(kept(grant)):
+                continue
+            note(("grant", envelope_id))
+            row = self._db.fetchone("SELECT dek_id, user_id FROM access_envelopes WHERE id = ?", (envelope_id,))
+            if outbox.is_pending(self._db, outbox.ENVELOPE, envelope_id):
+                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (envelope_id,))
+                outbox.sent(self._db, outbox.ENVELOPE, envelope_id)
+            elif row is not None:  # the server holds it alone (as a refused grant, _push_team_grants)
+                pending_states.note_leaked_grant(self._db, row["dek_id"], row["user_id"])
+            self.drop_team_grant(envelope_id)
+            self._push_cache.pop(envelope_id, None)
+
     # ── Following the server ────────────────────────────────────────
 
+    @oplock.held  # INV-6 (R17-L): restores, re-sends and withdraws, from any caller
     def _sync_team_log(self, server_head: Optional[dict]) -> Optional[teamlog.TeamState]:
         """Bring the local copy up to ``server_head`` (from the pull answer).
 
@@ -306,13 +376,17 @@ class TeamLogMixin:
         (``held``), at whose seq the server's record must be the one stored.
         """
         held = None
+        _raise_refused(sync_core.call("team_log_head_check", head=server_head) or {})
         forgotten_genesis(self._db)  # unreadable: no fetch mends it (FORGOTTEN_DAMAGED_WAY_OUT)
         try:
             local = self.team_state()
         except TeamLogMismatch as exc:
-            if exc.cause != "local_damaged":
+            if exc.cause == "left_earlier_log":
+                local = None  # the team's new log is followed below
+            elif exc.cause != "local_damaged":
                 raise
-            local, held = None, held_team_head(self._db)
+            else:
+                local, held = None, held_team_head(self._db)
         pinned = self._db.get_meta(GENESIS_META)
         confirmed = self._db.get_meta(CONFIRMED_GENESIS_META)
         if local is not None and (server_head is None or server_head.get("seq", -1) < local.head_seq):
@@ -322,34 +396,22 @@ class TeamLogMixin:
             restored = self._restore_server_team_log(local, server_head)
             if restored is not False:
                 server_head = restored
-        if confirmed is not None and (server_head is None or server_head.get("genesis_hash") != confirmed):
-            self._refuse_as_served(server_head, confirmed, TeamLogMismatch(
-                "The server's team log differs from the independently confirmed genesis.", "confirmed_genesis"
-            ))
-        if server_head is None:
-            if local is not None or held is not None or pinned:
-                self._refuse_as_served(None, pinned or (local.genesis_hash if local is not None else None),
-                                       TeamLogMismatch(
-                    "The server no longer has the team log this device holds "
-                    "(restored from a backup, or another server).", "log_gone"
-                ))
-            if forgotten_genesis(self._db) and not self._founding_team_log:
-                # Review 8bc70f7 M2: a device that left a log does not fall
-                # back to the rules from before any log because a server sends none.
-                raise TeamLogMismatch(
-                    "The server has no team log, and this device left an earlier one: it waits for "
-                    "the team's new log ('sezam team-log found' on the admin's device) and its confirmed founder.",
-                    "left_earlier_log",
-                )
+        pins = [{"seq": held[0], "hashes": sorted(held[1])}] if held is not None else []
+        plan = sync_core.call(
+            "team_log_follow_plan", head=server_head, local=_tip(local), pins=pins, pinned_genesis=pinned,
+            confirmed_genesis=confirmed, left_earlier_log=bool(forgotten_genesis(self._db)) and not self._founding_team_log,
+        )
+        if "check_served" in plan:
+            self._refuse_as_served(server_head, plan["check_served"])
+        if "none" in plan:
             return None
-        if pinned and server_head.get("genesis_hash") != pinned:
-            self._refuse_as_served(server_head, pinned, TeamLogMismatch(
-                "The server's team log starts with another genesis than this device pinned.", "other_genesis"
-            ))
         try:
-            return self._catch_up_team_log(local, held, pinned, server_head)
+            _raise_refused(plan)  # went back, or differs at a head seen: maybe a fork to follow
+            if "same" in plan:
+                return local
+            return self._catch_up_team_log(local, pins, server_head, plan["fetch"])
         except TeamLogMismatch as exc:
-            if local is None or exc.cause not in ("went_back", "differs", "does_not_replay"):
+            if local is None or not sync_core.call("team_log_fork_follows", cause=exc.cause):
                 raise
             adopted, reason = team_log_fork.follow_fork(self, local, server_head)
             if adopted is None:
@@ -359,25 +421,19 @@ class TeamLogMixin:
                 raise
             return adopted
 
-    def _catch_up_team_log(self, local, held, pinned, server_head: dict) -> teamlog.TeamState:
-        local_seq = local.head_seq if local is not None else held[0] if held is not None else -1
-        if server_head.get("seq", -1) < local_seq:
-            raise TeamLogMismatch(
-                f"The server's team log went back (head {server_head.get('seq')} < {local_seq} seen here).", "went_back"
-            )
-        if server_head.get("seq") == local_seq:
-            if server_head.get("hash") not in ({local.head_hash} if local is not None else held[1]):
-                raise TeamLogMismatch(f"The server's team log differs at record {local_seq}.", "differs")
-            if local is not None:
-                return local
+    def _catch_up_team_log(self, local, pins: list, server_head: dict, fetch: dict) -> teamlog.TeamState:
+        """Fetch the records the core's plan names and store them once the
+        core accepts what they reach (core/src/teamlog/follow.rs)."""
+        local_seq, upto = fetch["since"], fetch["upto"]
         state = local
         fetched: list[dict] = []
+        error = None
         for _ in range(FETCH_PAGES):
             since = state.head_seq if state is not None else -1
             resp = self._request("GET", f"/api/team-log?since={since}", auth=True)
             # Appended after this pull's head: the next pull takes it (as the
             # page and the phone do, goal #440).
-            records = (resp.get("records") or [])[:max(server_head["seq"] - since, 0)]
+            records = (resp.get("records") or [])[:max(upto - since, 0)]
             if not records:
                 break
             try:
@@ -385,65 +441,45 @@ class TeamLogMixin:
                 # at an earlier seq is refused here.
                 state = teamlog.replay(records, state)
             except teamlog.TeamLogError as exc:
-                raise TeamLogMismatch(f"The server's team log does not replay: {exc}", "does_not_replay") from exc
-            fetched.extend(records)
-            if state.head_seq >= server_head["seq"]:
+                error = str(exc)
                 break
-        if held is not None and len(fetched) > held[0] and teamlog.record_hash(fetched[held[0]]) not in held[1]:
-            raise TeamLogMismatch(f"The server's team log differs at record {held[0]}.", "differs")
-        gone = team_log_withdrawn.withdrawn(self._db)
-        for record in fetched:
-            if teamlog.record_hash(record) in gone:
-                # R16-H1: the server kept a record it refused, or one this
-                # device went on without; it is not this account's will.
-                raise TeamLogMismatch(
-                    f"The server's team log holds record {teamlog.parse_body(record['body'])['seq']}, "
-                    "which this device withdrew (the server refused it, or this device went on without it).",
-                    "differs",
-                )
-        if state is None or state.head_seq != server_head["seq"] or state.head_hash != server_head.get("hash"):
-            raise TeamLogMismatch("The server's team log does not reach the head it announced.", "short_of_head")
-        if pinned is None and state.genesis_hash != server_head.get("genesis_hash"):
-            raise TeamLogMismatch("The server's team log genesis differs from the head it announced.", "head_genesis")
-        refusal = teamlog.admin_policy_refusal(state)
-        if refusal:
-            # TL7: the server refuses such an append; a head with it is not followed.
-            raise TeamLogMismatch(f"The server's team log is refused at its head: {refusal}.", "refused_at_head")
+            fetched.extend(records)
+            if state.head_seq >= upto:
+                break
+        _raise_refused(sync_core.call(
+            "team_log_follow_caught_up", head=server_head, since=local_seq, pins=pins,
+            fetched=[teamlog.record_hash(r) for r in fetched], replay_error=error,
+            state=_tip(state) or {"seq": -1, "hash": None, "genesis_hash": None},
+            withdrawn=sorted(team_log_withdrawn.withdrawn(self._db)),
+            admin_refusal=teamlog.admin_policy_refusal(state) if state is not None else None,
+        ))
         with self._db.transaction(immediate=True):
             # Another process of this vault may have stored part of it meanwhile.
-            raced = self._local_head_seq() != local_seq
+            stored = local.head_seq if local is not None else pins[0]["seq"] if pins else -1
+            raced = self._local_head_seq() != stored
             if not raced:
-                if held is not None:
+                if pins:
                     self._db.execute("DELETE FROM team_log")  # the damaged copy, fetched again above
                 self._store_team_log(fetched, state)
+                if local is not None and not pins:  # ``fetched``: what was made after this copy
+                    self._drop_access_removed_since(fetched)
         if raced:
             return self._sync_team_log(server_head)
         return state
 
-    def _refuse_as_served(self, server_head: Optional[dict], genesis: Optional[str], lost: TeamLogMismatch):
-        """Raise ``lost`` (a cause that offers to forget the pin) only as far as
-        the records the server serves bear it out, never on its unsigned head
-        alone (goal #440): no record while the head says none is the log gone;
-        a first record that is ``genesis`` makes the head a lie (head_genesis);
-        another genesis is ``lost``, or other_genesis for a log called gone."""
+    def _refuse_as_served(self, server_head: Optional[dict], check: dict):
+        """The core's ``check_served`` (a cause that offers to forget the pin)
+        held to the first record the server serves, never to its unsigned head
+        alone (goal #440)."""
         records = self._request("GET", "/api/team-log?since=-1", auth=True).get("records") or []
-        if not records:
-            if server_head is None:
-                raise lost
-            raise TeamLogMismatch("The server's team log does not reach the head it announced.", "short_of_head")
-        try:
-            served = teamlog.replay(records[:1]).genesis_hash
-        except teamlog.TeamLogError as exc:
-            raise TeamLogMismatch(f"The server's team log does not replay: {exc}", "does_not_replay") from exc
-        if served == genesis:
-            raise TeamLogMismatch(
-                "The server's team log head names another genesis than the records it serves.", "head_genesis"
-            )
-        if lost.cause == "log_gone":
-            raise TeamLogMismatch(
-                "The server's team log starts with another genesis than this device pinned.", "other_genesis"
-            )
-        raise lost
+        first = None
+        if records:
+            try:
+                first = {"genesis": teamlog.replay(records[:1]).genesis_hash}
+            except teamlog.TeamLogError as exc:
+                first = {"error": str(exc)}
+        _raise_refused(sync_core.call(
+            "team_log_follow_served", check=check, head_shown=server_head is not None, first=first))
 
     def _put_back_lost_team_log(self, server_head: Optional[dict]) -> None:
         """A server restored from a backup gets the log records it lost now.
@@ -452,6 +488,8 @@ class TeamLogMixin:
         password change waiting to go out first is authorized by the recovery
         key the lost records name; without them it was refused for good.
         """
+        if sync_core.call("team_log_head_check", head=server_head) is not None:
+            return  # refused by _sync_team_log (malformed_head)
         local = self.team_state()
         if local is not None and (server_head is None or server_head.get("seq", -1) < local.head_seq):
             self._restore_server_team_log(local, server_head)
@@ -478,10 +516,15 @@ class TeamLogMixin:
         # The server takes back no log naming keys this account does not sign
         # in with: the link to the ones taken over goes with it (R15, #429).
         link = self._identity_link(local) or self._landed_rotation_link(local)
-        for start in range(0, len(rows), TEAM_LOG_APPEND_MAX):
-            part = [{"body": r["body"], "sig": r["sig"]} for r in rows[start:start + TEAM_LOG_APPEND_MAX]]
-            if link is not None and start + TEAM_LOG_APPEND_MAX >= len(rows):
+        bodies = [teamlog.parse_body(r["body"]) for r in rows]
+        start = 0
+        while start < len(rows):
+            # R17-L: a part ends nowhere inside a readmit (its share links).
+            end = teamlog.restore_part_end(bodies, start, TEAM_LOG_APPEND_MAX)
+            part = [{"body": r["body"], "sig": r["sig"]} for r in rows[start:end]]
+            if link is not None and end >= len(rows):
                 part.append(link)
+            start = end
             try:
                 head = self._request("POST", "/api/team-log/restore", {"records": part}, auth=True).get("head")
             except RuntimeError as exc:
@@ -491,6 +534,14 @@ class TeamLogMixin:
                 logger.log(level, "The server did not take back the team log records it lost: %s", exc)
                 return False
             logger.warning("Put back team log records the server had lost (now at %s)", (head or {}).get("seq"))
+            if start < len(rows) and any(
+                b["type"] == "member.keys" and (b.get("data") or {}).get("user_id") == self._user_id
+                for b in bodies[:start]
+            ):
+                # Stateful test (TeamLogMachine, p515 resync-log-went-back):
+                # the server's log names this account's new key now and the
+                # session proved the retired one; the next part signs in anew.
+                self._token = None
         if link is not None:
             self.accept_own_team_log([link])
             drop_identity_continuation(self._db)
@@ -609,7 +660,7 @@ class TeamLogMixin:
     def set_aside_team_changes(self) -> list[dict]:
         return set_aside_changes(self._db)
 
-    def retry_set_aside_team_changes(self) -> int:
+    def retry_set_aside_team_changes(self) -> tuple[int, list[dict]]:
         return retry_set_aside(self._db)
 
     def discard_set_aside_team_changes(self, numbers: Optional[list[int]] = None) -> list[dict]:
@@ -753,14 +804,20 @@ class TeamLogMixin:
                 row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (row["parent_id"],))
             return True
 
-        for folder in sorted(f for f in missing if outermost(f)):
+        for folder in self._unless_retired_signed(sorted(f for f in missing if outermost(f))):
             logger.warning("Folder %s below a team folder takes its parent's key", folder)
-            with self._db.transaction(immediate=True):
-                parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
-                changes = moved_subtree_keys(
-                    self._db, folder, self._dek_mgr.get_dek_for_node(parent)[0], False, projected.dek_index
-                )
-                reseal_moved_subtree(self._db, self._dek_mgr, folder, changes)
+            try:
+                with self._db.transaction(immediate=True):
+                    parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
+                    changes = moved_subtree_keys(
+                        self._db, folder, self._dek_mgr.get_dek_for_node(parent)[0], False, projected.dek_index
+                    )
+                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes)
+            except CryptoError:
+                # #513 (stateful-deep 46519984300): the key is a former
+                # admin's, made before it handed the role over; only its KEK
+                # opens it. That admin folds it once the role is back.
+                logger.warning("Folder %s keeps its key: this account cannot open it", folder)
 
     def _queue_team_changes(self, changes) -> None:
         self.set_aside_refused_team_changes()
@@ -781,140 +838,6 @@ class TeamLogMixin:
             pending.append([kind, data])
         self.team_log_records(pending)  # TeamLogError: nothing is queued
         _set_queued_changes(self._db, pending)
-
-    def drop_superseded_org_recovery(self) -> bool:
-        """Review c78fd19 R13-10: a setup saved here (offline, or before the
-        unlock registered it) and replaced by a newer one on the web is
-        forgotten before the push names its key in the log again. True when
-        it was (org_recovery_server.SUPERSEDED_NOTE)."""
-        from .org_recovery_server import withhold_superseded_setup, superseded_by, waiting_setup
-
-        if waiting_setup(self._db) is None:  # registration or log record (capability run 378)
-            return False
-        try:
-            status = self._request("GET", "/api/org-recovery/status") or {}
-        except RuntimeError as exc:
-            logger.warning("Org recovery status not known: %s", exc)
-            return False
-        if not superseded_by(self._db, status):
-            return False
-        withhold_superseded_setup(self._db)
-        return True
-
-    def _drop_refused_org_recovery(self, exc: BaseException) -> bool:
-        """The server refused this device's org.recovery record: a newer setup
-        (web) replaced it after drop_superseded_org_recovery looked. The setup
-        is forgotten the same way; True when its records left the queue."""
-        from .org_recovery_server import withhold_superseded_setup
-
-        detail = _refusal_from_server(exc)
-        if detail is None or detail.get("team_log_code") != "org_recovery_superseded":
-            return False
-        before = len(self.pending_team_changes())
-        withhold_superseded_setup(self._db)
-        self._org_recovery_superseded = True
-        return len(self.pending_team_changes()) < before
-
-    def adopt_logged_org_recovery(self) -> None:
-        """Admin: keep a local KEK wrap of a recovery set up on another client.
-
-        Review 8595ec1 #4 (capability run 314): a recovery set up on the web
-        lived only in the server's blob, so a server restored from before it
-        lost the KEK wrap and the shares opened nothing. When the log names a
-        recovery key of this admin that this vault does not hold and the
-        server's blob is of that key, the KEK is wrapped here too (to the
-        X25519 form of the Ed25519 recovery key): 'sezam org-recovery' then
-        works with those shares and puts the blob back. Only a key the log
-        names (signed by this admin) is taken, never one the server reports.
-        """
-        from nacl.public import SealedBox
-        from nacl.signing import VerifyKey
-
-        state = self.team_state()
-        if state is None or self._dek_mgr is None or not teamlog.is_admin(state, self._user_id):
-            return
-        logged = teamlog.recovery_key(state, self._user_id)
-        if logged is None or logged == self._db.get_meta("org_recovery_signing_pk"):
-            return
-        if any(kind == "org.recovery" for kind, _ in self.pending_team_changes()):
-            return  # a setup here waits to replace it
-        from . import pending_states
-
-        if pending_states.org_recovery_registration(self._db) is not None:
-            return  # so does one the server has yet to take (anchored after it)
-        try:
-            status = self._request("GET", "/api/org-recovery/status") or {}
-        except RuntimeError as exc:
-            logger.warning("Org recovery status not known: %s", exc)
-            return
-        if (
-            not status.get("configured") or status.get("stale")
-            or status.get("created_by") != self._user_id
-            or status.get("recovery_signing_pk") != logged
-        ):
-            return
-        recovery_pk = VerifyKey(bytes.fromhex(logged)).to_curve25519_public_key()
-        wrapped = SealedBox(recovery_pk).encrypt(bytes(self._dek_mgr._kek))
-        with self._db.transaction(immediate=True):
-            self._db.set_meta("org_recovery_pk", bytes(recovery_pk).hex())
-            self._db.set_meta("org_recovery_signing_pk", logged)
-            self._db.set_meta("org_recovery_wrapped_kek", wrapped.hex())
-            self._db.set_meta("org_recovery_stale", "0")
-            self._db.set_meta("org_recovery_threshold", str(int(status.get("threshold") or 0)))
-            self._db.set_meta("org_recovery_shares", str(int(status.get("total_shares") or 0)))
-            logged_wrap = teamlog.recovery_wrap(state, self._user_id)
-            if logged_wrap is not None:
-                self._db.set_meta_json(SERVER_WRAP_META, {**logged_wrap, "recovery_signing_pk": logged})
-            # A setup of this vault the server never took is replaced too.
-            pending_states.clear_org_recovery_registration(self._db)
-            pending_states.clear_org_recovery_rewrap(self._db)
-
-    def anchor_org_recovery(self, *, replace: bool = False) -> None:
-        """Admin: queue an org.recovery record naming this vault's recovery key.
-
-        Review 8595ec1 #4: a server restored from before the registration no
-        longer knew the key, and a lone admin's reset after a forgotten
-        password was refused for good. The log the devices put back names it.
-        Only a key set up here is named, never one a server reports. A push
-        names it only while the log names none for this admin: a newer key
-        set up on another client (web) stays; ``replace`` is for a setup here.
-
-        Capability run 316: the server-format KEK wrap of that key goes with
-        it (org.recovery.wrap), so a restored server serves the shares' blob
-        to any client; a newer wrap in the log (a later recovery) stays.
-        """
-        pk = self._db.get_meta("org_recovery_signing_pk")
-        state = self.team_state()
-        if not pk or state is None or not teamlog.is_admin(state, self._user_id):
-            return
-        from . import pending_states
-
-        if pending_states.org_recovery_registration(self._db) is not None:
-            return  # the server refuses a key its blob does not hold yet (R13-10)
-        from .org_recovery_server import WITHHELD_META
-
-        if self._db.get_meta(WITHHELD_META) == pk:
-            return  # reported replaced: kept here, never named again (INV-3)
-        logged = teamlog.recovery_key(state, self._user_id)
-        replaces = self._db.get_meta_json("org_recovery_replaces") or {}
-        # Registered later (offline setup): it still replaces the key it was set up over.
-        meant = replaces.get("recovery_signing_pk") == pk and replaces.get("expected_signing_pk") == logged
-        if logged is not None and logged != pk and not (replace or meant):
-            return
-        changes = [] if logged == pk else [["org.recovery", {"recovery_pk": pk}]]
-        wrap = dict(self._db.get_meta_json(SERVER_WRAP_META) or {})
-        if wrap.pop("recovery_signing_pk", None) == pk:
-            current = None if changes else teamlog.recovery_wrap(state, self._user_id)
-            if current is None or (current != wrap and wrap["key_epoch"] > current["key_epoch"]):
-                changes.append(["org.recovery.wrap", wrap])
-        waiting = self.pending_team_changes() + [item.get("change") for item in self.set_aside_team_changes()]
-        changes = [change for change in changes if change not in waiting]
-        if not changes:
-            return
-        try:
-            self.queue_team_changes(changes)
-        except teamlog.TeamLogError as exc:
-            logger.warning("The team log does not take this vault's org recovery key: %s", exc)
 
     def pending_team_grants(self) -> dict[str, list]:
         return dict(outbox.items(self._db, outbox.TEAM_GRANT))
@@ -950,6 +873,23 @@ class TeamLogMixin:
             return []  # it goes after the key change landed
         refused = []
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
+        # Manual stateful-deep 46855934415 (R19, TeamLogMachine@55): a grant on
+        # a key the log already replaced (this device's copy of the folder
+        # still on it, a conflict waiting), or on a new key of this device's
+        # re-key the server has not taken, was refused ('team log gives this
+        # account no access to the key') and dropped: the member lost the
+        # folder. It waits: once the folder is on the current key here it goes
+        # there (_grant_again_on_successors), a dropped batch seals it again on
+        # the folder's key.
+        team = self.team_state()
+        batch_keys = set((pending_states.rekey_batch(self._db).get("dek_map") or {}).values())
+
+        def waits(dek_id: str) -> bool:
+            logged = team.dek_index.get(dek_id) if team is not None else None
+            if logged is None:
+                return dek_id in batch_keys
+            keys = team.folders.get(logged[0]) or []
+            return bool(keys) and keys[-1][0] != dek_id
         for envelope_id, changes in sorted(grants.items()):
             row = self._db.fetchone(
                 "SELECT ae.id, ae.dek_id, ae.user_id, ae.access_level, ae.encrypted_dek, "
@@ -959,6 +899,8 @@ class TeamLogMixin:
             )
             if row is None:
                 self.drop_team_grant(envelope_id)
+                continue
+            if waits(row["dek_id"]):
                 continue
             try:
                 if not row["unsent"] and not self.team_log_records(changes):
@@ -1022,113 +964,7 @@ class TeamLogMixin:
         if result.get("rollback_warning"):
             raise RuntimeError(result["rollback_warning"])  # nothing was handed over
 
-    def log_pre_log_grants(self) -> list[dict]:
-        """A grant sealed before this device knew the team log goes into it.
-
-        Stateful run on 4ee7d65: device B shared a folder while it held no
-        copy of the log A had just founded, so the grant took the path
-        without a log; its push failed ("goes with the next push"). With a
-        log the server takes another account's envelope only with an
-        access.set, so the queued envelope was refused on every push of B
-        for good. It now becomes a team grant, as founding the log would have
-        made it on this device: the folder's key (and those below) and the
-        access.set, sent with it in one atomic request; so does one a server
-        without its log already took alone (R16-N16, marked until the log is
-        here). When the log does not allow that (not an admin here, the member
-        is not in the log or has another key now, the key is no current one)
-        a queued envelope is withdrawn, as a refused grant is, and returned
-        for the push's conflicts; so is a sent one, which stays, noted for its
-        folder's re-key (note_leaked_grant, R16-N19): only a re-key takes it back.
-
-        Only envelopes grant_member sealed on its path without a log are such
-        grants (PRE_LOG_GRANTS_META, written with the envelope). Taking every
-        queued envelope on a key the log does not know for one logged what the
-        log's rules refuse: an identity rotation's re-sealed envelope (saved
-        seed on 005074b; held back from its own atomic batch, every push
-        failed with "Atomic re-key batch is missing") and an envelope sealed
-        without an access.set while the log was known (R13-10; it went into
-        the log instead of being refused).
-        """
-        from nacl.exceptions import CryptoError
-
-        from ..crypto.envelope_crypto import open_envelope
-
-        marked = set(self._db.get_meta_json(PRE_LOG_GRANTS_META) or [])
-        if not marked:
-            return []
-        me = self._db.get_meta("user_id")
-        queued = [
-            row for row in self._db.fetchall(
-                "SELECT ae.id, ae.dek_id, ae.user_id, ae.access_level, ae.encrypted_dek, n.id AS folder, "
-                f"{outbox.pending(outbox.ENVELOPE, 'ae.id')} AS unsent "
-                "FROM access_envelopes ae LEFT JOIN nodes n ON n.dek_id = ae.dek_id AND n.is_deleted = 0 "
-                "AND EXISTS (SELECT 1 FROM deks d WHERE d.id = ae.dek_id AND d.node_id = n.id) "
-                "WHERE ae.user_id <> ? AND ae.created_by = ? ORDER BY ae.id",
-                (me, me),
-            )
-            if row["id"] in marked
-        ]
-        if len(queued) != len(marked):
-            self._db.set_meta_json(PRE_LOG_GRANTS_META, [row["id"] for row in queued])  # gone
-        try:
-            state = self.team_state()
-        except Exception:  # noqa: BLE001 - a failed log check holds back team changes only (#436 rule 1)
-            return []
-        if state is None or self._keypair is None:
-            return []
-        grants = self.pending_team_grants()
-        rows = [row for row in queued if row["id"] not in grants]
-        projected = projected_team_state(self._db, me) if rows else None
-        withdrawn = []
-        for row in rows:
-            known = row["dek_id"] in projected.dek_index
-            if known and (row["unsent"] or projected.access.get(row["folder"], {}).get(row["user_id"])):
-                continue  # a key the log knows: the log's rules decide it as any envelope
-            member = projected.members.get(row["user_id"])
-            reason = None
-            if row["folder"] is None:
-                reason = "its folder is gone"
-            elif not teamlog.is_admin(projected, me) or not self.team_log_trusted(state):
-                reason = "only a trusted team log's admin shares a folder"
-            elif member is None or not member.active:
-                reason = "the member is not in the team log"
-            elif known and projected.dek_index[row["dek_id"]] != (
-                    row["folder"], len(projected.folders.get(row["folder"], [])) - 1):
-                reason = "its key is no longer the folder's current key in the team log"
-            else:
-                try:
-                    opened = open_envelope(bytes(row["encrypted_dek"]), self._keypair.to_nacl_private_key().encode(),
-                                           bytes.fromhex(member.encryption_pk))
-                    opened[:] = b"\x00" * len(opened)
-                except CryptoError:
-                    reason = "it is sealed for a key the team log no longer names for the member"
-            if reason is None:
-                changes = [] if known else [
-                    ("folder.key", {"folder": row["folder"], "dek_id": row["dek_id"], "prev_dek_id": None})]
-                changes.extend(("folder.key", {"folder": folder, "dek_id": dek_id, "prev_dek_id": None})
-                               for folder, dek_id in unlogged_folder_keys(self._db, projected.dek_index, row["folder"])
-                               if folder != row["folder"])
-                changes.append(("access.set", {"folder": row["folder"], "user_id": row["user_id"],
-                                               "level": row["access_level"]}))
-                try:
-                    self.queue_team_grant(row["id"], changes)
-                    projected = projected_team_state(self._db, me)
-                    continue
-                except teamlog.TeamLogError as exc:
-                    reason = f"the team log refuses it: {exc}"
-            logger.error("A grant made before the team log was withdrawn (%s): %s", reason, row["id"])
-            with self._db.transaction():
-                if row["unsent"]:
-                    self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (row["id"],))
-                    outbox.sent(self._db, outbox.ENVELOPE, row["id"])
-                else:  # the server took it (R16-N19): only the folder's re-key takes it back
-                    pending_states.note_leaked_grant(self._db, row["dek_id"], row["user_id"])
-            self._push_cache.pop(row["id"], None)
-            withdrawn.append({"id": row["id"], "user_id": row["user_id"], "folder": row["folder"], "error": "A share "
-                              f"made before this device had the team log was withdrawn: {reason}; share the folder again"})
-        self._db.set_meta_json(PRE_LOG_GRANTS_META, [])  # each is now a team grant, the log's, or withdrawn
-        return withdrawn
-
+    @oplock.held  # R17-L: 'team-log status', 'confirm-founder', 'forget-pin'
     def _refresh_team_log(self) -> None:
         if not self._token:
             self.authenticate()
@@ -1297,3 +1133,20 @@ class TeamLogMixin:
             "signing_pk": bytes(self._keypair.signing_pk).hex(),
             "encryption_pk": bytes(self._keypair.encryption_pk).hex(),
         })])
+
+
+def _tip(state: Optional[teamlog.TeamState]) -> Optional[dict]:
+    if state is None:
+        return None
+    return {"seq": state.head_seq, "hash": state.head_hash, "genesis_hash": state.genesis_hash}
+
+
+def _raise_refused(answer: dict) -> None:
+    """A core follow answer that refuses the server's log, as TeamLogMismatch."""
+    refused = answer.get("refused")
+    if refused is None:
+        return
+    detail = refused["detail"]
+    if refused["cause"] == "left_earlier_log":
+        detail += " ('sezam team-log init' on the admin's device)"
+    raise TeamLogMismatch(f"The server's team log {detail}.", refused["cause"])

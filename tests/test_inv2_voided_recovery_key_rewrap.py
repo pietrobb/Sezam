@@ -40,13 +40,12 @@ def _signed(key: SigningKey, user_id: str, wrapped: bytes) -> dict:
 
 
 def _status(client) -> dict:
-    return client._request("GET", "/api/org-recovery/status")
+    return client._request("GET", "/api/org-recovery/status", auth=True)
 
 
 def test_a_voided_recovery_key_does_not_put_its_blob_back(team):  # noqa: F811
     url, db, admin, admin_client, bob_id, folders = team
     admin_id = admin.db.get_meta("user_id")
-    team_migration.found_team_log(admin, admin_client, confirm_fingerprint=lambda _u, _fp: True)
     old = SigningKey.generate()
     admin_client.store_org_recovery(_body(old, os.urandom(72)), admin.current_auth_proof(PASSWORD))
     admin.db.set_meta("org_recovery_signing_pk", bytes(old.verify_key).hex())

@@ -7,9 +7,16 @@ envelopes on the new key only to the members it knew of, so Carol held only
 the retired key: on every device she lost the folder. A pull now seals this
 account's grant under a retired folder key again on the folder's current key,
 for a member not removed on the server.
+
+Since S6 the phone pulls the log before a grant and sees the member.remove:
+it refuses to seal under the old key ("Sync first"), its push re-keys the
+folder itself (no device waits for the laptop) and the grant then goes on
+the new key. The laptop's batch is superseded and settles.
 """
 
 from __future__ import annotations
+
+import pytest
 
 from sezam.vault import pending_states
 from sezam import cli
@@ -26,7 +33,7 @@ def _invite_carol(url, admin_client, tmp_path, monkeypatch) -> str:
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     carol = _vault(tmp_path / "carol", "carol")
     cli._server_register_and_upload(
-        url, carol, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, carol, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     carol_id = carol.db.get_meta("user_id")
     carol.lock()
@@ -57,8 +64,11 @@ def test_grant_under_a_key_a_pending_rekey_replaces_reaches_the_new_key(
         undo()
     assert _status(db, bob_id) == "revoked"
     assert (pending_states.rekey_batch(laptop.db) or None)
+    with pytest.raises(RuntimeError, match="waits for the re-key"):
+        revocation.grant_member(phone, phone_client, carol_id, folder, confirm_fingerprint=lambda _fp: True)
+    assert not _bob_envelopes_live(db, carol_id)
+    assert revocation.push_with_queued_revocations(phone, phone_client)["rekeyed"] == {bob_id: 1}
     revocation.grant_member(phone, phone_client, carol_id, folder, confirm_fingerprint=lambda _fp: True)
-    assert _bob_envelopes_live(db, carol_id)
 
     for _ in range(3):
         revocation.push_with_queued_revocations(laptop, laptop_client)

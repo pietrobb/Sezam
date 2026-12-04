@@ -7,7 +7,7 @@ The page's rollback checkpoint was sealed with the old KEK: the sign-in with
 the new password set it aside as unreadable and dropped it, so the full pull
 had nothing to compare with. The restored server's state was taken without
 the question SM71 asks, and the item the page had saved was gone without a
-word. Sealed then with a key from the account's signing key, it was still
+word (since RC1 #528 rule b it is still gone, but after the question). Sealed then with a key from the account's signing key, it was still
 dropped by an identity rotation elsewhere (SM90). It is now sealed with a
 random key of this browser, which no key change of the account touches.
 """
@@ -71,7 +71,10 @@ def test_web_notices_a_restore_after_a_password_change_elsewhere(server, tmp_pat
         accepted = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True)
         assert accepted["error"] is None, accepted
         assert any("rollback_confirm" in c for c in accepted["confirms"]), accepted
+        # RC1 #528 rule (b): asked first, then the restored server's state wins;
+        # what only this page sent is not queued again.
         assert _names(accepted["view"]) == {"db01"}
+        assert not accepted["view"]["dirty"], accepted["view"]
     finally:
         tab.kill()
     laptop.lock()

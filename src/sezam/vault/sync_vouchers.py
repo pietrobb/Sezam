@@ -6,8 +6,8 @@ server's ``retired_seq`` and each object's ``commit_seq``: a server holding a
 leaked retired key signed any object with it and served both numbers to a
 device that had not pinned a bound (a new device, a full resync).
 
-Now a retired key's signature counts only for an (id, version, payload_hash)
-named by a voucher list (src/sezam/key_vouchers.py) signed by the current key
+Now a retired key's signature counts only for an (id, version, digest of the
+signed message, its signer and key: R17-N1) named by a voucher list (src/sezam/key_vouchers.py) signed by the current key
 of the signer's account, of this device's own account, or of a current admin
 of the verified team log, or held by this device itself. The identity rotation
 of this device carries the lists, signed by the new key, of every live object
@@ -35,7 +35,10 @@ from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
 from .. import key_vouchers, teamlog
-from .sync_common import server_error
+from .personal_root import dek_parent_ref, personal_root_ids
+from .sync_common import (
+    DETACHED_DEKS_META, KEY_VOUCHERS_FULL, keep_own_identity_archives, server_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,18 +76,57 @@ def legacy_entries(held, own_listed) -> list:
     return sorted(set(held) - set(own_listed))
 
 
-def voucher_entry(obj: dict) -> Optional[key_vouchers.Entry]:
-    """(id, version, payload_hash) of a served object, or None when malformed."""
-    obj_id, version, payload_hash = obj.get("id"), obj.get("version", 1), obj.get("payload_hash")
-    if not isinstance(obj_id, str) or not isinstance(payload_hash, str):
-        return None
-    if isinstance(version, bool) or not isinstance(version, int):
-        return None
-    return (obj_id, version, payload_hash.lower())
+def _local_key(obj: dict) -> tuple:
+    """The signed fields of a served copy, as VoucherMixin._held_locally keeps them."""
+    return (
+        obj.get("object_type"), obj.get("parent_ref"), obj.get("target_user_id"),
+        int(bool(obj.get("is_deleted"))), obj.get("version", 1), str(obj.get("payload_hash", "")).lower(),
+    )
 
 
 class VoucherMixin:
     """Mixed into SyncClient."""
+
+    def _hold_signed(self, obj: dict, signer_id: str, signing_pk: bytes) -> None:
+        """R17-N1: the voucher entry of a server copy this device verified
+        (pull) or the server took from it (push). In the caller's transaction."""
+        entry = key_vouchers.object_entry(obj, signer_id, signing_pk)
+        if entry is None:
+            return
+        payload_hash = str(obj["payload_hash"]).lower()
+        # An envelope's withdrawal keeps the live version it withdrew: a server
+        # restored from before it serves that version again, and this device's
+        # identity rotation has to vouch for it (_held_entries names both).
+        if not (obj.get("object_type") == "envelope" and obj.get("is_deleted")):
+            self._db.execute(
+                "DELETE FROM held_signed WHERE object_id = ? AND (version <> ? OR payload_hash <> ?)",
+                (entry[0], entry[1], payload_hash),
+            )
+        self._db.execute(
+            "INSERT OR IGNORE INTO held_signed (object_id, version, payload_hash, digest, retired) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (entry[0], entry[1], payload_hash, entry[2], int(self._is_retired(signer_id, signing_pk))),
+        )
+
+    def _hold_verified(self) -> None:
+        """Keep the entries of what the last verification passed took."""
+        verified, self._verified_entries = self._verified_entries, {}
+        for obj, signer_id, signing_pk in verified.values():
+            self._hold_signed(obj, signer_id, signing_pk)
+
+    def _held_digests(self, obj_id: str, version: int) -> frozenset:
+        """The entry digests of the held server copy at ``version`` (none if not held)."""
+        self._held()
+        return self._held_index.get((obj_id, version), frozenset())
+
+    def _held(self) -> frozenset:
+        if self._held_cache is None:
+            self._held_cache = frozenset(self._held_entries())
+            index: dict = {}
+            for obj_id, version, digest in self._held_cache:
+                index.setdefault((obj_id, version), set()).add(digest)
+            self._held_index = {key: frozenset(value) for key, value in index.items()}
+        return self._held_cache
 
     def _remember_retired_keys(self, user_id: str, response: dict) -> None:
         """The account's retired keys, and its current key whose lists count.
@@ -99,6 +141,9 @@ class VoucherMixin:
             if isinstance(archive, dict) and isinstance(archive.get("signing_pk"), str):
                 retired.add(bytes.fromhex(archive["signing_pk"]))
         self._retired_keys[user_id] = frozenset(retired)
+        if user_id == self._user_id and isinstance(archives, list):
+            # A rotation another device made: a reseed from here sends it back.
+            keep_own_identity_archives(self._db, archives)
         self._voucher_keys[user_id] = bytes.fromhex(response["signing_pk"])
         self._vouched_cache.clear()
         seen = set(self._db.get_meta_json(RETIRED_SEEN_META) or [])
@@ -116,12 +161,22 @@ class VoucherMixin:
         cached = self._lists_cache.get((poster_id, key))
         if cached is not None:
             return cached
+        lists, after = [], ""
         try:
-            response = self._request("GET", f"/api/users/{poster_id}/key-vouchers", auth=True) or {}
+            # R17-N10: the server pages the lists; "next" is "" after the last page.
+            for _ in range(key_vouchers.MAX_PAGES):
+                query = f"?after={after}" if after else ""
+                response = self._request(
+                    "GET", f"/api/users/{poster_id}/key-vouchers{query}", auth=True
+                ) or {}
+                lists.extend(response.get("lists") or [])
+                after = response.get("next") or ""
+                if not after:
+                    break
         except RuntimeError as exc:  # a server from before #443: no list
             logger.warning("No key vouchers of %s: %s", poster_id, exc)
-            response = {}
-        cached = key_vouchers.vouched(poster_id, key, response.get("lists"))
+            lists = []
+        cached = key_vouchers.vouched(poster_id, key, lists)
         self._lists_cache[(poster_id, key)] = cached
         return cached
 
@@ -134,26 +189,66 @@ class VoucherMixin:
             return cached
         out = set(self._lists_of(user_id, self._voucher_keys.get(user_id)))
         out |= self._lists_of(self._user_id, bytes(self._keypair.signing_pk))
+        # Review c02cc47 R17-L: admins only of a log this device trusts (§7):
+        # an unconfirmed founder's log names whatever admins the server chose.
         state = self.team_state()
+        if state is not None and not self.team_log_trusted(state):
+            state = None
         for admin_id, member in (state.members.items() if state is not None else ()):
             if member.active and member.signing_pk and teamlog.is_admin(state, admin_id):
                 out |= self._lists_of(admin_id, bytes.fromhex(member.signing_pk))
-        if self._held_cache is None:
-            self._held_cache = frozenset(self._held_entries())
-        out |= self._held_cache
+        out |= self._held()
         cached = frozenset(out)
         self._vouched_cache[user_id] = cached
         return cached
 
     def _reset_vouchers(self) -> None:
         """Before a pull or full resync: lists and held versions are read again."""
-        self._lists_cache.clear()
-        self._vouched_cache.clear()
-        self._held_cache = None
-        self._unvouched.clear()
+        self._lists_cache: dict[tuple[str, bytes], frozenset] = {}
+        self._vouched_cache: dict[str, frozenset] = {}
+        self._held_cache: Optional[frozenset] = None
+        # Objects a retired key signed that no list names: id -> signer.
+        self._unvouched: dict[str, str] = {}
+        # R17-N1: of those, the ones whose held copy has other signed fields.
+        self._equivocated: set[str] = set()
+        # What verified since the last pull or resync, kept in held_signed
+        # once applied: id -> (object, signer, key).
+        self._verified_entries: dict[str, tuple[dict, str, bytes]] = {}
+
+    def _unless_retired_signed(self, folders: list[str]) -> list[str]:
+        """R17-N1: the folders to fold (fold_unlogged_folder_keys), without any
+        whose held copy, or a held copy below it, came signed by a retired key.
+
+        A leaked key that "moved" a private folder under a team folder would
+        otherwise have had its content resealed to the team. What its key seals
+        stays refused there, and named.
+        """
+        tainted: set[str] = set()  # those folders and every folder above them
+        for row in self._db.fetchall(
+            "SELECT h.object_id FROM held_signed h JOIN nodes n "
+            "ON n.id = h.object_id AND n.version = h.version WHERE h.retired = 1"
+        ):
+            node = row["object_id"]
+            while node is not None and node not in tainted:
+                tainted.add(node)
+                up = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (node,))
+                node = up["parent_id"] if up is not None else None
+        for folder in folders:
+            if folder in tainted:
+                logger.warning(
+                    "Folder %s below a team folder came signed by a retired key: "
+                    "not resealed to its parent's key", folder,
+                )
+        return [folder for folder in folders if folder not in tainted]
 
     def _rejected(self, obj: dict, generic: str = "invalid or unverifiable signature") -> str:
         """Why a pulled object did not verify, for the error."""
+        if obj.get("id") in self._equivocated:
+            return (
+                f"{generic}: equivocation - the server serves version {obj.get('version')} "
+                "signed by a retired key with other signed fields than the copy this "
+                "device holds"
+            )
         signer = self._unvouched.get(obj.get("id"))
         if signer is None:
             return generic
@@ -212,16 +307,54 @@ class VoucherMixin:
             raise RuntimeError("The key this device's identity rotation retires is not known yet")
         vouched = self._vouched(self._user_id)
         retired = self._retired_keys.get(self._user_id, frozenset())
+        # What this device holds now: the push since the last pull changed it
+        # (an envelope withdrawn, a copy the server took).
+        self._held_cache = None
+        local = self._held_locally()
         entries = []
         for obj in self._signed_objects():
-            entry = voucher_entry(obj)
-            if entry is None:
-                continue
-            if self._signed_by(obj, old) or (
-                entry in vouched and any(self._signed_by(obj, pk) for pk in retired)
-            ):
-                entries.append(entry)
+            # R17-N1: an entry names the message the key signed, and only a
+            # version this device holds is carried forward: not what the
+            # server lists (a version forged before the rotation went on
+            # under the new key), nor one the held copy contradicts.
+            for pk in (old, *retired):
+                entry = key_vouchers.object_entry(obj, self._user_id, pk)
+                if entry is None or not self._signed_by(obj, pk):
+                    continue
+                held = self._held_digests(entry[0], entry[1])
+                if held and entry[2] not in held:
+                    continue
+                if entry in vouched or (pk == old and (held or local.get(obj["id"]) == _local_key(obj))):
+                    entries.append(entry)
+                    break
         return self._signed_lists(entries)
+
+    def _held_locally(self) -> dict[str, tuple]:
+        """A copy held from before held_signed, as _local_key reads a served
+        one: every signed field (capability review 677: version, payload and
+        a folder's or entry's parent alone let a re-signed DEK, tombstone or
+        retyped object of a held version through)."""
+        types = {
+            row["id"]: row["t"] for row in self._db.fetchall(
+                "SELECT id, 'node' AS t FROM nodes UNION ALL SELECT id, 'entry' FROM entries "
+                "UNION ALL SELECT id, 'dek' FROM deks UNION ALL SELECT id, 'dek_archive' FROM dek_archive "
+                "UNION ALL SELECT id, 'envelope' FROM access_envelopes UNION ALL SELECT id, 'audit' FROM audit_log"
+            )
+        }
+        targets = {row["id"]: row["user_id"] for row in self._db.fetchall("SELECT id, user_id FROM access_envelopes")}
+        detached = self._db.get_meta_json(DETACHED_DEKS_META) or {}
+        roots = set(personal_root_ids(self._db, self._dek_mgr))
+        dek_parents = {
+            row["id"]: dek_parent_ref(self._db, row, detached, roots)
+            for row in self._db.fetchall("SELECT id, node_id, scope FROM deks")
+        }
+        return {
+            obj_id: (
+                types.get(obj_id), dek_parents.get(obj_id, parent), targets.get(obj_id),
+                int(bool(is_deleted)), version, hashlib.sha256(payload).hexdigest(),
+            )
+            for obj_id, version, payload, parent, is_deleted in self._local_objects()
+        }
 
     def _voucher_fingerprint(self) -> str:
         """This account's key, every member's key in the verified team log and
@@ -229,6 +362,8 @@ class VoucherMixin:
         state = self.team_state()
         keys = sorted(f"{uid}:{m.signing_pk}" for uid, m in state.members.items()) if state else []
         keys += self._db.get_meta_json(RETIRED_SEEN_META) or []
+        # The list format is part of it: a v1 list (payload hashes) counts for nothing.
+        keys.append(key_vouchers.DOMAIN.hex())
         return hashlib.sha256("\n".join([self._keypair.signing_pk.hex(), *keys]).encode()).hexdigest()
 
     def _post_legacy_vouchers(self) -> None:
@@ -243,20 +378,24 @@ class VoucherMixin:
         if checked == fingerprint or pending:
             return
         self._get_signing_pks(self._user_id)
-        if self._held_cache is None:
-            self._held_cache = frozenset(self._held_entries())
+        held = self._held()
         server_own = self._voucher_keys.get(self._user_id)
         if not legacy_post_allowed(
             fingerprint=fingerprint, checked=checked, pending_identity=pending,
             own_key=own_key.hex(), server_own_key=server_own.hex() if server_own else None,
-            held_count=len(self._held_cache),
+            held_count=len(held),
         ):
             return  # a new device: what it would vouch for, it has not seen yet
         try:
-            new = legacy_entries(self._held_cache, self._lists_of(self._user_id, own_key))
+            new = legacy_entries(held, self._lists_of(self._user_id, own_key))
             for voucher_list in self._signed_lists(new):
                 self._request("POST", "/api/users/me/key-vouchers", voucher_list, auth=True)
         except RuntimeError as exc:
+            if server_error(exc, 413, KEY_VOUCHERS_FULL):
+                # R17-N10: the key holds as many lists as the server keeps; what
+                # this device holds it vouches for itself (_held).
+                logger.warning("Key vouchers not posted: %s", exc)
+                return
             if not server_error(exc, 404):
                 raise
             logger.warning("Key vouchers not posted: a server from before #443")

@@ -29,10 +29,11 @@ def test_web_org_recovery_with_a_colleague_on_the_server(server, tmp_path, monke
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(tmp_path / "bob", "bob")
     cli._server_register_and_upload(
-        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"]
+        url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
     bob_id = bob.db.get_meta("user_id")
     admin_client.approve_user(bob_id)
+    _client(bob, url).pull()  # S6: the pinned log first
     bob.create_entry(bob.create_node("Mine"), "home", [{"key": "password", "value": "b", "sensitive": True}])
     assert _client(bob, url).push()["accepted"]
     bob.lock()

@@ -37,7 +37,10 @@ def _confirming(call, client):
 
     for _ in range(4):
         try:
-            return call()
+            result = call()
+            if not (isinstance(result, dict) and result.get("key_changes")):
+                return result
+            raise result["key_changes"][0]  # R18-M8: a pull names it, the CLI asks
         except TofuKeyChangeError as change:
             client.confirm_tofu_key_change(change, change.new_fingerprint)
     raise AssertionError("kept asking to confirm keys")

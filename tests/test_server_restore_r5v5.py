@@ -5,13 +5,14 @@ past the old checkpoint, delta pulls skipped what the server committed again
 under sequence numbers the laptop had already passed (pull failed on "Audit
 DAG ... missing parent(s)" with no hint), and the full resync kept nothing:
 an entry the server lost lived on only in a snapshot. The laptop now keeps
-asking for a full resync after a rollback, and a full resync keeps (and sends
-again) what the server confirmed above its GC floor and no longer has.
+asking for a full resync after a rollback. RC1 #528 rule (b): the full resync
+takes the server's state; what the server lost is in the copy saved first.
 """
 
 from __future__ import annotations
 
 import copy
+import sqlite3
 
 import pytest
 
@@ -72,13 +73,15 @@ def test_after_a_rollback_the_pull_keeps_asking_for_a_full_resync(server, tmp_pa
         client.pull()
 
     result = client.full_resync(confirmed=True)
-    assert result["kept_local"] >= 1
+    assert result["saved_to"]
+    assert _entry_value(laptop, "Servers", "db02", "password") is None  # rule (b)
     assert client.push()["conflicts"] == []
     assert client.pull().get("rollback_warning") is None
     laptop.lock()
 
 
-def test_full_resync_keeps_what_the_restored_server_lost(server, tmp_path):  # noqa: F811
+def test_full_resync_takes_the_restored_servers_state(server, tmp_path):  # noqa: F811
+    """RC1 #528 rule (b): what the server lost stays only in the saved copy."""
     url, db = server
     laptop, _folder, backup = _setup(url, db, tmp_path)
     _restore(db, backup)
@@ -87,13 +90,16 @@ def test_full_resync_keeps_what_the_restored_server_lost(server, tmp_path):  # n
 
     client = _client(laptop, url)
     result = client.full_resync(confirmed=True)
-    assert result["kept_local"] == 1
-    assert _entry_value(laptop, "Servers", "db02", "password") == "new"
-    assert client.push()["conflicts"] == []
+    assert _entry_value(laptop, "Servers", "db02", "password") is None
+    assert client.push()["accepted"] == []
     laptop.lock()
+
+    saved = sqlite3.connect(result["saved_to"])
+    assert saved.execute("SELECT count(*) FROM entries").fetchone()[0] >= 2  # db01 and db02
+    saved.close()
 
     tablet = _vault(tmp_path / "tablet", "admin")
     cli._server_connect_flow(url, tablet, PASSWORD)
-    assert _entry_value(tablet, "Servers", "db02", "password") == "new"
+    assert _entry_value(tablet, "Servers", "db02", "password") is None
     assert _entry_value(tablet, "Servers", "db01", "password") == "old"
     tablet.lock()

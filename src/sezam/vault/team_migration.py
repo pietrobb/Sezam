@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from .. import teamlog
 from ..models import new_ulid
 from . import oplock
-from .sync_common import CONFIRMED_MEMBER_KEYS_META, vouched_access_level
+from .sync_common import CONFIRMED_MEMBER_KEYS_META, confirm_member_keys, vouched_access_level
 from .team_log_local import unlogged_folder_keys
 
 if TYPE_CHECKING:
@@ -55,6 +55,57 @@ class MigrationResult:
     # Envelopes on a key that is not a founded folder's current own key.
     not_founded: list[str] = field(default_factory=list)
     hidden: list[HiddenItem] = field(default_factory=list)
+
+
+def same_fingerprint(given: str, actual: str) -> bool:
+    return "".join(c for c in given.lower() if c in "0123456789abcdef") == actual.lower()
+
+
+def founder_fingerprints(client: SyncClient) -> tuple[str, list[str]]:
+    """The founder and the fingerprints linked to them by verified, two-key rotations."""
+    from ..crypto.keys import compute_fingerprint
+    from .team_log_local import founder_key_lineage
+
+    founder_id, keys = founder_key_lineage(client._db)
+    return founder_id, sorted(compute_fingerprint(bytes.fromhex(spk), bytes.fromhex(epk)) for spk, epk in keys)
+
+
+def confirm_founder(vault: Vault, client: SyncClient, fingerprint: str) -> None:
+    """Trust the log once its founder's fingerprint matches the one their
+    device shows ('sezam team-log confirm-founder'; the GUI's Confirm Founder)."""
+    client._refresh_team_log()
+    if client.team_state() is None:
+        raise RuntimeError("This organisation has no team log yet.")
+    founder_id, fingerprints = founder_fingerprints(client)
+    actual = next((fp for fp in fingerprints if same_fingerprint(fingerprint, fp)), None)
+    if actual is None:
+        raise ValueError("The fingerprint is not linked to the founder's genesis identity. Nothing was confirmed.")
+    confirm_member_keys(vault.db, {founder_id: actual})
+
+
+def plan_lines(vault: Vault, plan: MigrationResult) -> list[str]:
+    """What founding the log will sign, as the CLI and the GUI show it before
+    asking (R18-M2: the GUI could not found the log at all)."""
+    lines = ["The team log will sign exactly this:", f"  admin: {vault.db.get_meta('user_id')} (you)"]
+    lines += [f"  member: {user_id}" for user_id in plan.members]
+    for folder in plan.folders:
+        try:
+            name = vault.read_node(folder)["name"]
+        except (KeyError, ValueError):
+            name = folder
+        levels = plan.access.get(folder, {})
+        granted = ", ".join(f"{uid}={lvl}" for uid, lvl in sorted(levels.items())) or "nobody but you"
+        lines.append(f"  folder {name} ({folder}): {granted}")
+    lines += [f"  not added (key not confirmed): {user_id}" for user_id in plan.unconfirmed]
+    if plan.hidden:
+        why = {"read": "only read access", "unconfirmed": "key not confirmed", "no access": "no access from you"}
+        lines.append(f"WARNING: {len(plan.hidden)} item(s) written before the log would be hidden "
+                     "on every device (their author gets no write access there):")
+        lines += [f"  {h.kind} {h.item} by {h.author} in {h.folder}: {why[h.reason]}" for h in plan.hidden]
+        lines.append("  They show again once the author has write access there "
+                     "('sezam grant-access USER_ID FOLDER --write', after founding) or, for an "
+                     "unconfirmed key, after confirming it (--fingerprint USER_ID=FINGERPRINT).")
+    return lines
 
 
 def _pull_current(client: SyncClient) -> None:
@@ -107,6 +158,7 @@ def plan_team_log(
     })]
 
     confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
+    newly_confirmed: dict[str, str] = {}
     members: set[str] = set()
     for user in sorted(client.list_users(), key=lambda u: u.get("id", "")):
         user_id = user.get("id")
@@ -117,13 +169,13 @@ def plan_team_log(
             if confirm_fingerprint is None or not confirm_fingerprint(user_id, fingerprint):
                 result.unconfirmed.append(user_id)
                 continue
-            confirmed[user_id] = fingerprint
+            newly_confirmed[user_id] = fingerprint
         changes.append(("member.add", {
             "user_id": user_id, "signing_pk": signing_pk, "encryption_pk": encryption_pk, "role": "member",
         }))
         members.add(user_id)
         result.members.append(user_id)
-    vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+    confirm_member_keys(vault.db, newly_confirmed)
 
     # Each folder's current own key, and every envelope sealed for someone else.
     own_keys = {
@@ -233,8 +285,7 @@ def add_member(
     if confirmed.get(user_id) != fingerprint:
         if confirm_fingerprint is None or not confirm_fingerprint(fingerprint):
             raise ValueError(f"The key fingerprint of {user_id} was not confirmed: {fingerprint}")
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
     client.append_team_log([("member.add", {
         "user_id": user_id, "signing_pk": signing_pk, "encryption_pk": encryption_pk, "role": "member",
     })])
@@ -310,8 +361,7 @@ def hand_over_admin(
     if confirmed.get(user_id) != fingerprint:
         if confirm_fingerprint is None or not confirm_fingerprint(fingerprint):
             raise ValueError(f"The key fingerprint of {user_id} was not confirmed: {fingerprint}")
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
 
     push_with_queued_revocations(vault, client)
     waiting = unsent_work(vault.db)
@@ -418,9 +468,7 @@ def readmit_member(
             raise ValueError(f"The new key fingerprint of {user_id} was not confirmed: {fingerprint}")
         if change is not None:
             client.confirm_tofu_key_change(change, fingerprint)
-        confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-        confirmed[user_id] = fingerprint
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        confirm_member_keys(vault.db, {user_id: fingerprint})
         levels = {f: a[user_id] for f, a in sorted(state.access.items()) if user_id in a}
         pending[user_id] = levels
         vault.db.set_meta_json(READMIT_META, pending)
@@ -492,15 +540,16 @@ def found_team_log(
 
     if not client._token:
         client.authenticate()
+    # Held through the genesis: founding is the way out of left_earlier_log.
     client._founding_team_log = True
     try:
         _pull_current(client)
+        if client.team_state() is not None or vault.db.get_meta(GENESIS_META):
+            raise RuntimeError("This organisation already has a team log.")
+        changes, result = plan_team_log(vault, client, org_id or new_ulid(), confirm_fingerprint)
+        if confirm_plan is not None and not confirm_plan(result):
+            raise RuntimeError("The members and rights were not confirmed; nothing was signed.")
+        client.append_team_log(changes)
     finally:
         client._founding_team_log = False
-    if client.team_state() is not None or vault.db.get_meta(GENESIS_META):
-        raise RuntimeError("This organisation already has a team log.")
-    changes, result = plan_team_log(vault, client, org_id or new_ulid(), confirm_fingerprint)
-    if confirm_plan is not None and not confirm_plan(result):
-        raise RuntimeError("The members and rights were not confirmed; nothing was signed.")
-    client.append_team_log(changes)
     return result

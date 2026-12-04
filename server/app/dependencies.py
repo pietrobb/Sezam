@@ -105,6 +105,10 @@ async def _authenticate_user(
             admin = current_user is not None and await authority.team_admin(
                 cur, payload.get("sub"), cached=bool(current_user[1]),
             )
+            # S6: without a log, the cache's admin of several accounts only founds it.
+            founder = current_user is not None and not admin and await authority.no_log_founder(
+                cur, payload.get("sub"), cached=bool(current_user[1]),
+            )
     if retired:
         payload["scope"] = retired
 
@@ -118,8 +122,18 @@ async def _authenticate_user(
     # Security-sensitive claims always come from current DB state.
     payload["username"] = current_user[0]
     payload["is_admin"] = admin
+    payload["founder"] = founder
 
     return payload
+
+
+def _key_retired() -> ApiError:
+    return ApiError(
+        403, IDENTITY_KEY_RETIRED,
+        "This key was retired by an identity rotation. If the device with the new key is lost: "
+        "an admin runs 'sezam allow-key-reset', you 'sezam rotate-identity', then the admin "
+        "'sezam team-log readmit' (with your new fingerprint).",
+    )
 
 
 async def get_current_user(
@@ -129,6 +143,10 @@ async def get_current_user(
 ) -> dict:
     """Require an unscoped JWT for every normal authenticated endpoint."""
     user = await _authenticate_user(authorization, db, jwt_mgr)
+    if user.get("scope") == KEY_RETIRED_SCOPE:
+        # #513 (stateful-deep 46519984300): 'sezam push' asks for the users
+        # first; a bare 'Scoped JWT (key_retired)' gave neither cause nor way out.
+        raise _key_retired()
     if user.get("scope"):
         raise HTTPException(
             status_code=403,
@@ -168,12 +186,7 @@ async def get_rotation_user(
     pull, read keys, push its rotation."""
     user = await _authenticate_user(authorization, db, jwt_mgr)
     if user.get("scope") == KEY_RETIRED_SCOPE:
-        raise ApiError(
-            403, IDENTITY_KEY_RETIRED,
-            "This key was retired by an identity rotation. If the device with the new key is lost: "
-            "an admin runs 'sezam allow-key-reset', you 'sezam rotate-identity', then the admin "
-            "'sezam team-log readmit' (with your new fingerprint).",
-        )
+        raise _key_retired()
     if user.get("scope") not in (None, KEY_ROTATION_SCOPE):
         raise HTTPException(status_code=403, detail="Invalid token scope")
     return user
@@ -191,10 +204,30 @@ async def get_team_log_reader(
     return user
 
 
+async def get_optional_reader(
+    authorization: Annotated[Optional[str], Header()] = None,
+    db: Database = Depends(get_db),
+    jwt_mgr: JWTKeyManager = Depends(get_jwt_manager),
+) -> Optional[dict]:
+    """None without a session; a session that is sent must be valid (as
+    get_team_log_reader)."""
+    if authorization is None:
+        return None
+    return await get_team_log_reader(authorization, db, jwt_mgr)
+
+
 async def require_admin(user: dict = Depends(get_current_user)) -> dict:
     """Require admin privileges."""
     if not user.get("is_admin"):
         raise HTTPException(status_code=403, detail="Admin required")
     if user.get("scope"):
         raise HTTPException(status_code=403, detail="Scoped JWT not allowed")
+    return user
+
+
+async def require_admin_or_founder(user: dict = Depends(get_current_user)) -> dict:
+    """The admin, or without a log the account that founds it (S6: the member
+    list 'sezam team-log init' signs into the genesis)."""
+    if not (user.get("is_admin") or user.get("founder")):
+        raise HTTPException(status_code=403, detail="Admin required")
     return user

@@ -23,6 +23,8 @@ import hashlib
 import logging
 from typing import TYPE_CHECKING, Optional
 
+from nacl.exceptions import CryptoError
+
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states
@@ -33,6 +35,13 @@ if TYPE_CHECKING:
     from .sync_client import SyncClient
 
 logger = logging.getLogger(__name__)
+
+HELD_OWN_ENVELOPES_META = "held_own_envelopes"
+# This account's own envelopes kept here only, never sent: sealed by a
+# takeover of another device's identity rotation (sync_client.
+# adopt_rotated_key_material) or held back from this device's rotation batch
+# for a folder waiting for a re-key (sync_rekey.rotation_holds_back_stale).
+OWN_LOCAL_ENVELOPES_META = "own_local_envelopes"
 
 
 def superseded_rekey(client: "SyncClient") -> bool:
@@ -111,10 +120,24 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
     from ..crypto.envelope_crypto import create_envelope
 
     db = client._db
-    if dek_id is None or db.fetchone(
-        "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
+    # Manual stateful-deep 46855934415 (R19, next to TeamLogMachine@55: a grant
+    # on a new key of a waiting batch now waits for it): a grant still waiting
+    # with its log records (its access.set) keeps them on the envelope that
+    # replaces it. Left on the deleted envelope, they were dropped with it and
+    # the member never got the folder. A first folder.key of the dropped key
+    # has no place after it.
+    waiting = outbox.body(db, outbox.TEAM_GRANT, grant["id"])
+    outbox.sent(db, outbox.TEAM_GRANT, grant["id"])
+    kept = [change for change in waiting or [] if change[0] != "folder.key"]
+    if dek_id is None:
+        return
+    held = db.fetchone(
+        "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
         (dek_id, grant["user_id"]),
-    ):
+    )
+    if held is not None:
+        if kept and outbox.body(db, outbox.TEAM_GRANT, held["id"]) is None:
+            outbox.put(db, outbox.TEAM_GRANT, kept, held["id"])
         return
     if grant["user_id"] in queued_for_removal(db):
         return  # review a159e97: revoked here, whatever the server says
@@ -129,12 +152,13 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
             "key is not pinned here; share the folder again", grant["user_id"],
         )
         return
+    new_id = new_ulid()
     db.execute(
         "INSERT INTO access_envelopes "
         "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
         "VALUES (?, ?, ?, ?, ?, ?)",
         (
-            new_ulid(), dek_id, grant["user_id"], db.get_meta("user_id"),
+            new_id, dek_id, grant["user_id"], db.get_meta("user_id"),
             vouched_access_level(db, grant["id"], grant["access_level"]),
             create_envelope(
                 client._dek_mgr.unlock_dek(dek_id),
@@ -143,6 +167,8 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
             ),
         ),
     )
+    if kept:
+        outbox.put(db, outbox.TEAM_GRANT, kept, new_id)
     outbox.queue_write(db, grant["node_id"])
 
 
@@ -190,6 +216,17 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
         row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,)) if node_id else None
         return row["dek_id"] if row else None
 
+    def old_key(target: str) -> bytearray:
+        """A key the copies go back to; an old key of this batch also through
+        the archive the batch left (another admin's re-key may have replaced
+        it in the log here with a key this device does not hold)."""
+        try:
+            return dek_mgr.unlock_dek(target)
+        except (KeyError, CryptoError):
+            if target not in dek_map:
+                raise
+            return dek_mgr.open_replaced_by_own(dek_map[target])
+
     def reseal(
         blob: bytes, object_id: str, version: int, kind: BlobKind, target: str,
         deleted: bool = False, bump: int = 0,
@@ -202,7 +239,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
             blob, dek_mgr.unlock_dek(source), object_id, version, kind, deleted=deleted
         )
         return encrypt(
-            plaintext=plain, dek=dek_mgr.unlock_dek(target), dek_id=ulid_to_bytes(target),
+            plaintext=plain, dek=old_key(target), dek_id=ulid_to_bytes(target),
             object_id=ulid_to_bytes(object_id), version=sealed_at + bump, blob_kind=kind,
         )
 
@@ -477,6 +514,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
         # identity rotation. Batches written before the sender was kept
         # name none.
         tombstones = pending.get("envelope_tombstones") or []
+        held_own = set(db.get_meta_json(HELD_OWN_ENVELOPES_META) or [])
         db.execute(f"DELETE FROM access_envelopes WHERE dek_id IN ({marks})", tuple(old_of))
         own_user_id = db.get_meta("user_id")
         withheld = queued_for_removal(db)
@@ -484,7 +522,11 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
         for item in tombstones:
             if item["dek_id"] not in dek_map:
                 continue
-            if not db.fetchone("SELECT 1 FROM nodes WHERE dek_id = ?", (item["dek_id"],)):
+            # This account's own envelope the server withdrew while own items
+            # here are still sealed with its key (hold_own_envelope) comes back
+            # until they are sealed again on the folder's current key.
+            if item["id"] not in held_own and not db.fetchone(
+                    "SELECT 1 FROM nodes WHERE dek_id = ?", (item["dek_id"],)):
                 # Review 8595ec1 (reviewer's stateful seed, goal #377): the
                 # batch was superseded - another device of this account
                 # re-keyed the folder without knowing every grant this

@@ -101,6 +101,12 @@ struct HeldIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct IdsIn {
+    ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SuccessorIn {
     archives: Vec<Archive>,
     keys: HashSet<String>,
@@ -169,6 +175,10 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
                 .map(|x| pull::against_held(x.held.as_ref(), &x.pulled, i.gc_floor_seq))
                 .collect::<Vec<_>>())
         }
+        "equivocation_warning" => {
+            let i: IdsIn = parse(input)?;
+            json!(pull::equivocation_warning(i.ids))
+        }
         "missing_successor" => {
             let i: SuccessorIn = parse(input)?;
             json!(pull::missing_successor(&i.archives, &i.keys))
@@ -192,17 +202,34 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
         "reseal_targets" => {
             let i: ResealIn = parse(input)?;
             let index = i.team.as_ref().map(Team::index);
+            let ends = reseal::chain_ends(&i.successors);
             json!(i
                 .keys
                 .iter()
-                .map(|k| reseal::reseal_target(index.as_ref(), &i.successors, &i.held, k))
+                .map(|k| reseal::reseal_target(index.as_ref(), &ends, &i.held, k))
                 .collect::<Vec<_>>())
         }
         "rekey_due" => {
             let i: RekeyDueIn = parse(input)?;
             json!(reseal::rekey_due(i.team.as_ref(), &i.keys))
         }
-        _ => return Err(format!("unknown operation {op:?}")),
+        _ => {
+            match crate::teamlog::ops::run(op, input)
+                .or_else(|| crate::vouchers::run(op, input))
+                .or_else(|| crate::keyring::run(op, input))
+                .or_else(|| crate::authority::run(op, input))
+                .or_else(|| crate::formats::run(op, input))
+                .or_else(|| crate::messages::run(op, input))
+                .or_else(|| crate::audit::run(op, input))
+                .or_else(|| crate::account::run(op, input))
+                .or_else(|| crate::kdf::run(op, input))
+                .or_else(|| crate::rekey_archive::run(op, input))
+                .or_else(|| crate::revive::run(op, input))
+            {
+                Some(out) => out?,
+                None => return Err(format!("unknown operation {op:?}")),
+            }
+        }
     };
     Ok(out)
 }
@@ -379,6 +406,7 @@ mod tests {
                 json!({"rows": [{"id": "E", "object_type": "entry"}]}),
             ),
             ("against_held", json!({"items": []})),
+            ("equivocation_warning", json!({})),
         ] {
             let error = refused(op, input);
             assert!(error.contains("missing field"), "{op}: {error}");

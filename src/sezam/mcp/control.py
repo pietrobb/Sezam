@@ -27,6 +27,7 @@ a shared run directory (e.g. ``/run/sezam-broker``).
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import json
 import logging
@@ -859,6 +860,24 @@ class BrakeResult:
     # Why the 'off' is not anchored on the sync server; None when it is, or
     # when nothing needs it (no server, or a running broker anchors it).
     unanchored: Optional[str] = None
+    # (target, outcome) of each login the agent signed since 'ai on', from
+    # end_agent_logins; None when the vault was locked and nothing was ended.
+    agent_logins: Optional[tuple[tuple[str, str], ...]] = None
+
+
+def end_agent_logins(vault) -> Optional[tuple[tuple[str, str], ...]]:
+    """Review 10 A4: every 'off' with the vault unlocked ends the shells the
+    AI opened through 'sezam ssh-agent' (each plain-key account's other
+    sessions are killed; a certificate login is ended by the host's reaper).
+    None when the vault is locked: then nothing can log in to end them."""
+    from . import agent_sessions
+
+    if not vault.is_unlocked:
+        return None
+    return tuple(
+        (login.target, agent_sessions.terminate(vault, login))
+        for login in agent_sessions.agent_logins(vault)
+    )
 
 
 def pull_brake(vault, source: str) -> BrakeResult:
@@ -891,6 +910,45 @@ def pull_brake(vault, source: str) -> BrakeResult:
         elif not stopped:  # a broker that saved it anchors it from its unlocked vault
             unanchored = "the vault is locked"
     return BrakeResult(state, stopped, len(replies) - stopped, unanchored)
+
+
+def brake_then_unlock(vault, source: str, unlock: Optional[Callable[[], None]]) -> BrakeResult:
+    """R17-N3: the brake over the still locked vault, the unlock only after it.
+
+    An unlock writes, so it waits for the vault's write lock; with another
+    program holding it the unlock raised VaultBusy and the brake was never
+    pulled. Here the unlock (for the audit record, written by the unlock, and
+    the server anchor) comes after the switch is off, and whatever it raises
+    only leaves the 'off' unanchored.
+    """
+    return anchor_after_brake(vault, pull_brake(vault, source), unlock)
+
+
+def unlock_after_brake(vault, result: BrakeResult, unlock: Optional[Callable[[], None]]) -> BrakeResult:
+    """Unlock (if asked) after the brake; a failure only leaves it unanchored."""
+    if unlock is not None and not vault.is_unlocked:
+        try:
+            unlock()
+        except Exception as exc:
+            logger.warning("Unlocking after the AI brake failed; the switch is off", exc_info=True)
+            why = f"the vault could not be unlocked after the brake: {exc or type(exc).__name__}"
+            return dataclasses.replace(result, unanchored=result.unanchored and why)
+    return result
+
+
+def anchor_after_brake(vault, result: BrakeResult, unlock: Optional[Callable[[], None]]) -> BrakeResult:
+    """Unlock (if asked) and anchor an 'off' the brake left unanchored."""
+    from .remote_policy import ServerAnchor
+
+    result = unlock_after_brake(vault, result, unlock)
+    if result.unanchored is None or not vault.is_unlocked:
+        return result
+    try:
+        ServerAnchor(vault, {}).anchor_off(result.state.epoch)
+    except Exception as exc:
+        logger.warning("The AI 'off' was not anchored on the sync server", exc_info=True)
+        return dataclasses.replace(result, unanchored=str(exc) or type(exc).__name__)
+    return dataclasses.replace(result, unanchored=None)
 
 
 def broker_handlers(broker, lock: Callable[[], None]) -> Handlers:

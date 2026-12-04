@@ -74,9 +74,11 @@ WEB_DIRTY_SAVE = ["webKekIsCurrent", "sealWebDirtyState", "webDirtyStateOpens", 
 # functions predate them.
 HELPERS = [
     "openWebDirtyState", "withWebDirtyStateLock", "mergeWebKeyed", "mergeWebDirtyState", "replaceWebKeyed",
-    "withLegacyWebBase", "webOwnEarlierPush", "rememberWebSent", "webPushOrder", "webPulledIsStale",
-    "teamLogMismatch", "webLocalTeamLogRefusal", "webInPersonalTree", "webIsAdmin", "webPinnedTeamGenesis",
-    "rememberWebKdfState", "orgRecoveryKeys", "fetchOrgRecoveryBlob", "paddedSize",
+    "withLegacyWebBase", "webOwnEarlierPush", "rememberWebSent", "webPushOrder", "webPulledIsStale", "webHeldDecision", "heldCopyKey",
+    "teamLogMismatch", "webLocalTeamLogRefusal", "webPersonalTree", "webInPersonalTree", "webIsAdmin", "webPinnedTeamGenesis",
+    "rememberWebKdfState", "orgRecoveryKeys", "fetchOrgRecoveryBlob", "paddedSize", "bytesToHex",
+    "authorityObjects", "sealingDekId", "signedObjectMessage", "hexToBytes",
+    "queuedInUnopenedFolders",
 ]
 
 
@@ -259,7 +261,7 @@ def test_write_dek_follows_header_then_folder_then_root():
 
 
 def test_edit_and_delete_use_resolve_write_dek():
-    save = _function("handleModalSave")
+    save = _function("saveModalObject")  # handleModalSave's write, retried once (R18-M9)
     delete = _function("handleDeleteConfirm")
     assert "resolveWriteDekId(parentRef, existingEntry)" in save
     assert "resolveWriteDekId(parentRef, existingNode)" in save

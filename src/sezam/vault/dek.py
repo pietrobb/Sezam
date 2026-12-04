@@ -38,18 +38,14 @@ from .db import VaultChangedElsewhere, VaultDB
 DEK_SIZE = 32  # 256-bit
 
 
-_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-_REMOVAL_MARK = b"sezam-rekey-archive-v1\x00"
-_REMOVAL_MEMBER = b"sezam-rekey-removed-v1\x00"
-
-
-def _archive_chars(new_dek: bytes, label: bytes, new_dek_id: str, user_id: str = "") -> str:
-    digest = hashlib.blake2b(
-        label + new_dek_id.encode("ascii") + b"\x00" + user_id.encode("utf-8"),
-        digest_size=16,
-        key=bytes(new_dek),
-    ).digest()
-    return "".join(_CROCKFORD[b & 0x1F] for b in digest[:8])
+def _archive_digests(new_dek_id: str, new_dek: bytes, user_id: str) -> dict:
+    """The two removal tags' BLAKE2b digests under the new DEK; the core
+    (core/src/rekey_archive.rs) builds what is hashed and encodes the result."""
+    messages = sync_core.call("removal_archive_messages", new_dek_id=new_dek_id, user_id=user_id)
+    return {
+        name: hashlib.blake2b(bytes.fromhex(messages[name]), digest_size=16, key=bytes(new_dek)).hexdigest()
+        for name in ("mark", "member")
+    }
 
 
 def removal_archive_id(new_dek_id: str, new_dek: bytes, removed_user_id: str) -> str:
@@ -63,21 +59,16 @@ def removal_archive_id(new_dek_id: str, new_dek: bytes, removed_user_id: str) ->
     archive without the tag hides the successor too. Web and mobile read the
     id as an opaque ULID.
     """
-    return (
-        new_ulid()[:10]
-        + _archive_chars(new_dek, _REMOVAL_MARK, new_dek_id)
-        + _archive_chars(new_dek, _REMOVAL_MEMBER, new_dek_id, removed_user_id)
+    return sync_core.call(
+        "removal_archive_id", prefix=new_ulid()[:10], **_archive_digests(new_dek_id, new_dek, removed_user_id)
     )
 
 
 def archive_removed(archive_id: str, new_dek_id: str, new_dek: bytes, user_id: str) -> Optional[bool]:
     """Whether the re-key behind ``archive_id`` removed ``user_id``; None when
     the archive carries no removal tag (older or other re-keys)."""
-    tail = archive_id[10:26]
-    if not hmac.compare_digest(tail[:8], _archive_chars(new_dek, _REMOVAL_MARK, new_dek_id)):
-        return None
-    return hmac.compare_digest(
-        tail[8:], _archive_chars(new_dek, _REMOVAL_MEMBER, new_dek_id, user_id)
+    return sync_core.call(
+        "removal_archive_check", archive_id=archive_id, **_archive_digests(new_dek_id, new_dek, user_id)
     )
 
 
@@ -115,13 +106,28 @@ def shared_before_team_log(db: VaultDB, user_id: str) -> set[str]:
             return set()
     except TeamLogMismatch:
         return set()  # capability run 406: a log this device refuses is still a log
+    from .sync_common import DETACHED_DEKS_META
+    from .sync_writers import BELOW_REFUSED_WRITES_META, NO_LOG_WRITES_META
 
+    # S6.4: without a log the pull holds another account's folders back (and
+    # what is below them), so they are not in nodes and their keys are
+    # detached; those keys wait for the log just the same.
+    folders = {
+        obj_id
+        for meta in (NO_LOG_WRITES_META, BELOW_REFUSED_WRITES_META)
+        for obj_id, obj in (db.get_meta_json(meta) or {}).items()
+        if obj.get("object_type") == "node" and not obj.get("is_deleted")
+    }
+    held = sorted(
+        dek_id for dek_id, folder in (db.get_meta_json(DETACHED_DEKS_META) or {}).items() if folder in folders
+    )
     return {
         row["dek_id"] for row in db.fetchall(
             "SELECT dek_id FROM access_envelopes WHERE user_id = ? AND created_by != ? "
             "AND id NOT IN (SELECT envelope_id FROM withdrawn_envelopes) "
-            "AND dek_id IN (SELECT dek_id FROM nodes WHERE is_deleted = 0)",
-            (user_id, user_id),
+            "AND (dek_id IN (SELECT dek_id FROM nodes WHERE is_deleted = 0) "
+            f"OR dek_id IN ({','.join('?' * len(held))}))",
+            (user_id, user_id, *held),
         )
     }
 
@@ -250,8 +256,17 @@ class DEKManager:
 
     def _open_team_envelope(self, dek_id: str, team) -> bytearray:
         user_id, keys = self._identity()
+        # Seed test_a_full_resync_does_not_reseal_a_member_queued_for_removal:
+        # until this device's rotation is on the server, its own envelopes to
+        # the new key (the rotation's reissue) are judged as to the key the
+        # log names; only the new private key opens a box from and to it.
+        logged = team.members.get(user_id)
+        own_logged_pk = (
+            logged.encryption_pk if logged is not None and self._rotation_unpushed()
+            and logged.encryption_pk != bytes(keys.encryption_pk).hex() else None
+        )
         try:
-            return self._open_team_envelope_with(dek_id, team, user_id, keys)
+            return self._open_team_envelope_with(dek_id, team, user_id, keys, own_logged_pk)
         except CryptoError:
             previous = self._unpushed_rotation_keypair(user_id)
             if previous is None:
@@ -265,15 +280,20 @@ class DEKManager:
         finally:
             previous.zeroize()
 
+    def _rotation_unpushed(self) -> bool:
+        from . import pending_states
+
+        journal = pending_states.key_change_journal(self._db)
+        return "identity" in journal and int(journal.get("epoch", -1)) > pending_states.last_pushed_key_epoch(self._db)
+
     def _unpushed_rotation_keypair(self, user_id: str):
         from ..crypto.keys import KeyPair
         from . import pending_states
         from .key_rotation import open_old_keypair
 
-        journal = pending_states.key_change_journal(self._db)
-        if "identity" not in journal or int(journal.get("epoch", -1)) <= pending_states.last_pushed_key_epoch(self._db):
+        if not self._rotation_unpushed():
             return None
-        private = open_old_keypair(journal, self._kek, user_id)
+        private = open_old_keypair(pending_states.key_change_journal(self._db), self._kek, user_id)
         if private is None:
             return None
         try:
@@ -281,7 +301,9 @@ class DEKManager:
         finally:
             private[:] = bytes(len(private))
 
-    def _open_team_envelope_with(self, dek_id: str, team, user_id: str, keys) -> bytearray:
+    def _open_team_envelope_with(
+        self, dek_id: str, team, user_id: str, keys, own_logged_pk: Optional[str] = None,
+    ) -> bytearray:
         from .. import teamlog
         from ..crypto.envelope_crypto import open_envelope
         from . import pending_states
@@ -304,13 +326,33 @@ class DEKManager:
             if item.get("dek_id") == dek_id and item.get("user_id") == user_id
             and item.get("created_by") in team.members and item["id"] not in withdrawn
         ]
+        # Stateful seed (second admin, p503_sa3 failure 1): sealed here when
+        # this device took over another device's identity rotation, for a key
+        # it held only by an envelope to the identity it gave up (never sent).
+        from .rekey_abandon import OWN_LOCAL_ENVELOPES_META
+        envelopes += [
+            {**item, "encrypted_dek": bytes.fromhex(item["encrypted_dek"])}
+            for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
+            if item.get("dek_id") == dek_id and item.get("user_id") == user_id
+            and item.get("created_by") in team.members
+        ]
+        # _team_key_state let a key the log replaced through only by
+        # may_open_superseded; its envelope is judged as that key's.
+        superseded = not teamlog.may_hold_key(team, user_id, dek_id)
+        own_pk = bytes(keys.encryption_pk).hex()
         for env in envelopes:
-            if not teamlog.envelope_valid(team, env["created_by"], user_id, dek_id,
-                                          env["access_level"], bytes(keys.encryption_pk).hex()):
+            own_reissue = own_logged_pk is not None and env["created_by"] == user_id
+            target_pk = own_logged_pk if own_reissue else own_pk
+            if superseded:
+                valid = teamlog.superseded_envelope_valid(team, env["created_by"], user_id, dek_id, target_pk)
+            else:
+                valid = teamlog.envelope_valid(
+                    team, env["created_by"], user_id, dek_id, env["access_level"], target_pk)
+            if not valid:
                 continue
-            sender_pk = team.members[env["created_by"]].encryption_pk
+            sender_pk = own_pk if own_reissue else team.members[env["created_by"]].encryption_pk
             try:
-                receipt = self._db.get_meta_json("team_envelope_receipt:" + env["id"])
+                receipt = None if own_reissue else self._db.get_meta_json("team_envelope_receipt:" + env["id"])
                 if receipt is not None:
                     from .team_log_local import received_envelope_sender
                     sender_pk = received_envelope_sender(self._db, env, receipt)
@@ -342,16 +384,21 @@ class DEKManager:
             if dek_id in self._dek_cache and dek_id in self._box_keys:
                 if team is None:
                     raise CryptoError("The team envelope has no verified log")
-                opened = self._open_team_envelope(dek_id, team)
                 try:
-                    if not hmac.compare_digest(opened, self._dek_cache[dek_id]):
-                        raise CryptoError("The team envelope changed its key")
-                finally:
-                    opened[:] = bytes(len(opened))
+                    opened = self._open_team_envelope(dek_id, team)
+                except CryptoError:
+                    # R18-H3: a re-key since withdrew it; the key opens only as
+                    # any other one now does (its archive, _open_through_archive).
+                    self._forget_cached(dek_id)
+                else:
+                    try:
+                        if not hmac.compare_digest(opened, self._dek_cache[dek_id]):
+                            raise CryptoError("The team envelope changed its key")
+                    finally:
+                        opened[:] = bytes(len(opened))
         except Exception:
-            for raw in self._dek_cache.values():
-                raw[:] = bytes(len(raw))
-            self._dek_cache.clear()
+            # R17-L: only this key; every unlock checks its own key's authority.
+            self._forget_cached(dek_id)
             raise
         if dek_id in self._dek_cache:
             return self._dek_cache[dek_id]
@@ -380,11 +427,179 @@ class DEKManager:
                         self._db, self._identity()[0]):
                     raise TeamKeyRefused(SHARED_BEFORE_TEAM_LOG) from None
                 raise
-            raw_dek = self._open_team_envelope(dek_id, team)
+            try:
+                raw_dek = self._open_team_envelope(dek_id, team)
+            except CryptoError:
+                return self._open_through_archive(dek_id, team)
             self._box_keys.add(dek_id)
 
         self._dek_cache[dek_id] = raw_dek
         return raw_dek
+
+    def _forget_cached(self, dek_id: str) -> None:
+        raw = self._dek_cache.pop(dek_id, None)
+        if raw is not None:
+            raw[:] = bytes(len(raw))
+        self._box_keys.discard(dek_id)
+
+    def _open_through_archive(self, dek_id: str, team) -> bytearray:
+        """A superseded team key opened through the archive its successor wraps.
+
+        Review f474fc4 R18-H3 (deep case 5): an admin's re-key withdraws every
+        envelope to the old key, its own too, and a device that had not seen
+        the re-key yet then sealed a delete under that old key. The admin read
+        its trash only through an envelope it no longer has. The archive the
+        re-key left (spec 9.3, the old key wrapped by the new one) opens it:
+        the successor is the next key the log names for the folder, this vault
+        opens it with the same authority checks, and exactly one key may come
+        out. That key must be this one: it opens an archive this key's own
+        re-key left, or, when none exists, this is the folder's first key (two
+        crossed re-keys of one key leave a successor wrapping another key).
+        Not cached: every unlock goes through the successor again.
+        """
+        folder, _gen = team.dek_index[dek_id]
+        keys = [key for key, _author in team.folders.get(folder, [])]
+        if dek_id not in keys:
+            raise CryptoError("No authorized team envelope opens this key")
+        if keys.index(dek_id) + 1 == len(keys):
+            return self._open_through_own_archive(dek_id, team)
+        successor = keys[keys.index(dek_id) + 1]
+        wrapping = self.unlock_dek(successor)
+        opened: list[bytearray] = []
+        for row in self._db.fetchall(
+            "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (successor,)
+        ):
+            try:
+                raw = decrypt_dek_wrap(
+                    envelope_blob=row["encrypted_dek"],
+                    wrapping_key=wrapping,
+                    dek_archive_id=ulid_to_bytes(row["id"]),
+                    version=row["version"] or 1,
+                )
+            except (CryptoError, ValueError):
+                continue
+            if len(raw) == DEK_SIZE and not any(hmac.compare_digest(raw, other) for other in opened):
+                opened.append(raw)
+        if len(opened) == 1 and self._is_key(dek_id, opened[0], first=keys.index(dek_id) == 0):
+            return opened[0]
+        for raw in opened:
+            raw[:] = bytes(len(raw))
+        raise CryptoError("No authorized team envelope opens this key")
+
+    def _open_through_own_archive(self, dek_id: str, team) -> bytearray:
+        """The key the log here names current, opened through the archive this
+        account's own re-key left under a key the log here does not name yet.
+
+        R19 #523 (second_admin default run): another admin's re-key gave the
+        account a folder key only by envelope; the account's re-key withdrew
+        that envelope and left the old key in an archive under its new key.
+        The server then lost its team log and took back a copy without the
+        re-key's record. A device of the account that came later (or took the
+        account keys over and resynced) never had the envelope: the log names
+        the old key current, and nothing opened it until the re-keying device
+        put the record back. The new key is the account's own (its KEK opens
+        it, nobody else made it); the authority to hold ``dek_id`` was checked
+        by _team_key_state. Exactly one key may come out, and it must open an
+        archive ``dek_id``'s own re-key left (no first-key exception here).
+        """
+        team_keys = set(team.dek_index)
+        opened: list[bytearray] = []
+        for row in self._db.fetchall(
+            "SELECT d.id, d.encrypted_dek, d.version FROM deks d WHERE d.scope = 'folder' "
+            "AND EXISTS (SELECT 1 FROM dek_archive a WHERE a.replaced_by = d.id)"
+        ):
+            if row["id"] in team_keys:
+                continue
+            try:
+                own = decrypt_dek_wrap(
+                    envelope_blob=row["encrypted_dek"],
+                    wrapping_key=self._kek,
+                    dek_archive_id=ulid_to_bytes(row["id"]),
+                    version=row["version"] or 1,
+                )
+            except (CryptoError, ValueError):
+                continue
+            try:
+                for archive in self._db.fetchall(
+                    "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (row["id"],)
+                ):
+                    try:
+                        raw = decrypt_dek_wrap(
+                            envelope_blob=archive["encrypted_dek"],
+                            wrapping_key=own,
+                            dek_archive_id=ulid_to_bytes(archive["id"]),
+                            version=archive["version"] or 1,
+                        )
+                    except (CryptoError, ValueError):
+                        continue
+                    if len(raw) == DEK_SIZE and self._is_key(dek_id, raw, first=False) \
+                            and not any(hmac.compare_digest(raw, other) for other in opened):
+                        opened.append(raw)
+                    else:
+                        raw[:] = bytes(len(raw))
+            finally:
+                own[:] = bytes(len(own))
+        if len(opened) == 1:
+            return opened[0]
+        for raw in opened:
+            raw[:] = bytes(len(raw))
+        raise CryptoError("No authorized team envelope opens this key")
+
+    def open_replaced_by_own(self, new_dek_id: str) -> bytearray:
+        """The key this device's own re-key replaced with ``new_dek_id``, from
+        the archive it left under that key (spec 9.3), which this KEK opens.
+
+        Manual stateful-deep 46992891479 (SecondAdminMachine@68): dropping a
+        re-key seals its copies back on the folder's old key. Meanwhile another
+        admin's re-key the device never pulled replaced that key in the log
+        here, so unlock_dek looked for the other admin's key: the drop failed
+        on every try, and with it the full resync it was needed for."""
+        row = self._db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (new_dek_id,))
+        if row is None:
+            raise KeyError(f"DEK not found: {new_dek_id}")
+        new = decrypt_dek_wrap(
+            envelope_blob=row["encrypted_dek"], wrapping_key=self._kek,
+            dek_archive_id=ulid_to_bytes(new_dek_id), version=row["version"] or 1,
+        )
+        try:
+            opened = []
+            for archive in self._db.fetchall(
+                "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (new_dek_id,)
+            ):
+                try:
+                    opened.append(decrypt_dek_wrap(
+                        envelope_blob=archive["encrypted_dek"], wrapping_key=new,
+                        dek_archive_id=ulid_to_bytes(archive["id"]), version=archive["version"] or 1,
+                    ))
+                except (CryptoError, ValueError):
+                    continue
+        finally:
+            new[:] = bytes(len(new))
+        if len(opened) == 1 and len(opened[0]) == DEK_SIZE:
+            return opened[0]
+        for raw in opened:
+            raw[:] = bytes(len(raw))
+        raise CryptoError("No archive of this device's re-key opens the key it replaced")
+
+    def _is_key(self, dek_id: str, raw: bytearray, first: bool) -> bool:
+        own_archives = self._db.fetchall(
+            "SELECT id, encrypted_dek, version FROM dek_archive WHERE replaced_by = ?", (dek_id,)
+        )
+        if not own_archives:
+            return first
+        for row in own_archives:
+            try:
+                older = decrypt_dek_wrap(
+                    envelope_blob=row["encrypted_dek"],
+                    wrapping_key=raw,
+                    dek_archive_id=ulid_to_bytes(row["id"]),
+                    version=row["version"] or 1,
+                )
+            except (CryptoError, ValueError):
+                continue
+            older[:] = bytes(len(older))
+            return True
+        return False
 
     def opened_by_envelope(self, dek_id: str) -> bool:
         """``dek_id`` was opened through a team envelope, not this KEK."""

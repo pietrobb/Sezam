@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import http.client
+import urllib.error
 from typing import Optional
 
 import click
@@ -22,14 +24,9 @@ def _connected(vault):
 
 def _founder(client) -> tuple[str, list[str]]:
     """Fingerprints linked to the founder by verified, two-key rotations."""
-    from .crypto.keys import compute_fingerprint
-    from .vault.team_log_local import founder_key_lineage
+    from .vault.team_migration import founder_fingerprints
 
-    founder_id, keys = founder_key_lineage(client._db)
-    fingerprints = sorted(
-        compute_fingerprint(bytes.fromhex(spk), bytes.fromhex(epk)) for spk, epk in keys
-    )
-    return founder_id, fingerprints
+    return founder_fingerprints(client)
 
 
 @main.group("team-log")
@@ -75,6 +72,9 @@ def team_log_status():
         for folder in sorted(state.folders):
             access = ", ".join(f"{u}:{lvl}" for u, lvl in sorted(state.access.get(folder, {}).items()))
             click.echo(f"  folder {folder}  key generation {len(state.folders[folder]) - 1}  {access}")
+    except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError):
+        # R18-L3: the group says the server could not be reached (as every other command).
+        raise
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
     finally:
@@ -85,24 +85,16 @@ def team_log_status():
 @click.argument("fingerprint")
 def team_log_confirm_founder(fingerprint: str):
     """Trust the log once its founder's FINGERPRINT matches the one their device shows."""
-    from .vault.sync_common import CONFIRMED_MEMBER_KEYS_META
+    from .vault.team_migration import confirm_founder
 
     vault = cli._open_vault()
     cli._unlock_vault_fresh(vault)
     try:
         client = _connected(vault)
-        client._refresh_team_log()
-        if client.team_state() is None:
-            raise click.ClickException("This organisation has no team log yet.")
-        founder_id, fingerprints = _founder(client)
-        actual = next((fp for fp in fingerprints if cli._same_fingerprint(fingerprint, fp)), None)
-        if actual is None:
-            raise click.ClickException(
-                "The fingerprint is not linked to the founder's genesis identity. Nothing was confirmed."
-            )
-        confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
-        confirmed[founder_id] = actual
-        vault.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, confirmed)
+        try:
+            confirm_founder(vault, client, fingerprint)
+        except (RuntimeError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
         click.echo("The team log is trusted on this device.")
     finally:
         vault.lock()
@@ -115,8 +107,8 @@ def team_log_confirm_genesis(anchor: str):
     import re
     from urllib.parse import parse_qs, urlsplit
     from .vault.team_log_local import (
-        CONFIRMED_GENESIS_META, FORGOTTEN_GENESIS_META, GENESIS_META, forgotten_genesis, local_team_state,
-        readable_forgotten_genesis,
+        CONFIRMED_GENESIS_META, FORGOTTEN_GENESIS_META, GENESIS_META, TeamLogMismatch, forgotten_genesis,
+        local_team_state, readable_forgotten_genesis,
     )
 
     if "://" in anchor:
@@ -131,7 +123,12 @@ def team_log_confirm_genesis(anchor: str):
             if readable_forgotten_genesis(vault.db) is None:
                 # INV-7 (capability run 411): the way out of an unreadable list.
                 vault.db.execute("DELETE FROM vault_meta WHERE key = ?", (FORGOTTEN_GENESIS_META,))
-            state = local_team_state(vault.db)
+            try:
+                state = local_team_state(vault.db)
+            except TeamLogMismatch as exc:
+                if exc.cause != "left_earlier_log":
+                    raise
+                state = None  # confirming the team's genesis is a way out of it
             pins = [vault.db.get_meta(CONFIRMED_GENESIS_META), vault.db.get_meta(GENESIS_META),
                     state.genesis_hash if state is not None else None]
             if any(pin is not None and pin != anchor for pin in pins):
@@ -285,7 +282,7 @@ def team_log_init(fingerprints: tuple[str, ...]):
     folder's current key generation 0, and the envelopes this account sealed its
     access. Accounts left unconfirmed get nothing and are listed.
     """
-    from .vault.team_migration import found_team_log
+    from .vault.team_migration import found_team_log, plan_lines
 
     given = {}
     for item in fingerprints:
@@ -301,30 +298,8 @@ def team_log_init(fingerprints: tuple[str, ...]):
         return click.confirm("Does it match the fingerprint the member's device shows?", default=False)
 
     def confirm_plan(plan) -> bool:
-        click.echo("The team log will sign exactly this:")
-        click.echo(f"  admin: {vault.db.get_meta('user_id')} (you)")
-        for user_id in plan.members:
-            click.echo(f"  member: {user_id}")
-        for folder in plan.folders:
-            try:
-                name = vault.read_node(folder)["name"]
-            except (KeyError, ValueError):
-                name = folder
-            levels = plan.access.get(folder, {})
-            granted = ", ".join(f"{uid}={lvl}" for uid, lvl in sorted(levels.items())) or "nobody but you"
-            click.echo(f"  folder {name} ({folder}): {granted}")
-        for user_id in plan.unconfirmed:
-            click.echo(f"  not added (key not confirmed): {user_id}")
-        if plan.hidden:
-            why = {"read": "only read access", "unconfirmed": "key not confirmed",
-                   "no access": "no access from you"}
-            click.echo(f"WARNING: {len(plan.hidden)} item(s) written before the log would be hidden "
-                       "on every device (their author gets no write access there):")
-            for h in plan.hidden:
-                click.echo(f"  {h.kind} {h.item} by {h.author} in {h.folder}: {why[h.reason]}")
-            click.echo("  They show again once the author has write access there "
-                       "('sezam grant-access USER_ID FOLDER --write', after founding) or, for an "
-                       "unconfirmed key, after confirming it (--fingerprint USER_ID=FINGERPRINT).")
+        for line in plan_lines(vault, plan):
+            click.echo(line)
         return click.confirm("Sign these members and rights?", default=False)
 
     vault = cli._open_vault()
@@ -407,10 +382,14 @@ def team_log_retry():
     vault = cli._open_vault()
     cli._unlock_vault_fresh(vault)
     try:
-        count = retry_set_aside(vault.db)
+        count, dropped = retry_set_aside(vault.db)
     finally:
         vault.lock()
     click.echo(f"{count} team change(s) queued again; 'sezam push' sends them.")
+    if dropped:
+        click.echo(f"{len(dropped)} dropped; make them again on the log as it is now if they are still wanted:")
+        for item in dropped:
+            click.echo(f"  {_describe(item['change'])}  ({item['reason']})")
 
 
 @team_log_group.command("discard")
@@ -447,6 +426,7 @@ def team_log_discard(numbers: tuple[int, ...], discard_all: bool):
               help="The account's key fingerprint as their device shows it")
 def team_log_add_member(user_id: str, expected_fingerprint: Optional[str]):
     """Admin: add an approved account to the team log (its key fingerprint confirmed)."""
+    from .vault.sync_client import KeyEpochStale
     from .vault.team_migration import add_member
 
     def confirm(actual: str) -> bool:
@@ -459,7 +439,13 @@ def team_log_add_member(user_id: str, expected_fingerprint: Optional[str]):
     cli._unlock_vault_fresh(vault)
     try:
         client = _connected(vault)
-        add_member(vault, client, user_id, confirm)
+        try:
+            add_member(vault, client, user_id, confirm)
+        except KeyEpochStale:
+            # R18 #513: another device changed the account keys; as 'sezam
+            # push' does, the password takes them over, then the add retries.
+            cli._adopt_rotation_prompt(client, vault)
+            add_member(vault, client, user_id, confirm)
     except (RuntimeError, ValueError, TeamLogError) as exc:
         raise click.ClickException(f"The member was not added: {exc}") from exc
     finally:

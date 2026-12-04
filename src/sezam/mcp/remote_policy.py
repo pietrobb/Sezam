@@ -15,10 +15,9 @@ it applied. Rules:
 - An epoch already applied is not applied again, so ``sezam ai on`` after a
   remote brake sticks; a replayed old policy changes nothing.
 
-Signed message (Ed25519, shared with the server and the mobile client,
-pinned in tests/vectors/cross_client.json)::
-
-    b"sezam-ai-policy-v1" || user_id (26 B ASCII) || u8(enabled) || u64be(epoch)
+Signed message (Ed25519): the core's ai_policy_message, the same bytes for
+the server and the phone (docs/CORE_UNIFICATION.md U6c, pinned in
+tests/vectors/signed_messages.json and cross_client.json).
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from nacl.exceptions import BadSignatureError
 from nacl.signing import SigningKey, VerifyKey
 
-from ..vault import ai_access
+from ..vault import ai_access, sync_core
 
 if TYPE_CHECKING:
     from ..vault.crud import Vault
@@ -41,9 +40,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-POLICY_CONTEXT = b"sezam-ai-policy-v1"
 APPLIED_KEY = ai_access.REMOTE_APPLIED_KEY
 POLL_SECONDS = 30.0
+# Upper bound on a poll still in flight at shutdown (one server round trip).
+STOP_JOIN_SECONDS = 60.0
 MAX_EPOCH = 2**63 - 1
 _SIGNATURE = re.compile(r"[0-9a-fA-F]{128}")
 
@@ -59,24 +59,17 @@ class RemotePolicy:
 
 
 def policy_message(user_id: str, enabled: bool, epoch: int) -> bytes:
-    user = user_id.encode("ascii")
-    if len(user) != 26:
-        raise ValueError("user_id must be a 26-character ULID")
-    if not 1 <= epoch <= MAX_EPOCH:
-        raise ValueError("epoch out of range")
-    return POLICY_CONTEXT + user + bytes([1 if enabled else 0]) + epoch.to_bytes(8, "big")
-
-
-ANCHOR_CONTEXT = b"sezam-ai-anchor-v1"
+    """The core's; one it cannot build raises ValueError."""
+    return bytes.fromhex(sync_core.call(
+        "ai_policy_message", user_id=user_id, enabled=enabled, epoch=epoch,
+    ))
 
 
 def anchor_message(user_id: str, anchor: str, epoch: int, mac: str) -> bytes:
-    """What an anchor write is signed over (server/app/routers/ai_policy.py)."""
-    user = user_id.encode("ascii")
-    if len(user) != 26:
-        raise ValueError("user_id must be a 26-character ULID")
-    return (ANCHOR_CONTEXT + user + bytes.fromhex(anchor) + epoch.to_bytes(8, "big")
-            + bytes.fromhex(mac))
+    """What an anchor write is signed over (the core's, as the server's)."""
+    return bytes.fromhex(sync_core.call(
+        "ai_anchor_message", user_id=user_id, anchor=anchor, epoch=epoch, mac=mac,
+    ))
 
 
 def sign_policy(signing_key: SigningKey, user_id: str, enabled: bool, epoch: int) -> str:
@@ -137,6 +130,9 @@ def _client(vault: "Vault", token_box: dict):
     if not server_url or not user_id:
         return None
     client = SyncClient(vault.db, server_url, vault.keypair, user_id)
+    # Without it a rotation still waiting for the server logs in with the new
+    # key only, which the server does not know yet: 401 (#513).
+    client.set_dek_manager(vault.dek_mgr)
     # One token per server: the anchor's sealed home may be another (R14-M3).
     client.token = token_box.get("token") if token_box.get("url") == client._server_url else None
     return client
@@ -173,6 +169,7 @@ def _anchor_client(vault: "Vault", home: "ai_access.AnchorHome", token_box: dict
     from ..vault.sync_client import SyncClient
 
     client = SyncClient(vault.db, home.server_url, vault.keypair, home.user_id)
+    client.set_dek_manager(vault.dek_mgr)  # a pending rotation logs in with its old key (#513)
     client.token = token_box.get("token") if token_box.get("url") == client._server_url else None
     return client
 
@@ -183,12 +180,23 @@ def _put_anchor(vault: "Vault", client, home: "ai_access.AnchorHome", epoch: int
     mac = ai_access.anchor_mac(vault, home.anchor, epoch)
     if mac is None:
         raise ai_access.AnchorUnverifiable("the vault is locked")
-    signature = vault.keypair.to_nacl_signing_key().sign(
-        anchor_message(home.user_id, home.anchor, epoch, mac)
-    ).signature.hex()
-    _authed(client, "PUT", "/api/ai-anchor", {
-        "anchor": home.anchor, "epoch": epoch, "mac": mac, "signature": signature,
-    })
+    from ..vault.sync_common import server_error
+
+    message = anchor_message(home.user_id, home.anchor, epoch, mac)
+    body = {"anchor": home.anchor, "epoch": epoch, "mac": mac}
+    try:
+        _authed(client, "PUT", "/api/ai-anchor", {
+            **body, "signature": vault.keypair.to_nacl_signing_key().sign(message).signature.hex(),
+        })
+    except RuntimeError as exc:
+        # #513: while this device's identity rotation waits for the server,
+        # the server checks the signature against the old key it still holds.
+        old = client._pending_old_keypair() if server_error(exc, 400) else None
+        if old is None:
+            raise
+        _authed(client, "PUT", "/api/ai-anchor", {
+            **body, "signature": old.to_nacl_signing_key().sign(message).signature.hex(),
+        })
 
 
 class ServerAnchor:
@@ -357,18 +365,25 @@ class RemotePolicyPoller:
 
     def start(self) -> None:
         def run() -> None:
-            while True:
+            while not self._stop.is_set():
                 try:
                     self.poll_once()
                 except Exception:
                     logger.exception("Remote AI policy poller failed")
-                self._wake.wait(self._interval)
+                # poll_once clears _wake, which can swallow a stop() that came
+                # before it; _stop itself is never cleared.
                 if self._stop.is_set():
                     return
+                self._wake.wait(self._interval)
 
         self._thread = threading.Thread(target=run, name="sezam-ai-policy", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop and wait: callers lock the vault next, so no poll may still run."""
         self._stop.set()
         self._wake.set()
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=STOP_JOIN_SECONDS)
+            if self._thread.is_alive():
+                logger.warning("Remote AI policy poller did not stop within %.0f s", STOP_JOIN_SECONDS)

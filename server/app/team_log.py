@@ -48,6 +48,10 @@ class _Replayed:
     # same replay: /api/org-recovery/status and /blob (anyone may ask) read
     # the whole log for it on every call before (review c78fd19).
     recovery_seq: dict
+    # Authors of a record other than member.keys (a member signs only its
+    # own): who signed anything as the admin (personal_tree.ever_admin
+    # parsed each account's records under the push lock, review R17-R9s).
+    admin_authors: frozenset = frozenset()
 
 
 _cache_lock = threading.Lock()
@@ -65,10 +69,16 @@ def _cached() -> Optional[_Replayed]:
         return _cache
 
 
-def _remember(entry: _Replayed) -> None:
+def _remember(entry: _Replayed, stale: Optional[_Replayed]) -> None:
+    """Cache ``entry`` unless another request cached a later head meanwhile.
+
+    ``stale``: the cached entry the caller found not current (a restored
+    server's shorter or other log). Review R17-R9s: the cache only went
+    forward, so after a restore every request replayed the whole log again.
+    """
     global _cache
     with _cache_lock:
-        if _cache is None or entry.state.head_seq >= _cache.state.head_seq:
+        if _cache is None or _cache is stale or entry.state.head_seq >= _cache.state.head_seq:
             _cache = entry
 
 
@@ -87,9 +97,11 @@ def _replay_lock() -> asyncio.Lock:
         return lock
 
 
-async def _rows_after(cur, seq: int) -> list[dict]:
+async def _rows_after(cur, seq: int, limit: Optional[int] = None) -> list[dict]:
     await cur.execute(
-        "SELECT seq, body, sig, hash FROM team_log WHERE seq > %s ORDER BY seq", (seq,)
+        "SELECT seq, body, sig, hash FROM team_log WHERE seq > %s ORDER BY seq"
+        + (" LIMIT %s" if limit is not None else ""),
+        (seq, limit) if limit is not None else (seq,),
     )
     rows = sorted(await cur.fetchall(), key=lambda row: row[0])
     return [{"seq": int(r[0]), "body": r[1], "sig": r[2], "hash": r[3]} for r in rows]
@@ -119,7 +131,9 @@ async def _load(cur) -> Optional[_Replayed]:
         return entry
     async with _replay_lock():
         # Another request may have replayed while this one waited.
-        entry = await _still_current(cur, _cached())
+        cached = _cached()
+        entry = await _still_current(cur, cached)
+        stale = cached if entry is None else None
         rows = await _rows_after(cur, entry.state.head_seq if entry is not None else -1)
         if not rows:
             return entry
@@ -133,7 +147,7 @@ async def _load(cur) -> Optional[_Replayed]:
                 "message": "the team log stored on this server does not replay; restore the server",
                 "seq": exc.seq,
             }) from exc
-        _remember(entry)
+        _remember(entry, stale)
         return entry
 
 
@@ -154,6 +168,12 @@ async def load_recovery_seqs(cur) -> tuple[Optional[TeamState], dict]:
     return (entry.state, entry.recovery_seq) if entry is not None else (None, {})
 
 
+async def admin_authors(cur) -> frozenset:
+    """Every account that signed a record of the stored log as the admin."""
+    entry = await _load(cur)
+    return entry.admin_authors if entry is not None else frozenset()
+
+
 def _replay_stored(entry: Optional[_Replayed], rows: list[dict]) -> _Replayed:
     records = [{"body": r["body"], "sig": r["sig"]} for r in rows]
     try:
@@ -161,13 +181,16 @@ def _replay_stored(entry: Optional[_Replayed], rows: list[dict]) -> _Replayed:
     except TeamLogError as exc:
         raise _Unreadable(f"stored team log does not replay: {exc}", exc.seq) from exc
     recovery_seq = dict(entry.recovery_seq) if entry is not None else {}
+    authors = set(entry.admin_authors) if entry is not None else set()
     for row, record in zip(rows, records):
         if core.record_hash(record) != row["hash"]:
             raise _Unreadable(f"stored team log hash mismatch at {row['seq']}", row["seq"])
         body = json.loads(row["body"])
         if body["type"] == "org.recovery":
             recovery_seq[body["author"]] = row["seq"]
-    return _Replayed(state, recovery_seq)
+        if body["type"] != "member.keys":
+            authors.add(body["author"])
+    return _Replayed(state, recovery_seq, frozenset(authors))
 
 
 class _Unreadable(RuntimeError):
@@ -176,34 +199,15 @@ class _Unreadable(RuntimeError):
         self.seq = seq
 
 
-def _replay_batch(state: TeamState, records: list, bodies: list[dict]) -> tuple[TeamState, list[dict]]:
+def _replay_batch(state: TeamState, records: list) -> tuple[TeamState, list[dict]]:
     """Replay an uploaded batch with one copy of ``state`` (review 1141a20, R9-F:
     a copy per record before), noting per record what the users table needs."""
     clean = [{"body": r.get("body"), "sig": r.get("sig")} for r in records]
-    steps: list[dict] = []
-    current = state
-    replayed = core.replay_steps(clean, state)
-    for index, body in enumerate(bodies):
-        todays_rules = core.todays_rules_refusal(current, body)  # ``current``: the log before ``body``
-        current = next(replayed)
-        data = body["data"]
-        user = data.get("user_id")
-        member = current.members.get(user) if user is not None else None
-        steps.append({
-            "seq": current.head_seq, "hash": current.head_hash,
-            "admin": user is not None and core.is_admin(current, user),
-            "level": current.access.get(data.get("folder"), {}).get(user),
-            "keys": (member.signing_pk, member.encryption_pk) if member is not None else None,
-            "admin_policy": core.admin_policy_refusal(current),
-            "todays_rules": todays_rules,
-            # Review 4acfdde R11 #4: a readmit (member.remove + member.add in
-            # one append) is no removal for the member's share links.
-            "readded": body["type"] == "member.remove" and any(
-                later["type"] == "member.add" and later["data"].get("user_id") == user
-                for later in bodies[index + 1:]
-            ),
-        })
-    return current, steps
+    # Per record, from the core: seq, hash, admin, level, keys, admin_policy,
+    # todays_rules (judged on the log before it) and readded (review 4acfdde
+    # R11 #4: a readmit in one append is no removal for the member's share
+    # links; R17-L: the same author's run only).
+    return core.replay_batch(clean, state)
 
 
 @dataclass(frozen=True)
@@ -220,7 +224,9 @@ class Prepared:
 
 
 async def _is_admin_here(cur, state: TeamState, user_id: str) -> bool:
-    return await authority.team_admin(cur, user_id, state=state)
+    # S6: the genesis of an organisation an older server made names its members at once.
+    return (await authority.team_admin(cur, user_id, state=state)
+            or await authority.no_log_founder(cur, user_id, state=state))
 
 
 async def _prepare(cur, records: list, user_id: str, *, restore: bool) -> Prepared:
@@ -228,8 +234,12 @@ async def _prepare(cur, records: list, user_id: str, *, restore: bool) -> Prepar
         raise ApiError(400, TEAM_LOG_REFUSED, {"message": "no team log records"})
     if len(records) > MAX_RECORDS_PER_APPEND:
         raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
-    bodies = [_parse(r) for r in records]
     state = await load_state(cur) or TeamState()
+    # Review R17-R9s: a member's oversized batch is refused before its bodies
+    # are parsed (all of them were, up to MAX_RECORDS_PER_APPEND of 4 KiB).
+    if not restore and len(records) > MAX_RECORDS_FROM_MEMBER and not await _is_admin_here(cur, state, user_id):
+        raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
+    bodies = [_parse(r) for r in records]
     _check_head(state, bodies[0], "compare again" if restore else "build the change again")
     if not restore:
         if any(b.get("author") != user_id for b in bodies):
@@ -243,8 +253,6 @@ async def _prepare(cur, records: list, user_id: str, *, restore: bool) -> Prepar
                 "message": f"new team log records follow rules {core.FORMAT_VERSION}",
                 "team_log_code": "rules_outdated", "seq": old.get("seq"),
             })
-        if len(records) > MAX_RECORDS_FROM_MEMBER and not await _is_admin_here(cur, state, user_id):
-            raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
     current, steps = await _replayed(state, records, bodies)
     if restore:
         _refuse_rules_beyond_appends(bodies, steps)
@@ -349,7 +357,7 @@ async def prepare_restore(cur, records: list, user_id: str) -> Prepared:
 
 async def _replayed(state: TeamState, records: list, bodies: list[dict]) -> tuple[TeamState, list[dict]]:
     try:
-        return await asyncio.to_thread(_replay_batch, state, records, bodies)
+        return await asyncio.to_thread(_replay_batch, state, records)
     except TeamLogError as exc:
         raise ApiError(400, TEAM_LOG_REFUSED, {
             "message": str(exc), "team_log_code": exc.code, "seq": exc.seq,
@@ -357,8 +365,9 @@ async def _replayed(state: TeamState, records: list, bodies: list[dict]) -> tupl
 
 
 async def records_after(cur, since: int, limit: int = MAX_RECORDS_PER_APPEND) -> list[dict]:
-    rows = await _rows_after(cur, since)
-    return [{"body": r["body"], "sig": r["sig"]} for r in rows[:limit]]
+    # Review R17-R9s: the page is limited in SQL, not after reading every row.
+    rows = await _rows_after(cur, since, limit)
+    return [{"body": r["body"], "sig": r["sig"]} for r in rows]
 
 
 def _parse(record) -> dict:
@@ -543,6 +552,7 @@ async def append(
 
 async def _refuse_superseded_recovery(
     cur, bodies: list[dict], *, restored: Optional[TeamState] = None, uploader: Optional[str] = None,
+    before: Optional[TeamState] = None,
 ) -> None:
     """Review c78fd19 R13-10 (operator 2026-11-20): an org.recovery record
     naming a key other than the one its admin's stored blob holds is older
@@ -558,9 +568,12 @@ async def _refuse_superseded_recovery(
     while it is still the current recovery there (teamlog.recovery_key: an
     active admin's). A batch that also removes or demotes its author voids no
     shares; the append refused it while the restore took it (R16-N3, nightly
-    45604036980). The restore's uploader's own record stands: after a backup
-    the blob may be older than the log, and its author stores a blob for the
-    key on the main path anyway (recovery.store, then the append)."""
+    45604036980). The restore's uploader's own record stands where the blob
+    is older (E5): after a backup, the log ``before`` the restore or an
+    earlier record of the upload names the blob's key (every client stores,
+    then names). Review c02cc47 R17-L: it stood for any blob, so a desktop's
+    older setup, put back, voided the shares of a web setup the log never
+    heard of."""
     if not any(b["type"] == "org.recovery" for b in bodies):
         return
     await cur.execute("SELECT 1 FROM org_recovery_blobs WHERE id = 1")
@@ -577,16 +590,38 @@ async def _refuse_superseded_recovery(
     user_id = row[0]
     named = [b for b in bodies if b["type"] == "org.recovery" and b["author"] == user_id]
     pk = named[-1]["data"].get("recovery_pk") if named else None
-    if pk is None or user_id == uploader:
+    if pk is None:
         return
     if restored is not None and core.recovery_key(restored, user_id) != pk:
         return
-    if bytes(row[1]).hex() != pk:
+    blob_pk = bytes(row[1]).hex()
+    if user_id == uploader and (
+        (before is not None and core.recovery_key(before, user_id) == blob_pk)
+        or any(b["data"].get("recovery_pk") == blob_pk for b in named[:-1])
+        or await _log_named_recovery(cur, user_id, blob_pk)
+    ):
+        return
+    if blob_pk != pk:
         raise ApiError(400, TEAM_LOG_REFUSED, {
             "message": "a newer org recovery was set up after this one (on the web or another "
                        "device); it is kept",
             "team_log_code": "org_recovery_superseded", "seq": named[-1]["seq"],
         })
+
+
+async def _log_named_recovery(cur, user_id: str, pk: str) -> bool:
+    """An org.recovery of ``user_id`` in this server's log names ``pk``.
+
+    Manual stateful-deep 46956398816 (R19, E5): the backup was taken while
+    the admin had handed the role over; the log no longer names a recovery
+    of a former admin (recovery_key), though its record named the blob's
+    key. The admin's later setup, put back, stood refused for good."""
+    for row in await _rows_after(cur, -1):
+        body = core.parse_body(row["body"])
+        if body["type"] == "org.recovery" and body["author"] == user_id \
+                and body["data"].get("recovery_pk") == pk:
+            return True
+    return False
 
 
 def key_retired(state: Optional[TeamState], user_id: str, signing_pk: Optional[bytes]) -> bool:
@@ -810,7 +845,7 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
     uploader = await _user_row(cur, user_id)
     uploader_team_admin = _uploader_team_admin(uploader, prepared.before, current, user_id)
     await _refuse_restored_founder(cur, bodies, prepared.before, current, uploader, user_id, lock=True)
-    await _refuse_superseded_recovery(cur, bodies, restored=current, uploader=user_id)
+    await _refuse_superseded_recovery(cur, bodies, restored=current, uploader=user_id, before=prepared.before)
     now_ms = int(time.time() * 1000)
     for index, (record, body, step) in enumerate(zip(records, bodies, steps)):
         await _check_against_users(cur, body, None, step, history=True)
@@ -828,37 +863,8 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
 
 # ── Pushes once the organisation has a log (design §4.3.4–6, §5) ─────────
 
-async def team_folder_above(cur, state: TeamState, node_id: Optional[str], cache: dict) -> Optional[str]:
-    """``node_id`` or its nearest ancestor that the log knows as a team folder.
-
-    ``cache`` is the push's authority cache (``("node", id) -> (owner, parent)``).
-    """
-    current = node_id
-    for _ in range(64):
-        if current is None:
-            return None
-        if current in state.folders:
-            return current
-        key = ("node", current)
-        if key not in cache:
-            await cur.execute(
-                "SELECT owner_id, parent_ref FROM vault_objects "
-                "WHERE id = %s AND object_type = 'node' AND is_deleted = 0",
-                (current,),
-            )
-            row = await cur.fetchone()
-            cache[key] = tuple(row) if row else None
-        row = cache[key]
-        if row is None:
-            return None
-        current = row[1]
-    return None
-
-
-# The same rules decide on every client's pull (shared core).
-item_refusal = core.item_refusal
-tombstone_refusal = core.tombstone_refusal
-move_refusal = core.move_refusal
+# The push rule (sealing) of the same core: core/src/authority.rs write_refusal.
+write_refusal = core.write_refusal
 
 
 def envelope_refusal(

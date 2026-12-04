@@ -202,6 +202,32 @@ _OPERATOR_SCRIPT = (
 )
 
 
+def _sshd_settings(ca_file: str) -> list[tuple[str, str]]:
+    """The account's sshd settings: written in its Match block and checked
+    with 'sshd -T' as applied (review 10 A2: AuthorizedKeysCommand none, so
+    no key lookup program lets in a key the AI added; DisableForwarding;
+    A4: MaxSessions 1)."""
+    return [
+        ("TrustedUserCAKeys", ca_file),
+        ("AuthorizedKeysFile", "none"),
+        ("AuthorizedKeysCommand", "none"),
+        ("AuthorizedPrincipalsFile", f"{PRINCIPALS_DIR}/%u"),
+        ("PubkeyAuthentication", "yes"),
+        ("PasswordAuthentication", "no"),
+        ("KbdInteractiveAuthentication", "no"),
+        ("DisableForwarding", "yes"),
+        ("AllowAgentForwarding", "no"),
+        ("AllowTcpForwarding", "no"),
+        ("AllowStreamLocalForwarding", "no"),
+        ("X11Forwarding", "no"),
+        ("PermitTunnel", "no"),
+        ("PermitUserRC", "no"),
+        # Review 10 A4: one session per connection, so a ControlMaster
+        # connection opens no new shell after 'ai off' (each needs a signature).
+        ("MaxSessions", "1"),
+    ]
+
+
 _RESERVED_USERS = {"root", "daemon", "bin", "sys", "nobody", "sshd"}
 
 SSHD_CONFIG = "/etc/ssh/sshd_config"
@@ -218,9 +244,13 @@ def _comment(text: str) -> str:
 
 
 _SYSTEM_DIRS = {"bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "proc", "root", "run", "sbin", "sys", "usr"}
+# Review 10 A2: below /var, what root and the system read as theirs (root's
+# crontab in /var/spool/cron, package and service state in /var/lib, logs
+# logrotate runs as root on). The web root is made group-writable for the AI.
+_SYSTEM_VAR_DIRS = ("spool", "lib", "log", "cache", "mail", "backups", "run", "lock", "db")
 
 
-def _web_root(value: str) -> str:
+def _web_root(value: str, user: str) -> str:
     parts = [p for p in value.split("/") if p]
     if (
         not value.startswith("/")
@@ -228,12 +258,55 @@ def _web_root(value: str) -> str:
         or len(parts) < 2
         or any(p in (".", "..") for p in parts)
         or parts[0] in _SYSTEM_DIRS
+        or (parts[0] == "var" and parts[1] in _SYSTEM_VAR_DIRS)
     ):
         raise HostSetupError(
             "--web-root must be an absolute directory at least two levels deep, "
-            "outside system directories (e.g. /var/www/site)."
+            "outside system directories and /var/spool, /var/lib, /var/log "
+            "(e.g. /var/www/site)."
         )
+    if parts[0] == "home" and parts[1] != user:
+        # Review 10 A2: another account's home holds what it runs at login.
+        raise HostSetupError(f"--web-root must not be in another account's home (/home/{parts[1]}).")
     return "/" + "/".join(parts)
+
+
+# Review 10 A2 on the host: the same, after resolving symlinks, and no home of
+# a login account (other than the AI's) is in it or holds it. An account
+# without a login shell (www-data in /var/www) reads no startup files there.
+_WEB_ROOT_CHECK = r"""sezam_web_root() {
+  r=$(readlink -f -- "$1") && [ -d "$r" ] || { echo "Sezam: --web-root $1 is not a directory." >&2; return 1; }
+  case "$r/" in
+    /bin/*|/boot/*|/dev/*|/etc/*|/lib/*|/lib32/*|/lib64/*|/proc/*|/root/*|/run/*|/sbin/*|/sys/*|/usr/*|\
+/var/spool/*|/var/lib/*|/var/log/*|/var/cache/*|/var/mail/*|/var/backups/*|/var/run/*|/var/lock/*|/var/db/*)
+      echo "Sezam: --web-root $1 is $r, a system directory." >&2; return 1;;
+  esac
+  homes=$(getent passwd) || { echo "Sezam: cannot list the accounts (getent passwd)." >&2; return 1; }
+  while IFS=: read -r n _ _ _ _ h s; do
+    [ "$n" = "$2" ] && continue
+    case "$s" in */nologin|*/false|"") continue;; esac
+    case "$h" in ""|/) continue;; esac
+    h=$(readlink -f -- "$h" 2>/dev/null) || continue
+    case "$r/" in "$h"/*) echo "Sezam: --web-root $r is in the home of $n." >&2; return 1;; esac
+    case "$h/" in "$r"/*) echo "Sezam: --web-root $r holds the home of $n." >&2; return 1;; esac
+  done <<SEZAM_EOF
+$homes
+SEZAM_EOF
+}"""
+
+# Review 10 A2: what sshd applies to the account, not what was appended. For
+# each keyword sshd takes the first value it reads, so an earlier Match or an
+# Include in sshd_config (sshd_config.d) could keep keys or forwarding on.
+_SSHD_EFFECTIVE = r"""sezam_sshd_effective() {
+  u=$1; shift
+  eff=$(sshd -T -C "user=$u,host=localhost,addr=127.0.0.1") || { echo "Sezam: sshd -T failed." >&2; return 1; }
+  for want in "$@"; do
+    printf '%s\n' "$eff" | grep -qxF -- "$want" || {
+      echo "Sezam: sshd does not apply '$want' to $u (an earlier Match or Include wins); fix sshd_config and run this again." >&2
+      return 1
+    }
+  done
+}"""
 
 
 def _reaper(user: str, ttl: int) -> list[str]:
@@ -329,7 +402,7 @@ def host_setup_script(
             "--sudo-command must be one absolute command with plain arguments "
             "(no wildcards, quotes or sudoers syntax)."
         )
-    root = _web_root(web_root) if web_root is not None else None
+    root = _web_root(web_root, user) if web_root is not None else None
     sudo_paths, sudo_script = _sudo_paths(sudo_command, root) if sudo_command is not None else ([], None)
 
     q = shlex.quote
@@ -376,7 +449,10 @@ def host_setup_script(
     ]
     if root is not None:
         out += [
-            "# 3. The directory the AI may change, through the account's group.",
+            "# 3. The directory the AI may change, through the account's group:",
+            "#    not a system directory, and no other login account's home.",
+            _WEB_ROOT_CHECK,
+            f"sezam_web_root {q(root)} {q(user)}",
             f"chgrp -R {q(user)} {q(root)}",
             f"chmod -R g+rwX {q(root)}",
             f"find {q(root)} -type d -exec chmod g+s {{}} +",
@@ -414,21 +490,13 @@ def host_setup_script(
         "",
         marker,
         f"Match User {user}",
-        f"    TrustedUserCAKeys {ca_file}",
-        "    AuthorizedKeysFile none",
-        f"    AuthorizedPrincipalsFile {PRINCIPALS_DIR}/%u",
-        "    PubkeyAuthentication yes",
-        "    PasswordAuthentication no",
-        "    KbdInteractiveAuthentication no",
-        "    AllowAgentForwarding no",
-        "    AllowTcpForwarding no",
-        "    AllowStreamLocalForwarding no",
-        "    X11Forwarding no",
-        "    PermitTunnel no",
-        "    PermitUserRC no",
+        *(f"    {k} {v}" for k, v in _sshd_settings(ca_file)),
         "SEZAM_EOF",
         "fi",
         "sshd -t",
+        _SSHD_EFFECTIVE,
+        f"sezam_sshd_effective {q(user)} "
+        + " ".join(q(f"{k.lower()} {v}") for k, v in _sshd_settings(ca_file)),
         "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
         "",
     ]

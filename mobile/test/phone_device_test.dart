@@ -1,0 +1,230 @@
+// The phone as a device of the state machine (review 10 section 6 and
+// section 7 point 4): the unmodified app services, driven one command at a
+// time by tests/phone_device.py. The Python side writes `cmd<N>.json` into
+// SEZAM_X3_DIR; this answers with `res<N>.json`: {"error": ..., "view": ...}.
+// Without SEZAM_X3_* it is skipped.
+//
+// The view lists what the phone shows (folders and entries with their names
+// and parents, the root left out) and what it still has to send.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:sezam_mobile/models/vault_models.dart';
+import 'package:sezam_mobile/services/auth_service.dart';
+import 'package:sezam_mobile/services/database_service.dart';
+import 'package:sezam_mobile/services/sync_service.dart';
+import 'package:sezam_mobile/services/vault_service.dart';
+
+import 'support/real_server_phone.dart';
+
+void main() {
+  final serverUrl = env['SEZAM_X3_SERVER'];
+  final dir = env['SEZAM_X3_DIR'];
+
+  test(
+    'the phone takes commands',
+    () async {
+      await setUpPhone('$dir/app');
+      final net = Net();
+      await http.runWithClient(() async {
+        final auth = AuthService();
+        final sync = SyncService();
+        final vault = VaultService();
+        initPhoneCrypto();
+        await vault.init();
+        var unlocked = false;
+        // The conflicts the last command resolved (the Sync's dialog).
+        final resolved = <String>[];
+
+        Future<Map<String, dynamic>> view() async {
+          if (!unlocked) return {'unlocked': false};
+          final root = vault.rootNodeId;
+          String parent(String? p) => p == null || p == root ? 'ROOT' : p;
+          return {
+            'unlocked': true,
+            'root': root,
+            'nodes': [
+              for (final n in vault.allNodes)
+                if (n.id != root)
+                  {'id': n.id, 'name': n.name, 'parent': parent(n.parentRef)},
+            ],
+            'entries': [
+              for (final e in vault.allEntries)
+                {
+                  'id': e.id,
+                  'name': e.name,
+                  'parent': parent(e.parentRef),
+                  'value': e.fields.isEmpty ? null : e.fields.first.value,
+                },
+            ],
+            'dirty': [
+              for (final o in await DatabaseService().getDirtyObjects())
+                o['id'],
+            ],
+            'conflicts': [
+              for (final c in await DatabaseService().getSyncConflicts())
+                c['object_id'],
+            ],
+            'session': sync.isAuthenticated,
+          };
+        }
+
+        Future<String?> run(Map<String, dynamic> cmd) async {
+          final root = vault.rootNodeId;
+          String parentOf(Object? p) =>
+              p == null || p == 'ROOT' ? root! : p as String;
+          List<EntryField> fields() => [
+            EntryField(
+              key: 'password',
+              value: cmd['value'] as String,
+              sensitive: true,
+            ),
+          ];
+          switch (cmd['action']) {
+            case 'connect':
+              final c = await auth.connectToServer(
+                serverUrl: serverUrl!,
+                password: cmd['password'] as String,
+                username: cmd['username'] as String,
+              );
+              unlocked = c.outcome == ConnectOutcome.connected;
+              return unlocked ? null : 'connect: ${c.outcome} ${c.message}';
+            case 'unlock':
+              var r = await auth.unlockWithPassword(
+                password: cmd['password'] as String,
+                username: cmd['username'] as String,
+                serverUrl: serverUrl!,
+              );
+              // The lock screen's 'Previous password' prompt
+              // (unlock_screen.dart): the password changed on another device.
+              final previous = cmd['previous'] as String?;
+              if (r.needsPreviousPassword && previous != null) {
+                r = await auth.unlockWithPassword(
+                  password: cmd['password'] as String,
+                  username: cmd['username'] as String,
+                  serverUrl: serverUrl,
+                  previousPassword: previous,
+                );
+              }
+              unlocked = r.success;
+              return r.success ? null : 'unlock: ${r.error}';
+            case 'lock':
+              await auth.lock();
+              unlocked = false;
+              return null;
+            case 'create_folder':
+              await vault.createNode(
+                name: cmd['name'] as String,
+                parentRef: parentOf(cmd['parent']),
+              );
+              return null;
+            case 'create_entry':
+              await vault.createEntry(
+                parentRef: parentOf(cmd['parent']),
+                name: cmd['name'] as String,
+                fields: fields(),
+              );
+              return null;
+            case 'edit_entry':
+              await vault.updateEntry(
+                entryId: cmd['id'] as String,
+                name: cmd['name'] as String,
+                fields: fields(),
+              );
+              return null;
+            case 'delete_entry':
+              await vault.deleteEntry(cmd['id'] as String);
+              return null;
+            // Like the app (vault_screen.dart): no session, no sync.
+            case 'pull' || 'push' || 'sync' || 'full_resync'
+                when !sync.isAuthenticated:
+              return 'offline';
+            // The app's Sync button (vault_screen.dart): push, pull, then the
+            // conflict dialog's choice for every conflict held.
+            case 'sync':
+              final cycle = await sync.sync();
+              final useServer = cmd['keep'] != 'mine';
+              final held = await DatabaseService().getSyncConflicts();
+              var unresolved = 0;
+              for (final c in held) {
+                final id = c['object_id'] as String;
+                final ok = useServer
+                    ? await vault.takeServerVersion(id)
+                    : await vault.keepLocalChange(
+                        id,
+                        c['server_version'] as int,
+                      );
+                if (ok) resolved.add(id);
+                if (!ok) unresolved++;
+              }
+              if (!useServer && held.isNotEmpty) await sync.push();
+              await vault.reloadData();
+              if (unresolved > 0) {
+                return 'refused: $unresolved conflict(s) not resolved';
+              }
+              return cycle.push.errors.isEmpty
+                  ? null
+                  : 'push: ${cycle.push.errors.join('; ')}';
+            case 'pull':
+              await sync.pull();
+              await vault.reloadData();
+              return null;
+            case 'push':
+              final pushed = await sync.push();
+              await vault.reloadData();
+              return pushed.errors.isEmpty
+                  ? null
+                  : 'push: ${pushed.errors.join('; ')}';
+            // The 'Full resync required' dialog's Export & full resync.
+            case 'full_resync':
+              await sync.fullResync(confirmed: true);
+              await vault.reloadData();
+              return null;
+            case 'view':
+              return null;
+          }
+          return 'unknown action ${cmd['action']}';
+        }
+
+        for (var n = 0; ; n++) {
+          final file = File('$dir/cmd$n.json');
+          final deadline = DateTime.now().add(const Duration(minutes: 20));
+          while (!file.existsSync()) {
+            if (DateTime.now().isAfter(deadline)) fail('no command $n');
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          final cmd =
+              jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+          if (cmd['action'] == 'quit') break;
+          String? error;
+          resolved.clear();
+          try {
+            error = await run(cmd);
+            await net.settle();
+          } on Error catch (e, stack) {
+            // A programming error is the phone's bug, not a refusal.
+            error = 'threw: $e\n$stack';
+          } on Object catch (e) {
+            error = 'refused: ${e.runtimeType}: $e';
+          }
+          final out = jsonEncode({
+            'error': error,
+            'view': await view(),
+            'resolved': resolved,
+          });
+          File('$dir/res$n.json.tmp').writeAsStringSync(out);
+          File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');
+        }
+        if (unlocked) await auth.lock();
+        await net.settle();
+      }, () => net);
+    },
+    skip: serverUrl == null || dir == null
+        ? 'run by tests/phone_device.py'
+        : false,
+    timeout: const Timeout(Duration(hours: 2)),
+  );
+}

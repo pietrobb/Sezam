@@ -46,8 +46,9 @@ def _setup(url, db, tmp_path, monkeypatch):
     big = _big_entry_in_bobs_folder(admin, bob_id, monkeypatch)
     client = _client(admin, url)
     client.push()  # the big entry stays local (over the limit)
-    client.revoke_user(bob_id)
-    client.revoke_user(carol_id)
+    # S6: a logged member is revoked on the server by a signed member.remove.
+    client.queue_team_changes([("member.remove", {"user_id": bob_id}), ("member.remove", {"user_id": carol_id})])
+    client.flush_team_log()
     return admin, client, bob_id, carol_id, big
 
 

@@ -29,6 +29,7 @@ def test_envelope_of_a_second_grant_goes_when_the_member_is_removed(
     laptop_client.push()
     phone_client.pull()
     bob_id = invite_bob(url, laptop_client, tmp_path, monkeypatch)
+    phone_client.pull()  # S6: the team log the first invitation founded
     yes = lambda _fp: True  # noqa: E731
     revocation.grant_member(phone, phone_client, bob_id, folder, confirm_fingerprint=yes)
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=yes)

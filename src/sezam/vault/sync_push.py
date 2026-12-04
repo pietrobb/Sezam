@@ -7,17 +7,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import struct
 from typing import Optional
 
-from ..crypto.aead import BlobKind, encrypt, parse_envelope
-from ..models import EntryData, bytes_to_ulid, new_ulid, ulid_to_bytes
+from .. import key_vouchers
+from ..models import new_ulid, ulid_to_bytes
 from . import oplock, outbox, pending_states
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
 from .rekey_abandon import UNPULLED, meet_server
-from .sealed import open_sealed
+from .rekey_trash import below_deleted_folder, refused_server_copy, trash_below_deleted_folder
 from .sync_limits import (
     SyncUnitTooLarge,
     object_json_bytes,
@@ -28,9 +27,11 @@ from .sync_limits import (
 from .team_log_local import TeamLogMismatch, local_team_state, projected_team_state, rekey_changes
 
 from .sync_common import (
+    ADMIN_WAITS_FOR_LOG,
+    AdminWaitsForTeamLog,
+    TEAM_LOG_REQUIRED,
     _AuditLostByRestore,
     _batch_conflicts,
-    DETACHED_DEKS_META,
     FULL_RESYNC_HINT,
     INVALID_PERSONAL_DEK,
     KEY_CHANGE_REFUSED,
@@ -48,6 +49,8 @@ from .sync_common import (
     HISTORY_CHANGED,
     IDENTITY_ROTATION_NEEDS_NEW_KEYS,
     KEY_CHANGE_MISSES_DEKS,
+    KEY_VOUCHERS_INCOMPLETE,
+    PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     serialize_audit_row,
@@ -93,9 +96,8 @@ class PushMixin:
             rollback = meet_server(self)
             if rollback:
                 return {"accepted": [], "conflicts": [], "rollback_warning": rollback}
-        withdrawn = self.log_pre_log_grants()
         resp = self._push_checked()
-        refused = withdrawn + self._push_team_grants()
+        refused = self._push_team_grants()
         if refused:
             resp = {**resp, "conflicts": list(resp.get("conflicts") or []) + refused}
         return resp
@@ -265,7 +267,16 @@ class PushMixin:
                 return {"accepted": [], "conflicts": [], "rollback_warning": pulled["rollback_warning"]}
             self._rebase_pending_rekey()
             try:
-                result = self._push_once()
+                for _ in range(_MAX_REVOKED_ENVELOPE_RETRIES):
+                    try:
+                        result = self._push_once()
+                        break
+                    except _RekeyRebasedOnCollected:
+                        # R18-H3: the rebased batch put more left below a
+                        # deleted folder in the trash; it goes out again.
+                        continue
+                else:
+                    result = self._push_once()
             except _RekeyBatchConflict as exc:
                 return self._rekey_batch_conflict(exc)
         if not self.retry_org_recovery_rewrap():
@@ -273,6 +284,8 @@ class PushMixin:
         if getattr(self, "_org_recovery_superseded", False):
             self._org_recovery_superseded = False
             result = {**result, "org_recovery_superseded": True}
+        if getattr(self, "_reseal_waits", None):
+            result = {**result, "reseal_waits": dict(self._reseal_waits)}
         return result
 
     def _push_once(self) -> dict:
@@ -301,23 +314,30 @@ class PushMixin:
             self._org_recovery_superseded = True
         self.adopt_logged_org_recovery()
         self.anchor_org_recovery()
-        if pending_states.key_change_journal(self._db).get("identity") and self.team_state() is not None:
+        if pending_states.key_change_journal(self._db).get("identity"):
             # Review e443cbc R15 (goal #442): a server restored from before
             # this rotation's member.keys lacks it; this copy holds it, so the
             # push sent the rotation alone and was refused for good ('requires
             # matching member.keys'). The log is put back first.
+            # S6.3: a device holding no log waited while the server had lost
+            # it (nobody is the admin then); once another device put it back,
+            # this device fetches it, so its rotation carries the member.keys.
             self._refresh_team_log()
         self.continue_identity_in_log()
         self.fold_unlogged_folder_keys()
         self.flush_team_log()
-        # A re-key's new key goes to the log's recipients as the log is now.
+        # A re-key's new key goes to the log's recipients as the log is now;
+        # a member removed meanwhile gets nothing the batch holds (R17-N8).
+        self._withdraw_batch_envelopes_of_removed(self.team_state())
         self._reseal_team_rekey(self.team_state())
         self._rotation_envelopes_on_successors()
+        self._rotation_seals_pulled_foreign_keys()
+        self.rotation_holds_back_stale(self.team_state())
         pending_rekey = pending_states.rekey_batch(self._db)
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
         password_rewrap_pending = key_epoch > last_pushed_key_epoch
-        self._reseal_under_successors()
+        waits = self._reseal_under_successors()
         # Stateful test SM34: a change made after the last pull to an item below
         # a folder deleted elsewhere was refused ('parent folder is deleted');
         # in an atomic re-key batch that failed the whole push. The pull revives
@@ -325,6 +345,9 @@ class PushMixin:
         with self._db.transaction():
             self._revive_folders_of_unsent()
         objects = self._collect_dirty_objects()
+        # Review 9 E3: an item waiting for its folder's new key stays here;
+        # the rest goes out (it went under the key a removed member reads).
+        objects = [obj for obj in objects if obj["id"] not in waits]
         atomic_batch = bool(pending_rekey) or password_rewrap_pending
         required_ids = set(pending_rekey.get("object_ids", []))
         if password_rewrap_pending:
@@ -344,6 +367,24 @@ class PushMixin:
             }
             missing_ids -= held
             required_ids -= held
+            # The batch landed, its reply was lost, and another admin withdrew
+            # one of its envelopes since (a member's removal); the pull took the
+            # tombstone (sync_apply). The server is past it: it is not missing.
+            withdrawn = {
+                row["envelope_id"] for row in self._db.fetchall(
+                    "SELECT envelope_id FROM withdrawn_envelopes "
+                    f"WHERE envelope_id IN ({','.join('?' * len(missing_ids))})",
+                    tuple(missing_ids),
+                )
+            } if missing_ids else set()
+            if withdrawn:
+                pending_rekey = {
+                    **pending_rekey,
+                    "object_ids": [i for i in pending_rekey.get("object_ids", []) if i not in withdrawn],
+                }
+                pending_states.set_rekey_batch(self._db, pending_rekey)
+                missing_ids -= withdrawn
+                required_ids -= withdrawn
         if missing_ids:
             raise RuntimeError(
                 f"Atomic re-key batch is missing {len(missing_ids)} local object(s)"
@@ -526,9 +567,14 @@ class PushMixin:
         try:
             return self._send_team_records(send, team_extra)
         except teamlog.TeamLogError as exc:
+            # R17-N8: the record's own code; only a folder key that moved on
+            # means another device re-keyed the folder first.
+            if exc.code in ("folder_key_moved", "bad_generation", "dek_reused"):
+                why = "another device re-keyed the folder first. Pull, then 'sezam abandon-rekey' and re-key again."
+            else:
+                why = "the log's rules refuse it; 'sezam team-log status' shows what waits."
             raise RuntimeError(
-                f"The re-key cannot go in the team log ({exc}): another device re-keyed "
-                "the folder first. Pull, then 'sezam abandon-rekey' and re-key again."
+                f"The re-key cannot go in the team log ({exc}, code {exc.code}): {why}"
             ) from exc
 
     def _send_push(
@@ -646,6 +692,22 @@ class PushMixin:
                     f"{exc}. If this device cannot send its password change, run "
                     "'sezam abandon-pending-change' to take over the server's."
                 ) from exc
+            if (
+                password_rewrap_pending
+                and server_error(exc, 409, KEY_VOUCHERS_INCOMPLETE)
+                and "identity" in (landed_journal or {})
+            ):
+                # R18-L8: the rotation vouches only for versions this device
+                # holds (R17-N1); another device of the account wrote a newer
+                # one under the old key since the last pull. The pull brings
+                # it and the rotation goes out again with it.
+                if not getattr(self, "_pulled_for_key_change", False):
+                    raise _KeyChangeMissesDeks() from exc
+                raise RuntimeError(
+                    f"{exc}. This device does not hold that object as the server "
+                    "does, so its identity rotation cannot vouch for it; "
+                    f"{FULL_RESYNC_HINT}"
+                ) from exc
             if password_rewrap_pending and server_error(exc, 403, WRONG_CURRENT_PASSWORD):
                 # Stateful test SM9: the change proves the password this device
                 # last sent, but the server no longer has it (restored from a
@@ -669,6 +731,11 @@ class PushMixin:
                     self._identity_landed = False
             if server_error(exc, 409, ATOMIC_BATCH_CONFLICT):
                 refused = _batch_conflicts(exc)
+                if any(c.get("code") == TEAM_LOG_REQUIRED for c in refused):
+                    # Stateful run (TeamLogMachine p509 on 67f20b5): a new device
+                    # of the admin changed its password while the server had
+                    # lost the log; refused as a member's DEKs it raised raw.
+                    raise AdminWaitsForTeamLog(f"{exc}. {ADMIN_WAITS_FOR_LOG}") from exc
                 envelope_ids = {obj["id"] for obj in objects if obj["object_type"] == "envelope"}
                 if refused and all(
                     c.get("code") == REVOKED_ENVELOPE and c.get("id") in envelope_ids
@@ -690,6 +757,24 @@ class PushMixin:
                                 i for i in pending_rekey.get("object_ids", []) if i not in dropped
                             ],
                         })
+                    raise _RevokedEnvelopesRefused(str(exc)) from exc
+                moot = self._moot_envelope_tombstones(refused, pending_rekey)
+                if moot:
+                    # Stateful test (TeamLogMachine, p515 tl1): the server lost
+                    # its database and was reseeded; the re-key's withdrawal
+                    # of a removed member's envelope names an account the
+                    # server no longer has, and no envelope of it either (the
+                    # users foreign key). It withdraws nothing; resent, the
+                    # whole batch was refused on every push.
+                    pending_states.set_rekey_batch(self._db, {
+                        **pending_rekey,
+                        "envelope_tombstones": [
+                            t for t in pending_rekey.get("envelope_tombstones") or [] if t["id"] not in moot
+                        ],
+                        "object_ids": [i for i in pending_rekey.get("object_ids", []) if i not in moot],
+                    })
+                    for obj_id in moot:
+                        self._push_cache.pop(obj_id, None)
                     raise _RevokedEnvelopesRefused(str(exc)) from exc
                 dek_ids = {obj["id"] for obj in objects if obj["object_type"] == "dek"}
                 if (
@@ -760,6 +845,26 @@ class PushMixin:
                             self._db, {**pending_rekey, "rekeyed_versions": rekeyed}
                         )
                     raise _RekeyRebasedOnCollected() from exc
+                if pending_rekey and not password_rewrap_pending and refused and all(
+                    c.get("code") == PARENT_DELETED and c.get("id") in items
+                    and below_deleted_folder(self._db, items[c["id"]])
+                    for c in refused
+                ):
+                    # Review f474fc4 R18-H3 (deep case 5): the new admin's re-key
+                    # carried a folder or item another device's delete left live
+                    # below the folder it deleted. The server takes nothing live
+                    # there, so the batch was refused on every sync and the
+                    # revocation stayed pending. It goes to the trash with that
+                    # folder (rekey_trash), and the batch goes out again.
+                    with self._db.transaction():
+                        trashed = trash_below_deleted_folder(
+                            self, [items[c["id"]] for c in refused], pending_rekey
+                        )
+                    logger.warning(
+                        "The re-key put %d item(s) left live below a deleted folder in the trash with it",
+                        trashed,
+                    )
+                    raise _RekeyRebasedOnCollected() from exc
                 if pending_rekey and not password_rewrap_pending:
                     raise _RekeyBatchConflict() from exc
             raise
@@ -786,10 +891,13 @@ class PushMixin:
         accepted_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
         self._db.begin()
         try:
+            if pending_rekey:  # before the withdrawals below land
+                self.carry_held_keys(pending_rekey.get("envelope_tombstones") or [])
             for obj_id in accepted_ids:
                 obj = sent.get(obj_id)
                 if obj is None:
                     continue
+                self._hold_signed(obj, self._user_id, bytes(self._keypair.signing_pk))
                 if obj["object_type"] in ("node", "entry"):
                     self._record_server_seq(obj_id, accepted_seqs.get(obj_id))
                     self._set_base(obj_id, obj["version"], obj["payload_hash"], own=True,
@@ -866,6 +974,20 @@ class PushMixin:
                         conflict["server_version"], conflict["server_payload_hash"],
                     )
                     self._rebased_on_own_write = True
+                elif obj and obj["object_type"] in ("node", "entry") and refused_server_copy(
+                    self._db, obj["id"], conflict
+                ):
+                    # Review f474fc4 R18-H3 (deep case 5): the server holds a copy
+                    # this device's pull refused (the log gives its author no
+                    # write access). No pull conflict names it, so the change
+                    # was refused as a conflict on every push. It builds on that
+                    # copy and supersedes it, as a re-key's copy does
+                    # (sync_rekey onto_refused_copy).
+                    self._rebase_local(
+                        obj["id"], obj["object_type"],
+                        conflict["server_version"], conflict["server_payload_hash"],
+                    )
+                    self._rebased_on_own_write = True
                 elif obj and obj["object_type"] in ("node", "entry"):
                     # Refused: this version is not a write the server has.
                     self._db.execute(
@@ -887,7 +1009,9 @@ class PushMixin:
                     conflict.get("code") in (REVOKED_ENVELOPE, TEAM_LOG_ENVELOPE)
                 ):
                     outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
+            resp = self._envelopes_for_unknown_accounts(sent, resp, accepted_ids)
             personal_roots_refused(self._db, self._dek_mgr, resp.get("conflicts", []), list(accepted_ids))
+            pending_states.note_refused_writes(self._db, sent, resp.get("conflicts", []), set(accepted_ids))
 
             # A DEK conflict means the server already holds that version or
             # newer (e.g. archived DEK whose owner pointer changed locally).
@@ -943,279 +1067,67 @@ class PushMixin:
             self._restore_org_recovery_blob(landed_journal, key_epoch)
         return resp
 
-    def _emptied_tombstone_data(self, entry_id: str, meta_blob: bytes, version: int) -> bytes:
-        """No fields, sealed like the tombstone's meta (review d150605 N5).
+    def _envelopes_for_unknown_accounts(self, sent: dict, resp: dict, accepted_ids) -> dict:
+        """``resp`` without the envelopes refused as 'unknown target user'.
 
-        A tombstone carried the entry's whole content, so deleting an entry
-        over the server's 1 MiB limit was refused like the entry itself and
-        stayed unsent for good. Its content never reached the server; the
-        local row keeps it, so a restore on this device still has it.
+        Review f474fc4 R18-M7 (deep case 2): after a reseed the emptied server
+        has no account for a member until the member's own 'sezam server
+        rejoin'; the envelope was a conflict on every push of every admin
+        device and 'status' said the next push sends it. For a member the
+        log names (or with no log) it stays queued, goes with the first push
+        after the rejoin and 'status' names who it waits for
+        (ENVELOPES_WAITING_FOR_REJOIN_META); for an account the log does not
+        name as a member it can never land and stays local, as a refused one.
         """
-        dek_id = parse_envelope(meta_blob).dek_id
-        dek = self._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
-        sealed_at = open_sealed(
-            meta_blob, dek, entry_id, version, BlobKind.ENTRY_META, deleted=True
-        )[1]
-        return encrypt(
-            plaintext=EntryData(fields=[]).to_json(), dek=dek, dek_id=dek_id,
-            object_id=ulid_to_bytes(entry_id), version=sealed_at,
-            blob_kind=BlobKind.ENTRY_DATA,
-        )
-
-    def _collect_dirty_objects(self) -> list[dict]:
-        """Collect the vault objects with a queued write (outbox order) for push."""
-        objects = []
-
-        rows = self._db.fetchall(
-            "SELECT n.id, n.parent_id, n.encrypted_meta, n.dek_id, n.version, n.is_deleted "
-            "FROM nodes n JOIN outbox o ON o.kind = 'write' AND o.object_id = n.id "
-            "ORDER BY o.seq"
-        )
-        for row in rows:
-            obj_id = row["id"]
-            cached = self._push_cache.get(obj_id)
-            if (
-                cached is not None
-                and cached["version"] == row["version"]
-                and cached["is_deleted"] == row["is_deleted"]
-            ):
-                objects.append(cached)
-                continue
-            payload = row["encrypted_meta"]
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="node",
-                payload=payload,
-                parent_ref=row["parent_id"],
-                version=row["version"],
-                is_deleted=row["is_deleted"],
-            )
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
-        # Parent before child: the server refuses a live node below a folder it
-        # does not hold yet (review d150605 #1), e.g. a folder moved into a new one.
-        objects = self._order_pulled_objects(objects)
-
-        # Entries (length-prefixed binary format)
-        rows = self._db.fetchall(
-            "SELECT e.id, e.node_id, e.encrypted_meta, e.encrypted_data, e.version, e.is_deleted "
-            "FROM entries e JOIN outbox o ON o.kind = 'write' AND o.object_id = e.id "
-            "ORDER BY o.seq"
-        )
-        for row in rows:
-            obj_id = row["id"]
-            cached = self._push_cache.get(obj_id)
-            if (
-                cached is not None
-                and cached["version"] == row["version"]
-                and cached["is_deleted"] == row["is_deleted"]
-            ):
-                objects.append(cached)
-                continue
-            # Encode: u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
-            meta_bytes = bytes(row["encrypted_meta"])
-            data_bytes = bytes(row["encrypted_data"])
-            payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + data_bytes
-            if row["is_deleted"] and payload_too_large(len(payload)):
-                data_bytes = self._emptied_tombstone_data(obj_id, meta_bytes, row["version"])
-                payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + data_bytes
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="entry",
-                payload=payload,
-                parent_ref=row["node_id"],
-                version=row["version"],
-                is_deleted=row["is_deleted"],
-            )
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
-
-        # Password rotation re-wraps every active DEK, including root/audit DEKs
-        # that have no dirty node. Until that epoch is accepted, send all of them.
-        key_epoch = int(self._db.get_meta("key_epoch") or "0")
-        last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
-        # Root, audit and tier-2 DEKs have no dirty owner node, so track which
-        # DEK versions the server already holds instead of relying on nodes.
-        pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
-        rows = self._db.fetchall(
-            "SELECT d.id, d.node_id, d.scope, d.encrypted_dek, d.version, "
-            f"{outbox.queued('n')} AS node_dirty "
-            "FROM deks d LEFT JOIN nodes n ON d.node_id = n.id"
-        )
-        rewrap_all = key_epoch > last_pushed_key_epoch
-        foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
-        detached = self._db.get_meta_json(DETACHED_DEKS_META) or {}
-        personal_tops = None
-        for row in rows:
-            obj_id = row["id"]
-            if obj_id in foreign_dek_ids:
-                continue
-            if not (
-                rewrap_all
-                or row["node_dirty"] == 1
-                or pushed_dek_versions.get(obj_id) != row["version"]
-            ):
-                continue
-            cached = self._push_cache.get(obj_id)
-            if cached is not None and cached["version"] == row["version"]:
-                objects.append(cached)
-                continue
-            # TL7: a key in a personal root's tree (the root's own, a tier-2
-            # item's) names no folder, as the web's does; the server takes a
-            # member's key only so.
-            folderless = False
-            if row["scope"] in ("personal", "tier2") and row["node_id"]:
-                if personal_tops is None:
-                    personal_tops = set(personal_root_ids(self._db, self._dek_mgr))
-                folderless = in_personal_tree(self._db, row["node_id"], personal_tops)
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="dek",
-                payload=row["encrypted_dek"],
-                # Stateful test SM64: a DEK detached from its GC-collected
-                # folder still names it on the server. Sent without it, the
-                # resend of a landed key change was no identical retry and
-                # refused for good; a re-wrap erased the folder's binding.
-                parent_ref=None if folderless else row["node_id"] or detached.get(obj_id),
-                version=row["version"],
-            )
-            # Unsigned label so a full resync can tell root/audit/tier-2 DEKs
-            # apart (the server only stores and returns it).
-            obj["scope"] = row["scope"]
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
-
-        # Access envelopes the server does not hold yet. Capability review of
-        # #284: they went only while their folder node was dirty, and a split
-        # push (or a grant during a push) marked the folder clean before the
-        # envelope landed - the grant stayed on this device for good.
-        rows = self._db.fetchall(
-            "SELECT ae.id, ae.dek_id, ae.user_id, ae.created_by, "
-            "ae.access_level, ae.encrypted_dek "
-            "FROM access_envelopes ae JOIN outbox o ON o.kind = 'envelope' "
-            "AND o.object_id = ae.id AND o.state = 'queued' ORDER BY o.seq"
-        )
-        grants = self.pending_team_grants()
-        for row in rows:
-            if row["id"] not in grants:  # a queued grant goes in its own atomic request
-                objects.append(self._envelope_object(row))
-
-        # Audit records are append-only; queued ones go in queue order, parents first.
-        rows = outbox.parents_first(self._db.fetchall(
-            "SELECT a.id, a.parent_ids, a.actor_id, a.action, "
-            "a.encrypted_details, a.timestamp, a.signature "
-            "FROM audit_log a JOIN outbox o ON o.kind = 'audit' AND o.object_id = a.id "
-            "AND o.state = 'queued' ORDER BY o.seq"
-        ))
-        for row in rows:
-            obj_id = row["id"]
-            if (
-                row["action"] == "sync_pull"
-                and bytes(row["signature"]) == b"\x00" * 64
-            ):
-                logger.error(
-                    "Quarantining unverifiable legacy audit record %s", obj_id
-                )
-                outbox.refuse(self._db, outbox.AUDIT, obj_id)
-                continue
-            if obj_id in self._push_cache:
-                objects.append(self._push_cache[obj_id])
-                continue
-            payload = self._serialize_audit_row(row)
+        before = self._db.get_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META) or {}
+        waiting = {i: u for i, u in before.items() if i not in accepted_ids}
+        unknown = set()
+        refused = [
+            c for c in resp.get("conflicts", [])
+            if (obj := sent.get(c.get("id"))) and obj["object_type"] == "envelope"
+            and c.get("error") == "unknown target user"
+        ]
+        team = None
+        if refused:
             try:
-                self._verify_audit_payload(obj_id, payload)
-            except ValueError as exc:
-                if row["actor_id"] == self._user_id:
-                    raise
-                # Review a159e97 H11 (regression of 3d59ab3): another account's
-                # record a restored server lost, signed with a key the server
-                # no longer has for them (an identity rotation it lost too).
-                # Sent again it failed every push of this device for good,
-                # full resync included. Not this device's to vouch for: it is
-                # left out, as the server would refuse it anyway.
-                logger.warning(
-                    "Not sending again audit record %s of %s: %s", obj_id, row["actor_id"], exc
-                )
-                outbox.sent(self._db, outbox.AUDIT, obj_id)
-                continue
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="audit",
-                payload=payload,
-                version=2,
-            )
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
+                team = self.team_state()
+            except TeamLogMismatch:  # no log to judge by: it waits, as with none
+                team = None
+        for conflict in refused:
+            obj = sent[conflict["id"]]
+            row = self._db.fetchone("SELECT user_id FROM access_envelopes WHERE id = ?", (obj["id"],))
+            member = team.members.get(row["user_id"]) if team is not None and row else None
+            unknown.add(obj["id"])
+            if team is None or (member is not None and member.active):
+                waiting[obj["id"]] = row["user_id"] if row else ""
+            else:
+                logger.warning("Envelope %s is for an account the team log does not name: kept local", obj["id"])
+                outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
+                waiting.pop(obj["id"], None)
+        waiting = {i: u for i, u in waiting.items() if outbox.is_pending(self._db, outbox.ENVELOPE, i)}
+        if waiting != before:
+            self._db.set_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META, waiting)
+        if not unknown:
+            return resp
+        return {**resp, "conflicts": [c for c in resp.get("conflicts", []) if c.get("id") not in unknown]}
 
-        # A re-key is persisted as one exact sync unit so retries remain
-        # all-or-nothing across process restarts.
-        pending_rekey = pending_states.rekey_batch(self._db)
-        collected_ids = {obj["id"] for obj in objects}
-
-        # A reseed re-sends archived DEKs too: normally only a re-key does.
-        archive_ids = list(pending_rekey.get("archive_ids", [])) + list(
-            self._db.get_meta_json(RESEED_ARCHIVES_META) or []
-        )
-        for archive_id in archive_ids:
-            if archive_id in collected_ids:
-                continue
-            row = self._db.fetchone(
-                "SELECT id, replaced_by, encrypted_dek, version "
-                "FROM dek_archive WHERE id = ?",
-                (archive_id,),
-            )
-            if row:
-                obj = self._make_sync_object(
-                    id=row["id"],
-                    object_type="dek_archive",
-                    payload=row["encrypted_dek"],
-                    parent_ref=row["replaced_by"],
-                    version=row["version"],
-                )
-                self._push_cache[archive_id] = obj
-                objects.append(obj)
-                collected_ids.add(archive_id)
-
-        for audit_id in pending_rekey.get("audit_ids", []):
-            if audit_id in collected_ids:
-                continue
-            row = self._db.fetchone(
-                "SELECT id, parent_ids, actor_id, action, encrypted_details, "
-                "timestamp, signature FROM audit_log WHERE id = ?",
-                (audit_id,),
-            )
-            if row:
-                payload = self._serialize_audit_row(row)
-                self._verify_audit_payload(audit_id, payload)
-                obj = self._make_sync_object(
-                    id=row["id"],
-                    object_type="audit",
-                    payload=payload,
-                    version=2,
-                )
-                self._push_cache[audit_id] = obj
-                objects.append(obj)
-                collected_ids.add(audit_id)
-
-        for tombstone in pending_rekey.get("envelope_tombstones", []):
-            obj_id = tombstone["id"]
-            if obj_id in collected_ids:
-                continue
-            obj = self._make_sync_object(
-                id=obj_id,
-                object_type="envelope",
-                payload=bytes.fromhex(tombstone["encrypted_dek"]),
-                parent_ref=tombstone["dek_id"],
-                target_user_id=tombstone["user_id"],
-                access_level=tombstone["access_level"],
-                version=2,
-                is_deleted=1,
-            )
-            self._push_cache[obj_id] = obj
-            objects.append(obj)
-            collected_ids.add(obj_id)
-
-        return objects
+    def _moot_envelope_tombstones(self, refused: list[dict], pending_rekey: Optional[dict]) -> set[str]:
+        """The ids of ``refused`` when each is the re-key's withdrawal of an
+        envelope for an account the server does not know ('unknown target
+        user') and the team log no longer names an active member; else empty."""
+        tombstones = {t["id"]: t for t in (pending_rekey or {}).get("envelope_tombstones") or []}
+        if not refused or not all(
+            c.get("error") == "unknown target user" and c.get("id") in tombstones for c in refused
+        ):
+            return set()
+        team = self.team_state()
+        if team is None:
+            return set()
+        for c in refused:
+            member = team.members.get(tombstones[c["id"]]["user_id"])
+            if member is not None and member.active:
+                return set()
+        return {c["id"] for c in refused}
 
     def dirty_object_count(self) -> int:
         """Return how many unsynchronized objects a full resync would overwrite."""
@@ -1278,23 +1190,8 @@ class PushMixin:
 
         R15 #428 (INV-3): a value the u8/u32 fields cannot hold exactly is a
         ValueError, so a pulled object carrying one is unverified, not a crash.
+        One builder with the key vouchers' entry digest (R17-N1).
         """
-        if type(is_deleted) not in (int, bool) or is_deleted not in (0, 1):
-            raise ValueError(f"is_deleted must be 0 or 1, not {is_deleted!r}")
-        if type(version) is not int or not 0 <= version <= 0xFFFFFFFF:
-            raise ValueError(f"version must fit a u32, not {version!r}")
-        id_bytes = PushMixin._id_to_bytes(id)
-        ot = object_type.encode("utf-8")
-        pr = PushMixin._id_to_bytes(parent_ref) if parent_ref else b"\x00" * 26
-        tu = PushMixin._id_to_bytes(target_user_id) if target_user_id else b"\x00" * 26
-        ph = bytes.fromhex(payload_hash)
-
-        return (
-            id_bytes
-            + struct.pack("B", len(ot)) + ot
-            + pr
-            + tu
-            + struct.pack("B", is_deleted)
-            + struct.pack(">I", version)
-            + ph
+        return key_vouchers.signed_message(
+            id, object_type, parent_ref, target_user_id, is_deleted, version, payload_hash
         )

@@ -128,7 +128,11 @@ ROUTES: dict[str, Route] = {
         ("routers.users:register_user",), ("tests/test_server_spec.py", "tests/test_integration.py"),
         "the account gets no team access until an admin's signed member.add",
     ),
-    "GET /api/users": Route("", ADMIN, ("dependencies:require_admin",), ("tests/test_server_spec.py",)),
+    "GET /api/users": Route(
+        "", ADMIN + "; without a log, the account that founds it (S6)",
+        ("dependencies:require_admin_or_founder", "authority:no_log_founder"),
+        ("tests/test_server_spec.py", "tests/test_r17_s6_no_log_lone_account.py"),
+    ),
     "POST /api/users/{user_id}/unlock-recovery": Route(
         "clears a recovery lockout; a one-time unlock code", ADMIN,
         ("dependencies:require_admin",), ("tests/test_recovery_unlock_code.py",),
@@ -203,10 +207,11 @@ ROUTES: dict[str, Route] = {
         ("tests/test_team_log_server.py", "tests/test_inv2_restore_within_append.py"),
     ),
     "POST /api/team-log/restore": Route(
-        "team log records the server lost", SESSION + "; " + LOG
+        "team log records the server lost", ROTATION + "; " + LOG
         + ", never more than an append (INV-2) and key rotations only by the team admin",
-        ("dependencies:require_full_jwt", "team_log:prepare_restore", "team_log:restore"),
-        ("tests/test_inv2_restore_within_append.py", "tests/test_review9_team_log_restore.py"),
+        ("dependencies:get_rotation_user", "team_log:prepare_restore", "team_log:restore"),
+        ("tests/test_inv2_restore_within_append.py", "tests/test_review9_team_log_restore.py",
+         "tests/test_review9_retired_key_after_restore.py"),
     ),
     # ── Secure Share ────────────────────────────────────────────────────────
     "POST /api/share": Route("creates a share link", SESSION, ("dependencies:get_current_user",),
@@ -246,7 +251,10 @@ ROUTES: dict[str, Route] = {
         ("tests/test_org_recovery_epoch.py", "tests/test_lone_admin_org_recovery.py"),
         "the admin check is inline in the handler (user['is_admin']), not a dependency",
     ),
-    "GET /api/org-recovery/status": Route("", PUBLIC, (), ("tests/test_review13_server_perf.py",)),
+    "GET /api/org-recovery/status": Route(
+        "", PUBLIC + "; who set it up, when and its key: " + READER, ("dependencies:get_optional_reader",),
+        ("tests/test_review13_server_perf.py", "tests/test_r17_r9s_server.py"),
+    ),
     "GET /api/org-recovery/blob": Route("", PUBLIC, (), ("tests/test_org_recovery_epoch.py",),
                                         "the blob is encrypted with the recovery key"),
     "POST /api/org-recovery/challenge": Route(
@@ -283,11 +291,38 @@ ROUTES: dict[str, Route] = {
 def admin_by(state, user_id: str, cached: bool) -> bool:
     """INV-1: the team log decides who the admin is. ``users.is_admin`` is the
     log's cache; ``cached`` (that column, read by the caller) decides only in
-    an organisation without a log (NO_LOG: before a genesis; S6 removes it)."""
+    an organisation without a log (NO_LOG: before a genesis; team_admin
+    asks it only for the lone account, ``lone_account``)."""
     if state is not None and state.members:
         from .team_log import core
         return core.is_admin(state, user_id)
     return cached
+
+
+async def lone_account(cur, user_id: str) -> bool:
+    """S6 (INV-1): an organisation without a log is one account (the
+    bootstrap). With a second account and no log, the cache answers nothing:
+    nobody is the admin until a genesis (which ``team_log`` checks against
+    the founder's row) founds the log."""
+    await cur.execute("SELECT id FROM users LIMIT 2")
+    return all(row[0] == user_id for row in await cur.fetchall())
+
+
+async def no_log_founder(cur, user_id: str, *, state=None, cached: Optional[bool] = None) -> bool:
+    """S6: without a log, the account the cache names admin may found it: read
+    the member list and append the genesis (which ``team_log`` checks against
+    that row), as 'sezam team-log init' does over the accounts an older server
+    made. Being the admin rests on the cache only for the lone account."""
+    if state is None:
+        from . import team_log
+        state = await team_log.load_state(cur)
+    if state is not None and state.members:
+        return False
+    if cached is None:
+        await cur.execute("SELECT status, is_admin FROM users WHERE id = %s", (user_id,))
+        row = await cur.fetchone()
+        cached = row is not None and row[0] == "active" and bool(row[1])
+    return bool(cached)
 
 
 async def team_admin(cur, user_id: str, *, state=None, cached: Optional[bool] = None) -> bool:
@@ -298,20 +333,19 @@ async def team_admin(cur, user_id: str, *, state=None, cached: Optional[bool] = 
     if state is None:
         from . import team_log
         state = await team_log.load_state(cur)
-    if cached is None and not (state is not None and state.members):
-        await cur.execute("SELECT status, is_admin FROM users WHERE id = %s", (user_id,))
-        row = await cur.fetchone()
-        cached = row is not None and row[0] == "active" and bool(row[1])
-    return admin_by(state, user_id, bool(cached))
+    if state is not None and state.members:
+        return admin_by(state, user_id, False)
+    return await no_log_founder(cur, user_id, state=state, cached=cached) and await lone_account(cur, user_id)
 
 
 # Every function under server.app whose SQL reads the cache column
 # ``users.is_admin``, and why that read decides nothing the log decides
 # (tests/test_authority_map.py fails on a read not listed here).
 CACHE_READS: dict[str, str] = {
-    "authority:team_admin": "NO_LOG: the cache is the only answer before a genesis",
+    "authority:no_log_founder": "NO_LOG: who may found the log; the admin only as the lone account (team_admin)",
     "dependencies:_authenticate_user": "passed to team_admin as the NO_LOG answer; the request's is_admin is team_admin's",
-    "personal_tree:ever_admin": "passed to team_admin as the NO_LOG answer; with a log, team_admin and the log's authors decide",
+    "personal_tree:ever_admin": "passed to team_admin and no_log_founder as the NO_LOG answer (whose root is the "
+                                "org root); with a log, team_admin and the log's authors decide",
     "team_log:_user_row": "restore: the founder anchor of a restored genesis (no log answers before it); "
                           "who puts back a lost rotation is the held or the uploaded log's admin",
     "routers.auth:_abandoned_bootstrap_id": "NO_LOG by construction: one account without keys has signed no genesis",

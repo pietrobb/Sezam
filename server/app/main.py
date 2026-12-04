@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from .auth import OUTDATED_CLIENT_SIGNATURE, OutdatedClientSignature
-from .config import JWTKeyManager, ServerConfig
+from .config import JWTKeyManager, ServerConfig, require_hmac_secret
 from .database import Database
 from .dependencies import get_db, set_globals
 from .errors import ApiError
@@ -355,6 +355,10 @@ async def lifespan(app: FastAPI):
 
     await db.connect()
     await db.create_schema()
+    async with db.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("SELECT 1 FROM users LIMIT 1")
+            require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
     jwt_mgr.bind_database(db.instance_id)
     set_globals(config, db, jwt_mgr)
 
@@ -379,6 +383,11 @@ app = FastAPI(
     description="Content-blind encrypted credential vault server",
     version="0.1.0",
     lifespan=lifespan,
+    # Review 10 section 5: no client reads the API description; served, it
+    # listed every route and schema to anyone who asked.
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 @app.exception_handler(OutdatedClientSignature)
@@ -496,8 +505,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 # Crypto libraries are self-hosted (web/static/js/vendor):
                 # no third-party script origin at all.
                 "script-src 'self' 'wasm-unsafe-eval'; "
-                "style-src 'self' https://fonts.googleapis.com; "
-                "font-src 'self' https://fonts.gstatic.com; "
+                "style-src 'self'; "
+                "font-src 'self'; "
                 "img-src 'self' data:; "
                 "connect-src 'self'; "
                 "worker-src 'self'; "

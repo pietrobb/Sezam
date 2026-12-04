@@ -173,9 +173,12 @@ def test_tk_approval_dialog_defaults_to_no(monkeypatch):
         return False
 
     fake_messagebox = types.SimpleNamespace(askyesno=askyesno, NO="no")
-    fake_root = types.SimpleNamespace(withdraw=lambda: None, destroy=lambda: None)
+    fake_root = types.SimpleNamespace(
+        withdraw=lambda: None, destroy=lambda: None, after=lambda ms, fn: None
+    )
     fake_tk = types.ModuleType("tkinter")
     fake_tk.Tk = lambda: fake_root
+    fake_tk.TclError = RuntimeError
     fake_tk.messagebox = fake_messagebox
     monkeypatch.setitem(sys.modules, "tkinter", fake_tk)
     monkeypatch.setitem(sys.modules, "tkinter.messagebox", fake_messagebox)

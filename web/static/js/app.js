@@ -31,6 +31,7 @@ let state = {
     syncObjects: null,      // raw ciphertext objects keyed by id; null until a full snapshot exists
     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
+    equivocationWarning: null,  // the EQUIVOCATION last told (webEquivocationWarning)
     teamLogDamaged: null,   // INV-7: local_damaged, the anchor held here does not open
     confirmedTeamGenesis: null, // external anchor, never inferred from the server checkpoint
     teamTrustReview: null,      // account/session/genesis displayed by the confirmation form
@@ -398,15 +399,10 @@ function validateCanonicalEnvelopeHeader(envelopeBytes, expectedBlobKind = null)
 }
 
 function buildAAD(blobKind, dekId, objectId, version) {
-    const aad = new Uint8Array(59);
-    aad[0] = ENVELOPE_ALG;
-    aad[1] = SCHEMA_VERSION;
-    aad[2] = blobKind;
-    aad.set(idBytes26(dekId), 3);
-    aad.set(idBytes26(objectId), 29);
-    const view = new DataView(aad.buffer);
-    view.setUint32(55, version >>> 0, false); // u32 big-endian
-    return aad;
+    // The envelope's AAD (spec 2.6) from the core (docs/CORE_UNIFICATION.md U6).
+    return hexToBytes(globalThis.SezamSyncCore.call('aad', {
+        blob_kind: blobKind, dek_id: dekId, object_id: objectId, version,
+    }));
 }
 
 // R16-Z SM3 (INV-3): a 26-byte id field holds exactly one id. A longer id
@@ -443,65 +439,38 @@ function preAnchorCheck(kek, _sodium) {
     try { return _sodium.crypto_hash_sha256(input); } finally { _sodium.memzero(input); }
 }
 
+// The states' format is the core's (docs/CORE_UNIFICATION.md U6e); the check
+// of a KEK is this page's libsodium.
 function parsePreAnchor(blob) {
-    if (!blob || !blob.length) return [];
-    const count = blob[0];
-    if (count < 1 || count > PRE_ANCHOR_MAX || blob.length !== 1 + count * PRE_ANCHOR_ENTRY_LEN) {
-        throw new Error('Invalid account keypair pre-anchor states');
-    }
-    const entries = [];
-    for (let i = 0; i < count; i++) {
-        const raw = blob.slice(1 + i * PRE_ANCHOR_ENTRY_LEN, 1 + (i + 1) * PRE_ANCHOR_ENTRY_LEN);
-        const view = new DataView(raw.buffer);
-        const entry = {
-            raw, salt: raw.slice(0, 16), check: raw.slice(28),
-            time_cost: view.getUint32(16, false), memory_cost: view.getUint32(20, false),
-            parallelism: view.getUint32(24, false),
-        };
-        if (entry.time_cost < 1 || entry.time_cost > 20 || entry.memory_cost < 8192 ||
-                entry.memory_cost > 1048576 || entry.parallelism < 1 || entry.parallelism > 16) {
-            throw new Error('Invalid account keypair pre-anchor KDF params');
-        }
-        entries.push(entry);
-    }
-    return entries;
+    return globalThis.SezamSyncCore.call('pre_anchor_parse', { blob: (blob?.length ? bytesToHex(blob) : null) }).map(e => ({
+        raw: hexToBytes(e.raw), salt: hexToBytes(e.salt), check: hexToBytes(e.check),
+        time_cost: e.time_cost, memory_cost: e.memory_cost, parallelism: e.parallelism,
+    }));
 }
 
 // `kept` plus the states only `other` records, newest last (a rebind never forgets one).
 function mergePreAnchor(kept, other) {
-    const raws = parsePreAnchor(kept).map(e => bytesToHex(e.raw));
-    for (const e of parsePreAnchor(other)) {
-        const hex = bytesToHex(e.raw);
-        if (!raws.includes(hex)) raws.push(hex);
-    }
-    const last = raws.slice(-PRE_ANCHOR_MAX);
-    if (!last.length) return null;
-    const out = new Uint8Array(1 + last.length * PRE_ANCHOR_ENTRY_LEN);
-    out[0] = last.length;
-    last.forEach((hex, i) => out.set(hexToBytes(hex), 1 + i * PRE_ANCHOR_ENTRY_LEN));
-    return out;
+    const merged = globalThis.SezamSyncCore.call('pre_anchor_merge', {
+        kept: (kept?.length ? bytesToHex(kept) : null), other: (other?.length ? bytesToHex(other) : null),
+    });
+    return merged ? hexToBytes(merged) : null;
 }
 
 function addPreAnchor(blob, salt, params, kek, _sodium) {
-    if (!(salt instanceof Uint8Array) || salt.length !== 16) throw new Error('Invalid pre-anchor salt');
-    const one = new Uint8Array(1 + PRE_ANCHOR_ENTRY_LEN);
-    one[0] = 1;
-    one.set(salt, 1);
-    const view = new DataView(one.buffer);
-    view.setUint32(17, params.time_cost, false);
-    view.setUint32(21, params.memory_cost, false);
-    view.setUint32(25, params.parallelism, false);
-    one.set(preAnchorCheck(kek, _sodium), 29);
-    return mergePreAnchor(blob, one);
+    if (!(salt instanceof Uint8Array)) throw new Error('Invalid pre-anchor salt');
+    return hexToBytes(globalThis.SezamSyncCore.call('pre_anchor_add', {
+        blob: (blob?.length ? bytesToHex(blob) : null), salt: bytesToHex(salt), time_cost: params.time_cost,
+        memory_cost: params.memory_cost, parallelism: params.parallelism,
+        check: bytesToHex(preAnchorCheck(kek, _sodium)),
+    }));
 }
 
 // Does `password` (any of its KDF forms) derive a recorded pre-anchor KEK?
 // A state below the browser's Argon2 floor cannot be derived here: refused.
 async function passwordReopensPreAnchor(password, blob, _sodium) {
     for (const e of parsePreAnchor(blob)) {
-        if (e.time_cost < ARGON2_HARD_FLOOR.time || e.memory_cost < ARGON2_HARD_FLOOR.mem ||
-                e.parallelism < ARGON2_HARD_FLOOR.parallelism) return true;
         const params = { time_cost: e.time_cost, memory_cost: e.memory_cost, parallelism: e.parallelism, hash_len: 64 };
+        if (globalThis.SezamSyncCore.call('account_kdf_refusal', params) !== null) return true;
         for (const form of passwordForms(password)) {
             const derived = await deriveKEK(form, e.salt, params, { exact: true });
             try {
@@ -567,37 +536,38 @@ async function webKdfStateOf(userId, kek, _sodium) {
 }
 
 function encodeAccountKeypair(keypairData, confirmedGenesis, _sodium, preAnchor = null) {
-    if (typeof confirmedGenesis !== 'string' || !/^[0-9a-f]{64}$/.test(confirmedGenesis) ||
-            !(keypairData instanceof Uint8Array) || ![64, 96].includes(keypairData.length)) {
+    if (!(keypairData instanceof Uint8Array) || ![64, 96].includes(keypairData.length)) {
         throw new Error('Invalid account keypair keys or confirmed genesis');
     }
-    const states = preAnchor && preAnchor.length ? preAnchor : null;
-    parsePreAnchor(states);
+    const parts = globalThis.SezamSyncCore.call('account_bundle_encode', {
+        confirmed_genesis: confirmedGenesis, pre_anchor: (preAnchor?.length ? bytesToHex(preAnchor) : null),
+    });
+    const version = hexToBytes(parts.version), tail = hexToBytes(parts.tail);
     const decoded = decodeAccountKeypair(keypairData, _sodium);
     try {
-        const payload = new Uint8Array(104 + (states ? states.length : 0));
-        payload.set(new TextEncoder().encode(states ? 'SZACCT02' : 'SZACCT01'));
-        payload.set(decoded.keypairData, 8);
-        payload.set(hexToBytes(confirmedGenesis), 72);
-        if (states) payload.set(states, 104);
+        const payload = new Uint8Array(version.length + 64 + tail.length);
+        payload.set(version);
+        payload.set(decoded.keypairData, version.length);
+        payload.set(tail, version.length + 64);
         return payload;
     } finally { _sodium.memzero(decoded.keypairData); }
 }
 
+// The bundle's kind is the core's; the keys never leave this page (a bundle
+// shorter than 104 bytes is all key, so only its length goes).
 function decodeAccountKeypair(payload, _sodium) {
     if (!(payload instanceof Uint8Array)) throw new Error('Invalid account keypair payload');
-    if (payload.length > 104 && new TextDecoder().decode(payload.subarray(0, 8)) === 'SZACCT02') {
-        const preAnchor = payload.slice(104);
-        if (!parsePreAnchor(preAnchor).length) throw new Error('Invalid account keypair pre-anchor states');
-        return { keypairData: payload.slice(8, 72), confirmedGenesis: bytesToHex(payload.subarray(72, 104)), preAnchor };
+    const whole = payload.length >= 104;
+    const kind = globalThis.SezamSyncCore.call('account_bundle_decode', {
+        length: payload.length,
+        version: whole ? bytesToHex(payload.subarray(0, 8)) : null,
+        tail: whole ? bytesToHex(payload.subarray(72)) : null,
+    });
+    if (kind.kind === 'anchored' || kind.kind === 'v1') {
+        return { keypairData: payload.slice(8, 72), confirmedGenesis: kind.confirmed_genesis,
+                 preAnchor: kind.pre_anchor ? hexToBytes(kind.pre_anchor) : null };
     }
-    if (payload.length === 104) {
-        if (new TextDecoder().decode(payload.subarray(0, 8)) !== 'SZACCT01') {
-            throw new Error('Invalid account keypair bundle version');
-        }
-        return { keypairData: payload.slice(8, 72), confirmedGenesis: bytesToHex(payload.subarray(72)), preAnchor: null };
-    }
-    if (payload.length === 64) return { keypairData: payload.slice(), confirmedGenesis: null, preAnchor: null };
+    if (kind.kind === 'legacy64') return { keypairData: payload.slice(), confirmedGenesis: null, preAnchor: null };
     if (payload.length === 96) {
         const signing = _sodium.crypto_sign_seed_keypair(payload.subarray(0, 32));
         try {
@@ -707,21 +677,12 @@ function recoverFailureMessage(err) {
 }
 
 function validateSezamKeyKdf(salt, params) {
-    if (!(salt instanceof Uint8Array) || salt.length < 16 || salt.length > 64) {
-        throw new Error('Invalid .sezam-key Argon2 salt length');
-    }
-    if (!Number.isInteger(params.time_cost) || params.time_cost < ARGON2_HARD_FLOOR.time ||
-            params.time_cost > 20) {
-        throw new Error('Invalid .sezam-key Argon2 time cost');
-    }
-    if (!Number.isInteger(params.memory_cost) ||
-            params.memory_cost < ARGON2_HARD_FLOOR.mem || params.memory_cost > 262144) {
-        throw new Error('Invalid .sezam-key Argon2 memory cost');
-    }
-    if (!Number.isInteger(params.parallelism) || params.parallelism < 1 ||
-            params.parallelism > 16 || params.hash_len !== 64) {
-        throw new Error('Invalid .sezam-key Argon2 parameters');
-    }
+    const refusal = globalThis.SezamSyncCore.call('sezam_key_kdf_refusal', {
+        salt_len: salt instanceof Uint8Array ? salt.length : null,
+        time_cost: params.time_cost, memory_cost: params.memory_cost,
+        parallelism: params.parallelism, hash_len: params.hash_len ?? null,
+    });
+    if (refusal !== null) throw new Error(refusal);
 }
 
 function buildSezamKeyBackup(
@@ -864,10 +825,7 @@ function offerSezamKeyDownload(backupBytes, username) {
  * the blob told its exact length. Python padding.padded_size, mobile: same.
  */
 function paddedSize(n) {
-    let target = 32;
-    while (target < n) target *= 2;
-    if (target - n > 0xFFFF) target = Math.ceil(n / 0x10000) * 0x10000;
-    return target;
+    return globalThis.SezamSyncCore.call('padded_size', { n });
 }
 
 /**
@@ -1170,6 +1128,7 @@ function initTreePanelSplitter() {
 async function init() {
     if (typeof sodium !== 'undefined' && sodium.ready) {
         await sodium.ready;
+        await globalThis.SezamSyncCore.ready;  // the team log's rules (teamlog.js)
         state.sodium = sodium;
         console.log('libsodium ready');
     } else {
@@ -1254,6 +1213,7 @@ function setupEventListeners() {
     document.getElementById('team-trust-form')?.addEventListener('submit', handleConfirmTeamFounder);
     document.getElementById('team-trust-cancel')?.addEventListener('click', closeTeamTrustModal);
     document.getElementById('team-forget-form')?.addEventListener('submit', handleForgetTeamPin);
+    document.getElementById('import-unsent-file')?.addEventListener('change', handleImportUnsentFile);
     document.getElementById('org-recovery-btn')?.addEventListener('click', openOrgRecoveryModal);
     document.getElementById('audit-btn')?.addEventListener('click', openAuditPanel);
     document.getElementById('audit-back-btn')?.addEventListener('click', closeAuditPanel);
@@ -1342,6 +1302,8 @@ async function ensureSodium() {
     if (state.sodium) return state.sodium;
     if (typeof sodium !== 'undefined' && sodium.ready) {
         await sodium.ready;
+        // The team log (teamlog.js) answers from the core (docs/CORE_UNIFICATION.md U3).
+        await globalThis.SezamSyncCore.ready;
         state.sodium = sodium;
         return state.sodium;
     }
@@ -1541,15 +1503,14 @@ async function openLoginKeypairAnyForm(username, password, meta, backupFile, _so
  * policy) under the guise of a login.
  */
 function signAuthChallenge(challengeHex, signingSk, _sodium) {
-    // Must match server/app/auth.py:AUTH_SIGNATURE_CONTEXT / AUTH_CHALLENGE_LENGTH.
-    const context = new TextEncoder().encode('sezam-auth-challenge-signature-v1');
-    const challenge = hexToBytes(String(challengeHex || ''));
-    if (challenge.length !== 40 || bytesToHex(challenge) !== String(challengeHex).toLowerCase()) {
+    // The message is the core's (docs/CORE_UNIFICATION.md U6c).
+    let message;
+    try {
+        message = hexToBytes(globalThis.SezamSyncCore.call(
+            'auth_challenge_message', { challenge: String(challengeHex ?? '') }));
+    } catch (_) {
         throw new Error('Server sent a malformed login challenge');
     }
-    const message = new Uint8Array(context.length + challenge.length);
-    message.set(context, 0);
-    message.set(challenge, context.length);
     return _sodium.crypto_sign_detached(message, signingSk);
 }
 
@@ -1687,11 +1648,12 @@ function recoverError(recoverErr) {
 // and NFC, so one visible name is one account. Must equal
 // server.app.models.schemas.normalize_username.
 function normalizeUsername(value) {
-    return value.normalize('NFC').replace(/^[\s\ufeff\u200b\x1c-\x1f\x85]+|[\s\ufeff\u200b\x1c-\x1f\x85]+$/g, '');
+    return globalThis.SezamSyncCore.call('normalize_username', { value });
 }
 
 async function handleLogin(e) {
     e.preventDefault();
+    await globalThis.SezamSyncCore.ready;  // normalizeUsername is the core's; a fast submit (autofill) can come first
     // N3: onboarding stores the trimmed name (IndexedDB, server account), so
     // " alice" must log in as "alice".
     const username = normalizeUsername(document.getElementById('username').value);
@@ -1892,6 +1854,7 @@ async function forgetTeamLogPinAtLogin(typed, password, session, _sodium) {
 
 async function handleOnboarding(e) {
     e.preventDefault();
+    await globalThis.SezamSyncCore.ready;  // normalizeUsername is the core's; a fast submit (autofill) can come first
     const username = normalizeUsername(document.getElementById('onboard-username').value);
     const password = document.getElementById('onboard-password').value;
     const confirm = document.getElementById('onboard-confirm').value;
@@ -2091,6 +2054,7 @@ function validateBootstrapConfirmPassword() {
 
 async function handleBootstrap(e) {
     e.preventDefault();
+    await globalThis.SezamSyncCore.ready;  // normalizeUsername is the core's; a fast submit (autofill) can come first
     const username = normalizeUsername(document.getElementById('bootstrap-username').value);
     const password = document.getElementById('bootstrap-password').value;
     const confirm = document.getElementById('bootstrap-confirm').value;
@@ -2529,10 +2493,10 @@ function resetSession() {
     state.syncCheckpoint = null;
     state.syncCheckpointLoaded = false;
     state.syncObjects = null;
-    state.heldBeforeRestore = null;
     state.fullPullHeld = null;
     state.teamLog = null;
     state.teamLogRefusal = null;
+    state.equivocationWarning = null;
     state.teamLogDamaged = null;
     state.confirmedTeamGenesis = null;
     state.forgottenTeamGenesis = [];
@@ -2552,6 +2516,10 @@ function resetSession() {
     state.userId = null;
     state.username = null;
     state.isAdmin = false;
+    state.noTeamLog = [];
+    document.getElementById('team-no-log-banner')?.remove();
+    state.heldForRetiredKey = {};
+    document.getElementById('retired-key-held-banner')?.remove();
 
     // Remove admin user list if present
     const adminList = document.getElementById('admin-user-list');
@@ -2595,6 +2563,15 @@ function syncCoreVersion(obj) {
     };
 }
 
+// R17-N1: a copy is the whole message its signer signed, not its payload
+// alone: the version held served with another parent or as deleted is an
+// equivocation, never the copy held. As the phone (pulledIsStale).
+function heldCopyKey(obj) {
+    if (!obj.payload_hash) return '';
+    return [obj.object_type, obj.parent_ref || '', obj.target_user_id || '',
+        obj.is_deleted ? 1 : 0, String(obj.payload_hash).toLowerCase()].join('|');
+}
+
 // Review c78fd19 (web): a delta pull took a folder or entry back to an older
 // version than this browser held (or another copy of the version it held), so
 // a server could serve an old, validly signed password again. The held copy
@@ -2602,22 +2579,34 @@ function syncCoreVersion(obj) {
 // (core/src/pull.rs against_held); only a tombstone the server collected
 // below its GC floor may come back (stateful test SM8).
 function webPulledIsStale(held, pulled, gcFloorSeq) {
-    if (!held || !['node', 'entry'].includes(pulled.object_type)) return false;
+    return ['keep_held', 'equivocation'].includes(webHeldDecision(held, pulled, gcFloorSeq));
+}
+
+// Review c02cc47 R17-R9s: told to the user as on the desktop
+// and the phone: the words are the core's (core/src/pull.rs).
+function webEquivocationWarning(ids) {
+    return globalThis.SezamSyncCore.call('equivocation_warning', { ids: [...ids] });
+}
+
+// The shared core's decision on a pulled copy against the one held:
+// 'apply', 'keep_held' or 'equivocation' (another copy of the version held).
+function webHeldDecision(held, pulled, gcFloorSeq) {
+    if (!held || !['node', 'entry'].includes(pulled.object_type)) return 'apply';
     const seq = Number(held.commit_seq);
     const [decision] = globalThis.SezamSyncCore.call('against_held', {
         items: [{
             held: {
                 version: Number(held.version),
-                hash: held.payload_hash || '',
+                hash: heldCopyKey(held),
                 is_deleted: !!held.is_deleted,
                 queued: false,  // a queued write meets the copy in decide_pulled_batch
                 commit_seq: Number.isSafeInteger(seq) ? seq : null,
             },
-            pulled: { version: Number(pulled.version), hash: pulled.payload_hash || '' },
+            pulled: { version: Number(pulled.version), hash: heldCopyKey(pulled) },
         }],
         gc_floor_seq: gcFloorSeq,
     });
-    return decision === 'keep_held' || decision === 'equivocation';
+    return decision;
 }
 
 // What this browser sent of an object while it waited in the queue (version,
@@ -2723,6 +2712,81 @@ function exportWebDirtyObjects(outbox) {
     URL.revokeObjectURL(link.href);
 }
 
+// The phone's limit for the same kind of file (unsent_changes.dart).
+const MAX_UNSENT_IMPORT_CHARS = 64 * 1024 * 1024;
+const UNSENT_SIGNED_FIELDS = ['id', 'object_type', 'parent_ref', 'target_user_id', 'is_deleted', 'version',
+    'payload', 'payload_hash', 'signature'];
+
+/**
+ * Review c02cc47 R17-L: queue again what exportWebDirtyObjects saved (a forget
+ * or a full resync). The file is not trusted: only a folder or item whose
+ * signature is this account's current key and whose payload matches its hash
+ * comes back (a delete, a share or a key never), and none queued or in a
+ * conflict here. Its base is not signed: it counts only when it is the copy
+ * this browser holds now; else the held copy and the import are a conflict
+ * the user settles. The push then sends it under today's rules (the log, the
+ * folder's key, the server's copy). Call with the sync lock held.
+ */
+async function importWebUnsentChangesLocked(text, _sodium) {
+    if (text.length > MAX_UNSENT_IMPORT_CHARS) throw new Error(t('sync.import_unsent_too_large'));
+    let backup = null;
+    try { backup = JSON.parse(text); } catch { /* named below */ }
+    if (!Array.isArray(backup?.objects)) throw new Error(t('sync.import_unsent_not_export'));
+    const outbox = { ...state.outbox }, conflicts = { ...state.syncConflicts };
+    let queued = 0, conflicted = 0, skipped = 0;
+    for (const raw of backup.objects) {
+        const object = raw && typeof raw === 'object' && typeof raw.id === 'string'
+            ? Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(raw, k)).map(k => [k, raw[k]]))
+            : null;
+        const held = object && state.syncObjects?.[object.id];
+        if (!object || !['node', 'entry'].includes(object.object_type) || object.is_deleted ||
+                typeof object.payload !== 'string' || outbox[object.id] || conflicts[object.id] ||
+                held?.payload_hash === object.payload_hash ||
+                await sha256hexBytes(base64ToBytes(object.payload)) !== object.payload_hash ||
+                !state.keypair?.signingPk || !verifyObjectSignature(object, state.keypair.signingPk, _sodium)) {
+            skipped++;
+            continue;
+        }
+        const base = held && !held.is_deleted ? { version: Number(held.version), payload_hash: held.payload_hash } : null;
+        if (!base || (Number(raw.base_version) === base.version && raw.base_payload_hash === base.payload_hash)) {
+            outbox[object.id] = base ? { ...object, base_version: base.version, base_payload_hash: base.payload_hash }
+                : object;
+            queued++;
+        } else {
+            conflicts[object.id] = {
+                local_object: object,
+                server_object: { id: object.id, version: base.version, payload_hash: base.payload_hash },
+                detected_at: Date.now(),
+            };
+            conflicted++;
+        }
+    }
+    if (queued || conflicted) {
+        await saveWebDirtyState(outbox, conflicts, _sodium);
+        state.outbox = outbox;
+        state.syncConflicts = conflicts;
+    }
+    return { queued, conflicted, skipped };
+}
+
+async function handleImportUnsentFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    const result = document.getElementById('import-unsent-result');
+    if (!file || !result) return;
+    result.classList.remove('hidden');
+    try {
+        if (file.size > MAX_UNSENT_IMPORT_CHARS) throw new Error(t('sync.import_unsent_too_large'));
+        const _sodium = await ensureSodium();
+        const text = await file.text();
+        const counts = await withWebSyncLock(() => importWebUnsentChangesLocked(text, _sodium));
+        result.textContent = t('sync.import_unsent_done', counts);
+        renderWebSyncConflicts();
+    } catch (err) {
+        result.textContent = err.message;
+    }
+}
+
 async function confirmWebFullResync() {
     const outbox = Object.values(state.outbox || {});
     const warning = outbox.length
@@ -2731,131 +2795,103 @@ async function confirmWebFullResync() {
     if (!window.confirm(warning)) {
         throw new Error(t('sync.full_resync_cancelled'));
     }
+    await dropWebUnsentForServerState();
+}
+
+/**
+ * RC1 rule (b), operator 2026-12-03: a full resync or an accepted server
+ * restore takes the server's state. Unsent changes are not merged back: they
+ * are downloaded to a file first (Settings imports it again by hand) and leave
+ * the queue. Queued re-keys stay (they are not item data).
+ */
+async function dropWebUnsentForServerState() {
+    const outbox = Object.values(state.outbox || {});
     if (outbox.length) exportWebDirtyObjects(outbox);
+    if (!outbox.length && !Object.keys(state.syncConflicts || {}).length) return;
+    await saveWebDirtyState({}, {}, await ensureSodium());
+    state.outbox = {};
+    state.syncConflicts = {};
 }
 
 function parseCanonicalAuditRecord(syncObject) {
-    if (syncObject.version !== 2 || syncObject.is_deleted) {
-        throw new Error(`REJECT audit ${syncObject.id} — audit records are append-only version 2`);
-    }
-    let payloadBytes;
-    let payloadText;
-    let record;
+    let parsed;
     try {
-        payloadBytes = base64ToBytes(syncObject.payload || '');
-        payloadText = new TextDecoder('utf-8', { fatal: true }).decode(payloadBytes);
-        record = JSON.parse(payloadText);
-    } catch (_) {
-        throw new Error(`REJECT audit ${syncObject.id} — invalid audit payload`);
+        parsed = globalThis.SezamSyncCore.call('audit_parse', {
+            id: syncObject.id, version: syncObject.version, is_deleted: !!syncObject.is_deleted,
+            payload: bytesToHex(base64ToBytes(syncObject.payload || '')),
+        });
+    } catch (e) {
+        throw new Error(`REJECT audit ${syncObject.id} — ${e.message}`);
     }
-    const expectedKeys = [
-        'action', 'actor_id', 'encrypted_details', 'format',
-        'id', 'parent_ids', 'signature', 'timestamp',
-    ];
-    if (!record || Array.isArray(record) ||
-            JSON.stringify(Object.keys(record).sort()) !== JSON.stringify(expectedKeys)) {
-        throw new Error(`REJECT audit ${syncObject.id} — incomplete audit payload`);
-    }
-    const canonicalRecord = {
-        action: record.action,
-        actor_id: record.actor_id,
-        encrypted_details: record.encrypted_details,
-        format: record.format,
-        id: record.id,
-        parent_ids: record.parent_ids,
-        signature: record.signature,
-        timestamp: record.timestamp,
+    return {
+        id: syncObject.id,
+        actor_id: parsed.actor_id,
+        action: parsed.action,
+        timestamp: parsed.timestamp,
+        parent_ids: parsed.parent_ids,
+        encrypted_details_bytes: hexToBytes(parsed.encrypted_details),
+        signature_bytes: hexToBytes(parsed.signature),
+        // The signed bytes as the core read them: a JS number above 2**53
+        // would not rebuild the timestamp exactly.
+        message_bytes: hexToBytes(parsed.message),
     };
-    if (payloadText !== JSON.stringify(canonicalRecord) ||
-            record.format !== 'sezam-audit-v1' || record.id !== syncObject.id) {
-        throw new Error(`REJECT audit ${syncObject.id} — non-canonical or mismatched payload`);
-    }
-    const encoder = new TextEncoder();
-    const parents = record.parent_ids;
-    if (typeof record.actor_id !== 'string' || encoder.encode(record.actor_id).length !== 26 ||
-            typeof record.action !== 'string' || !record.action ||
-            encoder.encode(record.action).length > 65535 ||
-            !Number.isSafeInteger(record.timestamp) || record.timestamp < 0 ||
-            !Array.isArray(parents) || parents.some(parent =>
-                typeof parent !== 'string' || encoder.encode(parent).length !== 26) ||
-            JSON.stringify(parents) !== JSON.stringify([...new Set(parents)].sort()) ||
-            parents.includes(syncObject.id) ||
-            typeof record.encrypted_details !== 'string' ||
-            typeof record.signature !== 'string' ||
-            !/^[0-9a-f]{128}$/.test(record.signature)) {
-        throw new Error(`REJECT audit ${syncObject.id} — invalid audit fields`);
-    }
-    try {
-        const details = base64ToBytes(record.encrypted_details);
-        if (bytesToBase64(details) !== record.encrypted_details) throw new Error('base64');
-        record.encrypted_details_bytes = details;
-        record.signature_bytes = hexToBytes(record.signature);
-    } catch (_) {
-        throw new Error(`REJECT audit ${syncObject.id} — invalid audit encoding`);
-    }
-    return record;
 }
 
-function buildAuditCanonical(record, _sodium) {
-    const encoder = new TextEncoder();
-    const id = encoder.encode(record.id);
-    const actor = encoder.encode(record.actor_id);
-    const parents = encoder.encode(JSON.stringify(record.parent_ids));
-    const action = encoder.encode(record.action);
-    const detailsHash = record.encrypted_details_bytes.length
-        ? _sodium.crypto_hash_sha256(record.encrypted_details_bytes)
-        : new Uint8Array(32);
-    const canonical = new Uint8Array(26 + 26 + 2 + parents.length + 2 + action.length + 8 + 32);
-    let offset = 0;
-    canonical.set(id, offset); offset += 26;
-    canonical.set(actor, offset); offset += 26;
-    const view = new DataView(canonical.buffer);
-    view.setUint16(offset, parents.length, false); offset += 2;
-    canonical.set(parents, offset); offset += parents.length;
-    view.setUint16(offset, action.length, false); offset += 2;
-    canonical.set(action, offset); offset += action.length;
-    view.setBigUint64(offset, BigInt(record.timestamp), false); offset += 8;
-    canonical.set(detailsHash, offset);
-    return canonical;
+// The bytes the actor's key signs (docs/CORE_UNIFICATION.md U6d).
+function buildAuditCanonical(record) {
+    return hexToBytes(globalThis.SezamSyncCore.call('audit_message', {
+        id: record.id, actor_id: record.actor_id, parent_ids: record.parent_ids,
+        action: record.action, timestamp: record.timestamp,
+        encrypted_details: bytesToHex(record.encrypted_details_bytes),
+    }));
 }
 
-async function verifyAuditGraph(syncObjects, _sodium) {
+// The signing keys the trusted team log names for member `userId`, the
+// current one first; null when the log names no such member. R19 (manual
+// stateful-deep 46855934415, SecondAdminMachine@48): after a reseed the
+// emptied server has no account for a member until its own 'sezam server
+// rejoin', and the reseed sent back the audit record of a re-key that member
+// made as admin. With no keys served the sign-in refused the whole pull. The
+// desktop's _log_member_key_ring: each key record links a key to the one before.
+function webLogMemberSigningPks(trustedLog, userId) {
+    const member = trustedLog?.team?.members?.[userId];
+    if (!member) return null;
+    const named = [member.signingPk];
+    for (const record of [...trustedLog.records].reverse()) {
+        const body = globalThis.SezamTeamLog.parseBody(record.body);
+        const data = body?.data || {};
+        if ((body?.type === 'member.add' || body?.type === 'member.keys') && data.user_id === userId &&
+                typeof data.signing_pk === 'string' && !named.includes(data.signing_pk)) {
+            named.push(data.signing_pk);
+        }
+    }
+    return named.map(hexToBytes);
+}
+
+// `trustedLog`: the team log this browser trusts (webTeamLogTrusted), or null.
+async function verifyAuditGraph(syncObjects, _sodium, trustedLog = null) {
     const records = {};
     for (const syncObject of Object.values(syncObjects || {})) {
         if (syncObject.object_type !== 'audit') continue;
         const record = parseCanonicalAuditRecord(syncObject);
         const signingPks = state.userKeys[record.actor_id] ||
-            await getUserSigningPks(record.actor_id);
+            await getUserSigningPks(record.actor_id) ||
+            webLogMemberSigningPks(trustedLog, record.actor_id);
         if (!signingPks || !signingPks.some(signingPk =>
             _sodium.crypto_sign_verify_detached(
-                record.signature_bytes, buildAuditCanonical(record, _sodium), signingPk
+                record.signature_bytes, record.message_bytes, signingPk
             ))) {
             throw new Error(`REJECT audit ${syncObject.id} — invalid audit signature`);
         }
         records[syncObject.id] = record;
     }
-
-    const ids = new Set(Object.keys(records));
-    const children = Object.fromEntries([...ids].map(id => [id, []]));
-    const indegree = {};
-    for (const [id, record] of Object.entries(records)) {
-        const missing = record.parent_ids.filter(parent => !ids.has(parent));
-        if (missing.length) {
-            throw new Error(`REJECT audit DAG ${id} — missing parent`);
-        }
-        indegree[id] = record.parent_ids.length;
-        for (const parent of record.parent_ids) children[parent].push(id);
+    try {
+        globalThis.SezamSyncCore.call('audit_dag', {
+            records: Object.values(records).map(r => ({ id: r.id, parent_ids: r.parent_ids })),
+        });
+    } catch (e) {
+        throw new Error(`REJECT audit DAG — ${e.message}`);
     }
-    const ready = Object.keys(indegree).filter(id => indegree[id] === 0);
-    let visited = 0;
-    while (ready.length) {
-        const parent = ready.pop();
-        visited++;
-        for (const child of children[parent]) {
-            if (--indegree[child] === 0) ready.push(child);
-        }
-    }
-    if (visited !== ids.size) throw new Error('REJECT audit DAG — cycle detected');
 }
 
 // Review 7c10379 (R7-H, web; the mobile lock of review d615826): pulls and
@@ -2955,8 +2991,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         if (!window.confirm(t('sync.rollback_confirm', { detail }))) {
             throw new Error(`${detail}. ${t('sync.rollback_cancelled')}`);
         }
+        await dropWebUnsentForServerState();
         state.syncCheckpoint = null;
-        state.heldBeforeRestore = state.syncObjects;
         state.fullPullHeld = null;  // the user takes the restored server's state
         state.syncObjects = null;
         return pullAndBuildTreeLocked(session);
@@ -2984,7 +3020,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // Review 1141a20 (R9-G): the last page's head, as on the desktop. Objects
     // of a later page can need log records the first page's head has not
     // reached yet (a team folder shared while the pages were fetched).
-    const teamLogHead = data.team_log_head || null;
+    const teamLogHead = data.team_log_head ?? null;  // R17-R9s T4: a falsy head is no "no log"
 
     const responseSeq = Number(data.max_commit_seq ?? sinceSeq);
     if (!Number.isSafeInteger(responseSeq) || responseSeq < 0) {
@@ -3054,7 +3090,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // way out. A damaged anchor is named first; the log is still fetched
     // under the checkpoint's pin for the founder to be confirmed again.
     let teamLog = null;
-    let teamLogRefusal = webLocalTeamLogRefusal();
+    let teamLogRefusal = webLocalTeamLogRefusal(/* asksServer */ true);
     if (!teamLogRefusal || teamLogRefusal.teamLogCause === 'local_damaged') {
         try {
             teamLog = await syncWebTeamLog(
@@ -3082,12 +3118,24 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     }
     state.teamLogRefusal = teamLogRefusal;
     const teamUsable = teamLogRefusal ? null : teamLog;
+    // Review c02cc47 R17-L: an admin's voucher list counts only by a log this
+    // browser trusts (§7), as the desktop's admins_by_log; a served or refused
+    // log's admins were any keys the server named.
+    const voucherTeam = webTeamLogTrusted(_sodium, teamLog, teamLogRefusal) ? teamLog.team : null;
 
     // Verify every object before applying any of the response; abort on any invalid object
     const verifiedObjects = [];
     const vouchedBySigner = new Map();
+    const heldForRetiredKey = {};  // object id → the object held back
     let withheld = 0;
-    for (const obj of data.objects) {
+    // #517: what a retired key signed is judged again on every pull, as the
+    // desktop's RETIRED_KEY_HELD_META: a delta pull does not send it again.
+    // A full pull holds only what the server still serves (a lie it no
+    // longer serves goes).
+    const inBatch = new Set(data.objects.map(obj => obj.id));
+    const heldBefore = isFullPull ? [] : Object.values(state.heldForRetiredKey || {})
+        .filter(obj => !inBatch.has(obj.id));
+    for (const obj of [...heldBefore, ...data.objects]) {
         // Fail-closed (spec §8.2 pull 3a/4): every object MUST carry a valid
         // Ed25519 signature from a known owner. Missing signature, missing owner,
         // or missing/unknown signing key => REJECT (do not apply). A compromised
@@ -3127,7 +3175,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             // that rotated before #443 and never syncs again is still read
             // (capability review run 480).
             if (!vouchedBySigner.has(signerId)) {
-                const team = teamLog?.team;
+                const team = voucherTeam;
                 const posters = [[signerId, state.voucherKeys[signerId]]];
                 if (state.keypair?.signingPk) posters.push([state.userId, bytesToHex(state.keypair.signingPk)]);
                 for (const [uid, member] of Object.entries(team?.members || {})) {
@@ -3141,7 +3189,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
                 }
                 vouchedBySigner.set(signerId, out);
             }
-            return vouchedBySigner.get(signerId).has(keyVoucherKey(obj.id, obj.version ?? 1, obj.payload_hash));
+            // R17-N1: the entry names the whole signed message, signer and key.
+            const entry = keyVoucherObjectEntry(obj, signerId, sigPk, _sodium);
+            return !!entry && vouchedBySigner.get(signerId).has(keyVoucherKey(...entry));
         };
         let verified = false;
         for (const sigPk of sigPks) {
@@ -3151,16 +3201,37 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             }
         }
         if (!verified) {
+            // #517, as the desktop's pull (f8e2297): what verifies only under
+            // a signing key this page's log named for its signer and has
+            // retired waits (a server restored behind that account's key
+            // change, or a forgery under a leaked retired key). It is never
+            // applied and is judged again on the next pull; the rest comes in.
+            if (signedByALogRetiredKey(obj, signerId, teamLog?.team, _sodium)) {
+                heldForRetiredKey[obj.id] = obj;
+                continue;
+            }
             throw new Error(`REJECT object ${obj.id} — invalid Ed25519 signature from signer ${signerId}`);
         }
         verifiedObjects.push(obj);
     }
+    const heldIds = Object.keys(heldForRetiredKey);
+    for (const id of heldIds) {
+        // The copy this page verified at that version (or later) stays; a
+        // retired key signing it again is nothing to wait for.
+        if (Number(state.syncObjects?.[id]?.version) >= Number(heldForRetiredKey[id].version)) {
+            console.warn(`Dropped ${id}: a retired key signed a version held here`);
+            delete heldForRetiredKey[id];
+        }
+    }
+    holdWebAuditChildren(verifiedObjects, heldForRetiredKey);
+    withheld += Object.keys(heldForRetiredKey).length;
     // Review 8bc70f7 M7: a full pull (Use the server's version, a 410, the
     // team log served again) took an older copy than the one held here: it
     // started from nothing. It meets what this page held as a delta pull
     // does; only a restore the user accepted takes the server's state.
     const heldCopies = isFullPull ? (restoredDetail ? null : state.syncObjects || state.fullPullHeld) : state.syncObjects;
     const keptHeld = {};
+    const equivocated = [];
     if (heldCopies) {
         const gcFloor = Number(data.gc_floor_seq);
         const gcFloorSeq = Number.isSafeInteger(gcFloor) ? gcFloor : 0;
@@ -3168,7 +3239,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             const obj = verifiedObjects[i];
             const held = heldCopies[obj.id];
             // A queued change meets every copy in the shared core's decision.
-            if (!state.outbox[obj.id] && webPulledIsStale(held, obj, gcFloorSeq)) {
+            const decision = state.outbox[obj.id] ? 'apply' : webHeldDecision(held, obj, gcFloorSeq);
+            if (decision === 'equivocation') equivocated.push(obj.id);
+            if (decision === 'keep_held' || decision === 'equivocation') {
                 console.warn(`Kept ${obj.id} v${held.version}: the server sent v${obj.version}`);
                 if (isFullPull) {
                     keptHeld[obj.id] = held;  // decrypted below as the copy held
@@ -3178,6 +3251,23 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
                 }
             }
         }
+    }
+    if (isFullPull && heldCopies) {
+        // A full pull starts from nothing: the copy held here of what waits
+        // stays as it is (the desktop's full resync keeps its row).
+        for (const id of new Set([...heldIds, ...Object.keys(heldForRetiredKey)])) {
+            if (heldCopies[id]) {
+                keptHeld[id] = heldCopies[id];
+                verifiedObjects.push(heldCopies[id]);
+            }
+        }
+    }
+    if (equivocated.length) {
+        const warning = webEquivocationWarning(equivocated);
+        console.error(warning);
+        // Told once per set, as a refused team log: auto-sync pulls again.
+        if (warning !== state.equivocationWarning) alert(warning);
+        state.equivocationWarning = warning;
     }
 
     const reconciledDirtyState = reconcileWebDirtyState(
@@ -3206,15 +3296,21 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         candidateSyncObjects[obj.id] = syncObjectRecord(obj);
     }
     Object.assign(candidateSyncObjects, keptHeld);  // the record as held (its verified signer)
-    await verifyAuditGraph(candidateSyncObjects, _sodium);
+    await verifyAuditGraph(candidateSyncObjects, _sodium, voucherTeam ? teamLog : null);
     const stateHash = await computeWebStateHash(candidateSyncObjects, _sodium);
     const liveStateHash = await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium);
+    // R17-N1: a checkpoint from before state_v 2 is compared by its formula.
+    const legacy = state.syncCheckpoint && state.syncCheckpoint.state_v !== 2 ? {
+        stateHash: await computeWebStateHash(candidateSyncObjects, _sodium, true),
+        liveStateHash: await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium, true),
+    } : null;
     const pulledSeqs = {
         responseSeq,
         headSeq: Number(data.head_commit_seq),
         gcFloor: Number(data.gc_floor_seq),
         stateHash,
         liveStateHash,
+        legacy,
         // Capability run 465: objects held back for a signer whose keys did
         // not come make this state differ from the server's without the
         // server changing anything; a lower seq is still a rollback.
@@ -3232,9 +3328,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         if (!window.confirm(t('sync.rollback_confirm', { detail: err.message }))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
+        await dropWebUnsentForServerState();
         state.syncCheckpoint = null;
-        const priorHeld = state.syncObjects || state.fullPullHeld;
-        if (priorHeld) state.heldBeforeRestore = priorHeld;
         state.fullPullHeld = null;  // M7: an accepted restore takes the server's state
         if (!isFullPull || Object.keys(keptHeld).length) {
             state.syncObjects = null;
@@ -3323,13 +3418,105 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         }
     }
 
+    // Step 1c: R19 #523 (second_admin default run), as the desktop's
+    // _open_through_own_archive. This account's re-key withdrew the envelope
+    // another admin's re-key had given it, and left the old key in an archive
+    // under its new key; the server then lost the re-key's log record. The
+    // log here names the old key current and nothing opened it. The archive's
+    // key is this account's own (its KEK opens it) and the log names it not:
+    // exactly one key may come out, and it must open an archive its own
+    // re-key left (dek_archive whose parent_ref is the key).
+    const archiveObjs = coreTeam ? Object.values(candidateSyncObjects)
+        .filter(obj => obj.object_type === 'dek_archive' && !obj.is_deleted && obj.parent_ref) : [];
+    // The key an archive under `wrapping` (the key its parent_ref names) holds, or null.
+    const openArchive = (obj, wrapping) => {
+        try {
+            const bytes = base64ToBytes(obj.payload);
+            if (new TextDecoder().decode(bytes.slice(3, 29)) !== obj.parent_ref) return null;
+            return unwrapDEK(bytes, wrapping, obj.id, Number(obj.version) || 1, _sodium);
+        } catch {
+            return null;
+        }
+    };
+    // `raw` is `dekId`: it opens an archive `dekId`'s own re-key left (or, none
+    // left, `first`: the folder's first key), as the desktop's _is_key.
+    const isKey = (dekId, raw, first) => {
+        const own = archiveObjs.filter(obj => obj.parent_ref === dekId);
+        if (!own.length) return first;
+        return own.some(obj => {
+            const older = openArchive(obj, raw);
+            if (older) _sodium.memzero(older);
+            return !!older;
+        });
+    };
+    // The one distinct key `archives` (under `wrapping`) give that `accept`
+    // takes, or null (none, or more than one).
+    const oneKeyFromArchives = (archives, wrapping, accept) => {
+        const opened = [];
+        for (const obj of archives) {
+            const raw = openArchive(obj, wrapping);
+            if (!raw) continue;
+            if (accept(raw) && !opened.some(other => other.length === raw.length && _sodium.memcmp(other, raw))) {
+                opened.push(raw);
+            } else {
+                _sodium.memzero(raw);
+            }
+        }
+        if (opened.length === 1) return opened[0];
+        opened.forEach(raw => _sodium.memzero(raw));
+        return null;
+    };
+    if (coreTeam) {
+        for (const [dekId, [folder]] of Object.entries(teamLog.team.dekIndex)) {
+            if (candidateDeks[dekId] || refusedTeamKeys.has(dekId) || TL.currentKey(teamLog.team, folder) !== dekId) {
+                continue;
+            }
+            const own = archiveObjs.filter(obj => kekDekIds.has(obj.parent_ref) && candidateDeks[obj.parent_ref] &&
+                !Object.hasOwn(teamLog.team.dekIndex, obj.parent_ref));
+            const opened = [];
+            for (const obj of own) {
+                const raw = oneKeyFromArchives([obj], candidateDeks[obj.parent_ref], raw => isKey(dekId, raw, false));
+                if (raw && !opened.some(other => _sodium.memcmp(other, raw))) opened.push(raw);
+                else if (raw) _sodium.memzero(raw);
+            }
+            if (opened.length === 1) candidateDeks[dekId] = opened[0];
+            else opened.forEach(raw => _sodium.memzero(raw));
+        }
+    }
+
+    // Step 1d: R19 #523 (second_admin default run), as the desktop's
+    // _open_through_archive (review f474fc4 R18-H3): a superseded team key
+    // this account held only by an envelope, which the re-key withdrew (its
+    // own too). Its KEK does not open it, so a change queued or set aside
+    // under it could not be sealed again under the folder's current key, and
+    // the log refused it for good. The archive the re-key left under the
+    // successor the log names (spec 9.3) opens it, newest first so a chain of
+    // re-keys opens down to it: exactly one key may come out, and it must be
+    // this one. Still only to seal again (resealUnderFolderSuccessor).
+    for (const gens of coreTeam ? Object.values(teamLog.team.folders) : []) {
+        const keys = gens.map(gen => gen[0]);
+        for (let i = keys.length - 2; i >= 0; i--) {
+            const dekId = keys[i];
+            if (candidateSuperseded[dekId] || !supersededOk(dekId)) continue;
+            const wrapping = candidateDeks[keys[i + 1]] || candidateSuperseded[keys[i + 1]];
+            if (!wrapping) continue;
+            const raw = oneKeyFromArchives(archiveObjs.filter(obj => obj.parent_ref === keys[i + 1]), wrapping,
+                () => true);
+            if (raw && isKey(dekId, raw, i === 0)) candidateSuperseded[dekId] = raw;
+            else if (raw) _sodium.memzero(raw);
+        }
+    }
+
     // A log-only regrant can open a cached envelope; its ciphertext need not
     // appear in the delta again. Keep dirty local versions selected above.
+    // R19 #523: so can a log record that lets in a copy an earlier pull held
+    // back (its key not in the log yet): nothing shows it, it comes again.
     const visibleIds = new Set([...nodeObjs, ...entryObjs].map(obj => obj.id));
     for (const obj of Object.values(candidateSyncObjects)) {
         if (obj.is_deleted || visibleIds.has(obj.id) || !['node', 'entry'].includes(obj.object_type)) continue;
         const dekId = sealingDekId(obj);
-        if (!candidateDeks[dekId] || state.deks[dekId]) continue;
+        const shown = (obj.object_type === 'node' ? state.nodes : state.entries)?.[obj.id];
+        if (!candidateDeks[dekId] || (state.deks[dekId] && shown)) continue;
         (obj.object_type === 'node' ? nodeObjs : entryObjs).push(obj);
     }
 
@@ -3472,12 +3659,16 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     const nextCheckpoint = {
         last_sync_seq: syncPosition,
         state_hash: stateHash,
+        state_v: 2,  // computeWebStateHash formula (sync_common.STATE_HASH_VERSION)
         live_state_hash: liveStateHash,
         commit_token: syncPosition === responseSeq && typeof data.max_token === 'string'
             ? data.max_token : null,
         // A refused log keeps the pin it is held to: no log a refused pull
         // saw becomes this browser's pin (its seq floor does, below).
         team_log: teamLogRefusal ? state.syncCheckpoint?.team_log || null : teamLogPin(teamLog?.team),
+        // R17-R9c (review 9): the copies held here, as the desktop's
+        // sync_objects table; a sign-in's full pull meets them (M7).
+        held: candidateSyncObjects,
         timestamp: Date.now(),
     };
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
@@ -3492,11 +3683,12 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     await saveSyncCheckpoint(withheld
         ? { ...nextCheckpoint, state_hash: null, live_state_hash: null } : nextCheckpoint, _sodium);
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    for (const id of refusedTeamKeys) {
-        if (state.deks[id]) _sodium.memzero(state.deks[id]);
-    }
-    for (const [id, key] of Object.entries(state.supersededDeks || {})) {
-        if (candidateSuperseded[id] !== key) _sodium.memzero(key);
+    // R17-R9c (review 9): every key buffer this pull lets go of is wiped, not
+    // only the team keys a refused log withdrew; a full pull opens all of
+    // them again into new buffers.
+    const keptKeys = new Set([...Object.values(candidateDeks), ...Object.values(candidateSuperseded)]);
+    for (const key of [...Object.values(state.deks || {}), ...Object.values(state.supersededDeks || {})]) {
+        if (!keptKeys.has(key)) _sodium.memzero(key);
     }
     state.deks = candidateDeks;
     state.supersededDeks = candidateSuperseded;
@@ -3525,16 +3717,16 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     if (responseKeyHash) state.keyMaterialHash = responseKeyHash;
     state.outbox = reconciledDirtyState.outbox;
     state.syncConflicts = reconciledDirtyState.conflicts;
-    let requeued = 0;
-    if (isFullPull && state.heldBeforeRestore) {
-        const held = state.heldBeforeRestore;
-        state.heldBeforeRestore = null;
-        requeued = await requeueWritesTheServerLost(held, pulledSeqs.gcFloor, _sodium);
-    }
     renderWebSyncConflicts();
+    renderWebNoTeamLog(candidateSyncObjects, blockedWrites, !!(teamLog || teamLogRefusal));
+    state.heldForRetiredKey = heldForRetiredKey;
+    renderWebRetiredKeyHeld(heldForRetiredKey);
 
-    // Auto-create root folder if vault is empty (no nodes at all)
-    if (state.allNodes.length === 0) {
+    // Auto-create root folder if vault is empty (no nodes at all). Review 10
+    // section 7 point 4: not when this pull held objects back (a signer whose
+    // keys did not come): the server's vault is not empty, and a new root
+    // each pull would be a write nobody made, again on the next pull.
+    if (state.allNodes.length === 0 && !withheld) {
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
         await createRootFolderLocked();
         return; // createRootFolderLocked pulls again
@@ -3576,11 +3768,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         return;
     }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    if (requeued) {
-        // The tree above was built before they were queued again.
-        await pullAndBuildTreeLocked(session);
-        return;
-    }
     if (await reviveFoldersOfUnsentWork(_sodium)) {
         await pullAndBuildTreeLocked(session);
         return;
@@ -3620,11 +3807,22 @@ async function loadWebLocalStateLocked(session, _sodium) {
             damaged = teamLogMismatch(`anchor held in this browser cannot be read (${err.message}); ` +
                 'confirming the team\'s founder again (Team trust) replaces it', 'local_damaged');
         }
+        // R17-R9c: so does a checkpoint that does not open; it holds the team
+        // log pin. The next pull writes a new one, as after a first sign-in.
+        let checkpoint = null;
+        try {
+            checkpoint = await loadSyncCheckpoint(_sodium);
+        } catch (err) {
+            damaged ??= teamLogMismatch(`sync checkpoint held in this browser cannot be read (${err.message}); ` +
+                'confirming the team\'s founder again (Team trust) replaces its team log pin', 'local_damaged');
+        }
         ended();
         state.confirmedTeamGenesis = confirmedGenesis;
         state.forgottenTeamGenesis = forgottenGenesis;
         state.teamLogDamaged = damaged;
-        state.syncCheckpoint = await loadSyncCheckpoint(_sodium);
+        state.syncCheckpoint = checkpoint;
+        // R17-R9c: a sign-in's full pull meets the copies the last one held (M7).
+        if (state.syncObjects === null) state.fullPullHeld ??= checkpoint?.held || null;
         state.syncCheckpointLoaded = true;
     }
     if (!state.outboxLoaded) {
@@ -3667,57 +3865,51 @@ async function sealToRotatedMembers(_sodium, session) {
     const teamLog = state.teamLog;
     if (!teamLog?.records?.length || !state.keypair?.encryptionSk) return false;
     const team = teamLog.team;
-    if (!TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium, teamLog)) return false;
     const markerId = `rotation_sealed:${state.userId}:${team.genesisHash}`;
     const marker = await idbKeysRequest('readonly', store => store.get(markerId));
     const done = Number.isInteger(marker?.seq) ? marker.seq : -1;
     if (done >= team.headSeq) return false;
-    if ((await pendingWebRevocations()).length) return false;  // a re-key seals to the log's recipients
-    const rotated = new Set();
-    for (const record of teamLog.records) {
-        const body = TL.parseBody(record.body);
-        if (body.seq > done && body.type === 'member.keys' && body.data.user_id !== state.userId) {
-            rotated.add(body.data.user_id);
-        }
-    }
+    // docs/CORE_UNIFICATION.md U7e: who gets an envelope, and whether the
+    // marker moves, is the core's (core/src/teamlog/rotated.rs). A pending
+    // re-key or revocation seals to the log's recipients itself.
+    const plan = TL.rotatedSeals(
+        team, done, teamLog.records.map(record => record.body), state.userId,
+        webTeamLogTrusted(_sodium, teamLog), (await pendingWebRevocations()).length > 0, [], null,
+    );
     const objects = [];
     const writeIds = [];
-    for (const folder of Object.keys(team.folders).sort()) {
-        const dekId = TL.currentKey(team, folder);
+    for (const { dek_id: dekId, user_id: userId, encryption_pk: pkHex, level } of plan.seal) {
         const dek = state.deks[dekId];
-        if (!TL.maySeal(team, folder) || !(dek instanceof Uint8Array) || dek.length !== 32) continue;
-        for (const [userId, pkHex, level] of TL.keyRecipients(team, folder)) {
-            if (!rotated.has(userId)) continue;
-            const recipientPk = hexToBytes(pkHex);
-            const sealed = Object.values(state.syncObjects || {}).some(env => {
-                if (env.object_type !== 'envelope' || env.is_deleted || env.parent_ref !== dekId ||
-                        env.target_user_id !== userId || env.access_level !== level ||
-                        (env.signer || env.owner_id) !== state.userId) return false;
-                try {
-                    const blob = base64ToBytes(env.payload);
-                    const n = _sodium.crypto_box_NONCEBYTES;
-                    const opened = _sodium.crypto_box_open_easy(
-                        blob.slice(n), blob.slice(0, n), recipientPk, state.keypair.encryptionSk
-                    );
-                    _sodium.memzero(opened);
-                    return true;
-                } catch {
-                    return false;
-                }
-            });
-            if (sealed) continue;
-            const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
-            const ciphertext = _sodium.crypto_box_easy(dek, nonce, recipientPk, state.keypair.encryptionSk);
-            const encryptedDek = new Uint8Array(nonce.length + ciphertext.length);
-            encryptedDek.set(nonce, 0);
-            encryptedDek.set(ciphertext, nonce.length);
-            const envelopeId = generateULID();
-            objects.push(await buildSignedSyncObject(_sodium, {
-                id: envelopeId, object_type: 'envelope', parent_ref: dekId,
-                target_user_id: userId, access_level: level, version: 1,
-            }, encryptedDek));
-            if (level === 'write') writeIds.push(envelopeId);
-        }
+        if (!(dek instanceof Uint8Array) || dek.length !== 32) continue;  // another admin holds it
+        const recipientPk = hexToBytes(pkHex);
+        const sealed = Object.values(state.syncObjects || {}).some(env => {
+            if (env.object_type !== 'envelope' || env.is_deleted || env.parent_ref !== dekId ||
+                    env.target_user_id !== userId || env.access_level !== level ||
+                    (env.signer || env.owner_id) !== state.userId) return false;
+            try {
+                const blob = base64ToBytes(env.payload);
+                const n = _sodium.crypto_box_NONCEBYTES;
+                const opened = _sodium.crypto_box_open_easy(
+                    blob.slice(n), blob.slice(0, n), recipientPk, state.keypair.encryptionSk
+                );
+                _sodium.memzero(opened);
+                return true;
+            } catch {
+                return false;
+            }
+        });
+        if (sealed) continue;
+        const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
+        const ciphertext = _sodium.crypto_box_easy(dek, nonce, recipientPk, state.keypair.encryptionSk);
+        const encryptedDek = new Uint8Array(nonce.length + ciphertext.length);
+        encryptedDek.set(nonce, 0);
+        encryptedDek.set(ciphertext, nonce.length);
+        const envelopeId = generateULID();
+        objects.push(await buildSignedSyncObject(_sodium, {
+            id: envelopeId, object_type: 'envelope', parent_ref: dekId,
+            target_user_id: userId, access_level: level, version: 1,
+        }, encryptedDek));
+        if (level === 'write') writeIds.push(envelopeId);
     }
     if (objects.length) {
         if (writeIds.length) {
@@ -3740,7 +3932,9 @@ async function sealToRotatedMembers(_sodium, session) {
             return false;
         }
     }
-    await idbKeysRequest('readwrite', store => store.put({ id: markerId, seq: team.headSeq }));
+    if (plan.advance) {
+        await idbKeysRequest('readwrite', store => store.put({ id: markerId, seq: team.headSeq }));
+    }
     return objects.length > 0;
 }
 
@@ -3966,12 +4160,26 @@ async function handleInviteUser() {
         if ((state.teamLog || state.confirmedTeamGenesis) && !webTeamLogTrusted(_sodium)) {
             throw teamLogRefusedError('the founder is not confirmed on this device');
         }
-        const genesis = state.teamLog?.team.genesisHash || null;
-        const resp = await apiFetch('/api/users/invite', { method: 'POST' });
+        // ROOT_CAUSE_PLAN S6: no member joins an organisation without a team log
+        // (checked after the trust, as the desktop's create_invitation).
+        if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
+        const genesis = state.teamLog.team.genesisHash;
+        let resp;
+        try {
+            resp = await apiFetch('/api/users/invite', { method: 'POST' });
+        } catch (err) {
+            // R18-L9: a server that lost the log takes nobody as the admin
+            // (INV-1). This browser puts back what it holds, as a pull does
+            // (INV-7), and asks once more; a log it refuses is the answer.
+            if (err.status !== 403) throw err;
+            const refusal = await withWebSyncLock(() => webTeamLogRefusal(_sodium));
+            if (refusal) throw refusal;
+            resp = await apiFetch('/api/users/invite', { method: 'POST' });
+        }
         const token = resp.invitation_token || resp.token;
         if (!token) throw new Error('No invitation token returned');
         const inviteLink = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(token)}` +
-            (genesis ? `#g=${genesis}` : '');
+            `#g=${genesis}`;
         showInviteModal(token, inviteLink);
     } catch (err) {
         alert(t('admin.invitation_failed', { error: err.message || err }));
@@ -3980,6 +4188,7 @@ async function handleInviteUser() {
 
 async function handleApproveUser(userId) {
     try {
+        if (!state.teamLog?.records.length) throw new Error(t('team.log_required'));
         await apiFetch(`/api/users/${userId}/approve`, { method: 'PATCH' });
         // Refresh user list
         const users = await apiFetch('/api/users');
@@ -4112,13 +4321,17 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     // sealed again, the old key's envelopes withdrawn, and the new key sealed
     // to `recipients(oldEnvelopes)` ([[userId, encryptionPk, level]]).
     const rekeyOne = async (oldDekId, folder, recipients) => {
-        const oldDek = state.deks[oldDekId];
+        const heldDek = state.deks[oldDekId];
         const oldDekObject = state.syncObjects[oldDekId];
-        if (!(oldDek instanceof Uint8Array) || oldDek.length !== 32 ||
+        if (!(heldDek instanceof Uint8Array) || heldDek.length !== 32 ||
                 !oldDekObject || oldDekObject.object_type !== 'dek' ||
                 !oldDekObject.parent_ref || oldDekObject.parent_ref !== folder) {
             throw new Error(`Cannot safely re-key affected DEK ${oldDekId}`);
         }
+        // Review f474fc4 R18-M6: the re-key holds no sync lock, and a full
+        // pull ending between its awaits wipes the key buffers it lets go of
+        // (R17-R9c) - the archive then wrapped 32 zero bytes. Its own copy.
+        const oldDek = Uint8Array.from(heldDek);
 
         const newDekId = generateULID();
         const newDek = _sodium.randombytes_buf(32);
@@ -4212,6 +4425,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
             return newDekId;
         } finally {
             _sodium.memzero(newDek);
+            _sodium.memzero(oldDek);
         }
     };
 
@@ -4757,15 +4971,27 @@ function folderAccessLevelForObject(obj) {
 
 /**
  * INV-3 (review e443cbc): this account is admin as the verified team log says
- * (as on the desktop). The server's unsigned is_admin (state.isAdmin) only
- * stands while this browser knows no team log at all, where the server
- * authorizes that vault's admin calls itself (S6); a refused log, or one
- * pinned and not held yet, makes nobody admin here.
+ * (as on the desktop); without one nobody is (ROOT_CAUSE_PLAN S6: the log is
+ * founded before a second account joins). A refused log, or one pinned and
+ * not held yet, makes nobody admin here either.
  */
 function webIsAdmin() {
+    // Review c02cc47 R17-L: a refused log is checked first; it is still held.
+    if (state.teamLogRefusal) return false;
     const team = state.teamLog?.team;
-    if (team) return !!state.userId && globalThis.SezamTeamLog.isAdmin(team, state.userId);
-    if (state.teamLogRefusal || webPinnedTeamGenesis().length) return false;
+    return !!team && !!state.userId && globalThis.SezamTeamLog.isAdmin(team, state.userId);
+}
+
+/**
+ * ROOT_CAUSE_PLAN S6.3: the lone account of a vault without a team log, for
+ * the calls the server authorizes itself (its authority.lone_account; the
+ * org recovery setup, as the desktop's). Never while this browser holds,
+ * pins or left a log; it decides nothing about another account's data.
+ */
+function webLoneAccountWithoutLog() {
+    if (state.teamLogRefusal || state.teamLog?.team) return false;
+    // R17-R9s T2: nor while this browser left a log and holds none (the core's none_held).
+    if (webPinnedTeamGenesis().length || webLocalTeamLogRefusal()) return false;
     return state.isAdmin === true;
 }
 
@@ -5164,27 +5390,19 @@ function updatePasswordStrength(password) {
 
 // ── Crypto: Argon2id KDF ──
 
-// Hard floor: web client never accepts params weaker than this (spec 7.2)
-const ARGON2_HARD_FLOOR = { time: 2, mem: 65536, parallelism: 1 }; // time=2, mem=64MB
-// Ceiling shared with the server's account KDF params (schemas.py): a server
-// cannot make the browser allocate or spin beyond what an account may use.
-const ARGON2_ACCOUNT_MAX = { time: 20, mem: 262144, parallelism: 8 }; // 256 MiB
-
-// Server params with hard-floor enforcement (spec 7.2), in the server's
-// per-account format so the exact params can be uploaded with the keypair.
+// Account params within the core's bounds (core/src/kdf.rs, spec 7.2 floor,
+// the account ceiling): refused, never raised to the floor (that derives a
+// KEK the account does not have) or guessed. In the server's per-account
+// format so the exact params can be uploaded with the keypair. Without
+// params: the defaults this browser creates accounts with.
 function normalizeKdfParams(serverParams) {
-    let time = 3, mem = 131072, parallelism = 4; // defaults matching spec
-    if (serverParams) {
-        time = Math.max(serverParams.time_cost || 2, ARGON2_HARD_FLOOR.time);
-        mem = Math.max(serverParams.memory_cost || 131072, ARGON2_HARD_FLOOR.mem);
-        parallelism = Math.max(serverParams.parallelism || 1, ARGON2_HARD_FLOOR.parallelism);
-    }
-    if (![time, mem, parallelism].every(Number.isInteger) ||
-            time > ARGON2_ACCOUNT_MAX.time || mem > ARGON2_ACCOUNT_MAX.mem ||
-            parallelism > ARGON2_ACCOUNT_MAX.parallelism) {
+    const p = serverParams || { time_cost: 3, memory_cost: 131072, parallelism: 4 };
+    const params = { time_cost: p.time_cost, memory_cost: p.memory_cost, parallelism: p.parallelism };
+    if (p.hash_len !== undefined) params.hash_len = p.hash_len;
+    if (globalThis.SezamSyncCore.call('account_kdf_refusal', params) !== null) {
         throw new Error(t('error.kdf_params_unsupported'));
     }
-    return { time_cost: time, memory_cost: mem, parallelism, hash_len: 64 };
+    return { ...params, hash_len: 64 };
 }
 
 // KDF params of an existing account (per-user since server v1.1); legacy
@@ -5409,6 +5627,9 @@ async function loadSyncCheckpoint(_sodium) {
                     !Number.isSafeInteger(checkpoint.team_log.seq) || checkpoint.team_log.seq < 0 ||
                     !/^[0-9a-f]{64}$/.test(checkpoint.team_log.hash || '') ||
                     !/^[0-9a-f]{64}$/.test(checkpoint.team_log.genesis_hash || ''))) ||
+                (checkpoint.held != null && (typeof checkpoint.held !== 'object' || Array.isArray(checkpoint.held) ||
+                    !Object.entries(checkpoint.held).every(([id, obj]) => obj?.id === id &&
+                        typeof obj.object_type === 'string' && Number.isSafeInteger(Number(obj.version))))) ||
                 !Number.isSafeInteger(checkpoint.timestamp)) {
             throw new Error('Checkpoint fields are invalid');
         }
@@ -5734,6 +5955,14 @@ async function retryAllWebDirtyObjects() {
     let waiting = [];
     let waitingForLog = [];
     const sent = new Set();
+    // Review 9 W2: a conflict stays queued and named; the rest still goes out
+    // (head of line: the first conflict ended the Retry, as the desktop's
+    // push never did).
+    const conflicted = new Map();
+    // Capability review 725: so is a write the log still refuses after the
+    // re-pull (the account lost the folder offline); the server refuses that
+    // one write of the desktop's push, not the rest.
+    const refusedByLog = new Map();
     for (;;) {  // at most twice: the second pass runs on a pull
         waiting = [];
         waitingForLog = [];
@@ -5741,7 +5970,8 @@ async function retryAllWebDirtyObjects() {
         let refusedByLastPull = false;
         const pending = webPushOrder(Object.values(state.outbox));
         for (const object of pending) {
-            if (oversized.includes(object) || sent.has(object.id)) continue;
+            if (oversized.includes(object) || sent.has(object.id) || conflicted.has(object.id)
+                || refusedByLog.has(object.id)) continue;
             const resealed = await resealUnderFolderSuccessor(object, object.version, context);
             if (['dek', 'dek_archive'].includes(object.object_type)) context = {};  // the keys may change
             if (!resealed) {
@@ -5757,11 +5987,19 @@ async function retryAllWebDirtyObjects() {
                     waitingForLog.push(object.id);
                     continue;
                 }
+                if (err.isSyncConflict) {
+                    conflicted.set(object.id, err.message);
+                    continue;
+                }
                 // R16-Z SM17: the rule refused it by the log of this page's last
                 // pull (a folder waiting for a re-key another device has made
                 // since). The server's log decides, as the desktop's push reads
                 // it again: pulled, the write is resealed under the new key.
-                if (!err.teamLogRefused || pulled) throw err;
+                if (!err.teamLogRefused) throw err;
+                if (pulled) {
+                    refusedByLog.set(object.id, `${object.id}: ${err.message}`);
+                    continue;
+                }
                 refusedByLastPull = true;
                 break;
             }
@@ -5772,6 +6010,7 @@ async function retryAllWebDirtyObjects() {
         oversized = oversizedQueuedObjects();
     }
     await pullAndBuildTree();
+    problems.push(...conflicted.values(), ...refusedByLog.values());
     if (waiting.length) {
         problems.push(t('sync.queued_waits_for_key', { count: waiting.length, ids: waiting.join(', ') }));
     }
@@ -5805,7 +6044,8 @@ function renderWebSyncConflicts() {
     let banner = document.getElementById('sync-conflict-banner');
     const conflicts = Object.values(state.syncConflicts || {});
     const oversized = oversizedQueuedObjects();
-    if (!conflicts.length && !oversized.length) {
+    const unopened = queuedInUnopenedFolders();
+    if (!conflicts.length && !oversized.length && !unopened.length) {
         if (banner) banner.remove();
         return;
     }
@@ -5824,7 +6064,8 @@ function renderWebSyncConflicts() {
     })).concat(oversized.map(object => t('sync.queued_object_too_large', {
         id: object.id, size: Math.ceil(syncPayloadBytes(object) / 1024),
         max: MAX_OBJECT_PAYLOAD_BYTES / 1024,
-    }))).join('; ');
+    }))).concat(unopened.length ? [t('sync.unopened_deleted_folder', { count: unopened.length })] : [])
+        .join('; ');
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.textContent = t('sync.retry');
@@ -5858,6 +6099,19 @@ function renderWebSyncConflicts() {
                 .catch(err => alert(err.message || err));
         });
         banner.append(drop);
+    }
+    if (unopened.length) {
+        // Sealed with a key this browser cannot open: no backup to offer.
+        const discard = document.createElement('button');
+        discard.type = 'button';
+        discard.id = 'sync-discard-unopened';
+        discard.textContent = t('sync.discard_unopened');
+        discard.addEventListener('click', () => {
+            if (!window.confirm(t('sync.discard_unopened_confirm', { count: unopened.length }))) return;
+            discardWebConflictedChanges(unopened.map(object => object.id))
+                .catch(err => alert(err.message || err));
+        });
+        banner.append(discard);
     }
 }
 
@@ -6515,19 +6769,12 @@ async function fetchOrgRecoveryBlob(secret, _sodium) {
 }
 
 // Bytes the recovery key signs to re-store its server blob without the
-// password (review d615826; server: routers/recovery.py, desktop: key_rotation.py).
-function orgRecoveryRewrapMessage(userId, keyEpoch, threshold, totalShares, wrappedKek, _sodium) {
-    const prefix = new TextEncoder().encode('sezam-org-recovery-rewrap-v1\0');
-    const uid = new TextEncoder().encode(userId);
-    const out = new Uint8Array(prefix.length + uid.length + 8 + 2 + 32);
-    let offset = 0;
-    out.set(prefix, offset); offset += prefix.length;
-    out.set(uid, offset); offset += uid.length;
-    new DataView(out.buffer).setBigUint64(offset, BigInt(keyEpoch)); offset += 8;
-    out[offset++] = threshold;
-    out[offset++] = totalShares;
-    out.set(_sodium.crypto_hash_sha256(wrappedKek), offset);
-    return out;
+// password (review d615826); the core's (docs/CORE_UNIFICATION.md U6c).
+function orgRecoveryRewrapMessage(userId, keyEpoch, threshold, totalShares, wrappedKek) {
+    return hexToBytes(globalThis.SezamSyncCore.call('org_recovery_rewrap_message', {
+        user_id: userId, key_epoch: Number(keyEpoch), threshold, total_shares: totalShares,
+        wrapped_kek: bytesToHex(wrappedKek),
+    }));
 }
 
 // The blob carries the epoch of the KEK it wraps (review 688edcb #3b).
@@ -7014,6 +7261,7 @@ async function apiFetch(path, options = {}) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
         const error = new Error(err.detail || `HTTP ${resp.status}`);
         error.status = resp.status;
+        error.code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
         throw error;
     }
 
@@ -7079,23 +7327,18 @@ function generateULID() {
     return timePart + randomPart;
 }
 
-function rekeyArchiveChars(newDek, label, newDekId, userId, _sodium) {
-    const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-    const message = new TextEncoder().encode(label + newDekId + '\0' + userId);
-    const digest = _sodium.crypto_generichash(16, message, newDek);
-    let out = '';
-    for (let i = 0; i < 8; i++) out += ENCODING[digest[i] & 0x1f];
-    return out;
-}
-
 // Capability review run 140: the archive id of a re-key that removed a
 // member tags it under the new key, so a desktop's grant again can tell the
 // member this re-key withdrew from a grant it never saw (desktop
-// dek.removal_archive_id; same bytes).
+// dek.removal_archive_id; same bytes). The core (core/src/rekey_archive.rs)
+// builds what is hashed and encodes it; the keyed BLAKE2b under the new DEK
+// stays here.
 function removalArchiveId(newDekId, newDek, removedUserId, _sodium) {
-    return generateULID().slice(0, 10)
-        + rekeyArchiveChars(newDek, 'sezam-rekey-archive-v1\0', newDekId, '', _sodium)
-        + rekeyArchiveChars(newDek, 'sezam-rekey-removed-v1\0', newDekId, removedUserId, _sodium);
+    const messages = globalThis.SezamSyncCore.call('removal_archive_messages',
+        { new_dek_id: newDekId, user_id: removedUserId });
+    const digest = name => bytesToHex(_sodium.crypto_generichash(16, hexToBytes(messages[name]), newDek));
+    return globalThis.SezamSyncCore.call('removal_archive_id',
+        { prefix: generateULID().slice(0, 10), mark: digest('mark'), member: digest('member') });
 }
 
 // ── SHA-256 hex ──
@@ -7143,9 +7386,7 @@ function assertNotStackedOnConflict(vaultObj, conflicts = state.syncConflicts) {
 
 // Review 526419e #1: what one POST /api/sync may carry (server/app/models/
 // schemas.py). Over it the request was refused as a whole, on every retry.
-const MAX_PUSH_OBJECTS = 1000;
 const MAX_OBJECT_PAYLOAD_BYTES = 1024 * 1024;
-const MAX_PUSH_REQUEST_BYTES = 15 * 1024 * 1024;
 // Review d150605 #3: an all-or-nothing batch over one request is staged in
 // parts (POST /api/sync/stage) up to the server's MAX_STAGED_* limits.
 const MAX_STAGED_OBJECTS = 100000;
@@ -7181,22 +7422,13 @@ function assertSyncUnitFits(objects) {
 }
 
 function splitForPush(objects) {
-    const chunks = [];
-    let chunk = [];
-    let size = 0;
-    for (const obj of objects) {
-        const objSize = JSON.stringify(obj).length + 1;
-        if (chunk.length && (chunk.length >= MAX_PUSH_OBJECTS ||
-                size + objSize > MAX_PUSH_REQUEST_BYTES)) {
-            chunks.push(chunk);
-            chunk = [];
-            size = 0;
-        }
-        chunk.push(obj);
-        size += objSize;
-    }
-    if (chunk.length) chunks.push(chunk);
-    return chunks;
+    // Chunk sizes from the core (docs/CORE_UNIFICATION.md U6); the bytes each
+    // object takes in the request are this encoder's.
+    const counts = globalThis.SezamSyncCore.call('split_for_push', {
+        sizes: objects.map((obj) => JSON.stringify(obj).length + 1),
+    });
+    let start = 0;
+    return counts.map((count) => objects.slice(start, start += count));
 }
 
 // One all-or-nothing push (review d150605 #3): the parts over one request go
@@ -7550,14 +7782,28 @@ async function resealQueuedUnderSuccessors(_sodium) {
 async function reviveFoldersOfUnsentWork(_sodium) {
     let revived = 0;
     const refused = new Set();
+    // Review f474fc4 R18-H3 (goal #514): the folders this browser cannot open;
+    // the bar names the work queued in them and offers to drop it.
+    const unopened = new Set();
+    state.unopenedDeletedFolders = unopened;
     for (let level = 0; level < 64; level++) {
-        const queued = Object.values(state.outbox);
-        const due = Object.values(state.syncObjects || {}).filter(held =>
-            held.object_type === 'node' && held.is_deleted && !state.outbox[held.id] &&
-            !refused.has(held.id) && queued.some(q => q.parent_ref === held.id && !q.is_deleted &&
-                ['node', 'entry'].includes(q.object_type)));
+        const workIn = [...new Set(Object.values(state.outbox)
+            .filter(q => !q.is_deleted && q.parent_ref && ['node', 'entry'].includes(q.object_type))
+            .map(q => q.parent_ref))];
+        const deleted = workIn.map(id => state.syncObjects?.[id]).filter(held =>
+            held?.object_type === 'node' && held.is_deleted && !state.outbox[held.id] && !refused.has(held.id));
+        // docs/CORE_UNIFICATION.md U7e: which come back, at which version (above
+        // every version this browser sent too, R16-Z SM18), is the core's.
+        const due = globalThis.SezamSyncCore.call('revive_folders', {
+            work_in: workIn,
+            deleted: deleted.map(held => ({
+                id: held.id, version: Number(held.version),
+                sent: Math.max(0, ...(state.outboxSent?.[held.id] || []).map(([v]) => v)) || null,
+            })),
+        });
         if (!due.length) break;
-        for (const held of due) {
+        for (const { id, version } of due) {
+            const held = state.syncObjects[id];
             const bytes = base64ToBytes(held.payload);
             const tombstone = Number(held.version);
             let meta = null;
@@ -7570,11 +7816,12 @@ async function reviveFoldersOfUnsentWork(_sodium) {
             }
             if (!meta) {
                 refused.add(held.id);  // not this browser's to open: the item stays queued
+                unopened.add(held.id);
                 continue;
             }
             const folder = withWebBase(await sealVaultObject({
                 id: held.id, object_type: 'node', payloadData: meta, parent_ref: held.parent_ref || null,
-                version: tombstone + 1, dekId: payloadDekId(held), write_policy: held.write_policy,
+                version, dekId: payloadDekId(held), write_policy: held.write_policy,
             }));
             try {
                 assertTeamLogAllowsWrite(folder);
@@ -7587,50 +7834,30 @@ async function reviveFoldersOfUnsentWork(_sodium) {
             revived += 1;
         }
     }
-    if (revived) {
-        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-        renderWebSyncConflicts();
-    }
+    if (revived) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+    if (revived || unopened.size) renderWebSyncConflicts();
     return revived;
 }
 
 /**
- * Sync redesign S4a (conformance scenario own_write_only_the_client_had): the
- * user accepted that the server was restored from a backup. What this account
- * wrote and this browser held as the server's copy, and the restored server
- * lost — missing though it was committed above the GC floor (so not deleted
- * and collected), or there at an older version — is queued again as it was
- * signed, as the desktop's 'sezam pull --full-resync' and the phone keep it.
- * Before, it was gone unless another device still had it.
+ * The queued writes in folders deleted elsewhere that this browser cannot
+ * open (state.unopenedDeletedFolders), and in queued folders below them. The
+ * server refuses them and no one can bring the folder back: the desktop's
+ * 'sezam discard-unopened' (pending_states.discard_work_in_unopened_folders).
  */
-async function requeueWritesTheServerLost(held, gcFloor, _sodium) {
-    const floor = Number.isSafeInteger(gcFloor) ? gcFloor : 0;
-    let queued = 0;
-    for (const copy of Object.values(held || {})) {
-        if (!['node', 'entry', 'dek'].includes(copy.object_type)) continue;
-        if ((copy.signer || copy.owner_id) !== state.userId || !copy.client_signature) continue;
-        if (state.outbox[copy.id] || state.syncConflicts[copy.id]) continue;
-        const server = state.syncObjects[copy.id];
-        const lost = server
-            ? Number(copy.version) > Number(server.version)
-            : copy.commit_seq != null && copy.commit_seq > floor;
-        if (!lost) continue;
-        state.outbox[copy.id] = withWebBase({
-            id: copy.id,
-            object_type: copy.object_type,
-            payload: copy.payload,
-            parent_ref: copy.parent_ref || null,
-            version: copy.version,
-            is_deleted: copy.is_deleted || 0,
-            payload_hash: copy.payload_hash,
-            signature: copy.client_signature,
-            write_policy: copy.write_policy || 'owner_only',
-            ...(copy.target_user_id ? { target_user_id: copy.target_user_id } : {}),
-        });
-        queued += 1;
+function queuedInUnopenedFolders() {
+    const inside = new Set(state.unopenedDeletedFolders || []);
+    const found = [];
+    for (let grown = true; grown;) {
+        grown = false;
+        for (const queued of Object.values(state.outbox || {})) {
+            if (inside.has(queued.id) || queued.is_deleted || !inside.has(queued.parent_ref)) continue;
+            inside.add(queued.id);
+            found.push(queued);
+            grown = true;
+        }
     }
-    if (queued) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    return queued;
+    return found;
 }
 
 /** Encrypt and sign a node/entry/DEK object for /api/sync. */
@@ -7697,37 +7924,13 @@ async function sealVaultObject(obj) {
  *   || u8(is_deleted) || u32be(version) || payload_hash(32B)
  */
 function signSyncObject(_sodium, id, objectType, parentRef, targetUserId, isDeleted, version, payloadHashBytes) {
-    const idBytes = idBytes26(id);
-    const otBytes = new TextEncoder().encode(objectType || '');
-    const prBytes = parentRef ? idBytes26(parentRef) : new Uint8Array(26);
-    const tuBytes = targetUserId ? idBytes26(targetUserId) : new Uint8Array(26);
-
-    // Build canonical data
-    const parts = [
-        idBytes,                             // 26B
-        new Uint8Array([otBytes.length]),     // 1B
-        otBytes,                             // variable
-        prBytes,                             // 26B
-        tuBytes,                             // 26B
-        new Uint8Array([isDeleted ? 1 : 0]), // 1B
-        new Uint8Array(new DataView(new ArrayBuffer(4)).buffer), // 4B version (set below)
-        payloadHashBytes,                    // 32B
-    ];
-
-    // Set version as u32be
-    const versionBuf = new ArrayBuffer(4);
-    new DataView(versionBuf).setUint32(0, version >>> 0, false);
-    parts[6] = new Uint8Array(versionBuf);
-
-    const totalLen = parts.reduce((acc, p) => acc + p.length, 0);
-    const canonical = new Uint8Array(totalLen);
-    let offset = 0;
-    for (const p of parts) {
-        canonical.set(p, offset);
-        offset += p.length;
-    }
-
-    // Sign with Ed25519
+    // R15 #428 (INV-3): a value the message cannot hold exactly is refused,
+    // never truncated into one the signature covers.
+    const canonical = signedObjectMessage({
+        id, object_type: objectType, parent_ref: parentRef, target_user_id: targetUserId,
+        is_deleted: isDeleted ? 1 : 0, version, payload_hash: bytesToHex(payloadHashBytes),
+    });
+    if (!canonical) throw new Error('A sync object field does not fit its signed message');
     return _sodium.crypto_sign_detached(canonical, state.keypair.signingSk);
 }
 
@@ -7749,44 +7952,29 @@ function verifyObjectSignature(obj, signingPk, _sodium) {
         if (!sigHex || !signingPk) return false;
 
         const signatureBytes = hexToBytes(sigHex);
-        const payloadHashBytes = hexToBytes(obj.payload_hash || '');
-
-        const idBytes = idBytes26(obj.id);
-        const otBytes = new TextEncoder().encode(obj.object_type || '');
-        const prBytes = obj.parent_ref ? idBytes26(obj.parent_ref) : new Uint8Array(26);
-        const tuBytes = obj.target_user_id ? idBytes26(obj.target_user_id) : new Uint8Array(26);
-
-        // R15 #428 (INV-3): exactly the values kept, never a truncated one.
-        const isDeleted = obj.is_deleted ?? 0;
-        const version = obj.version ?? 1;
-        if (![0, 1, false, true].includes(isDeleted)) return false;
-        if (!Number.isInteger(version) || version < 0 || version > 0xFFFFFFFF) return false;
-        const versionBuf = new ArrayBuffer(4);
-        new DataView(versionBuf).setUint32(0, version, false);
-
-        const parts = [
-            idBytes,
-            new Uint8Array([otBytes.length]),
-            otBytes,
-            prBytes,
-            tuBytes,
-            new Uint8Array([isDeleted ? 1 : 0]),
-            new Uint8Array(versionBuf),
-            payloadHashBytes,
-        ];
-
-        const totalLen = parts.reduce((acc, p) => acc + p.length, 0);
-        const canonical = new Uint8Array(totalLen);
-        let offset = 0;
-        for (const p of parts) {
-            canonical.set(p, offset);
-            offset += p.length;
-        }
-
+        const canonical = signedObjectMessage(obj);
+        if (!canonical) return false;
         return _sodium.crypto_sign_verify_detached(signatureBytes, canonical, signingPk);
     } catch (err) {
         console.warn('Signature verification error:', err.message);
         return false;
+    }
+}
+
+/**
+ * The bytes a sync object's signature covers (spec 8.2; key_vouchers.signed_message),
+ * or null when a field cannot be held exactly (R15 #428, INV-3).
+ */
+function signedObjectMessage(obj) {
+    const object = {
+        id: obj.id, object_type: obj.object_type || '', parent_ref: obj.parent_ref || null,
+        target_user_id: obj.target_user_id || null, is_deleted: obj.is_deleted ?? 0,
+        version: obj.version ?? 1, payload_hash: obj.payload_hash || '',
+    };
+    try {
+        return hexToBytes(globalThis.SezamSyncCore.call('key_voucher_signed_message', {object}));
+    } catch {
+        return null;
     }
 }
 
@@ -7816,7 +8004,9 @@ function liveSyncObjects(syncObjects) {
  */
 function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     if (!checkpoint) return;
-    const { responseSeq, stateHash, liveStateHash } = pulled;
+    const { responseSeq } = pulled;
+    const { stateHash, liveStateHash } = checkpoint.state_v === 2 || !pulled.legacy
+        ? pulled : pulled.legacy;
     const verdict = globalThis.SezamSyncCore.call('check_state', {
         stored: {
             seq: checkpoint.last_sync_seq,
@@ -7870,8 +8060,7 @@ function syncObjectRecord(obj) {
         version: obj.version,
         is_deleted: obj.is_deleted || 0,
         payload: obj.payload,
-        // Where the server committed it: a copy a restored server lacks above
-        // its GC floor was lost, not deleted (requeueWritesTheServerLost).
+        // Where the server committed it.
         commit_seq: Number.isSafeInteger(Number(obj.commit_seq)) ? Number(obj.commit_seq) : null,
         write_policy: obj.write_policy || null,
         access_level: obj.access_level || null,
@@ -7879,15 +8068,14 @@ function syncObjectRecord(obj) {
     };
 }
 
-// The DEK id a sealed folder meta or item meta names in its header.
+// The DEK id a sealed folder meta or item meta names in its header (the
+// core's rule, core/src/authority.rs: 57 bytes of the payload suffice).
 function sealingDekId(record) {
-    let bytes;
-    try { bytes = base64ToBytes(record.payload || ''); } catch { return null; }
-    if (record.object_type === 'entry' && !isEncryptedEnvelope(bytes)) {
-        bytes = bytes.slice(4);  // u32be(meta_len) || meta envelope || data envelope
-    }
-    if (bytes.length < 53) return null;
-    return new TextDecoder().decode(bytes.slice(3, 29)).replace(/\0/g, '');
+    let head;
+    try { head = base64ToBytes((record.payload || '').slice(0, 76)); } catch { return null; }
+    return globalThis.SezamSyncCore.call('authority_sealing_dek_id', {
+        object_type: record.object_type, head: bytesToHex(head),
+    });
 }
 
 // ── Signed team log (docs/DESIGN_TEAM_LOG.md §6, TL5) ──
@@ -7939,12 +8127,14 @@ async function saveConfirmedTeamGenesis(genesis, _sodium) {
     const session = state.sessionSerial;
     // INV-7: an anchor that does not open (local_damaged) is replaced by this confirmation.
     const damaged = !!state.teamLogDamaged;
-    const prior = damaged ? null : await loadConfirmedTeamGenesis(_sodium);
+    // A readable anchor still binds, also when only the checkpoint was damaged.
+    const prior = await loadConfirmedTeamGenesis(_sodium).catch(err => { if (damaged) return null; throw err; });
     if (userId !== state.userId || session !== state.sessionSerial) throw new Error('The anchor session has ended');
     const observed = state.teamLog?.team.genesisHash || state.syncCheckpoint?.team_log?.genesis_hash;
     if ((prior && prior !== genesis) || (observed && observed !== genesis)) {
         throw new Error('TEAM LOG MISMATCH: the invitation conflicts with this browser\'s team anchor');
     }
+    if (prior === genesis && !damaged) return;  // already confirmed: the stored record stays as it is
     const key = await syncCheckpointKey('device-v2', _sodium, true);
     if (userId !== state.userId || session !== state.sessionSerial) throw new Error('The anchor session has ended');
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
@@ -8014,32 +8204,42 @@ async function saveForgottenTeamGenesis(list, _sodium) {
  * pinned unless this browser left it or pins one (run 416), never followed away from. */
 async function keepTeamAnchor(genesis, _sodium) {
     try {
-        if ((await loadForgottenTeamGenesis(_sodium)).includes(genesis)) return;
-        if (!await loadConfirmedTeamGenesis(_sodium)) await saveConfirmedTeamGenesis(genesis, _sodium);
+        if ((await anchorPin(genesis, _sodium)).pin) await saveConfirmedTeamGenesis(genesis, _sodium);
     } catch {
-        // INV-7: an anchor that does not open is refused where the team is used (local_damaged)
+        // INV-7: refused where the team is used (local_damaged), never the sign-in
     }
 }
 
-/** The genesis an account bundle names, unless this browser left that log. */
+/** The core's {note, pin, conflict} for `genesis` named by account keys
+ * (core/src/teamlog/local.rs anchor_pin, capability run 709). INV-7: a trust
+ * record that does not open pins nothing and is refused where the team is
+ * used (local_damaged), never the sign-in. */
+async function anchorPin(genesis, _sodium) {
+    let unreadable = state.teamLogDamaged ? String(state.teamLogDamaged.message) : null;
+    let forgotten = [], confirmed = null;
+    try {
+        forgotten = await loadForgottenTeamGenesis(_sodium);
+        confirmed = await loadConfirmedTeamGenesis(_sodium);
+    } catch (err) {
+        unreadable ??= String(err?.message || err);
+    }
+    const held = state.teamLog?.team?.genesisHash || null;
+    return globalThis.SezamSyncCore.call('team_log_anchor_pin', {
+        unreadable, anchor: genesis, forgotten, confirmed: confirmed || null,
+        pins: [state.syncCheckpoint?.team_log?.genesis_hash || null],
+        held: held ? { genesis: held } : null,
+    });
+}
+
+/** The genesis an account bundle names, pinned as the core says. INV-7: keys
+ * naming another log than this browser pins are refused where the team is
+ * used (anchor_conflict, webLocalTeamLogRefusal), never the sign-in. */
 async function importAccountTeamAnchor(_sodium) {
     const genesis = state.keypair?.confirmedGenesis;
     if (!genesis) return;
-    let forgotten, prior;
-    try {
-        forgotten = await loadForgottenTeamGenesis(_sodium);
-        prior = await loadConfirmedTeamGenesis(_sodium);
-    } catch {
-        return;  // INV-7: an anchor that does not open is refused where the team is used (local_damaged)
-    }
-    if (forgotten.includes(genesis)) {
-        state.keypair.confirmedGenesis = null;
-        return;
-    }
-    // INV-7: keys naming another log than this browser pins are refused where
-    // the team is used (anchor_conflict, webLocalTeamLogRefusal), never the sign-in.
-    if ((prior && prior !== genesis) || webLocalTeamLogRefusal()) return;
-    await saveConfirmedTeamGenesis(genesis, _sodium);
+    const to = await anchorPin(genesis, _sodium);
+    if (to.note === null) state.keypair.confirmedGenesis = null;  // this browser left that log
+    if (to.pin) await saveConfirmedTeamGenesis(genesis, _sodium);
 }
 
 function webPinnedTeamGenesis() {
@@ -8052,12 +8252,12 @@ function webPinnedTeamGenesis() {
 /** Why this browser refuses the server's team log now (the TEAM LOG MISMATCH
  * error), or null: it follows it. Call with the sync lock held. */
 async function webTeamLogRefusal(_sodium) {
-    const held = webLocalTeamLogRefusal();
+    const held = webLocalTeamLogRefusal(/* asksServer */ true);
     if (held) return held;
     const local = state.teamLog || null;
     const resp = await apiFetch(`/api/team-log?since=${local ? local.team.headSeq : -1}`);
     try {
-        await syncWebTeamLog(resp.head || null, local, state.syncCheckpoint?.team_log || null, _sodium);
+        await syncWebTeamLog(resp?.head ?? null, local, state.syncCheckpoint?.team_log || null, _sodium);
     } catch (err) {
         if (err.teamLogCause) return err;
         throw err;
@@ -8096,13 +8296,21 @@ async function forgetWebTeamLogPinLocked(typed, password, session, _sodium) {
     // forget exports it and drops it once asked, whichever screen forgets.
     // Before, only the sign-in screen did; since INV-7 that sign-in opens the
     // vault, whose Team trust forget then refused for good with anything queued.
-    const objects = [...Object.values(state.outbox || {}),
-        ...Object.values(state.syncConflicts || {}).map(conflict => conflict.local_object)];
+    // Review c02cc47 R17-L: only the team's. A write in the personal tree is
+    // one rule 1 sends under the refused log; it stays queued, and so does a
+    // conflict over one.
+    const outbox = {}, conflicts = {}, ops = [];
+    const objects = [];
+    for (const [id, object] of Object.entries(state.outbox || {})) {
+        if (webPersonalWrite(object)) outbox[id] = object; else objects.push(object);
+    }
+    for (const [id, conflict] of Object.entries(state.syncConflicts || {})) {
+        if (webPersonalWrite(conflict.local_object)) conflicts[id] = conflict; else objects.push(conflict.local_object);
+    }
     const count = objects.length + (state.outboxOps || []).length;
     if (count) {
         if (!window.confirm(t('team.forget_discard_unsent', { count }))) throw new Error(t('team.forget_unsent'));
         if (objects.length) exportWebDirtyObjects(objects);
-        const outbox = {}, conflicts = {}, ops = [];
         await saveWebDirtyState(outbox, conflicts, _sodium, ops);
         state.outbox = outbox;
         state.syncConflicts = conflicts;
@@ -8331,22 +8539,15 @@ function teamLogPin(team) {
 }
 
 // INV-7 (docs/ROOT_CAUSE_PLAN.md): why this browser refuses the server's team
-// log, and for which causes "Forget the pinned team log" is offered: only where
-// the log is missing or a new one starts (another server, a reseed); a fork, a
-// log going back or one that does not replay is a lying server, never
-// forgotten. The same list as MISMATCH_CAUSES in team_log_local.py and the
-// phone's teamLogMismatchForget (tests/vectors/team_log_mismatch.json).
+// log, and for which causes "Forget the pinned team log" is offered: the
+// core's list (team_log_mismatch_causes, core/src/teamlog/follow.rs), as the
+// desktop and the phone take it (tests/vectors/team_log_mismatch.json).
 /** The TEAM LOG MISMATCH error for `cause`; err.teamLogLost (the sign-in
  * screen's and Team trust's offer to forget) follows from the cause alone. */
 function teamLogMismatch(detail, cause) {
-    const TEAM_LOG_MISMATCH_FORGET = Object.freeze({
-        confirmed_genesis: true, log_gone: true, other_genesis: true,
-        left_earlier_log: false, went_back: false, differs: false, does_not_replay: false,
-        short_of_head: false, head_genesis: false, refused_at_head: false,
-        local_damaged: false, anchor_conflict: true,
-    });
-    if (!Object.hasOwn(TEAM_LOG_MISMATCH_FORGET, cause)) throw new Error(`unknown team log mismatch cause ${cause}`);
-    const lost = TEAM_LOG_MISMATCH_FORGET[cause];
+    const causes = globalThis.SezamSyncCore.call('team_log_mismatch_causes', {});
+    if (!Object.hasOwn(causes, cause)) throw new Error(`unknown team log mismatch cause ${cause}`);
+    const lost = causes[cause];
     // INV-8: every offer is marked as a risk (RISK_MARKER in team_log_local.py).
     const err = new Error(`TEAM LOG MISMATCH: the server's team log ${detail}` + (lost
         ? '. RISK: a hostile server can cause this on purpose (drop its log, serve a new genesis) so that ' +
@@ -8356,6 +8557,9 @@ function teamLogMismatch(detail, cause) {
         : ''));
     err.teamLogCause = cause;
     err.teamLogLost = lost;
+    // R17-R9c W2: the write gate throws this refusal itself; every caller
+    // that sets a refused write aside reads teamLogRefused.
+    err.teamLogRefused = true;
     return err;
 }
 
@@ -8367,6 +8571,7 @@ function teamLogUnreachable(what) {
         'the team waits for the next sync, the personal tree is open');
     refusal.teamLogCause = 'unreachable';
     refusal.teamLogLost = false;
+    refusal.teamLogRefused = true;  // as teamLogMismatch's (R17-R9c W2)
     return refusal;
 }
 
@@ -8376,47 +8581,71 @@ function teamLogUnreachable(what) {
  * replaces it), or the account keys name another genesis than it pins
  * (anchor_conflict; the pins are forgotten together). Never a failed sign-in.
  */
-function webLocalTeamLogRefusal() {
-    if (state.teamLogDamaged) return state.teamLogDamaged;
-    const anchor = state.keypair?.confirmedGenesis;
-    if (anchor && !(state.forgottenTeamGenesis || []).includes(anchor) &&
-            [state.confirmedTeamGenesis, state.syncCheckpoint?.team_log?.genesis_hash, state.teamLog?.team.genesisHash]
-                .some(genesis => genesis && genesis !== anchor)) {
-        return teamLogMismatch(
-            'names another genesis than the account keys (another server, or a log left elsewhere)', 'anchor_conflict');
+function webLocalTeamLogRefusal(asksServer = false) {
+    // docs/CORE_UNIFICATION.md U7f: whether and why is the core's
+    // (core/src/teamlog/local.rs); the held log is replayed and verified.
+    const held = state.teamLog?.team?.genesisHash || null;
+    const core = globalThis.SezamSyncCore;
+    const refusal = core.call('team_log_local_refusal', {
+        unreadable: state.teamLogDamaged ? String(state.teamLogDamaged.message) : null,
+        anchor: state.keypair?.confirmedGenesis || null,
+        forgotten: state.forgottenTeamGenesis || [],
+        confirmed: state.confirmedTeamGenesis || null,
+        pins: [state.syncCheckpoint?.team_log?.genesis_hash || null],
+        held: held ? { genesis: held } : null,
+    });
+    if (refusal === null) {
+        // Review c02cc47 R17-R9s T2, as on the desktop and the phone: holding
+        // no log after leaving one is not "no log ever" (the server's is_admin,
+        // its member list). A call that asks the server goes through the
+        // pull's follow plan, which judges the same case (left_earlier_log)
+        // and follows the team's new log, the way out; this browser never
+        // founds one.
+        if (held || asksServer) return null;
+        const left = core.call('team_log_none_held', {
+            forgotten: state.forgottenTeamGenesis || [], who: 'this browser',
+        });
+        return left === null ? null : teamLogMismatch(`is not followed: ${left.detail}`, left.cause);
     }
-    return null;
+    if (refusal.what === 'trust') return state.teamLogDamaged;
+    return teamLogMismatch(
+        'names another genesis than the account keys (another server, or a log left elsewhere)', refusal.cause);
+}
+
+/** This account's personal trees (TL7, INV-7 rule 3): the core's
+ * authority_personal_tree over the folders this browser holds. */
+function webPersonalTree(nodes, syncObjects) {
+    const objects = Object.entries(nodes).map(([id, node]) => ({
+        id, object_type: 'node', parent_ref: node.parent_ref || null,
+        signer: syncObjects[id]?.signer ?? null, dek_id: node.dekId || null,
+        personal: !!node.personal, opened: !node._undecryptable,
+    }));
+    // R17-R9c W2: a folder deleted below a personal root is still on the way
+    // to it, as the desktop walks its deleted folders (in_personal_tree); it
+    // is never a root itself (personal_root_ids takes live ones only).
+    for (const [id, rec] of Object.entries(syncObjects || {})) {
+        if (rec?.object_type !== 'node' || !rec.is_deleted || Object.hasOwn(nodes, id)) continue;
+        const trashed = trashedNode(id, syncObjects);
+        if (!trashed) continue;
+        objects.push({
+            id, object_type: 'node', parent_ref: trashed.parent_ref || null,
+            signer: rec.signer ?? null, dek_id: trashed.dekId || null, personal: false, opened: true,
+        });
+    }
+    return globalThis.SezamSyncCore.call('authority_personal_tree', {objects, own_user_id: state.userId ?? null});
 }
 
 /** INV-7: folder `id` is this account's personal root or lies below one, each
  * folder on the way opened and signed by this account. */
 function webInPersonalTree(nodes, syncObjects, id) {
-    const seen = new Set();
-    while (id && !seen.has(id)) {
-        seen.add(id);
-        const node = nodes[id];
-        if (!node || node._undecryptable || syncObjects[id]?.signer !== state.userId) return false;
-        if (node.personal) return true;
-        id = node.parent_ref;
-    }
-    return false;
+    return webPersonalTree(nodes, syncObjects).tree.includes(id);
 }
 
 /** The keys that stay open while the team log is refused: each personal
- * root's own (top-level, opened, signed by this account). A personal tree
- * has one key, its root's (TL7; the desktop folds others into it). Review
- * e443cbc (R15-P4 rule 3): every key sealing something below a personal root
- * counted, so a server replaying a team folder's version from before it left
- * the personal tree opened the team key and the admin's edits resealed team
- * items under the personal key. */
+ * root's own. Review e443cbc (R15-P4 rule 3): not every key sealing something
+ * below a personal root. */
 function refusedLogPersonalKeys(nodes, syncObjects) {
-    const keys = new Set();
-    for (const [id, node] of Object.entries(nodes)) {
-        if (node.personal && !node.parent_ref && node.dekId && webInPersonalTree(nodes, syncObjects, id)) {
-            keys.add(node.dekId);
-        }
-    }
-    return keys;
+    return new Set(webPersonalTree(nodes, syncObjects).root_keys);
 }
 
 /**
@@ -8428,31 +8657,13 @@ function refusedLogPersonalKeys(nodes, syncObjects) {
  */
 async function syncWebTeamLog(head, local, pin, _sodium) {
     const TL = globalThis.SezamTeamLog;
-    const fail = (detail, cause) => { throw teamLogMismatch(detail, cause); };
-    // Goal #440: a cause that offers to forget the pin only as far as the
-    // records served bear it out, never on the unsigned head alone. No record
-    // while the head says none is the log gone; a first record that is
-    // `genesis` makes the head a lie; another genesis is the loss named.
-    const failAsServed = async (shownHead, genesis, detail, cause) => {
-        const resp = await apiFetch('/api/team-log?since=-1');
-        const served = Array.isArray(resp?.records) ? resp.records : [];
-        if (!served.length) {
-            if (!shownHead) fail(detail, cause);
-            fail('does not reach the head it announced', 'short_of_head');
-        }
-        let first;
-        try {
-            first = TL.replay(served.slice(0, 1), _sodium).genesisHash;
-        } catch (err) {
-            fail(`does not replay: ${err.message}`, 'does_not_replay');
-        }
-        if (first === genesis) fail('head names another genesis than the records it serves', 'head_genesis');
-        if (cause === 'log_gone') fail('starts with another genesis than this browser saw', 'other_genesis');
-        fail(detail, cause);
+    const core = globalThis.SezamSyncCore;
+    const refuse = answer => {
+        if (answer.refused) throw teamLogMismatch(answer.refused.detail, answer.refused.cause);
     };
-    const localSeq = local ? local.team.headSeq : -1;
-    const confirmed = state.confirmedTeamGenesis;
-    if (local && (!head || head.seq < localSeq)) {
+    // R17-R9s T4: a head that is no head is refused before it is used at all.
+    refuse(core.call('team_log_head_check', { head: head ?? null }) || {});
+    if (local && (!head || head.seq < local.team.headSeq)) {
         // R9-E: a server restored from a backup lost records this browser
         // accepted. It puts them back onto a prefix of its own copy; any
         // other server log (fork, another genesis, a refused upload) stays
@@ -8460,34 +8671,39 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
         const restored = await restoreWebTeamLog(head, local, pin, _sodium);
         if (restored !== false) head = restored;
     }
-    if (confirmed && (!head || head.genesis_hash !== confirmed)) {
-        await failAsServed(head, confirmed, 'does not match the externally confirmed genesis', 'confirmed_genesis');
-    }
-    if (!head) {
-        if (local || pin) {
-            await failAsServed(null, local?.team.genesisHash || pin?.genesis_hash || null,
-                               'is gone (a server restored from a backup, or another server)', 'log_gone');
+    // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
+    const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
+    const plan = core.call('team_log_follow_plan', {
+        head: head ?? null,
+        local: local ? { seq: local.team.headSeq, hash: local.team.headHash, genesis_hash: local.team.genesisHash } : null,
+        pins, pinned_genesis: pin?.genesis_hash || null, confirmed_genesis: state.confirmedTeamGenesis || null,
+        left_earlier_log: !!state.forgottenTeamGenesis?.length, who: 'this browser',
+    });
+    if (plan.check_served) {
+        // Goal #440: a cause that offers to forget the pin only as far as
+        // the records served bear it out, never on the unsigned head alone.
+        const resp = await apiFetch('/api/team-log?since=-1');
+        const served = Array.isArray(resp?.records) ? resp.records : [];
+        let first = null;
+        if (served.length) {
+            try {
+                first = { genesis: TL.replay(served.slice(0, 1), _sodium).genesisHash };
+            } catch (err) {
+                first = { error: err.message };
+            }
         }
-        // Review 8bc70f7 M2: a browser that left a log does not fall back to
-        // the rules from before any log because a server sends none.
-        if (state.forgottenTeamGenesis?.length) {
-            fail('is missing, and this browser left an earlier team log: it waits for the team\'s ' +
-                 'new log (the admin founds it) and its confirmed founder', 'left_earlier_log');
-        }
-        return null;
+        refuse(core.call('team_log_follow_served', { check: plan.check_served, head_shown: !!head, first }));
     }
-    const pinned = local?.team.genesisHash || pin?.genesis_hash || null;
-    if (pinned && head.genesis_hash !== pinned) {
-        await failAsServed(head, pinned, 'starts with another genesis than this browser saw', 'other_genesis');
-    }
+    if (plan.none) return null;
     let result;
     try {
-        result = await catchUpWebTeamLog(head, local, pin, _sodium, fail);
+        refuse(plan);  // went back, or differs at a head seen: maybe a fork to follow
+        result = plan.same ? local : await catchUpWebTeamLog(head, local, pins, plan.fetch, _sodium, refuse);
     } catch (err) {
-        if (!local || !['went_back', 'differs', 'does_not_replay'].includes(err.teamLogCause)) throw err;
+        if (!local || !globalThis.SezamTeamLog.forkFollows(err.teamLogCause)) throw err;
         const followed = await followWebTeamLogFork(head, local, pin, _sodium);
         if (followed?.refusal) {
-            fail(`${err.message.replace(/^TEAM LOG MISMATCH: the server's team log /, '')}; it forks from this browser's copy and is ` +
+            throw teamLogMismatch(`${err.message.replace(/^TEAM LOG MISMATCH: the server's team log /, '')}; it forks from this browser's copy and is ` +
                  `not followed: ${followed.refusal}`, err.teamLogCause);
         }
         if (!followed) throw err;
@@ -8508,15 +8724,13 @@ function webHeldTeamKeys(_sodium) {
  * one device of this account put back a shorter copy, so it forks from what
  * this browser holds. Review 18c300f R16-H1: the server keeps what it refused
  * (a hand-over the admin took back, a dropped rotation), so a fork is
- * followed only as far as SezamTeamLog.forkRefusal allows; a member's browser
+ * followed only as far as the core allows (U7d); a member's browser
  * follows once every change it saw is on the server's side. Returns
  * {records, team}, {refusal}, or null: the mismatch stands.
  */
 async function followWebTeamLogFork(head, local, pin, _sodium) {
     const TL = globalThis.SezamTeamLog;
     if (!Number.isSafeInteger(head.seq) || head.seq < 0) return null;
-    if (pin && (!Number.isSafeInteger(pin.seq) || pin.seq > local.team.headSeq ||
-            TL.recordHash(local.records[pin.seq], _sodium) !== pin.hash)) return null;
     const served = [];
     for (let page = 0; page < TEAM_LOG_PAGES && served.length <= head.seq; page++) {
         const resp = await apiFetch(`/api/team-log?since=${served.length - 1}`);
@@ -8524,39 +8738,38 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
         if (!got.length) break;
         served.push(...got);
     }
-    let fork = 0;
-    while (fork < served.length && fork < local.records.length &&
-           TL.recordHash(served[fork], _sodium) === TL.recordHash(local.records[fork], _sodium)) fork++;
-    if (fork === 0 || fork === served.length || fork === local.records.length) return null;
-    let verdict;
-    try {
-        verdict = TL.forkRefusal(local.records.slice(fork), served.slice(fork), state.userId || null,
-                                 webHeldTeamKeys(_sodium), (await loadWebTeamLedger(_sodium)).withdrawn, _sodium);
-    } catch {
-        return null;
-    }
-    if (verdict.refusal) return { refusal: verdict.refusal };
+    // U7d: where it forks, whether it is followed and what is made again
+    // are the core's (core/src/teamlog/fork_follow.rs).
+    const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
+    const held = webHeldTeamKeys(_sodium);
+    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held,
+                               (await loadWebTeamLedger(_sodium)).withdrawn);
+    if (split.refusal) return { refusal: split.refusal };
+    if (split.stand) return null;
+    const lost = local.records.slice(split.fork);
     let team;
     try {
         team = TL.replay(served, _sodium);
     } catch {
         return null;
     }
-    if (team.headSeq !== head.seq || team.headHash !== head.hash || TL.adminPolicyRefusal(team)) return null;
-    const followed = verdict.missing.length
-        ? await remakeWebLostTeamChanges(local.records.slice(fork), verdict.missing, served, team, _sodium)
+    // This browser keeps no unpushed identity rotation: a lost one is not linked again.
+    const take = TL.forkTake(team, head, lost, split.missing, state.userId || null, held, null);
+    if (take.stand) return null;
+    const { remake, abandoned } = take.follow;
+    const followed = remake.length
+        ? await remakeWebLostTeamChanges(remake, served, team, _sodium)
         : { records: served, team };
     if (followed) {
         // Capability finding 505 (desktop: _follow_fork): this account's
         // records left behind are withdrawn - a server serving them again
         // later is not followed (their changes went out again, or aside).
-        const abandoned = TL.forkAbandoned(local.records.slice(fork), state.userId || null, _sodium);
         if (abandoned.length) {
             const ledger = await loadWebTeamLedger(_sodium);
             for (const hash of abandoned) { delete ledger.sent[hash]; ledger.withdrawn.add(hash); }
             await saveWebTeamLedger(ledger, _sodium);
         }
-        console.warn(`Followed the server's team log from record ${fork}, which forks from this browser's copy`);
+        console.warn(`Followed the server's team log from record ${split.fork}, which forks from this browser's copy`);
     }
     return followed;
 }
@@ -8570,11 +8783,9 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
  * {records, team}, or null: the mismatch stands (another device appended
  * meanwhile, or a change bound to the head it was signed on).
  */
-async function remakeWebLostTeamChanges(lost, missing, served, team, _sodium) {
+async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
     const TL = globalThis.SezamTeamLog;
     if (!state.userId || !state.keypair?.signingSk) return null;
-    const bodies = lost.map(record => TL.parseBody(record.body, null)).filter(body => missing.includes(body.seq));
-    if (bodies.some(body => !TL.REMADE_KINDS.includes(body.type))) return null;
     const records = [];
     let after = team;
     let reason = null;
@@ -8597,7 +8808,9 @@ async function remakeWebLostTeamChanges(lost, missing, served, team, _sodium) {
             return { records: [...served, ...records], team: after };
         } catch (err) {
             if (err.status === 409) return null;  // the head moved: the next pull compares again
-            if (!(Number.isInteger(err.status) && err.status >= 400 && err.status < 500)) throw err;
+            // R17-N9: only the log's own refusal sets them aside; any other
+            // answer (429, 403, 5xx) throws and the next pull makes them again.
+            if (!webTeamLogRefusedAnswer(err)) throw err;
             reason = 'the server refused them';
         }
     }
@@ -8606,8 +8819,135 @@ async function remakeWebLostTeamChanges(lost, missing, served, team, _sodium) {
         ledger.setAside.push(...bodies.map(body => ({ type: body.type, data: body.data, reason })));
         await saveWebTeamLedger(ledger, _sodium);
         console.warn(`Set aside ${bodies.length} lost team change(s): ${reason}`);
+        renderWebTeamChangesSetAside(ledger.setAside);
     }
     return { records: served, team };
+}
+
+/** R17-N9: a 400 team_log_refused (the desktop's _refusal_from_server). */
+function webTeamLogRefusedAnswer(err) {
+    return err?.status === 400 && err?.code === 'team_log_refused';
+}
+
+/**
+ * Review f474fc4 R18-M2: an organisation an older server made has members and
+ * no team log. The page kept the folders other accounts shared with this one
+ * out of view (S6.4: their writes count only through the log) and showed the
+ * admin, whom the server takes as admin only once the log exists, nothing
+ * either. Both are told why and how out: the admin founds the log on the
+ * desktop, the members confirm the founder here and sync.
+ */
+function renderWebNoTeamLog(syncObjects, blockedWrites, holdsLog) {
+    let banner = document.getElementById('team-no-log-banner');
+    const own = state.userId;
+    const signer = obj => obj.signer || obj.owner_id || null;
+    const objects = Object.values(syncObjects || {}).filter(obj => !obj.is_deleted);
+    const others = !holdsLog && !webPinnedTeamGenesis().length && !webLocalTeamLogRefusal() && objects.some(obj =>
+        (obj.object_type === 'envelope' && obj.target_user_id && obj.target_user_id !== own) ||
+        (signer(obj) && signer(obj) !== own));
+    // Only the folders shared with this account: another member's own root
+    // is pulled too, but it was never this account's to open.
+    const sharedWithMe = new Set(objects
+        .filter(obj => obj.object_type === 'envelope' && obj.target_user_id === own)
+        .map(obj => syncObjects[obj.parent_ref]?.parent_ref));
+    const held = others ? objects.filter(obj =>
+        obj.object_type === 'node' && blockedWrites.has(obj.id) && signer(obj) !== own &&
+        sharedWithMe.has(obj.id) && !(sharedWithMe.has(obj.parent_ref) && blockedWrites.has(obj.parent_ref))).length : 0;
+    const lines = [];
+    if (others && state.isAdmin === true) lines.push(t('team.no_log_admin'));
+    if (held) lines.push(t('team.no_log_held', { count: held }));
+    state.noTeamLog = lines;
+    if (!lines.length) {
+        if (banner) banner.remove();
+        return;
+    }
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'team-no-log-banner';
+        banner.className = 'sync-conflict-banner';
+        document.body.appendChild(banner);
+    }
+    banner.replaceChildren(...lines.map(line => {
+        const row = document.createElement('p');
+        row.textContent = line;
+        return row;
+    }));
+}
+
+/**
+ * #517: whether `obj` verifies under a signing key the log `team` named for
+ * `signerId` and has retired (the desktop's log_retired_signing_keys).
+ */
+function signedByALogRetiredKey(obj, signerId, team, _sodium) {
+    if (!team) return false;
+    return Object.entries(team.seenKeys || {}).some(([pkHex, owner]) => {
+        if (owner !== signerId || !globalThis.SezamTeamLog.signingKeyRetired(team, signerId, pkHex)) return false;
+        // A key of the log that is no signing key verifies nothing (false).
+        return verifyObjectSignature(obj, hexToBytes(pkHex), _sodium);
+    });
+}
+
+/**
+ * #517: an audit record whose parent waits waits with it (audit_dag refuses a
+ * record without its parents), as the desktop's _hold_audit_children.
+ */
+function holdWebAuditChildren(verifiedObjects, held) {
+    let moved = true;
+    while (moved) {
+        moved = false;
+        for (let i = verifiedObjects.length - 1; i >= 0; i--) {
+            const obj = verifiedObjects[i];
+            if (obj.object_type !== 'audit') continue;
+            if (parseCanonicalAuditRecord(obj).parent_ids.some(id => id in held)) {
+                held[obj.id] = obj;
+                verifiedObjects.splice(i, 1);
+                moved = true;
+            }
+        }
+    }
+}
+
+/** #517: what a retired key signed is held back, and the page says so (the desktop's pending state). */
+function renderWebRetiredKeyHeld(held) {
+    let banner = document.getElementById('retired-key-held-banner');
+    const count = Object.keys(held || {}).length;
+    if (!count) {
+        if (banner) banner.remove();
+        return;
+    }
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'retired-key-held-banner';
+        banner.className = 'sync-conflict-banner';
+        document.body.appendChild(banner);
+    }
+    const signers = [...new Set(Object.values(held).map(obj => obj.signature_user_id || obj.owner_id))]
+        .sort().join(', ');
+    banner.textContent = t('sync.held_for_retired_key', { count, signers });
+}
+
+/** R17-N9: the team changes set aside are shown (nothing read them). */
+function renderWebTeamChangesSetAside(setAside) {
+    let banner = document.getElementById('team-set-aside-banner');
+    if (!setAside?.length) {
+        if (banner) banner.remove();
+        return;
+    }
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'team-set-aside-banner';
+        banner.className = 'sync-conflict-banner';
+        document.body.appendChild(banner);
+    }
+    const message = document.createElement('span');
+    message.textContent = t('sync.team_changes_set_aside', { count: setAside.length });
+    const list = document.createElement('ul');
+    for (const item of setAside) {
+        const row = document.createElement('li');
+        row.textContent = `${item.type} ${item.data?.user_id || ''}: ${item.reason}`;
+        list.append(row);
+    }
+    banner.replaceChildren(message, list);
 }
 
 function webTeamLedgerAad() {
@@ -8735,48 +9075,35 @@ async function sendWebTeamRecords(records, send, _sodium) {
     return result;
 }
 
-async function catchUpWebTeamLog(head, local, pin, _sodium, fail) {
+async function catchUpWebTeamLog(head, local, pins, fetch, _sodium, refuse) {
     const TL = globalThis.SezamTeamLog;
-    const localSeq = local ? local.team.headSeq : -1;
-    const seen = Math.max(localSeq, Number.isSafeInteger(pin?.seq) ? pin.seq : -1);
-    if (!Number.isSafeInteger(head.seq) || head.seq < seen) fail(`went back (head ${head.seq} < ${seen})`, 'went_back');
-    if (local && head.seq === localSeq) {
-        if (head.hash !== local.team.headHash) fail(`differs at record ${localSeq}`, 'differs');
-        return local;
-    }
     let team = local ? local.team : TL.emptyState();
     const records = local ? [...local.records] : [];
-    for (let page = 0; page < TEAM_LOG_PAGES && team.headSeq < head.seq; page++) {
+    const fetched = [];
+    let error = null;
+    for (let page = 0; page < TEAM_LOG_PAGES && team.headSeq < fetch.upto; page++) {
         const resp = await apiFetch(`/api/team-log?since=${team.headSeq}`);
         const got = Array.isArray(resp?.records) ? resp.records : [];
         if (!got.length) break;
         // Appended after this pull's head: the next pull takes it.
-        const batch = got.slice(0, head.seq - team.headSeq);
+        const batch = got.slice(0, fetch.upto - team.headSeq);
         try {
             team = TL.replay(batch, _sodium, team);  // prev of the first = this browser's head
         } catch (err) {
-            fail(`does not replay: ${err.message}`, 'does_not_replay');
-        }
-        const start = team.headSeq - batch.length + 1;
-        if (pin && pin.seq >= start && pin.seq <= team.headSeq &&
-                TL.recordHash(batch[pin.seq - start], _sodium) !== pin.hash) {
-            fail(`differs at record ${pin.seq}`, 'differs');
+            error = err.message;
+            break;
         }
         records.push(...batch);
+        fetched.push(...batch.map(r => TL.recordHash(r, _sodium)));
     }
-    if (team.headSeq !== head.seq || team.headHash !== head.hash) fail('does not reach the head it announced', 'short_of_head');
-    if (team.genesisHash !== head.genesis_hash) fail('genesis differs from the head it announced', 'head_genesis');
     const { withdrawn } = await loadWebTeamLedger(_sodium);
-    for (let seq = localSeq + 1; withdrawn.size && seq < records.length; seq++) {
-        // R16-H1: the server kept a record it refused, or one this browser went on without.
-        if (withdrawn.has(TL.recordHash(records[seq], _sodium))) {
-            fail(`holds record ${seq}, which this browser withdrew (the server refused it, or this ` +
-                 'browser went on without it)', 'differs');
-        }
-    }
-    // TL7: the server refuses such an append; a head with it is not followed.
-    const refusal = TL.adminPolicyRefusal(team);
-    if (refusal) fail(`is refused at its head: ${refusal}`, 'refused_at_head');
+    refuse(globalThis.SezamSyncCore.call('team_log_follow_caught_up', {
+        head, since: fetch.since, pins, fetched, replay_error: error,
+        state: { seq: team.headSeq, hash: team.headSeq < 0 ? null : team.headHash,
+                 genesis_hash: team.headSeq < 0 ? null : team.genesisHash },
+        withdrawn: [...withdrawn], admin_refusal: team.headSeq < 0 ? null : (TL.adminPolicyRefusal(team) || null),
+        who: 'this browser',
+    }));
     return { records, team };
 }
 
@@ -8789,8 +9116,11 @@ async function restoreWebTeamLog(head, local, pin, _sodium) {
     if (head && (head.genesis_hash !== local.team.genesisHash ||
             TL.recordHash(local.records[serverSeq], _sodium) !== head.hash)) return false;
     let current = head;
-    for (let start = serverSeq + 1; start < local.records.length; start += TEAM_LOG_PAGES) {
-        const part = local.records.slice(start, start + TEAM_LOG_PAGES).map(r => ({ body: r.body, sig: r.sig }));
+    const bodies = local.records.map((r, seq) => TL.parseBody(r.body, seq));
+    // R17-L: a part ends nowhere inside a readmit (its share links).
+    for (let start = serverSeq + 1, end; start < local.records.length; start = end) {
+        end = TL.restorePartEnd(bodies, start, TEAM_LOG_PAGES);
+        const part = local.records.slice(start, end).map(r => ({ body: r.body, sig: r.sig }));
         try {
             current = (await apiFetch('/api/team-log/restore', { method: 'POST', body: { records: part } }))?.head || null;
         } catch (err) {
@@ -8918,20 +9248,24 @@ function teamLogRefusedError(reason) {
  * (SezamTeamLog.itemRefusal, sealing=true; tombstone and move-out rules).
  * Refused here, it is not queued at all: the server would refuse it for good.
  */
+/** INV-7 rule 1: a write a refused log still lets out — one in the personal
+ * tree (from and to), sealed with a key it holds: while refused this browser
+ * holds no team key. A personal folder's own key goes too. */
+function webPersonalWrite(vaultObj) {
+    const objects = state.syncObjects || {};
+    const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
+    const personal = parent => parent ? webInPersonalTree(state.nodes || {}, objects, parent)
+        : vaultObj.object_type === 'node' && !!(state.nodes?.[vaultObj.id]?.personal ?? !held);
+    if (vaultObj.object_type === 'dek' && !vaultObj.parent_ref && !held) return true;
+    const dekId = vaultObj.is_deleted ? held && sealingDekId(held) : payloadDekId(vaultObj);
+    return ['node', 'entry'].includes(vaultObj.object_type) && !!dekId && !!state.deks[dekId] &&
+        personal(vaultObj.parent_ref) && (!held || personal(held.parent_ref));
+}
+
 function assertTeamLogAllowsWrite(vaultObj) {
     const refused = state.teamLogRefusal;
     if (refused) {
-        // INV-7: a refused log refuses the team, never a write in the personal
-        // tree (from and to), sealed with a key it holds: while refused this
-        // browser holds no team key. A personal folder's own key goes too.
-        const objects = state.syncObjects || {};
-        const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
-        const personal = parent => parent ? webInPersonalTree(state.nodes || {}, objects, parent)
-            : vaultObj.object_type === 'node' && !!(state.nodes?.[vaultObj.id]?.personal ?? !held);
-        if (vaultObj.object_type === 'dek' && !vaultObj.parent_ref && !held) return;
-        const dekId = vaultObj.is_deleted ? held && sealingDekId(held) : payloadDekId(vaultObj);
-        if (['node', 'entry'].includes(vaultObj.object_type) && dekId && state.deks[dekId] &&
-                personal(vaultObj.parent_ref) && (!held || personal(held.parent_ref))) return;
+        if (webPersonalWrite(vaultObj)) return;
         throw refused;
     }
     const team = state.teamLog?.team || null;
@@ -8939,38 +9273,45 @@ function assertTeamLogAllowsWrite(vaultObj) {
         throw teamLogRefusedError('the externally confirmed team log is not downloaded');
     }
     if (!team || !['node', 'entry'].includes(vaultObj.object_type)) return;
-    const TL = globalThis.SezamTeamLog;
     const objects = state.syncObjects || {};
-    const folder = webTeamFolderAbove(objects, team, vaultObj.parent_ref);
     const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
-    const previousFolder = held ? webTeamFolderAbove(objects, team, held.parent_ref) : null;
-    const touchesTeam = folder !== null || previousFolder !== null ||
-        Object.hasOwn(team.dekIndex, payloadDekId(vaultObj)) ||
+    const dekId = vaultObj.is_deleted ? null : payloadDekId(vaultObj);
+    const touchesTeam = webTeamFolderAbove(objects, team, vaultObj.parent_ref) !== null ||
+        (held && webTeamFolderAbove(objects, team, held.parent_ref) !== null) ||
+        Object.hasOwn(team.dekIndex, dekId) ||
         (held && Object.hasOwn(team.dekIndex, sealingDekId(held)));
     if (touchesTeam && !webTeamLogTrusted(state.sodium)) {
         throw teamLogRefusedError('the founder is not confirmed on this device');
     }
-    let refusal;
-    if (vaultObj.is_deleted) {
-        refusal = TL.tombstoneRefusal(team, state.userId, held ? sealingDekId(held) : null);
-    } else {
-        const dekId = payloadDekId(vaultObj);
-        // TL7 (review 1141a20): one's own personal object (sealed, before and
-        // now, with a key outside the log) may leave for the personal root.
-        const stored = held ? sealingDekId(held) : null;
-        const ownPersonal = stored !== null && stored === dekId && !Object.hasOwn(team.dekIndex, stored);
-        refusal = TL.moveRefusal(
-            team, state.userId, previousFolder, folder, ownPersonal);
-        const known = dekId !== null && Object.hasOwn(team.dekIndex, dekId);
-        if (!refusal && (folder !== null || known)) {
-            // Not in the log: only this account's own key (a DEK with no folder) may seal here.
-            const dek = dekId ? objects[dekId] : null;
-            const ownDek = !known && dekId !== null &&
-                !(dek && (dek.parent_ref || (dek.signer || dek.owner_id) !== state.userId));
-            refusal = TL.itemRefusal(team, state.userId, vaultObj.id, folder, dekId, ownDek, true);
-        }
-    }
+    // The push rule is the core's (core/src/authority.rs write_refusal).
+    const [{ refusal }] = globalThis.SezamSyncCore.call('authority_write_refusal', {
+        writes: [{
+            id: vaultObj.id, object_type: vaultObj.object_type, parent_ref: vaultObj.parent_ref || null,
+            is_deleted: !!vaultObj.is_deleted, signer: state.userId, dek_id: dekId,
+        }],
+        objects: webWriteState(objects, vaultObj.id, dekId),
+        ...globalThis.SezamTeamLog.teamArgument(team),
+    });
     if (refusal) throw teamLogRefusedError(refusal);
+}
+
+// What the core's push rule reads: the folders, the keys and who signed
+// them, the copy held of `id`. A key this browser holds that the server has
+// not got yet was made here, by this account.
+function webWriteState(objects, id, dekId) {
+    const out = [];
+    for (const rec of Object.values(objects)) {
+        if (rec.object_type !== 'node' && rec.object_type !== 'dek' && rec.id !== id) continue;
+        out.push({
+            id: rec.id, object_type: rec.object_type, parent_ref: rec.parent_ref || null,
+            is_deleted: !!rec.is_deleted, signer: rec.signer || rec.owner_id || null,
+            dek_id: rec.id === id && !rec.is_deleted ? sealingDekId(rec) : null,
+        });
+    }
+    if (dekId && !objects[dekId] && state.deks?.[dekId]) {
+        out.push({ id: dekId, object_type: 'dek', parent_ref: null, signer: state.userId });
+    }
+    return out;
 }
 
 /**
@@ -8979,189 +9320,56 @@ function assertTeamLogAllowsWrite(vaultObj) {
  * (review 1141a20); an account the server calls admin is not one.
  */
 function webLogAdmins(teamLog) {
-    const TL = globalThis.SezamTeamLog;
-    const ever = new Set();
-    for (const record of teamLog.records) {
-        const body = TL.parseBody(record.body);
-        if (body.type === 'genesis') ever.add(body.author);
-        else if (['member.add', 'member.role'].includes(body.type) && body.data.role === 'admin') {
-            ever.add(body.data.user_id);
-        }
-    }
-    return new Set([...ever].filter(id => teamLog.team.members[id]?.active));
+    return new Set(globalThis.SezamSyncCore.call('authority_log_admins', {
+        bodies: teamLog.records.map(record => record.body),
+        ...globalThis.SezamTeamLog.teamArgument(teamLog.team),
+    }));
 }
 
-/** The team folder at or above node `nodeId` in `objects`, or null. */
+/** The team folder at or above node `nodeId` in `objects`, or null (the core's walk). */
 function webTeamFolderAbove(objects, team, nodeId) {
-    let current = nodeId || null;
-    for (let i = 0; i < 64 && current; i++) {
-        if (Object.hasOwn(team.folders, current)) return current;
-        const rec = objects?.[current];
-        if (!rec || rec.object_type !== 'node') return null;
-        current = rec.parent_ref || null;
+    if (!nodeId) return null;
+    const parents = {};
+    for (const rec of Object.values(objects || {})) {
+        if (rec.object_type === 'node') parents[rec.id] = rec.parent_ref || null;
     }
-    return null;
+    return globalThis.SezamSyncCore.call('authority_team_folder_above', {
+        node_id: nodeId, parents, ...globalThis.SezamTeamLog.teamArgument(team),
+    });
 }
 
-// Review 7c10379 H4: before b8c3cb8 the server let a read-only member write a
-// folder directly below the shared root, sealed with the root's shared key,
-// and items in it ('IT - new VPN login') that colleagues saw as the company's
-// own; a lying server can serve such objects again. Following the server's
-// _has_write_authority by signatures (not the unsigned owner_id): directly
-// below a top-level folder writes this account, an account that signed what
-// only an admin may push (a top-level folder, envelope, key archive, folder
-// key, audit record), a member with a write grant on a key of that folder,
-// and - a folder only - its author under a key of the author's own (a
-// personal folder). Inside a member's personal folder everything is sealed
-// with that member's keys. Returns the ids not to show, and all below them.
-//
-// TL5 (docs/DESIGN_TEAM_LOG.md §4.3.4): once the organisation has a team log
-// (`team`), a folder or item in a team folder is decided by the log alone,
-// by the server's own rule (SezamTeamLog.itemRefusal, sealing=false):
-// its signer may write there and it is sealed with the folder's current key,
-// or with the author's own key and write access. A removal (tombstone, or a
-// move out of a team folder: finding 205) needs write access where it was in
-// `previous` (the snapshot before this pull). Write envelopes and accounts
-// the server takes for admins decide nothing there. The ids the log refused
-// are in `.byTeamLog` too: the caller keeps what it showed before.
-//
-// Review 1141a20 H5/H6 (the phone since 215aa1f): with a log, outside team
-// folders only `teamAdmins` (default: the log's current admins; the caller
-// passes webLogAdmins) are admins - no signed envelope or top-level folder
-// makes an account the server invented one, no unsigned access_level grants
-// write, a top-level folder is an admin's or its signer's own tree, and below
-// the first level of the organisation's tree only an admin writes.
+// Which pulled folders and items not to show (and all below them): the
+// core's rule, core/src/authority.rs (docs/CORE_UNIFICATION.md U5; review
+// 7c10379 H4, a159e97 H4, 1141a20 H5/H6, TL5, TL7). `previous`: the snapshot
+// before this pull; `teamAdmins`: the admins outside team folders with a log
+// (webLogAdmins). The ids the log refused are in `.byTeamLog` too: the caller
+// keeps what it showed before.
 function unauthorizedWrites(syncObjects, ownUserId, team = null, previous = null, teamAdmins = null) {
-    const TL = globalThis.SezamTeamLog;
-    const records = Object.values(syncObjects || {});
-    const signer = rec => rec.signer || rec.owner_id || null;
-    const admins = new Set();
-    const personalDekSigners = {};
-    const dekFolders = {};
-    for (const rec of records) {
-        const kind = rec.object_type;
-        if (['envelope', 'dek_archive', 'audit'].includes(kind)) {
-            admins.add(signer(rec));
-        } else if (kind === 'dek') {
-            if (rec.parent_ref) {
-                admins.add(signer(rec));
-                dekFolders[rec.id] = rec.parent_ref;
-            } else {
-                personalDekSigners[rec.id] = signer(rec);
-            }
-        }
-    }
-    for (const rec of records) {
-        if (rec.object_type !== 'node' || rec.parent_ref) continue;
-        // Only an admin writes a top-level node sealed with a folder's key.
-        // TL7: one sealed with a key of its signer's own that names no folder
-        // is that account's own tree (a member's personal root); no admin.
-        const dekId = sealingDekId(rec);
-        if (dekId === null || personalDekSigners[dekId] !== signer(rec)) admins.add(signer(rec));
-    }
-    const grants = team ? [] : records
-        .filter(rec => rec.object_type === 'envelope' && !rec.is_deleted && rec.access_level === 'write');
-    if (team) {
-        admins.clear();
-        const logged = teamAdmins || Object.keys(team.members).filter(id => TL.isAdmin(team, id));
-        for (const id of logged) admins.add(id);
-    }
-    const grantKey = rec => `${rec.target_user_id}|${dekFolders[rec.parent_ref] || ''}`;
-    const writeGrants = new Set(grants.map(grantKey));
-    const ownWriteGrants = new Set(grants.filter(rec => signer(rec) === ownUserId).map(grantKey));
-    const node = id => {
-        const rec = syncObjects[id];
-        return rec && rec.object_type === 'node' ? rec : null;
-    };
-    const byTeamLog = new Set();
-    const known = dekId => dekId !== null && Object.hasOwn(team.dekIndex, dekId);
-    // undefined: the log does not decide; null: valid; else why not.
-    const teamRefusal = rec => {
-        const author = signer(rec);
-        const folder = webTeamFolderAbove(syncObjects, team, rec.parent_ref);
-        const before = previous?.[rec.id];
-        const held = before && !before.is_deleted ? before : null;
-        if (rec.is_deleted) {
-            const stored = held ? sealingDekId(held) : null;
-            if (folder === null && !known(stored)) return undefined;
-            return TL.tombstoneRefusal(team, author, stored);
-        }
-        const dekId = sealingDekId(rec);
-        // TL7: one's own personal object may leave for the personal root
-        // (only its author holds that key to seal the next version).
-        const stored = held ? sealingDekId(held) : null;
-        const ownPersonal = stored !== null && stored === dekId && !known(stored);
-        const moved = TL.moveRefusal(
-            team, author, held ? webTeamFolderAbove(previous, team, held.parent_ref) : null, folder,
-            ownPersonal);
-        if (moved) return moved;
-        if (folder === null && !known(dekId)) return undefined;
-        const ownDek = dekId !== null && personalDekSigners[dekId] === author;
-        return TL.itemRefusal(team, author, rec.id, folder, dekId, ownDek, false);
-    };
-    const verdicts = {};   // id -> 'ok' | 'blocked'
-    const personalOwner = {};
-    const judge = (rec, depth = 0) => {
-        if (verdicts[rec.id]) return verdicts[rec.id];
-        const parent = rec.parent_ref ? node(rec.parent_ref) : null;
-        let verdict = 'ok';
-        const decided = team ? teamRefusal(rec) : undefined;
-        if (parent && depth < 64 && judge(parent, depth + 1) === 'blocked') {
-            verdict = 'blocked';
-            if (byTeamLog.has(parent.id)) byTeamLog.add(rec.id);
-        } else if (team && !rec.parent_ref && rec.object_type === 'node' && !rec.is_deleted) {
-            // A top-level folder is an admin's (the organisation's root) or
-            // its signer's own tree under a key of their own; not one the
-            // server re-signed under another account (review 1141a20 H5).
-            const author = signer(rec);
-            if (author !== ownUserId && !admins.has(author) &&
-                personalDekSigners[sealingDekId(rec)] !== author) verdict = 'blocked';
-        } else if (decided !== undefined) {
-            if (decided !== null) {
-                verdict = 'blocked';
-                byTeamLog.add(rec.id);
-            }
-        } else if (parent && depth < 64) {
-            const author = signer(rec);
-            const sealedBy = personalDekSigners[sealingDekId(rec)] || null;
-            if (parent.parent_ref) {
-                const owner = personalOwner[parent.id];
-                if (owner && owner !== ownUserId && !rec.is_deleted && sealedBy !== owner) verdict = 'blocked';
-                if (owner && rec.object_type === 'node') personalOwner[rec.id] = owner;
-                if (team && !owner && !rec.is_deleted && author !== ownUserId && !admins.has(author)) {
-                    // Review 1141a20 H6: below the first level of the
-                    // organisation's own tree (no team folder, no personal
-                    // tree) only its admin writes.
-                    verdict = 'blocked';
-                }
-            } else if (author === ownUserId) {
-                verdict = 'ok';
-            } else if (team ? admins.has(author) : signer(parent) === ownUserId
-                ? ownWriteGrants.has(`${author}|${parent.id}`)
-                : admins.has(author) || writeGrants.has(`${author}|${parent.id}`)) {
-                // Review a159e97 H4 / capability run 196 (desktop 7a9840b):
-                // directly below this account's own top-level folder an
-                // 'admin' (who signed something the server took from admins
-                // only) is the server's word; only a write grant this account
-                // made counts there.
-                verdict = 'ok';
-            } else if (rec.object_type === 'node' && sealedBy === author) {
-                personalOwner[rec.id] = author;
-            } else if (!rec.is_deleted) {
-                verdict = 'blocked';
-            }
-        }
-        verdicts[rec.id] = verdict;
-        return verdict;
-    };
-    const blocked = new Set();
-    for (const rec of records) {
-        if ((rec.object_type === 'node' || rec.object_type === 'entry') && judge(rec) === 'blocked') {
-            blocked.add(rec.id);
-        }
-    }
-    blocked.byTeamLog = byTeamLog;
+    const out = globalThis.SezamSyncCore.call('authority_unauthorized_writes', {
+        objects: authorityObjects(syncObjects),
+        own_user_id: ownUserId || null,
+        previous: previous ? authorityObjects(previous) : null,
+        team_admins: team && teamAdmins ? [...teamAdmins] : null,
+        ...(team ? globalThis.SezamTeamLog.teamArgument(team) : {}),
+    });
+    const blocked = new Set(out.blocked);
+    blocked.byTeamLog = new Set(out.by_team_log);
     return blocked;
+}
+
+// The fields core/src/authority.rs judges by (the signer that verified, the
+// unsigned owner_id when none did; the key a folder or item header names).
+function authorityObjects(syncObjects) {
+    return Object.values(syncObjects || {}).map(rec => ({
+        id: rec.id,
+        object_type: rec.object_type,
+        parent_ref: rec.parent_ref || null,
+        is_deleted: !!rec.is_deleted,
+        signer: rec.signer || rec.owner_id || null,
+        access_level: rec.access_level ?? null,
+        target_user_id: rec.target_user_id ?? null,
+        dek_id: ['node', 'entry'].includes(rec.object_type) ? sealingDekId(rec) : null,
+    }));
 }
 
 /**
@@ -9195,174 +9403,137 @@ function writesNotToSeal(syncObjects, ownUserId) {
 }
 
 /**
- * W3: Compute state_hash for rollback protection.
- * state_hash = SHA-256(concat(sorted by id: id_bytes(26) || u32be(version) || SHA-256(payload)))
- * Covers every raw sync object, including tombstones and non-content objects.
+ * W3: state_hash for rollback protection: the core's formula
+ * (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g). R17-N1:
+ * the signed parent and deleted flag count. ``legacy``: the formula of a
+ * checkpoint without state_v. Covers every raw sync object, including
+ * tombstones and non-content objects.
  */
-async function computeWebStateHash(syncObjects, _sodium) {
-    const encoder = new TextEncoder();
-    const objects = Object.values(syncObjects).sort((a, b) => {
-        const aId = String(a.id);
-        const bId = String(b.id);
-        return aId < bId ? -1 : (aId > bId ? 1 : 0);
-    });
-    const concat = new Uint8Array(objects.length * 62);
-
-    objects.forEach((obj, index) => {
-        const idBytes = encoder.encode(String(obj.id || ''));
-        if (idBytes.length !== 26) {
-            throw new Error(`Invalid sync object id for state hash: ${obj.id}`);
-        }
-        const version = Number(obj.version);
-        if (!Number.isSafeInteger(version) || version < 0 || version > 0xffffffff) {
-            throw new Error(`Invalid sync object version for state hash: ${obj.id}`);
-        }
-        const offset = index * 62;
-        concat.set(idBytes, offset);
-        new DataView(concat.buffer).setUint32(offset + 26, version, false);
-        concat.set(_sodium.crypto_hash_sha256(base64ToBytes(obj.payload || '')), offset + 30);
-    });
-
-    return bytesToHex(_sodium.crypto_hash_sha256(concat));
+async function computeWebStateHash(syncObjects, _sodium, legacy = false) {
+    const objects = Object.values(syncObjects).map((obj) => ({
+        id: String(obj.id || ''),
+        version: Number(obj.version),
+        payload_hash: bytesToHex(_sodium.crypto_hash_sha256(base64ToBytes(obj.payload || ''))),
+        parent_ref: obj.parent_ref == null ? null : String(obj.parent_ref),
+        is_deleted: Boolean(obj.is_deleted),
+    }));
+    return globalThis.SezamSyncCore.call('state_hash', { objects, legacy });
 }
 
-// Must match server/app/auth.py:key_rotation_message.
+// The successor key's certificate over an archived key: the core's message
+// (docs/CORE_UNIFICATION.md U6c).
 function keyRotationMessage(userId, oldSigningPk, oldEncryptionPk, newSigningPk, newEncryptionPk) {
-    const context = new TextEncoder().encode('sezam-key-rotation-v1');
-    const userIdBytes = idBytes26(userId);
-    const message = new Uint8Array(context.length + 26 + 128);
-    let offset = 0;
-    for (const part of [context, userIdBytes, oldSigningPk, oldEncryptionPk, newSigningPk, newEncryptionPk]) {
-        message.set(part, offset);
-        offset += part.length;
-    }
-    return message;
+    return hexToBytes(globalThis.SezamSyncCore.call('key_rotation_message', {
+        user_id: userId, old_signing_pk: bytesToHex(oldSigningPk),
+        old_encryption_pk: bytesToHex(oldEncryptionPk), new_signing_pk: bytesToHex(newSigningPk),
+        new_encryption_pk: bytesToHex(newEncryptionPk),
+    }));
 }
 
 // Current key plus archived keys reachable through rotation certificates
 // signed by their successor, so the server cannot inject historical keys.
 // ── Key vouchers (goal #443, src/sezam/key_vouchers.py, tests/vectors/key_vouchers.json) ──
 
-function keyVoucherKey(id, version, payloadHash) {
-    return `${id}:${version}:${String(payloadHash || '').toLowerCase()}`;
+// The rules and every byte are the Rust core's (core/src/vouchers.rs, U5);
+// the page only verifies the Ed25519 signatures the core names.
+function keyVoucherKey(id, version, digest) {
+    return `${id}:${version}:${String(digest || '').toLowerCase()}`;
+}
+
+/**
+ * R17-N1: the entry a voucher names for a served object as `signingPk` of
+ * `signerId` signed it: the digest of the whole signed message, the signer's
+ * account and key. Null when malformed.
+ */
+function keyVoucherObjectEntry(obj, signerId, signingPk, _sodium) {
+    try {
+        const signed = {};
+        for (const name of ['id', 'object_type', 'parent_ref', 'target_user_id', 'is_deleted', 'version', 'payload_hash']) if (obj && name in obj) signed[name] = obj[name];
+        return globalThis.SezamSyncCore.call('key_voucher_object_entry', {
+            object: signed, signer_id: signerId, signing_pk: bytesToHex(signingPk),
+        });
+    } catch {
+        return null;
+    }
 }
 
 function canonicalKeyVoucherEntries(entries) {
-    if (!Array.isArray(entries)) throw new Error('Voucher entries must be a list');
-    const byKey = new Map();
-    for (const entry of entries) {
-        if (!Array.isArray(entry) || entry.length !== 3) {
-            throw new Error('A voucher entry is [id, version, payload_hash]');
-        }
-        const [id, version, payloadHash] = entry;
-        if (typeof id !== 'string' || !/^[0-9A-Za-z]{26}$/.test(id)) {
-            throw new Error('A voucher entry needs a 26-character object id');
-        }
-        if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
-            throw new Error('A voucher entry needs an unsigned version');
-        }
-        if (typeof payloadHash !== 'string' || !/^[0-9a-f]{64}$/.test(payloadHash)) {
-            throw new Error('A voucher entry needs a lowercase hex SHA-256 payload hash');
-        }
-        byKey.set(keyVoucherKey(id, version, payloadHash), [id, version, payloadHash]);
-    }
-    return [...byKey.values()].sort((a, b) => (
-        a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0)
-    ));
+    return globalThis.SezamSyncCore.call('key_voucher_canonical', { entries });
 }
 
 function keyVoucherMessage(userId, signingPk, entries) {
     if (signingPk.length !== 32) throw new Error('A voucher signing key is 32 bytes');
-    const items = canonicalKeyVoucherEntries(entries);
-    const encoder = new TextEncoder();
-    const domain = encoder.encode('sezam-key-vouchers-v1\0');
-    const user = idBytes26(userId);
-    const out = new Uint8Array(domain.length + 26 + 32 + 4 + items.length * 66);
-    const view = new DataView(out.buffer);
-    let at = 0;
-    out.set(domain, at); at += domain.length;
-    out.set(user, at); at += 26;
-    out.set(signingPk, at); at += 32;
-    view.setUint32(at, items.length); at += 4;
-    for (const [id, version, payloadHash] of items) {
-        out.set(encoder.encode(id), at); at += 26;
-        view.setBigUint64(at, BigInt(version)); at += 8;
-        out.set(hexToBytes(payloadHash), at); at += 32;
-    }
-    return out;
+    const out = globalThis.SezamSyncCore.call('key_voucher_message', {
+        user_id: userId, signing_pk: bytesToHex(signingPk), entries,
+    });
+    return hexToBytes(out.message);
 }
 
 function vouchedEntries(userId, currentSigningPk, lists, _sodium) {
-    const currentHex = bytesToHex(currentSigningPk);
-    const vouched = new Set();
-    for (const list of Array.isArray(lists) ? lists : []) {
-        try {
-            if (!list || String(list.signing_pk || '').toLowerCase() !== currentHex) continue;
-            const signature = hexToBytes(String(list.signature || ''));
-            const message = keyVoucherMessage(userId, currentSigningPk, list.entries || []);
-            if (signature.length !== 64
-                || !_sodium.crypto_sign_verify_detached(signature, message, currentSigningPk)) continue;
-            for (const [id, version, payloadHash] of canonicalKeyVoucherEntries(list.entries || [])) {
-                vouched.add(keyVoucherKey(id, version, payloadHash));
+    try {
+        const args = { user_id: userId, current_signing_pk: bytesToHex(currentSigningPk), lists: lists ?? null };
+        const verified = globalThis.SezamSyncCore.call('key_voucher_lists', args).map((check) => {
+            try {
+                return !!check && _sodium.crypto_sign_verify_detached(
+                    hexToBytes(check.signature), hexToBytes(check.message), currentSigningPk
+                );
+            } catch {
+                return false;
             }
-        } catch {
-            continue;
-        }
+        });
+        const entries = globalThis.SezamSyncCore.call('key_voucher_vouched', { ...args, verified });
+        return new Set(entries.map(([id, version, digest]) => keyVoucherKey(id, version, digest)));
+    } catch {
+        return new Set();
     }
-    return vouched;
 }
+
+const KEY_VOUCHER_MAX_PAGES = 64;
 
 async function fetchVouchedEntries(userId, currentHex, _sodium) {
     if (!currentHex) return new Set();
-    let data;
+    // R17-N10: the server pages the lists; "next" is '' after the last page
+    // (at most KEY_VOUCHER_MAX_PAGES, src/sezam/key_vouchers.py MAX_PAGES).
+    const lists = [];
     try {
-        data = await apiFetch(`/api/users/${userId}/key-vouchers`);
+        let after = '';
+        for (let page = 0; page < KEY_VOUCHER_MAX_PAGES; page++) {
+            const query = after ? `?after=${encodeURIComponent(after)}` : '';
+            const data = await apiFetch(`/api/users/${userId}/key-vouchers${query}`);
+            lists.push(...(data?.lists || []));
+            after = data?.next || '';
+            if (!after) break;
+        }
     } catch (err) {
         console.warn('No key vouchers for', userId, err.message);
         return new Set();
     }
-    return vouchedEntries(userId, hexToBytes(currentHex), data?.lists, _sodium);
+    return vouchedEntries(userId, hexToBytes(currentHex), lists, _sodium);
 }
 
-function verifyArchivedKeyChain(userId, currentSigningPk, currentEncryptionPk, candidates, _sodium) {
-    const trusted = new Map([[bytesToHex(currentSigningPk), currentEncryptionPk]]);
-    const keys = [currentSigningPk];
-    let progress = true;
-    while (progress) {
-        progress = false;
-        for (const c of candidates) {
-            const signingHex = bytesToHex(c.signingPk);
-            if (trusted.has(signingHex) || !trusted.has(c.successorHex)) continue;
-            const message = keyRotationMessage(
-                userId, c.signingPk, c.encryptionPk,
-                hexToBytes(c.successorHex), trusted.get(c.successorHex)
+// The current key and the archived ones its rotation certificates reach, as
+// [{signingPk, encryptionPk}] in chain order; throws on a malformed response.
+// The rule is the core's (core/src/keyring.rs, capability review 716); the
+// page only verifies the signatures it names.
+function keyRing(userId, currentSigningPk, currentEncryptionPk, archivedKeys, _sodium) {
+    const args = {
+        user_id: userId,
+        current_signing_pk: bytesToHex(currentSigningPk),
+        current_encryption_pk: bytesToHex(currentEncryptionPk),
+        archived_keys: archivedKeys ?? null,
+    };
+    const verified = globalThis.SezamSyncCore.call('key_ring_checks', args).map((check) => {
+        try {
+            return _sodium.crypto_sign_verify_detached(
+                hexToBytes(check.signature), hexToBytes(check.message), hexToBytes(check.public_key)
             );
-            let valid = false;
-            try {
-                valid = c.certificate.length === 64 && _sodium.crypto_sign_verify_detached(
-                    c.certificate, message, hexToBytes(c.successorHex)
-                );
-            } catch {
-                valid = false;
-            }
-            // Review 688edcb V4: the old key's own authorization of the
-            // rotation, when the server kept it, must verify as well.
-            if (valid && c.authorization) {
-                try {
-                    valid = c.authorization.length === 64 && _sodium.crypto_sign_verify_detached(
-                        c.authorization, message, c.signingPk
-                    );
-                } catch {
-                    valid = false;
-                }
-            }
-            if (!valid) continue;
-            trusted.set(signingHex, c.encryptionPk);
-            keys.push(c.signingPk);
-            progress = true;
+        } catch {
+            return false;
         }
-    }
-    return keys;
+    });
+    return globalThis.SezamSyncCore.call('key_ring', { ...args, verified }).map((pair) => ({
+        signingPk: hexToBytes(pair.signing_pk), encryptionPk: hexToBytes(pair.encryption_pk),
+    }));
 }
 
 async function getUserSigningPks(userId) {
@@ -9377,38 +9548,6 @@ async function getUserSigningPks(userId) {
         if (current.length !== 32 || currentEncryption.length !== 32) {
             throw new Error('Current public keys must be 32 bytes');
         }
-        const archives = data.archived_keys || [];
-        if (!Array.isArray(archives) || archives.length > 64) {
-            throw new Error('Malformed archived key list');
-        }
-        const candidates = [];
-        for (const archive of archives) {
-            // Uncertified legacy archives are never trusted.
-            if (!archive.successor_signing_pk || !archive.rotation_signature) continue;
-            const signingPk = hexToBytes(archive.signing_pk || '');
-            const encryptionPk = hexToBytes(archive.encryption_pk || '');
-            if (signingPk.length !== 32 || encryptionPk.length !== 32) {
-                throw new Error('Archived public keys must be 32 bytes');
-            }
-            const fingerprint = await displayFingerprint(signingPk, encryptionPk);
-            if (fingerprint.hex !== archive.key_fingerprint) {
-                throw new Error('Archived key fingerprint mismatch');
-            }
-            if (archive.authorization_signature != null && typeof archive.authorization_signature !== 'string') {
-                throw new Error('Malformed archived key authorization');
-            }
-            candidates.push({
-                signingPk, encryptionPk,
-                successorHex: String(archive.successor_signing_pk).toLowerCase(),
-                certificate: hexToBytes(archive.rotation_signature),
-                authorization: archive.authorization_signature
-                    ? hexToBytes(archive.authorization_signature) : null,
-            });
-        }
-        const keys = candidates.length
-            ? verifyArchivedKeyChain(userId, current, currentEncryption, candidates, await ensureSodium())
-            : [current];
-
         const currentSigningHex = bytesToHex(current);
         const currentEncryptionHex = bytesToHex(currentEncryption);
         if (userId === state.userId && state.keypair?.signingPk && state.keypair?.encryptionSk) {
@@ -9431,6 +9570,10 @@ async function getUserSigningPks(userId) {
             }
         }
 
+        // A changed pin is refused above, before any archive is verified.
+        await globalThis.SezamSyncCore.ready;  // the key ring's rule (keyRing)
+        const ring = keyRing(userId, current, currentEncryption, data.archived_keys, await ensureSodium());
+        const keys = ring.map(pair => pair.signingPk);
         state.userKeys[userId] = keys;
         // Goal #443: the archived keys vouch only for what the voucher lists
         // of the current key name (fetchVouchedEntries); retired_seq is not read.
@@ -9441,11 +9584,9 @@ async function getUserSigningPks(userId) {
         state.voucherKeys = { ...state.voucherKeys, [userId]: currentSigningHex };
         // X25519 keys paired with the trusted signing keys (current first),
         // used to authenticate DEK envelopes from this user.
-        const encryptionBySigning = new Map([[currentSigningHex, currentEncryption]]);
-        for (const c of candidates) encryptionBySigning.set(bytesToHex(c.signingPk), c.encryptionPk);
         state.userEncryptionKeys = {
             ...state.userEncryptionKeys,
-            [userId]: keys.map(pk => encryptionBySigning.get(bytesToHex(pk))).filter(Boolean),
+            [userId]: ring.map(pair => pair.encryptionPk),
         };
         return keys;
     } catch (err) {
@@ -9791,12 +9932,13 @@ function addFieldRow(e, key, value, sensitive) {
  * is read at every version below, as desktop sealed.py and the page's own
  * reviveFoldersOfUnsentWork do.
  */
-function trashedNode(nodeId) {
-    const obj = state.syncObjects?.[nodeId];
+function trashedNode(nodeId, objects = state.syncObjects) {
+    const obj = objects?.[nodeId];
     if (!obj || obj.object_type !== 'node' || !obj.is_deleted || !state.sodium) return null;
     const payloadBytes = base64ToBytes(obj.payload || '');
     if (!isEncryptedEnvelope(payloadBytes)) return null;
     const dekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
+    if (!state.deks?.[dekId]) return null;  // nothing to open it with: no 256 tries
     const top = Number(obj.version);
     const versions = [top - 1, top];
     for (let v = top - 2; v >= 0 && v > top - 256; v--) versions.push(v);
@@ -9804,8 +9946,12 @@ function trashedNode(nodeId) {
         try {
             const meta = decryptEnvelope(payloadBytes, obj.id, version, state.deks, state.sodium,
                 BLOB_KIND.NODE_META);
-            return { id: obj.id, parent_ref: obj.parent_ref, dekId,
-                     personal: !!(meta && meta.personal) && (state.kekDekIds || []).includes(dekId) };
+            // Review c02cc47 R17-L: a personal folder is signed by its author
+            // only (TL7), so a tombstone another account signed is never ours.
+            const signer = obj.signature_user_id || obj.owner_id || null;
+            return { id: obj.id, parent_ref: obj.parent_ref, dekId, signer,
+                     personal: !!(meta && meta.personal) && signer === state.userId
+                         && (state.kekDekIds || []).includes(dekId) };
         } catch {
             // the other version
         }
@@ -10102,10 +10248,19 @@ function nearestFolderDekId(folderId) {
         return entries.some(e => e.dekId === dekId && Number(e.tier) === 2 && authors.has(author(e.id)))
             ? 0 : 1;
     };
+    // RC1 #530: and the key of a folder made here whose key is still queued
+    // (pushFolderKey offline): what is made in the folder meanwhile is sealed
+    // under it, as on the desktop.
+    const keys = [
+        ...Object.values(state.syncObjects || {}),
+        ...Object.values(state.outbox || {})
+            .filter(obj => obj.object_type === 'dek' && !state.syncObjects?.[obj.id])
+            .map(obj => ({ ...obj, signer: state.userId })),
+    ];
     let nodeId = folderId;
     while (nodeId && !visited.has(nodeId)) {
         visited.add(nodeId);
-        const folderKeys = Object.values(state.syncObjects || {})
+        const folderKeys = keys
             .filter(obj => obj.object_type === 'dek' && !obj.is_deleted &&
                 obj.parent_ref === nodeId && state.deks[obj.id] && !retired[obj.id] &&
                 authors.has(obj.signer || obj.owner_id));
@@ -10189,79 +10344,21 @@ async function handleModalSave(e) {
     saveBtn.textContent = t('common.saving');
 
     try {
-        if (mode === 'personal') {
-            // Create personal folder with its own DEK
-            await createPersonalFolder(name);
-        } else if (mode === 'folder') {
-            // Save folder
-            const id = entryId || generateULID();
-            const existingNode = entryId ? state.nodes[entryId] : null;
-            const version = existingNode ? (existingNode.version || 1) + 1 : 1;
-            const isPersonalRoot = !!(existingNode && existingNode.personal);
-            const folderDekId = isPersonalRoot
-                ? existingNode.dekId
-                : resolveWriteDekId(parentRef, existingNode);
-            const currentDekId = existingNode ? (existingNode.dekId || state.rootDekId) : null;
-            const destinationDekId = folderDekId || state.rootDekId;
-            if (existingNode && currentDekId !== destinationDekId) {
-                throw new Error(t('entry.cross_scope_move'));
-            }
-
-            await pushVaultObject({
-                id: id,
-                object_type: 'node',
-                payloadData: isPersonalRoot ? { name: name, personal: true } : { name: name },
-                parent_ref: parentRef,
-                version: version,
-                dekId: folderDekId,
-            });
-        } else {
-            // Save entry
-            const tags = document.getElementById('modal-tags').value
-                .split(',')
-                .map(t => t.trim())
-                .filter(t => t.length > 0);
-
-            const fields = [];
-            document.querySelectorAll('#modal-fields-list .modal-field-row').forEach(row => {
-                const key = row.querySelector('.field-key-input').value.trim();
-                const value = row.querySelector('.field-value-input').value;
-                const sensitive = row.querySelector('.field-sensitive-input').checked;
-                if (key) {
-                    fields.push({ key, value, sensitive });
-                }
-            });
-
-            const id = entryId || generateULID();
-            const existingEntry = entryId ? state.entries[entryId] : null;
-            if (existingEntry && !canEditObject(existingEntry)) {
-                throw new Error(t('entry.read_only_error'));
-            }
-            const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
-
-            // Every descendant of a personal root inherits its private DEK;
-            // otherwise the key comes from the ciphertext header / folder DEK.
-            const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
-            const entryDekId = resolveWriteDekId(parentRef, existingEntry);
-
-            const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
-                ? 'shared'
-                : 'owner_only';
-
-            await pushVaultObject({
-                id: id,
-                object_type: 'entry',
-                // Keep the desktop meta (tier, AI-broker settings) the form doesn't show.
-                payloadData: {
-                    ...(existingEntry ? storedPayload(existingEntry) : {}),
-                    ...(existingEntry && existingEntry.modified_at ? { modified_at: Date.now() } : {}),
-                    name, tags, fields,
-                },
-                parent_ref: parentRef,
-                version: version,
-                dekId: entryDekId,
-                write_policy: writePolicy,
-            });
+        try {
+            await saveModalObject(mode, entryId, name, parentRef);
+        } catch (err) {
+            // Review f474fc4 R18-M9 (deep cases 1, 4): the rule refused the
+            // write by the log of this page's last pull (a folder waiting for
+            // a re-key another device has made since); nothing was queued. As
+            // the Retry does (R16-Z SM17), the server's log decides: pulled,
+            // the save is sealed again under the folder's current key - unless
+            // the object itself changed meanwhile, which the user sees first.
+            if (!err.teamLogRefused || err === state.teamLogRefusal) throw err;
+            const savedVersion = () => (entryId ? (state.nodes[entryId] || state.entries[entryId])?.version : null);
+            const before = savedVersion();
+            await pullAndBuildTree();
+            if (savedVersion() !== before) throw err;
+            await saveModalObject(mode, entryId, name, parentRef);
         }
 
         closeEntryModal();
@@ -10287,6 +10384,150 @@ async function handleModalSave(e) {
     } finally {
         saveBtn.disabled = false;
         saveBtn.textContent = t('common.save');
+    }
+}
+
+/**
+ * RC1 #530: a new folder gets a key of its own where the desktop's does
+ * (VaultCRUD.create_node): outside a personal tree and the team folders, made
+ * by the lone account or an admin. Under its parent's key the desktop could
+ * not share it ("This folder has no key of its own to share").
+ */
+function webFolderGetsOwnKey(parentRef) {
+    if (state.teamLogRefusal || resolveInheritedPersonalDekId(parentRef)) return false;
+    const team = state.teamLog?.team || null;
+    if (!team) return true;
+    return webTeamFolderAbove(state.syncObjects, team, parentRef) === null && webIsAdmin();
+}
+
+/**
+ * Whether folder `node` moves under `parentRef` with only its name sealed
+ * again (under the new parent's key): it has a key of its own, which its
+ * contents keep, as on the desktop (moved_subtree_keys). Not into, out of or
+ * within the personal tree or a team folder: there the subtree's key changes.
+ */
+function webMovesWithOwnKey(node, parentRef) {
+    if (node.personal || resolveInheritedPersonalDekId(parentRef) ||
+            resolveInheritedPersonalDekId(node.parent_ref)) {
+        return false;
+    }
+    const team = state.teamLog?.team || null;
+    if (team && (webTeamFolderAbove(state.syncObjects, team, parentRef) !== null ||
+            webTeamFolderAbove(state.syncObjects, team, node.id) !== null)) {
+        return false;
+    }
+    return Object.values(state.syncObjects || {}).some(obj =>
+        obj.object_type === 'dek' && !obj.is_deleted && obj.parent_ref === node.id &&
+        state.deks[obj.id] && !(team && Object.hasOwn(team.dekIndex, obj.id)));
+}
+
+/** A new folder key for folder `nodeId`, wrapped under the KEK; sent before the folder. */
+async function pushFolderKey(nodeId) {
+    const _sodium = await ensureSodium();
+    const dekId = generateULID();
+    const dek = _sodium.randombytes_buf(32);
+    const wrapped = wrapDEK(dek, dekId, 1, state.kek, _sodium);
+    const payloadHash = await sha256hexBytes(wrapped);
+    const signature = signSyncObject(_sodium, dekId, 'dek', nodeId, null, 0, 1, hexToBytes(payloadHash));
+    state.deks[dekId] = dek;
+    await pushEncryptedVaultObject({
+        id: dekId,
+        object_type: 'dek',
+        payload: bytesToBase64(wrapped),
+        parent_ref: nodeId,
+        version: 1,
+        is_deleted: 0,
+        payload_hash: payloadHash,
+        signature: bytesToHex(signature),
+        scope: 'folder',
+    });
+}
+
+/** Seal and send what the entry/folder modal holds (handleModalSave). */
+async function saveModalObject(mode, entryId, name, parentRef) {
+    if (mode === 'personal') {
+        // Create personal folder with its own DEK
+        await createPersonalFolder(name);
+    } else if (mode === 'folder') {
+        // Save folder
+        const id = entryId || generateULID();
+        const existingNode = entryId ? state.nodes[entryId] : null;
+        const version = existingNode ? (existingNode.version || 1) + 1 : 1;
+        const isPersonalRoot = !!(existingNode && existingNode.personal);
+        const folderDekId = isPersonalRoot
+            ? existingNode.dekId
+            : resolveWriteDekId(parentRef, existingNode);
+        const currentDekId = existingNode ? (existingNode.dekId || state.rootDekId) : null;
+        const destinationDekId = folderDekId || state.rootDekId;
+        if (existingNode && currentDekId !== destinationDekId && !webMovesWithOwnKey(existingNode, parentRef)) {
+            throw new Error(t('entry.cross_scope_move'));
+        }
+
+        // Queued before its send: a key that did not go out (offline) goes
+        // with the folder on the next Retry, keys first.
+        let keyNotSent = null;
+        if (!existingNode && webFolderGetsOwnKey(parentRef)) {
+            await pushFolderKey(id).catch(err => { keyNotSent = err; });
+            // A refusal that ended the session (keys changed elsewhere) left
+            // nothing to seal the folder with: its own error, not 'No DEK'.
+            if (keyNotSent && !state.deks[folderDekId || state.rootDekId]) throw keyNotSent;
+        }
+        await pushVaultObject({
+            id: id,
+            object_type: 'node',
+            payloadData: isPersonalRoot ? { name: name, personal: true } : { name: name },
+            parent_ref: parentRef,
+            version: version,
+            dekId: folderDekId,
+        });
+        if (keyNotSent) throw keyNotSent;
+    } else {
+        // Save entry
+        const tags = document.getElementById('modal-tags').value
+            .split(',')
+            .map(t => t.trim())
+            .filter(t => t.length > 0);
+
+        const fields = [];
+        document.querySelectorAll('#modal-fields-list .modal-field-row').forEach(row => {
+            const key = row.querySelector('.field-key-input').value.trim();
+            const value = row.querySelector('.field-value-input').value;
+            const sensitive = row.querySelector('.field-sensitive-input').checked;
+            if (key) {
+                fields.push({ key, value, sensitive });
+            }
+        });
+
+        const id = entryId || generateULID();
+        const existingEntry = entryId ? state.entries[entryId] : null;
+        if (existingEntry && !canEditObject(existingEntry)) {
+            throw new Error(t('entry.read_only_error'));
+        }
+        const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
+
+        // Every descendant of a personal root inherits its private DEK;
+        // otherwise the key comes from the ciphertext header / folder DEK.
+        const isPersonal = !!resolveInheritedPersonalDekId(parentRef);
+        const entryDekId = resolveWriteDekId(parentRef, existingEntry);
+
+        const writePolicy = !isPersonal && document.getElementById('modal-shared')?.checked
+            ? 'shared'
+            : 'owner_only';
+
+        await pushVaultObject({
+            id: id,
+            object_type: 'entry',
+            // Keep the desktop meta (tier, AI-broker settings) the form doesn't show.
+            payloadData: {
+                ...(existingEntry ? storedPayload(existingEntry) : {}),
+                ...(existingEntry && existingEntry.modified_at ? { modified_at: Date.now() } : {}),
+                name, tags, fields,
+            },
+            parent_ref: parentRef,
+            version: version,
+            dekId: entryDekId,
+            write_policy: writePolicy,
+        });
     }
 }
 
@@ -10736,6 +10977,11 @@ function gfDiv(a, b) {
 
 function shamirSplit(secret, threshold, numShares) {
     // secret: Uint8Array, returns: [[index, Uint8Array], ...]
+    // Refusals as the desktop's split_secret (tests/vectors/shamir.json).
+    if (!Number.isInteger(threshold) || threshold < 2) throw new Error('Threshold must be at least 2');
+    if (!Number.isInteger(numShares) || numShares < threshold) throw new Error('Number of shares must be >= threshold');
+    if (numShares > 255) throw new Error('Maximum 255 shares');
+    if (!secret || secret.length === 0) throw new Error('Secret must not be empty');
     const shareBytes = Array.from(
         { length: numShares },
         () => new Uint8Array(secret.length),
@@ -10759,7 +11005,15 @@ function shamirSplit(secret, threshold, numShares) {
 
 function shamirReconstruct(shares) {
     // shares: [[index, Uint8Array], ...]
+    // Refusals as the desktop's reconstruct_secret: a short share was read
+    // as zeros and gave a wrong key without an error.
+    if (!Array.isArray(shares) || shares.length < 2) throw new Error('At least 2 shares required for reconstruction');
     const len = shares[0][1].length;
+    for (const [idx, bytes] of shares) {
+        if (bytes.length !== len) throw new Error(`Share ${idx} has length ${bytes.length}, expected ${len}`);
+        if (!Number.isInteger(idx) || idx < 1 || idx > 255) throw new Error(`Share index must be 1-255, got ${idx}`);
+    }
+    if (new Set(shares.map(s => s[0])).size !== shares.length) throw new Error('Duplicate share indices detected');
     const result = new Uint8Array(len);
     for (let b = 0; b < len; b++) {
         let value = 0;
@@ -10781,7 +11035,7 @@ function shamirReconstruct(shares) {
 // ── Org Recovery Setup (admin) ──
 
 async function openShamirSetupModal() {
-    if (!webIsAdmin() || !state.kek) {
+    if (!(webIsAdmin() || webLoneAccountWithoutLog()) || !state.kek) {
         alert(t('recovery.admin_required'));
         return;
     }
@@ -10871,7 +11125,8 @@ async function handleShamirGenerate() {
         }
         // A new setup voids every share of the current one: say so first.
         let replaceOtherAdmin = false;
-        const current = await apiFetch('/api/org-recovery/status', { noAuth: true });
+        // Review c02cc47 R17-R9s: who set it up is told to a session only.
+        const current = await apiFetch('/api/org-recovery/status');
         if (current && current.configured) {
             replaceOtherAdmin = current.created_by !== state.userId;
             const warning = replaceOtherAdmin ? 'recovery.replace_other_admin'
@@ -11390,7 +11645,7 @@ async function handleOrgRecovery(threshold, totalShares) {
                 recovery_signature: bytesToHex(_sodium.crypto_sign_detached(
                     orgRecoveryRewrapMessage(
                         state.userId, state.keyEpoch + 1, threshold, totalShares,
-                        newWrappedRecovery, _sodium
+                        newWrappedRecovery
                     ),
                     recoverySigningKeypair.privateKey
                 )),

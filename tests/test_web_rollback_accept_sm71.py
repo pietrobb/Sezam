@@ -6,8 +6,8 @@ before it. The page's checkpoint is ahead of the restored server, so every
 pull - and with it every sign-in in this browser - failed with ROLLBACK
 DETECTED and nothing offered a way out. As with 'sezam pull --full-resync' on
 the desktop, the page now asks whether the server was restored; yes takes the
-server's state as it is now (the full pull is verified as usual), no changes
-nothing.
+server's state as it is now (the full pull is verified as usual; RC1 #528 rule
+(b): what only the page had is set aside, not sent), no changes nothing.
 
 The open page did not even notice: an empty delta echoes since_commit_seq as
 max_commit_seq and the check took the larger of that and the server head.
@@ -76,11 +76,12 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         assert accepted["error"] is None, accepted
         assert not accepted["rejections"], accepted
         assert any("rollback_confirm" in c for c in accepted["confirms"]), accepted
+        # RC1 #528 rule (b): the page takes the restored server's state; what
+        # only it sent is not queued again.
         assert accepted["view"]["unlocked"] and _names(accepted["view"]) == {"db01"}
+        assert not accepted["view"]["dirty"], accepted["view"]["dirty"]
 
-        # Accepted in the open page (a delta pull): without a reload. The page
-        # still holds what it sent and the restored server lost (sync redesign
-        # S4a): it is queued again, as the desktop's full resync keeps it.
+        # Accepted in the open page (a delta pull): without a reload.
         backup = copy.deepcopy(db._storage)
         saved = tab.do("save_object", mode="entry", name="web02", parent=folder,
                        fields=[{"key": "password", "value": "w"}])
@@ -88,17 +89,13 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         _restore(db, backup)
         pulled = tab.do("refresh", confirm=True)
         assert pulled["error"] is None, pulled
-        assert _names(pulled["view"]) == {"db01", "web02"}
-        web02 = next(e["id"] for e in pulled["view"]["entries"] if e["name"] == "web02")
-        assert web02 in pulled["view"]["dirty"], pulled["view"]["dirty"]
+        assert _names(pulled["view"]) == {"db01"} and not pulled["view"]["dirty"]
 
         # The page now trusts the restored server: the next sign-in asks nothing.
         tab = _reload(tab, url, log)
         again = tab.do("login", username="admin", password=PASSWORD)
         assert again["error"] is None and not again["confirms"], again
-        assert _names(again["view"]) == {"db01", "web02"}
-        assert tab.do("retry")["error"] is None
-        assert not tab.do("refresh")["view"]["dirty"]
+        assert _names(again["view"]) == {"db01"}
 
         # The restored server took new commits past the page's seq: only the
         # commit token shows that the page's last commit is not the server's.
@@ -116,12 +113,10 @@ def test_web_accepts_a_restored_server_only_when_asked(server, tmp_path):  # noq
         assert "web03" in _names(declined["view"])
         pulled = tab.do("refresh", confirm=True)
         assert pulled["error"] is None, pulled
-        assert _names(pulled["view"]) == {"db01", "web02", "web03"} | added
-        assert tab.do("retry")["error"] is None
+        assert _names(pulled["view"]) == {"db01"} | added
         assert not tab.do("refresh")["view"]["dirty"]
     finally:
         tab.kill()
-    # What the page sent again reached the server: the laptop has it.
     _client(laptop, url).pull()
-    assert {e["name"] for e in laptop.list_entries(folder)} == {"db01", "web02", "web03"} | added
+    assert {e["name"] for e in laptop.list_entries(folder)} == {"db01"} | added
     laptop.lock()

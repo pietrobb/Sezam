@@ -690,6 +690,26 @@ async def mock_db():
     return db
 
 
+@pytest.fixture
+def team_log_exists(monkeypatch):
+    """ROOT_CAUSE_PLAN S6: the server invites and approves only once the team log
+    exists (tests/test_s6_members_need_team_log.py). Tests of the invitation and
+    registration protocol itself take that condition as met. S6.3: such a log
+    names the admin the cache names, also next to other accounts
+    (authority.lone_account; tests/test_r17_s6_no_log_lone_account.py)."""
+    from server.app import authority
+    from server.app.routers import users
+
+    async def founded(cur, what):
+        return None
+
+    async def named(cur, user_id):
+        return True
+
+    monkeypatch.setattr(users, "_require_team_log", founded)
+    monkeypatch.setattr(authority, "lone_account", named)
+
+
 @pytest_asyncio.fixture
 async def app_client(mock_db: MockDatabase, tmp_path):
     """Create a test client with mock DB and real JWT keys."""
@@ -1391,6 +1411,7 @@ class TestScopedJWT:
         assert resp.status_code == 403
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestRecoveryRateLimiting:
     """Tests for recovery rate limiting (spec 2.7)."""
 
@@ -1686,6 +1707,7 @@ class TestOrgRecoveryProof:
 # USERS TESTS (spec 8.6)
 # =====================================================================
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestInvitation:
     """Tests for POST /api/users/invite."""
 
@@ -1721,6 +1743,7 @@ class TestInvitation:
         assert abs(data["expires_at"] - now_ms - expected_72h) < 5000
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestRegistration:
     """Tests for POST /api/users/register."""
 
@@ -1901,6 +1924,7 @@ class TestRegistration:
         assert resp.status_code == 410
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestOneTimeConsumeH6:
     """H6: one-time provisioning/invitation tokens must consume atomically."""
 
@@ -1993,6 +2017,7 @@ class TestOneTimeConsumeH6:
         assert not [u for u in mock_db._storage["users"] if u["username"] == "second_user"]
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestApproval:
     """Tests for PATCH /api/users/:id/approve."""
 
@@ -2158,6 +2183,7 @@ class TestRotateKeys:
         assert keys.json()["archived_keys"] == []
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestRevokeUser:
     """Tests for DELETE /api/users/:id."""
 
@@ -2359,6 +2385,7 @@ class TestServerAudit:
 # SYNC TESTS (spec 8.2)
 # =====================================================================
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestSyncPush:
     """Tests for POST /api/sync."""
 
@@ -4041,6 +4068,7 @@ class TestShareConsume:
         assert [row["ip_hmac"] for row in mock_db._storage["share_pin_rate_limits"]] == ["recent"]
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestShareAdmin:
     """Tests for PATCH /api/share/:id and DELETE /api/share/:id."""
 
@@ -4359,6 +4387,7 @@ class TestSecurityHeaders:
 # ADDITIONAL NEGATIVE / SECURITY TESTS
 # =====================================================================
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestSecurityNegative:
     """Additional negative tests that try to break security properties."""
 
@@ -4548,6 +4577,7 @@ class TestSecurityNegative:
         assert len(data["conflicts"]) == 0
 
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestOwnershipACL:
     """Spec 3.4: write_policy ownership model.
 
@@ -4704,6 +4734,7 @@ class TestOwnershipACL:
 # INTEGRATION: Full auth flow
 # =====================================================================
 
+@pytest.mark.usefixtures("team_log_exists")
 class TestFullAuthFlow:
     """End-to-end integration test of the complete auth flow."""
 

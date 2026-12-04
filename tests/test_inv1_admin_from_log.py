@@ -1,7 +1,8 @@
 """INV-1 / R15-F1-S2 (docs/ROOT_CAUSE_PLAN.md): who is the team admin comes
 from the replayed team log alone. ``users.is_admin`` is the log's cache; a
 server whose cache says otherwise (a stale row, a tampered database) decides
-nothing by it. Only an organisation without a log reads it (NO_LOG, until S6).
+nothing by it. Only an organisation without a log reads it (NO_LOG, S6.3:
+the lone account's admin, else only who founds the log).
 """
 
 from __future__ import annotations
@@ -46,10 +47,14 @@ async def test_the_admin_the_cache_forgot_is_still_the_admin(app_client, mock_db
 
 
 @pytest.mark.asyncio
-async def test_without_a_log_the_cache_decides(app_client, mock_db):
-    """NO_LOG: before a genesis there is nothing else to ask (S6 removes it)."""
+async def test_without_a_log_the_cache_names_only_the_founder(app_client, mock_db):
+    """NO_LOG of several accounts (S6.3): the cache's admin reads the member
+    list to found the log and is no admin until then
+    (tests/test_r17_s6_no_log_lone_account.py: the lone account is)."""
     team = Team(mock_db)
-    assert (await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))).status_code == 200
+    assert (await app_client.get("/api/users", headers=_auth(team.token[ADMIN]))).status_code == 200
+    assert (await app_client.get("/api/users", headers=_auth(team.token[BOB]))).status_code == 403
+    assert (await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))).status_code == 403
     assert (await app_client.post("/api/users/invite", headers=_auth(team.token[BOB]))).status_code == 403
 
 

@@ -14,6 +14,7 @@ check. A test for a hang must bound it itself (test_r15_rotation_cycle.py).
 
     python scripts/mutants.py                 # all, in a scratch worktree of HEAD
     python scripts/mutants.py --only R1 R2    # some
+    python scripts/mutants.py --pr            # the pull request subset (PR)
     python scripts/mutants.py --list
 """
 from __future__ import annotations
@@ -43,8 +44,11 @@ class Mutant:
 
 
 SERVER = "server/app/team_log.py"
-CORE = "src/sezam/teamlog.py"
-WEB_CORE = "web/static/js/teamlog.js"
+# The team log's rules are the Rust core's, once for every side
+# (docs/CORE_UNIFICATION.md); its mutants are killed by its cargo tests.
+REPLAY = "core/src/teamlog/replay.rs"
+RULES = "core/src/teamlog/rules.rs"
+CORE_VECTORS = ("team_log_vectors",)
 # The restore reverts are checked by the INV-2 property test alone: at the
 # per-push setting it has to find each of them (the review: 1 of 4); R6 only
 # with its scripted tests.
@@ -109,14 +113,14 @@ MUTANTS = (
         CYCLE, "5ef3ac1 (H1): the server's rotation walk visits each key once",
     ),
     Mutant(
-        "R8", "revert", CORE,
-        'if kind != "member.keys" and signer.role != "admin":',
-        'if False and kind != "member.keys" and signer.role != "admin":',
-        TEAM_LOG_SM, "not_admin: only the admin signs records other than its own member.keys",
+        "R8", "revert", REPLAY,
+        'if kind != "member.keys" && signer.role != "admin" {',
+        'if false && kind != "member.keys" && signer.role != "admin" {',
+        CORE_VECTORS, "not_admin: only the admin signs records other than its own member.keys",
     ),
     Mutant(
         "R9", "revert", SERVER,
-        "    if bytes(row[1]).hex() != pk:\n",
+        "    if blob_pk != pk:\n",
         "    if False:\n",
         ("tests/test_review13_org_recovery_queued_record.py",),
         "215a6ce: an org.recovery naming another key than the admin's stored blob is refused",
@@ -135,11 +139,62 @@ MUTANTS = (
         ("tests/test_inv1_restore_admin_from_log.py",),
         "capability run 453: after a lost log, the restored log's admin, not the users row's",
     ),
+    # Reverts: R17-N1, a proof of a copy covers every signed field ---------
+    Mutant(
+        "R13", "revert", "core/src/vouchers.rs",
+        "    Some((id, version, to_hex(&hasher.finalize())))\n",
+        '    Some((id, version, obj.get("payload_hash")?.as_str()?.to_ascii_lowercase()))\n',
+        ("key_vouchers_vectors",),
+        "R17-N1: a voucher entry names the whole signed message, signer and key, not the payload hash",
+    ),
+    Mutant(
+        "R14", "revert", "src/sezam/vault/sync_apply.py",
+        "            return (entry[2] if entry[2] in held else min(held)), entry[2]\n",
+        "            return local_hash, payload_hash\n",
+        ("tests/test_r17_n1_voucher_binds_signed_fields.py",),
+        "R17-N1: against_held compares the held copy's whole signed message, not its payload",
+    ),
+    Mutant(
+        "R15", "revert", "src/sezam/vault/sync_apply.py",
+        "            if self.hold_own_envelope(obj_id):\n",
+        "            if False:\n",
+        ("tests/test_review10_stateful_seeds.py::"
+         "test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it",
+         "tests/test_sync_state_machine.py::"
+         "test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key"),
+        "R17 #501: a pulled withdrawal keeps the account's key while its own unsent items need it",
+    ),
+    Mutant(
+        "R16", "revert", "src/sezam/vault/sync_client.py",
+        "            if log_keys is not None or self._server_lost_own_rotation(server_keypair, vault.keypair):\n",
+        "            if log_keys is not None:\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_reseed_by_a_device_behind_a_rotation",),
+        "capability run 277 (#513): the takeover sends a rotation the server lost again, "
+        "or the devices waiting for it wait for good",
+    ),
+    Mutant(
+        "R17", "revert", "src/sezam/vault/sync_pull.py",
+        "                    if not signed_by_a_retired_key(obj, signer):\n",
+        "                    if True:\n",
+        ("tests/test_sync_state_machine.py::test_a_member_pull_holds_back_only_what_a_retired_key_signed",),
+        "capability run 792 (#513): a pull holds back only what a key the log retired signed, "
+        "or one such object refuses a member's whole pull and its rejoin",
+    ),
+    Mutant(
+        "R18", "revert", "src/sezam/vault/sync_resync.py",
+        "            for kind in (outbox.WRITE, outbox.ENVELOPE, outbox.AUDIT, outbox.TEAM_GRANT):\n",
+        "            for kind in ():\n",
+        ("tests/test_sync_state_machine.py::"
+         "test_sync_state_machine_rekey_below_a_folder_deleted_elsewhere_survives_a_full_resync",),
+        "RC1 #528 rule (b): a full resync sends again what the device had not sent "
+        "instead of leaving it in the saved copy",
+    ),
     Mutant(
         "B5", "branch", "server/app/authority.py",
         "    if state is not None and state.members:\n        from .team_log import core\n",
         "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",
-        ("tests/test_inv1_admin_from_log.py",) + SERVER_TL,
+        # The restore asks admin_by with the users row's answer (team_admin passes False).
+        ("tests/test_inv1_admin_from_log.py", "tests/test_inv1_restore_admin_from_log.py") + SERVER_TL,
         "the cache as a second source of admin next to the log",
     ),
     Mutant(
@@ -160,7 +215,10 @@ MUTANTS = (
         "O2", "open", SERVER,
         "            if not (material and material[0]):\n",
         "            if material is None:\n",
-        INV2 + SERVER_TL, "a revoked account re-added by a restore with empty key material",
+        # Review 10 section 6: it survived (no test had a revoked account whose
+        # row is there but its key material empty).
+        INV2 + SERVER_TL + ("tests/test_r17_proc_o2_readd_without_material.py",),
+        "a revoked account re-added by a restore with empty key material",
     ),
     Mutant(
         "O3", "open", SERVER,
@@ -200,24 +258,39 @@ MUTANTS = (
     ),
     # Similar faults: the same rule broken in another branch -----------------
     Mutant(
-        "B1", "branch", CORE,
-        '    if sum(1 for uid in state.members if is_admin(state, uid)) > 1:\n        return "more than one admin"\n',
-        '    if sum(1 for uid in state.members if is_admin(state, uid)) > 2:\n        return "more than one admin"\n',
-        # The INV-2 property asks the same core on both paths: it cannot see this.
-        INV2 + TEAM_LOG_SM + ("tests/test_team_log_server.py", "tests/test_team_log_vectors.py"),
-        "the one-admin rule (TL7) of the shared core: server append and every client",
+        "B1", "branch", RULES,
+        '    (admins > 1).then_some("more than one admin")\n',
+        '    (admins > 2).then_some("more than one admin")\n',
+        CORE_VECTORS, "the one-admin rule (TL7) of the shared core: server append and every client",
+    ),
+    # The web's and the phone's copies of these rules are gone; the same rule
+    # in another branch of the core instead: the last admin in a role change
+    # and in a removal.
+    Mutant(
+        "B2", "branch", REPLAY,
+        '            if member.role == "admin" && active_admins(new) == 1 {\n'
+        '                return err("last_admin");\n'
+        '            }\n'
+        '            if member.role == "admin" {\n',
+        '            if false {\n'
+        '                return err("last_admin");\n'
+        '            }\n'
+        '            if member.role == "admin" {\n',
+        CORE_VECTORS, "last_admin: the last admin does not hand the role away",
     ),
     Mutant(
-        "B2", "branch", WEB_CORE,
-        "if (kind !== 'member.keys' && signer.role !== 'admin') throw new TeamLogError('not_admin', seq);",
-        "if (false && kind !== 'member.keys' && signer.role !== 'admin') throw new TeamLogError('not_admin', seq);",
-        WEB, "not_admin in the web core",
-    ),
-    Mutant(
-        "B3", "branch", WEB_CORE,
-        "    return admins.length > 1 ? 'more than one admin' : null;\n",
-        "    return admins.length > 2 ? 'more than one admin' : null;\n",
-        WEB, "the one-admin rule in the web core",
+        "B3", "branch", REPLAY,
+        '            if member.role == "admin" && active_admins(new) == 1 {\n'
+        '                return err("last_admin");\n'
+        '            }\n'
+        '            if let Some(m) = new.members.get_mut(user_id) {\n'
+        '                m.active = false;\n',
+        '            if false {\n'
+        '                return err("last_admin");\n'
+        '            }\n'
+        '            if let Some(m) = new.members.get_mut(user_id) {\n'
+        '                m.active = false;\n',
+        CORE_VECTORS, "last_admin: the last admin is not removed",
     ),
     Mutant(
         "B4", "branch", SERVER,
@@ -226,7 +299,69 @@ MUTANTS = (
         ("tests/test_team_log_server.py", "tests/test_r15_append_own_records.py"),
         "an append mixing the uploader's records with another author's",
     ),
-)
+    # Review 10 section 7 point 5: the web's identity, the core's tombstone,
+    # the personal tree's rules ---------------------------------------------
+    Mutant(
+        "W1", "revert", "web/static/js/app.js",
+        "    if (!authResp || !keypairUserId || authResp.user_id !== keypairUserId) {\n"
+        "        throw new Error(t('error.identity_mismatch'));\n"
+        "    }\n"
+        "    return keypairUserId;\n",
+        "    if (!authResp || !keypairUserId) {\n"
+        "        throw new Error(t('error.identity_mismatch'));\n"
+        "    }\n"
+        "    return authResp.user_id;\n",
+        ("tests/test_inv3_web_verify_user_id.py",),
+        "83daa9e (R15-F1-S4): the web takes its identity from its keys, not the verify reply",
+    ),
+    Mutant(
+        "T1", "revert", "core/src/authority.rs",
+        "            if rec.is_deleted { copy } else { held },\n",
+        "            held,\n",
+        ("authority_tombstone",),
+        "f30b363 (U9): a tombstone over one held deleted is judged by that copy's key",
+    ),
+    Mutant(
+        "P1", "open", "core/src/authority.rs",
+        "            && o.dek_id.as_ref().is_some_and(|k| !team_keys.contains(k))\n",
+        "            && o.dek_id.is_some()\n",
+        ("personal_tree_vectors",),
+        "a top-level folder sealed with a team key counts as a personal root",
+    ),
+    Mutant(
+        "P2", "open", "core/src/authority.rs",
+        "rec.is_deleted && (self.team.is_none() || author.as_deref() == Some(owner));\n",
+        "rec.is_deleted;\n",
+        ("authority_tombstone",),
+        "with a log, another member removes from a member's personal tree",
+    ),
+    Mutant(
+        "K1", "revert", "src/sezam/vault/ai_access.py",
+        "    with _meta_db(vault) as db, db.brake():\n        # Write lock before",
+        "    with _meta_db(vault) as db, oplock.exclusive(db.path):\n        # Write lock before",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_ai_kill_switch_under_any_condition",),
+        "R17-N3: the AI kill switch waits for the write lock another program holds",
+    ),
+    Mutant(
+        "S1", "revert", "server/app/authority.py",
+        "    return all(row[0] == user_id for row in await cur.fetchall())\n",
+        "    return True\n",
+        ("tests/test_r17_s6_no_log_lone_account.py",),
+        "R17-S6.3: without a log the cache names the admin only for the lone account",
+    ),
+    Mutant(
+        "G1", "open", "src/sezam/vault/revocation.py",
+        "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",
+        "        node_id, user_id,\n"
+        "        bytes.fromhex(client._request(\"GET\", f\"/api/users/{user_id}/keys\", auth=True)[\"encryption_pk\"]),\n"
+        "        access_level, relevel=relevel\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_swapped_member_key",),
+        "INV-3 (7c10379, S6.1): a grant seals for the team log's member key, not /api/users' answer",
+    ),)
+
+# Review 10 section 7 point 5: these run on every pull request too (the
+# whole list nightly). The ones this review asked for plus the vouchers'.
+PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2")
 
 
 def _apply(work: Path, mutant: Mutant) -> str:
@@ -239,40 +374,66 @@ def _apply(work: Path, mutant: Mutant) -> str:
     return text
 
 
+def _in_core(path: str) -> bool:
+    return path.startswith("core/")
+
+
+def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True):
+    """pytest on ``tests``, or cargo test on the core's test targets ``tests``."""
+    if rust:
+        command = ["cargo", "test", "-q", "--manifest-path", str(work / "core" / "Cargo.toml")]
+        command += [arg for name in tests for arg in ("--test", name)]
+    else:
+        command = [sys.executable, "-m", "pytest", "-q", *(["-x"] if first_failure else []),
+                   "-p", "no:cacheprovider", *tests]
+    # The tree's own code first; then the caller's path (a core binding built
+    # outside site-packages).
+    paths = [str(work / "src"), str(work), *filter(None, [os.environ.get("PYTHONPATH")])]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
+    return subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def _killed(done, rust: bool) -> bool:
+    """A test failed (not a build error or a crash)."""
+    if rust:
+        return done.returncode == 101 and "test result: FAILED" in done.stdout + done.stderr
+    return done.returncode == 1
+
+
 def check(work: Path, mutant: Mutant, timeout: int) -> str:
     """'' when the mutant is killed, else why not."""
     original = _apply(work, mutant)
     if not original:
         return f"{mutant.path}: the code to mutate does not occur exactly once (update the mutant)"
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(work / "src"), str(work)]))
+    rust = _in_core(mutant.path)
     try:
-        done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", *mutant.tests],
-            cwd=work, env=env, capture_output=True, text=True, timeout=timeout,
-        )
+        done = _run_tests(work, mutant.tests, rust, timeout)
     except subprocess.TimeoutExpired:
         # Slow is not red: only a failing test proves the mutant is caught.
         return f"timed out after {timeout} s, not proven killed (no test failed)"
     finally:
         (work / mutant.path).write_text(original, encoding="utf-8")
-    if done.returncode == 1:
+    if _killed(done, rust):
         return ""
     tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-3:])
     if done.returncode == 0:
         return f"survived: {' '.join(mutant.tests)} passed\n{tail}"
-    return f"pytest exit {done.returncode} (no test failure)\n{tail}"
+    return f"{'cargo' if rust else 'pytest'} exit {done.returncode} (no test failure)\n{tail}"
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", nargs="*", default=None)
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--pr", action="store_true", help="only the pull request subset (PR)")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--here", action="store_true", help="mutate this checkout (CI), not a scratch worktree")
     args = parser.parse_args(argv)
     names = [m.name for m in MUTANTS]
     assert len(names) == len(set(names)), f"two mutants share a name: {names}"
-    chosen = [m for m in MUTANTS if args.only is None or m.name in args.only]
+    assert set(PR) <= set(names), f"PR names a mutant that is not here: {set(PR) - set(names)}"
+    only = PR if args.pr else args.only
+    chosen = [m for m in MUTANTS if only is None or m.name in only]
     if args.list:
         for m in chosen:
             print(f"{m.name:4} {m.kind:6} {m.path}: {m.why}")
@@ -293,13 +454,12 @@ def main(argv=None) -> int:
         return 2
     try:
         # Red without a mutant would count every mutant as killed.
-        tests = sorted({t for m in chosen for t in m.tests})
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(work / "src"), str(work)]))
-        base = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests],
-                              cwd=work, env=env, capture_output=True, text=True)
-        if base.returncode != 0:
-            print("the tests fail without a mutant:\n" + (base.stdout + base.stderr)[-3000:], file=sys.stderr)
-            return 2
+        for rust in (False, True):
+            tests = sorted({t for m in chosen if _in_core(m.path) == rust for t in m.tests})
+            base = _run_tests(work, tests, rust, first_failure=False) if tests else None
+            if base is not None and base.returncode != 0:
+                print("the tests fail without a mutant:\n" + (base.stdout + base.stderr)[-3000:], file=sys.stderr)
+                return 2
         for mutant in chosen:
             started = time.monotonic()
             why = check(work, mutant, args.timeout)

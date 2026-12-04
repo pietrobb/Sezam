@@ -4,29 +4,35 @@ The phone last pulled before the log was founded and is locked when the admin
 publishes the anchor (a new password). prepareInitialTeamLog skipped the log
 without a current KEK, and the unlock failed on 'cached log is missing' with
 no way out but wiping the app (and its unsent changes).
+
+ROOT_CAUSE_PLAN S6.1: the first invitation founds the log, so the phone pulls
+while the admin is still alone; the invitation comes while it is locked.
 """
 from __future__ import annotations
 
-from tests.test_integration_client_server import server  # noqa: F401
-from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
+from tests.test_integration_client_server import _client, _vault, server  # noqa: F401
 
 
-def test_a_locked_phone_unlocks_with_the_anchor_password(team, server, tmp_path, monkeypatch):  # noqa: F811
+def test_a_locked_phone_unlocks_with_the_anchor_password(server, tmp_path, monkeypatch):  # noqa: F811
     from click.testing import CliRunner
     from sezam import cli
     from tests.test_cross_client_password_change import _phone
     from tests.test_integration_client_server import PASSWORD
-    from tests.test_team_log_desktop_changes import _ops
 
     url, _db = server
-    _, admin, client, bob, _ = team
+    admin = _vault(tmp_path / "admin", "admin")
+    ops = admin.create_node("Ops")
+    cli._server_connect_flow(url, admin, PASSWORD)
+    client = _client(admin, url)
     new_password = "r13-locked-anchor-password!"
     admin.create_entry(admin.create_node("Pre-log"), "before-log", [{"key": "password", "value": "pre-log-secret"}])
     assert client.push()["conflicts"] == []
+    assert client.team_state() is None
 
     def anchored():
-        _found_with_bob(client, bob)
-        admin.create_entry(_ops(admin), "after-log", [{"key": "password", "value": "post-log-secret"}])
+        client.create_invitation()  # founds the log (S6.1)
+        assert client.team_state() is not None
+        admin.create_entry(ops, "after-log", [{"key": "password", "value": "post-log-secret"}])
         assert client.push()["conflicts"] == []
         (tmp_path / "phone" / "genesis.txt").write_text(client.team_state().genesis_hash, encoding="utf-8")
         with monkeypatch.context() as m:
@@ -44,3 +50,4 @@ def test_a_locked_phone_unlocks_with_the_anchor_password(team, server, tmp_path,
         "password": PASSWORD, "new_password": new_password,
     }, {"anchored": anchored}, "test/review13_phone_locked_anchor_test.dart")
     assert "All tests passed!" in out, out
+    admin.lock()

@@ -57,7 +57,13 @@ def env(tmp_path, monkeypatch):
         stops.append(stop)
 
     yield types.SimpleNamespace(
-        vault=vault, server=server, watch=watch, idle=idle, stored=stored, path=tmp_path
+        vault=vault,
+        server=server,
+        watch=watch,
+        stops=stops,
+        idle=idle,
+        stored=stored,
+        path=tmp_path,
     )
     for stop in stops:
         stop.set()
@@ -124,6 +130,45 @@ def test_idle_lock_needs_a_new_session(env, monkeypatch):
         assert _until(lambda: env.vault.is_unlocked)
     finally:
         stop.set()
+
+
+def test_stopping_the_watch_waits_for_an_unlock_in_flight(env, monkeypatch):
+    """mcp-serve and ssh-agent shut down with ``watch.set(); vault.lock()``.
+
+    A tick already unlocking when ``set()`` is called must finish before
+    ``set()`` returns, or it unlocks the vault after the shutdown's lock
+    (push CI 46288584968: the leftover tick crashed the next test).
+    """
+    import threading
+
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    original = env.vault.unlock_with_kek
+
+    def slow_unlock(kek):
+        entered.set()
+        release.wait(5)
+        try:
+            return original(kek)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(env.vault, "unlock_with_kek", slow_unlock)
+    env.watch()
+    _unlock_cli()
+    assert entered.wait(5)
+
+    def shutdown():
+        env.stops[0].set()
+        env.vault.lock()
+
+    stopper = threading.Thread(target=shutdown)
+    stopper.start()
+    time.sleep(0.1)
+    release.set()
+    stopper.join(5)
+    assert done.wait(5)
+    assert not stopper.is_alive()
+    assert not env.vault.is_unlocked
 
 
 def test_stale_session_is_cleared_and_server_stays_locked(env):
