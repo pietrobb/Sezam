@@ -357,6 +357,32 @@ def _keep_team_anchors(staged: VaultDB, anchors: dict) -> None:
             staged.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {**members, **anchors["members"]})
 
 
+def _forget_server_that_went_back(staged: VaultDB) -> None:
+    """A copy saved while the server had gone back syncs from scratch.
+
+    R11-P0-4 (review 11 of de4a8891): the copy a full resync saves still held
+    the rollback flag and the old checkpoint; restored, it asked for the same
+    full resync, which set the same unsent work aside again. Its checkpoint
+    names commits the server no longer holds, so the next pull starts from 0
+    as on a new device, after it queued again what it sent and the server
+    lost; the unsent work is pushed against what the server holds now.
+    """
+    from .sync_common import (
+        _CHECKPOINT_META_KEY,
+        COMMIT_ANCHOR_META,
+        RESEND_LOST_META,
+        SERVER_ROLLBACK_META,
+    )
+
+    if staged.get_meta(SERVER_ROLLBACK_META) is None:
+        return
+    with staged.transaction(immediate=True):
+        for key in (SERVER_ROLLBACK_META, COMMIT_ANCHOR_META, _CHECKPOINT_META_KEY):
+            staged.execute("DELETE FROM vault_meta WHERE key = ?", (key,))
+        staged.set_meta("last_known_commit_seq", "0")
+        staged.set_meta(RESEND_LOST_META, "1")
+
+
 def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
     from . import ai_access
 
@@ -388,6 +414,7 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
         ai_access.off_for_restore(staged, live_epoch)
         if anchors is not None:
             _keep_team_anchors(staged, anchors)
+        _forget_server_that_went_back(staged)
     except Exception as exc:
         raise SnapshotError(
             f"AI access or the team log trust could not be carried into the restored copy "

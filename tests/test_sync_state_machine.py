@@ -3001,32 +3001,6 @@ class SyncMachine(RuleBasedStateMachine):
         if last_seq == 0:
             return
         client = dev.client
-        if trigger == "gone":
-            real = client._request
-
-            def gone(m, path, *args, **kwargs):
-                if m == "GET" and path.startswith("/api/sync"):
-                    raise ServerError(410, json.dumps({"detail": "compacted"}))
-                return real(m, path, *args, **kwargs)
-            client._request = gone
-            undo = lambda: setattr(client, "_request", real)  # noqa: E731
-        else:
-            undo = _tamper_once(client, "GET", "/api/sync", lambda reply: {
-                **reply, "head_commit_seq": last_seq - 1, "check_token": "made-up",
-            })
-        try:
-            try:
-                result = client.pull()
-            except REFUSALS as exc:
-                result = {"refused": str(exc)}
-        finally:
-            undo()
-        self.log.append(f"server: made-up {trigger} -> {device}: {result}")
-        wants = result.get("rollback_warning") or "full resync" in result.get("refused", "") \
-            or "full-resync" in result.get("refused", "")
-        if not wants:
-            return
-        self.resync_due.add(device)
         own = {
             row["id"]: row["version"] for row in db.fetchall("SELECT id, encrypted_dek, version FROM deks")
             if dev.vault.dek_mgr.can_unwrap(row["id"], bytes(row["encrypted_dek"]), row["version"])
@@ -3049,14 +3023,51 @@ class SyncMachine(RuleBasedStateMachine):
                     objects[i] = copy.deepcopy(versions[min(versions)])
                     replaced.append(f"{obj['id']} v{min(versions)}")
             return reply
-        done = self._full_resync(device, old if old_wraps else None)
-        # None: a blocker kept it from starting; False: it refused the answer.
-        assert done is not False or replaced, (
-            f"{device}: full resync refused though the server answered it honestly\n" + self._trace())
-        if done is False:
-            coverage_event("full resync refuses old DEK wraps under a pending key change")
+
+        if trigger == "gone":
+            # R11-P0-4 (review 11 of de4a8891): a 410 is no rollback; the pull
+            # asks from 0 (no full resync), and that reply carries the lie.
+            real = client._request
+            sent = {"gone": False}
+
+            def gone(m, path, *args, **kwargs):
+                if m == "GET" and path.startswith("/api/sync"):
+                    if not sent["gone"]:
+                        sent["gone"] = True
+                        raise ServerError(410, json.dumps({"detail": "compacted"}))
+                    reply = real(m, path, *args, **kwargs)
+                    return old(copy.deepcopy(reply)) if old_wraps and reply is not None else reply
+                return real(m, path, *args, **kwargs)
+            client._request = gone
+            undo = lambda: setattr(client, "_request", real)  # noqa: E731
+        else:
+            # Every reply lies: one alone is fetched again (the core's gate).
+            undo = _tamper_once(client, "GET", "/api/sync", lambda reply: {
+                **reply, "head_commit_seq": last_seq - 1, "check_token": "made-up",
+            }, every=True)
+        try:
+            try:
+                result = client.pull()
+            except REFUSALS as exc:
+                result = {"refused": str(exc)}
+        finally:
+            undo()
+        self.log.append(f"server: made-up {trigger} -> {device}: {result}")
+        wants = result.get("rollback_warning") or "full resync" in result.get("refused", "") \
+            or "full-resync" in result.get("refused", "")
+        if wants:
+            self.resync_due.add(device)
+            done = self._full_resync(device, old if old_wraps else None)
+            # None: a blocker kept it from starting; False: it refused the answer.
+            assert done is not False or replaced, (
+                f"{device}: full resync refused though the server answered it honestly\n" + self._trace())
+            if done is False:
+                coverage_event("full resync refuses old DEK wraps under a pending key change")
+        elif trigger != "gone":
+            return
         if replaced:
-            self.log.append(f"server: answered {device}'s full resync with old DEK wraps {replaced}")
+            self.log.append(f"server: answered {device}'s {'pull from 0' if trigger == 'gone' else 'full resync'}"
+                            f" with old DEK wraps {replaced}")
             coverage_event("server answers a full resync with old DEK wraps")
         for dek_id, version in own.items():
             row = db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,))
@@ -3064,7 +3075,7 @@ class SyncMachine(RuleBasedStateMachine):
                 continue
             assert row["version"] >= version and dev.vault.dek_mgr.can_unwrap(
                 dek_id, bytes(row["encrypted_dek"]), row["version"]
-            ), (f"{device}: after a made-up {trigger} its full resync took DEK {dek_id} v{row['version']}"
+            ), (f"{device}: after a made-up {trigger} it took DEK {dek_id} v{row['version']}"
                 f" (was v{version}) that its KEK no longer opens\n" + self._trace())
 
     def _retired_signers(self) -> list[tuple[str, SigningKey]]:

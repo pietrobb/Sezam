@@ -11,7 +11,7 @@ fn every_case_gates_as_the_vectors_say() {
     );
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 15);
     for c in cases {
         let input = json!({
             "checkpoint": c["checkpoint"],

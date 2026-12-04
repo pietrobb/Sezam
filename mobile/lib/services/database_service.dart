@@ -968,10 +968,20 @@ class DatabaseService {
     required int seq,
     required String checkpointKey,
     required String encryptedCheckpoint,
+    Set<String> drop = const {},
   }) async {
     final db = await database;
     return db.transaction((txn) async {
       final conflicts = <Map<String, dynamic>>[];
+      // R11-P0-4: what the server collected after a 410 (collectedRows).
+      for (final id in drop) {
+        await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
+        await txn.delete(
+          'sync_conflicts',
+          where: 'object_id = ?',
+          whereArgs: [id],
+        );
+      }
       for (final object in objects) {
         final id = object['id']! as String;
         final localRows = await txn.query(

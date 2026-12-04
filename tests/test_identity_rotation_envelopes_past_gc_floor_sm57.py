@@ -68,12 +68,10 @@ def test_identity_rotation_with_shared_folder_goes_out_after_the_server_compacte
     revocation.grant_member(laptop, laptop_client, bob_id, other, confirm_fingerprint=lambda _fp: True)
     _gc(db)
 
-    with pytest.raises(RuntimeError, match="full resync"):
-        phone_client.push()
-    assert phone_client.full_resync_blocker() is None
-    assert phone_client.full_resync(confirmed=True)["full_resync"]
-    assert "g-pw" in str(phone.read_entry(entry))
+    # R11-P0-4: the 410 is no rollback; the pull takes the server's state
+    # from 0 and the change goes out without a full resync.
     phone_client.push()
+    assert "g-pw" in str(phone.read_entry(entry))
     assert not phone_client.has_pending_key_change()
     assert not (pending_states.rekey_batch(phone.db) or None)
 

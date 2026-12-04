@@ -30,6 +30,7 @@ from .sync_common import (
     REATTACHED_META,
     REFUSED_DEKS_META,
     SERVER_ROLLBACK_META,
+    RESEND_LOST_META,
     STALE_OWN_WRAPS_META,
     SyncRollbackWarning,
     TofuKeyChangeError,
@@ -96,6 +97,40 @@ class PullMixin:
             records=[{"id": i, "parent_ids": p} for i, p in parents_by_id.items()],
         )
 
+    def _drop_collected(self, served: set) -> None:
+        """After a 410, the folders and items the server held once and no
+        longer serves: deleted, their tombstones collected. One with a queued
+        write stays and goes (as an ordinary pull keeps it); so does a folder
+        that still holds something."""
+        def collected(table: str, extra: str = "") -> list[str]:
+            return [
+                row["id"] for row in self._db.fetchall(
+                    f"SELECT t.id FROM {table} t JOIN object_server_seq s ON s.object_id = t.id "
+                    f"WHERE {outbox.not_queued('t')}{extra}"
+                )
+                if row["id"] not in served
+            ]
+
+        gone = collected("entries")
+        while True:
+            nodes = collected(
+                "nodes",
+                " AND NOT EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = t.id)"
+                " AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.node_id = t.id)",
+            )
+            for table, ids in (("entries", gone), ("nodes", nodes)):
+                for obj_id in ids:
+                    if table == "entries":
+                        self._db.execute("DELETE FROM entry_history WHERE entry_id = ?", (obj_id,))
+                    self._db.execute(f"DELETE FROM {table} WHERE id = ?", (obj_id,))
+                    self._db.execute("DELETE FROM object_server_seq WHERE object_id = ?", (obj_id,))
+                    self._db.execute("DELETE FROM object_server_time WHERE object_id = ?", (obj_id,))
+            if gone:
+                logger.info("Dropped %d item(s) deleted while this device was away", len(gone))
+            gone = []
+            if not nodes:
+                return
+
     # ── Pull ──
 
     def _fetch_pull_pages(
@@ -150,43 +185,52 @@ class PullMixin:
         After applying pulled objects, computes state_hash and stores
         an encrypted sync checkpoint for rollback detection (spec 8.3).
 
-        If the server returns 410 Gone (delta baseline compacted), the caller
-        must start a separately confirmed full resync.
+        If the server returns 410 Gone (delta baseline compacted), the pull
+        asks from 0 and keeps the queue (R11-P0-4).
         """
         self._require_current_kek()
         if not self._token:
             self.authenticate()
+        if self._db.get_meta(RESEND_LOST_META):
+            self._requeue_lost_by_restore()
 
         last_seq = int(self._db.get_meta("last_known_commit_seq") or "0")
         anchor = self._commit_anchor()
-
-        def fetch() -> dict:
-            try:
-                return self._fetch_pull_pages(last_seq, check=anchor)
-            except RuntimeError as e:
-                if server_error(e, 410):
-                    raise RuntimeError(
-                        "Server compacted past the local checkpoint; explicit full resync "
-                        "with dirty-data warning and confirmation is required"
-                    ) from e
-                raise
-
-        resp = fetch()
         rollback_head = self._db.get_meta(SERVER_ROLLBACK_META)
 
-        def gate(resp: dict, recheck: bool) -> str:
+        def gate(resp: dict, recheck: bool, gone: bool = False) -> str:
             head = resp.get("head_commit_seq")
             return sync_core.call(
                 "gate",
                 checkpoint={"seq": last_seq, "anchor_token": anchor[1]},
                 reply={
-                    "gone": False,  # a 410 ended above
+                    "gone": gone,
                     "head_commit_seq": head if isinstance(head, int) else None,
                     "check_token": resp.get("check_token"),
                 },
                 rollback_pending=rollback_head is not None,
                 recheck=recheck,
             )["gate"]
+
+        # R11-P0-4 (review 11 of de4a8891): a 410 says the server collected
+        # tombstones past this checkpoint (the device was away longer than they
+        # are kept), not that it went back. The core's gate answers from_zero:
+        # the pull asks from 0, gated as any other; the queue stays and is
+        # sent, and what the server no longer serves of what it held goes
+        # (_drop_collected).
+        since = last_seq
+
+        def fetch() -> dict:
+            nonlocal since
+            try:
+                return self._fetch_pull_pages(since, check=anchor)
+            except RuntimeError as e:
+                if not server_error(e, 410) or since == 0 or gate({}, False, gone=True) != "from_zero":
+                    raise
+                since = 0
+                return self._fetch_pull_pages(since, check=anchor)
+
+        resp = fetch()
 
         verdict = gate(resp, False)
         if verdict == "recheck":
@@ -306,6 +350,16 @@ class PullMixin:
             self._bind_pulled_deks()
             self._resolve_entry_deks()
             self._adopt_server_root()
+            if since == 0 and last_seq:
+                self._drop_collected({obj.get("id") for obj in resp.get("objects", [])})
+                if pending_states.rekey_batch(self._db).get("identity_rotation"):
+                    # SM57, as the full resync it replaces: an unsent identity
+                    # rotation re-seals the envelopes the server holds now.
+                    from .crud import reseal_envelopes_for_rotation
+
+                    pending_states.clear_rekey_batch(self._db)
+                    reseal_envelopes_for_rotation(
+                        self._db, self._dek_mgr, self._user_id, self._keypair, rebuild=True)
             self._detach_orphan_deks()
             self._reattach_orphans()
             self._revive_folders_of_unsent()

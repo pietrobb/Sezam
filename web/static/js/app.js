@@ -3037,7 +3037,12 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         // and it is no rollback: the full pull is gated like any other, so
         // only one that shows the server went back asks; the queue stays and
         // is sent again.
-        if (err.status === 410) {
+        if (err.status === 410 && globalThis.SezamSyncCore.call('gate', {
+            checkpoint: { seq: checkSeq, anchor_token: checkToken },
+            reply: { gone: true },
+            rollback_pending: false,
+            recheck: false,
+        }).gate === 'from_zero') {
             console.warn('Server returned 410 Gone: a full pull follows');
             isFullPull = true;
             data = await apiFetch(`/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`);
@@ -3054,7 +3059,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         const head = Number(reply.head_commit_seq);
         return globalThis.SezamSyncCore.call('gate', {
             checkpoint: { seq: checkSeq, anchor_token: checkToken },
-            // A 410 was turned into a confirmed full pull above; a rollback is
+            // A 410 was turned into a gated full pull above; a rollback is
             // asked about at once below, never left pending in this browser.
             reply: {
                 gone: false,
@@ -3097,7 +3102,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     }
 
     const pagedObjects = [...data.objects];
-    let previousCursor = sinceSeq;
+    let previousCursor = isFullPull ? 0 : sinceSeq;
     while (data.has_more === true) {
         const nextCursor = Number(data.next_cursor);
         const pageMax = Number(data.max_commit_seq);

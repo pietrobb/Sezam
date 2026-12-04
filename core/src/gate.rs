@@ -43,8 +43,11 @@ pub struct ReplyHead {
 pub enum Gate {
     /// Apply the reply.
     Apply,
-    /// Below the GC floor: only an explicitly confirmed full resync goes on.
-    FullResyncRequired,
+    /// HTTP 410, below the GC floor: the server collected tombstones past the
+    /// cursor (the device was away longer than they are kept), it did not go
+    /// back. R11-P0-4 (review 11 of de4a8891): no full resync and nothing set
+    /// aside; pull from 0 and gate that reply as any other. The queue stays.
+    FromZero,
     /// The server's head is behind the checkpoint: restored from a backup.
     HeadBehind { head: i64, checkpoint: i64 },
     /// The server holds another commit under the anchor seq: restored from a
@@ -73,7 +76,7 @@ pub fn gate(
     recheck: bool,
 ) -> Gate {
     if reply.gone {
-        return Gate::FullResyncRequired;
+        return Gate::FromZero;
     }
     let anchor = checkpoint
         .anchor_token
@@ -214,20 +217,14 @@ mod tests {
     }
 
     #[test]
-    fn a_compacted_cursor_needs_a_confirmed_full_resync() {
+    fn a_compacted_cursor_pulls_from_zero() {
         let gone = ReplyHead {
             gone: true,
             ..ReplyHead::default()
         };
-        assert_eq!(
-            gate(&cp(5, None), &gone, false, false),
-            Gate::FullResyncRequired
-        );
-        // Even with a rollback pending: 410 says more.
-        assert_eq!(
-            gate(&cp(5, None), &gone, true, false),
-            Gate::FullResyncRequired
-        );
+        assert_eq!(gate(&cp(5, None), &gone, false, false), Gate::FromZero);
+        // Even with a rollback pending: the reply from 0 is gated again.
+        assert_eq!(gate(&cp(5, None), &gone, true, false), Gate::FromZero);
     }
 
     #[test]

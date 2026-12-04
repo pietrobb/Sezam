@@ -21,6 +21,7 @@ from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
+    _vault,
     server,
 )
 from tests.test_rollback_commit_token_sm7 import _add, _names, _restore, _two_devices
@@ -113,6 +114,89 @@ def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
     assert pushed.get("rollback_warning") and not pushed["accepted"], pushed
     phone_client.pull()
     assert "x" not in _names(phone)
+
+
+def test_the_copy_from_before_the_full_resync_restores_and_its_writes_go_out(server, tmp_path):  # noqa: F811
+    """Restoring the saved copy brought the flag back: the device asked for a
+    full resync again, which set the same work aside again."""
+    from sezam.vault.crud import Vault
+    from sezam.vault.snapshots import install_staged, stage_file
+
+    url, db = server
+    laptop, phone = _two_devices(url, tmp_path)
+    backup = copy.deepcopy(db._storage)
+    client = _client(laptop, url)
+    _add(laptop, "lost")
+    client.push()
+    client.pull()
+    _restore(db, backup)
+    phone_client = _client(phone, url)
+    for name in ("p1", "p2", "p3"):
+        _add(phone, name)
+        phone_client.push()
+    assert client.pull().get("rollback_warning")
+    _add(laptop, "x")
+    export = tmp_path / "before-resync" / "sezam.db"
+    export.parent.mkdir()
+    client.full_resync(confirmed=True, dirty_export_path=export)
+    assert "x" not in _names(laptop)
+    vault_dir = laptop.db.path.parent
+    laptop.lock()
+
+    install_staged(vault_dir, stage_file(vault_dir, export, "copy"))
+    restored = Vault(vault_dir)
+    restored.unlock(PASSWORD)
+    assert restored.db.get_meta(SERVER_ROLLBACK_META) is None
+    again = _client(restored, url)
+    assert not again.pull().get("rollback_warning")
+    assert again.push()["accepted"]
+    assert {"x", "lost", "p1", "p2", "p3"} <= _names(restored)
+    phone_client.pull()
+    assert {"x", "lost"} <= _names(phone)
+    restored.lock()
+
+
+def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_path):  # noqa: F811
+    """A device away longer than tombstones are kept got a 410, and the only
+    way on was a full resync that set its unsent work aside, though the
+    server never went back. The pull takes the server's state now, keeps the
+    queue and sends it; what was deleted meanwhile goes."""
+    from tests.test_full_resync_unsent_r5v6 import _assert_all_there
+    from tests.test_integration_client_server import _gc_tombstones
+
+    url, db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    folder = laptop.create_node("Servers")
+    db01 = laptop.create_entry(folder, "db01", [{"key": "password", "value": "old", "sensitive": True}])
+    gone = laptop.create_entry(folder, "gone", [{"key": "k", "value": "v"}])
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    client = _client(laptop, url)
+    client.pull()
+    phone = _vault(tmp_path / "phone", "admin")
+    cli._server_connect_flow(url, phone, PASSWORD)
+    phone.delete_entry(gone)
+    assert _client(phone, url).push()["conflicts"] == []
+    phone.lock()
+    _gc_tombstones(db)
+    laptop.create_entry(folder, "db02", [{"key": "password", "value": "new", "sensitive": True}])
+    other = laptop.create_node("Offline")
+    laptop.create_entry(other, "vpn", [{"key": "password", "value": "vpn", "sensitive": True}])
+    laptop.update_entry(db01, fields=[{"key": "password", "value": "edited", "sensitive": True}])
+    floor = db._storage["commit_counter"][0]["gc_floor_seq"]
+    assert 0 < int(laptop.db.get_meta("last_known_commit_seq") or "0") < floor
+
+    pulled = client.pull()
+
+    assert not pulled.get("rollback_warning"), pulled
+    assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
+    assert client.push()["accepted"]
+    _assert_all_there(laptop)
+    assert "gone" not in {e["name"] for n in laptop.list_nodes() for e in laptop.list_entries(n["id"])}
+    laptop.lock()
+    tablet = _vault(tmp_path / "tablet", "admin")
+    cli._server_connect_flow(url, tablet, PASSWORD)
+    _assert_all_there(tablet)
+    tablet.lock()
 
 
 def test_the_cli_fails_on_a_rollback_and_a_full_resync_needs_the_password(

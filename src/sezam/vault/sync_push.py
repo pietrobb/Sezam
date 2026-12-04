@@ -62,7 +62,10 @@ from .sync_common import (
     _RevokedEnvelopesRefused,
     SERVER_KEY_MATERIAL_META,
     SERVER_ROLLBACK_META,
+    NO_SERVER_COPY_HASH,
+    RESEND_LOST_META,
 )
+from . import sync_core
 
 _MAX_REVOKED_ENVELOPE_RETRIES = 100
 
@@ -169,13 +172,57 @@ class PushMixin:
         self._db.set_meta(SERVER_ROLLBACK_META, str(lost_seq))
         return {**resp, "rollback_warning": message}
 
-    def _resend_audit_lost_by_restore(self) -> None:
+    def _requeue_lost_by_restore(self) -> None:
+        """R11-P0-4 (review 11 of de4a8891): a restored copy from before a
+        full resync sends again what it sent and the server lost.
+
+        Restored, the copy asked for the same full resync again, which set the
+        same work aside again. It syncs from scratch now (snapshots
+        _forget_server_that_went_back). Before its first pull, every folder
+        and item whose sent copy the server does not hold, or holds at an
+        older version, is queued on the server's copy (the shared core's
+        lost_by_server, as on the web and the phone), with the audit records
+        the server lost: a record sent again on a parent the server no longer
+        held broke every other device's pull.
+        """
+        snapshot = self._fetch_pull_pages(0, full_resync=True) or {}
+        served = [
+            {"id": obj["id"], "version": int(obj.get("version") or 0), "hash": obj.get("payload_hash") or ""}
+            for obj in snapshot.get("objects") or []
+            if obj.get("object_type") in ("node", "entry")
+        ]
+        parents = {obj["id"]: obj.get("parent_ref") or "" for obj in snapshot.get("objects") or []}
+        held = [
+            {"id": row["id"], "version": row["version"], "is_deleted": bool(row["is_deleted"]), "own": True}
+            for table in ("nodes", "entries")
+            for row in self._db.fetchall(
+                f"SELECT t.id, t.version, t.is_deleted FROM {table} t JOIN object_sent_version s "
+                "ON s.object_id = t.id AND s.version = t.version"
+            )
+        ]
+        lost = sync_core.call("lost_by_server", held=held, served=served)
+        with self._db.transaction():
+            for copy in lost:
+                base = copy.get("base")
+                if base is None:
+                    self._set_base(copy["id"], 0, NO_SERVER_COPY_HASH, parent="")
+                else:
+                    self._set_base(copy["id"], base["version"], base["hash"], parent=parents.get(copy["id"], ""))
+                outbox.queue_write(self._db, copy["id"])
+                self._push_cache.pop(copy["id"], None)
+        self._resend_audit_lost_by_restore(snapshot)
+        self._db.execute("DELETE FROM vault_meta WHERE key = ?", (RESEND_LOST_META,))
+        if lost:
+            logger.warning("Sending again %d folder(s)/item(s) the restored server lost", len(lost))
+
+    def _resend_audit_lost_by_restore(self, snapshot: Optional[dict] = None) -> None:
         """Mark this account's sent audit records the server no longer holds unsent.
 
         As the full resync does (SM6, SM14): one signed with an identity key
         the restored server lost is signed again with the current one.
         """
-        snapshot = self._fetch_pull_pages(0, full_resync=True) or {}
+        if snapshot is None:
+            snapshot = self._fetch_pull_pages(0, full_resync=True) or {}
         # Stateful test (second admin, bg238): the restore may have lost this
         # device's key change too. The resend goes out unchecked, at the epoch
         # the server no longer has, and was refused on every push; the device

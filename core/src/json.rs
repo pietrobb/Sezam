@@ -286,7 +286,7 @@ mod tests {
                 "gate",
                 json!({"checkpoint": {"seq": 1}, "reply": {"gone": true}, "rollback_pending": false, "recheck": false})
             ),
-            json!({"gate": "full_resync_required"})
+            json!({"gate": "from_zero"})
         );
         assert_eq!(
             ok(

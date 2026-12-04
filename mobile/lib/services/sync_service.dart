@@ -127,6 +127,41 @@ void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
 bool isServerConfirmedRow(Map<String, dynamic> row) =>
     !(row['queued'] == 1 && row['commit_seq'] == null);
 
+/// R11-P0-4: after a 410, the folders and items the server held once and no
+/// longer [served]: deleted, their tombstones collected. One with a queued
+/// write stays and goes (as an ordinary pull keeps it); so does a folder that
+/// still holds something. As the desktop's _drop_collected.
+Set<String> collectedRows(List<Map<String, dynamic>> rows, Set<String> served) {
+  final gone = <String>{
+    for (final row in rows)
+      if (row['object_type'] == 'entry' &&
+          row['queued'] != 1 &&
+          row['commit_seq'] != null &&
+          !served.contains(row['id']))
+        row['id'] as String,
+  };
+  while (true) {
+    final holding = <Object?>{
+      for (final row in rows)
+        if (!gone.contains(row['id']) &&
+            (row['object_type'] == 'node' || row['object_type'] == 'entry'))
+          row['parent_ref'],
+    };
+    final nodes = [
+      for (final row in rows)
+        if (row['object_type'] == 'node' &&
+            row['queued'] != 1 &&
+            row['commit_seq'] != null &&
+            !served.contains(row['id']) &&
+            !gone.contains(row['id']) &&
+            !holding.contains(row['id']))
+          row['id'] as String,
+    ];
+    if (nodes.isEmpty) return gone;
+    gone.addAll(nodes);
+  }
+}
+
 /// Local owner_id of a pulled object whose signature already verified. A DEK
 /// is wrapped under its owner's KEK, so its owner is the user whose signature
 /// verified — never the server's unsigned owner_id. A forged one would hide
@@ -1640,6 +1675,7 @@ class SyncService {
     List<Map<String, dynamic>> replacements = const [],
     bool replaceAll = false,
     bool legacy = false,
+    Set<String> dropped = const {},
   }) async {
     final objects = <String, Map<String, dynamic>>{};
     if (!replaceAll) {
@@ -1667,6 +1703,7 @@ class SyncService {
     for (final replacement in replacements) {
       objects[replacement['id'] as String] = replacement;
     }
+    dropped.forEach(objects.remove);
     return computeStateHash(objects.values, _crypto, legacy: legacy);
   }
 
@@ -1887,7 +1924,7 @@ class SyncService {
     final lastSeq = fullResync
         ? 0
         : (checkpoint?['last_sync_seq'] as int? ?? storedSeq);
-    final query = fullResync
+    var query = fullResync
         ? 'since_commit_seq=0&full_resync=true'
         : 'since_commit_seq=$lastSeq';
     // Review 7c10379 (as desktop SM7 and web SM71): a server restored from a
@@ -1922,6 +1959,29 @@ class SyncService {
     );
 
     // No ETag / 304 (sync redesign S2): the checkpoint is the only pull state.
+    // R11-P0-4 (review 11 of de4a8891): a 410 says the server collected
+    // tombstones past this checkpoint (the phone was away longer than they
+    // are kept), not that it went back. The pull asks from 0, gated as any
+    // other; the queue stays and is sent, and what the server no longer
+    // serves of what it held goes (collectedRows below).
+    final fromZero =
+        !fullResync &&
+        response.statusCode == 410 &&
+        (syncCore('gate', {
+                  'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
+                  'reply': {'gone': true},
+                  'rollback_pending': false,
+                  'recheck': false,
+                })
+                as Map<String, Object?>)['gate'] ==
+            'from_zero';
+    if (fromZero) {
+      query = 'since_commit_seq=0&full_resync=true';
+      response = await _http.get(
+        Uri.parse('$_serverUrl/api/sync?$query$checkQuery'),
+        headers: _authHeaders(),
+      );
+    }
     if (response.statusCode == 410) {
       throw const FullResyncRequiredException(
         'Server compacted past the authenticated checkpoint; explicit full resync is required',
@@ -1996,7 +2056,7 @@ class SyncService {
       );
     }
     final pagedObjects = List<dynamic>.from(data['objects'] as List? ?? []);
-    var previousCursor = lastSeq;
+    var previousCursor = fromZero ? 0 : lastSeq;
     while (data['has_more'] == true) {
       final nextCursor = data['next_cursor'];
       final pageMax = data['max_commit_seq'];
@@ -2527,9 +2587,15 @@ class SyncService {
       stateReplacements.removeWhere((r) => stale.contains(r['id']));
     }
 
+    final collected = fromZero
+        ? collectedRows(await _db.getAllObjects(), {
+            for (final obj in pagedObjects) (obj as Map)['id'] as String,
+          })
+        : const <String>{};
     final candidateStateHash = await _computeStateHash(
       replacements: stateReplacements,
       replaceAll: fullResync,
+      dropped: collected,
     );
     if (checkpoint != null && !fullResync) {
       final previousSeq = checkpoint['last_sync_seq'] as int;
@@ -2602,7 +2668,9 @@ class SyncService {
     final floor = data['gc_floor_seq'];
     final cursor =
         syncCore('next_cursor', {
-              'last_seq': fullResync || checkpoint == null ? 0 : lastSeq,
+              'last_seq': fullResync || fromZero || checkpoint == null
+                  ? 0
+                  : lastSeq,
               'max_commit_seq': maxSeq,
               'gc_floor_seq': floor is int ? floor : 0,
               'head_commit_seq': head is int ? head : null,
@@ -2647,6 +2715,7 @@ class SyncService {
     } else {
       conflictRows = await _db.applyPullAndCommitCheckpoint(
         objects: rowsToApply,
+        drop: collected,
         seq: cursor,
         checkpointKey: _checkpointKey(),
         encryptedCheckpoint: encryptedCheckpoint,

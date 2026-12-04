@@ -50,12 +50,10 @@ def test_password_change_goes_out_after_the_server_compacted_past_the_device(
     laptop_client.push()
     _gc(db)
 
-    with pytest.raises(RuntimeError, match="full resync"):
-        phone_client.push()
-    assert phone_client.full_resync_blocker() is None
-    assert phone_client.full_resync(confirmed=True)["full_resync"]
-    assert "g-pw" in str(phone.read_entry(entry))
+    # R11-P0-4: the 410 is no rollback; the pull takes the server's state
+    # from 0 and the change goes out without a full resync.
     phone_client.push()
+    assert "g-pw" in str(phone.read_entry(entry))
     assert not phone_client.has_pending_key_change()
 
     with pytest.raises(KeyEpochStale):
@@ -125,12 +123,8 @@ def test_org_recovery_goes_out_after_the_server_compacted_past_the_device(
     laptop_client.push()
     _gc(db)
 
-    with pytest.raises(RuntimeError, match="full resync"):
-        phone_client.push()
-    assert phone_client.full_resync_blocker() is None
-    assert phone_client.full_resync(confirmed=True)["full_resync"]
-    assert "g-pw" in str(phone.read_entry(entry))
     phone_client.push()
+    assert "g-pw" in str(phone.read_entry(entry))
     assert not phone_client.has_pending_key_change()
     phone.lock()
     phone.unlock("phone-rec-sm40!")

@@ -27,6 +27,9 @@ CONFIRMED_MEMBER_KEYS_META = "confirmed_member_keys"
 
 # Review d150605 #5: the server head was seen behind this device's checkpoint.
 SERVER_ROLLBACK_META = "server_rollback_head"
+# R11-P0-4: a restored copy from before a full resync; its first pull sends
+# again first what it sent and the server lost (sync_push._requeue_lost_by_restore).
+RESEND_LOST_META = "resend_lost_by_restore"
 # {seq, token}: the highest commit this device saw (pushed or pulled) and the
 # server's token for it (stateful test SM7).
 COMMIT_ANCHOR_META = "commit_anchor"

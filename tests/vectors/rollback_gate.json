@@ -93,11 +93,18 @@
       "expect": {"gate": "head_behind", "head": 4, "checkpoint": 9}
     },
     {
-      "name": "a compacted cursor needs a full pull",
+      "name": "a compacted cursor (410 from tombstone GC) pulls from 0, gated again, nothing set aside",
       "checkpoint": {"seq": 5, "anchor_token": "t5"},
       "reply": {"gone": true},
       "rollback_pending": false, "recheck": false,
-      "expect": {"gate": "full_resync_required"}
+      "expect": {"gate": "from_zero"}
+    },
+    {
+      "name": "a 410 with the flag set pulls from 0 too: that reply is gated with the flag",
+      "checkpoint": {"seq": 5},
+      "reply": {"gone": true},
+      "rollback_pending": true, "recheck": false,
+      "expect": {"gate": "from_zero"}
     }
   ]
 }
