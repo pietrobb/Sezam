@@ -62,17 +62,37 @@ bool sameEntryContent(VaultEntry live, VaultEntry exported, {String? asName}) {
 }
 
 /// JSON body of an export file; [objects] are the dirty rows as exported.
-Uint8List encodeUnsentExport(List<Map<String, dynamic>> objects) =>
-    Uint8List.fromList(
-      utf8.encode(
-        jsonEncode({
-          'format': 'sezam-unsent-changes',
-          'exported_at': DateTime.now().toUtc().toIso8601String(),
-          'reason': 'full_resync',
-          'objects': objects,
-        }),
-      ),
-    );
+///
+/// R11-P0-3 (review 11 of de4a8891): [keys] are the keys the objects are
+/// sealed under, each wrapped under this account's KEK (dek id -> base64).
+/// Without them a key the phone held only for the unsent rows was dropped
+/// by the next sync, and the file could no longer be read.
+Uint8List encodeUnsentExport(
+  List<Map<String, dynamic>> objects, {
+  Map<String, String> keys = const {},
+}) => Uint8List.fromList(
+  utf8.encode(
+    jsonEncode({
+      'format': 'sezam-unsent-changes',
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'reason': 'full_resync',
+      'objects': objects,
+      if (keys.isNotEmpty) 'keys': keys,
+    }),
+  ),
+);
+
+/// The wrapped keys of an export file ([encodeUnsentExport]); none in an
+/// older one. Throws [FormatException] for a damaged list.
+Map<String, String> parseUnsentExportKeys(Uint8List bytes) {
+  parseUnsentExport(bytes);
+  final keys = (jsonDecode(utf8.decode(bytes)) as Map)['keys'];
+  if (keys == null) return const {};
+  if (keys is! Map || keys.values.any((wrapped) => wrapped is! String)) {
+    throw const FormatException('Damaged key list in the export');
+  }
+  return keys.cast<String, String>();
+}
 
 /// The dirty rows of an export file. Throws [FormatException] for anything
 /// that is not one.

@@ -1551,13 +1551,83 @@ class SyncService {
         );
       }
     }
-    if (changed.isEmpty && encryptedCheckpoint == null) return;
+    // R11-P0-3 (review 11 of de4a8891): the keys kept for unsent rows and
+    // those in the export files move with the KEK; under the old one a
+    // password change left them unreadable. The files go first: after a
+    // crash before the transaction a resume finds them under either KEK.
+    final kekDekId = await _db.getSetting('kek_dek_id');
+    final kept = await _db.getSetting(VaultService.unsentKeysSetting);
+    var moved = settings;
+    if (kekDekId != null) {
+      await _rewrapExportKeys(oldKek, newKek, kekDekId);
+      final keys = kept == null
+          ? null
+          : _rewrapKeys(jsonDecode(kept) as Map, oldKek, newKek, kekDekId);
+      if (keys != null) {
+        moved = {...settings, VaultService.unsentKeysSetting: jsonEncode(keys)};
+      }
+    }
+    if (changed.isEmpty && encryptedCheckpoint == null && moved == settings) {
+      return;
+    }
     await _db.applyLocalRekey(
       rows: changed,
       checkpointKey: checkpointKey,
       encryptedCheckpoint: encryptedCheckpoint,
-      settings: settings,
+      settings: moved,
     );
+  }
+
+  /// [keys] (dek id -> base64 wrap) with each wrap under [oldKek] moved
+  /// under [newKek]; null when none was. One under neither stays as it is.
+  Map<String, String>? _rewrapKeys(
+    Map<dynamic, dynamic> keys,
+    Uint8List oldKek,
+    Uint8List newKek,
+    String kekDekId,
+  ) {
+    var any = false;
+    final out = <String, String>{};
+    for (final MapEntry(:key, :value) in keys.entries) {
+      final dekId = key as String;
+      out[dekId] = value as String;
+      final Uint8List raw;
+      try {
+        raw = _crypto.unwrapDEK(base64Decode(value), oldKek, dekId);
+      } catch (_) {
+        continue;
+      }
+      out[dekId] = base64Encode(_crypto.wrapDEK(raw, dekId, newKek, kekDekId));
+      _crypto.zeroize(raw);
+      any = true;
+    }
+    return any ? out : null;
+  }
+
+  Future<void> _rewrapExportKeys(
+    Uint8List oldKek,
+    Uint8List newKek,
+    String kekDekId,
+  ) async {
+    final dir = await DatabaseService.exportDirectory();
+    for (final file in dir.listSync().whereType<File>()) {
+      final name = p.basename(file.path);
+      if (!name.endsWith('.json') || !isExportFileName(name)) continue;
+      final Map<String, dynamic> body;
+      try {
+        body = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      } catch (_) {
+        continue; // not an export this phone wrote
+      }
+      final keys = body['keys'];
+      if (keys is! Map) continue;
+      final moved = _rewrapKeys(keys, oldKek, newKek, kekDekId);
+      if (moved == null) continue;
+      body['keys'] = moved;
+      final next = File('${file.path}.rewrap');
+      await next.writeAsString(jsonEncode(body), flush: true);
+      await next.rename(file.path);
+    }
   }
 
   Future<String> _computeStateHash({
@@ -1634,11 +1704,23 @@ class SyncService {
   Future<int> getDirtyObjectCount() async =>
       (await _db.getDirtyObjects()).length;
 
+  /// The dirty rows ([rows]: those given instead) in an export file, with the
+  /// keys they are sealed under wrapped under the KEK ([keys]: those given;
+  /// R11-P0-3). [path] writes that file again.
   Future<({String path, List<Map<String, dynamic>> objects})?>
-  _exportDirtyObjects() async {
-    final dirtyRows = await _db.getDirtyObjects();
-    if (dirtyRows.isEmpty) return null;
-    final objects = dirtyRows.map((row) {
+  _exportDirtyObjects({
+    List<Map<String, dynamic>>? rows,
+    Map<String, String>? keys,
+    String? path,
+  }) async {
+    final exported = rows ?? await _db.getDirtyObjects();
+    if (exported.isEmpty) return null;
+    final wrapped =
+        keys ??
+        (_vault.isUnlocked
+            ? await _vault.keysForExport(exported)
+            : const <String, String>{});
+    final objects = exported.map((row) {
       final encoded = Map<String, dynamic>.from(row);
       encoded['payload'] = base64Encode(row['payload'] as Uint8List);
       final signature = row['client_signature'];
@@ -1647,14 +1729,71 @@ class SyncService {
           : bytesToHex(signature as Uint8List);
       return encoded;
     }).toList();
-    final dir = await DatabaseService.exportDirectory();
-    final timestamp = DateTime.now().toUtc().toIso8601String().replaceAll(
-      ':',
-      '-',
-    );
-    final path = p.join(dir.path, 'sezam_unsent_$timestamp.json');
-    await File(path).writeAsBytes(encodeUnsentExport(objects), flush: true);
-    return (path: path, objects: objects);
+    final String file;
+    if (path != null) {
+      file = path;
+    } else {
+      final dir = await DatabaseService.exportDirectory();
+      final timestamp = DateTime.now().toUtc().toIso8601String().replaceAll(
+        ':',
+        '-',
+      );
+      file = p.join(dir.path, 'sezam_unsent_$timestamp.json');
+    }
+    await File(
+      file,
+    ).writeAsBytes(encodeUnsentExport(objects, keys: wrapped), flush: true);
+    return (path: file, objects: objects);
+  }
+
+  /// R11-P0-3 (review 11 of de4a8891, as the web's R11-P0-1): of [held], the
+  /// copies this account signed that the server, now pulled whole, lacks or
+  /// holds older (the core decides, lost_by_server). An older server copy
+  /// becomes the row's base, so a newer one is a conflict on import.
+  Future<List<Map<String, dynamic>>> _lostByServer(
+    List<Map<String, dynamic>> held,
+    Set<String> listed,
+  ) async {
+    final signingPk = _vault.signingPublicKey;
+    if (held.isEmpty || signingPk == null) return const [];
+    final served = await _db.getAllObjects();
+    final lost =
+        syncCore('lost_by_server', {
+              'held': [
+                for (final row in held)
+                  {
+                    'id': row['id'],
+                    'version': row['version'],
+                    'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
+                    'own': _signedByMe(row, signingPk),
+                  },
+              ],
+              'served': [
+                for (final row in served)
+                  if (isServerConfirmedRow(row))
+                    {
+                      'id': row['id'],
+                      'version': row['version'],
+                      'hash': row['payload_hash'] ?? '',
+                    },
+              ],
+            })
+            as List<Object?>;
+    final byId = {for (final row in held) row['id'] as String: row};
+    return [
+      for (final item in lost.cast<Map<String, Object?>>())
+        if (!listed.contains(item['id']))
+          {
+            ...byId[item['id']]!,
+            ...switch (item['base']) {
+              {'version': final int v, 'hash': final String h} => {
+                'base_version': v,
+                'base_hash': h,
+              },
+              _ => {'base_version': null, 'base_hash': null},
+            },
+          },
+    ];
   }
 
   /// The newest unsent-changes export a full resync left in the app folder
@@ -1681,10 +1820,36 @@ class SyncService {
       throw StateError('Full resync requires explicit confirmation');
     }
     _ensureAuthenticated();
-    final dirtyCount = await getDirtyObjectCount();
+    final dirty = await _db.getDirtyObjects();
+    final dirtyCount = dirty.length;
     if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
-    final export = await _exportDirtyObjects();
+    // R11-P0-3: what this phone holds, before the server's state replaces
+    // it, and every key it is sealed under (a key held only for it is gone
+    // after the next sync). The file first holds the queue (a failed pull
+    // loses nothing), then also what the restored server lost.
+    final signingPk = _vault.signingPublicKey;
+    final held = [
+      for (final row in await _db.getAllObjects())
+        if (const {'node', 'entry', 'dek'}.contains(row['object_type']) &&
+            signingPk != null &&
+            _signedByMe(row, signingPk))
+          row,
+    ];
+    final keys = _vault.isUnlocked
+        ? await _vault.keysForExport([...dirty, ...held])
+        : const <String, String>{};
+    var export = await _exportDirtyObjects(rows: dirty, keys: keys);
     final pullResult = await _pull(fullResync: true);
+    final lost = await _lostByServer(held, {
+      for (final row in dirty) row['id'] as String,
+    });
+    if (lost.isNotEmpty) {
+      export = await _exportDirtyObjects(
+        rows: [...dirty, ...lost],
+        keys: keys,
+        path: export?.path,
+      );
+    }
     await _db.deleteSetting(serverRollbackSetting);
     await _db.deleteSetting(forgottenLogResyncSetting);
     // RC1 rule (b): the server's state wins; the unsent changes stay only in

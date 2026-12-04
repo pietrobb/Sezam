@@ -372,6 +372,27 @@ MUTANTS = (
         "R11-P0-2: a folder or item goes out without the queued key it is sealed under",
     ),
     Mutant(
+        "KX1", "revert", "mobile/lib/services/sync_service.dart",
+        "    ).writeAsBytes(encodeUnsentExport(objects, keys: wrapped), flush: true);\n",
+        "    ).writeAsBytes(encodeUnsentExport(objects), flush: true);\n",
+        ("tests/test_r11_phone_export_keys.py",),
+        "R11-P0-3: the phone's export holds no key; after the next sync its items cannot be read",
+    ),
+    Mutant(
+        "KX2", "revert", "mobile/lib/services/sync_service.dart",
+        "      await _rewrapExportKeys(oldKek, newKek, kekDekId);\n",
+        "",
+        ("tests/test_r11_phone_export_keys.py",),
+        "R11-P0-3: a password change leaves the keys in the phone's export files under the old KEK",
+    ),
+    Mutant(
+        "KX3", "revert", "mobile/lib/services/vault_service.dart",
+        "      await _openKeptKeys(team, contested);\n",
+        "",
+        ("tests/test_r11_phone_export_keys.py",),
+        "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
+    ),
+    Mutant(
         "G1", "open", "src/sezam/vault/revocation.py",
         "        node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel\n",
         "        node_id, user_id,\n"

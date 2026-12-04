@@ -675,6 +675,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (bytes == null) return;
       final result = await _vault.reapplyUnsentChanges(
         parseUnsentExport(bytes),
+        keys: parseUnsentExportKeys(bytes),
       );
       if (!mounted) return;
       await showDialog<void>(

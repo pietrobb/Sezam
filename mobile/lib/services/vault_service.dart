@@ -479,6 +479,7 @@ class VaultService {
       _crypto.zeroize(key);
     }
     _deks.clear();
+    _keptOnly.clear();
 
     final dekRows = await _db.getObjectsByType('dek');
     final unreadableOwn = <String>[];
@@ -587,6 +588,7 @@ class VaultService {
     }
     if (team != null && trusted && teamLogRefusal == null) {
       await _openThroughOwnArchive(team, kekOpened, contested);
+      await _openKeptKeys(team, contested);
     }
     if (unreadableOwn.isNotEmpty) {
       throw StateError(
@@ -594,6 +596,37 @@ class VaultService {
         'probably changed on another device. Sign in again with the current '
         'password.',
       );
+    }
+  }
+
+  /// Team keys held only through [unsentKeysSetting] (no key row or envelope
+  /// gave them this load). [keepKeysOfUnsent] keeps them until one does.
+  final Set<String> _keptOnly = {};
+
+  /// R11-P0-3 (review 11 of de4a8891): a team key the restored server lost
+  /// (row and envelope) that an imported file brought back sealed the items
+  /// sent with it; dropped from the phone at the next load, they were sent
+  /// but unreadable here. A kept key opens only as an envelope would: the
+  /// trusted log names it and lets this account hold it, and no other copy
+  /// of it disagrees.
+  Future<void> _openKeptKeys(TeamState team, Set<String> contested) async {
+    final raw = await _db.getSetting(_unsentKeysSetting);
+    if (raw == null) return;
+    for (final MapEntry(key: dekId, value: wrapped)
+        in (jsonDecode(raw) as Map<String, dynamic>).entries) {
+      if (wrapped is! String ||
+          _deks.containsKey(dekId) ||
+          contested.contains(dekId) ||
+          !team.dekIndex.containsKey(dekId) ||
+          !TeamLog.mayHoldKey(team, _userId!, dekId)) {
+        continue;
+      }
+      try {
+        _deks[dekId] = _crypto.unwrapDEK(base64Decode(wrapped), _kek!, dekId);
+        _keptOnly.add(dekId);
+      } catch (_) {
+        // Wrapped under a KEK before a password change this phone missed.
+      }
     }
   }
 
@@ -1856,10 +1889,38 @@ class VaultService {
   /// next push. Keys created in the export (e.g. a new personal folder's
   /// DEK) are only used to read it.
   Future<UnsentReapplyResult> reapplyUnsentChanges(
-    List<Map<String, dynamic>> objects,
-  ) async {
+    List<Map<String, dynamic>> objects, {
+    Map<String, String> keys = const {},
+  }) async {
     _ensureUnlocked();
     final readDeks = Map<String, Uint8List>.of(_deks);
+    // R11-P0-3: the keys the file carries ([keysForExport]), under the KEK.
+    // A team key the verified log lets this account hold is held again (the
+    // restored server lost its envelope, a full resync put the log's record
+    // back): the item is written under the folder's current key, which the
+    // file alone still has. It is kept until no unsent row needs it.
+    final team = teamLog?.team;
+    final adopted = <String, String>{};
+    for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
+      if (readDeks.containsKey(dekId)) continue;
+      try {
+        readDeks[dekId] = _crypto.unwrapDEK(
+          base64Decode(wrapped),
+          _kek!,
+          dekId,
+        );
+      } catch (_) {
+        continue; // another account's file, or a KEK before a password change
+      }
+      if (team != null &&
+          teamLogRefusal == null &&
+          TeamLog.mayHoldKey(team, _userId!, dekId)) {
+        _deks[dekId] = readDeks[dekId]!;
+        _keptOnly.add(dekId);
+        adopted[dekId] = wrapped;
+      }
+    }
+    if (adopted.isNotEmpty) await _keepAdoptedKeys(adopted);
     for (final object in objects) {
       if (object['object_type'] != 'dek' ||
           readDeks.containsKey(object['id'])) {
@@ -2695,7 +2756,45 @@ class VaultService {
     }
   }
 
-  static const _unsentKeysSetting = 'unsent_team_keys';
+  /// Keys kept for unsent rows ([keepKeysOfUnsent]); a KEK move re-wraps them.
+  static const unsentKeysSetting = 'unsent_team_keys';
+  static const _unsentKeysSetting = unsentKeysSetting;
+
+  /// The key [payload] of a folder or item row is sealed under, or null.
+  String? _sealedUnder(String type, Uint8List payload) {
+    if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
+      return _crypto.entryPayloadDekId(payload);
+    }
+    if ((type == 'node' || type == 'entry') &&
+        _crypto.isEncryptedEnvelope(payload)) {
+      return _crypto.envelopeDekId(payload);
+    }
+    return null;
+  }
+
+  /// R11-P0-3 (review 11 of de4a8891): each key a folder or item of [rows]
+  /// is sealed under that this phone holds, wrapped under the KEK, for an
+  /// export file (dek id -> base64). [reapplyUnsentChanges] opens them again.
+  Future<Map<String, String>> keysForExport(
+    Iterable<Map<String, dynamic>> rows,
+  ) => whileKekFixed(() async {
+    if (!isUnlocked || _kekDekId == null) return const {};
+    final keys = <String, String>{};
+    for (final row in rows) {
+      final raw = row['payload'];
+      final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
+      final dekId = _sealedUnder(row['object_type'] as String, payload);
+      if (dekId == null || keys.containsKey(dekId)) continue;
+      final kept = _deks[dekId] == null ? await _keptUnsentDek(dekId) : null;
+      final key = _deks[dekId] ?? kept;
+      if (key == null) continue;
+      keys[dekId] = base64Encode(
+        _crypto.wrapDEK(key, dekId, _kek!, _kekDekId!),
+      );
+      if (kept != null) _crypto.zeroize(kept);
+    }
+    return keys;
+  });
 
   /// Review c78fd19 (medium): a member holds a team folder's key only through
   /// the admin's access envelope, never under its own KEK (the admin's case),
@@ -2730,7 +2829,9 @@ class VaultService {
             ? <String, dynamic>{}
             : jsonDecode(raw) as Map<String, dynamic>;
         final before = jsonEncode(kept);
-        kept.removeWhere((dekId, _) => !needed.contains(dekId));
+        kept.removeWhere(
+          (dekId, _) => !needed.contains(dekId) && !_keptOnly.contains(dekId),
+        );
         for (final dekId in needed) {
           final key = _deks[dekId];
           if (key == null || kept.containsKey(dekId)) continue;
@@ -2748,6 +2849,18 @@ class VaultService {
         final after = jsonEncode(kept);
         if (after != before) await _db.setSetting(_unsentKeysSetting, after);
       });
+
+  /// R11-P0-3: team keys an imported file brought back ([adopted], dek id ->
+  /// wrap under the current KEK), kept like [keepKeysOfUnsent]'s until no
+  /// unsent row needs them.
+  Future<void> _keepAdoptedKeys(Map<String, String> adopted) async {
+    final raw = await _db.getSetting(_unsentKeysSetting);
+    final kept = raw == null
+        ? <String, dynamic>{}
+        : jsonDecode(raw) as Map<String, dynamic>;
+    kept.addAll(adopted);
+    await _db.setSetting(_unsentKeysSetting, jsonEncode(kept));
+  }
 
   /// [dekId] kept by [keepKeysOfUnsent], or null (a KEK changed since).
   Future<Uint8List?> _keptUnsentDek(String dekId) async {
