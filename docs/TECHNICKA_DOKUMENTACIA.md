@@ -1578,12 +1578,12 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
      Dart `mobile/lib/services/key_vouchers.dart`, spoločné vektory
      `tests/vectors/key_vouchers.json`).
    - Server: tabuľka `key_vouchers`; GET /api/users/:id/key-vouchers vráti len
-     zoznamy podpísané aktuálnym kľúčom účtu, POST /api/users/me/key-vouchers
-     zoznam pridá (aditívne, podpis aktuálnym kľúčom volajúceho), GET
+     zoznamy podpísané aktuálnym kľúčom účtu, GET
      /api/users/me/signed-objects dá zariadeniu živé verzie, ktoré účet podpísal.
-     Rotácia identity v pushi nesie zoznam podpísaný NOVÝM kľúčom a uloží ho v tej
-     istej transakcii; keď v ňom chýba živý objekt starého kľúča, server vráti 409
-     `key_vouchers_incomplete`.
+     Zoznam prichádza len s rotáciou identity v pushi: je podpísaný NOVÝM kľúčom a
+     uloží sa v tej istej transakcii; keď v ňom chýba živý objekt starého kľúča,
+     server vráti 409 `key_vouchers_incomplete`. Zoznamy, ktoré zariadenia
+     posielali pre rotácie spred #443, sú preč (R11 časť 3).
    - Klient (desktop `sync_vouchers.py`, web, mobil) uzná podpis vyradeného kľúča
      pre (id, version, payload_hash), ak ho menuje zoznam podpísaný aktuálnym
      kľúčom (a) účtu podpisovateľa, (b) vlastného účtu zariadenia, (c) aktuálneho

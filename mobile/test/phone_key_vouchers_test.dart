@@ -45,21 +45,6 @@ void main() {
           for (final id in (cfg['vouched'] as List).cast<String>()) {
             expect(ids, contains(id));
           }
-          if (cfg['post_after'] is String) {
-            // Capability review run 482: the rotation's lists are gone (a
-            // client from before #443); this phone's next pull vouches for
-            // what it holds.
-            await handshake(dir!, cfg['post_after'] as String);
-            final sync = SyncService();
-            try {
-              await sync.pull();
-            } on TofuKeyChangeException catch (change) {
-              // The app asks the user to confirm the admin's new key
-              // (vault_screen.dart), then syncs again.
-              await sync.acceptTofuKeyChange(change, change.newFingerprint);
-              await sync.pull();
-            }
-          }
         } else {
           // #517, as the desktop (f8e2297): held back, never applied; the
           // rest of the pull comes in.

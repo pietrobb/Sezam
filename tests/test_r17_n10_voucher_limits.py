@@ -31,14 +31,12 @@ from tests.test_archived_key_bound_v4 import _bob_desktop, _rotated_team
 from tests.test_cross_client_password_change import _web_login
 from tests.test_grant_folder_access import _readable_passwords, team  # noqa: F401
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
-from tests.test_key_vouchers_server import _entry, _identity_rotation, _old_object, _vouchers
+from tests.test_key_vouchers_server import _entry, _identity_rotation, _old_object, _store, _vouchers
 from tests.test_review2_rotation_server import USER_ID, _auth, _dek, _seeded
 from tests.test_review_web import pytestmark  # noqa: F401
 from tests.test_server_spec import MockCursor, _sign_sync_object, app_client, mock_db  # noqa: F401
 
 
-async def _post(app_client, token, voucher_list):  # noqa: F811
-    return await app_client.post("/api/users/me/key-vouchers", json=voucher_list, headers=_auth(token))
 
 
 @pytest.mark.asyncio
@@ -47,8 +45,7 @@ async def test_a_list_sent_again_is_kept_once(app_client, mock_db):  # noqa: F81
     good = kv.sign_vouchers(USER_ID, sk, [_entry(mock_db)])
 
     for _ in range(3):
-        resp = await _post(app_client, token, good)
-        assert resp.status_code == 200, resp.text
+        assert await _store(mock_db, sk, good) == 200
 
     assert len(mock_db._storage["key_vouchers"]) == 1
     assert (await _vouchers(app_client, token))["lists"] == [good]
@@ -60,20 +57,17 @@ async def test_a_key_holds_a_bounded_number_of_lists_and_bytes(app_client, mock_
     lists = [kv.sign_vouchers(USER_ID, sk, entries) for entries in ([], [_entry(mock_db)], [_old_object(mock_db, sk)])]
 
     monkeypatch.setattr(server_kv, "MAX_LISTS_PER_KEY", 2, raising=False)
-    assert [(await _post(app_client, token, vl)).status_code for vl in lists[:2]] == [200, 200]
-    resp = await _post(app_client, token, lists[2])
-    assert resp.status_code == 413, resp.text
-    assert resp.json()["code"] == "key_vouchers_full"
+    assert [await _store(mock_db, sk, vl) for vl in lists[:2]] == [200, 200]
+    assert await _store(mock_db, sk, lists[2]) == "key_vouchers_full"
     # A list already kept is not one more.
-    assert (await _post(app_client, token, lists[0])).status_code == 200
+    assert await _store(mock_db, sk, lists[0]) == 200
 
     mock_db._storage["key_vouchers"] = []
     monkeypatch.setattr(server_kv, "MAX_LISTS_PER_KEY", 64, raising=False)
     sizes = [len(json.dumps(kv.canonical_entries(vl["entries"]), separators=(",", ":"))) for vl in lists[1:]]
     monkeypatch.setattr(server_kv, "MAX_BYTES_PER_KEY", sum(sizes) - 1, raising=False)
-    assert (await _post(app_client, token, lists[1])).status_code == 200
-    resp = await _post(app_client, token, lists[2])
-    assert resp.status_code == 413 and resp.json()["code"] == "key_vouchers_full", resp.text
+    assert await _store(mock_db, sk, lists[1]) == 200
+    assert await _store(mock_db, sk, lists[2]) == "key_vouchers_full"
     assert len(mock_db._storage["key_vouchers"]) == 1
 
 
@@ -82,7 +76,7 @@ async def test_the_lists_are_served_in_pages(app_client, mock_db, monkeypatch): 
     sk, token = await _seeded(app_client, mock_db)
     lists = [kv.sign_vouchers(USER_ID, sk, entries) for entries in ([], [_entry(mock_db)], [_old_object(mock_db, sk)])]
     for vl in lists:
-        assert (await _post(app_client, token, vl)).status_code == 200
+        assert await _store(mock_db, sk, vl) == 200
     monkeypatch.setattr(server_kv, "PAGE_BYTES", 1, raising=False)
 
     served, after = [], ""
@@ -132,7 +126,7 @@ async def test_signatures_are_checked_off_the_event_loop_and_before_the_push_loc
     sk, token = await _seeded(app_client, mock_db)
     events = _event_loop_probe(monkeypatch)
 
-    assert (await _post(app_client, token, kv.sign_vouchers(USER_ID, sk, [_entry(mock_db)]))).status_code == 200
+    assert await _store(mock_db, sk, kv.sign_vouchers(USER_ID, sk, [_entry(mock_db)])) == 200
     assert events == ["thread"]
 
     events.clear()

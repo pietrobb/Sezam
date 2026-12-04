@@ -142,7 +142,6 @@ FIELDS: dict[str, Field] = {
     "GET /api/users/{user_id}/key-vouchers .lists": _signed("key_vouchers:vouched"),
     "GET /api/users/{user_id}/key-vouchers .next": Field(
         HINT, _VOUCHER_NEXT, ("vault.sync_vouchers:VoucherMixin._lists_of",)),
-    "POST /api/users/me/key-vouchers .status": Field(UNREAD),
     "GET /api/users/me/signed-objects .objects": Field(
         HINT, "only which ids to look at: a voucher list names an entry (the digest of the whole signed "
         "message, its signer and key, R17-N1) only for a version this device holds (held_signed, or its own "
@@ -404,7 +403,7 @@ _RECOVER_REST = {key: Field(UNREAD, "only encrypted_keypair and user_id of the r
 
 _VOUCHER_FIELDS = (
     "GET /api/users/{user_id}/key-vouchers .signing_pk", "GET /api/users/{user_id}/key-vouchers .lists",
-    "POST /api/users/me/key-vouchers .status", "GET /api/users/me/signed-objects .objects",
+    "GET /api/users/me/signed-objects .objects",
     "GET /api/users/me/signed-objects .more",
 )
 
@@ -582,7 +581,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             UNREAD, "the lists are checked against the signer's pinned current key, not this one"),
         "GET /api/users/{user_id}/key-vouchers .lists": _signed("vouchedEntries", "fetchVouchedEntries"),
         "GET /api/users/{user_id}/key-vouchers .next": Field(HINT, _VOUCHER_NEXT, ("fetchVouchedEntries",)),
-        **_not_called("/api/users/me/key-vouchers and signed-objects (only the desktop rotates identities)",
+        **_not_called("/api/users/me/signed-objects (only the desktop rotates identities)",
                       *_VOUCHER_FIELDS[2:]),
         # ── Shares, audit, AI ──
         "ShareResponse.encrypted_blob": _signed("decryptShareBlob"),
@@ -726,10 +725,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             UNREAD, "the lists are checked against the signer's pinned current key, not this one"),
         "GET /api/users/{user_id}/key-vouchers .lists": _signed("vouchedEntries", "fetchKeyVoucherLists"),
         "GET /api/users/{user_id}/key-vouchers .next": Field(HINT, _VOUCHER_NEXT, ("fetchKeyVoucherLists",)),
-        # Capability review run 482: the phone posts what it holds, as the desktop.
-        "POST /api/users/me/key-vouchers .status": Field(UNREAD),
         **_not_called("/api/users/me/signed-objects (only the desktop rotates identities)",
-                      *_VOUCHER_FIELDS[3:]),
+                      *_VOUCHER_FIELDS[2:]),
         # ── Shares, audit, AI ──
         "ShareResponse.encrypted_blob": _signed("consumeShareLink"),
         "POST /api/share .id": Field(

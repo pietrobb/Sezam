@@ -519,92 +519,6 @@ class SyncService {
   static String? _signerOf(Map<String, dynamic> row) =>
       (row['signer_id'] ?? row['owner_id']) as String?;
 
-  /// [heldVoucherKeys] with the key ring of every signer the rows name, and
-  /// the key this phone pinned for it (what verified the rows it holds, also
-  /// while a rotation of that signer waits to be confirmed here).
-  Future<Set<String>> _heldVoucherKeysOfAll(
-    List<Map<String, dynamic>> rows,
-    String currentUserId,
-    Uint8List signingPk,
-  ) async {
-    final rings = <String, List<Uint8List>>{};
-    for (final signer in {for (final row in rows) _signerOf(row)}) {
-      if (signer == null) continue;
-      final ring = rings[signer] = <Uint8List>[
-        if (signer == currentUserId) signingPk,
-      ];
-      final pinned = await _db.getKnownKey(signer);
-      if (pinned?['signing_pk'] case final Uint8List key) ring.add(key);
-      try {
-        ring.addAll(
-          await resolveAuthorSigningKeys(
-            ownerId: signer,
-            currentUserId: currentUserId,
-            currentUserSigningPk: signingPk,
-            loadKnownKey: _db.getKnownKey,
-            fetchPublicKeys: _fetchPublicKeys,
-            saveKnownKey: _db.upsertKnownKey,
-          ),
-        );
-      } on Exception {
-        continue; // the pinned key only
-      }
-    }
-    return heldVoucherKeys(rows, (signer) => rings[signer] ?? const []);
-  }
-
-  /// R16-M4: the desktop's legacy_post_allowed (sync_vouchers.py), checked
-  /// against tests/vectors/key_voucher_post.json on both.
-  static bool legacyVoucherPostAllowed({
-    required String fingerprint,
-    required String? checked,
-    required bool pendingIdentity,
-    required String ownKey,
-    required String? serverOwnKey,
-    required int heldCount,
-  }) =>
-      checked != fingerprint &&
-      !pendingIdentity &&
-      serverOwnKey == ownKey &&
-      heldCount > 0;
-
-  /// The desktop's legacy_entries: what was held that the account's lists do
-  /// not name, sorted (keyVoucherKey strings).
-  static List<String> legacyVoucherEntries(
-    Set<String> held,
-    Set<String> ownListed,
-  ) {
-    List<Object> parts(String key) {
-      final [id, version, hash] = key.split(':');
-      return [id, int.parse(version), hash];
-    }
-
-    return held.difference(ownListed).toList()..sort((a, b) {
-      final (x, y) = (parts(a), parts(b));
-      final byId = (x[0] as String).compareTo(y[0] as String);
-      if (byId != 0) return byId;
-      final byVersion = (x[1] as int).compareTo(y[1] as int);
-      return byVersion != 0
-          ? byVersion
-          : (x[2] as String).compareTo(y[2] as String);
-    });
-  }
-
-  /// Every retired key this pull's signers' rings named (the desktop's
-  /// RETIRED_SEEN_META): a new one moves the fingerprint, so the next pull
-  /// posts again.
-  Future<void> _rememberRetiredKeysSeen(
-    Map<String, List<Uint8List>> authorKeys,
-  ) async {
-    final stored = await _db.getSetting(keyVouchersRetiredSeenSetting);
-    final seen = <String>{
-      if (stored != null) ...(jsonDecode(stored) as List).cast<String>(),
-      for (final keys in authorKeys.values)
-        for (final key in keys.skip(1)) bytesToHex(key),
-    }.toList()..sort();
-    await _db.setSetting(keyVouchersRetiredSeenSetting, jsonEncode(seen));
-  }
-
   /// The voucher lists of [userId]'s current key (goal #443); a server from
   /// before them has none, which vouches for nothing.
   /// R17-N10: the server pages them; `next` is '' after the last page (at
@@ -634,115 +548,6 @@ class SyncService {
   }
 
   static const keyVoucherMaxPages = 64;
-
-  /// The keys of this account and its team the phone last posted its list
-  /// under, and every retired key it has seen (as the desktop's
-  /// LEGACY_CHECKED_META / RETIRED_SEEN_META).
-  static const keyVouchersCheckedSetting = 'key_vouchers_checked';
-  static const keyVouchersRetiredSeenSetting = 'key_vouchers_retired_seen';
-  static const _vouchersPerList = 20000;
-
-  /// Capability review run 482 (the desktop's _post_legacy_vouchers): a
-  /// rotation from before #443 has no list and its account may never sync
-  /// again. So the phone posts a list of the versions it holds (it verified
-  /// them) that its account's lists do not name yet, signed by its key, on
-  /// its first pull with #443 and after it sees an identity rotation in the
-  /// team: a member with only a phone vouches for its new phones and web
-  /// sessions, an admin for every member.
-  ///
-  /// R16-M4: with the desktop's checks (legacyVoucherPostAllowed, the shared
-  /// tests/vectors/key_voucher_post.json): run before the pull's objects are
-  /// verified, so the list names only what the phone held before this pull (a
-  /// new phone names nothing a server withholding the team log served it),
-  /// and only while the phone's key is its account's current one.
-  Future<void> _postHeldVouchers(
-    String userId,
-    Uint8List signingPk,
-    TeamState? team,
-  ) async {
-    final secret = _vault.signingSecretKey;
-    if (secret == null) return;
-    final stored = await _db.getSetting(keyVouchersRetiredSeenSetting);
-    final seen = <String>[
-      if (stored != null) ...(jsonDecode(stored) as List).cast<String>(),
-    ]..sort();
-    final members = [
-      for (final MapEntry(key: id, value: member)
-          in team?.members.entries ?? <MapEntry<String, TeamMember>>[])
-        '$id:${member.signingPk}',
-    ]..sort();
-    final fingerprint = _crypto.sha256Hex(
-      utf8.encode([bytesToHex(signingPk), ...members, ...seen].join('\n')),
-    );
-    final checked = await _db.getSetting(keyVouchersCheckedSetting);
-    if (checked == fingerprint) return;
-    final held = await _heldVoucherKeysOfAll(
-      await _db.getAllObjects(),
-      userId,
-      signingPk,
-    );
-    final serverOwn = held.isEmpty
-        ? null
-        : (await _fetchPublicKeys(userId))['signing_pk'];
-    if (!legacyVoucherPostAllowed(
-      fingerprint: fingerprint,
-      checked: checked,
-      pendingIdentity: false, // the phone makes no identity rotation
-      ownKey: bytesToHex(signingPk),
-      serverOwnKey: serverOwn is String ? serverOwn.toLowerCase() : null,
-      heldCount: held.length,
-    )) {
-      return;
-    }
-    final own = vouchedEntries(
-      userId,
-      signingPk,
-      await fetchKeyVoucherLists(userId),
-    );
-    final entries = <List<Object>>[];
-    for (final key in legacyVoucherEntries(held, own)) {
-      final [id, version, payloadHash] = key.split(':');
-      final entry = <Object>[id, int.parse(version), payloadHash];
-      try {
-        canonicalKeyVoucherEntries([entry]);
-      } on FormatException {
-        continue; // a row of this phone only (no server id)
-      }
-      entries.add(entry);
-    }
-    final items = canonicalKeyVoucherEntries(entries);
-    for (var start = 0; start < items.length; start += _vouchersPerList) {
-      final end = start + _vouchersPerList < items.length
-          ? start + _vouchersPerList
-          : items.length;
-      final chunk = [
-        for (final (id, version, payloadHash) in items.sublist(start, end))
-          [id, version, payloadHash],
-      ];
-      final signature = _crypto.signChallenge(
-        keyVoucherMessage(userId, signingPk, chunk),
-        secret,
-      );
-      final response = await _http.post(
-        Uri.parse('$_serverUrl/api/users/me/key-vouchers'),
-        headers: _authHeaders(),
-        body: jsonEncode({
-          'signing_pk': bytesToHex(signingPk),
-          'entries': chunk,
-          'signature': bytesToHex(signature),
-        }),
-      );
-      if (response.statusCode == 404) return; // a server from before #443
-      // R17-N10: the key holds as many lists as the server keeps; what this
-      // phone holds it vouches for itself.
-      if (response.statusCode == 413 &&
-          _errorCode(response) == 'key_vouchers_full') {
-        return;
-      }
-      _checkResponse(response, 'postKeyVouchers');
-    }
-    await _db.setSetting(keyVouchersCheckedSetting, fingerprint);
-  }
 
   Future<Map<String, dynamic>> _fetchPublicKeys(String userId) async {
     final response = await _http.get(
@@ -2132,14 +1937,6 @@ class SyncService {
     // The log this pull brings decides which keys it retired (capability run
     // 294), as on the desktop: a fresh phone holds no log of its own yet.
     final teamLog = await _syncTeamLog(teamLogHead, checkpoint);
-    // R16-M4: as the desktop, before this pull's objects are verified: the
-    // list names only what the phone held before it.
-    try {
-      await _postHeldVouchers(currentUserId, signingPk, teamLog?.team);
-    } on Exception {
-      // The next pull posts again (the fingerprint is kept only once every
-      // list went).
-    }
     final authorKeys = <String, List<Uint8List>>{};
     final vouchedBySigner = <String, Set<String>>{};
     final listsByPoster = <String, Set<String>>{};
@@ -2758,8 +2555,6 @@ class SyncService {
         // The item stays queued; the push reports it.
       }
     }
-    await _rememberRetiredKeysSeen(authorKeys);
-
     if (equivocations.isNotEmpty) {
       debugPrint(equivocationWarning(equivocations));
     }

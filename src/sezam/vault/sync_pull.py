@@ -303,7 +303,6 @@ class PullMixin:
         self._tofu_warnings = []
         self._signing_key_rings.clear()
         self._reset_vouchers()
-        self._post_legacy_vouchers()
 
         pulled = 0
         skipped = 0

@@ -288,7 +288,6 @@ class ResyncMixin:
         # shorter or other one over (TeamLogMismatch).
         self._sync_team_log(resp.get("team_log_head"))
         self.require_trusted_team_log()
-        self._post_legacy_vouchers()
 
         allowed_types = {"node", "entry", "dek", "envelope", "dek_archive", "audit"}
         # #513 capability run 792: as in a pull, what a key the local log

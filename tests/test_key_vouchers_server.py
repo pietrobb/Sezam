@@ -15,7 +15,9 @@ import pytest
 from nacl.signing import SigningKey
 
 from sezam import key_vouchers as kv
+from server.app import key_vouchers as server_kv
 from server.app.auth import key_rotation_message
+from server.app.errors import ApiError
 from tests.test_review2_rotation_server import (
     DEK_ID,
     USER_ID,
@@ -26,6 +28,7 @@ from tests.test_review2_rotation_server import (
     _user,
 )
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
+    MockCursor,
     _create_admin_user,
     _create_jwt,
     _create_regular_user,
@@ -97,6 +100,18 @@ async def _identity_rotation(app_client, mock_db, sk, new_sk, vouchers) -> dict:
     }
 
 
+async def _store(mock_db, sk, voucher_list) -> int | str:  # noqa: F811
+    """Keep a list as an identity rotation does (no route takes one alone,
+    R11 part 3): 200, or the code the server refuses it with."""
+    pk = bytes(sk.verify_key)
+    try:
+        (checked,) = await server_kv.checked(USER_ID, pk, [voucher_list])
+        await server_kv.store(MockCursor(mock_db._storage), USER_ID, pk, checked, 0)
+    except ApiError as exc:
+        return exc.code
+    return 200
+
+
 async def _vouchers(app_client, token) -> dict:
     resp = await app_client.get(f"/api/users/{USER_ID}/key-vouchers", headers=_auth(token))
     assert resp.status_code == 200, resp.text
@@ -128,13 +143,12 @@ async def test_only_a_list_signed_by_the_current_key_is_kept(app_client, mock_db
         kv.sign_vouchers("ADMIN000000000000000000002", sk, [_entry(mock_db)]),  # another account
         {**good, "entries": [_entry(mock_db), [DEK_ID, 9, "00" * 32]]},  # changed after signing
     ):
-        resp = await app_client.post("/api/users/me/key-vouchers", json=bad, headers=_auth(token))
-        assert resp.status_code == 400, resp.text
-        assert resp.json()["code"] == "invalid_key_vouchers"
+        with pytest.raises(ApiError) as refused:
+            server_kv.check(USER_ID, bytes(sk.verify_key), bad)
+        assert (refused.value.status_code, refused.value.code) == (400, "invalid_key_vouchers")
     assert mock_db._storage["key_vouchers"] == []
 
-    resp = await app_client.post("/api/users/me/key-vouchers", json=good, headers=_auth(token))
-    assert resp.status_code == 200, resp.text
+    assert await _store(mock_db, sk, good) == 200
     served = await _vouchers(app_client, token)
     assert served == {"signing_pk": bytes(sk.verify_key).hex(), "lists": [good], "next": ""}
     assert kv.vouched(USER_ID, bytes(sk.verify_key), served["lists"]) == {tuple(_entry(mock_db))}
@@ -144,7 +158,7 @@ async def test_only_a_list_signed_by_the_current_key_is_kept(app_client, mock_db
 async def test_identity_rotation_stores_lists_of_the_new_key_and_serves_only_those(app_client, mock_db):
     sk, token = await _seeded(app_client, mock_db)
     before = kv.sign_vouchers(USER_ID, sk, [_entry(mock_db)])
-    assert (await app_client.post("/api/users/me/key-vouchers", json=before, headers=_auth(token))).status_code == 200
+    assert await _store(mock_db, sk, before) == 200
     new_sk = SigningKey.generate()
     old_entry = _old_object(mock_db, sk)
 
@@ -180,9 +194,6 @@ async def test_identity_rotation_stores_lists_of_the_new_key_and_serves_only_tho
     new_token = resp.json()["token"]
     served = await _vouchers(app_client, new_token)
     assert served == {"signing_pk": bytes(new_sk.verify_key).hex(), "lists": [after], "next": ""}
-    # The old key may no longer add lists.
-    resp = await app_client.post("/api/users/me/key-vouchers", json=before, headers=_auth(new_token))
-    assert resp.status_code == 400
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,7 @@ INV-9, S3, docs/CORE_UNIFICATION.md); the named checks gather inputs and act on 
 answer. `tests/test_core_ratchet.py` fails when a core rule is written again outside
 a thin wrapper on the desktop, the server, the page or the phone.
 
-Server: 57 routes, 36 of them change something.
+Server: 56 routes, 35 of them change something.
 
 ## Server routes
 
@@ -40,7 +40,6 @@ Server: 57 routes, 36 of them change something.
 | `POST /api/users/{user_id}/allow-key-reset` | lets the account replace its key material once without the password | the team admin (authority:team_admin: the team log; users.is_admin only without a log), never for itself | `dependencies:require_admin` | test_key_material_needs_password.py |
 | `GET /api/users/{user_id}/keys` | — | a signed-in account, or any retired key's session | `dependencies:get_team_log_reader` | test_server_spec.py |
 | `GET /api/users/{user_id}/key-vouchers` | — (only the lists of the account's current key; clients check each signature) | a signed-in account, or any retired key's session | `dependencies:get_team_log_reader` | test_key_vouchers_server.py |
-| `POST /api/users/me/key-vouchers` | adds a key voucher list (key_vouchers) | a signed-in account, or a retired key's session that proved the log's current key; the list must be signed by the account's current key | `dependencies:get_rotation_user`<br>`key_vouchers:store` | test_key_vouchers_server.py |
 | `GET /api/users/me/signed-objects` | — (the caller's own signatures only, without payloads) | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_key_vouchers_server.py |
 | `PATCH /api/users/{user_id}/approve` | activates a pending account (status) | the team admin (authority:team_admin: the team log; users.is_admin only without a log) | `dependencies:require_admin` | test_server_spec.py |
 | `PATCH /api/users/{user_id}/rotate-keys` | — (disabled: always refuses) | a signed-in account (full session) | `dependencies:require_full_jwt` | test_identity_rotation.py |

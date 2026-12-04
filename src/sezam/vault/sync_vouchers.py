@@ -12,17 +12,8 @@ of the signer's account, of this device's own account, or of a current admin
 of the verified team log, or held by this device itself. The identity rotation
 of this device carries the lists, signed by the new key, of every live object
 the old key signed (and of those the old key's lists named); the server
-refuses a rotation that leaves one out.
-
-A rotation from before #443 has no list, and its account may never sync again
-(an inactive member, web only, not updated). So every desktop and phone posts a
-list of the versions it holds (it verified them) on its first sync with #443
-and after each identity rotation in the team, signed by its account's key: the
-account's other and new devices take them over a full resync, and an admin's
-list vouches for every member (capability review runs 480, 482). The web
-holds nothing between sessions and posts nothing. A member who never held
-such an object gets it once the signer, an admin or a desktop or phone of
-their own account that holds it has synced; until then the pull says so.
+refuses a rotation that leaves one out. Lists come only with a rotation
+(R11 part 3: the lists devices posted for rotations from before #443 are gone).
 """
 
 from __future__ import annotations
@@ -36,44 +27,13 @@ from nacl.signing import VerifyKey
 
 from .. import key_vouchers, teamlog
 from .personal_root import dek_parent_ref, personal_root_ids
-from .sync_common import (
-    DETACHED_DEKS_META, KEY_VOUCHERS_FULL, keep_own_identity_archives, server_error,
-)
+from .sync_common import DETACHED_DEKS_META, keep_own_identity_archives
 
 logger = logging.getLogger(__name__)
 
 # Entries per list: a list of ~110 bytes per entry stays well under the
 # server's 16 MiB body limit, with the rotation's batch beside it.
 VOUCHERS_PER_LIST = 20_000
-# The keys of this account and its team this device last posted the list of
-# the versions it holds under (_post_legacy_vouchers).
-LEGACY_CHECKED_META = "key_vouchers_checked"
-# Every retired key of any account this device has seen.
-RETIRED_SEEN_META = "key_vouchers_retired_seen"
-
-
-def legacy_post_allowed(
-    *, fingerprint: str, checked: Optional[str], pending_identity: bool,
-    own_key: str, server_own_key: Optional[str], held_count: int,
-) -> bool:
-    """Whether a device posts its held versions now (R16-M4: the desktop's
-    and the phone's rule, tests/vectors/key_voucher_post.json).
-
-    Not again under keys it already posted under; not during its own identity
-    rotation; not when the server's current key of its account is not its
-    own (rotated elsewhere: its list would not count); not before it holds
-    anything. ``held_count`` is what it held before this pull: a version a
-    pull brings is not named by that pull (a server withholding the team log
-    serves a new device what it likes)."""
-    return (
-        checked != fingerprint and not pending_identity
-        and server_own_key == own_key and held_count > 0
-    )
-
-
-def legacy_entries(held, own_listed) -> list:
-    """What the device's list names: what it held that its account's lists do not."""
-    return sorted(set(held) - set(own_listed))
 
 
 def _local_key(obj: dict) -> tuple:
@@ -146,10 +106,6 @@ class VoucherMixin:
             keep_own_identity_archives(self._db, archives)
         self._voucher_keys[user_id] = bytes.fromhex(response["signing_pk"])
         self._vouched_cache.clear()
-        seen = set(self._db.get_meta_json(RETIRED_SEEN_META) or [])
-        if not {pk.hex() for pk in retired} <= seen:
-            # The next sync posts this device's list (_post_legacy_vouchers).
-            self._db.set_meta_json(RETIRED_SEEN_META, sorted(seen | {pk.hex() for pk in retired}))
 
     def _is_retired(self, user_id: str, signing_pk: bytes) -> bool:
         return bytes(signing_pk) in self._retired_keys.get(user_id, frozenset())
@@ -355,51 +311,3 @@ class VoucherMixin:
             )
             for obj_id, version, payload, parent, is_deleted in self._local_objects()
         }
-
-    def _voucher_fingerprint(self) -> str:
-        """This account's key, every member's key in the verified team log and
-        every retired key this device has seen: a rotation anywhere changes it."""
-        state = self.team_state()
-        keys = sorted(f"{uid}:{m.signing_pk}" for uid, m in state.members.items()) if state else []
-        keys += self._db.get_meta_json(RETIRED_SEEN_META) or []
-        # The list format is part of it: a v1 list (payload hashes) counts for nothing.
-        keys.append(key_vouchers.DOMAIN.hex())
-        return hashlib.sha256("\n".join([self._keypair.signing_pk.hex(), *keys]).encode()).hexdigest()
-
-    def _post_legacy_vouchers(self) -> None:
-        """A list of the versions this device holds that its account's lists do
-        not name yet, signed by its current key: posted on the first sync with
-        #443 and after it sees an identity rotation in the team, for rotations whose
-        accounts never sync again. Neither retired_seq nor commit_seq is read."""
-        fingerprint = self._voucher_fingerprint()
-        checked = self._db.get_meta(LEGACY_CHECKED_META)
-        own_key = bytes(self._keypair.signing_pk)
-        pending = self._pending_identity() is not None
-        if checked == fingerprint or pending:
-            return
-        self._get_signing_pks(self._user_id)
-        held = self._held()
-        server_own = self._voucher_keys.get(self._user_id)
-        if not legacy_post_allowed(
-            fingerprint=fingerprint, checked=checked, pending_identity=pending,
-            own_key=own_key.hex(), server_own_key=server_own.hex() if server_own else None,
-            held_count=len(held),
-        ):
-            return  # a new device: what it would vouch for, it has not seen yet
-        try:
-            new = legacy_entries(held, self._lists_of(self._user_id, own_key))
-            for voucher_list in self._signed_lists(new):
-                self._request("POST", "/api/users/me/key-vouchers", voucher_list, auth=True)
-        except RuntimeError as exc:
-            if server_error(exc, 413, KEY_VOUCHERS_FULL):
-                # R17-N10: the key holds as many lists as the server keeps; what
-                # this device holds it vouches for itself (_held).
-                logger.warning("Key vouchers not posted: %s", exc)
-                return
-            if not server_error(exc, 404):
-                raise
-            logger.warning("Key vouchers not posted: a server from before #443")
-            return
-        self._db.set_meta(LEGACY_CHECKED_META, fingerprint)
-        self._lists_cache.pop((self._user_id, own_key), None)
-        self._vouched_cache.clear()
