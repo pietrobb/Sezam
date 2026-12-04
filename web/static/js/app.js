@@ -3401,18 +3401,12 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     await verifyAuditGraph(candidateSyncObjects, _sodium, voucherTeam ? teamLog : null);
     const stateHash = await computeWebStateHash(candidateSyncObjects, _sodium);
     const liveStateHash = await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium);
-    // R17-N1: a checkpoint from before state_v 2 is compared by its formula.
-    const legacy = state.syncCheckpoint && state.syncCheckpoint.state_v !== 2 ? {
-        stateHash: await computeWebStateHash(candidateSyncObjects, _sodium, true),
-        liveStateHash: await computeWebStateHash(liveSyncObjects(candidateSyncObjects), _sodium, true),
-    } : null;
     const pulledSeqs = {
         responseSeq,
         headSeq: Number(data.head_commit_seq),
         gcFloor: Number(data.gc_floor_seq),
         stateHash,
         liveStateHash,
-        legacy,
         // Capability run 465: objects held back for a signer whose keys did
         // not come make this state differ from the server's without the
         // server changing anything; a lower seq is still a rollback.
@@ -8144,9 +8138,11 @@ function liveSyncObjects(syncObjects) {
  */
 function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     if (!checkpoint) return;
-    const { responseSeq } = pulled;
-    const { stateHash, liveStateHash } = checkpoint.state_v === 2 || !pulled.legacy
-        ? pulled : pulled.legacy;
+    const { responseSeq, stateHash, liveStateHash } = pulled;
+    if (checkpoint.state_v !== 2) {
+        // R11 part 3: no formula from before R17-N1.
+        throw new Error('This browser\'s sync checkpoint is from an older Sezam. Clear the site data and sign in again.');
+    }
     const verdict = globalThis.SezamSyncCore.call('check_state', {
         stored: {
             seq: checkpoint.last_sync_seq,
@@ -9545,11 +9541,10 @@ function writesNotToSeal(syncObjects, ownUserId) {
 /**
  * W3: state_hash for rollback protection: the core's formula
  * (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g). R17-N1:
- * the signed parent and deleted flag count. ``legacy``: the formula of a
- * checkpoint without state_v. Covers every raw sync object, including
- * tombstones and non-content objects.
+ * the signed parent and deleted flag count. Covers every raw sync object,
+ * including tombstones and non-content objects.
  */
-async function computeWebStateHash(syncObjects, _sodium, legacy = false) {
+async function computeWebStateHash(syncObjects, _sodium) {
     const objects = Object.values(syncObjects).map((obj) => ({
         id: String(obj.id || ''),
         version: Number(obj.version),
@@ -9557,7 +9552,7 @@ async function computeWebStateHash(syncObjects, _sodium, legacy = false) {
         parent_ref: obj.parent_ref == null ? null : String(obj.parent_ref),
         is_deleted: Boolean(obj.is_deleted),
     }));
-    return globalThis.SezamSyncCore.call('state_hash', { objects, legacy });
+    return globalThis.SezamSyncCore.call('state_hash', { objects });
 }
 
 // The successor key's certificate over an archived key: the core's message

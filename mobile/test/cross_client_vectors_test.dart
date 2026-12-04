@@ -110,23 +110,6 @@ void main() {
     expect(crypto.isEncryptedEnvelope(envelope), isTrue);
   });
 
-  test('state_hash matches the shared vector in any input order', () {
-    final v = vectors['state_hash'] as Map<String, dynamic>;
-    final objects = [
-      for (final o in (v['objects'] as List).cast<Map<String, dynamic>>())
-        <String, dynamic>{
-          'id': o['id'] as String,
-          'version': o['version'] as int,
-          'payload': Uint8List.fromList(base64Decode(o['payload'] as String)),
-        },
-    ];
-    expect(computeStateHash(objects, crypto, legacy: true), v['state_hash']);
-    expect(
-      computeStateHash(objects.reversed, crypto, legacy: true),
-      v['state_hash'],
-    );
-  });
-
   test('R17-N1: the state hash covers the parent and the deleted flag', () {
     final v = vectors['state_hash_v2'] as Map<String, dynamic>;
     final objects = [

@@ -120,13 +120,6 @@ fn served(objects: &Value) -> Vec<Value> {
 #[test]
 fn state_hash() {
     let cc = vectors("cross_client.json");
-    let legacy = served(&cc["state_hash"]["objects"]);
-    let mut reversed = legacy.clone();
-    reversed.reverse();
-    for objects in [&legacy, &reversed] {
-        let out = call("state_hash", &json!({"objects": objects, "legacy": true}));
-        assert_eq!(out["ok"], cc["state_hash"]["state_hash"]);
-    }
     let v2 = &cc["state_hash_v2"];
     let mut signed = served(&v2["objects"]);
     signed.reverse();
@@ -154,11 +147,6 @@ fn state_hash() {
     for case in cases {
         let out = call("state_hash", &json!({"objects": case["objects"]}));
         assert_eq!(out["ok"], case["state_hash"], "{case}");
-        let out = call(
-            "state_hash",
-            &json!({"objects": case["objects"], "legacy": true}),
-        );
-        assert_eq!(out["ok"], case["legacy"], "{case}");
     }
     for case in f["state_hash_refused"].as_array().unwrap() {
         assert!(call("state_hash", case).get("error").is_some(), "{case}");

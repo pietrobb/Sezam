@@ -242,9 +242,9 @@ State hash (U6g, `core/src/formats.rs state_hash`): vzorec v2 aj legacy
 (prefix `sezam-state-v2`, element 95/62 B, triedenie, SHA-256 rodiča, prázdny
 rodič = 32 nulových bajtov). Platforma posiela `payload_hash` (SHA-256 svojich
 bajtov payloadu, ako pri voucheroch), id, verziu, `parent_ref` a `is_deleted`
-(bool; vo v2 povinné). Desktop (`sync_common.compute_state_hash`,
-`legacy_state_hash`), web (`computeWebStateHash`) a mobil (`computeStateHash`)
-sú tenké obaly. Oprava: mobil verziu nad u32 ticho orezal (`setUint32`), takže
+(bool, povinné; vzorec bez nich je od R11 časti 3 preč). Desktop
+(`sync_common.compute_state_hash`), web (`computeWebStateHash`) a mobil
+(`computeStateHash`) sú tenké obaly. Oprava: mobil verziu nad u32 ticho orezal (`setUint32`), takže
 verzia 2**32 dala hash verzie 0; jadro ju odmietne ako desktop. Zjednotené: web
 pripúšťal len id presne 26 bajtov, teraz ako desktop a mobil kratšie doplnené
 NUL. Vektory: `cross_client.json` (`state_hash`, `state_hash_v2`) na všetkých

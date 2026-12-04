@@ -170,21 +170,19 @@ Set<String> collectedRows(List<Map<String, dynamic>> rows, Set<String> served) {
 String verifiedOwnerId(PullObject obj) =>
     obj.objectType == 'dek' ? obj.signatureUserId : obj.ownerId;
 
-/// The formula of a checkpoint's state_hash ('state_v'; none: [legacy]).
+/// The formula of a checkpoint's state_hash ('state_v'; R11 part 3: the only one).
 const stateHashVersion = 2;
 
 /// Spec 8.3 state_hash over raw sync objects ({id, version, payload,
 /// parent_ref, is_deleted}): the core's formula (core/src/formats.rs
 /// state_hash, docs/CORE_UNIFICATION.md U6g). R17-N1: the signed parent and
-/// deleted flag count. [legacy]: a checkpoint without state_v.
+/// deleted flag count.
 String computeStateHash(
   Iterable<Map<String, dynamic>> objects,
-  CryptoService crypto, {
-  bool legacy = false,
-}) {
+  CryptoService crypto,
+) {
   bool deleted(Object? d) => d == true || (d is int && d != 0);
   return syncCore('state_hash', {
-        'legacy': legacy,
         'objects': [
           for (final object in objects)
             {
@@ -1107,8 +1105,6 @@ class SyncService {
     Object? teamLog,
     Uint8List? kek,
     String? userId,
-    // R17-N1: the formula [stateHash] was made with (null: legacy).
-    int? stateV = stateHashVersion,
   }) {
     kek ??= _vault.currentKek;
     if (kek == null) throw StateError('Vault must be unlocked');
@@ -1117,7 +1113,7 @@ class SyncService {
         jsonEncode({
           'last_sync_seq': seq,
           'state_hash': stateHash,
-          'state_v': ?stateV,
+          'state_v': stateHashVersion,
           'timestamp': DateTime.now().millisecondsSinceEpoch,
           'commit_token': ?commitToken,
           if (commitTokenSeq != null && commitTokenSeq != seq)
@@ -1476,7 +1472,6 @@ class SyncService {
   Future<String> _computeStateHash({
     List<Map<String, dynamic>> replacements = const [],
     bool replaceAll = false,
-    bool legacy = false,
     Set<String> dropped = const {},
   }) async {
     final objects = <String, Map<String, dynamic>>{};
@@ -1506,7 +1501,7 @@ class SyncService {
       objects[replacement['id'] as String] = replacement;
     }
     dropped.forEach(objects.remove);
-    return computeStateHash(objects.values, _crypto, legacy: legacy);
+    return computeStateHash(objects.values, _crypto);
   }
 
   /// The keypair this phone stores is the one the server holds now
@@ -2392,6 +2387,13 @@ class SyncService {
       dropped: collected,
     );
     if (checkpoint != null && !fullResync) {
+      if (checkpoint['state_v'] != stateHashVersion) {
+        // R11 part 3: no formula from before R17-N1.
+        throw const SyncIntegrityException(
+          "This phone's sync checkpoint is from an older Sezam. Remove the "
+          'vault from this phone and connect it again.',
+        );
+      }
       final previousSeq = checkpoint['last_sync_seq'] as int;
       final previousHash = checkpoint['state_hash'] as String;
       // Applying only writes the log now allows (served before) changes the
@@ -2405,14 +2407,7 @@ class SyncService {
                 'stored': {'seq': previousSeq, 'state_hash': previousHash},
                 'candidate': {
                   'max_commit_seq': maxSeq,
-                  // R17-N1: a checkpoint from before is compared by its
-                  // own formula.
-                  'state_hash': checkpoint['state_v'] == stateHashVersion
-                      ? candidateStateHash
-                      : await _computeStateHash(
-                          replacements: stateReplacements,
-                          legacy: true,
-                        ),
+                  'state_hash': candidateStateHash,
                   'served': servedNow || revivedIds.isEmpty,
                 },
               })
@@ -3042,7 +3037,6 @@ class SyncService {
               checkpoint['state_hash'] as String,
               commitToken: checkpoint['commit_token'] as String?,
               commitTokenSeq: _commitTokenSeq(checkpoint),
-              stateV: checkpoint['state_v'] as int?,
             ),
       dropWrites: dropped,
       resyncSetting: forgottenLogResyncSetting,

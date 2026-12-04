@@ -2,10 +2,9 @@
 deleted flag, not only (id, version, payload).
 
 A server that serves a held version again with another parent or as deleted,
-at the same commit_seq, gave a state the checkpoint took as unchanged. The
-checkpoint of a vault from before (no ``state_v``) is still compared, by the
-formula it was made with, so an upgrade neither fails its first pull nor skips
-the comparison.
+at the same commit_seq, gave a state the checkpoint took as unchanged. A
+checkpoint from before (no ``state_v``) is refused (R11 part 3: no backward
+compatibility).
 """
 
 from __future__ import annotations
@@ -100,18 +99,21 @@ def _checkpoint(client, monkeypatch, checkpoint):
     monkeypatch.setattr(client, "_load_sync_checkpoint", lambda: checkpoint)
 
 
-def test_a_checkpoint_from_before_compares_by_its_own_formula(vault, monkeypatch):
-    """An upgraded vault's first pull at an unchanged seq: the same state
-    passes, a changed one is still a mismatch."""
-    db, client, ids = vault
-    from sezam.vault.sync_common import legacy_state_hash
-
-    legacy = legacy_state_hash(client._local_objects())
-    _checkpoint(client, monkeypatch, {"last_sync_seq": 5, "state_hash": legacy})
-    client._check_rollback(5, client._compute_state_hash())
-    db.execute("UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"other", ids["entry"]))
-    with pytest.raises(SyncRollbackWarning, match="mismatch"):
+def test_a_checkpoint_from_before_is_refused(vault, monkeypatch):
+    """R11 part 3: a checkpoint without ``state_v`` (older Sezam) is not
+    compared by an old formula; the vault is made anew."""
+    _db, client, _ids = vault
+    _checkpoint(client, monkeypatch, {"last_sync_seq": 5, "state_hash": "00" * 32})
+    with pytest.raises(RuntimeError, match="older Sezam"):
         client._check_rollback(5, client._compute_state_hash())
+
+
+def test_the_core_has_one_state_hash_formula():
+    from sezam.vault import sync_common, sync_core
+
+    assert not hasattr(sync_common, "legacy_state_hash")
+    with pytest.raises(ValueError, match="legacy"):
+        sync_core.call("state_hash", legacy=True, objects=[])
 
 
 def test_a_new_checkpoint_names_its_formula_and_catches_a_move(vault, monkeypatch):

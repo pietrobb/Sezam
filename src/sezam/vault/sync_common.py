@@ -391,25 +391,16 @@ def own_identity_archives(db) -> list[dict]:
 STATE_HASH_VERSION = 2
 
 
-def _state_hash(objects, legacy: bool) -> str:
-    return sync_core.call("state_hash", legacy=legacy, objects=[
-        {"id": object_id, "version": version, "payload_hash": hashlib.sha256(payload).hexdigest(),
-         "parent_ref": signed[0] if signed else None, "is_deleted": bool(signed[1]) if signed else False}
-        for object_id, version, payload, *signed in objects
-    ])
-
-
 def compute_state_hash(objects) -> str:
     """Spec 8.3 state_hash over (object_id, version, payload, parent_ref,
     is_deleted) of every sync object: the core's formula
     (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g).
     R17-N1: the parent and the deleted flag are signed and count."""
-    return _state_hash(objects, False)
-
-
-def legacy_state_hash(objects) -> str:
-    """The state_hash of a checkpoint without "state_v" (before R17-N1)."""
-    return _state_hash(objects, True)
+    return sync_core.call("state_hash", objects=[
+        {"id": object_id, "version": version, "payload_hash": hashlib.sha256(payload).hexdigest(),
+         "parent_ref": signed[0] if signed else None, "is_deleted": bool(signed[1]) if signed else False}
+        for object_id, version, payload, *signed in objects
+    ])
 
 
 def equivocation_warning(ids: list[str]) -> str:

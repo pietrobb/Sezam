@@ -2624,7 +2624,7 @@ class TestMobileRollbackCheckpoint:
         )[0]
         assert "_db.getAllObjects()" in state_hash
         assert "replacements" in state_hash
-        assert "return computeStateHash(objects.values, _crypto, legacy: legacy);" in state_hash
+        assert "return computeStateHash(objects.values, _crypto);" in state_hash
         # The hashing itself is pinned byte for byte by the state_hash vector
         # (mobile/test/cross_client_vectors_test.dart).
         hashing = src.split("String computeStateHash(", 1)[1].split("\nclass ", 1)[0]

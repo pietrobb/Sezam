@@ -1,5 +1,5 @@
 {
- "about": "Formats without secrets in the core (docs/CORE_UNIFICATION.md U6): normalize_username and split_for_push answers of the desktop's sezam.usernames / sync_limits before they moved (Unicode 14.0.0). split_for_push takes the bytes each object takes in the request. aad and padded_size: cross_client.json and padding.json. state_hash: the desktop's compute_state_hash / legacy_state_hash answers before they moved, inputs with SHA-256 of the payload.",
+ "about": "Formats without secrets in the core (docs/CORE_UNIFICATION.md U6): normalize_username and split_for_push answers of the desktop's sezam.usernames / sync_limits before they moved (Unicode 14.0.0). split_for_push takes the bytes each object takes in the request. aad and padded_size: cross_client.json and padding.json. state_hash: the desktop's compute_state_hash answers before they moved, inputs with SHA-256 of the payload.",
  "normalize_username": [
   [
    "alice",
@@ -5528,8 +5528,7 @@
  "state_hash": [
   {
    "objects": [],
-   "state_hash": "de14f705eb5f83fd8f1bcc47cb797b55f9092653242c480830aecd305224133f",
-   "legacy": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   "state_hash": "de14f705eb5f83fd8f1bcc47cb797b55f9092653242c480830aecd305224133f"
   },
   {
    "objects": [
@@ -5541,8 +5540,7 @@
      "is_deleted": true
     }
    ],
-   "state_hash": "c9dc3c3c2193612bec7bab60ffd96db6470dce084ef0a1c4b2b2360b0efdcbc4",
-   "legacy": "b49aae28182f9e59e5742243fb653e75269cc6a842c59ff4a395d1b67caaf811"
+   "state_hash": "c9dc3c3c2193612bec7bab60ffd96db6470dce084ef0a1c4b2b2360b0efdcbc4"
   },
   {
    "objects": [
@@ -5561,8 +5559,7 @@
      "is_deleted": true
     }
    ],
-   "state_hash": "1ee64bbbc42cb31a91592e8d3a01aca9a1131fe797c08d02804b5fb8055864a7",
-   "legacy": "ecc1f6575b8e0977be429d867b0cfc49ebe8d2ea9a8fe757887234282457c222"
+   "state_hash": "1ee64bbbc42cb31a91592e8d3a01aca9a1131fe797c08d02804b5fb8055864a7"
   },
   {
    "objects": [
@@ -5602,8 +5599,7 @@
      "is_deleted": false
     }
    ],
-   "state_hash": "fc37edca7858f28a1b43004b8676aa8fbe421e62b08f32565ddb110f9ae34491",
-   "legacy": "d502ec0869dee0abfdbc3acf791c6520687b4302ed75b02a12fa71b7647f08f9"
+   "state_hash": "fc37edca7858f28a1b43004b8676aa8fbe421e62b08f32565ddb110f9ae34491"
   },
   {
    "objects": [
@@ -5727,8 +5723,7 @@
      "is_deleted": false
     }
    ],
-   "state_hash": "c23d5830362c29f38f9a90fe66abf73cc1aa90c8102ca798f00f3a8bef824961",
-   "legacy": "3a47436c5e9e39b9301f7938ac6e606a2db5acc9ef545034dbbaf1e5d1c33f0d"
+   "state_hash": "c23d5830362c29f38f9a90fe66abf73cc1aa90c8102ca798f00f3a8bef824961"
   }
  ],
  "state_hash_refused": [
@@ -5862,6 +5857,10 @@
      "parent_ref": null
     }
    ]
+  },
+  {
+   "objects": [],
+   "legacy": true
   }
  ]
 }

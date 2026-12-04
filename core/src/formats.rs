@@ -117,9 +117,8 @@ pub struct StateObject {
 /// Spec 8.3 state_hash (R17-N1: the signed parent and deleted flag count):
 /// SHA-256("sezam-state-v2" || concat(sorted: id(26) || u32be(version) ||
 /// SHA-256(payload) || u8(is_deleted) || (SHA-256(parent_ref) or 32 zero
-/// bytes when it has none))). `legacy`: the formula of a checkpoint without
-/// state_v, no prefix and the first three fields only.
-pub fn state_hash(objects: &[StateObject], legacy: bool) -> [u8; 32] {
+/// bytes when it has none))). The only formula (R11 part 3).
+pub fn state_hash(objects: &[StateObject]) -> [u8; 32] {
     let mut elements: Vec<Vec<u8>> = objects
         .iter()
         .map(|o| {
@@ -127,28 +126,24 @@ pub fn state_hash(objects: &[StateObject], legacy: bool) -> [u8; 32] {
             e.extend_from_slice(&o.id);
             e.extend_from_slice(&o.version.to_be_bytes());
             e.extend_from_slice(&o.payload_hash);
-            if !legacy {
-                e.push(u8::from(o.is_deleted));
-                match o.parent_ref.as_deref() {
-                    Some(p) if !p.is_empty() => e.extend_from_slice(&Sha256::digest(p.as_bytes())),
-                    _ => e.extend_from_slice(&[0u8; 32]),
-                }
+            e.push(u8::from(o.is_deleted));
+            match o.parent_ref.as_deref() {
+                Some(p) if !p.is_empty() => e.extend_from_slice(&Sha256::digest(p.as_bytes())),
+                _ => e.extend_from_slice(&[0u8; 32]),
             }
             e
         })
         .collect();
     elements.sort();
     let mut hasher = Sha256::new();
-    if !legacy {
-        hasher.update(STATE_HASH_V2);
-    }
+    hasher.update(STATE_HASH_V2);
     for e in &elements {
         hasher.update(e);
     }
     hasher.finalize().into()
 }
 
-fn state_object(obj: &Value, legacy: bool) -> Result<StateObject, String> {
+fn state_object(obj: &Value) -> Result<StateObject, String> {
     let map = obj.as_object().ok_or("an object is a JSON object")?;
     let signed = ["parent_ref", "is_deleted"];
     if let Some(k) = map.keys().find(|k| {
@@ -156,10 +151,8 @@ fn state_object(obj: &Value, legacy: bool) -> Result<StateObject, String> {
     }) {
         return Err(format!("unknown field {k:?}"));
     }
-    if !legacy {
-        if let Some(k) = signed.iter().find(|k| !map.contains_key(**k)) {
-            return Err(format!("{k} is missing"));
-        }
+    if let Some(k) = signed.iter().find(|k| !map.contains_key(**k)) {
+        return Err(format!("{k} is missing"));
     }
     let payload_hash = str_arg(obj, "payload_hash")
         .ok()
@@ -240,18 +233,18 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
             }
             "normalize_username" => json!(normalize_username(str_arg(&input, "value")?)),
             "state_hash" => {
-                let legacy = match input.get("legacy") {
-                    None => false,
-                    Some(v) => v.as_bool().ok_or("legacy must be true or false")?,
-                };
+                let fields = input.as_object().ok_or("the input is a JSON object")?;
+                if let Some(k) = fields.keys().find(|k| *k != "objects") {
+                    return Err(format!("unknown field {k:?}"));
+                }
                 let objects = input
                     .get("objects")
                     .and_then(Value::as_array)
                     .ok_or("objects must be a list")?
                     .iter()
-                    .map(|o| state_object(o, legacy))
+                    .map(state_object)
                     .collect::<Result<Vec<_>, _>>()?;
-                json!(to_hex(&state_hash(&objects, legacy)))
+                json!(to_hex(&state_hash(&objects)))
             }
             _ => unreachable!(),
         })

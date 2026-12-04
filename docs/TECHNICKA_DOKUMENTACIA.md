@@ -1233,7 +1233,7 @@ def compute_state_hash(objects) -> str:
     return sha256(b"sezam-state-v2" + b"".join(elements)).hex()
 ```
 
-Rodič a príznak zmazania sú podpísané polia: držaná verzia, ktorú server pri tom istom `commit_seq` pošle presunutú alebo zmazanú, je iný stav (review c02cc47 R17-N1). Checkpoint bez `state_v` (zo staršej verzie) sa porovná podľa vzorca, ktorým vznikol (`legacy_state_hash`: bez prefixu, element 62B), takže prvý pull po aktualizácii neskončí falošným `STATE MISMATCH` a porovnanie sa nevynechá; nový checkpoint už nesie `state_v: 2`.
+Rodič a príznak zmazania sú podpísané polia: držaná verzia, ktorú server pri tom istom `commit_seq` pošle presunutú alebo zmazanú, je iný stav (review c02cc47 R17-N1). Checkpoint nesie `state_v: 2`; checkpoint bez neho (zo staršej verzie) sa odmietne so správou, že trezor treba vytvoriť znova (R11 časť 3, bez spätnej kompatibility).
 
 ### 8.3 Detekcie
 

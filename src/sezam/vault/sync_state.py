@@ -24,7 +24,6 @@ from .sync_common import (
     _CHECKPOINT_META_KEY,
     COMMIT_ANCHOR_META,
     compute_state_hash,
-    legacy_state_hash,
     logger,
     STATE_HASH_VERSION,
     SyncRollbackWarning,
@@ -281,8 +280,11 @@ class SyncStateMixin:
         old_seq = (old_checkpoint or {}).get("last_sync_seq", 0)
         old_hash = (old_checkpoint or {}).get("state_hash", "")
         if old_checkpoint is not None and old_checkpoint.get("state_v") != STATE_HASH_VERSION:
-            # R17-N1: a checkpoint from before is compared by its own formula.
-            new_state_hash = legacy_state_hash(self._local_objects())
+            # R11 part 3: no formula from before R17-N1.
+            raise RuntimeError(
+                "This vault's sync checkpoint is from an older Sezam. Create the vault anew "
+                "and sync it from the server."
+            )
         verdict = sync_core.call(
             "check_state",
             stored=None if old_checkpoint is None else {"seq": old_seq, "state_hash": old_hash},

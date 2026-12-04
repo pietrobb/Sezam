@@ -136,26 +136,6 @@
     "kek_hex": "329b8d12b7ae549e1b66ff6dba657cf80306ef829ce572c466bb2d791b83f114",
     "auth_proof_hex": "77ccf2e2a25310e0190677ade3f85b005bcc5d8f229516b736217224de7eef54"
   },
-  "state_hash": {
-    "objects": [
-      {
-        "id": "01JZZZ0000000000000000000A",
-        "version": 4,
-        "payload": "emV0YQ=="
-      },
-      {
-        "id": "01JAAA0000000000000000000B",
-        "version": 4294967295,
-        "payload": ""
-      },
-      {
-        "id": "01JMMM0000000000000000000C",
-        "version": 1,
-        "payload": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsc="
-      }
-    ],
-    "state_hash": "c91e884d425e8dc812a0f7c141afb622b0e5907e09954f8d18e7403002be37a8"
-  },
   "state_hash_v2": {
     "objects": [
       {
