@@ -32,6 +32,20 @@ fn every_lineage_is_the_reference_lineage() {
 }
 
 #[test]
+fn every_retired_key_is_vouched_for_by_the_reference_posters() {
+    let v = vectors();
+    let cases = v["posters"].as_array().unwrap();
+    assert!(cases.len() >= 50);
+    for c in cases {
+        let mut input = c.as_object().unwrap().clone();
+        input.remove("name");
+        let expect = input.remove("expect").unwrap();
+        let got = call("key_voucher_posters", Value::Object(input));
+        assert_eq!(got, expect, "{}", c["name"]);
+    }
+}
+
+#[test]
 fn every_device_trusts_what_the_reference_trusts() {
     let v = vectors();
     let cases = v["trusted"].as_array().unwrap();

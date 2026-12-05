@@ -3212,7 +3212,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // Review c02cc47 R17-L: an admin's voucher list counts only by a log this
     // browser trusts (§7), as the desktop's admins_by_log; a served or refused
     // log's admins were any keys the server named.
-    const voucherTeam = webTeamLogTrusted(_sodium, teamLog, teamLogRefusal) ? teamLog.team : null;
+    const voucherTrusted = webTeamLogTrusted(_sodium, teamLog, teamLogRefusal);
+    const voucherTeam = voucherTrusted ? teamLog.team : null;
 
     // Verify every object before applying any of the response; abort on any invalid object
     const verifiedObjects = [];
@@ -3264,14 +3265,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             // of this account's key or of a current admin of the verified log.
             // Lists come only with an identity rotation (R11 part 3).
             if (!vouchedBySigner.has(signerId)) {
-                const team = voucherTeam;
-                const posters = [[signerId, state.voucherKeys[signerId]]];
-                if (state.keypair?.signingPk) posters.push([state.userId, bytesToHex(state.keypair.signingPk)]);
-                for (const [uid, member] of Object.entries(team?.members || {})) {
-                    if (globalThis.SezamTeamLog.isAdmin(team, uid) && member.signingPk) {
-                        posters.push([uid, member.signingPk]);
-                    }
-                }
+                const posters = webVoucherPosters(signerId, state.voucherKeys[signerId], teamLog?.team, voucherTrusted);
                 const out = new Set();
                 let missing = false;
                 for (const [poster, keyHex] of posters) {
@@ -9259,6 +9253,19 @@ function webTeamLogTrusted(_sodium, teamLog = state.teamLog, refusal = state.tea
         signing_pk: own ? bytesToHex(state.keypair.signingPk) : null,
         encryption_pk: own ? bytesToHex(_sodium.crypto_scalarmult_base(state.keypair.encryptionSk)) : null,
         refused: Boolean(refusal),
+    });
+}
+
+/** Whose voucher lists count for a retired key of `signerId`: [poster, key hex]
+ * pairs, the core's (core/src/trust.rs, R11-P2-1b). `trusted`: webTeamLogTrusted. */
+function webVoucherPosters(signerId, signerKeyHex, team, trusted) {
+    return globalThis.SezamSyncCore.call('key_voucher_posters', {
+        signer_id: signerId,
+        signer_key: signerKeyHex || null,
+        user_id: state.userId || '',
+        signing_pk: state.keypair?.signingPk ? bytesToHex(state.keypair.signingPk) : null,
+        trusted: Boolean(trusted),
+        ...(team ? globalThis.SezamTeamLog.teamArgument(team) : {}),
     });
 }
 

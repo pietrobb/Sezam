@@ -400,6 +400,30 @@ bool localTeamLogTrusted(
       as bool;
 }
 
+/// Whose voucher lists count for a retired key of [signerId]: (poster, key
+/// hex) pairs, the core's (core/src/trust.rs, R11-P2-1b). [trusted]:
+/// localTeamLogTrusted of [team]'s log.
+List<(String, String)> voucherPosters(
+  String signerId,
+  String? signerKey,
+  String userId,
+  String? signingPk,
+  TeamState? team,
+  bool trusted,
+) => [
+  for (final p
+      in syncCore('key_voucher_posters', {
+            'signer_id': signerId,
+            'signer_key': signerKey,
+            'user_id': userId,
+            'signing_pk': signingPk,
+            'trusted': trusted,
+            ...?team?.coreArgument(),
+          })
+          as List)
+    ((p as List)[0] as String, p[1] as String),
+];
+
 // Input must be a freshly signature-verified log, never a server key directory.
 ({String userId, List<(String, String)> keys}) teamFounderLineage(
   LocalTeamLog local,

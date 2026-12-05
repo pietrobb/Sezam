@@ -881,7 +881,7 @@ struct AdminsIn {
 }
 
 /// `team` or the state loaded under `team_handle`.
-fn team_of(
+pub(crate) fn team_of(
     team: Option<State>,
     handle: Option<u64>,
 ) -> Result<Option<std::sync::Arc<State>>, String> {

@@ -5,42 +5,45 @@ Before, the desktop, web and phone read the admins from any log they held: a
 log whose founder this device never confirmed names whatever keys the server
 chose, so a server holding a leaked retired key named its own key admin and
 vouched for what it signed with the leaked one.
+
+Review 11 R11-P2-1b: whose lists count is the core's key_voucher_posters
+(tests/test_r11_p2_1a_trust_in_core.py runs all three clients on its
+vectors); here the desktop's pull asks it with a real log's state.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from sezam import teamlog
 from sezam.vault.sync_vouchers import VoucherMixin
+from tests.team_log_trust_vectors import VECTORS_PATH
 
-ROOT = Path(__file__).resolve().parent.parent
-SERVER_ADMIN, SERVER_KEY = "01SERVERCHOSENADMIN0000000", bytes(range(32))
+CASES = {c["name"]: c for c in json.loads(VECTORS_PATH.read_text(encoding="utf-8"))["posters"]}
 
 
 class _Client(VoucherMixin):
-    def __init__(self, trusted: bool):
-        self._trusted = trusted
-        self._user_id = "01BOB0000000000000000000000"
-        self._keypair = SimpleNamespace(signing_pk=b"\x02" * 32)
+    def __init__(self, case: dict):
+        self._case = case
+        self._user_id = case["user_id"]
+        self._keypair = SimpleNamespace(signing_pk=bytes.fromhex(case["signing_pk"]))
         self._voucher_keys = {}
         self._vouched_cache = {}
         self._held_cache = frozenset()
         self.asked: list[str] = []
 
     def team_state(self):
-        member = SimpleNamespace(active=True, signing_pk=SERVER_KEY.hex())
-        return SimpleNamespace(members={SERVER_ADMIN: member})
+        return SimpleNamespace()
 
     def team_log_trusted(self, state) -> bool:
-        return self._trusted
+        return self._case["trusted"]
 
     def _lists_of(self, poster_id, key):
         self.asked.append(poster_id)
-        return frozenset({("forged", poster_id)}) if poster_id == SERVER_ADMIN else frozenset()
+        return frozenset({("listed", poster_id)})
 
     def _held(self):
         return frozenset()
@@ -48,17 +51,13 @@ class _Client(VoucherMixin):
 
 @pytest.mark.parametrize("trusted", [False, True])
 def test_desktop_counts_an_admin_s_list_only_from_a_trusted_log(monkeypatch, trusted):
-    monkeypatch.setattr(teamlog, "is_admin", lambda state, uid: uid == SERVER_ADMIN)
-    client = _Client(trusted)
-    vouched = client._vouched("01ALICE00000000000000000000")
-    assert (("forged", SERVER_ADMIN) in vouched) is trusted
-    assert (SERVER_ADMIN in client.asked) is trusted
-
-
-def test_web_and_phone_take_the_voucher_admins_from_a_trusted_log_only():
-    web = (ROOT / "web/static/js/app.js").read_text(encoding="utf-8")
-    assert "const voucherTeam = webTeamLogTrusted(_sodium, teamLog, teamLogRefusal) ? teamLog.team : null;" in web
-    assert "const team = voucherTeam;" in web and "const team = teamLog?.team;" not in web
-    phone = (ROOT / "mobile/lib/services/sync_service.dart").read_text(encoding="utf-8")
-    assert "final team = voucherLogTrusted ? teamLog?.team : null;" in phone
-    assert "localTeamLogTrusted(\n                teamLog," in phone
+    case = CASES[f"member_added__a_stranger_signs__{'trusted' if trusted else 'untrusted'}"]
+    admins = [uid for uid, m in case["team"]["members"].items()
+              if m["role"] == "admin" and m["active"] and uid != case["user_id"]]
+    assert admins
+    monkeypatch.setattr(teamlog, "core_argument", lambda state: {"team": case["team"]})
+    client = _Client(case)
+    vouched = client._vouched(case["signer_id"])
+    for admin in admins:
+        assert (("listed", admin) in vouched) is trusted
+        assert (admin in client.asked) is trusted

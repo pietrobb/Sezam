@@ -8,11 +8,17 @@ judged trust on their own. One copy now: core/src/trust.rs, on the shared
 vectors tests/vectors/team_log_trust.json (tests/team_log_trust_vectors.py).
 Each client is run on the vectors and must answer as the core does, through
 the core.
+
+R11-P2-1b: whose voucher lists count for a retired key's object (the
+signer's, this account's, a trusted log's admins') was listed by each
+client too (sync_vouchers._vouched, app.js pull, sync_service.dart pull);
+the core's key_voucher_posters now, on the same vectors file.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from sezam.vault import sync_core, team_log_state
@@ -21,6 +27,7 @@ from tests.team_log_trust_vectors import VECTORS_PATH, build_vectors, dump
 from tests.test_cross_client_password_change import _phone
 from tests.test_review_web import _function, _run_source
 
+ROOT = Path(__file__).resolve().parents[1]
 VECTORS = json.loads(VECTORS_PATH.read_text(encoding="utf-8"))
 PHONE_TEST = "test/r11_team_log_trust_test.dart"
 
@@ -80,6 +87,60 @@ def test_the_desktop_asks_the_core(monkeypatch):
     assert "team_log_founder_lineage" in asked and "team_log_trusted" in asked
 
 
+def _poster_args(case: dict) -> tuple:
+    return (case["signer_id"], case["signer_key"], case["user_id"], case["signing_pk"],
+            {"team": case["team"]} if case["team"] is not None else {}, case["trusted"])
+
+
+def test_the_core_names_whose_voucher_lists_count():
+    """R11-P2-1b: sync_vouchers._vouched, app.js and sync_service.dart each
+    listed the signer, this account and a trusted log's admins."""
+    assert len(VECTORS["posters"]) >= 50
+    for case in VECTORS["posters"]:
+        got = sync_core.call("key_voucher_posters", **_case_input(case))
+        assert got == case["expect"], case["name"]
+
+
+def test_the_desktop_asks_the_core_whose_lists_count(monkeypatch):
+    from sezam.vault import sync_vouchers
+
+    asked = []
+    real = sync_core.call
+    monkeypatch.setattr(sync_core, "call", lambda op, **kw: asked.append(op) or real(op, **kw))
+    for case in VECTORS["posters"]:
+        got = sync_vouchers.voucher_posters(*_poster_args(case))
+        assert [list(p) for p in got] == case["expect"], case["name"]
+    assert set(asked) == {"key_voucher_posters"}
+    source = Path(sync_vouchers.__file__).read_text(encoding="utf-8")
+    vouched = source[source.index("    def _vouched("):source.index("    def _reset_vouchers(")]
+    assert "voucher_posters(" in vouched and "is_admin" not in vouched and "members" not in vouched
+
+
+def test_the_page_asks_the_core_whose_lists_count():
+    helpers = "\n".join(_function(n) for n in ("webVoucherPosters", "hexToBytes"))
+    script = """(() => {
+      const asked = [];
+      const call = SezamSyncCore.call;
+      SezamSyncCore.call = (op, args) => { asked.push(op); return call(op, args); };
+      globalThis.SezamTeamLog = { teamArgument: team => ({ team }) };
+      const got = %s.map(c => {
+        state.userId = c.user_id;
+        state.keypair = c.signing_pk === null ? null : { signingPk: hexToBytes(c.signing_pk) };
+        return [c.name, webVoucherPosters(c.signer_id, c.signer_key, c.team, c.trusted)];
+      });
+      return { got, asked: [...new Set(asked)] };
+    })()""" % json.dumps(VECTORS["posters"])
+    out = _run_source(helpers, script)
+    expect = {c["name"]: c["expect"] for c in VECTORS["posters"]}
+    assert len(out["got"]) == len(expect)
+    for name, got in out["got"]:
+        assert got == expect[name], name
+    assert out["asked"] == ["key_voucher_posters"]
+    app = (ROOT / "web" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    pull = app[app.index("const vouchedBySigner = new Map();"):app.index("const entry = keyVoucherObjectEntry(obj, signerId")]
+    assert "webVoucherPosters(" in pull and "isAdmin" not in pull and "members" not in pull
+
+
 def test_the_page_asks_the_core():
     helpers = "\n".join(_function(n) for n in ("webTeamLogTrusted", "webFounderLineage", "hexToBytes"))
     script = """(() => {
@@ -118,5 +179,8 @@ def test_the_phone_asks_the_core(tmp_path):
     copy = source[start:source.index("Map<String, Object?>? teamLogPin(", start)]
     assert "syncCore('team_log_trusted'" in copy and "syncCore('team_log_founder_lineage'" in copy
     assert "jsonDecode" not in copy and "member.keys" not in copy
+    pull = (ROOT / "mobile" / "lib" / "services" / "sync_service.dart").read_text(encoding="utf-8")
+    pull = pull[pull.index("Future<Set<String>> listsOf("):pull.index("String entryKey(Uint8List key)")]
+    assert "voucherPosters(" in pull and "isAdmin" not in pull and "members" not in pull
     out = _phone("http://127.0.0.1:9", tmp_path, {}, {}, PHONE_TEST)
     assert "All tests passed!" in out, out

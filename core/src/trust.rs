@@ -144,6 +144,57 @@ struct TrustedIn {
     refused: bool,
 }
 
+/// Whose voucher lists vouch for what a retired key of `signer_id` signed
+/// (goal #443, review 11 R11-P2-1b): the signer's own under its current
+/// key, this account's under its key, and each active admin's under the key
+/// the log names, only of a log this device trusts (review c02cc47 R17-L:
+/// an unconfirmed founder's log names whatever admins the server chose).
+/// A poster without a key has no list that counts. Each (poster, key) once.
+pub fn voucher_posters(
+    signer: (&str, Option<&str>),
+    own: (&str, Option<&str>),
+    trusted_team: Option<&crate::teamlog::State>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |poster: &str, key: &str| {
+        if !key.is_empty() && !out.iter().any(|(p, k)| p == poster && k == key) {
+            out.push((poster.to_string(), key.to_string()));
+        }
+    };
+    for (poster, key) in [signer, own] {
+        if let Some(key) = key {
+            add(poster, key);
+        }
+    }
+    if let Some(team) = trusted_team {
+        for (id, member) in &team.members {
+            if crate::teamlog::rules::is_admin(team, id) {
+                add(id, &member.signing_pk);
+            }
+        }
+    }
+    out
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PostersIn {
+    signer_id: String,
+    /// The signer's current signing key, hex (none: its keys did not say).
+    #[serde(default)]
+    signer_key: Option<String>,
+    user_id: String,
+    #[serde(default)]
+    signing_pk: Option<String>,
+    #[serde(default)]
+    team: Option<crate::teamlog::State>,
+    #[serde(default)]
+    team_handle: Option<u64>,
+    /// team_log_trusted's answer for that team.
+    #[serde(default)]
+    trusted: bool,
+}
+
 fn parsed(bodies: &[String]) -> Result<Vec<Map<String, Value>>, String> {
     bodies
         .iter()
@@ -173,6 +224,15 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                 confirmed_member_keys: &i.confirmed_member_keys,
             };
             Ok(json!(log_trusted(&parsed(&i.bodies)?, &asked)?))
+        })(),
+        "key_voucher_posters" => (|| {
+            let i: PostersIn = serde_json::from_str(input).map_err(bad)?;
+            let team = crate::authority::team_of(i.team, i.team_handle)?;
+            Ok(json!(voucher_posters(
+                (&i.signer_id, i.signer_key.as_deref()),
+                (&i.user_id, i.signing_pk.as_deref()),
+                team.as_deref().filter(|_| i.trusted),
+            )))
         })(),
         _ => return None,
     })

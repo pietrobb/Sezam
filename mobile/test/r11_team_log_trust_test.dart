@@ -36,6 +36,47 @@ void main() {
     }
   });
 
+  test('whose voucher lists count is the core\'s (R11-P2-1b)', () {
+    final cases = (vectors['posters'] as List).cast<Map>();
+    expect(cases.length, greaterThanOrEqualTo(50));
+    for (final c in cases) {
+      final core = c['team'] as Map?;
+      // The vector's state (no folders), as the phone holds it.
+      final team = core == null
+          ? null
+          : (TeamState()
+              ..org = core['org'] as String
+              ..genesisHash = core['genesis_hash'] as String
+              ..headSeq = core['head_seq'] as int
+              ..headHash = core['head_hash'] as String
+              ..rules = core['rules'] as int
+              ..members.addAll({
+                for (final e in (core['members'] as Map).entries)
+                  e.key as String: TeamMember(
+                    e.value['signing_pk'] as String,
+                    e.value['encryption_pk'] as String,
+                    e.value['role'] as String,
+                    e.value['active'] as bool,
+                  ),
+              }));
+      final got = voucherPosters(
+        c['signer_id'] as String,
+        c['signer_key'] as String?,
+        c['user_id'] as String,
+        c['signing_pk'] as String?,
+        team,
+        c['trusted'] as bool,
+      );
+      expect(
+        [
+          for (final p in got) [p.$1, p.$2],
+        ],
+        c['expect'],
+        reason: c['name'] as String,
+      );
+    }
+  });
+
   test('the phone trusts the log as the core does', () {
     var asked = 0;
     for (final c in (vectors['trusted'] as List).cast<Map>()) {

@@ -2092,13 +2092,8 @@ class SyncService {
             );
           }
 
-          final out = {
-            ...await listsOf(signerId, authorPks.first),
-            ...await listsOf(currentUserId, signingPk),
-          };
-          // Review c02cc47 R17-L: admins only of a log this phone trusts
-          // (§7), as the desktop's; an unconfirmed founder's log names
-          // whatever admins the server chose.
+          // Whose lists count is the core's (core/src/trust.rs,
+          // R11-P2-1b): admins only of a log this phone trusts (R17-L).
           voucherLogTrusted ??=
               teamLog != null &&
               localTeamLogTrusted(
@@ -2110,13 +2105,16 @@ class SyncService {
                     ? null
                     : bytesToHex(_vault.encryptionPublicKey!),
               );
-          final team = voucherLogTrusted ? teamLog?.team : null;
-          for (final MapEntry(key: adminId, value: member)
-              in team?.members.entries ?? <MapEntry<String, TeamMember>>[]) {
-            if (TeamLog.isAdmin(team!, adminId) &&
-                member.signingPk.isNotEmpty) {
-              out.addAll(await listsOf(adminId, hexToBytes(member.signingPk)));
-            }
+          final out = <String>{};
+          for (final (poster, key) in voucherPosters(
+            signerId,
+            bytesToHex(authorPks.first),
+            currentUserId,
+            bytesToHex(signingPk),
+            teamLog?.team,
+            voucherLogTrusted,
+          )) {
+            out.addAll(await listsOf(poster, hexToBytes(key)));
           }
           heldRows ??= await _db.getAllObjects();
           vouchedBySigner[signerId] = out

@@ -1,5 +1,5 @@
 {
- "_comment": "R11-P2-1a (review 11 of de4a8891, core/src/trust.rs): the founder's key lineage of a verified team log and whether a device trusts it. Built by tests/team_log_trust_vectors.py from the desktop's rule on 0831eca over real signed logs. Never regenerate it to make a client pass.",
+ "_comment": "R11-P2-1a (review 11 of de4a8891, core/src/trust.rs): the founder's key lineage of a verified team log, whether a device trusts it and (R11-P2-1b) whose voucher lists count. Built by tests/team_log_trust_vectors.py from the desktop's rule on 0831eca over real signed logs. Never regenerate it to make a client pass.",
  "lineage": [
   {
    "name": "genesis",
@@ -2582,6 +2582,2659 @@
    },
    "refused": false,
    "expect": false
+  }
+ ],
+ "posters": [
+  {
+   "name": "genesis__signer_and_me__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__signer_and_me__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__signer_is_me__trusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__signer_is_me__untrusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__signer_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__signer_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__me_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__me_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__a_stranger_signs__trusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__a_stranger_signs__untrusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_seq": 0,
+    "members": {
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "genesis__no_team",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": null,
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__signer_and_me__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__signer_and_me__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__signer_is_me__trusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__signer_is_me__untrusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__signer_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__signer_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__me_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__me_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__a_stranger_signs__trusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__a_stranger_signs__untrusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "671ffc697ff9a1107bad690c3263987161f6ccf0a61661bafac1ebedaf7963ee",
+    "head_seq": 1,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8",
+      "role": "admin",
+      "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "member_added__no_team",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": null,
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__signer_and_me__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__signer_and_me__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__signer_is_me__trusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__signer_is_me__untrusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__signer_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__signer_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__me_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__me_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__a_stranger_signs__trusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__a_stranger_signs__untrusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "3953c74803de19f2c015f548954872e6acec07dafefb80ef54682e810bb79b41",
+    "head_seq": 2,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_rotated__no_team",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": null,
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__signer_and_me__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__signer_and_me__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__signer_is_me__trusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__signer_is_me__untrusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__signer_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__signer_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__me_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__me_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__a_stranger_signs__trusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__a_stranger_signs__untrusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "f068fcded0c8415a9a3dbe60ffee2191c02ae1d46d401bab589a0dcce618b417",
+    "head_seq": 3,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": false,
+      "encryption_pk": "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da",
+      "role": "admin",
+      "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "founder_removed__no_team",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": null,
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__signer_and_me__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__signer_and_me__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__signer_is_me__trusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__signer_is_me__untrusted",
+   "signer_id": "01JF000000000000000000000F",
+   "signer_key": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__signer_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__signer_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": null,
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__me_without_key__trusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__me_without_key__untrusted",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": null,
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__a_stranger_signs__trusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__a_stranger_signs__untrusted",
+   "signer_id": "01JF000000000000000000000X",
+   "signer_key": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+   "user_id": "01JF000000000000000000000B",
+   "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "team": {
+    "access": {},
+    "dek_index": {},
+    "folders": {},
+    "former_admins": {},
+    "genesis_hash": "048e6438dac9a5de27082aaa134ef797d64793516f8685a3ccf501d2d1f99e86",
+    "head_hash": "2b07a13ef4a8708d767ca69424be73e885699de04f86141f180113e3b9bfabf4",
+    "head_seq": 5,
+    "members": {
+     "01JF000000000000000000000B": {
+      "active": true,
+      "encryption_pk": "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746",
+      "role": "admin",
+      "signing_pk": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+     },
+     "01JF000000000000000000000F": {
+      "active": true,
+      "encryption_pk": "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5",
+      "role": "member",
+      "signing_pk": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+     }
+    },
+    "org": "01JG0000000000000000000001",
+    "org_recovery": {},
+    "org_recovery_wrap": {},
+    "rules": 2,
+    "seen_keys": {
+     "12a41592c8b7c17d4059e7b29b61e8ff96c7415f2f803348f2f017e05b9ea1da": "01JF000000000000000000000F",
+     "34b4d9043156cb6dcf0beb0a2949b7559c940d2bcb6dbe8c53a9b30278e3a746": "01JF000000000000000000000B",
+     "750826c281a4f691a41ffb03ef1b4287568ebfc52ec5cca89d953e5a0093abd5": "01JF000000000000000000000F",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394": "01JF000000000000000000000B",
+     "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17": "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c": "01JF000000000000000000000F",
+     "d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8": "01JF000000000000000000000F",
+     "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1": "01JF000000000000000000000F"
+    },
+    "stale": {}
+   },
+   "trusted": false,
+   "expect": [
+    [
+     "01JF000000000000000000000X",
+     "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+    ],
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ]
+   ]
+  },
+  {
+   "name": "relinked_rotated__no_team",
+   "signer_id": "01JF000000000000000000000B",
+   "signer_key": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+   "user_id": "01JF000000000000000000000F",
+   "signing_pk": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+   "team": null,
+   "trusted": true,
+   "expect": [
+    [
+     "01JF000000000000000000000B",
+     "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+    ],
+    [
+     "01JF000000000000000000000F",
+     "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+    ]
+   ]
   }
  ]
 }

@@ -2769,6 +2769,9 @@ class TestDesktopTeamDashboard:
         # S6 (c8af65a): an invitation needs the team log; this device holds
         # one here (founding it is tested in test_s6_members_need_team_log.py).
         client.team_state = lambda: SimpleNamespace(genesis_hash="00" * 32)
+        # R11-P2-1a: trust is the core's on the held log's bodies, which this
+        # stub has none of; the pinned genesis above is the trusted answer.
+        client.team_log_trusted = lambda state=None: True
         client.list_users()
         client.create_invitation()
         client.approve_user("user-1")

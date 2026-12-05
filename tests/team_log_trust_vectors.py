@@ -1,7 +1,9 @@
 """Builds tests/vectors/team_log_trust.json (review 11 R11-P2-1a,
 core/src/trust.rs): the founder's key lineage of a verified team log and
 whether a device trusts that log - its pinned genesis, this account as the
-founder under a key of the lineage, or a confirmed fingerprint of one.
+founder under a key of the lineage, or a confirmed fingerprint of one; and
+whose voucher lists count for a retired key's object (R11-P2-1b, the
+desktop's sync_vouchers._vouched on d844253).
 
 The logs are real (signed, replayed): a founder F who rotates, an admin B who
 removes F and adds F again under another key or one of the lineage. The
@@ -130,6 +132,44 @@ def _trusted(bodies, genesis_hash, confirmed_genesis, user_id, signing_pk, encry
     return any(confirmed == _fingerprint(s, e) for s, e in known)
 
 
+def _posters(signer_id, signer_key, user_id, signing_pk, team, trusted) -> list[list[str]]:
+    # sync_vouchers._vouched on d844253: whose lists a retired key's object
+    # may be named in (R11-P2-1b); a poster without a key has none.
+    out: list[list[str]] = []
+    admins = []
+    if trusted and team is not None:
+        admins = [(uid, m["signing_pk"]) for uid, m in sorted(team["members"].items())
+                  if m["active"] and m["role"] == "admin" and m["signing_pk"]]
+    for poster, key in [(signer_id, signer_key), (user_id, signing_pk), *admins]:
+        if key and [poster, key] not in out:
+            out.append([poster, key])
+    return out
+
+
+def _poster_cases(logs: dict[str, _Log]) -> list[dict]:
+    cases = []
+    for name in ("genesis", "member_added", "founder_rotated", "founder_removed", "relinked_rotated"):
+        team = logs[name].state.to_core()
+        for ask, given in [
+            ("signer_and_me", dict(signer_id=B, signer_key=_pk(2), user_id=F, signing_pk=_pk(3))),
+            ("signer_is_me", dict(signer_id=F, signer_key=_pk(3), user_id=F, signing_pk=_pk(3))),
+            ("signer_without_key", dict(signer_id=B, signer_key=None, user_id=F, signing_pk=_pk(1))),
+            ("me_without_key", dict(signer_id=B, signer_key=_pk(2), user_id=F, signing_pk=None)),
+            ("a_stranger_signs", dict(signer_id="01JF000000000000000000000X", signer_key=_pk(9),
+                                      user_id=B, signing_pk=_pk(2))),
+        ]:
+            for trusted in (True, False):
+                case = {"name": f"{name}__{ask}__{'trusted' if trusted else 'untrusted'}", **given,
+                        "team": team, "trusted": trusted}
+                case["expect"] = _posters(**{k: v for k, v in case.items() if k != "name"})
+                cases.append(case)
+        case = {"name": f"{name}__no_team", "signer_id": B, "signer_key": _pk(2), "user_id": F,
+                "signing_pk": _pk(1), "team": None, "trusted": True}
+        case["expect"] = _posters(**{k: v for k, v in case.items() if k != "name"})
+        cases.append(case)
+    return cases
+
+
 def build_cases() -> dict:
     logs = _logs()
     lineage, trusted = [], []
@@ -166,14 +206,14 @@ def build_cases() -> dict:
             }
             case["expect"] = _trusted(**{k: v for k, v in case.items() if k not in ("name",)})
             trusted.append(case)
-    return {"lineage": lineage, "trusted": trusted}
+    return {"lineage": lineage, "trusted": trusted, "posters": _poster_cases(logs)}
 
 
 def build_vectors() -> dict:
     return {
         "_comment": (
             "R11-P2-1a (review 11 of de4a8891, core/src/trust.rs): the founder's key lineage of a "
-            "verified team log and whether a device trusts it. Built by tests/team_log_trust_vectors.py "
+            "verified team log, whether a device trusts it and (R11-P2-1b) whose voucher lists count. Built by tests/team_log_trust_vectors.py "
             "from the desktop's rule on 0831eca over real signed logs. Never regenerate it to make a "
             "client pass."
         ),

@@ -26,6 +26,7 @@ from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
 from .. import key_vouchers, teamlog
+from . import sync_core
 from .personal_root import dek_parent_ref, personal_root_ids
 from .sync_common import DETACHED_DEKS_META, keep_own_identity_archives
 
@@ -42,6 +43,17 @@ def _local_key(obj: dict) -> tuple:
         obj.get("object_type"), obj.get("parent_ref"), obj.get("target_user_id"),
         int(bool(obj.get("is_deleted"))), obj.get("version", 1), str(obj.get("payload_hash", "")).lower(),
     )
+
+
+def voucher_posters(signer_id: str, signer_key: Optional[str], user_id: str, signing_pk: Optional[str],
+                    team_argument: dict, trusted: bool) -> list[tuple[str, str]]:
+    """Whose voucher lists count for a retired key of ``signer_id``: (poster,
+    key hex) pairs, the core's (core/src/trust.rs, R11-P2-1b). ``trusted``:
+    team_log_trusted of the team ``team_argument`` names."""
+    return [tuple(p) for p in sync_core.call(
+        "key_voucher_posters", signer_id=signer_id, signer_key=signer_key, user_id=user_id,
+        signing_pk=signing_pk, trusted=trusted, **team_argument,
+    )]
 
 
 class VoucherMixin:
@@ -143,16 +155,16 @@ class VoucherMixin:
         cached = self._vouched_cache.get(user_id)
         if cached is not None:
             return cached
-        out = set(self._lists_of(user_id, self._voucher_keys.get(user_id)))
-        out |= self._lists_of(self._user_id, bytes(self._keypair.signing_pk))
-        # Review c02cc47 R17-L: admins only of a log this device trusts (§7):
-        # an unconfirmed founder's log names whatever admins the server chose.
+        signer_key = self._voucher_keys.get(user_id)
         state = self.team_state()
-        if state is not None and not self.team_log_trusted(state):
-            state = None
-        for admin_id, member in (state.members.items() if state is not None else ()):
-            if member.active and member.signing_pk and teamlog.is_admin(state, admin_id):
-                out |= self._lists_of(admin_id, bytes.fromhex(member.signing_pk))
+        out = set()
+        for poster, key in voucher_posters(
+            user_id, signer_key.hex() if signer_key is not None else None,
+            self._user_id, bytes(self._keypair.signing_pk).hex(),
+            teamlog.core_argument(state) if state is not None else {},
+            state is not None and bool(self.team_log_trusted(state)),
+        ):
+            out |= self._lists_of(poster, bytes.fromhex(key))
         out |= self._held()
         cached = frozenset(out)
         self._vouched_cache[user_id] = cached
