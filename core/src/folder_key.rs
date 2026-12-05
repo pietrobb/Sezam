@@ -173,9 +173,13 @@ pub struct KeyQuestion<'a> {
     pub now_ms: u64,
 }
 
-/// Ok(None): no folder on the way has a key; Err(()): the nearest folder's
-/// only keys are dated in the future.
-pub fn folder_key(tree: &Tree, q: &KeyQuestion) -> Result<Option<String>, ()> {
+/// The nearest folder with keys has only keys dated in the future.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FromFuture;
+
+/// Ok(None): no folder on the way has a key; Err(FromFuture): the nearest
+/// folder's only keys are dated in the future.
+pub fn folder_key(tree: &Tree, q: &KeyQuestion) -> Result<Option<String>, FromFuture> {
     let authors = tree.key_authors(q.folder);
     let successor_ids: BTreeSet<&str> = q.successors.values().map(String::as_str).collect();
     let latest = q.now_ms.saturating_add(CLOCK_SLACK_MS);
@@ -270,7 +274,7 @@ pub fn folder_key(tree: &Tree, q: &KeyQuestion) -> Result<Option<String>, ()> {
             .filter(|o| ulid_time_ms(&o.id).is_some_and(|t| t <= latest))
             .collect();
         if usable.is_empty() && !folder_keys.is_empty() {
-            return Err(());
+            return Err(FromFuture);
         }
         if !usable.is_empty() {
             let several = usable.len() > 1;
@@ -370,7 +374,7 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
             };
             Ok(match folder_key(&tree, &q) {
                 Ok(key) => json!({ "key": key, "from_future": false }),
-                Err(()) => json!({ "key": null, "from_future": true }),
+                Err(FromFuture) => json!({ "key": null, "from_future": true }),
             })
         })(),
         _ => return None,
