@@ -244,6 +244,134 @@ def test_removing_an_exception_and_its_comment_does_not_loosen_the_oracle(repo):
     assert cd.check_range(base, _head(repo), repo, verify=False, timeout=120) == []
 
 
+def _oracle_commit(repo: Path, before: str, after: str, message: str) -> str:
+    oracle = repo / "tests" / "test_sync_state_machine.py"
+    oracle.write_text(before)
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "oracle")
+    base = _head(repo)
+    oracle.write_text(after)
+    assert _commit(repo, message).returncode == 0
+    return base
+
+
+@needs_git
+@pytest.mark.parametrize("before, after", [
+    # 32ffff8: an event the oracle checked is skipped on a new condition.
+    ("def check(events):\n    for e in events:\n        assert e.ok\n",
+     "def check(events):\n    for e in events:\n        if e.late:\n            continue\n        assert e.ok\n"),
+    # 32ffff8: an error the oracle raised is taken as an answer.
+    ("def invite(run):\n    run()\n",
+     "def invite(run):\n    try:\n        run()\n    except RuntimeError:\n        return\n"),
+    # ddb8b09: an accepted refusal covers one action more.
+    ("def judge(error, action):\n    if error and action in ('save',):\n        return 'ok'\n    raise AssertionError(error)\n",
+     "def judge(error, action):\n    if error and action in ('save', 'restore'):\n        return 'ok'\n    raise AssertionError(error)\n"),
+])
+def test_an_exception_added_to_the_oracle_loosens_it(repo, before, after):
+    """Review 11 part 5.5: 32ffff8 and ddb8b09 loosened the state machine
+    through exceptions (a skip, a caught error, a wider accepted refusal)
+    and named no mutant; only a removed assert counted."""
+    base = _oracle_commit(repo, before, after, _message(red="No fix: the oracle"))
+    problems = cd.check_range(base, _head(repo), repo, verify=False, timeout=120)
+    assert len(problems) == 1 and "Oracle narrowed: INV-" in problems[0], problems
+
+
+@needs_git
+def test_an_oracle_check_added_with_its_own_condition_does_not_loosen_it(repo):
+    base = _oracle_commit(
+        repo, "def check(x):\n    assert x > 0\n",
+        "def check(x):\n    assert x > 0\n    if x > 5:\n        assert x != 7\n", _message(red="No fix: tighter"))
+    assert cd.check_range(base, _head(repo), repo, verify=False, timeout=120) == []
+
+
+@pytest.mark.parametrize("commit", ["32ffff89", "ddb8b097"])
+def test_the_reviews_oracle_exceptions_are_loosenings(commit):
+    """The two commits review 11 named, read by today's rule."""
+    try:
+        diff = cd._git("diff", "-U0", f"{commit}^", commit, "--", *cd.ORACLE_FILES, cwd=ROOT)
+    except subprocess.CalledProcessError:
+        pytest.skip(f"{commit} is not in this clone")
+    assert cd.loosened(diff, exceptions=True)
+    assert not cd.loosened(diff, exceptions=False)
+
+
+@needs_git
+def test_a_red_that_fails_only_on_a_missing_name_is_no_red(repo):
+    """Review 11 part 5.5 (519737e): its test failed on the parent only
+    because the page had no function of that name yet; that shows a new
+    name, not wrong behaviour of the code before."""
+    base = _head(repo)
+    (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n\n\ndef triple(x):\n    return 3 * x\n")
+    (repo / "tests" / "test_calc.py").write_text(
+        "import calc\n\n\ndef test_triple():\n    assert calc.triple(2) == 6\n\n\n"
+        "def test_imported():\n    from calc import triple\n    assert triple(1) == 3\n\n\n"
+        "def test_page():\n    source = open('src/calc.py').read()\n    assert source.index('def triple(') >= 0\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_calc.py")).returncode == 0
+    problems = cd.check_range(base, _head(repo), repo, verify=True, timeout=120)
+    assert len(problems) == 1 and "only on a name" in problems[0], problems
+
+    fixed = _head(repo)
+    (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n\n\ndef triple(x):\n    return x\n")
+    _git(repo, "add", "src")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "a wrong triple")
+    wrong = _head(repo)
+    (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n\n\ndef triple(x):\n    return 3 * x\n")
+    assert _commit(repo, _message(red=f"Red on {wrong[:9]}: python -m pytest -q tests/test_calc.py")).returncode == 0
+    assert cd.check_range(wrong, _head(repo), repo, verify=True, timeout=120) == []
+    assert fixed != wrong
+
+
+@needs_git
+def test_known_problems_are_only_those_of_commits_up_to_known_until(repo, monkeypatch):
+    """Review 11 part 5.5: CI checked the pushed range only, so 749fe16 (an
+    oracle assert gone) stayed on main once a later push passed. The whole
+    history is checked; main cannot be rewritten, so what commits up to
+    KNOWN_UNTIL broke is listed, and nothing after it can be."""
+    base = _head(repo)
+    assert _commit(repo, "Old commit\n").returncode != 0  # the hook
+    (repo / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "old, no checklist")
+    old = _head(repo)
+    (repo / "tests" / "test_b.py").write_text("def test_b():\n    pass\n")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "new, no checklist")
+    new = _head(repo)
+    both = cd.check_range(base, new, repo, verify=False, timeout=120)
+    assert len(both) == 4, both  # two problems each
+
+    known = repo / "known.txt"
+    lines = [f"{c} {why}" for c, _, why in cd.problems_in(base, new, repo, verify=False, timeout=120)]
+    known.write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(cd, "KNOWN_FILE", known)
+    monkeypatch.setattr(cd, "KNOWN_UNTIL", old)
+    left = cd.check_range(base, new, repo, verify=False, timeout=120)
+    assert len(left) == 2 and all(p.startswith(new[:12]) for p in left), left
+
+
+def test_the_known_list_is_what_the_history_up_to_de4a889_breaks():
+    """No stale entry, none missing, none after KNOWN_UNTIL; the commits the
+    review named among them (68e8736 and 78828a3 name a sha that is not their
+    parent, 749fe16 drops an oracle assert)."""
+    try:
+        cd._git("cat-file", "-e", f"{cd.KNOWN_UNTIL}^{{commit}}", cwd=ROOT)
+        cd._git("cat-file", "-e", f"{cd.FLOOR}^{{commit}}", cwd=ROOT)
+    except subprocess.CalledProcessError:
+        pytest.skip("a shallow clone (the commits job checks the whole history)")
+    found = {(c, why) for c, _, why in cd.problems_in(cd.FLOOR, cd.KNOWN_UNTIL, ROOT, verify=False, timeout=120)}
+    assert cd.known_problems() == found
+    shas = {c[:7] for c, _ in found}
+    assert {"68e8736", "78828a3", "749fe16"} <= shas
+
+
+def test_ci_checks_the_whole_history_and_verifies_the_pushed_range():
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    job = workflow.split("\n  commits:\n", 1)[1].split("\n\n  ", 1)[0]
+    assert "fetch-depth: 0" in job
+    assert 'python scripts/commit_discipline.py history "$HEAD"' in job
+    assert 'python scripts/commit_discipline.py range "$BASE" "$HEAD" --verify-red' in job
+
+
 @needs_git
 def test_a_red_line_of_a_core_change_runs_on_the_core_before_it(repo):
     """R15 #428 (43dc4cb): CI installs the head's sync core, so a fix in core/

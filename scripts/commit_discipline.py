@@ -7,7 +7,8 @@ Every commit after FLOOR carries in its message:
 * either a reproducible red line ``Red on <sha>: <command>`` (the command
   fails on <sha>, the commit's parent; text after `` -> `` is a note),
   or ``No fix: <reason>`` for a commit that fixes nothing (docs, tooling);
-* a commit that removes or changes an assert of the state machine oracle:
+* a commit that loosens the state machine oracle (removes or changes an
+  assert, adds an escape or changes a condition):
   ``Oracle narrowed: INV-<n> <what>`` and ``Mutant: <name>`` (range mode).
 
 Modes:
@@ -16,7 +17,10 @@ Modes:
                                 --verify-red also runs each red command on
                                 its <sha>, with the commit's own test files,
                                 and requires it to fail there (pytest exit 1;
-                                a run past --timeout is no failure)
+                                a run past --timeout, or one failing only on
+                                a name the code there lacks, is no failure)
+  history HEAD                  range FLOOR HEAD without running red lines,
+                                less what KNOWN_FILE lists (CI, every push)
 Enable the hook once per clone: git config core.hooksPath .githooks
 """
 from __future__ import annotations
@@ -52,7 +56,29 @@ RED_ON_PARENT = "red-on-parent"
 ORACLE_NARROWED = "oracle-narrowed"
 ORACLE_FILES = ("tests/test_sync_state_machine.py",)
 ORACLE_LINE = re.compile(r"^Oracle narrowed: INV-\d+\b\S*\s+\S", re.M)
-MUTANT_LINE = re.compile(r"^Mutant: ([A-Z]+\d+)\s*$", re.M)
+MUTANT_LINE = re.compile(r"^Mutant: ([A-Z]+\d+[a-z]?)\s*$", re.M)
+# Review 11 part 5.5: 32ffff8 and ddb8b09 loosened the oracle through
+# exceptions (a skipped event, a caught error, a wider accepted refusal), not
+# by removing an assert, and named no mutant. An added escape or a changed
+# condition loosens it too; held to it like RED_ON_PARENT.
+ORACLE_EXCEPTIONS = "oracle-exceptions"
+ESCAPE = re.compile(r"^\s*(continue|return|return None|pass)\s*$|^\s*except\b|\bpytest\.(skip|xfail)\(")
+CONDITION = re.compile(r"^\s*(if|elif|while|except)\b")
+# Review 11 part 5.5 (519737e): a red whose every failure is a name the code
+# before does not have (an import, a module attribute, a page function the
+# test looks up) shows the name is new, not that the code was wrong.
+MISSING_NAME = re.compile(
+    r"ImportError: cannot import name|ModuleNotFoundError: No module named"
+    r"|AttributeError: (module|type object) '[^']+' has no attribute"
+    r"|NameError: name '[^']+' is not defined|ValueError: substring not found"
+    r"|ReferenceError: \w+ is not defined")
+SUMMARY = re.compile(r"^(?:FAILED|ERROR) \S+(?: - (.*))?$", re.M)
+# Review 11 part 5.5: CI checked the pushed range only, so a commit breaking
+# the rule (749fe16) stayed on main once a later push passed. The whole
+# history after FLOOR is checked (mode history); main cannot be rewritten, so
+# what commits up to KNOWN_UNTIL broke is listed in KNOWN_FILE, and only those.
+KNOWN_UNTIL = "de4a8891cfab8b632af9c27683d734d7a7bb7523"
+KNOWN_FILE = Path(__file__).with_name("commit_discipline_known.txt")
 
 
 def check_message(text: str) -> list[str]:
@@ -143,8 +169,28 @@ def red_sha_problem(commit: str, sha: str, repo: Path) -> str:
     return ""
 
 
+def loosened(diff: str, exceptions: bool) -> list[str]:
+    """Code lines of an -U0 oracle diff that loosen it: a removed or changed
+    assert; with ``exceptions`` also an added escape (continue, a bare
+    return, except, pytest.skip) or a changed condition (if/elif/except)."""
+    out = []
+    for hunk in re.split(r"^@@.*$", diff, flags=re.M)[1:]:
+        # CI run 46847081767: 440b17c removed a comment ('the settle asserts
+        # it') with the exception it explained; a comment is not an assert.
+        def code(sign: str) -> list[str]:
+            return [c for line in hunk.splitlines() if line.startswith(sign) and not line.startswith(sign * 3)
+                    if (c := line[1:].split("#", 1)[0].rstrip()).strip()]
+        removed, added = code("-"), code("+")
+        out += [line for line in removed if "assert" in line]
+        if exceptions:
+            out += [line for line in added if ESCAPE.search(line)]
+            if any(CONDITION.match(line) for line in added):
+                out += [line for line in removed if CONDITION.match(line)]
+    return out
+
+
 def oracle_problem(commit: str, text: str, repo: Path) -> str:
-    """'' unless ``commit`` loosens an oracle assert without naming why."""
+    """'' unless ``commit`` loosens the oracle without naming why."""
     try:
         before = _git("show", f"{commit}^:scripts/commit_discipline.py", cwd=repo)
     except subprocess.CalledProcessError:
@@ -152,15 +198,11 @@ def oracle_problem(commit: str, text: str, repo: Path) -> str:
     if ORACLE_NARROWED not in before:
         return ""
     diff = _git("diff", "-U0", f"{commit}^", commit, "--", *ORACLE_FILES, cwd=repo)
-    # CI run 46847081767: 440b17c removed a comment ('the settle asserts it')
-    # with the exception it explained; a comment is not an assert.
-    removed = [line for line in diff.splitlines()
-               if line.startswith("-") and not line.startswith("---")
-               and "assert" in line[1:].split("#", 1)[0]]
+    removed = loosened(diff, exceptions=ORACLE_EXCEPTIONS in before)
     if not removed:
         return ""
     if not ORACLE_LINE.search(text):
-        return (f"it removes or changes an assert of the state machine oracle ({removed[0][1:].strip()[:60]}) "
+        return (f"it loosens the state machine oracle ({removed[0].strip()[:60]}) "
                 f"without 'Oracle narrowed: INV-<n> <what>'")
     names = MUTANT_LINE.findall(text)
     if not names:
@@ -206,14 +248,18 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
                             str(work / ".sync-core"), str(work / "core" / "py")], check=True,
                            capture_output=True)
             paths.insert(0, str(work / ".sync-core"))
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
+        # COLUMNS: the summary lines whole, with the error they name.
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), COLUMNS="100000")
         try:
-            done = subprocess.run([sys.executable, *argv[1:]], cwd=work, env=env,
+            done = subprocess.run([sys.executable, *argv[1:], "-rfE"], cwd=work, env=env,
                                   capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             # Slow is not red (capability run 448): a test for a hang bounds it itself.
             return f"'{command}' on {sha}: timed out after {timeout} s, no test failed"
         if done.returncode == 1:
+            reasons = SUMMARY.findall(done.stdout)
+            if reasons and all(MISSING_NAME.search(reason) for reason in reasons):
+                return f"'{command}' on {sha}: fails only on a name the code there lacks ({reasons[0][:80]})"
             return ""
         tail = (done.stdout + done.stderr).strip().splitlines()[-3:]
         why = "it passes" if done.returncode == 0 else f"pytest exit {done.returncode} (not a test failure)"
@@ -223,15 +269,15 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
         shutil.rmtree(work, ignore_errors=True)
 
 
-def check_range(base: str, head: str, repo: Path, verify: bool, timeout: int) -> list[str]:
+def problems_in(base: str, head: str, repo: Path, verify: bool, timeout: int) -> list[tuple[str, str, str]]:
+    """(commit, subject, problem) for every commit in BASE..HEAD."""
     problems = []
     for commit in commits(base, head, repo):
         text = _git("log", "-1", "--format=%B", commit, cwd=repo)
         subject = text.splitlines()[0] if text else ""
-        for problem in check_message(text):
-            problems.append(f"{commit[:12]} {subject[:60]}: {problem}")
+        found = check_message(text)
         if not SKIP_SUBJECT.match(subject) and (why := oracle_problem(commit, text, repo)):
-            problems.append(f"{commit[:12]} {subject[:60]}: {why}")
+            found.append(why)
         for sha, command in red_lines(text):
             if command_problem(command):
                 continue  # check_message named it
@@ -239,8 +285,30 @@ def check_range(base: str, head: str, repo: Path, verify: bool, timeout: int) ->
             if not why and verify:
                 why = verify_red(commit, sha, command, repo, timeout)
             if why:
-                problems.append(f"{commit[:12]} {subject[:60]}: {why}")
+                found.append(why)
+        problems += [(commit, subject, why) for why in found]
     return problems
+
+
+def known_problems() -> set[tuple[str, str]]:
+    """KNOWN_FILE: '<sha> <problem>' per line."""
+    if not KNOWN_FILE.is_file():
+        return set()
+    lines = KNOWN_FILE.read_text(encoding="utf-8").splitlines()
+    return {(sha, why) for sha, _, why in (line.partition(" ") for line in lines if line.strip())}
+
+
+def check_range(base: str, head: str, repo: Path, verify: bool, timeout: int) -> list[str]:
+    found = problems_in(base, head, repo, verify, timeout)
+    known = known_problems()
+    if known and found:
+        try:
+            # Only a commit up to KNOWN_UNTIL is ever waived.
+            until = set(_git("rev-list", KNOWN_UNTIL, cwd=repo).split())
+        except subprocess.CalledProcessError:
+            until = set()  # another history (tests)
+        known = {k for k in known if k[0] in until}
+    return [f"{commit[:12]} {subject[:60]}: {why}" for commit, subject, why in found if (commit, why) not in known]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -253,12 +321,17 @@ def main(argv: list[str] | None = None) -> int:
     many.add_argument("head")
     many.add_argument("--verify-red", action="store_true")
     many.add_argument("--timeout", type=int, default=600)
+    whole = sub.add_parser("history")
+    whole.add_argument("head")
     args = parser.parse_args(argv)
     if args.mode == "msg":
         problems = check_message(Path(args.file).read_text(encoding="utf-8"))
     else:
         repo = Path(_git("rev-parse", "--show-toplevel", cwd=Path.cwd()).strip())
-        problems = check_range(args.base, args.head, repo, args.verify_red, args.timeout)
+        if args.mode == "history":
+            problems = check_range(FLOOR, args.head, repo, False, 0)
+        else:
+            problems = check_range(args.base, args.head, repo, args.verify_red, args.timeout)
     for problem in problems:
         print(f"commit discipline: {problem}", file=sys.stderr)
     if problems:

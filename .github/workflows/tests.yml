@@ -55,6 +55,9 @@ jobs:
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
             BASE=$(git rev-parse "$HEAD~1")
           fi
+          # Review 11 part 5.5: the whole history too, so a commit that broke
+          # the rule does not stay once a later push passes (749fe16).
+          python scripts/commit_discipline.py history "$HEAD"
           python scripts/commit_discipline.py range "$BASE" "$HEAD" --verify-red
 
   python:

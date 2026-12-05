@@ -1,0 +1,49 @@
+837e8bb90c94f5b402c36edab70638de039ac351 red command is not 'python -m pytest ...': cd mobile && flutter test test/inv3_account_name_test.dart
+74af7e79b1e476bd17ab1ac6d2b230ea008cfa6b red command is not 'python -m pytest ...': none; a comment only.
+d2e225fca43978d8d72c1641a01f5943dfa7db85 red command is not 'python -m pytest ...': none in the old test; the new guard fails when the web
+4b5fdc4e01e9a78d13f54264a9594cfd03e38892 red command is not 'python -m pytest ...': classifying desktop access_level and web owner_id as HINT
+fb30fb7246bee6a1d588a75c37e5fbbfeec31047 red command is not 'python -m pytest ...': none of these had a web or mobile entry; dropping
+3e3621e4508aac811878934841b34ff26b98ce82 red command is not 'python -m pytest ...': none of these had a web or mobile entry
+83daa9e4fb37aef3e38dcfe7b87ee20c0d84c1af red command is not 'python -m pytest ...': tests/test_inv3_web_verify_user_id.py 2 failed
+2da93f8c9d346495b5c090f772e8c195254e775e red command is not 'python -m pytest ...': 80 pairs without an entry (the deleted list,
+d2828da96be072ec7c3215f8dcc19196ef8a1e16 red command is not 'python -m pytest ...': 3 failed (%TEMP%\r15_red_backup_bind_2da93f8.log): the two
+bf9a199b3f977f980192d2159339bf97f28506f8 red command is not 'python -m pytest ...': pytest tests/test_sync_state_machine.py -k server_lies_in_a_field; pytest tests/test_inv3_signed_values_exact.py; flutter test test/inv3_signed_values_exact_test.dart
+c43da6b9f997c890801535e33cbf8f9ddf22716b red command is not 'python -m pytest ...': cd mobile && flutter test test/inv7_unlock_never_blocked_test.dart
+83fff09b3a2b60c8ddf0acfb9c613c993540a10e red command is not 'python -m pytest ...': cd mobile && flutter test test/r15_admin_from_log_test.dart
+38ff415e91c3d1da7a5e297b628f803238b1d3c9 red command is not 'python -m pytest ...': SEZAM_STATEFUL_EXAMPLES=300 python -m pytest -q -p no:cacheprovider --hypothesis-seed=828282 tests/test_sync_state_machine.py::test_sync_state_machine_second_admin
+6070144c6de2167433c2a698bffc31b3659e9a10 red command is not 'python -m pytest ...': tests/vectors/team_log_mismatch.json with the four new
+c6f247134a65e2aab6725b754df001468ad1a306 red command is not 'python -m pytest ...': SEZAM_TEST_MARIADB=root:sezamtest@127.0.0.1:23306 python -m
+4b961eb02985994b54c981e68037fd587311818e red command names no test file (wrapped line?): python -m pytest -q
+9fe623baf865c3225fd754a302c225eb75946d2a red command is not 'python -m pytest ...': SEZAM_STATEFUL_EXAMPLES=300 python -m pytest -q -p no:cacheprovider --hypothesis-seed=858585 tests/test_sync_state_machine.py::test_sync_state_machine_second_admin
+c9cfeb23f56a3a88b3e98e0f9ef57364708b1f1f red command is not 'python -m pytest ...': the bg344 blob as saved counterexample
+9c8a4131c918b3e4e0f8ca14a12267162dc03fa6 red command is not 'python -m pytest ...': pytest tests/test_review9_team_log_restore_web.py and
+c7a0e4975285a50f52bcc93f9fdf6b89427aaa3d red command is not 'python -m pytest ...': pytest tests/test_sync_state_machine.py::test_sync_state_machine_team_admin_resends_a_rotation_the_server_lost
+4f384f51b04075ba1763ad99cce16e7f6cab1656 red command is not 'python -m pytest ...': pytest "tests/test_sync_state_machine.py::test_sync_state_machine_saved_counterexample[TeamLogMachine@13]"
+1ecc9c0555b2f91884607a41bc1e4ae7f1dfcf4d red command is not 'python -m pytest ...': pytest tests/test_public_ci_stateful_seeds.py::test_a_full_resync_does_not_reseal_a_member_queued_for_removal
+2b0e2b8bb53294dbbcf0f69fa79046ee94e91407 red command is not 'python -m pytest ...': pytest tests/test_sync_state_machine.py -k leaked_retired
+df4f768cde9ab2fcdadae5748696cc9e44332d77 red command is not 'python -m pytest ...': pytest tests/test_review14_ai_anchor_fail_closed.py
+fbe14a4e16d307d5edcf4cdad0726c903cad5276 red command is not 'python -m pytest ...': pytest tests/test_review14_ai_anchor_fail_closed.py::test_an_account_token_alone_cannot_push_the_anchor_out
+2191aad77f00f129205eeae43fa29945c9f9dffd red command is not 'python -m pytest ...': pytest tests/test_public_ci_stateful_seeds.py::test_a_rekey_batch_lets_go_of_an_entry_moved_out_on_both_sides
+303ca394b87d01b3c268a22d6f4ea050237fc577 red command is not 'python -m pytest ...': pytest "tests/test_sync_state_machine.py::test_sync_state_machine_saved_counterexample[TeamLogMachine@7]" "...[TeamLogMachine@13]"
+8d738a02cb33f4121689e41a1ccf8ddce6231161 red command is not 'python -m pytest ...': pytest tests/test_inv6_every_writer_locked.py::test_every_lock_site_is_recorded
+876c6ac90cba15a3968f584c11f7a5c4b295823c red command is not 'python -m pytest ...': pytest tests/test_public_ci_stateful_seeds.py::test_a_damaged_account_keypair_while_taking_a_rotation_over_is_a_refusal
+f12bd0d1d980c0e1634b3bd2143cb3cab604a9f4 red command is not 'python -m pytest ...': pytest tests/test_review14_ai_off_anchored.py
+2d0eeae5c5e254ede18d33eab23d6ae627f3f7ae red command is not 'python -m pytest ...': pytest tests/test_key_vouchers_phone.py -k only_a_phone
+ca80b8039595b05f7e3e4e104c9f70a02ebd32e4 red command is not 'python -m pytest ...': pytest tests/test_review14_sudo_command_allowlist.py
+3cfb8db5ad012fd36f0311be02b231557830ea82 red command is not 'python -m pytest ...': pytest tests/test_review14_reseal_scale_m8.py -k many_unsent
+ba79e6bee6e31acdc5afd49e409f42b4d8bcd3a6 red command is not 'python -m pytest ...': pytest tests/test_review14_web_queue_m7.py
+005074bb8596c1407b3b3e143e0cfdb5db605d85 no 'Red on <sha>: <command>' line (or 'No fix: <reason>')
+5dcd38c31721295133ed6e39aae058faff421005 no 'Red on <sha>: <command>' line (or 'No fix: <reason>')
+17aa52af84b31a22d948d5d96ab6ab9ef376e6cf red command is not 'python -m pytest ...': tests/test_authority_map.py::test_every_client_operation_has_an_entry
+b895caef7de7df21fede924bec057c13d45ac9f2 red command is not 'python -m pytest ...': tests/test_inv7_admin_while_refused.py::test_the_admin_writes_its_personal_tree_and_it_goes_out
+17945a379b5f3f52fd5a10209ea83cdf2c00883c red command is not 'python -m pytest ...': tests/test_review9_desktop_tree_authority.py::test_a_member_takes_no_key_the_log_does_not_know
+4241dfea07591e27e2107a30fa2f1cf095833a11 red command is not 'python -m pytest ...': tests/test_r15_grant_after_restore.py (the grant is no
+ac7f4a2e277c79547ebbc5102a9d6949ff9b5986 red command has '->' without the note on the same line: python -m pytest -q tests/test_r16_push_lock_network.py ->
+7ea7391fe04234b6dd75fe18b5cefbe8bf722b80 red command ends with -k and no value (wrapped line?): python -m pytest -q tests/test_key_vouchers_phone.py -k
+d8109191a08ab3fccdef8e5cec79e3c7fde7a80f red command argument is not a test path under tests/ (tests): python -m pytest -q tests (the final gate run)
+c6d3dffa92c82b0b329c80412328961ccac6d9fa red command names no test file (wrapped line?): python -m pytest -q
+fa965804f7bc45f8854307e322ece17886b87979 red command names no test file (wrapped line?): python -m pytest -q
+e1d75ad8907d4cdce3520bc6c5a20fed811e34b5 red command names no test file (wrapped line?): python -m pytest -q
+68e87364f6530ae759b0d7fcb2942d7238bbff4c red sha f474fc4 is not the commit's parent bea3689ad990
+78828a316da035fe408ce364a5d2dcfae3dfed68 red sha bea3689 is not the commit's parent 68e87364f653
+749fe16437677d1455e65afda2861089683db01e it loosens the state machine oracle (assert db.fetchone("SELECT is_deleted FROM nodes WHERE id = ) without 'Oracle narrowed: INV-<n> <what>'
