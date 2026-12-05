@@ -3,8 +3,9 @@ sezam-sync-core is an operation of core/src/json.rs (and the `run`/`ask`
 tables it chains to). A function on the desktop, the server, the page or the
 phone named after one, in snake_case or camelCase, with or without the
 `team_log_`/`authority_` prefix, must be a thin wrapper: its body calls the
-core (or a function of the same file that does). A copy of a rule written
-again on any side fails here.
+core's entry point, or a function that reaches it (CoreReach). A copy of a
+rule written again on any side under the rule's name fails here; one under
+another name fails tests/test_core_differential.py (R11-P2-2).
 """
 
 from __future__ import annotations
@@ -21,13 +22,10 @@ SIDES = (
     ("mobile/lib", "*.dart"),
 )
 
-# The same name, another thing - never a copy of the core's rule.
-NOT_THE_RULE = {
-    (
-        "src/sezam/vault/sync_rekey.py",
-        "current_key",
-    ): "walks this device's removal archives to a folder's current key, not the team log's current_key",
-}
+# The same name, another thing - never a copy of the core's rule. (sync_rekey's
+# current_key walks the removal archives through the core's rekey_archive, so
+# CoreReach no longer counts it.)
+NOT_THE_RULE: dict[tuple[str, str], str] = {}
 
 DEFINITION = {
     ".py": r"^[ \t]*def ({0})\(",
@@ -37,13 +35,105 @@ DEFINITION = {
     r"(?:[A-Za-z_][\w<>?,\[\]]*(?:<[^>]*>)?\??\s+)({0})\s*(?:<[^>]*>)?\(",
 }
 
-# What a call into the core looks like on each side: sync_core.call /
-# SezamSyncCore.call / syncCore, the wrappers' own call/ask/answer helpers,
-# the server's _core_message, and the sezam.teamlog wrapper module.
+# The core's entry points on each side: sync_core.call / SezamSyncCore.call /
+# syncCore, and the team log wrapper modules (sezam.teamlog, SezamTeamLog),
+# whose own functions this ratchet checks. Review 11 R11-P2-2: any call(,
+# ask(, answer(, _core( or _call( counted, so a copy calling any helper of
+# that name passed; a helper counts now only when it reaches an entry point
+# itself (CoreReach).
 CALLS_CORE = re.compile(
-    r"sync_core\.call\(|SezamSyncCore\.call\(|\bcall\(|\bsyncCore\(|\b_?ask\(|\banswer\(|_core\(|_call\("
-    r"|_core_message\(|\bteamlog\."
+    r"sync_core\.call\(|SezamSyncCore\.call\(|\bsyncCore\(|\bteamlog\.[a-z_]+\(|SezamTeamLog\.[A-Za-z]+\("
 )
+
+ANY_NAME = r"[A-Za-z_]\w*"
+# A call, a method call (state.ask(...) on the phone) included.
+CALLED = re.compile(r"(?<!\w)\.?([A-Za-z_]\w*)\s*\(")
+PY_IMPORT = re.compile(r"^[ \t]*from\s+(\.*[\w.]*)\s+import\s+(\([^)]*\)|[^\n]*)", re.M)
+
+
+def _definitions(path: pathlib.Path, text: str) -> dict[str, list[str]]:
+    """Each function defined in ``text`` -> the bodies defined under that name."""
+    out: dict[str, list[str]] = {}
+    for m in re.finditer(DEFINITION[path.suffix].format(ANY_NAME), text, re.M):
+        name = next(g for g in m.groups() if g)
+        out.setdefault(name, []).append(_body(text, m.start(), path.suffix))
+    return out
+
+
+def _py_imports(path: pathlib.Path, text: str) -> dict[str, pathlib.Path]:
+    """Names imported with ``from <module of this tree> import ...`` -> the module file."""
+    out = {}
+    for m in PY_IMPORT.finditer(text):
+        module, names = m.group(1), m.group(2)
+        dots = len(module) - len(module.lstrip("."))
+        if dots:
+            base = path.parent
+            for _ in range(dots - 1):
+                base = base.parent
+            parts = [p for p in module.lstrip(".").split(".") if p]
+        else:
+            parts = module.split(".")
+            if parts[0] == "sezam":
+                base = ROOT / "src"
+            elif parts[0] == "app":
+                base = ROOT / "server"
+            else:
+                continue
+        target = base.joinpath(*parts)
+        for name in re.findall(r"\b([A-Za-z_]\w*)\b(?:\s+as\s+([A-Za-z_]\w*))?", re.sub(r"#[^\n]*", "", names)):
+            original, alias = name
+            if original in {"import", "as", "noqa"}:
+                continue
+            module_file = target.with_suffix(".py")
+            if not module_file.is_file():
+                module_file = target / original
+                module_file = module_file.with_suffix(".py") if not (module_file / "__init__.py").is_file() else module_file / "__init__.py"
+                if not module_file.is_file():
+                    module_file = (target / "__init__.py") if (target / "__init__.py").is_file() else None
+            if module_file is not None:
+                out[alias or original] = (module_file, original)
+    return out
+
+
+class CoreReach:
+    """Which functions of a side reach the core: a body with an entry point
+    (CALLS_CORE), or one calling a function of the same file - or, on the
+    desktop and server, one imported from a module of the tree - that does."""
+
+    def __init__(self) -> None:
+        self._files: dict[pathlib.Path, tuple[dict[str, list[str]], dict]] = {}
+        self._memo: dict[tuple[pathlib.Path, str], bool] = {}
+
+    def _file(self, path: pathlib.Path, text: str | None = None):
+        if path not in self._files:
+            text = text if text is not None else path.read_text(encoding="utf-8", errors="replace")
+            imports = _py_imports(path, text) if path.suffix == ".py" else {}
+            self._files[path] = (_definitions(path, text), imports)
+        return self._files[path]
+
+    def body_reaches(self, path: pathlib.Path, body: str, text: str | None = None) -> bool:
+        if CALLS_CORE.search(body):
+            return True
+        defs, imports = self._file(path, text)
+        for callee in set(CALLED.findall(body)):
+            if callee in defs and self.reaches(path, callee):
+                return True
+            if callee in imports:
+                module_file, original = imports[callee]
+                if module_file != path and self.reaches(module_file, original):
+                    return True
+        return False
+
+    def reaches(self, path: pathlib.Path, name: str) -> bool:
+        key = (path, name)
+        if key not in self._memo:
+            self._memo[key] = False  # a cycle reaches nothing by itself
+            defs, imports = self._file(path)
+            if name in defs:
+                self._memo[key] = any(self.body_reaches(path, b) for b in defs[name])
+            elif name in imports and imports[name][0] != path:
+                self._memo[key] = self.reaches(*imports[name])
+        return self._memo[key]
 
 
 def core_operations(root: pathlib.Path = ROOT) -> set[str]:
@@ -108,26 +198,20 @@ def _body(text: str, start: int, suffix: str) -> str:
     return text[start:]
 
 
-def copies_in(path: pathlib.Path, text: str, names: dict[str, str]) -> list[str]:
+def copies_in(
+    path: pathlib.Path, text: str, names: dict[str, str], reach: CoreReach | None = None
+) -> list[str]:
     """`name (op) line` of each definition in ``text`` named after a core
     rule whose body does not reach the core."""
+    reach = reach or CoreReach()
+    reach._file(path, text)
     pattern = DEFINITION[path.suffix]
     alternatives = "|".join(sorted(map(re.escape, names), key=len, reverse=True))
     found = []
     for m in re.finditer(pattern.format(alternatives), text, re.M):
         name = next(g for g in m.groups() if g)
         body = _body(text, m.start(), path.suffix)
-        if CALLS_CORE.search(body):
-            continue
-        # One step through a helper of the same file (team_key_ids -> _team_key_ids).
-        if any(
-            (d := re.search(pattern.format(re.escape(callee)), text, re.M))
-            and d.start() != m.start()
-            and CALLS_CORE.search(_body(text, d.start(), path.suffix))
-            for callee in set(
-                re.findall(r"\b([A-Za-z_]\w*)\(", body[m.end() - m.start() :])
-            )
-        ):
+        if reach.body_reaches(path, body[m.end() - m.start() :]):
             continue
         found.append(
             f"{name} ({names[name]}) line {text[: m.start()].count(chr(10)) + 1}"
@@ -203,6 +287,7 @@ def test_no_side_writes_a_core_rule_again():
     names = rule_names(core_operations())
     copies = []
     wrappers = 0
+    reach = CoreReach()
     for path in _sources():
         rel = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -215,7 +300,7 @@ def test_no_side_writes_a_core_rule_again():
         )
         copies += [
             f"{rel}: {c}"
-            for c in copies_in(path, text, names)
+            for c in copies_in(path, text, names, reach)
             if (rel, c.split(" ")[0]) not in NOT_THE_RULE
         ]
     assert wrappers > 100, wrappers
@@ -249,10 +334,21 @@ INSERTED = {
     "    sha256.convert(utf8.encode(jsonEncode(record))).toString();\n",
 }
 
+# R11-P2-2: a copy through a helper named call/ask/answer of its own, which
+# the old CALLS_CORE took for a call into the core.
+THROUGH_A_HELPER = {
+    "src/sezam/vault/sync_vouchers.py": "\n\ndef _call(value):\n    return value\n\n\n"
+    "def may_write(state, folder, user_id):\n    return _call(state.members[user_id].level == 'write')\n",
+    "web/static/js/app.js": "\nfunction answer(value) { return value; }\n"
+    "function isStale(state, folder) { return answer(!!state.stale[folder]); }\n",
+    "mobile/lib/services/vault_service.dart": "\nbool _call(bool value) => value;\n"
+    "bool isAdmin(Map<String, Object?> state, String userId) => _call(state['admins'] == userId);\n",
+}
+
 
 def test_a_copy_inserted_on_each_side_fails():
     names = rule_names(core_operations())
-    for rel, copy in INSERTED.items():
+    for rel, copy in [*INSERTED.items(), *THROUGH_A_HELPER.items()]:
         path = ROOT / rel
         text = path.read_text(encoding="utf-8")
         before = copies_in(path, text, names)

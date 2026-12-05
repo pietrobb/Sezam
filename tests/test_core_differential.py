@@ -1,0 +1,445 @@
+"""Review 11 (de4a8891) part 5, R11-P2-2: the ratchet of implementations is
+differential. Every client function of the CORE_UNIFICATION table below is
+run on the shared vectors (tests/vectors/) and must give the answer the core
+gives on the same input - and must ask the core for it.
+
+The name search of tests/test_core_ratchet.py missed 11 of 14 copies of a rule
+inserted under another name, and counted any call( as a call into the core.
+A copy here fails whatever its name: on the vectors where it answers
+otherwise, and on all of them by not asking the core.
+
+The table is a ratchet too: every operation of the core either has a row or
+is in NOT_YET; a new operation comes with its row, and NOT_YET only shrinks.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Callable
+
+import pytest
+import sezam_sync_core
+
+from server.app import auth as server_auth
+from server.app import personal_tree, team_log
+from server.app.models import schemas
+from server.app.routers import ai_policy as server_ai
+from server.app.routers import recovery as server_recovery
+from sezam import teamlog, usernames
+from sezam.crypto import padding
+from sezam.mcp import remote_policy
+from sezam.vault import key_rotation, reseed, sync_common, sync_core, sync_vouchers, team_log_state
+from tests.node_support import requires_node
+from tests.test_core_ratchet import core_operations
+from tests.test_review_web import _function, _run_source
+
+ROOT = Path(__file__).resolve().parents[1]
+REFUSED = "<refused>"
+
+
+def _vectors(name: str) -> dict:
+    return json.loads((ROOT / "tests" / "vectors" / name).read_text(encoding="utf-8"))
+
+
+def _without(case: dict, *keys: str) -> dict:
+    return {k: v for k, v in case.items() if k not in ("name", "expect", "message", "why", *keys)}
+
+
+# ── The vectors, as the core's input ──────────────────────────────────────
+
+SIGNED = _vectors("signed_messages.json")
+FORMATS = _vectors("formats.json")
+PADDING = _vectors("padding.json")
+TRUST = _vectors("team_log_trust.json")
+SERVER = _vectors("server_rules.json")
+FOLDER_KEY = _vectors("folder_key.json")
+
+
+def _key_rotation_cases() -> list[dict]:
+    good = _without(SIGNED["key_rotation"][0])
+    refused = []
+    for case in SIGNED["key_rotation_refused"]:
+        bad = dict(good, **{k: v for k, v in _without(case).items() if k != "short_key"})
+        if case.get("short_key"):
+            bad["old_signing_pk"] = bad["old_signing_pk"][:62]
+        refused.append(bad)
+    return [_without(c) for c in SIGNED["key_rotation"]] + refused
+
+
+def _overridden(good: dict, refused: list[dict]) -> list[dict]:
+    return [dict(_without(good), **_without(case)) for case in refused]
+
+
+def _uploader_input(case: dict) -> dict:
+    teams = SERVER["teams"]
+    return {**_without(case), **{side: teams[case[side]] if case[side] is not None else None
+                                 for side in ("before", "current")}}
+
+
+# ── The clients, answering in the core's form ─────────────────────────────
+
+class _TrustDb:
+    def __init__(self, case: dict):
+        self.case = case
+
+    def fetchall(self, sql, *args):
+        return [{"body": b} for b in self.case["bodies"]]
+
+    def get_meta(self, name):
+        return self.case.get("confirmed_genesis")
+
+    def get_meta_json(self, name):
+        return self.case.get("confirmed_member_keys")
+
+
+def _lineage(a: dict) -> dict:
+    founder, keys = team_log_state.founder_key_lineage(_TrustDb(a))
+    return {"founder_id": founder, "keys": sorted(map(list, keys))}
+
+
+def _trusted(a: dict) -> bool:
+    keypair = SimpleNamespace(signing_pk=bytes.fromhex(a["signing_pk"]),
+                              encryption_pk=bytes.fromhex(a["encryption_pk"]))
+    return team_log_state.log_trusted(_TrustDb(a), a["user_id"], keypair,
+                                      SimpleNamespace(genesis_hash=a["genesis_hash"]))
+
+
+def _posters(a: dict) -> list:
+    got = sync_vouchers.voucher_posters(
+        a["signer_id"], a["signer_key"], a["user_id"], a["signing_pk"],
+        {"team": a["team"]} if a["team"] is not None else {}, a["trusted"])
+    return [list(p) for p in got]
+
+
+def _member_state(member_id: str, keys, role: str, active: bool) -> teamlog.TeamState:
+    return teamlog.TeamState(members={member_id: teamlog.Member(member_id, keys[0], keys[1], role, active)})
+
+
+def _restored_keys(a: dict):
+    b, acc, m = a["before"], a["account"], a["member_id"]
+    before = _member_state(m, (b["signing_pk"], b["encryption_pk"]), "admin" if b["admin"] else "member",
+                           True) if b else teamlog.TeamState()
+    current = _member_state(m, a["current_keys"], "member", a["current_active"])
+    row = None if acc is None else (
+        "active" if acc["active"] else "disabled", False,
+        None if acc["signing_pk"] is None else bytes.fromhex(acc["signing_pk"]),
+        None if acc["encryption_pk"] is None else bytes.fromhex(acc["encryption_pk"]),
+    )
+    return team_log.restored_keys_refusal(
+        m, before, a["bodies"], [{"admin": s} for s in a["step_admin"]], row, current,
+        locked=a["locked"], uploader_team_admin=a["uploader_team_admin"])
+
+
+def _uploader_admin(a: dict) -> bool:
+    u = a["uploader"]
+    row = None if u is None else ("active" if u["active"] else "disabled", u["cached_admin"])
+    before = teamlog.TeamState.from_core(a["before"]) if a["before"] is not None else None
+    return team_log._uploader_team_admin(row, before, teamlog.TeamState.from_core(a["current"]), a["user_id"])
+
+
+def _tree_owner(a: dict):
+    import asyncio
+
+    async def node_row(cur, node_id, cache):
+        row = a["nodes"].get(node_id)
+        return tuple(row) if row else None
+
+    async def ever_admin(cur, owner_id, cache):
+        return a["ever_admin"].get(owner_id, True)
+
+    real = personal_tree.node_row, personal_tree.ever_admin
+    personal_tree.node_row, personal_tree.ever_admin = node_row, ever_admin
+    try:
+        return asyncio.run(personal_tree.tree_owner(None, a["node_id"], {}))
+    finally:
+        personal_tree.node_row, personal_tree.ever_admin = real
+
+
+def _is_hex(text: str) -> bool:
+    try:
+        bytes.fromhex(text)
+    except ValueError:
+        return False
+    return True
+
+
+_KEYS = ("old_signing_pk", "old_encryption_pk", "new_signing_pk", "new_encryption_pk")
+
+
+def _rotation(build):
+    return lambda a: build(a["user_id"], *(bytes.fromhex(a[k]) for k in _KEYS)).hex()
+
+
+def _reseed(build):
+    return lambda a: build(bytes.fromhex(a["challenge"]), a["user_id"], a["username"], bytes.fromhex(a["signing_pk"]),
+                           bytes.fromhex(a["encryption_pk"]), a["key_epoch"], rejoin=a["rejoin"]).hex()
+
+
+def _rewrap(build):
+    return lambda a: build(a["user_id"], a["key_epoch"], a["threshold"], a["total_shares"],
+                           bytes.fromhex(a["wrapped_kek"])).hex()
+
+
+# The page: an expression over the case `c` (the core's input), and the
+# functions of app.js it needs.
+@dataclass
+class Page:
+    expression: str
+    functions: tuple[str, ...]
+    stubs: str = ""
+
+
+@dataclass
+class Row:
+    op: str
+    cases: list[dict]
+    desktop: Callable[[dict], object] | None = None
+    server: Callable[[dict], object] | None = None
+    web: Page | None = None
+    # Cases a client cannot be given (the desktop always holds its keys...).
+    skip: dict[str, Callable[[dict], bool]] = field(default_factory=dict)
+    # The client's answer and the core's in one form (an unordered set...).
+    normal: Callable[[object], object] = lambda x: x
+
+
+CORE_UNIFICATION = [
+    Row("auth_challenge_message",
+        [_without(c) for c in SIGNED["auth_challenge"]]
+        + [{"current_key": False, **_without(c)} for c in SIGNED["auth_challenge_refused"]],
+        desktop=lambda a: sync_common.auth_challenge_message(a["challenge"], a["current_key"]).hex(),
+        server=lambda a: server_auth.auth_challenge_message(bytes.fromhex(a["challenge"]), a["current_key"]).hex(),
+        # The server is given bytes: a challenge that is no hex never reaches it.
+        skip={"server": lambda a: not _is_hex(a["challenge"])}),
+    Row("key_rotation_message", _key_rotation_cases(),
+        desktop=_rotation(sync_common.key_rotation_message),
+        server=_rotation(server_auth.key_rotation_message),
+        web=Page("bytesToHex(keyRotationMessage(c.user_id, hexToBytes(c.old_signing_pk),"
+                 " hexToBytes(c.old_encryption_pk), hexToBytes(c.new_signing_pk), hexToBytes(c.new_encryption_pk)))",
+                 ("keyRotationMessage",))),
+    Row("reseed_message", [_without(c) for c in SIGNED["reseed"]],
+        desktop=_reseed(reseed.reseed_message), server=_reseed(server_auth.reseed_message)),
+    Row("org_recovery_rewrap_message",
+        [_without(c) for c in SIGNED["org_recovery_rewrap"]]
+        + _overridden(SIGNED["org_recovery_rewrap"][1], SIGNED["org_recovery_rewrap_refused"]),
+        desktop=_rewrap(key_rotation.org_recovery_rewrap_message),
+        server=_rewrap(server_recovery.org_recovery_rewrap_message),
+        web=Page("bytesToHex(orgRecoveryRewrapMessage(c.user_id, c.key_epoch, c.threshold, c.total_shares,"
+                 " hexToBytes(c.wrapped_kek)))", ("orgRecoveryRewrapMessage",))),
+    Row("ai_policy_message",
+        [_without(c) for c in SIGNED["ai_policy"]] + _overridden(SIGNED["ai_policy"][0], SIGNED["ai_policy_refused"]),
+        desktop=lambda a: remote_policy.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex(),
+        server=lambda a: server_ai.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex()),
+    Row("ai_anchor_message",
+        [_without(c) for c in SIGNED["ai_anchor"]] + _overridden(SIGNED["ai_anchor"][0], SIGNED["ai_anchor_refused"]),
+        desktop=lambda a: remote_policy.anchor_message(a["user_id"], a["anchor"], a["epoch"], a["mac"]).hex(),
+        server=lambda a: server_ai.anchor_message(a["user_id"], a["anchor"], a["epoch"], a["mac"]).hex()),
+    Row("normalize_username", [{"value": v} for v, _ in FORMATS["normalize_username"]],
+        desktop=lambda a: usernames.normalize_username(a["value"]),
+        server=lambda a: schemas.normalize_username(a["value"]),
+        web=Page("normalizeUsername(c.value)", ("normalizeUsername",))),
+    Row("padded_size", [{"n": n} for n, _ in PADDING["padded_size"]],
+        desktop=lambda a: padding.padded_size(a["n"]),
+        web=Page("paddedSize(c.n)", ("paddedSize",))),
+    Row("team_log_founder_lineage", [{"bodies": c["bodies"]} for c in TRUST["lineage"]],
+        desktop=_lineage,
+        web=Page("(({ founderId, known }) => ({ founder_id: founderId, keys: known }))("
+                 "webFounderLineage({ records: c.bodies.map(body => ({ body })), team: {} }))",
+                 ("webFounderLineage", "hexToBytes")),
+        normal=lambda x: x if x == REFUSED else {"founder_id": x["founder_id"], "keys": sorted(x["keys"])}),
+    Row("team_log_trusted", [_without(c) for c in TRUST["trusted"]],
+        desktop=_trusted,
+        web=Page("(() => { state.confirmedTeamGenesis = c.confirmed_genesis; state.userId = c.user_id;"
+                 " state.keypair = c.signing_pk === null ? null"
+                 " : { signingPk: hexToBytes(c.signing_pk), encryptionSk: new Uint8Array(32) };"
+                 " const sodium = { crypto_scalarmult_base: () => hexToBytes(c.encryption_pk) };"
+                 " return webTeamLogTrusted(sodium, { records: c.bodies.map(body => ({ body })),"
+                 " team: { genesisHash: c.genesis_hash } }, c.refused ? new Error('refused') : null); })()",
+                 ("webTeamLogTrusted", "webFounderLineage", "hexToBytes")),
+        # The desktop always holds its keys and has no state of a refused
+        # log; the page holds no confirmed member fingerprints.
+        skip={"desktop": lambda a: a["refused"] or a["signing_pk"] is None,
+              "web": lambda a: bool(a["confirmed_member_keys"])}),
+    Row("key_voucher_posters", [_without(c) for c in TRUST["posters"]],
+        desktop=_posters,
+        web=Page("(() => { state.userId = c.user_id; state.keypair = c.signing_pk === null ? null"
+                 " : { signingPk: hexToBytes(c.signing_pk) };"
+                 " return webVoucherPosters(c.signer_id, c.signer_key, c.team, c.trusted); })()",
+                 ("webVoucherPosters", "hexToBytes"),
+                 "globalThis.SezamTeamLog = { teamArgument: team => ({ team }) };")),
+    Row("server_restored_keys_refusal", [_without(c) for c in SERVER["restored_keys"]], server=_restored_keys),
+    Row("server_uploader_team_admin", [_uploader_input(c) for c in SERVER["uploader_admin"]], server=_uploader_admin),
+    Row("server_tree_owner", [_without(c) for c in SERVER["tree_owner"]], server=_tree_owner),
+]
+
+# Operations of the core without a row yet. A row taken out of here is a
+# client function run on its vectors; nothing is added here.
+NOT_YET = {
+    "aad", "account_bundle_decode", "account_bundle_encode", "account_kdf_refusal", "admin_policy_refusal",
+    "against_held", "audit_dag", "audit_message", "audit_parse", "audit_payload", "authority_log_admins",
+    "authority_personal_tree", "authority_sealing_dek_id", "authority_team_folder_above", "authority_team_key_ids",
+    "authority_unauthorized_writes", "authority_write_refusal", "check_state", "current_key", "decide_pulled",
+    "decide_pulled_batch", "envelope_valid", "equivocation_warning", "folder_key", "folder_key_authors", "gate",
+    "is_admin", "is_stale", "is_team_folder", "item_refusal", "key_generation", "key_recipients", "key_ring",
+    "key_ring_checks", "key_voucher_canonical", "key_voucher_lists", "key_voucher_message",
+    "key_voucher_object_entry", "key_voucher_signed_message", "key_voucher_vouched", "lost_by_server",
+    "may_hold_key", "may_open_superseded", "may_seal", "may_write", "missing_successor", "move_refusal",
+    "next_body", "next_cursor", "order_pulled", "parents_first", "plan_reapply", "pre_anchor_add",
+    "pre_anchor_merge", "pre_anchor_parse", "recovery_key", "recovery_wrap", "rekey_due", "removal_archive_check",
+    "removal_archive_id", "removal_archive_messages", "reseal_targets", "resolve_change", "revive_folders",
+    "sezam_key_kdf_refusal", "signer_outcomes", "signing_key_retired", "split_for_push", "state_hash", "state_json",
+    "superseded_envelope_valid", "team_log_abandoned", "team_log_anchor_pin", "team_log_ask", "team_log_canonical",
+    "team_log_change_key", "team_log_empty_state", "team_log_follow_caught_up", "team_log_follow_plan",
+    "team_log_follow_served", "team_log_fork", "team_log_fork_follows", "team_log_fork_split", "team_log_fork_take",
+    "team_log_free", "team_log_head_check", "team_log_held_genesis", "team_log_load", "team_log_local_refusal",
+    "team_log_mismatch_causes", "team_log_new_key_message", "team_log_none_held", "team_log_parse_body",
+    "team_log_project", "team_log_readmitted", "team_log_record_hash", "team_log_rejudge", "team_log_replay",
+    "team_log_restore_part_end", "team_log_rotated_seals", "team_log_sig_message", "todays_rules_refusal",
+    "tombstone_refusal", "version",
+}
+
+ROWS = {row.op: row for row in CORE_UNIFICATION}
+
+
+def _core(op: str, a: dict):
+    try:
+        return sync_core.call(op, **a)
+    except Exception:
+        return REFUSED
+
+
+def _python_side(row: Row, side: str, client: Callable[[dict], object]) -> list[str]:
+    """What ``client`` answers otherwise than the core, or answers without asking it."""
+    bad = []
+    real = sezam_sync_core.call
+    skip = row.skip.get(side, lambda a: False)
+    ran = 0
+    for i, a in enumerate(row.cases):
+        if skip(a):
+            continue
+        asked: list[str] = []
+
+        def call(op, arguments, asked=asked):
+            asked.append(op)
+            return real(op, arguments)
+
+        sezam_sync_core.call = call
+        try:
+            got = client(a)
+        except Exception:
+            got = REFUSED
+        finally:
+            sezam_sync_core.call = real
+        ran += 1
+        want = _core(row.op, a)
+        if row.normal(got) != row.normal(want):
+            bad.append(f"{row.op} case {i}: the {side} answers {str(got)[:120]}, the core {str(want)[:120]}")
+        elif row.op not in asked:
+            bad.append(f"{row.op} case {i}: the {side} answers without asking the core")
+    if not ran:
+        bad.append(f"{row.op}: the {side} ran on no vector")
+    return bad
+
+
+def _page_side(row: Row) -> list[str]:
+    page = row.web
+    skip = row.skip.get("web", lambda a: False)
+    cases = [a for a in row.cases if not skip(a)]
+    script = """(() => {
+      %s
+      const real = globalThis.SezamSyncCore.call;
+      let asked = [];
+      globalThis.SezamSyncCore.call = (op, args) => { asked.push(op); return real(op, args); };
+      const out = state.cases.map((c) => {
+        asked = [];
+        let answer;
+        try { answer = (%s); } catch (_) { answer = %s; }
+        return { answer: answer === undefined ? null : answer, asked: [...new Set(asked)] };
+      });
+      // ASCII only: the harness reads node's output in the platform's code page.
+      return JSON.stringify(out).replace(/[\\u007f-\\uffff]/g,
+        (ch) => '\\\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+    })()""" % (page.stubs, page.expression, json.dumps(REFUSED))
+    out = json.loads(_run_source("\n".join(_function(name) for name in page.functions), script, {"cases": cases}))
+    bad = []
+    for i, (a, got) in enumerate(zip(cases, out, strict=True)):
+        want = _core(row.op, a)
+        if row.normal(got["answer"]) != row.normal(want):
+            bad.append(f"{row.op} case {i}: the page answers {str(got['answer'])[:120]}, the core {str(want)[:120]}")
+        elif row.op not in got["asked"]:
+            bad.append(f"{row.op} case {i}: the page answers without asking the core")
+    if not cases:
+        bad.append(f"{row.op}: the page ran on no vector")
+    return bad
+
+
+SIDES = [pytest.param(row.op, side, id=f"{row.op}-{side}", marks=[requires_node] if side == "web" else [])
+         for row in CORE_UNIFICATION for side in ("desktop", "server", "web") if getattr(row, side) is not None]
+
+
+@pytest.mark.parametrize(("op", "side"), SIDES)
+def test_each_client_function_answers_as_the_core_through_the_core(op, side):
+    row = ROWS[op]
+    bad = _page_side(row) if side == "web" else _python_side(row, side, getattr(row, side))
+    assert not bad, f"{len(bad)} of {len(row.cases)}:\n" + "\n".join(bad[:10])
+
+
+# Proof the ratchet bites: a copy of the rule under another name, on each side.
+def _copy_of_normalize_username(value: str) -> str:
+    import unicodedata
+
+    return unicodedata.normalize("NFC", value.strip())
+
+
+def test_a_desktop_copy_under_another_name_fails(monkeypatch):
+    row = ROWS["normalize_username"]
+    monkeypatch.setattr(usernames, "normalize_username", _copy_of_normalize_username)
+    bad = _python_side(row, "desktop", row.desktop)
+    # Wrong on some vectors, and right on the rest without asking the core.
+    assert any("answers without asking" in b for b in bad), bad
+    assert any("the core" in b and "without" not in b for b in bad), bad
+
+
+def test_a_server_copy_that_agrees_on_every_vector_fails(monkeypatch):
+    """A table of the answers: right on every vector, never asking the core."""
+    row = ROWS["ai_policy_message"]
+    real = server_ai.policy_message
+    cached = {}
+    for c in row.cases:
+        key = (c["user_id"], c["enabled"], c["epoch"])
+        try:
+            cached[key] = real(*key)
+        except ValueError:
+            cached[key] = ValueError
+
+    def remembered(user_id, enabled, epoch):
+        out = cached[(user_id, enabled, epoch)]
+        if out is ValueError:
+            raise ValueError("refused")
+        return out
+
+    monkeypatch.setattr(server_ai, "policy_message", remembered)
+    bad = _python_side(row, "server", row.server)
+    assert len(bad) == len(row.cases) and all("without asking" in b for b in bad), bad
+
+
+@requires_node
+def test_a_page_copy_under_another_name_fails():
+    row = ROWS["padded_size"]
+    copy = Row(row.op, row.cases, web=Page("paddedSize(c.n)", (), "function paddedSize(n) {"
+                                          " let size = 32; while (size < n) size *= 2; return size; }"))
+    bad = _page_side(copy)
+    assert len(bad) == len(row.cases), bad
+
+
+def test_every_core_operation_has_a_row_or_waits_for_one():
+    ops = core_operations()
+    assert len(CORE_UNIFICATION) == len(ROWS), "an operation with two rows"
+    assert all(row.cases for row in CORE_UNIFICATION)
+    assert not set(ROWS) & NOT_YET, set(ROWS) & NOT_YET
+    assert set(ROWS) | NOT_YET == ops, {
+        "without a row": sorted(ops - set(ROWS) - NOT_YET),
+        "no operation of the core": sorted((set(ROWS) | NOT_YET) - ops),
+    }
