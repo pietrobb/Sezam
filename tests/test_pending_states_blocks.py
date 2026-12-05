@@ -15,6 +15,7 @@ import pytest
 
 from sezam.vault import oplock
 from sezam.vault import pending_states as ps
+from sezam.vault.sync_common import SERVER_ROLLBACK_META
 from tests.test_integration_client_server import _vault
 
 OBJ = "01M7OBJECT0000000000000000"
@@ -28,6 +29,10 @@ def _set(db, state: str) -> None:
 
 
 def _seed(db, state: str) -> None:
+    if state.endswith("_went_back"):
+        # R11-P0-4: the server went back, so a push cannot send what is pending.
+        db.set_meta(SERVER_ROLLBACK_META, "9")
+        state = state.removesuffix("_went_back")
     if state in ("epoch", "journal", "journal_rewraps", "identity_rewraps", "identity_plain"):
         db.set_meta("key_epoch", "2")
         ps.set_last_pushed_key_epoch(db, 1)
@@ -74,6 +79,8 @@ EXPECTED: dict[str, dict[str, tuple]] = {
     },
     "queue": {ps.ABANDON_QUEUED: (N, N)},
 }
+EXPECTED["journal_went_back"] = EXPECTED["journal"]
+EXPECTED["rekey_went_back"] = EXPECTED["rekey"]
 CASES = [
     (state, connected) for state in EXPECTED for connected in (True, False)
 ]

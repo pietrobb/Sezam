@@ -50,6 +50,9 @@ def test_change_refused_by_restored_server_names_the_way_out(server, tmp_path): 
     client.abandon_pending_change(laptop, PASSWORD)
     assert not client.has_pending_key_change()
     client.pull()
+    # The server went back: since R11-P0-4 a push is blocked like a pull
+    # until the user confirms the full resync.
+    client.full_resync(confirmed=True)
     laptop.lock()
     laptop.unlock(PASSWORD)
     # And a new change goes out normally.

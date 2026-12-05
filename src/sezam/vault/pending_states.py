@@ -259,6 +259,12 @@ def _key_change_blocks_resync(db, ctx: dict) -> bool:
     return (key_epoch_unpushed(db) or bool(key_change_journal(db))) and not _journal_rewraps(db)
 
 
+def _server_went_back(db) -> bool:
+    from .sync_common import SERVER_ROLLBACK_META  # sync_common imports this module
+
+    return db.get_meta(SERVER_ROLLBACK_META) is not None
+
+
 def _rekey_blocks_resync(db, ctx: dict) -> bool:
     batch = rekey_batch(db)
     # SM57: an identity rotation's batch only re-seals this account's
@@ -281,7 +287,23 @@ class _Rule:
 # What each pending state refuses, highest priority first within an operation;
 # the message names the way out.
 BLOCKS: tuple[_Rule, ...] = (
+    # R11-P0-4: a push is blocked like the pull once the server went back, so
+    # 'sezam push first' left the user with no way out.
+    _Rule(
+        FULL_RESYNC, "key_change",
+        lambda db, ctx: _server_went_back(db) and _key_change_blocks_resync(db, ctx),
+        "This device has a password change the server has not received yet, and the "
+        "server went back, so a push cannot send it; drop it first "
+        "('sezam abandon-pending-change', asks for the password the server has now).",
+    ),
     _Rule(FULL_RESYNC, "key_change", _key_change_blocks_resync, KEY_CHANGE_BLOCKS_RESYNC),
+    _Rule(
+        FULL_RESYNC, "rekey",
+        lambda db, ctx: _server_went_back(db) and _rekey_blocks_resync(db, ctx),
+        "This device has a folder re-key the server has not received yet, and the "
+        "server went back, so a push cannot send it; drop it first "
+        "('sezam abandon-rekey': the member is re-keyed again after the full resync).",
+    ),
     _Rule(
         FULL_RESYNC, "rekey", _rekey_blocks_resync,
         "This device has a folder re-key the server has not received yet; "

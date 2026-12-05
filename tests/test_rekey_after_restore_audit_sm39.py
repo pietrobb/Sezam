@@ -5,16 +5,20 @@ backup taken before that push. The laptop removed Bob, and the re-key failed
 to go out. A pending re-key blocks the full resync, so its push went out
 without the rollback check: its audit record landed on a parent the restore
 lost, and the phone's full resync refused the audit DAG until the laptop ran
-one too. That push now still sends the check; when the server went back, the
-account's records it no longer holds go out again with the re-key.
+one too. Since R11-P0-4 that push is blocked like the pull; the full resync
+the pending re-key refuses names 'sezam abandon-rekey' (not 'sezam push',
+which cannot send it), and the member it requeues is re-keyed after it.
 """
 
 from __future__ import annotations
 
 import copy
 
+import pytest
+
 from sezam.vault import pending_states
 from sezam.vault import revocation
+from sezam.vault.rekey_abandon import abandon_pending_rekey
 from tests.test_integration_client_server import _client, server  # noqa: F401
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
 from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
@@ -49,8 +53,19 @@ def test_rekey_push_after_restore_resends_the_audit_records_it_builds_on(
         undo()
     assert (pending_states.rekey_batch(laptop.db) or None)
 
+    # R11-P0-4: the server went back, so the push is blocked like the pull,
+    # and the full resync it asks for names the way out a push cannot give.
+    assert laptop_client.push()["rollback_warning"]
+    with pytest.raises(RuntimeError) as refused:
+        laptop_client.full_resync(confirmed=True)
+    assert "abandon-rekey" in str(refused.value)
+    assert "sezam push" not in str(refused.value)
+    assert abandon_pending_rekey(laptop_client)["requeued"]
+    laptop_client.full_resync(confirmed=True)
     laptop_client.push()
+    assert revocation.finish_queued_revocations(laptop, laptop_client) == {bob_id: 1}
     assert not (pending_states.rekey_batch(laptop.db) or None)
+    assert not pending_states.revocation_queue(laptop.db)
     # The phone saw nothing the restore took; it only pulls what came since.
     assert not phone_client.pull().get("rollback_warning")
     phone_client.full_resync(confirmed=True)
