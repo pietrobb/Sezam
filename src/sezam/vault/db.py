@@ -443,6 +443,8 @@ class VaultDB:
                 with self._guard:
                     self.conn.backup(backup_conn)
                 off_in_copy(backup_conn)
+                # R11-P1-7: one self-contained file; read later, no -wal/-shm.
+                backup_conn.execute("PRAGMA journal_mode=DELETE")
             finally:
                 backup_conn.close()
             publish(tmp, dest)

@@ -346,6 +346,7 @@ Keyed `module:function` under `sezam.vault`.
 | `revocation:push_with_queued_revocations` | local changes; for the log admin also the queued removals' and a hand-over's re-keys | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review13_handover_rekey.py<br>test_r17_n4_admin_push_while_refused.py |
 | `revocation:revoke_member` | removes a member: member.remove, revocation on the server, re-keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log`<br>`DELETE /api/users/{user_id}`<br>`POST /api/sync` | test_grant_under_rekeyed_key_sm62.py |
 | `snapshots:discard_staged` | drops a staged restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
+| `snapshots:drop_restored_unsent_copy` | deletes a full resync's copy once restored | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:restore_backup` |
 | `snapshots:drop_snapshots_of_other_passwords` | deletes snapshots under older passwords | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:snapshot_drop_old_passwords` |
 | `snapshots:install_staged` | replaces the vault file with a staged one | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:list_snapshots` | — | — | — | test_ai_r1_snapshots.py |

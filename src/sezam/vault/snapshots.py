@@ -26,6 +26,8 @@ SNAPSHOT_DIR = "snapshots"
 KEEP_SNAPSHOTS = 20
 PRE_RESTORE = "pre-restore"
 KEEP_PRE_RESTORE = 3
+UNSENT_COPY = "unsent-before-full-resync"
+RESTORE_STAGING = ".restore-"
 # MCP servers told to lock close the vault within a moment.
 IN_USE_WAIT_SECONDS = 5.0
 
@@ -86,7 +88,53 @@ def take_snapshot(db: VaultDB, reason: str, keep: int = KEEP_SNAPSHOTS) -> Path:
 def unsent_copy_path(db: VaultDB) -> Path:
     """Where a full resync saves the unsent changes (RC1 rule b): next to the
     vault, outside ``snapshots`` so pruning never removes it."""
-    return _unique_path(db.path.parent, "unsent-before-full-resync")
+    return _unique_path(db.path.parent, UNSENT_COPY)
+
+
+def _vault_copies(vault_dir: str | Path) -> list[SnapshotInfo]:
+    """Every copy of the vault kept next to it: the snapshots, the copies a
+    full resync saved and the staging dirs a crashed restore left.
+
+    R11-P1-7 (review 11 of de4a8891): only the snapshots were looked at, so
+    after a password change the other two still opened today's keys with
+    the old password.
+    """
+    vault_dir = Path(vault_dir)
+    copies = list_snapshots(vault_dir)
+    if not vault_dir.is_dir():
+        return copies
+    for path in vault_dir.iterdir():
+        if path.is_symlink():
+            continue
+        match = _NAME_RE.match(path.name)
+        if match and match.group(2) == UNSENT_COPY and path.is_file():
+            copies.append(SnapshotInfo(path.name, path, match.group(1), UNSENT_COPY, path.stat().st_size))
+        elif path.name.startswith(RESTORE_STAGING) and path.is_dir():
+            staged = path / "sezam.db"
+            if staged.is_file() and not staged.is_symlink():
+                copies.append(SnapshotInfo(path.name, staged, "", RESTORE_STAGING, staged.stat().st_size))
+    return copies
+
+
+def _delete_copy(info: SnapshotInfo) -> None:
+    if info.reason == RESTORE_STAGING:
+        shutil.rmtree(info.path.parent)
+    else:
+        info.path.unlink()
+
+
+def drop_restored_unsent_copy(vault_dir: str | Path, source: str | Path) -> bool:
+    """A copy a full resync saved goes once it is the vault (R11-P1-7)."""
+    source = Path(source)
+    match = _NAME_RE.match(source.name)
+    if not match or match.group(2) != UNSENT_COPY:
+        return False
+    if source.resolve().parent != Path(vault_dir).resolve():
+        return False
+    with suppress(OSError):
+        source.unlink()
+        return True
+    return False
 
 
 def _backup(db: VaultDB, dest: Path) -> None:
@@ -188,13 +236,13 @@ def vault_salt(vault_dir: str | Path) -> str | None:
 def snapshots_of_other_passwords(
     vault_dir: str | Path, current_salt: str, spare: str | None = None
 ) -> list[SnapshotInfo]:
-    """The snapshots a password other than the current one opens (not ``spare``).
+    """The copies a password other than the current one opens (not ``spare``).
 
     Unreadable files are not among them: nothing tells which password they
     belong to.
     """
     return [
-        info for info in list_snapshots(vault_dir)
+        info for info in _vault_copies(vault_dir)
         if info.name != spare and _snapshot_salt(info.path) not in (None, current_salt)
     ]
 
@@ -213,7 +261,7 @@ def drop_snapshots_of_other_passwords(
     removed = 0
     for info in snapshots_of_other_passwords(vault_dir, current_salt, spare):
         with suppress(OSError):
-            info.path.unlink()
+            _delete_copy(info)
             removed += 1
     return removed
 
@@ -252,7 +300,7 @@ def stage_snapshot(vault_dir: str | Path, name: str) -> Path:
 def stage_file(vault_dir: str | Path, source: str | Path, label: str) -> Path:
     """Like stage_snapshot, for any vault file, e.g. from 'sezam export --format
     backup' (review 526419e N3). A file of a newer schema is refused."""
-    staging = Path(tempfile.mkdtemp(dir=vault_dir, prefix=".restore-"))
+    staging = Path(tempfile.mkdtemp(dir=vault_dir, prefix=RESTORE_STAGING))
     staged = staging / "sezam.db"
     name = label
     try:

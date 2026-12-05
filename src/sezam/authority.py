@@ -329,6 +329,8 @@ FUNCTIONS: dict[str, Op] = {
     "snapshots:discard_staged": local("drops a staged restore", "tests/test_review10_snapshots.py"),
     "snapshots:drop_snapshots_of_other_passwords": local("deletes snapshots under older passwords",
                                                          part_of=("sezam.cli:snapshot_drop_old_passwords",)),
+    "snapshots:drop_restored_unsent_copy": local("deletes a full resync's copy once restored",
+                                                 part_of=("sezam.cli:restore_backup",)),
     "snapshots:install_staged": local("replaces the vault file with a staged one", "tests/test_review10_snapshots.py"),
     "snapshots:list_snapshots": read("tests/test_ai_r1_snapshots.py"),
     "snapshots:snapshot_dir": read("tests/test_ai_r1_snapshots.py"),

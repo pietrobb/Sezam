@@ -2085,7 +2085,7 @@ def restore_backup(backup: str, yes: bool):
     opens the backup, and keeps the current vault as a 'pre-restore'
     snapshot. A backup from a newer Sezam is refused.
     """
-    from .vault.snapshots import SnapshotError, stage_file
+    from .vault.snapshots import SnapshotError, drop_restored_unsent_copy, stage_file
 
     vault_path = _get_vault_path()
     vault_path.mkdir(parents=True, exist_ok=True)
@@ -2093,11 +2093,12 @@ def restore_backup(backup: str, yes: bool):
         staging = stage_file(vault_path, backup, f"Backup {backup}")
     except SnapshotError as exc:
         raise click.ClickException(str(exc)) from exc
-    _restore_staged(vault_path, staging, backup, "backup", yes)
+    if _restore_staged(vault_path, staging, backup, "backup", yes) and drop_restored_unsent_copy(vault_path, backup):
+        click.echo(f"{backup} is the vault now and was deleted.")
 
 
-def _restore_staged(vault_path: Path, staging: Path, name: str, kind: str, yes: bool) -> None:
-    """Install a staged snapshot or backup once its password is proven."""
+def _restore_staged(vault_path: Path, staging: Path, name: str, kind: str, yes: bool) -> bool:
+    """Install a staged snapshot or backup once its password is proven; True once installed."""
     from .mcp import control
     from .vault.snapshots import SnapshotError, discard_staged, install_staged
 
@@ -2110,7 +2111,7 @@ def _restore_staged(vault_path: Path, staging: Path, name: str, kind: str, yes: 
                 )
             if not click.confirm(f"Replace the current vault with {name}?"):
                 click.echo("Restore cancelled.")
-                return
+                return False
 
         _check_rate_limit()
         password = _get_password(f"Master password of the {kind}: ")
@@ -2141,6 +2142,7 @@ def _restore_staged(vault_path: Path, staging: Path, name: str, kind: str, yes: 
     if pre_restore is not None:
         click.echo(f"The previous state is kept as snapshot {pre_restore.name}.")
     click.echo(f"Unlock again with the {kind}'s master password.")
+    return True
 
 
 def _collect_all_entries(
