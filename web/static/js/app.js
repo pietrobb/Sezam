@@ -2890,9 +2890,11 @@ async function saveWebServerTakeover(servedObjects) {
     if (!takeover) return;
     const _sodium = await ensureSodium();
     const held = Object.values(takeover.held).filter(obj => ['node', 'entry', 'dek'].includes(obj.object_type));
-    const lost = lostByServer(held, servedObjects, obj =>
-        (obj.signature_user_id || obj.owner_id) === state.userId &&
-            verifyObjectSignature(obj, state.keypair?.signingPk, _sodium));
+    // Review 12 N5: a copy is this account's when the signer verified at the
+    // pull (syncObjectRecord) is this account, not its owner: an own edit of
+    // a colleague's item counts, and so does a copy signed with a key this
+    // account had before an identity rotation.
+    const lost = lostByServer(held, servedObjects, obj => obj.signer === state.userId);
     const queued = Object.values(state.outbox || {});
     const conflicts = Object.values(state.syncConflicts || {});
     const objects = [...queued, ...conflicts.map(c => c.local_object)];
@@ -2900,9 +2902,13 @@ async function saveWebServerTakeover(servedObjects) {
     for (const { id, base } of lost) {
         if (listed.has(id)) continue;
         const obj = takeover.held[id];
+        // N5: signed again with the current key, the one the import asks for
+        // (the copy's signer was verified as this account at the pull).
+        const message = signedObjectMessage(obj);
         objects.push({
             ...Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(obj, k)).map(k => [k, obj[k]])),
-            signature: obj.client_signature || obj.signature,
+            signature: message ? bytesToHex(_sodium.crypto_sign_detached(message, state.keypair.signingSk))
+                : obj.client_signature || obj.signature,
             write_policy: obj.write_policy,
             ...(base ? { base_version: base.version, base_payload_hash: base.hash } : {}),
         });
