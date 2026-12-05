@@ -93,7 +93,8 @@ def in_container(at: str = "/src") -> None:
 def main() -> None:
     wasm_crate = CORE / "wasm"
     subprocess.run(
-        ["cargo", "build", "--release", "--target", "wasm32-unknown-unknown"],
+        # --locked (review 11 part 5.6): the crates Cargo.lock names, or no build.
+        ["cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown"],
         cwd=wasm_crate, check=True, env=remapped_env(),
     )
     target = Path(os.environ.get("CARGO_TARGET_DIR") or CORE / "target")
