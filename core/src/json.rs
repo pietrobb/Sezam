@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(
             ok(
                 "plan_reapply",
-                json!({"rows": [{"id": "E", "object_type": "entry", "is_deleted": false, "base": {"version": 3, "hash": "a"}}],
+                json!({"rows": [{"id": "E", "object_type": "entry", "is_deleted": false, "base": {"version": 3, "hash": "a"}, "signed": true}],
                                       "live": {"entries": {"E": {"version": 3, "hash": "b"}}}})
             ),
             json!([{"index": 0, "action": "update_on_its_base"}])
