@@ -4608,6 +4608,15 @@ class TeamLogMachine(SyncMachine):
         admin_id = dev.vault.db.get_meta("user_id")
         if not teamlog.is_admin(start, admin_id):
             return
+        # Manual stateful-deep 47546441710 (SecondAdminMachine@66, @67): the
+        # server lost the log after this device's grant; the handover's push
+        # put this device's copy back, grant and all. What the member had is
+        # what the log the admin holds says, not the part the server kept.
+        own = [{"body": r["body"], "sig": r["sig"]}
+               for r in dev.vault.db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")]
+        server = self._server_log()
+        if len(own) > len(server) and own[:len(server)] == server:
+            start = teamlog.replay(own)
         name = self.members[user_id].name
         edit = []
         folder = self._pick(data, self._folders(device), "folder") if unsent else None

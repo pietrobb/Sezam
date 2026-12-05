@@ -557,6 +557,15 @@ MUTANTS = (
         ("tests/test_sync_state_machine.py::test_sync_state_machine_swapped_member_key",),
         "INV-3 (7c10379, S6.1): a grant seals for the team log's member key, not /api/users' answer",
     ),
+    # R11-close-4: the handover oracle compares with the log the admin holds.
+    Mutant(
+        "HO1", "revert", "src/sezam/vault/team_migration.py",
+        '        ("member.role", {"user_id": user_id, "role": "admin"}),\n',
+        '        *[("access.set", {"folder": f, "user_id": user_id, "level": "write"}) for f in sorted(state.folders)],\n'
+        '        ("member.role", {"user_id": user_id, "role": "admin"}),\n',
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_team_log_hands_the_role_over_and_back",),
+        "INV-1 (8bc70f7 M1): a handover grants the new admin no access, the role holds the keys",
+    ),
     # Review 11 R11-P2-4: the review's mutants no test killed at de4a8891.
     Mutant(
         "O12w", "open", "web/static/js/app.js",
