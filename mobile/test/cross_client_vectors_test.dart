@@ -111,8 +111,8 @@ void main() {
     expect(crypto.isEncryptedEnvelope(envelope), isTrue);
   });
 
-  test('R17-N1: the state hash covers the parent and the deleted flag', () {
-    final v = vectors['state_hash_v2'] as Map<String, dynamic>;
+  test('R17-N1, R11 part 5.6: the state hash covers every signed field', () {
+    final v = vectors['state_hash_v3'] as Map<String, dynamic>;
     final objects = [
       for (final o in (v['objects'] as List).cast<Map<String, dynamic>>())
         <String, dynamic>{
@@ -121,6 +121,8 @@ void main() {
           'payload': Uint8List.fromList(base64Decode(o['payload'] as String)),
           'parent_ref': o['parent_ref'],
           'is_deleted': o['is_deleted'],
+          'object_type': o['object_type'],
+          'target_user_id': o['target_user_id'],
         },
     ];
     expect(computeStateHash(objects.reversed, crypto), v['state_hash']);
@@ -139,6 +141,20 @@ void main() {
       ], crypto),
       v['deleted'],
     );
+    expect(
+      computeStateHash([
+        {...first, 'object_type': 'dek'},
+        ...objects.skip(1),
+      ], crypto),
+      v['retyped'],
+    );
+    expect(
+      computeStateHash([
+        {...first, 'target_user_id': '01JVVV0000000000000000000E'},
+        ...objects.skip(1),
+      ], crypto),
+      v['retargeted'],
+    );
   });
 
   test('U6g: a version the u32 does not hold is refused, not cut', () {
@@ -147,6 +163,8 @@ void main() {
       'payload': Uint8List(0),
       'parent_ref': null,
       'is_deleted': 0,
+      'object_type': 'node',
+      'target_user_id': null,
     };
     expect(
       () => computeStateHash([

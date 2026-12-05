@@ -238,11 +238,12 @@ chránila len schéma). Vektory v `tests/vectors/signed_messages.json`
 (`ai_policy` 30 + 7 odmietnutí, `ai_anchor` 16 + 7, `team_log_sig` 3 + 1, z
 desktopu pred zmenou a rovné serverovej kópii).
 
-State hash (U6g, `core/src/formats.rs state_hash`): vzorec v2 aj legacy
-(prefix `sezam-state-v2`, element 95/62 B, triedenie, SHA-256 rodiča, prázdny
-rodič = 32 nulových bajtov). Platforma posiela `payload_hash` (SHA-256 svojich
-bajtov payloadu, ako pri voucheroch), id, verziu, `parent_ref` a `is_deleted`
-(bool, povinné; vzorec bez nich je od R11 časti 3 preč). Desktop
+State hash (U6g, `core/src/formats.rs state_hash`): vzorec v3 (prefix
+`sezam-state-v3`, element 159 B, triedenie, SHA-256 rodiča, typu a cieľového
+používateľa, prázdny rodič či cieľ = 32 nulových bajtov). Platforma posiela
+`payload_hash` (SHA-256 svojich bajtov payloadu, ako pri voucheroch), id,
+verziu, `parent_ref`, `is_deleted`, `object_type` a `target_user_id` (všetky
+povinné; R11 časť 3 zmazala vzorec bez nich, časť 5.6 pridala typ a cieľ). Desktop
 (`sync_common.compute_state_hash`), web (`computeWebStateHash`) a mobil
 (`computeStateHash`) sú tenké obaly. Oprava: mobil verziu nad u32 ticho orezal (`setUint32`), takže
 verzia 2**32 dala hash verzie 0; jadro ju odmietne ako desktop. Zjednotené: web

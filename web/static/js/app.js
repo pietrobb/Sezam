@@ -3774,7 +3774,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     const nextCheckpoint = {
         last_sync_seq: syncPosition,
         state_hash: stateHash,
-        state_v: 2,  // computeWebStateHash formula (sync_common.STATE_HASH_VERSION)
+        state_v: 3,  // computeWebStateHash formula (sync_common.STATE_HASH_VERSION)
         live_state_hash: liveStateHash,
         commit_token: syncPosition === responseSeq && typeof data.max_token === 'string'
             ? data.max_token : null,
@@ -8119,7 +8119,7 @@ function liveSyncObjects(syncObjects) {
 function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     if (!checkpoint) return;
     const { responseSeq, stateHash, liveStateHash } = pulled;
-    if (checkpoint.state_v !== 2) {
+    if (checkpoint.state_v !== 3) {
         // R11 part 3: no formula from before R17-N1.
         throw new Error('This browser\'s sync checkpoint is from an older Sezam. Clear the site data and sign in again.');
     }
@@ -9530,6 +9530,8 @@ async function computeWebStateHash(syncObjects, _sodium) {
         payload_hash: bytesToHex(_sodium.crypto_hash_sha256(base64ToBytes(obj.payload || ''))),
         parent_ref: obj.parent_ref == null ? null : String(obj.parent_ref),
         is_deleted: Boolean(obj.is_deleted),
+        object_type: String(obj.object_type || ''),
+        target_user_id: obj.target_user_id == null ? null : String(obj.target_user_id),
     }));
     return globalThis.SezamSyncCore.call('state_hash', { objects });
 }

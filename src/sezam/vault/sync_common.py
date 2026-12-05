@@ -388,18 +388,19 @@ def own_identity_archives(db) -> list[dict]:
 
 
 # A checkpoint's "state_v": the formula its state_hash was made with.
-STATE_HASH_VERSION = 2
+STATE_HASH_VERSION = 3
 
 
 def compute_state_hash(objects) -> str:
     """Spec 8.3 state_hash over (object_id, version, payload, parent_ref,
-    is_deleted) of every sync object: the core's formula
-    (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g).
-    R17-N1: the parent and the deleted flag are signed and count."""
+    is_deleted, object_type, target_user_id) of every sync object: the core's
+    formula (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g).
+    R17-N1 and R11 part 5.6: every signed field counts."""
     return sync_core.call("state_hash", objects=[
         {"id": object_id, "version": version, "payload_hash": hashlib.sha256(payload).hexdigest(),
-         "parent_ref": signed[0] if signed else None, "is_deleted": bool(signed[1]) if signed else False}
-        for object_id, version, payload, *signed in objects
+         "parent_ref": parent_ref, "is_deleted": bool(is_deleted),
+         "object_type": object_type, "target_user_id": target_user_id}
+        for object_id, version, payload, parent_ref, is_deleted, object_type, target_user_id in objects
     ])
 
 

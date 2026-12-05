@@ -15,7 +15,7 @@ SCRIPT = """
 (async () => {
     const _sodium = sodium;
     const obj = (id, parent, deleted) => ({
-        id: id.padEnd(26, '0'), version: 1, is_deleted: deleted ? 1 : 0, parent_ref: parent,
+        id: id.padEnd(26, '0'), version: 1, is_deleted: deleted ? 1 : 0, parent_ref: parent, object_type: 'node',
         payload: Buffer.from(id).toString('base64'),
     });
     const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
@@ -35,7 +35,7 @@ SCRIPT = """
     const F = obj('F', null, false);
     const E = obj('E', F.id, false);
     const held = map(F, E);
-    const v2 = { last_sync_seq: 5, state_v: 2,
+    const v2 = { last_sync_seq: 5, state_v: 3,
                  state_hash: await computeWebStateHash(held, _sodium),
                  live_state_hash: await computeWebStateHash(liveSyncObjects(held), _sodium) };
     const { state_v, ...old } = v2;
@@ -58,4 +58,4 @@ def test_a_held_object_moved_or_deleted_at_the_same_seq_is_a_mismatch():
 
 
 def test_the_checkpoint_names_the_formula_it_was_made_with():
-    assert "state_v: 2," in APP
+    assert "state_v: 3," in APP

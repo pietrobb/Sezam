@@ -31,13 +31,13 @@ SCRIPT = """
 (async () => {
     const _sodium = sodium;
     const obj = (id, version, deleted, payload) => ({
-        id: id.padEnd(26, '0'), version, is_deleted: deleted ? 1 : 0,
+        id: id.padEnd(26, '0'), version, is_deleted: deleted ? 1 : 0, object_type: 'node',
         payload: Buffer.from(payload).toString('base64'),
     });
     const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
     async function checkpointOf(objects, seq) {
         return {
-            state_v: 2,  // R11 part 3: an older checkpoint is refused
+            state_v: 3,  // R11 part 3: an older checkpoint is refused
             last_sync_seq: seq,
             state_hash: await computeWebStateHash(objects, _sodium),
             live_state_hash: await computeWebStateHash(liveSyncObjects(objects), _sodium),

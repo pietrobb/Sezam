@@ -321,5 +321,5 @@ class VoucherMixin:
                 types.get(obj_id), dek_parents.get(obj_id, parent), targets.get(obj_id),
                 int(bool(is_deleted)), version, hashlib.sha256(payload).hexdigest(),
             )
-            for obj_id, version, payload, parent, is_deleted in self._local_objects()
+            for obj_id, version, payload, parent, is_deleted, *_typed in self._local_objects()
         }

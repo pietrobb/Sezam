@@ -971,12 +971,12 @@ Klient udržiava **sync checkpoint** (lokálne, v `vault_meta`, šifrovaný):
 {
   "last_sync_seq": 42,
   "state_hash": "<see below>",
-  "state_v": 2,
+  "state_v": 3,
   "timestamp": 1710764400000
 }
 ```
-`state_hash = SHA-256( "sezam-state-v2" || concat( sort_by_object_id( object_id(26B) || u32be(version) || SHA-256(payload)(32B) || u8(is_deleted) || SHA-256(parent_ref)(32B, nuly bez rodiča) ) ) )`
-Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Každý element je 95B fixed. Rodič a príznak zmazania sú podpísané, takže držaná verzia, ktorú server pošle znova presunutú alebo zmazanú, je iný stav (R17-N1). Checkpoint bez `state_v` (starší) sa porovná podľa vzorca, ktorým vznikol: bez prefixu, element 62B `object_id || u32be(version) || SHA-256(payload)`.
+`state_hash = SHA-256( "sezam-state-v3" || concat( sort_by_object_id( object_id(26B) || u32be(version) || SHA-256(payload)(32B) || u8(is_deleted) || SHA-256(parent_ref)(32B, nuly bez rodiča) || SHA-256(object_type)(32B) || SHA-256(target_user_id)(32B, nuly bez cieľa) ) ) )`
+Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Každý element je 159B fixed. Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané, takže držaná verzia, ktorú server pošle znova presunutú, zmazanú, pod iným typom alebo s iným cieľom, je iný stav (R17-N1, R11 časť 5.6). Checkpoint s iným `state_v` (starší) sa odmietne (R11 časť 3, bez spätnej kompatibility).
 
 - Checkpoint je **klientský** — server ho neudržiava (content-blind). Klient po pull prepočíta `state_hash` a porovná s uloženým
 - **Detekuje:** rollback (nižší commit_seq), tiché payload zmeny (payload_hash mismatch), equivocation (rovnaká version, iný payload)

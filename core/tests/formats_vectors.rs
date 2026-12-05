@@ -112,6 +112,8 @@ fn served(objects: &Value) -> Vec<Value> {
                 "payload_hash": hex(&Sha256::digest(b64(o["payload"].as_str().unwrap()))),
                 "parent_ref": o.get("parent_ref").cloned().unwrap_or(Value::Null),
                 "is_deleted": o.get("is_deleted").and_then(Value::as_i64).unwrap_or(0) != 0,
+                "object_type": o["object_type"],
+                "target_user_id": o["target_user_id"],
             })
         })
         .collect()
@@ -120,25 +122,37 @@ fn served(objects: &Value) -> Vec<Value> {
 #[test]
 fn state_hash() {
     let cc = vectors("cross_client.json");
-    let v2 = &cc["state_hash_v2"];
-    let mut signed = served(&v2["objects"]);
+    let v3 = &cc["state_hash_v3"];
+    let mut signed = served(&v3["objects"]);
     signed.reverse();
     assert_eq!(
         call("state_hash", &json!({"objects": signed}))["ok"],
-        v2["state_hash"]
+        v3["state_hash"]
     );
     let first = signed.len() - 1;
     let mut moved = signed.clone();
     moved[first]["parent_ref"] = Value::Null;
     assert_eq!(
         call("state_hash", &json!({"objects": moved}))["ok"],
-        v2["moved"]
+        v3["moved"]
     );
     let mut deleted = signed.clone();
     deleted[first]["is_deleted"] = json!(true);
     assert_eq!(
         call("state_hash", &json!({"objects": deleted}))["ok"],
-        v2["deleted"]
+        v3["deleted"]
+    );
+    let mut retyped = signed.clone();
+    retyped[first]["object_type"] = json!("dek");
+    assert_eq!(
+        call("state_hash", &json!({"objects": retyped}))["ok"],
+        v3["retyped"]
+    );
+    let mut retargeted = signed.clone();
+    retargeted[first]["target_user_id"] = json!("01JVVV0000000000000000000E");
+    assert_eq!(
+        call("state_hash", &json!({"objects": retargeted}))["ok"],
+        v3["retargeted"]
     );
 
     let f = vectors("formats.json");

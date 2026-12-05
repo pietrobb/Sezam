@@ -119,7 +119,7 @@ def test_the_core_has_one_state_hash_formula():
 def test_a_new_checkpoint_names_its_formula_and_catches_a_move(vault, monkeypatch):
     db, client, ids = vault
     record = client._checkpoint_record(5, client._compute_state_hash())
-    assert record["state_v"] == 2
+    assert record["state_v"] == 3
     _checkpoint(client, monkeypatch, record)
     db.execute("UPDATE nodes SET parent_id = NULL WHERE id = ?", (ids["node"],))
     with pytest.raises(SyncRollbackWarning, match="mismatch"):

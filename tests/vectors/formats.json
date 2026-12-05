@@ -1,5 +1,5 @@
 {
- "about": "Formats without secrets in the core (docs/CORE_UNIFICATION.md U6): normalize_username and split_for_push answers of the desktop's sezam.usernames / sync_limits before they moved (Unicode 14.0.0). split_for_push takes the bytes each object takes in the request. aad and padded_size: cross_client.json and padding.json. state_hash: the desktop's compute_state_hash answers before they moved, inputs with SHA-256 of the payload.",
+ "about": "Formats without secrets in the core (docs/CORE_UNIFICATION.md U6): normalize_username and split_for_push answers of the desktop's sezam.usernames / sync_limits before they moved (Unicode 14.0.0). split_for_push takes the bytes each object takes in the request. aad and padded_size: cross_client.json and padding.json. state_hash: spec 8.3 v3 (R11 part 5.6: with object_type and target_user_id), expected hashes from an independent hashlib implementation of the formula, inputs with SHA-256 of the payload.",
  "normalize_username": [
   [
    "alice",
@@ -5528,7 +5528,7 @@
  "state_hash": [
   {
    "objects": [],
-   "state_hash": "de14f705eb5f83fd8f1bcc47cb797b55f9092653242c480830aecd305224133f"
+   "state_hash": "7998da8443a30655680d8f6091f11cac1e2b76cfc90655cf6ab421b63e185312"
   },
   {
    "objects": [
@@ -5537,10 +5537,12 @@
      "version": 7,
      "payload_hash": "b1adcd1b7858f676e9628fcc5f12fb2da97877289a7819cc0ea7dd5f9fd3a72b",
      "parent_ref": "",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "node",
+     "target_user_id": null
     }
    ],
-   "state_hash": "c9dc3c3c2193612bec7bab60ffd96db6470dce084ef0a1c4b2b2360b0efdcbc4"
+   "state_hash": "423156420ae8ef7905d296639a422c27180dd64e3e7c33a5d5c1388c9c5209ba"
   },
   {
    "objects": [
@@ -5549,17 +5551,21 @@
      "version": 7,
      "payload_hash": "d0b65f78aa0ebd37739d342a2c13e2ca778d7410af08cdd5167ceb017862831b",
      "parent_ref": "",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "entry",
+     "target_user_id": null
     },
     {
      "id": "010JN7H00XSC0083NNERDZXJSV",
      "version": 1,
      "payload_hash": "8fbcea55ff0d8174196b570fc49f80150af063ae320aadccfeacab44e0b831b3",
      "parent_ref": "folder-\u00e9",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "dek",
+     "target_user_id": null
     }
    ],
-   "state_hash": "1ee64bbbc42cb31a91592e8d3a01aca9a1131fe797c08d02804b5fb8055864a7"
+   "state_hash": "dede2339270264f827359c9885dd8ab9f699490d9b2bc91ac64a9c8369139667"
   },
   {
    "objects": [
@@ -5568,38 +5574,48 @@
      "version": 7,
      "payload_hash": "528a84ce6b18eb7d0e54be01379122a76dfdca14c97f02e0424aabf0220d9f51",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": "01JUUU00000000000000000003"
     },
     {
      "id": "014BXCQ3FFEKPFAR4PBP6SD3T4",
      "version": 1,
      "payload_hash": "4f362f9093bb8e7012f466224ff1237c0746d8c8f660b16699f5036ccba9c64a",
      "parent_ref": "",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "dek_archive",
+     "target_user_id": null
     },
     {
      "id": "010G9E9K441ZJYRAWMDVYQY09G",
      "version": 0,
      "payload_hash": "7669755ecb3d2561b4bc9c302475daa1c6d9fe0f64f67c0a8a8610480981bf49",
      "parent_ref": "folder-\u00e9",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "audit",
+     "target_user_id": null
     },
     {
      "id": "01T1XQKXEH66EKB4GCVVV975F9",
      "version": 1,
      "payload_hash": "0bfe935e70c321c7ca3afc75ce0d0ca2f98b5422e008bb31c00c6d7f1f1c0ad6",
      "parent_ref": "",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "node",
+     "target_user_id": null
     },
     {
      "id": "01Q3K5V6JHV8PKX3JFR5Y6FZ51",
      "version": 0,
      "payload_hash": "fee0b9bdf0775ed8287b834154d8e318d4f78173b05aa3390dd30596bd0a3891",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "entry",
+     "target_user_id": null
     }
    ],
-   "state_hash": "fc37edca7858f28a1b43004b8676aa8fbe421e62b08f32565ddb110f9ae34491"
+   "state_hash": "61f21a9f2bc932776ed976ba65310652b5dcab50cccbe9f5ec5cd6424d566b17"
   },
   {
    "objects": [
@@ -5608,122 +5624,212 @@
      "version": 1,
      "payload_hash": "9396e85e312d3343e39302d36da25f239d392ef2b8b208913211158642745fca",
      "parent_ref": "0180STDMZ6A53JP29DVCEMVVCS",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "dek",
+     "target_user_id": null
     },
     {
      "id": "01SRS7QAB3JMKDS3EP9M5VKE",
      "version": 1,
      "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
      "parent_ref": "01V4FYCEGX7RHGP4DTHE8P9426",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": "01JUUU00000000000000000009"
     },
     {
      "id": "01NP68RRBQARC9CJ4SEACX0EBR",
      "version": 0,
      "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
      "parent_ref": "010SEE9F9ZTG5K87D5F59PKXTB",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "dek_archive",
+     "target_user_id": ""
     },
     {
      "id": "01FHS1NB59F2PXPXGS9V05ZDNH",
      "version": 1,
      "payload_hash": "c4a48a066e61bcbd637347e977983145c933866fc1d8b777b8dfa68b3ca935b5",
      "parent_ref": "",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "audit",
+     "target_user_id": null
     },
     {
      "id": "01XCNGFMNCJJP1P40CSASZGE5D",
      "version": 4294967295,
      "payload_hash": "e4ff5e7d7a7f08e9800a3e25cb774533cb20040df30b6ba10f956f9acd0eb3f7",
      "parent_ref": "01YNRCB116XQ8RJNZE31TZRZXH",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     },
     {
      "id": "01BRVNZ84V6YB6S1PG1EWG9JXP",
      "version": 1,
      "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
      "parent_ref": "folder-\u00e9",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "entry",
+     "target_user_id": null
     },
     {
      "id": "01X7K2WAPME1AGB1RF6",
      "version": 0,
      "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
      "parent_ref": "01AM0Z3RGH25SNRH2KVA6AEJGR",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "dek",
+     "target_user_id": null
     },
     {
      "id": "01QBBK6JDD7W14XC9GNXKMWKK9",
      "version": 7,
      "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
      "parent_ref": "folder-\u00e9",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": "01JUUU00000000000000000015"
     },
     {
      "id": "01YR3KFQFE0T8YN86XQB0PCZ7B",
      "version": 0,
      "payload_hash": "6ca02721f54bb7d7ce7d1ff89877cf6ceedefa7e813ff5ef72f1bd9d86eed4e0",
      "parent_ref": null,
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "dek_archive",
+     "target_user_id": null
     },
     {
      "id": "01TCE7GECA9CS80RB0KF1780P7",
      "version": 1,
      "payload_hash": "fd9528b920d6d3956e9e16114523e1889c751e8c1e040182116d4c906b43f558",
      "parent_ref": null,
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "audit",
+     "target_user_id": ""
     },
     {
      "id": "0145DCMJY95QGHFZMAJHPNC85P",
      "version": 1,
      "payload_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     },
     {
      "id": "01A1N8W",
      "version": 1,
      "payload_hash": "d3e597257d17ec62d45a1ff3d73aab6583cd895a98a845881f2f6e9c5bd7f34c",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "entry",
+     "target_user_id": null
     },
     {
      "id": "01JSM8WK8M8272DHW8J",
      "version": 7,
      "payload_hash": "ffb98f281e391f38c1b4221a3b26767d57e0ccdc13b25368885cacea72938df2",
      "parent_ref": "",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "dek",
+     "target_user_id": null
     },
     {
      "id": "015W71",
      "version": 4294967295,
      "payload_hash": "38818d90736c4d6744a8ac428862c42af68b83c1337aee9405b8ce397a68648a",
      "parent_ref": "",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "envelope",
+     "target_user_id": "01JUUU00000000000000000021"
     },
     {
      "id": "0180930V9WDYSZ3GSJTQXB4KDG",
      "version": 7,
      "payload_hash": "6625efbcb0178a9b5abf531d8878aa2ba1274116c8b907455a50cbe11775a9fc",
      "parent_ref": "",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "dek_archive",
+     "target_user_id": null
     },
     {
      "id": "01628BWYM4G68E5BS9E33H3AQP",
      "version": 4294967295,
      "payload_hash": "88ffe9453dfb14b8ad4fd13bcba4b2752f08aab707e24466b2d1eb7cb838d43c",
      "parent_ref": "",
-     "is_deleted": true
+     "is_deleted": true,
+     "object_type": "audit",
+     "target_user_id": null
     },
     {
      "id": "01F9YDVME8KKHFKBJ08X1HS9GT",
      "version": 7,
      "payload_hash": "2c624232cdd221771294dfbb310aca000a0df6ac8b66b696d90ef06fdefb64a3",
      "parent_ref": "01PNC9T7DZ6AF8SJ2N3ZFNJHER",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": ""
     }
    ],
-   "state_hash": "c23d5830362c29f38f9a90fe66abf73cc1aa90c8102ca798f00f3a8bef824961"
+   "state_hash": "9c7f80659a0b224d05eb0315cf2c6c2db7e66c5573fdb3522cb997bc3fc15db9"
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": "01JUUU0000000000000000000D"
+    }
+   ],
+   "state_hash": "5fbe17777c8c5a193be81a563174b44c7497ce012d0ec1e598e68645870b1591"
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "dek",
+     "target_user_id": "01JUUU0000000000000000000D"
+    }
+   ],
+   "state_hash": "f38cf6a5d21e5880a31437ef0bc2e40b37267d40a73c4734fe171409524b84fd"
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": "01JVVV0000000000000000000E"
+    }
+   ],
+   "state_hash": "f53ceec65b1d01670ed6caeea7cccc45318a10d498b570cc713cc102dc5f0be3"
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": null
+    }
+   ],
+   "state_hash": "01267c858cd17c77a7a194e4f7170583b4d07188ec49202337ea4929e49107e4"
   }
  ],
  "state_hash_refused": [
@@ -5734,7 +5840,9 @@
      "version": 4294967296,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5745,7 +5853,9 @@
      "version": -1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5756,7 +5866,9 @@
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5767,7 +5879,9 @@
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5778,7 +5892,9 @@
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5789,7 +5905,9 @@
      "version": 1,
      "payload_hash": "00000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5800,7 +5918,9 @@
      "version": 1,
      "payload_hash": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
      "parent_ref": null,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5811,7 +5931,9 @@
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
-     "is_deleted": 1
+     "is_deleted": 1,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5822,7 +5944,9 @@
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": 5,
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5834,7 +5958,9 @@
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
      "parent_ref": null,
      "is_deleted": false,
-     "extra": 1
+     "extra": 1,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5844,7 +5970,9 @@
      "id": "01JZZZ0000000000000000000A",
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-     "is_deleted": false
+     "is_deleted": false,
+     "object_type": "node",
+     "target_user_id": null
     }
    ]
   },
@@ -5854,7 +5982,85 @@
      "id": "01JZZZ0000000000000000000A",
      "version": 1,
      "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-     "parent_ref": null
+     "parent_ref": null,
+     "object_type": "node",
+     "target_user_id": null
+    }
+   ]
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "target_user_id": "01JUUU0000000000000000000D"
+    }
+   ]
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "envelope"
+    }
+   ]
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "",
+     "target_user_id": "01JUUU0000000000000000000D"
+    }
+   ]
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": null,
+     "target_user_id": "01JUUU0000000000000000000D"
+    }
+   ]
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": 5,
+     "target_user_id": "01JUUU0000000000000000000D"
+    }
+   ]
+  },
+  {
+   "objects": [
+    {
+     "id": "01JZZZ0000000000000000000A",
+     "version": 1,
+     "payload_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "parent_ref": null,
+     "is_deleted": false,
+     "object_type": "envelope",
+     "target_user_id": 5
     }
    ]
   },

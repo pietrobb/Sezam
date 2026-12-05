@@ -171,12 +171,12 @@ String verifiedOwnerId(PullObject obj) =>
     obj.objectType == 'dek' ? obj.signatureUserId : obj.ownerId;
 
 /// The formula of a checkpoint's state_hash ('state_v'; R11 part 3: the only one).
-const stateHashVersion = 2;
+const stateHashVersion = 3;
 
 /// Spec 8.3 state_hash over raw sync objects ({id, version, payload,
-/// parent_ref, is_deleted}): the core's formula (core/src/formats.rs
-/// state_hash, docs/CORE_UNIFICATION.md U6g). R17-N1: the signed parent and
-/// deleted flag count.
+/// parent_ref, is_deleted, object_type, target_user_id}): the core's formula
+/// (core/src/formats.rs state_hash, docs/CORE_UNIFICATION.md U6g). R17-N1
+/// and R11 part 5.6: every signed field counts.
 String computeStateHash(
   Iterable<Map<String, dynamic>> objects,
   CryptoService crypto,
@@ -191,6 +191,8 @@ String computeStateHash(
               'payload_hash': crypto.sha256Hex(object['payload'] as Uint8List),
               'parent_ref': object['parent_ref'],
               'is_deleted': deleted(object['is_deleted']),
+              'object_type': object['object_type'] as String,
+              'target_user_id': object['target_user_id'],
             },
         ],
       })
@@ -204,6 +206,8 @@ Map<String, dynamic> stateObject(Map<String, Object?> row) => {
   'payload': Uint8List.fromList(row['payload'] as List<int>),
   'parent_ref': row['parent_ref'],
   'is_deleted': row['is_deleted'],
+  'object_type': row['object_type'],
+  'target_user_id': row['target_user_id'],
 };
 
 class SyncService {
@@ -1499,6 +1503,8 @@ class SyncService {
           ),
           'parent_ref': server['parent_ref'],
           'is_deleted': server['is_deleted'],
+          'object_type': conflict['object_type'],
+          'target_user_id': server['target_user_id'],
         };
       }
     }
@@ -2218,6 +2224,8 @@ class SyncService {
           'payload': c.payload,
           'parent_ref': c.pullObj.parentRef,
           'is_deleted': c.pullObj.isDeleted,
+          'object_type': c.pullObj.objectType,
+          'target_user_id': c.pullObj.targetUserId,
         });
       } else if (revivedIds.remove(c.pullObj.id)) {
         // A kept copy that no longer verifies is dropped (above).

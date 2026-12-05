@@ -107,7 +107,7 @@ pub fn normalize_username(value: &str) -> String {
     nfc.trim_matches(username_edge).to_string()
 }
 
-const STATE_HASH_V2: &[u8] = b"sezam-state-v2";
+const STATE_HASH_V3: &[u8] = b"sezam-state-v3";
 
 /// One sync object as the state hash sees it. `payload_hash` is SHA-256 of
 /// the payload, which each platform takes from its own bytes.
@@ -117,31 +117,43 @@ pub struct StateObject {
     pub payload_hash: [u8; 32],
     pub parent_ref: Option<String>,
     pub is_deleted: bool,
+    pub object_type: String,
+    pub target_user_id: Option<String>,
 }
 
-/// Spec 8.3 state_hash (R17-N1: the signed parent and deleted flag count):
-/// SHA-256("sezam-state-v2" || concat(sorted: id(26) || u32be(version) ||
-/// SHA-256(payload) || u8(is_deleted) || (SHA-256(parent_ref) or 32 zero
-/// bytes when it has none))). The only formula (R11 part 3).
+/// SHA-256 of a signed reference, or 32 zero bytes when it has none.
+fn reference_hash(value: Option<&str>) -> [u8; 32] {
+    match value {
+        Some(v) if !v.is_empty() => Sha256::digest(v.as_bytes()).into(),
+        _ => [0u8; 32],
+    }
+}
+
+/// Spec 8.3 state_hash (R17-N1: the signed parent and deleted flag count;
+/// R11 part 5.6: the type and the target user too):
+/// SHA-256("sezam-state-v3" || concat(sorted: id(26) || u32be(version) ||
+/// SHA-256(payload) || u8(is_deleted) || ref(parent_ref) ||
+/// SHA-256(object_type) || ref(target_user_id))), where ref is SHA-256 of
+/// the reference or 32 zero bytes when it has none. The only formula
+/// (R11 part 3).
 pub fn state_hash(objects: &[StateObject]) -> [u8; 32] {
     let mut elements: Vec<Vec<u8>> = objects
         .iter()
         .map(|o| {
-            let mut e = Vec::with_capacity(95);
+            let mut e = Vec::with_capacity(159);
             e.extend_from_slice(&o.id);
             e.extend_from_slice(&o.version.to_be_bytes());
             e.extend_from_slice(&o.payload_hash);
             e.push(u8::from(o.is_deleted));
-            match o.parent_ref.as_deref() {
-                Some(p) if !p.is_empty() => e.extend_from_slice(&Sha256::digest(p.as_bytes())),
-                _ => e.extend_from_slice(&[0u8; 32]),
-            }
+            e.extend_from_slice(&reference_hash(o.parent_ref.as_deref()));
+            e.extend_from_slice(&Sha256::digest(o.object_type.as_bytes()));
+            e.extend_from_slice(&reference_hash(o.target_user_id.as_deref()));
             e
         })
         .collect();
     elements.sort();
     let mut hasher = Sha256::new();
-    hasher.update(STATE_HASH_V2);
+    hasher.update(STATE_HASH_V3);
     for e in &elements {
         hasher.update(e);
     }
@@ -150,7 +162,7 @@ pub fn state_hash(objects: &[StateObject]) -> [u8; 32] {
 
 fn state_object(obj: &Value) -> Result<StateObject, String> {
     let map = obj.as_object().ok_or("an object is a JSON object")?;
-    let signed = ["parent_ref", "is_deleted"];
+    let signed = ["parent_ref", "is_deleted", "object_type", "target_user_id"];
     if let Some(k) = map.keys().find(|k| {
         !matches!(k.as_str(), "id" | "version" | "payload_hash") && !signed.contains(&k.as_str())
     }) {
@@ -164,11 +176,17 @@ fn state_object(obj: &Value) -> Result<StateObject, String> {
         .and_then(from_hex)
         .and_then(|h| <[u8; 32]>::try_from(h).ok())
         .ok_or("payload_hash must be a hex SHA-256 digest")?;
-    let parent_ref = match obj.get("parent_ref") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(p)) => Some(p.clone()),
-        Some(_) => return Err("parent_ref must be a string or null".into()),
+    let reference = |name: &str| match obj.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(p)) => Ok(Some(p.clone())),
+        Some(_) => Err(format!("{name} must be a string or null")),
     };
+    let parent_ref = reference("parent_ref")?;
+    let target_user_id = reference("target_user_id")?;
+    let object_type = str_arg(obj, "object_type")?;
+    if object_type.is_empty() {
+        return Err("object_type must not be empty".into());
+    }
     let is_deleted = match obj.get("is_deleted") {
         None => false,
         Some(v) => v.as_bool().ok_or("is_deleted must be true or false")?,
@@ -180,6 +198,8 @@ fn state_object(obj: &Value) -> Result<StateObject, String> {
         payload_hash,
         parent_ref,
         is_deleted,
+        object_type: object_type.to_string(),
+        target_user_id,
     })
 }
 

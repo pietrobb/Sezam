@@ -112,15 +112,15 @@ class SyncStateMixin:
                 out.update((obj_id, version, digest) for version, _hash, digest in held)
         return out
 
-    def _local_objects(self) -> list[tuple[str, int, bytes, Optional[str], int]]:
-        """(id, version, payload, parent_ref, is_deleted) of every locally
-        represented sync object, as the server holds it (a queued row's server
-        copy)."""
-        objects: list[tuple[str, int, bytes, Optional[str], int]] = []
+    def _local_objects(self) -> list[tuple[str, int, bytes, Optional[str], int, str, Optional[str]]]:
+        """(id, version, payload, parent_ref, is_deleted, object_type,
+        target_user_id) of every locally represented sync object, as the
+        server holds it (a queued row's server copy)."""
+        objects: list[tuple[str, int, bytes, Optional[str], int, str, Optional[str]]] = []
         server_shadows = {
             row["object_id"]: row
             for row in self._db.fetchall(
-                "SELECT object_id, server_version, server_payload, server_parent_ref, "
+                "SELECT object_id, object_type, server_version, server_payload, server_parent_ref, "
                 "server_is_deleted FROM sync_conflicts"
             )
         }
@@ -130,7 +130,7 @@ class SyncStateMixin:
             if shadow:
                 objects.append((
                     row["id"], shadow["server_version"], bytes(shadow["server_payload"]),
-                    shadow["server_parent_ref"], shadow["server_is_deleted"],
+                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["object_type"], None,
                 ))
             return bool(shadow)
 
@@ -142,7 +142,7 @@ class SyncStateMixin:
             if not shadowed(row):
                 objects.append((
                     row["id"], row["version"], bytes(row["encrypted_meta"]),
-                    row["parent_id"], row["is_deleted"],
+                    row["parent_id"], row["is_deleted"], "node", None,
                 ))
 
         # Entries: payload = u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
@@ -153,24 +153,25 @@ class SyncStateMixin:
             if not shadowed(row):
                 meta_bytes = bytes(row["encrypted_meta"])
                 payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + bytes(row["encrypted_data"])
-                objects.append((row["id"], row["version"], payload, row["node_id"], row["is_deleted"]))
+                objects.append((row["id"], row["version"], payload, row["node_id"], row["is_deleted"], "entry", None))
 
         # DEKs (parent: the folder) and archived DEKs (parent: the successor):
         # payload = encrypted_dek
-        for table, parent in (("deks", "node_id"), ("dek_archive", "replaced_by")):
+        for table, parent, object_type in (("deks", "node_id", "dek"), ("dek_archive", "replaced_by", "dek_archive")):
             for row in self._db.fetchall(f"SELECT id, version, encrypted_dek, {parent} AS parent FROM {table}"):
-                objects.append((row["id"], row["version"], bytes(row["encrypted_dek"]), row["parent"], 0))
+                objects.append((row["id"], row["version"], bytes(row["encrypted_dek"]), row["parent"], 0, object_type, None))
 
-        # Access envelopes: payload = encrypted_dek, parent: the key, protocol version = 1
-        for row in self._db.fetchall("SELECT id, dek_id, encrypted_dek FROM access_envelopes"):
-            objects.append((row["id"], 1, bytes(row["encrypted_dek"]), row["dek_id"], 0))
+        # Access envelopes: payload = encrypted_dek, parent: the key, target:
+        # the user, protocol version = 1
+        for row in self._db.fetchall("SELECT id, dek_id, user_id, encrypted_dek FROM access_envelopes"):
+            objects.append((row["id"], 1, bytes(row["encrypted_dek"]), row["dek_id"], 0, "envelope", row["user_id"]))
 
         # Audit objects hash the complete canonical signed record, not only details.
         for row in self._db.fetchall(
             "SELECT id, parent_ids, actor_id, action, encrypted_details, timestamp, "
             "signature FROM audit_log"
         ):
-            objects.append((row["id"], 2, self._serialize_audit_row(row), None, 0))
+            objects.append((row["id"], 2, self._serialize_audit_row(row), None, 0, "audit", None))
         return objects
 
     def _get_checkpoint_dek(self) -> tuple[Optional[str], Optional[bytearray]]:

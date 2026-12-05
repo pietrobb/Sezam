@@ -1216,24 +1216,27 @@ Klient lokálne udržuje šifrovaný checkpoint v `vault_meta`:
 
 ### 8.2 state_hash computation
 
-`src/sezam/vault/sync_common.py` `compute_state_hash` (web `computeWebStateHash`, mobil `computeStateHash`, vektor `tests/vectors/cross_client.json` `state_hash_v2`):
+`src/sezam/vault/sync_common.py` `compute_state_hash` (web `computeWebStateHash`, mobil `computeStateHash`, vektor `tests/vectors/cross_client.json` `state_hash_v3`):
 
 ```python
 def compute_state_hash(objects) -> str:
-    """Každý element je 95B fixed:
+    """Každý element je 159B fixed:
       object_id(26B) + u32be(version)(4B) + SHA-256(payload)(32B)
       + u8(is_deleted)(1B) + SHA-256(parent_ref)(32B, nuly bez rodiča)
+      + SHA-256(object_type)(32B) + SHA-256(target_user_id)(32B, nuly bez cieľa)
     """
     elements = sorted(  # lexikograficky podľa object_id (ULID je naturally sortable)
         ulid_to_bytes(object_id) + struct.pack(">I", version) + sha256(payload)
         + (b"\x01" if is_deleted else b"\x00")
         + (sha256(parent_ref.encode()) if parent_ref else bytes(32))
-        for object_id, version, payload, parent_ref, is_deleted in objects
+        + sha256(object_type.encode())
+        + (sha256(target_user_id.encode()) if target_user_id else bytes(32))
+        for object_id, version, payload, parent_ref, is_deleted, object_type, target_user_id in objects
     )
-    return sha256(b"sezam-state-v2" + b"".join(elements)).hex()
+    return sha256(b"sezam-state-v3" + b"".join(elements)).hex()
 ```
 
-Rodič a príznak zmazania sú podpísané polia: držaná verzia, ktorú server pri tom istom `commit_seq` pošle presunutú alebo zmazanú, je iný stav (review c02cc47 R17-N1). Checkpoint nesie `state_v: 2`; checkpoint bez neho (zo staršej verzie) sa odmietne so správou, že trezor treba vytvoriť znova (R11 časť 3, bez spätnej kompatibility).
+Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia: držaná verzia, ktorú server pri tom istom `commit_seq` pošle presunutú, zmazanú, pod iným typom alebo obálku s iným používateľom, je iný stav (review c02cc47 R17-N1, R11 časť 5.6). Checkpoint nesie `state_v: 3`; checkpoint s iným (zo staršej verzie) sa odmietne so správou, že trezor treba vytvoriť znova (R11 časť 3, bez spätnej kompatibility).
 
 ### 8.3 Detekcie
 

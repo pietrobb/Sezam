@@ -198,24 +198,29 @@ def desktop_vectors() -> dict:
         "kek_hex": bytes(split_kek).hex(), "auth_proof_hex": bytes(auth_proof).hex(),
     }
 
-    # R17-N1: the state hash a checkpoint with state_v 2 holds (parent and
-    # deleted flag count), over objects given out of order with one tombstone
-    # (empty payload) and the largest version; "moved" / "deleted": the first
-    # object served again with one of them changed.
+    # R17-N1 and R11 part 5.6: the state hash a checkpoint with state_v 3
+    # holds (parent, deleted flag, type and target user count), over objects
+    # given out of order with one tombstone (empty payload), the largest
+    # version and an envelope; "moved" / "deleted" / "retyped" / "retargeted":
+    # the first object served again with one of them changed.
     signed = [
-        ("01JZZZ0000000000000000000A", 4, b"zeta", "01JMMM0000000000000000000C", 0),
-        ("01JAAA0000000000000000000B", 0xFFFFFFFF, b"", None, 1),
-        ("01JMMM0000000000000000000C", 1, bytes(range(200)), None, 0),
+        ("01JZZZ0000000000000000000A", 4, b"zeta", "01JMMM0000000000000000000C", 0,
+         "envelope", "01JUUU0000000000000000000D"),
+        ("01JAAA0000000000000000000B", 0xFFFFFFFF, b"", None, 1, "entry", None),
+        ("01JMMM0000000000000000000C", 1, bytes(range(200)), None, 0, "dek", None),
     ]
-    vectors["state_hash_v2"] = {
+    first = signed[0]
+    vectors["state_hash_v3"] = {
         "objects": [
             {"id": i, "version": v, "payload": base64.b64encode(p).decode("ascii"),
-             "parent_ref": parent, "is_deleted": deleted}
-            for i, v, p, parent, deleted in signed
+             "parent_ref": parent, "is_deleted": deleted, "object_type": kind, "target_user_id": target}
+            for i, v, p, parent, deleted, kind, target in signed
         ],
         "state_hash": compute_state_hash(signed),
-        "moved": compute_state_hash([(*signed[0][:3], None, 0), *signed[1:]]),
-        "deleted": compute_state_hash([(*signed[0][:4], 1), *signed[1:]]),
+        "moved": compute_state_hash([(*first[:3], None, *first[4:]), *signed[1:]]),
+        "deleted": compute_state_hash([(*first[:4], 1, *first[5:]), *signed[1:]]),
+        "retyped": compute_state_hash([(*first[:5], "dek", first[6]), *signed[1:]]),
+        "retargeted": compute_state_hash([(*first[:6], "01JVVV0000000000000000000E"), *signed[1:]]),
     }
 
     # Remote AI kill switch (AI broker S1e), signed by the account key.
@@ -299,13 +304,14 @@ def test_desktop_decrypts_and_verifies_the_shared_vectors(vectors):
     )
     assert (bytes(kek).hex(), bytes(proof).hex()) == (a["kek_hex"], a["auth_proof_hex"])
 
-    v2 = vectors["state_hash_v2"]
+    v3 = vectors["state_hash_v3"]
     signed = [
-        (o["id"], o["version"], base64.b64decode(o["payload"]), o["parent_ref"], o["is_deleted"])
-        for o in v2["objects"]
+        (o["id"], o["version"], base64.b64decode(o["payload"]), o["parent_ref"], o["is_deleted"],
+         o["object_type"], o["target_user_id"])
+        for o in v3["objects"]
     ]
-    assert compute_state_hash(list(reversed(signed))) == v2["state_hash"]
-    assert len({v2["state_hash"], v2["moved"], v2["deleted"]}) == 3
+    assert compute_state_hash(list(reversed(signed))) == v3["state_hash"]
+    assert len({v3[k] for k in ("state_hash", "moved", "deleted", "retyped", "retargeted")}) == 5
 
     policy = vectors["ai_policy"]
     signing_pk = bytes.fromhex(vectors["ed25519"]["public_key_hex"])
@@ -426,15 +432,17 @@ globalThis.__runVectors = async (V) => {
   check(derived.length === 64, 'argon2 output length');
   check(toHex(derived.subarray(0, 32)) === a.kek_hex, 'argon2 kek half');
   check(toHex(derived.subarray(32, 64)) === a.auth_proof_hex, 'argon2 auth proof half');
-  const v2 = V.state_hash_v2;
+  const v3 = V.state_hash_v3;
   const served = {};
-  for (const o of [...v2.objects].reverse()) served[o.id] = { ...o };
-  check(await computeWebStateHash(served, s) === v2.state_hash, 'state hash');
-  const first = v2.objects[0].id;
-  check(await computeWebStateHash({ ...served, [first]: { ...served[first], parent_ref: null } }, s) === v2.moved,
-    'state hash of a moved copy');
-  check(await computeWebStateHash({ ...served, [first]: { ...served[first], is_deleted: 1 } }, s) === v2.deleted,
-    'state hash of a deleted copy');
+  for (const o of [...v3.objects].reverse()) served[o.id] = { ...o };
+  check(await computeWebStateHash(served, s) === v3.state_hash, 'state hash');
+  const first = v3.objects[0].id;
+  const changed = (fields) => computeWebStateHash({ ...served, [first]: { ...served[first], ...fields } }, s);
+  check(await changed({ parent_ref: null }) === v3.moved, 'state hash of a moved copy');
+  check(await changed({ is_deleted: 1 }) === v3.deleted, 'state hash of a deleted copy');
+  check(await changed({ object_type: 'dek' }) === v3.retyped, 'state hash of a retyped copy');
+  check(await changed({ target_user_id: '01JVVV0000000000000000000E' }) === v3.retargeted,
+    'state hash of a retargeted copy');
   const b = V.crypto_box;
   state = {
     keypair: { encryptionSk: hex(b.recipient_sk_hex) },
