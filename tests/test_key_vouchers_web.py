@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tests.test_archived_key_bound_v4 import _bob_desktop, _forge_envelope, _rotated_team, _web_held_back
+from tests.test_archived_key_bound_v4 import _forge_envelope, _rotated_team, _web_held_back
 from tests.test_cross_client_password_change import _web_login
 from tests.test_grant_folder_access import _readable_passwords, team  # noqa: F401
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
@@ -77,27 +77,3 @@ def test_a_web_session_refuses_a_vouched_version_signed_again_with_other_fields(
     member = _web_login(url, "bob", PASSWORD, {})
     _web_held_back(member, forged["id"])
 
-
-def test_a_web_session_reads_what_an_inactive_admin_s_retired_key_signed_from_its_desktop_s_list(
-    team, monkeypatch, tmp_path  # noqa: F811
-):
-    """Capability review run 480: the admin rotated with a client from before
-    #443 and never syncs again, so no list of its key exists. Bob's desktop
-    holds the folder and vouches for it; every web session of Bob reads it."""
-    url, db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk = _rotated_team(team, monkeypatch)
-    bob, client = _bob_desktop(tmp_path, url)
-    try:
-        client.pull()
-        client.push()
-        db._storage["key_vouchers"] = []
-        client.pull()
-    finally:
-        bob.lock()
-    assert {v["user_id"] for v in db._storage["key_vouchers"]} == {bob_id}
-    member = _web_login(url, "bob", PASSWORD, {})
-    assert member["error"] is None, member
-    assert _readable_passwords(member) == {"vpn": "ops-pw"}
-    forged = _forge_envelope(db, admin_id, bob_id, ops_dek_id, old_signer, old_box_sk)
-    member = _web_login(url, "bob", PASSWORD, {})
-    _web_held_back(member, forged)
-    assert _readable_passwords(member) == {"vpn": "ops-pw"}

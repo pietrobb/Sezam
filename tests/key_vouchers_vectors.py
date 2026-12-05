@@ -70,6 +70,8 @@ def build() -> dict:
             "Key voucher vectors (review e443cbc, goal #443), produced by "
             "tests/key_vouchers_vectors.py from src/sezam/key_vouchers.py. Web and "
             "mobile must reproduce them; never regenerate this file to make a client pass."
+            " malformed_objects (R11-P1-4): objects whose id, parent_ref or target_user_id is not"
+            " 26 letters or digits; the core refuses their signed message and names no entry for them."
         ),
         "user_id": USER,
         "current_signing_pk": _pk(CURRENT),
@@ -110,6 +112,15 @@ def build() -> dict:
         "cases": [
             {"name": name, "lists": lists, "entry": list(entry), "vouched": answer}
             for name, lists, entry, answer in cases
+        ],
+        # R11-P1-4: an id, parent_ref or target_user_id is 26 letters or digits.
+        "malformed_objects": [
+            {**OBJECT, field: value} for i, p in [(OBJECT["id"], OBJECT["parent_ref"])] for field, value in (
+                ("id", i[:6] + ":" + i[7:]), ("id", i[:6] + i[7:]), ("id", i + "4"),
+                ("id", i[:23] + "-" + i[24:]), ("id", i[:23] + "\u00e9" + i[24:]), ("id", ""),
+                ("parent_ref", p[:6] + ":" + p[7:]), ("parent_ref", "E"),
+                ("target_user_id", "01JUSR0000000000000000000:"),
+            )
         ],
     }
 
