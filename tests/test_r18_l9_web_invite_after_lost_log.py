@@ -34,7 +34,7 @@ SCRIPT = """(async () => {
         calls.push(url);
         if (url === '/api/users/invite') {
             if (serverRecords.length < RECORDS.length) {
-                const err = new Error('Admin required'); err.status = 403; throw err;
+                const err = new Error('no team log'); err.status = 409; err.code = 'team_log_required'; throw err;
             }
             return { invitation_token: 'tok' };
         }

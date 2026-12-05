@@ -54,7 +54,8 @@ async def test_without_a_log_the_cache_names_only_the_founder(app_client, mock_d
     team = Team(mock_db)
     assert (await app_client.get("/api/users", headers=_auth(team.token[ADMIN]))).status_code == 200
     assert (await app_client.get("/api/users", headers=_auth(team.token[BOB]))).status_code == 403
-    assert (await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))).status_code == 403
+    # R11-P1-9: the founder is told why (409 team_log_required); others 403.
+    assert (await app_client.post("/api/users/invite", headers=_auth(team.token[ADMIN]))).status_code == 409
     assert (await app_client.post("/api/users/invite", headers=_auth(team.token[BOB]))).status_code == 403
 
 

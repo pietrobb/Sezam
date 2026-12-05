@@ -41,7 +41,8 @@ async def test_no_approval_without_a_team_log(app_client, mock_db, monkeypatch):
     _row(mock_db, BOB)["status"] = "pending"
     # S6.3: next to a pending account and without a log nobody is the admin.
     resp = await app_client.patch(f"/api/users/{BOB}/approve", headers=_auth(team.token[ADMIN]))
-    assert resp.status_code == 403, resp.text
+    # R11-P1-9: the founder is told why (409 team_log_required).
+    assert resp.status_code == 409 and resp.json()["code"] == "team_log_required", resp.text
 
     async def older_server_admin(cur, user_id):
         return True

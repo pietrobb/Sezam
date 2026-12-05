@@ -11,7 +11,7 @@ from .auth import token_revocation_key, verify_jwt
 from .config import JWTKeyManager, ServerConfig
 from .database import Database
 from . import authority, team_log
-from .errors import IDENTITY_KEY_RETIRED, TOKEN_INVALID, TOKEN_REVOKED, ApiError
+from .errors import IDENTITY_KEY_RETIRED, TEAM_LOG_REQUIRED, TOKEN_INVALID, TOKEN_REVOKED, ApiError
 
 # The session of an account whose key the team log retired (capability run 294).
 KEY_ROTATION_SCOPE = "key_rotation"
@@ -217,8 +217,17 @@ async def get_optional_reader(
 
 
 async def require_admin(user: dict = Depends(get_current_user)) -> dict:
-    """Require admin privileges."""
+    """Require admin privileges.
+
+    R11-P1-9: the founder (the cached admin next to other accounts, no team
+    log) is told why with 409 team_log_required, not a bare 403."""
     if not user.get("is_admin"):
+        if user.get("founder") and not user.get("scope"):
+            raise ApiError(
+                409, TEAM_LOG_REQUIRED,
+                "The organisation has no team log yet, and next to its other accounts nobody is "
+                "the admin without one: start it ('sezam team-log init' on the admin's desktop).",
+            )
         raise HTTPException(status_code=403, detail="Admin required")
     if user.get("scope"):
         raise HTTPException(status_code=403, detail="Scoped JWT not allowed")

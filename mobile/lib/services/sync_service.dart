@@ -1044,7 +1044,11 @@ class SyncService {
       acceptedCount += accepted.length;
       conflictCount += conflicts.length;
       errors.addAll(
-        conflicts.map((c) => '${c['id']}: ${c['error'] ?? 'conflict'}'),
+        conflicts.map(
+          (c) => c['code'] == teamLogRequiredCode
+              ? '${c['id']}: $teamLogRequiredAdvice'
+              : '${c['id']}: ${c['error'] ?? 'conflict'}',
+        ),
       );
     }
 
@@ -3219,6 +3223,9 @@ class SyncService {
     } catch (_) {
       message = response.body;
     }
+    if (_errorCode(response) == teamLogRequiredCode) {
+      message = teamLogRequiredAdvice;
+    }
 
     throw SyncException(
       operation: operation,
@@ -3520,6 +3527,15 @@ const serverRollbackSetting = 'server_rollback_head';
 
 /// Set when forgetting the team log dropped unsent changes (review 8bc70f7 M2).
 const forgottenLogResyncSetting = 'forgotten_log_resync';
+
+/// S6 (R11-P1-9): with other accounts and no team log the server takes nobody
+/// as the admin; what the phone tells the admin then.
+const teamLogRequiredCode = 'team_log_required';
+const teamLogRequiredAdvice =
+    'The organisation has no team log yet, and next to its other accounts the '
+    'server takes nobody as the admin without one. The admin starts it in the '
+    "desktop app (Team → Start Team Log, or 'sezam team-log init'); this "
+    'change waits until then.';
 
 /// Forgetting the team log waits for these unsent changes, or drops them.
 class UnsentChangesBlockForget implements Exception {

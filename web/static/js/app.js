@@ -4238,7 +4238,7 @@ async function handleInviteUser() {
             // R18-L9: a server that lost the log takes nobody as the admin
             // (INV-1). This browser puts back what it holds, as a pull does
             // (INV-7), and asks once more; a log it refuses is the answer.
-            if (err.status !== 403) throw err;
+            if (err.code !== 'team_log_required') throw err;
             const refusal = await withWebSyncLock(() => webTeamLogRefusal(_sodium));
             if (refusal) throw refusal;
             resp = await apiFetch('/api/users/invite', { method: 'POST' });
@@ -7328,9 +7328,11 @@ async function apiFetch(path, options = {}) {
     // (R11-P0-4: a 502 whose message held "410" started a full resync).
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-        const error = new Error(err.detail || `HTTP ${resp.status}`);
+        const code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
+        // R11-P1-9: the admin without a team log is told how to start it.
+        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (err.detail || `HTTP ${resp.status}`));
         error.status = resp.status;
-        error.code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
+        error.code = code;
         throw error;
     }
 

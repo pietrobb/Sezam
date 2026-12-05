@@ -65,5 +65,6 @@ async def test_outside_the_log_nobody_reactivates(app_client, mock_db):  # noqa:
     team = Team(mock_db)  # no log yet
     _row(mock_db, CAROL)["status"] = "revoked"
     resp = await app_client.patch(f"/api/users/{CAROL}/reactivate", headers=_auth(team.token[ADMIN]))
-    assert resp.status_code == 403, resp.text
+    # R11-P1-9: the founder is told why (409 team_log_required).
+    assert resp.status_code == 409 and resp.json()["code"] == "team_log_required", resp.text
     assert _row(mock_db, CAROL)["status"] == "revoked"

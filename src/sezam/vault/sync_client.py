@@ -56,6 +56,7 @@ from .sync_common import (
     RESEED_ARCHIVES_META,
     _rotated_account_name,
     server_error,
+    TEAM_LOG_REQUIRED,
     ROTATED_USERNAME_META,
     SERVER_KEY_MATERIAL_META,
     SERVER_ROLLBACK_META,
@@ -359,8 +360,8 @@ class SyncClient(
             # R18-L9: a server that lost the log takes nobody as the admin
             # (INV-1). This device puts back what it holds, as a pull does
             # (INV-7), and asks once more; a log it refuses raises its
-            # mismatch with the way out, not a raw 403.
-            if not server_error(exc, 403):
+            # mismatch with the way out (R11-P1-9: 409 team_log_required).
+            if not server_error(exc, 409, TEAM_LOG_REQUIRED):
                 raise
             self._refresh_team_log()
             response = self._request("POST", "/api/users/invite", auth=True)
