@@ -7599,3 +7599,24 @@ def test_sync_state_machine_phone_keeps_the_web_change(loopback_server, monkeypa
         seed,
         settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
     )
+
+
+def test_sync_state_machine_phone_org_recovery_push_after_the_log_is_lost(loopback_server, monkeypatch):
+    """R11 close-out (manual CI 47546441710 stateful-phone on c923541,
+    TeamLogMachine): B ran org recovery, its push landed with the reply lost,
+    then the server lost the team log. B holds a copy of the log, yet its
+    next push stopped on AdminWaitsForTeamLog (team_log_required for its
+    personal DEK metadata) instead of putting the log back first (INV-7).
+    CI blob + a final stop step (the failing step now passes)."""
+    _phone_or_skip()
+    monkeypatch.setattr(sys.modules[__name__], "PHONE", True)
+    TeamLogMachine.server = loopback_server
+    seed = property_seeds.Seed(
+        "test_sync_state_machine.py", "TeamLogMachine", "6.170.15",
+        "AXicjZBdCsJADIST1gpKi4IVVEQoCD74A+KLUIt8WMUTeP+jmGxLQUFwszDJkBlmV3hx5EJJpH5EhAzB4K6kBnkYMmlIUa7MlaRdVlG/KhR8LJasmYbuSdFyS/ZttxFM8jC30EyUISch9qE2yioSZspBiJzscxYSl9bOJM7lbH21Mzc3S1bpdzRpBqswBnDGDRfEnnXV5c7pKSN23y7622XMzWKE7JW9Y2A/96fakJSDa/UN/y4hCQ==",
+        "org recovery push after the server lost the team log", 0)
+    property_seeds.replay_machine(
+        TeamLogMachine,
+        seed,
+        settings(stateful_step_count=25, deadline=None, database=None, suppress_health_check=list(HealthCheck)),
+    )

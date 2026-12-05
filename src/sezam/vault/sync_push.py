@@ -609,6 +609,16 @@ class PushMixin:
             raise refusal
         return {**resp, "team_log_refused": str(refusal)}
 
+    def _put_back_log_for_push(self) -> bool:
+        """Once per push: put back the log the server lost from this device's
+        copy; True when the server holds a log afterwards."""
+        if getattr(self, "_log_put_back_for_push", False) or self.team_state() is None:
+            return False
+        head = self._request("GET", f"/api/team-log?since={self._local_head_seq()}", auth=True).get("head")
+        self._put_back_lost_team_log(head)
+        head = self._request("GET", f"/api/team-log?since={self._local_head_seq()}", auth=True).get("head")
+        return head is not None
+
     def _send_with_team_records(self, body: dict, team_extra: list) -> dict:
         from .. import teamlog
 
@@ -794,6 +804,16 @@ class PushMixin:
             if server_error(exc, 409, ATOMIC_BATCH_CONFLICT):
                 refused = _batch_conflicts(exc)
                 if any(c.get("code") == TEAM_LOG_REQUIRED for c in refused):
+                    if self._put_back_log_for_push():
+                        # R11 close-out (stateful-phone 47546441710): a device
+                        # holding the log pushed its org recovery (no pull first)
+                        # after the server lost the log; it puts the log back
+                        # (INV-7) and sends again instead of waiting for itself.
+                        self._log_put_back_for_push = True
+                        try:
+                            return self._push_once()
+                        finally:
+                            self._log_put_back_for_push = False
                     # Stateful run (TeamLogMachine p509 on 67f20b5): a new device
                     # of the admin changed its password while the server had
                     # lost the log; refused as a member's DEKs it raised raw.
