@@ -69,6 +69,10 @@ def test_lone_admin_recovers_after_the_server_lost_the_recovery_key(team, server
     client = _client(admin, url)
     client.pull()  # puts the log back on the server
     assert _logged_recovery(db) == [admin.db.get_meta("org_recovery_signing_pk")]
+    # R11-P0-4: the server went back, so nothing is pushed before a full
+    # resync (SM40: allowed with the change pending, the server's state wins).
+    assert client.push().get("rollback_warning")
+    assert client.full_resync(confirmed=True)["full_resync"]
     assert client.push()["conflicts"] == []  # 8595ec1: 403 key_change_needs_proof
     assert not client.has_pending_key_change()
     assert _recover(admin, url, RECOVERED)["user_id"] == admin.db.get_meta("user_id")

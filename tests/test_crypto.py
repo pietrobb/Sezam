@@ -1336,9 +1336,11 @@ class TestClientPullSignatureSource:
         src = (
             self._repo_root() / "mobile" / "lib" / "services" / "sync_service.dart"
         ).read_text(encoding="utf-8")
-        # The boolean result is now captured and enforced.
-        assert "sigValid" in src
-        assert "if (!sigValid)" in src
+        # The boolean result is captured and the core decides on it
+        # (R11-P1-4, signer_outcomes): what it does not apply or hold aborts.
+        assert "seen.verified = authorPks.any(" in src
+        assert "signerOutcomes([for (final c in checked) c.seen])" in src
+        assert "'REJECT object ${c.pullObj.id} — ${c.why}'" in src
         # The discarded-result marker of the old fail-open code must be gone.
         assert "If we reach here, signature is valid" not in src
 
@@ -2672,10 +2674,10 @@ class TestMobileRollbackCheckpoint:
         assert "await _db.upsertObject" not in pull
         assert "await _db.setLastCommitSeq(maxSeq)" not in pull
         # The one object the pull passes over is what a key the log retired
-        # signed: held back and judged again (#517), not dropped.
-        before, *after = pull.split("bool _signedByALogRetiredKey(", 1)[0].split("continue;")
-        assert len(after) == 1
-        assert "heldForRetiredKey[pullObj.id] = " in before[-250:]
+        # signed: held back and judged again (#517), not dropped. R11-P1-4:
+        # the core's outcome decides it (signer_outcomes), the rest aborts.
+        held = pull.split("outcome == 'hold' || outcome == 'withhold'", 1)[1]
+        assert held.index("heldForRetiredKey[c.pullObj.id] = ") < held.index("throw SyncIntegrityException(")
 
 
 class TestMobileConflictPreservation:
