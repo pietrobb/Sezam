@@ -119,7 +119,7 @@ def _run(script: str, log: Log, me=A):
 def test_web_onboarding_saves_invitation_anchor_before_approval(fragment, valid):
     result = _run(FAKE_IDB + "const fragment = " + json.dumps(fragment) + ";" + """
         state.teamLog = null;
-        window.location = { search: '?invite=abc', hash: fragment };
+        state.invitation = { token: 'abc', fragment };  // init took it out of the address (R11-P2-6k)
         const elements = {};
         document.getElementById = id => elements[id] ||= {
             value: id === 'onboard-username' ? 'bob' : 'a-long-password',

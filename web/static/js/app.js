@@ -21,6 +21,7 @@ let state = {
     allEntries: [],   // flat list for search
     nodes: {},        // node_id → decrypted node
     allNodes: [],     // flat list of all nodes
+    invitation: null,       // {token, fragment} taken out of the address by init (R11-P2-6k)
     selectedEntry: null,    // currently displayed entry
     selectedFolderId: null, // currently selected folder in tree
     rootNodeId: null,       // id of the root "Vault" folder
@@ -1137,6 +1138,18 @@ function registerServiceWorker() {
     );
 }
 
+// An invite link is /?invite=<token>#g=<team genesis>. Both are kept in
+// memory and removed from the address (R11-P2-6k), so the invitation secret
+// is not left in the history, a bookmark or a shared screen; the share page
+// does the same with its key.
+function takeInvitationFromAddress() {
+    const token = new URLSearchParams(window.location.search).get('invite');
+    if (token === null) return null;
+    const invitation = { token, fragment: window.location.hash };
+    history.replaceState(null, document.title, window.location.pathname);
+    return invitation;
+}
+
 async function init() {
     if (typeof sodium !== 'undefined' && sodium.ready) {
         await sodium.ready;
@@ -1149,12 +1162,11 @@ async function init() {
 
     registerServiceWorker();
 
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('invite')) {
+    state.invitation = takeInvitationFromAddress();
+    if (state.invitation) {
         setupEventListeners();
         showScreen('onboarding-screen');
         // Auto-show invite token info on the onboarding screen
-        const inviteToken = params.get('invite');
         const inviteInfo = document.getElementById('onboard-invite-info');
         if (inviteInfo) {
             inviteInfo.textContent = t('onboard.invited');
@@ -1891,9 +1903,8 @@ async function handleOnboarding(e) {
 
     try {
         const _sodium = await ensureSodium();
-        const params = new URLSearchParams(window.location.search);
-        const inviteToken = params.get('invite');
-        const invitedGenesis = invitationTeamGenesis(window.location.hash);
+        const inviteToken = state.invitation?.token ?? null;
+        const invitedGenesis = invitationTeamGenesis(state.invitation?.fragment);
 
         statusEl.textContent = t('status.generating_keypair');
         statusEl.classList.remove('hidden');
