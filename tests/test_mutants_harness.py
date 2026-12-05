@@ -23,6 +23,15 @@ def test_a_failing_test_kills_the_mutant(tmp_path):
     assert (tmp_path / "mutee.py").read_text(encoding="utf-8") == "LIMIT = 1\n"
 
 
+def test_a_crlf_checkout_gets_back_its_bytes(tmp_path):
+    """A Windows checkout (CRLF) matched the mutant only after newline
+    translation and got its files back with other line endings."""
+    mutant = _mutant(tmp_path, "from mutee import LIMIT\n\n\ndef test_limit():\n    assert LIMIT == 1\n")
+    (tmp_path / "mutee.py").write_bytes(b"# probe\r\nLIMIT = 1\r\n")
+    assert check(tmp_path, mutant, timeout=120) == ""
+    assert (tmp_path / "mutee.py").read_bytes() == b"# probe\r\nLIMIT = 1\r\n"
+
+
 def test_a_slow_run_is_no_kill(tmp_path):
     mutant = _mutant(tmp_path, "import time\n\n\ndef test_slow():\n    time.sleep(30)\n")
     why = check(tmp_path, mutant, timeout=3)
@@ -46,6 +55,31 @@ def test_every_mutant_still_fits_the_code():
                 assert (ROOT / "core" / "tests" / f"{test}.rs").is_file(), f"{mutant.name}: {test}"
             else:
                 assert (ROOT / test.split("::")[0]).is_file(), f"{mutant.name}: {test}"
+        for test in mutant.py + mutant.web:
+            assert (ROOT / test.split("::")[0]).is_file(), f"{mutant.name}: {test}"
+
+
+def test_every_core_mutant_dies_on_the_python_and_web_vectors_too():
+    """Review 11 R11-P2-4: a core mutant killed only by cargo test proves
+    nothing about the bindings the clients call; each one is built into the
+    Python binding and the web module and their vector tests must fail too."""
+    core = [m for m in MUTANTS if m.path.startswith("core/")]
+    assert len(core) >= 17
+    for mutant in core:
+        # The server's restore rules (core/src/server.rs) run on the server alone.
+        assert mutant.py and (mutant.web or mutant.path == "core/src/server.rs"), mutant.name
+    assert not [m.name for m in MUTANTS if not m.path.startswith("core/") and (m.py or m.web)]
+
+
+def test_the_push_subset_has_what_review_11_asked_for():
+    """Review 11 R11-P2-4: O12w, N1d, N1w, N7b, rb1 and MAX_DEPTH are
+    mutants here, and they run in the python job on every push."""
+    names = {m.name for m in MUTANTS}
+    push = getattr(mutants_module, "PUSH", ())
+    assert {"O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1"} <= set(push) <= names
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    job = workflow.split("\n  python:\n", 1)[-1].split("\n\n  ", 1)[0]
+    assert job.index("python scripts/mutants.py --here --push") > job.index("python -m pytest -q")
 
 
 def test_the_pull_request_subset_has_what_review_10_asked_for():

@@ -1,0 +1,890 @@
+{
+ "cases": [
+  {
+   "name": "a_readers_tombstone_over_a_held_tombstone_is_refused_by_the_log",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000003",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {},
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "previous": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000001",
+      "is_deleted": 1,
+      "dek_id": "01JD0000000000000000000001"
+     }
+    ]
+   },
+   "field": "by_team_log",
+   "expect": [
+    "01JENTRY000000000000000001"
+   ]
+  },
+  {
+   "name": "a_readers_tombstone_over_a_live_copy_is_refused_by_the_log",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000003",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {},
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "previous": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000001",
+      "is_deleted": 0,
+      "dek_id": "01JD0000000000000000000001"
+     }
+    ]
+   },
+   "field": "by_team_log",
+   "expect": [
+    "01JENTRY000000000000000001"
+   ]
+  },
+  {
+   "name": "a_writers_tombstone_over_a_held_tombstone_is_applied",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000002",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {},
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "previous": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000001",
+      "is_deleted": 1,
+      "dek_id": "01JD0000000000000000000001"
+     }
+    ]
+   },
+   "field": "by_team_log",
+   "expect": []
+  },
+  {
+   "name": "a_former_admins_pulled_tombstone_is_applied",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000003",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000003"
+      ]
+     },
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "previous": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000002",
+      "is_deleted": 0,
+      "dek_id": "01JD0000000000000000000001"
+     }
+    ]
+   },
+   "field": "by_team_log",
+   "expect": []
+  },
+  {
+   "name": "a_tombstone_sealed_with_its_authors_own_key_stays_applied_after_the_next_key",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000003",
+      "is_deleted": 1,
+      "dek_id": "01JD0000000000000000000002"
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ],
+      "01JD0000000000000000000002": [
+       "01JF0000000000000000000001",
+       1
+      ],
+      "01JD0000000000000000000004": [
+       "01JF0000000000000000000001",
+       2
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       },
+       {
+        "author": "01JM0000000000000000000003",
+        "dek_id": "01JD0000000000000000000002"
+       },
+       {
+        "author": "01JM0000000000000000000002",
+        "dek_id": "01JD0000000000000000000004"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {},
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "previous": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JF0000000000000000000001",
+      "signer": "01JM0000000000000000000002",
+      "is_deleted": 0,
+      "dek_id": "01JD0000000000000000000001"
+     }
+    ]
+   },
+   "field": "by_team_log",
+   "expect": []
+  },
+  {
+   "name": "with_a_log_another_member_does_not_remove_from_a_personal_tree",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JNODE0000000000000000002",
+      "signer": "01JM0000000000000000000003",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {},
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "context": {
+     "known_nodes": [
+      {
+       "id": "01JNODE0000000000000000001",
+       "object_type": "node",
+       "parent_ref": null
+      },
+      {
+       "id": "01JNODE0000000000000000002",
+       "object_type": "node",
+       "parent_ref": "01JNODE0000000000000000001"
+      }
+     ],
+     "personal_trees": {
+      "01JNODE0000000000000000002": "01JM0000000000000000000004"
+     }
+    }
+   },
+   "field": "blocked",
+   "expect": [
+    "01JENTRY000000000000000001"
+   ]
+  },
+  {
+   "name": "with_a_log_the_owner_removes_from_its_personal_tree",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JNODE0000000000000000002",
+      "signer": "01JM0000000000000000000004",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": {
+     "access": {
+      "01JF0000000000000000000001": {
+       "01JM0000000000000000000002": "write",
+       "01JM0000000000000000000003": "read"
+      }
+     },
+     "dek_index": {
+      "01JD0000000000000000000001": [
+       "01JF0000000000000000000001",
+       0
+      ],
+      "01JD0000000000000000000003": [
+       "01JF0000000000000000000002",
+       0
+      ]
+     },
+     "folders": {
+      "01JF0000000000000000000001": [
+       {
+        "author": "01JM0000000000000000000001",
+        "dek_id": "01JD0000000000000000000001"
+       }
+      ],
+      "01JF0000000000000000000002": [
+       {
+        "author": "01JM0000000000000000000004",
+        "dek_id": "01JD0000000000000000000003"
+       }
+      ]
+     },
+     "former_admins": {},
+     "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+     "head_hash": "4538f8e8e1f37ab463dcf270f47c817aba564ff51de68d7f67b81482a735bb17",
+     "head_seq": 8,
+     "members": {
+      "01JM0000000000000000000001": {
+       "active": false,
+       "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+       "role": "admin",
+       "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70"
+      },
+      "01JM0000000000000000000002": {
+       "active": true,
+       "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+       "role": "member",
+       "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146"
+      },
+      "01JM0000000000000000000003": {
+       "active": true,
+       "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+       "role": "member",
+       "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223"
+      },
+      "01JM0000000000000000000004": {
+       "active": true,
+       "encryption_pk": "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967",
+       "role": "admin",
+       "signing_pk": "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793"
+      }
+     },
+     "org": "01JG0000000000000000000001",
+     "org_recovery": {},
+     "org_recovery_wrap": {},
+     "rules": 2,
+     "seen_keys": {
+      "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043": "01JM0000000000000000000003",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d": "01JM0000000000000000000002",
+      "1ee5459bd4263b74c24f6b8da9588542e6f5689a6b584344b3bd61229eaa1967": "01JM0000000000000000000004",
+      "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146": "01JM0000000000000000000002",
+      "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70": "01JM0000000000000000000001",
+      "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934": "01JM0000000000000000000001",
+      "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223": "01JM0000000000000000000003",
+      "fe01cf9abac7fbb6f94c7196b22d63e772f102de032287248768ba2ce1e0f793": "01JM0000000000000000000004"
+     },
+     "stale": {
+      "01JF0000000000000000000001": [
+       "01JM0000000000000000000001"
+      ]
+     }
+    },
+    "team_admins": null,
+    "context": {
+     "known_nodes": [
+      {
+       "id": "01JNODE0000000000000000001",
+       "object_type": "node",
+       "parent_ref": null
+      },
+      {
+       "id": "01JNODE0000000000000000002",
+       "object_type": "node",
+       "parent_ref": "01JNODE0000000000000000001"
+      }
+     ],
+     "personal_trees": {
+      "01JNODE0000000000000000002": "01JM0000000000000000000004"
+     }
+    }
+   },
+   "field": "blocked",
+   "expect": []
+  },
+  {
+   "name": "without_a_log_another_account_does_not_remove",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JNODE0000000000000000002",
+      "signer": "01JM0000000000000000000003",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": null,
+    "team_admins": null,
+    "context": {
+     "known_nodes": [
+      {
+       "id": "01JNODE0000000000000000001",
+       "object_type": "node",
+       "parent_ref": null
+      },
+      {
+       "id": "01JNODE0000000000000000002",
+       "object_type": "node",
+       "parent_ref": "01JNODE0000000000000000001"
+      }
+     ],
+     "personal_trees": {
+      "01JNODE0000000000000000002": "01JM0000000000000000000004"
+     }
+    }
+   },
+   "field": "blocked",
+   "expect": [
+    "01JENTRY000000000000000001"
+   ]
+  },
+  {
+   "name": "without_a_log_this_account_removes",
+   "input": {
+    "objects": [
+     {
+      "id": "01JENTRY000000000000000001",
+      "object_type": "entry",
+      "parent_ref": "01JNODE0000000000000000002",
+      "signer": "01JM0000000000000000000002",
+      "is_deleted": 1,
+      "dek_id": null
+     }
+    ],
+    "own_user_id": "01JM0000000000000000000002",
+    "team": null,
+    "team_admins": null,
+    "context": {
+     "known_nodes": [
+      {
+       "id": "01JNODE0000000000000000001",
+       "object_type": "node",
+       "parent_ref": null
+      },
+      {
+       "id": "01JNODE0000000000000000002",
+       "object_type": "node",
+       "parent_ref": "01JNODE0000000000000000001"
+      }
+     ],
+     "personal_trees": {
+      "01JNODE0000000000000000002": "01JM0000000000000000000004"
+     }
+    }
+   },
+   "field": "blocked",
+   "expect": []
+  }
+ ]
+}

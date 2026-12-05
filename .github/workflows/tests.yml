@@ -121,6 +121,10 @@ jobs:
       # Syntax of every first-party web script (vendored bundles excluded).
       - run: git ls-files 'web/*.js' ':!:web/static/js/vendor/*' | xargs -n1 node --check
       - run: python -m pytest -q
+      # Review 11 R11-P2-4: the push subset of scripts/mutants.py (PUSH) gates
+      # every push; a core mutant there is killed by cargo test and again by
+      # the Python and web vector tests on the bindings built from it.
+      - run: python scripts/mutants.py --here --push
 
   # Tests that run a real sshd and the printed host setup script as root
   # (they skip elsewhere); SEZAM_REQUIRE_HOST_SETUP turns a skip into a failure.

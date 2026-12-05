@@ -166,6 +166,39 @@ def _restore(records: list, uploader: str) -> str:
     return "accepted"
 
 
+def _cycle_case() -> dict:
+    """B rotates X -> Y -> X (rules 1); its account signs in on X."""
+    x, y = (_pk(0), _pk(1)), (_pk(2), _pk(3))
+    bodies = [{"type": kind, "data": {"user_id": B_ID, "signing_pk": s, "encryption_pk": e}}
+              for kind, (s, e) in (("member.add", x), ("member.keys", y), ("member.keys", x))]
+    return {
+        "member_id": B_ID, "before": None, "bodies": bodies, "step_admin": [False] * 3,
+        "account": {"active": True, "signing_pk": x[0], "encryption_pk": x[1]},
+        "current_keys": list(x), "current_active": True, "locked": True, "uploader_team_admin": False,
+    }
+
+
+def _core_child(out) -> None:
+    out.put(sync_core.call("server_restored_keys_refusal", **_cycle_case()))
+
+
+def test_the_cores_restore_check_over_a_rotation_cycle_finishes():
+    """Review 11 R11-P2-4 (mutant R7 on the Python binding): the restores
+    above are refused by the rules before the walk, and the property test
+    above would hang in this process; this one asks the core in a child."""
+    ctx = multiprocessing.get_context("spawn")
+    out = ctx.Queue()
+    child = ctx.Process(target=_core_child, args=(out,), daemon=True)
+    child.start()
+    child.join(60)
+    if child.is_alive():
+        child.kill()
+        child.join()
+        pytest.fail("the core's restore check over X -> Y -> X did not finish in 60 s (rotation walk loops)")
+    assert child.exitcode == 0
+    assert out.get(timeout=5) == reference_restored_keys(**_cycle_case())
+
+
 def _child(case: str, out) -> None:
     if case == "swap":
         out.put(_restore(_swap_log(2)[0], B_ID))

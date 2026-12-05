@@ -15,6 +15,7 @@ check. A test for a hang must bound it itself (test_r15_rotation_cycle.py).
     python scripts/mutants.py                 # all, in a scratch worktree of HEAD
     python scripts/mutants.py --only R1 R2    # some
     python scripts/mutants.py --pr            # the pull request subset (PR)
+    python scripts/mutants.py --push          # the push subset (PUSH, the python job)
     python scripts/mutants.py --list
 """
 from __future__ import annotations
@@ -41,19 +42,27 @@ class Mutant:
     new: str
     tests: tuple[str, ...]
     why: str
+    # Review 11 R11-P2-4: a core mutant is killed on each side, not only by
+    # cargo test: these pytest tests run on the Python binding built from
+    # the mutated core, and on the web module built from it, and fail too.
+    py: tuple[str, ...] = ()
+    web: tuple[str, ...] = ()
 
 
 SERVER = "server/app/team_log.py"
 # The team log's rules are the Rust core's, once for every side
 # (docs/CORE_UNIFICATION.md); its mutants are killed by its cargo tests.
 REPLAY = "core/src/teamlog/replay.rs"
+# The server's restore rules (R11-P2-1c): run by the server alone, so their
+# mutants have no web side.
+SERVER_CORE = "core/src/server.rs"
+SERVER_VECTORS = ("server_rules_vectors",)
 RULES = "core/src/teamlog/rules.rs"
 CORE_VECTORS = ("team_log_vectors",)
 # The restore reverts are checked by the INV-2 property test alone: at the
 # per-push setting it has to find each of them (the review: 1 of 4); R6 only
 # with its scripted tests.
 INV2 = ("tests/test_inv2_restore_within_append.py",)
-CYCLE = ("tests/test_r15_rotation_cycle.py",)
 TEAM_LOG_SM = ("tests/test_sync_state_machine.py::test_sync_state_machine_team_log",)
 WEB = ("tests/test_team_log_web.py",)
 # The server's own team log tests: the INV-2 property asks the append path
@@ -79,10 +88,11 @@ MUTANTS = (
         INV2, "4503b79 (H3): a restore holds the rules an append holds and a replay does not",
     ),
     Mutant(
-        "R3", "revert", SERVER,
-        "        if not keys <= linked or (member.signing_pk, member.encryption_pk) not in {account, *later}:\n",
-        "        if False:\n",
-        INV2, "0e96ca2: a restored log ends every member it names on the keys the account signs in with",
+        "R3", "revert", SERVER_CORE,
+        "    if !keys.iter().all(linked) || !ends.contains(r.current_keys) {\n",
+        "    if false {\n",
+        SERVER_VECTORS, "0e96ca2: a restored log ends every member it names on the keys the account signs in with",
+        py=INV2,
     ),
     Mutant(
         "R4", "revert", SERVER,
@@ -97,26 +107,28 @@ MUTANTS = (
         INV2, "200d5e8: the one-admin rule wherever an append has to end, not only at an author change",
     ),
     Mutant(
-        "R6", "revert", SERVER,
-        "        if later and not uploader_team_admin:\n",
-        "        if False:\n",
-        # Stricter than the main path (a thief of the identity key appends
-        # member.keys as well), so the INV-2 property cannot see it.
-        INV2 + ("tests/test_review9_team_log_restore.py", "tests/test_review9_retired_key_after_restore.py"),
-        "c78fd19 #2: only the team admin puts back a member's rotation the server lost",
+        "R6", "revert", SERVER_CORE,
+        "    if !later.is_empty() && !r.uploader_team_admin {\n",
+        "    if false {\n",
+        SERVER_VECTORS, "c78fd19 #2: only the team admin puts back a member's rotation the server lost",
+        py=INV2 + ("tests/test_review9_team_log_restore.py", "tests/test_review9_retired_key_after_restore.py"),
     ),
     # Reverts: rotation walk (H1), one admin per organisation, org recovery --
     Mutant(
-        "R7", "revert", SERVER,
-        "    while start in rotated and rotated[start] not in seen:\n",
-        "    while start in rotated:\n",
-        CYCLE, "5ef3ac1 (H1): the server's rotation walk visits each key once",
+        "R7", "revert", SERVER_CORE,
+        "        if seen.contains(next) {\n            break;\n        }\n",
+        "        if seen.contains(next) {\n            continue;\n        }\n",
+        ("server_walk_cycle",), "5ef3ac1 (H1): the server's rotation walk visits each key once",
+        # The walk spins: only the tests that bound it (a thread, a child process).
+        py=("tests/test_r15_rotation_cycle.py::test_the_cores_restore_check_over_a_rotation_cycle_finishes",),
     ),
     Mutant(
         "R8", "revert", REPLAY,
         'if kind != "member.keys" && signer.role != "admin" {',
         'if false && kind != "member.keys" && signer.role != "admin" {',
         CORE_VECTORS, "not_admin: only the admin signs records other than its own member.keys",
+        py=("tests/test_core_team_log.py::test_every_vector_with_libsodium_checking_the_signatures",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
     ),
     Mutant(
         "R9", "revert", SERVER,
@@ -133,11 +145,11 @@ MUTANTS = (
         "R15-F1-S2: a request's admin is the team log's, not the users row's",
     ),
     Mutant(
-        "R12", "revert", SERVER,
-        "    held = before if before is not None and before.members else current\n",
-        "    held = before\n",
-        ("tests/test_inv1_restore_admin_from_log.py",),
-        "capability run 453: after a lost log, the restored log's admin, not the users row's",
+        "R12", "revert", SERVER_CORE,
+        "    let held = before.filter(|b| !b.members.is_empty()).unwrap_or(current);\n",
+        "    let held = before.unwrap_or(current);\n",
+        SERVER_VECTORS, "capability run 453: after a lost log, the restored log's admin, not the users row's",
+        py=("tests/test_inv1_restore_admin_from_log.py",),
     ),
     # Reverts: R17-N1, a proof of a copy covers every signed field ---------
     Mutant(
@@ -146,6 +158,8 @@ MUTANTS = (
         '    Some((id, version, obj.get("payload_hash")?.as_str()?.to_ascii_lowercase()))\n',
         ("key_vouchers_vectors",),
         "R17-N1: a voucher entry names the whole signed message, signer and key, not the payload hash",
+        py=("tests/test_key_vouchers_vectors.py",),
+        web=("tests/test_key_vouchers_web.py::test_web_reproduces_the_key_voucher_vectors",),
     ),
     Mutant(
         "R14", "revert", "src/sezam/vault/sync_apply.py",
@@ -206,10 +220,11 @@ MUTANTS = (
     ),
     # Similar faults: allow when unsure --------------------------------------
     Mutant(
-        "O1", "open", SERVER,
-        "        if row[2] is None or row[3] is None:\n            raise wrong\n",
-        "        if row[2] is None or row[3] is None:\n            continue\n",
-        INV2, "an account without keys on the server is taken as fine for a restored member",
+        "O1", "open", SERVER_CORE,
+        "    let (Some(s), Some(e)) = (&account.signing_pk, &account.encryption_pk) else {\n        return Some(\"keys\");\n",
+        "    let (Some(s), Some(e)) = (&account.signing_pk, &account.encryption_pk) else {\n        return None;\n",
+        SERVER_VECTORS, "an account without keys on the server is taken as fine for a restored member",
+        py=INV2,
     ),
     Mutant(
         "O2", "open", SERVER,
@@ -229,11 +244,11 @@ MUTANTS = (
         INV2 + SERVER_TL, "a restored genesis whose founder has no account here",
     ),
     Mutant(
-        "O4", "open", SERVER,
-        "    return active and (authority.admin_by(held, user_id, bool(uploader[1])) or core.is_admin(current, user_id))\n",
-        "    return uploader is None or active and (\n"
-        "        authority.admin_by(held, user_id, bool(uploader[1])) or core.is_admin(current, user_id))\n",
-        INV2 + SERVER_TL, "an uploader without a users row counts as the team admin",
+        "O4", "open", SERVER_CORE,
+        "    let Some((active, cached_admin)) = uploader else {\n        return false;\n",
+        "    let Some((active, cached_admin)) = uploader else {\n        return true;\n",
+        SERVER_VECTORS, "an uploader without a users row counts as the team admin",
+        py=INV2 + SERVER_TL,
     ),
     Mutant(
         "O5", "open", SERVER,
@@ -262,6 +277,8 @@ MUTANTS = (
         '    (admins > 1).then_some("more than one admin")\n',
         '    (admins > 2).then_some("more than one admin")\n',
         CORE_VECTORS, "the one-admin rule (TL7) of the shared core: server append and every client",
+        py=("tests/test_core_team_log.py::test_every_vector_with_libsodium_checking_the_signatures",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
     ),
     # The web's and the phone's copies of these rules are gone; the same rule
     # in another branch of the core instead: the last admin in a role change
@@ -277,6 +294,8 @@ MUTANTS = (
         '            }\n'
         '            if member.role == "admin" {\n',
         CORE_VECTORS, "last_admin: the last admin does not hand the role away",
+        py=("tests/test_core_team_log.py::test_every_vector_with_libsodium_checking_the_signatures",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
     ),
     Mutant(
         "B3", "branch", REPLAY,
@@ -291,6 +310,8 @@ MUTANTS = (
         '            if let Some(m) = new.members.get_mut(user_id) {\n'
         '                m.active = false;\n',
         CORE_VECTORS, "last_admin: the last admin is not removed",
+        py=("tests/test_core_team_log.py::test_every_vector_with_libsodium_checking_the_signatures",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
     ),
     Mutant(
         "B4", "branch", SERVER,
@@ -320,6 +341,8 @@ MUTANTS = (
         "            held,\n",
         ("authority_tombstone",),
         "f30b363 (U9): a tombstone over one held deleted is judged by that copy's key",
+        py=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_python_binding_answers_the_tombstone_vectors",),
+        web=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_web_module_answers_the_tombstone_vectors",),
     ),
     Mutant(
         "P1", "open", "core/src/authority.rs",
@@ -327,6 +350,8 @@ MUTANTS = (
         "            && o.dek_id.is_some()\n",
         ("personal_tree_vectors",),
         "a top-level folder sealed with a team key counts as a personal root",
+        py=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_python_binding_answers_the_personal_tree_vectors",),
+        web=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_web_module_answers_the_personal_tree_vectors",),
     ),
     Mutant(
         "D1", "open", "core/src/authority.rs",
@@ -334,6 +359,8 @@ MUTANTS = (
         "        if too_deep {\n            j.refusals.insert(rec.id.clone(), TOO_DEEP.to_string());\n            return false;\n",
         ("authority_vectors",),
         "R11-P1-1: past 64 folders (or in a cycle) a folder or item is let through",
+        py=("tests/test_authority_vectors.py::test_the_desktop_gives_the_vectors_answers",),
+        web=("tests/test_authority_vectors.py::test_the_web_gives_the_vectors_answers",),
     ),
     Mutant(
         "P2", "open", "core/src/authority.rs",
@@ -341,6 +368,8 @@ MUTANTS = (
         "rec.is_deleted;\n",
         ("authority_tombstone",),
         "with a log, another member removes from a member's personal tree",
+        py=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_python_binding_answers_the_tombstone_vectors",),
+        web=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_web_module_answers_the_tombstone_vectors",),
     ),
     Mutant(
         "K1", "revert", "src/sezam/vault/ai_access.py",
@@ -406,6 +435,8 @@ MUTANTS = (
         "",
         ("rollback_gate_vectors",),
         "R11-P0-4: one reply with a lower head sets the lasting rollback flag",
+        py=("tests/test_rollback_gate_vectors.py::test_each_case",),
+        web=("tests/test_rollback_gate_vectors.py::test_the_page_gives_each_case",),
     ),
     Mutant(
         "RG2", "revert", "src/sezam/vault/sync_push.py",
@@ -522,29 +553,83 @@ MUTANTS = (
         "        access_level, relevel=relevel\n",
         ("tests/test_sync_state_machine.py::test_sync_state_machine_swapped_member_key",),
         "INV-3 (7c10379, S6.1): a grant seals for the team log's member key, not /api/users' answer",
+    ),
+    # Review 11 R11-P2-4: the review's mutants no test killed at de4a8891.
+    Mutant(
+        "O12w", "open", "web/static/js/app.js",
+        "        if (err.teamLogCause) return err;\n        throw err;\n",
+        "        return Object.assign(err, { teamLogCause: 'log_gone', teamLogLost: true });\n",
+        ("tests/test_r11_p2_4_web_refusal_and_cached_identity.py",),
+        "webTeamLogRefusal makes any error of the team log pull a lost log (log_gone)",
+    ),
+    Mutant(
+        "N7b", "revert", "web/static/js/app.js",
+        "        if (authResp.key_material_hash === cachedHash) return { authResp, keypairBytes: null, userId: opened.keypairUserId };\n",
+        "        if (authResp.key_material_hash === cachedHash) return { authResp, keypairBytes: null, userId: authResp.user_id };\n",
+        ("tests/test_r11_p2_4_web_refusal_and_cached_identity.py",),
+        "a sign-in through the cached keypair takes its identity from the verify reply",
+    ),
+    # N1: any active member's voucher list counts. The rule is the core's
+    # (R11-P2-1b); N1 breaks it there and must die on every side, N1d/N1w put
+    # the review's copy back beside the core in the desktop and the page.
+    Mutant(
+        "N1", "open", "core/src/trust.rs",
+        "            if crate::teamlog::rules::is_admin(team, id) {\n",
+        "            if member.active {\n",
+        ("team_log_trust_vectors",),
+        "R11-P2-1b: an active member who is not an admin vouches for a retired key's objects",
+        py=("tests/test_r11_p2_1a_trust_in_core.py::test_the_core_names_whose_voucher_lists_count",),
+        web=("tests/test_r11_p2_1a_trust_in_core.py::test_the_page_asks_the_core_whose_lists_count",),
+    ),
+    Mutant(
+        "N1d", "open", "src/sezam/vault/sync_vouchers.py",
+        "            out |= self._lists_of(poster, bytes.fromhex(key))\n",
+        "            out |= self._lists_of(poster, bytes.fromhex(key))\n"
+        "        for member_id, member in (state.members.items() if state is not None else ()):\n"
+        "            if member.active:\n"
+        "                out |= self._lists_of(member_id, bytes.fromhex(member.signing_pk))\n",
+        ("tests/test_r11_p2_1a_trust_in_core.py", "tests/test_r17_l_voucher_admins_trusted_log.py"),
+        "the desktop counts any active member's voucher list beside the core's posters",
+    ),
+    Mutant(
+        "N1w", "open", "web/static/js/app.js",
+        "                const posters = webVoucherPosters(signerId, state.voucherKeys[signerId], teamLog?.team, voucherTrusted);\n",
+        "                const posters = webVoucherPosters(signerId, state.voucherKeys[signerId], teamLog?.team, voucherTrusted);\n"
+        "                for (const [id, m] of Object.entries(teamLog?.team?.members || {})) "
+        "if (m.active) posters.push([id, m.signingPk]);\n",
+        ("tests/test_r11_p2_1a_trust_in_core.py", "tests/test_key_vouchers_web.py"),
+        "the page counts any active member's voucher list beside the core's posters",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
 PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1")
+# Review 11 R11-P2-4: and these after the python job's suite on every push.
+PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
 
 
-def _apply(work: Path, mutant: Mutant) -> str:
-    """The file's text before the mutant ('' when it no longer fits)."""
+def _apply(work: Path, mutant: Mutant) -> bytes:
+    """The file's bytes before the mutant (b'' when it no longer fits). Its
+    line endings are kept: a checkout with CRLF matches the mutant on LF and
+    gets back exactly what it held."""
     path = work / mutant.path
-    text = path.read_text(encoding="utf-8")
+    data = path.read_bytes()
+    crlf = b"\r\n" in data
+    text = data.decode("utf-8").replace("\r\n", "\n")
     if text.count(mutant.old) != 1:
-        return ""
-    path.write_text(text.replace(mutant.old, mutant.new), encoding="utf-8")
-    return text
+        return b""
+    mutated = text.replace(mutant.old, mutant.new)
+    path.write_bytes((mutated.replace("\n", "\r\n") if crlf else mutated).encode("utf-8"))
+    return data
 
 
 def _in_core(path: str) -> bool:
     return path.startswith("core/")
 
 
-def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True):
-    """pytest on ``tests``, or cargo test on the core's test targets ``tests``."""
+def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True, binding=None):
+    """pytest on ``tests``, or cargo test on the core's test targets ``tests``;
+    ``binding``: a directory holding a core binding to use instead of the installed one."""
     if rust:
         command = ["cargo", "test", "-q", "--manifest-path", str(work / "core" / "Cargo.toml")]
         command += [arg for name in tests for arg in ("--test", name)]
@@ -553,7 +638,7 @@ def _run_tests(work: Path, tests, rust: bool, timeout=None, first_failure=True):
                    "-p", "no:cacheprovider", *tests]
     # The tree's own code first; then the caller's path (a core binding built
     # outside site-packages).
-    paths = [str(work / "src"), str(work), *filter(None, [os.environ.get("PYTHONPATH")])]
+    paths = [*filter(None, [binding]), str(work / "src"), str(work), *filter(None, [os.environ.get("PYTHONPATH")])]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
     return subprocess.run(command, cwd=work, env=env, capture_output=True, text=True, timeout=timeout)
 
@@ -565,6 +650,41 @@ def _killed(done, rust: bool) -> bool:
     return done.returncode == 1
 
 
+WEB_BUILT = ("web/static/js/vendor/sezam-sync-core.js", "web/templates/index.html")
+
+
+def _why_alive(done, tests, rust: bool, side: str) -> str:
+    """'' when ``done`` is a test failure, else why the mutant is not killed."""
+    if _killed(done, rust):
+        return ""
+    tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-3:])
+    if done.returncode == 0:
+        return f"survived{side}: {' '.join(tests)} passed\n{tail}"
+    return f"{'cargo' if rust else 'pytest'}{side} exit {done.returncode} (no test failure)\n{tail}"
+
+
+def _sides(work: Path, mutant: Mutant, timeout: int) -> str:
+    """The mutated core's Python binding and web module, each under its tests."""
+    if mutant.py:
+        with tempfile.TemporaryDirectory(prefix="sezam-mutant-py-") as binding:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--no-deps", "--no-build-isolation",
+                            "--target", binding, str(work / "core" / "py")], check=True, timeout=timeout)
+            why = _why_alive(_run_tests(work, mutant.py, False, timeout, binding=binding), mutant.py, False,
+                             " (Python binding)")
+        if why:
+            return why
+    if mutant.web:
+        built = {name: (work / name).read_bytes() for name in WEB_BUILT}
+        try:
+            subprocess.run([sys.executable, str(work / "core" / "build_web.py")], cwd=work, check=True,
+                           timeout=timeout, capture_output=True)
+            return _why_alive(_run_tests(work, mutant.web, False, timeout), mutant.web, False, " (web module)")
+        finally:
+            for name, data in built.items():
+                (work / name).write_bytes(data)
+    return ""
+
+
 def check(work: Path, mutant: Mutant, timeout: int) -> str:
     """'' when the mutant is killed, else why not."""
     original = _apply(work, mutant)
@@ -572,18 +692,15 @@ def check(work: Path, mutant: Mutant, timeout: int) -> str:
         return f"{mutant.path}: the code to mutate does not occur exactly once (update the mutant)"
     rust = _in_core(mutant.path)
     try:
-        done = _run_tests(work, mutant.tests, rust, timeout)
+        why = _why_alive(_run_tests(work, mutant.tests, rust, timeout), mutant.tests, rust, "")
+        return why or _sides(work, mutant, timeout)
     except subprocess.TimeoutExpired:
         # Slow is not red: only a failing test proves the mutant is caught.
         return f"timed out after {timeout} s, not proven killed (no test failed)"
+    except subprocess.CalledProcessError as e:
+        return f"building the mutated core failed: {e}"
     finally:
-        (work / mutant.path).write_text(original, encoding="utf-8")
-    if _killed(done, rust):
-        return ""
-    tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-3:])
-    if done.returncode == 0:
-        return f"survived: {' '.join(mutant.tests)} passed\n{tail}"
-    return f"{'cargo' if rust else 'pytest'} exit {done.returncode} (no test failure)\n{tail}"
+        (work / mutant.path).write_bytes(original)
 
 
 def main(argv=None) -> int:
@@ -591,13 +708,15 @@ def main(argv=None) -> int:
     parser.add_argument("--only", nargs="*", default=None)
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--pr", action="store_true", help="only the pull request subset (PR)")
+    parser.add_argument("--push", action="store_true", help="only the push subset (PUSH)")
     parser.add_argument("--timeout", type=int, default=900)
     parser.add_argument("--here", action="store_true", help="mutate this checkout (CI), not a scratch worktree")
     args = parser.parse_args(argv)
     names = [m.name for m in MUTANTS]
     assert len(names) == len(set(names)), f"two mutants share a name: {names}"
-    assert set(PR) <= set(names), f"PR names a mutant that is not here: {set(PR) - set(names)}"
-    only = PR if args.pr else args.only
+    for subset in (PR, PUSH):
+        assert set(subset) <= set(names), f"a subset names a mutant that is not here: {set(subset) - set(names)}"
+    only = PR if args.pr else PUSH if args.push else args.only
     chosen = [m for m in MUTANTS if only is None or m.name in only]
     if args.list:
         for m in chosen:
@@ -621,6 +740,7 @@ def main(argv=None) -> int:
         # Red without a mutant would count every mutant as killed.
         for rust in (False, True):
             tests = sorted({t for m in chosen if _in_core(m.path) == rust for t in m.tests})
+            tests += sorted({t for m in chosen for t in m.py + m.web} - set(tests)) if not rust else []
             base = _run_tests(work, tests, rust, first_failure=False) if tests else None
             if base is not None and base.returncode != 0:
                 print("the tests fail without a mutant:\n" + (base.stdout + base.stderr)[-3000:], file=sys.stderr)
