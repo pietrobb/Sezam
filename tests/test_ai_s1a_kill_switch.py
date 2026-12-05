@@ -65,7 +65,7 @@ def _actions(path) -> list[str]:
 
 def test_existing_vault_starts_enabled(env):
     assert ai_access.read_state(Vault(env)) == ai_access.AIAccessState(True, 0)
-    assert "AI access: ON (epoch 0)" in _run("ai", "status").output
+    assert "AI access: ON (epoch 0, not verified: vault locked)" in _run("ai", "status").output
 
 
 def test_off_needs_no_password_and_bumps_epoch(env):

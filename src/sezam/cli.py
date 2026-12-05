@@ -4239,11 +4239,7 @@ def ai_status():
     from .vault import ai_access
 
     local = _has_local_vault()
-    if local:
-        vault = _open_vault()
-        state = ai_access.read_state(vault)
-        click.echo(f"AI access: {'ON' if state.enabled else 'OFF'} (epoch {state.epoch})")
-    else:
+    if not local:
         click.echo(f"No vault for this user: brokers in reach in {control.run_dir()} only.")
 
     servers = [reply for _, reply in control.send_all("status") if reply and reply.get("status") == "ok"]
@@ -4251,6 +4247,7 @@ def ai_status():
 
     rows = None
     if local:
+        vault = _open_vault()
         kek = _load_session()
         if kek is not None:
             try:
@@ -4262,10 +4259,17 @@ def ai_status():
         if not vault.is_unlocked and sys.stdin.isatty():
             _unlock_vault(vault)
         try:
+            # R11-P2-6o: 'on' is checked against the state MAC only unlocked.
+            state = ai_access.read_state(vault)
+            unchecked = state.enabled and not vault.is_unlocked
             if vault.is_unlocked:
                 rows = MCPBroker(vault, ApprovalManager()).access_overview()
         finally:
             vault.lock()
+        click.echo(
+            f"AI access: {'ON' if state.enabled else 'OFF'} (epoch {state.epoch}"
+            f"{', not verified: vault locked' if unchecked else ''})"
+        )
     paths = {row["id"]: row["path"] for row in rows or []}
 
     click.echo(f"Running MCP servers: {len(servers)}")

@@ -153,7 +153,7 @@ def test_ai_status_without_a_session_never_prompts(env):
     result = _run("ai", "status", input="")
 
     assert result.exit_code == 0, result.output
-    assert "AI access: ON (epoch 0)" in result.output
+    assert "AI access: ON (epoch 0, not verified: vault locked)" in result.output
     assert "run 'sezam unlock' first" in result.output
     assert "Servers/web" not in result.output
 
