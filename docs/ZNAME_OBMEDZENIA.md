@@ -95,3 +95,22 @@ Známe pády hĺbkového testu v tejto oblasti:
 - Zmena z webu stratená bez konfliktu (TeamLogMachine, stateful-phone): na
   de4a889 červené, opravené pravidlom (b) v R11-P0-1 a P0-4
   (`test_sync_state_machine_phone_keeps_the_web_change`).
+
+## Menšie veci z review 11 (časť 5.6), ktoré ostali
+
+- `sealed.py` skúša pri tombstone najviac 256 verzií. Tombstone, ktorého
+  verziu iné zariadenia po zmazaní zvýšili viac ako 255-krát, sa z koša
+  neobnoví a jeho re-key sa neprebalí. Hranica obmedzuje počet pokusov
+  o dešifrovanie pri verzii, ktorú posiela server. Oprava je zapísať do
+  tombstone verziu, pri ktorej je zapečatený, a to mení formát objektu.
+- `db.py` nastavuje adresáru so `sezam.db` práva 0700 pri každom otvorení,
+  nielen pri vytvorení (len POSIX). Ak trezor leží v adresári, ktorý
+  používateľ zdieľa so skupinou, Sezam mu práva potichu zmení. Review
+  neuvádza, ktoré správanie chce, a na Windows sa to neprejaví.
+- Server: kontrola cyklu pri presune priečinka (`_is_below`) stojí okolo
+  3 ms na presunutý priečinok pod globálnym zámkom pushu (riadky už idú
+  z cache, R17-N11). Push s tisíckami presunov drží zámok sekundy.
+- Server: `_require_vouched` pri rotácii identity prechádza pod zámkom
+  všetky objekty podpísané starým kľúčom (jedno volanie jadra na objekt,
+  overenie podpisu pri tých, ktoré zoznamy nového kľúča nemenujú).
+  Oba body serveru treba najprv zmerať na veľkom účte.
