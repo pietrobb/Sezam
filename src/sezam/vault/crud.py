@@ -1634,9 +1634,14 @@ class Vault:
         # Create history snapshot before update
         self._create_history_snapshot(entry_id)
 
-        # A tier-2 entry keeps its own DEK; becoming tier 2 creates one.
+        # A tier-2 entry keeps its own DEK; becoming tier 2 creates one, and
+        # leaving tier 2 goes back to the folder's (R11-P2-6n).
         entry_dek_id = self._tier2_entry_dek(row["dek_id"], updated_tier, node_id)
-        dek_id_str = entry_dek_id or row["dek_id"]
+        if entry_dek_id is None and self._own_entry_dek(row["dek_id"], current["tier"], node_id):
+            stored_dek_id = None
+        else:
+            stored_dek_id = entry_dek_id or row["dek_id"]
+        dek_id_str = stored_dek_id
         if dek_id_str is None:
             dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
         else:
@@ -1664,7 +1669,7 @@ class Vault:
             self._db.execute(
                 "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, "
                 "dek_id = ?, version = ? WHERE id = ?",
-                (encrypted_meta, encrypted_data, entry_dek_id or row["dek_id"],
+                (encrypted_meta, encrypted_data, stored_dek_id,
                  new_version, entry_id),
             )
 
@@ -1699,28 +1704,33 @@ class Vault:
         self._search.remove_entry(entry_id)
         self._audit_log("delete", json.dumps({"target": entry_id}).encode())
 
+    def _own_entry_dek(self, dek_id: Optional[str], tier: Optional[int], node_id: str) -> bool:
+        """An entry DEK is its own when it is a tier-2 DEK, or the entry is
+        tier 2 and the DEK is not its folder's."""
+        if dek_id is None:
+            return False
+        dek_row = self._db.fetchone("SELECT scope FROM deks WHERE id = ?", (dek_id,))
+        node_row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
+        return dek_row is not None and (
+            dek_row["scope"] == "tier2"
+            or (tier == 2 and (node_row is None or node_row["dek_id"] != dek_id))
+        )
+
     def _tier2_entry_dek(
         self, dek_id: Optional[str], tier: Optional[int], node_id: str
     ) -> Optional[str]:
         """Own DEK of a tier-2 entry (spec 2.3), created when it has none yet.
 
-        None for any other entry. An entry DEK counts as its own when it is
-        a tier-2 DEK, or the entry is tier 2 and the DEK is not its folder's.
+        None for any other entry: a tier-1 entry is under its folder's key,
+        also one that was tier 2 (R11-P2-6n: it kept its own key).
         """
-        if dek_id is not None:
-            dek_row = self._db.fetchone("SELECT scope FROM deks WHERE id = ?", (dek_id,))
-            node_row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
-            if dek_row is not None and (
-                dek_row["scope"] == "tier2"
-                or (tier == 2 and (node_row is None or node_row["dek_id"] != dek_id))
-            ):
-                self._refuse_tier2_in_team_folder(node_id)
-                return dek_id
-        if tier == 2:
-            self._refuse_tier2_in_team_folder(node_id)
-            new_dek_id, _ = self.dek_mgr.create_dek("tier2", node_id)
-            return new_dek_id
-        return None
+        if tier != 2:
+            return None
+        self._refuse_tier2_in_team_folder(node_id)
+        if self._own_entry_dek(dek_id, tier, node_id):
+            return dek_id
+        new_dek_id, _ = self.dek_mgr.create_dek("tier2", node_id)
+        return new_dek_id
 
     def _refuse_tier2_in_team_folder(self, node_id: str) -> None:
         """TL7 (docs/DESIGN_TEAM_LOG.md §10): a tier-2 entry's own key is not in
