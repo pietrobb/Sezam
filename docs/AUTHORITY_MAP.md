@@ -12,7 +12,7 @@ INV-9, S3, docs/CORE_UNIFICATION.md); the named checks gather inputs and act on 
 answer. `tests/test_core_ratchet.py` fails when a core rule is written again outside
 a thin wrapper on the desktop, the server, the page or the phone.
 
-Server: 56 routes, 35 of them change something.
+Server: 57 routes, 35 of them change something.
 
 ## Server routes
 
@@ -73,6 +73,7 @@ Server: 56 routes, 35 of them change something.
 | `GET /api/ai-anchor/{anchor}` | — | a signed-in account (full session) | `dependencies:require_full_jwt` | test_review13_ai_switch_anchor.py |
 | `GET /health` | — | anyone | — | test_server_spec.py |
 | `GET /` | — | anyone | — | test_server_spec.py |
+| `GET /sw.js` | — | anyone | — | test_r11_p2_6j_web_service_worker_scope.py |
 | `GET /s/{share_id}` | — | anyone | — | test_review2_server_medium.py |
 
 ## CLI commands

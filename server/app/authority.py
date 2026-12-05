@@ -277,6 +277,7 @@ ROUTES: dict[str, Route] = {
     # ── Pages ───────────────────────────────────────────────────────────────
     "GET /health": Route("", PUBLIC, (), ("tests/test_server_spec.py",)),
     "GET /": Route("", PUBLIC, (), ("tests/test_server_spec.py",)),
+    "GET /sw.js": Route("", PUBLIC, (), ("tests/test_r11_p2_6j_web_service_worker_scope.py",)),
     "GET /s/{share_id}": Route("", PUBLIC, (), ("tests/test_review2_server_medium.py",)),
 }
 
