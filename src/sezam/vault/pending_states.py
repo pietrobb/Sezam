@@ -135,6 +135,21 @@ def withdrawn_holder_keys(db, user_id: Optional[str] = None) -> dict[str, list[s
     }
 
 
+def requeue_withdrawn_holders(db, removed) -> None:
+    """R11-close-3 (manual stateful-deep 47546441710, TeamLogMachine): a pull
+    brought a folder back on a noted key of a member ``removed`` says is gone.
+    Their re-key had found nothing and they had left the queue; queued again,
+    the next push re-keys it (before, only a later push's list of the users
+    did, and until then the member read what went under that key)."""
+    queue = revocation_queue(db)
+    back = sorted({
+        user_id for users in withdrawn_holder_keys(db).values() for user_id in users
+        if user_id not in queue and removed(user_id)
+    })
+    if back:
+        set_revocation_queue(db, queue + back)
+
+
 # Capability review run 638 (R16-N19): keys of this account a member got through
 # a share a server without its log took alone and the log then would not take
 # (_push_team_grants), {dek_id: [user_id, ...]}. The member

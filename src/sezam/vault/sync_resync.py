@@ -421,6 +421,20 @@ class ResyncMixin:
                 else:
                     self._db.execute(f"DELETE FROM {table}")
 
+            # R11-close-3 (manual stateful-deep 47546441710, TeamLogMachine):
+            # an own grant the server lost goes, but its member could take the
+            # key while the server held it. One queued for removal keeps that
+            # key named for its re-key (withdrawn_holder_keys); dropped, the
+            # queue re-keyed nothing and the revoked member kept the key.
+            queued = set(pending_states.revocation_queue(self._db))
+            if queued:
+                served = set(ids_by_type["envelope"])
+                for row in self._db.fetchall(
+                    "SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ?",
+                    (self._db.get_meta("user_id"),),
+                ):
+                    if row["user_id"] in queued and row["id"] not in served:
+                        pending_states.note_withdrawn_holder(self._db, row["dek_id"], row["user_id"])
             prune("access_envelopes", ids_by_type["envelope"])
             prune("dek_archive", ids_by_type["dek_archive"])
             prune("entries", [i for i in ids_by_type["entry"] if i not in unauthorized] + held_ids

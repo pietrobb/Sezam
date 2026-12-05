@@ -326,7 +326,11 @@ class PullMixin:
             self._detach_orphan_deks()
             self._reattach_orphans()
             self._revive_folders_of_unsent()
-            withdraw_from_removed_members(self._db, self.team_state(), self._user_id)
+            team = self.team_state()
+            withdraw_from_removed_members(self._db, team, self._user_id)
+            if team is not None and teamlog.is_admin(team, self._user_id):
+                pending_states.requeue_withdrawn_holders(
+                    self._db, lambda u: u in team.members and not team.members[u].active)
 
             if any(obj.get("object_type") == "audit" for obj in objects):
                 try:
