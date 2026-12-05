@@ -70,6 +70,24 @@ from . import sync_core
 _MAX_REVOKED_ENVELOPE_RETRIES = 100
 
 
+def lost_by_server(sent: list[dict], served_objects: list[dict]) -> list[dict]:
+    """Of the copies this device sent (rows: id, version, is_deleted,
+    payload_hash as sent), what the restored server lost; the core decides
+    (lost_by_server). Review 12 N3: the hash goes with them, so other content
+    at the version sent, or above, is a conflict and not 'no loss'."""
+    served = [
+        {"id": obj["id"], "version": int(obj.get("version") or 0), "hash": obj.get("payload_hash") or ""}
+        for obj in served_objects
+        if obj.get("object_type") in ("node", "entry")
+    ]
+    held = [
+        {"id": row["id"], "version": row["version"], "is_deleted": bool(row["is_deleted"]),
+         "own": True, "hash": row["payload_hash"] or ""}
+        for row in sent
+    ]
+    return sync_core.call("lost_by_server", held=held, served=served)
+
+
 class PushMixin:
     """SyncClient methods: push: collect, sign and send local changes (spec 8.2)."""
 
@@ -186,21 +204,18 @@ class PushMixin:
         held broke every other device's pull.
         """
         snapshot = self._fetch_pull_pages(0, full_resync=True) or {}
-        served = [
-            {"id": obj["id"], "version": int(obj.get("version") or 0), "hash": obj.get("payload_hash") or ""}
-            for obj in snapshot.get("objects") or []
-            if obj.get("object_type") in ("node", "entry")
-        ]
         parents = {obj["id"]: obj.get("parent_ref") or "" for obj in snapshot.get("objects") or []}
-        held = [
-            {"id": row["id"], "version": row["version"], "is_deleted": bool(row["is_deleted"]), "own": True}
+        # Review 12 N3: other content the server holds at the version sent (or
+        # above) is a conflict, sent on no server copy.
+        sent = [
+            row
             for table in ("nodes", "entries")
             for row in self._db.fetchall(
-                f"SELECT t.id, t.version, t.is_deleted FROM {table} t JOIN object_sent_version s "
-                "ON s.object_id = t.id AND s.version = t.version"
+                f"SELECT t.id, t.version, t.is_deleted, s.payload_hash FROM {table} t "
+                "JOIN object_sent_version s ON s.object_id = t.id AND s.version = t.version"
             )
         ]
-        lost = sync_core.call("lost_by_server", held=held, served=served)
+        lost = lost_by_server(sent, snapshot.get("objects") or [])
         with self._db.transaction():
             for copy in lost:
                 base = copy.get("base")

@@ -522,6 +522,23 @@ MUTANTS = (
         "R12-N1: the core names an unsent write a list from 0 left out",
         py=("tests/test_not_served_vectors.py::test_each_case",),
     ),
+    # R12-N3: other content at the version held is a conflict, not "no loss".
+    Mutant(
+        "N3a", "revert", "core/src/pull.rs",
+        "                Some(s) if s.version == h.version && !h.hash.is_empty() && s.hash == h.hash => {\n",
+        "                Some(s) if s.version >= h.version => {\n",
+        ("lost_by_server_vectors",),
+        "R12-N3: a server copy at the version held or newer is no loss whatever it holds",
+        py=("tests/test_lost_by_server_vectors.py::test_each_case",
+            "tests/test_r12_n3_other_content_same_version.py"),
+    ),
+    Mutant(
+        "N3b", "revert", "src/sezam/vault/sync_push.py",
+        '         "own": True, "hash": row["payload_hash"] or ""}\n',
+        '         "own": True, "hash": ""}\n',
+        ("tests/test_core_differential.py::test_each_client_function_answers_as_the_core_through_the_core",),
+        "R12-N3: the desktop sends no hash of its copy (every same version a conflict)",
+    ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
