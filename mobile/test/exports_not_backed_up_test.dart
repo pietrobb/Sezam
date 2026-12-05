@@ -1,8 +1,8 @@
 // Review d615826 (mobile): `.sezam-key` exports (wrapped keypair and salt,
 // enough for an offline password guess) and unsent-changes exports were
 // written to Documents, which iOS backs up to iCloud/iTunes. They now go to
-// Application Support/exports, excluded from backups on iOS, and older
-// exports are moved there out of Documents.
+// Application Support/exports, excluded from backups on iOS. (R11 part 3:
+// exports an older version left in Documents are not moved any more.)
 
 import 'dart:io';
 
@@ -35,7 +35,7 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
-  test('exports live outside Documents and old ones are moved out', () async {
+  test('exports live outside Documents', () async {
     File(p.join(docs.path, 'sezam-1.sezam-key')).writeAsStringSync('key');
     File(p.join(docs.path, 'sezam_unsent_x.json')).writeAsStringSync('u');
     File(p.join(docs.path, 'sezam_dirty_y.json')).writeAsStringSync('d');
@@ -44,28 +44,8 @@ void main() {
     final dir = await DatabaseService.exportDirectory();
 
     expect(p.isWithin(support.path, dir.path), isTrue);
-    expect(
-      docs.listSync().map((e) => p.basename(e.path)).toList(),
-      ['notes.json'],
-    );
-    expect(
-      dir.listSync().map((e) => p.basename(e.path)).toSet(),
-      {'sezam-1.sezam-key', 'sezam_unsent_x.json', 'sezam_dirty_y.json'},
-    );
-  });
-
-  test('moving never overwrites an export already in place', () {
-    final target = Directory(p.join(support.path, 'exports'))..createSync();
-    File(p.join(docs.path, 'sezam-1.sezam-key')).writeAsStringSync('old');
-    File(p.join(target.path, 'sezam-1.sezam-key')).writeAsStringSync('new');
-
-    moveLegacyExports(docs.path, target.path);
-
-    expect(
-      File(p.join(target.path, 'sezam-1.sezam-key')).readAsStringSync(),
-      'new',
-    );
-    expect(File(p.join(docs.path, 'sezam-1.sezam-key')).existsSync(), isTrue);
+    expect(dir.listSync(), isEmpty);
+    expect(docs.listSync(), hasLength(4));
   });
 
   test('every export is written through the excluded directory', () {
@@ -74,15 +54,24 @@ void main() {
       'lib/services/sync_service.dart',
     ]) {
       final source = File(path).readAsStringSync();
-      expect(source, isNot(contains('getApplicationDocumentsDirectory')),
-          reason: path);
-      expect(source, contains('DatabaseService.exportDirectory()'),
-          reason: path);
+      expect(
+        source,
+        isNot(contains('getApplicationDocumentsDirectory')),
+        reason: path,
+      );
+      expect(
+        source,
+        contains('DatabaseService.exportDirectory()'),
+        reason: path,
+      );
     }
     final db = File('lib/services/database_service.dart').readAsStringSync();
     final body = db.split('static Future<Directory> exportDirectory()')[1];
     expect(body, contains("invokeMethod('excludeFromBackup', dir.path)"));
-    expect(body.split('moveLegacyExports')[0], isNot(contains('catch')),
-        reason: 'fails closed when the backup exclusion fails');
+    expect(
+      body.split('return dir;')[0],
+      isNot(contains('catch')),
+      reason: 'fails closed when the backup exclusion fails',
+    );
   });
 }

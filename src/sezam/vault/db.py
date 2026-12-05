@@ -17,16 +17,15 @@ from typing import Any, Iterator, Optional
 from . import oplock
 from .inuse import InUseLock
 from .schema import (
-    BASE_VERSION_TRIGGERS_SQL,
     SCHEMA_SQL,
     SCHEMA_VERSION,
-    SYNC_CONFLICTS_SQL,
     row_payload_hash,
 )
 
 
-class VaultSchemaTooNew(RuntimeError):
-    """The vault was written by a newer Sezam (review 526419e N3)."""
+class VaultSchemaRefused(RuntimeError):
+    """The vault was written by a newer Sezam (review 526419e N3) or an older one
+    (R11 part 3: one schema, nothing upgrades)."""
 
 
 class VaultChangedElsewhere(RuntimeError):
@@ -88,84 +87,26 @@ def _order_triggers_sql() -> str:
 
 
 def check_vault_schema(value: Optional[str]) -> None:
-    """Refuse a vault of a schema this version does not know.
+    """Refuse a vault of a schema other than this version's.
 
-    Opening it anyway would read tables it misunderstands and write rows a
-    newer Sezam then misreads. A vault without the key predates it (1).
+    A newer one: opening it anyway would read tables it misunderstands and
+    write rows a newer Sezam then misreads. An older one (without the key:
+    1): R11 part 3, nothing upgrades it; it is made again.
     """
     try:
         version = int(value) if value else 1
     except ValueError:
         version = None
     if version is None or version > SCHEMA_VERSION:
-        raise VaultSchemaTooNew(
+        raise VaultSchemaRefused(
             f"This vault has schema version {value}, this Sezam knows up to "
             f"{SCHEMA_VERSION}. Update Sezam to open it; nothing was changed."
         )
-
-
-# vault_meta keys that held operations waiting for the server before they
-# became outbox rows (docs/SYNC_SINGLE_SOURCE.md 3.4).
-_PENDING_META_KEYS = (
-    "pending_key_rotation", "pending_rekey_batch", "queued_revocations",
-    "org_recovery_server_pending", "org_recovery_rewrap_pending", "pending_server_reseed",
-    "pending_bootstrap_keypair_upload", "team_log_pending", "team_log_set_aside",
-    "team_log_grants", "lost_envelope_withdrawals", "revived_folders",
-)
-
-# Triggers older versions kept on nodes and entries (d14d368: the object_base_*
-# side tables; the first outbox: the base capture on is_dirty).
-_LEGACY_ROW_TRIGGERS = (
-    "nodes_base_insert", "nodes_base_clean", "nodes_base_delete", "nodes_base_capture",
-    "entries_base_insert", "entries_base_clean", "entries_base_delete", "entries_base_capture",
-    "base_hash_reset", "outbox_base_capture",
-)
-
-
-def _has_pending_meta(conn: sqlite3.Connection) -> bool:
-    marks = ",".join("?" * len(_PENDING_META_KEYS))
-    return conn.execute(
-        f"SELECT 1 FROM vault_meta WHERE key IN ({marks})", _PENDING_META_KEYS
-    ).fetchone() is not None
-
-
-def _move_pending_meta(conn: sqlite3.Connection) -> None:
-    """Queue the pending operations of a vault from before as outbox rows."""
-    meta = {
-        key: value for key, value in conn.execute(
-            f"SELECT key, value FROM vault_meta WHERE key IN ({','.join('?' * len(_PENDING_META_KEYS))})",
-            _PENDING_META_KEYS,
+    if version < SCHEMA_VERSION:
+        raise VaultSchemaRefused(
+            f"This vault was made by an older Sezam (schema version {version}; this "
+            f"Sezam opens only {SCHEMA_VERSION}). Create the vault again; nothing was changed."
         )
-    }
-
-    def loads(key: str) -> Any:
-        return json.loads(meta[key]) if meta.get(key) else None
-
-    def dumps(value: Any) -> Optional[str]:
-        return None if value is None else json.dumps(value, separators=(",", ":"))
-
-    rows: list[tuple[str, Optional[str], Optional[str], str]] = []
-    for key, kind in (("pending_key_rotation", "key_change"), ("pending_rekey_batch", "rekey")):
-        if loads(key):
-            rows.append((kind, "", dumps(loads(key)), "queued"))
-    rows += [("revoke", user_id, None, "queued") for user_id in loads("queued_revocations") or []]
-    for key, name in (("org_recovery_server_pending", "registration"),
-                      ("org_recovery_rewrap_pending", "rewrap")):
-        if loads(key) is not None:
-            rows.append(("org_recovery", name, dumps(loads(key)), "queued"))
-    if meta.get("pending_server_reseed"):
-        rows.append(("reseed", "", dumps(meta["pending_server_reseed"]), "queued"))
-    if meta.get("pending_bootstrap_keypair_upload"):
-        rows.append(("bootstrap", "", None, "queued"))
-    rows += [("team_change", None, dumps(c), "queued") for c in loads("team_log_pending") or []]
-    rows += [("team_change", None, dumps(i), "refused") for i in loads("team_log_set_aside") or []]
-    rows += [("team_grant", e, dumps(c), "queued") for e, c in (loads("team_log_grants") or {}).items()]
-    rows += [("withdrawal", e, dumps(r), "held")
-             for e, r in (loads("lost_envelope_withdrawals") or {}).items()]
-    conn.executemany(
-        "INSERT OR IGNORE INTO outbox (kind, object_id, body, state) VALUES (?, ?, ?, ?)", rows
-    )
-    conn.executemany("DELETE FROM vault_meta WHERE key = ?", [(k,) for k in _PENDING_META_KEYS])
 
 
 class VaultDB:
@@ -221,142 +162,10 @@ class VaultDB:
             self._restrict_permissions()
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.execute(f"PRAGMA busy_timeout={_busy_ms(BUSY_TIMEOUT_MS)}")
-            self._conn.executescript(SYNC_CONFLICTS_SQL)
-            if self._conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'"
-            ).fetchone():
-                self._upgrade_sync_columns()
-                self._conn.executescript(BASE_VERSION_TRIGGERS_SQL)
             self._guard_writes()
             self.pin_generation()
         except BaseException:
             self.close()
-            raise
-
-    def _upgrade_sync_columns(self, locked: bool = False) -> None:
-        """A vault from before docs/SYNC_SINGLE_SOURCE.md points 1 and 3.
-
-        Its rows lack the base pair and mark unsent changes with ``is_dirty``;
-        unsent envelopes and audit records are kept in side tables, pending
-        account-level operations in vault_meta (_move_pending_meta). Flagged
-        rows get a queued write before the outbox trigger exists, so the base
-        already on the row stays (the trigger would take the edited row as its
-        own base); then the flag column and the side tables go.
-        """
-        conn = self._conn
-
-        def columns(table: str) -> set[str]:
-            return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-
-        def has_table(name: str) -> bool:
-            return conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
-            ).fetchone() is not None
-
-        def meta(key: str):
-            row = conn.execute("SELECT value FROM vault_meta WHERE key = ?", (key,)).fetchone()
-            return None if row is None else row[0]
-
-        tables = {table: columns(table) for table in ("nodes", "entries")}
-        outbox_columns = columns("outbox")
-        legacy_base = has_table("object_base_version")
-        if (
-            all("base_parent" in c and "is_dirty" not in c for c in tables.values())
-            and {"state", "body"} <= outbox_columns
-            and not legacy_base
-            and not has_table("object_base_hash")
-            and not has_table("envelope_sync_state")
-            and not has_table("audit_sync_state")
-            and not _has_pending_meta(conn)
-            and meta("schema_version") == str(SCHEMA_VERSION)
-        ):
-            return
-        if not locked:  # INV-6: it rewrites the outbox and vault_meta; looked at again once held
-            with oplock.exclusive(self.path):
-                return self._upgrade_sync_columns(locked=True)
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            # Every trigger an older version made on these rows (d14d368, the
-            # public release, kept the base in object_base_* by triggers that
-            # read is_dirty: review 782dde8 R12 #1). The current ones are
-            # created again after the upgrade.
-            for trigger in _LEGACY_ROW_TRIGGERS:
-                conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-            if "state" not in outbox_columns:
-                conn.execute("ALTER TABLE outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'queued'")
-            if "body" not in outbox_columns:
-                conn.execute("ALTER TABLE outbox ADD COLUMN body TEXT")
-            revived_meta = meta("revived_folders")
-            _move_pending_meta(conn)
-            for table, have in tables.items():
-                for column, kind in (("base_version", "INTEGER"), ("base_hash", "TEXT"), ("base_parent", "TEXT")):
-                    if column not in have:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
-                if "is_dirty" in have:
-                    if legacy_base:
-                        # The server copy an unsent row was made on: its
-                        # version, and its payload hash where it was recorded
-                        # for that version.
-                        base = (
-                            "(SELECT version FROM object_base_version "
-                            f"WHERE object_id = {table}.id)"
-                        )
-                        digest = (
-                            "(SELECT payload_hash FROM object_base_hash "
-                            f"WHERE object_id = {table}.id AND version = {base})"
-                            if has_table("object_base_hash") else "NULL"
-                        )
-                        conn.execute(
-                            f"UPDATE {table} SET base_version = {base}, base_hash = {digest} "
-                            "WHERE is_dirty = 1"
-                        )
-                    conn.execute(
-                        "INSERT OR IGNORE INTO outbox (kind, object_id) "
-                        f"SELECT 'write', id FROM {table} WHERE is_dirty = 1 ORDER BY id"
-                    )
-                    conn.execute(f"ALTER TABLE {table} DROP COLUMN is_dirty")
-            conn.execute("DROP TABLE IF EXISTS object_base_version")
-            conn.execute("DROP TABLE IF EXISTS object_base_hash")
-            if has_table("envelope_sync_state"):
-                if not meta("envelope_sync_state_seeded"):
-                    # Older still: what another account made came from the server.
-                    conn.execute(
-                        "INSERT OR IGNORE INTO envelope_sync_state (envelope_id) "
-                        "SELECT id FROM access_envelopes WHERE created_by <> ?",
-                        (meta("user_id") or "",),
-                    )
-                conn.execute(
-                    "INSERT OR IGNORE INTO outbox (kind, object_id) "
-                    "SELECT 'envelope', id FROM access_envelopes WHERE id NOT IN "
-                    "(SELECT envelope_id FROM envelope_sync_state) ORDER BY id"
-                )
-                conn.execute("DROP TABLE envelope_sync_state")
-                conn.execute("DELETE FROM vault_meta WHERE key = 'envelope_sync_state_seeded'")
-            if has_table("audit_sync_state"):
-                # sync_status: none or 0 unsent, 2 another account's record to
-                # send again, 1 sent, -1 quarantined.
-                conn.execute(
-                    "INSERT OR IGNORE INTO outbox (kind, object_id, state) "
-                    "SELECT 'audit', a.id, CASE WHEN s.sync_status = -1 "
-                    "THEN 'refused' ELSE 'queued' END FROM audit_log a "
-                    "LEFT JOIN audit_sync_state s ON s.audit_id = a.id "
-                    "WHERE COALESCE(s.sync_status, 0) <> 1 ORDER BY a.timestamp, a.id"
-                )
-                conn.execute("DROP TABLE audit_sync_state")
-            revived = json.loads(revived_meta or "[]")
-            conn.executemany(
-                "UPDATE outbox SET body = '{\"revived\":true}' WHERE kind = 'write' AND object_id = ?",
-                [(folder,) for folder in revived],
-            )
-            # R16-L7: an older version that knows only 1 now refuses the
-            # vault instead of failing on the is_dirty it expects.
-            conn.execute(
-                "INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
-            )
-            conn.execute("COMMIT")
-        except BaseException:
-            conn.execute("ROLLBACK")
             raise
 
     def _restrict_permissions(self) -> None:

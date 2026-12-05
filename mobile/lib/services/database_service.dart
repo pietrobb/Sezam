@@ -14,15 +14,13 @@ import 'package:sqflite/sqflite.dart';
 
 import 'sync_core.dart';
 
-/// Moves a vault DB (and its SQLite side files) from the legacy Documents
-/// location to [newPath]. No-op when there is nothing to move or the new DB
-/// already exists (never overwrites).
-void migrateLegacyVaultDb(String legacyPath, String newPath) {
-  if (!File(legacyPath).existsSync() || File(newPath).existsSync()) return;
-  for (final suffix in const ['-journal', '-wal', '-shm', '']) {
-    final source = File('$legacyPath$suffix');
-    if (source.existsSync()) source.renameSync('$newPath$suffix');
-  }
+/// The vault database is of another schema version than this app's
+/// (R11 part 3: one schema; nothing upgrades an older one).
+class VaultSchemaRefused implements Exception {
+  final String message;
+  const VaultSchemaRefused(this.message);
+  @override
+  String toString() => message;
 }
 
 /// A `.sezam-key` or unsent-changes export this app writes.
@@ -30,20 +28,6 @@ bool isExportFileName(String name) =>
     (name.startsWith('sezam-') && name.endsWith('.sezam-key')) ||
     (name.endsWith('.json') &&
         (name.startsWith('sezam_unsent_') || name.startsWith('sezam_dirty_')));
-
-/// Moves the exports an older version wrote to Documents into [exportDir].
-/// Never overwrites.
-void moveLegacyExports(String documentsDir, String exportDir) {
-  final docs = Directory(documentsDir);
-  if (!docs.existsSync() || p.equals(documentsDir, exportDir)) return;
-  for (final file in docs.listSync().whereType<File>()) {
-    final name = p.basename(file.path);
-    final target = p.join(exportDir, name);
-    if (isExportFileName(name) && !File(target).existsSync()) {
-      file.renameSync(target);
-    }
-  }
-}
 
 /// The accepted copy is now the server's: it becomes the row's base.
 Map<String, Object?> buildMarkCleanUpdate(
@@ -303,16 +287,14 @@ class DatabaseService {
         // Non-fatal: the DB content is encrypted; the next start retries.
       }
     }
-    final path = p.join(dir.path, _dbName);
-    migrateLegacyVaultDb(p.join(await _legacyDocumentsPath(), _dbName), path);
-    return path;
+    return p.join(dir.path, _dbName);
   }
 
   /// Exports (`.sezam-key` with the wrapped keypair and salt, unsent
   /// changes) never go to Documents, which iOS backs up to iCloud/iTunes
   /// (review d615826): Application Support/exports, excluded from backups on
   /// iOS. Unlike the vault DB this fails closed: no export is written where
-  /// a backup would copy it. Older exports in Documents are moved here.
+  /// a backup would copy it.
   static Future<Directory> exportDirectory() async {
     final support = await getApplicationSupportDirectory();
     final dir = Directory(p.join(support.path, 'exports'));
@@ -320,13 +302,8 @@ class DatabaseService {
     if (Platform.isIOS) {
       await _storageChannel.invokeMethod('excludeFromBackup', dir.path);
     }
-    moveLegacyExports(await _legacyDocumentsPath(), dir.path);
     return dir;
   }
-
-  /// The pre-move location only, never written to.
-  static Future<String> _legacyDocumentsPath() async =>
-      (await getApplicationDocumentsDirectory()).path;
 
   /// Open (or create) the local vault database.
   Future<Database> get database async {
@@ -341,79 +318,17 @@ class DatabaseService {
     return openDatabase(
       path,
       version: 10,
-      onUpgrade: (db, oldVersion, newVersion) async {
-        // v1 -> v2: ownership ACL (spec 3.4) — per-object write_policy.
-        if (oldVersion < 2) {
-          await db.execute(
-            "ALTER TABLE vault_objects ADD COLUMN write_policy TEXT",
-          );
-        }
-        if (oldVersion < 3) {
-          await _createSyncConflictsTable(db);
-        }
-        if (oldVersion < 4) {
-          await _createKnownKeysTable(db);
-        }
-        if (oldVersion < 5) {
-          await db.execute(
-            "ALTER TABLE vault_objects ADD COLUMN access_level TEXT",
-          );
-        }
-        // v6: the verified server row behind a conflict, so "use server
-        // version" can replace just that object.
-        if (oldVersion < 6 && oldVersion >= 3) {
-          await db.execute(
-            "ALTER TABLE sync_conflicts ADD COLUMN server_row TEXT",
-          );
-        }
-        // v7: the account whose signature a pulled object carried (review
-        // 7c10379 H4: write_authority.dart judges by it, not by owner_id).
-        if (oldVersion < 7) {
-          await db.execute(
-            "ALTER TABLE vault_objects ADD COLUMN signer_id TEXT",
-          );
-        }
-        // v8 (sync redesign S1): the server copy a row builds on, as the pair
-        // (version, payload hash). A clean row is that copy; an unsent change
-        // made before v8 has no known base and the server treats it as a
-        // conflict, which the conflict screen resolves.
-        if (oldVersion < 8) {
-          await db.execute(
-            "ALTER TABLE vault_objects ADD COLUMN base_version INTEGER",
-          );
-          await db.execute(
-            "ALTER TABLE vault_objects ADD COLUMN base_hash TEXT",
-          );
-          await db.execute(
-            'UPDATE vault_objects SET base_version = version, base_hash = payload_hash '
-            'WHERE is_dirty = 0',
-          );
-        }
-        // v9 (sync redesign S3): the outbox replaces the is_dirty flag. The
-        // old column stays (DROP COLUMN needs SQLite 3.35, newer than some
-        // Android releases) but nothing reads or writes it any more.
-        if (oldVersion < 9) {
-          await _createOutboxTable(db);
-          await db.execute(
-            "INSERT INTO outbox (kind, object_id) SELECT 'write', id "
-            'FROM vault_objects WHERE is_dirty = 1 ORDER BY modified_at, id',
-          );
-          await db.execute('DROP INDEX IF EXISTS idx_vo_dirty');
-        }
-        // v10 (S3, capability run 359): an operation's state is its outbox
-        // row; the rejoin's stage leaves the settings table.
-        if (oldVersion < 10) {
-          if (oldVersion >= 9) {
-            await db.execute('ALTER TABLE outbox ADD COLUMN body TEXT');
-          }
-          await db.execute(
-            'INSERT OR IGNORE INTO outbox (kind, object_id, body) '
-            "SELECT '$outboxRejoin', '', value FROM settings "
-            "WHERE key = 'pending_server_rejoin'",
-          );
-          await db.delete('settings', where: "key = 'pending_server_rejoin'");
-        }
-      },
+      // R11 part 3: one schema. A database of another version is left as it
+      // is (the open's transaction rolls back) and the vault is made again.
+      onUpgrade: (db, oldVersion, newVersion) => throw VaultSchemaRefused(
+        'This vault was made by an older Sezam (database version $oldVersion; '
+        'this app opens only $newVersion). Create the vault again; '
+        'nothing was changed.',
+      ),
+      onDowngrade: (db, oldVersion, newVersion) => throw VaultSchemaRefused(
+        'This vault has database version $oldVersion, this app knows up to '
+        '$newVersion. Update Sezam to open it; nothing was changed.',
+      ),
       onCreate: (db, version) async {
         // vault_objects — encrypted sync objects
         await db.execute('''

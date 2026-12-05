@@ -7,9 +7,10 @@
 2. Back on d14d368 (the public release): the outbox schema dropped is_dirty
    but kept schema_version 1, so d14d368 passed its own schema check and died
    on its is_dirty triggers (sqlite3.OperationalError: no such column:
-   is_dirty). The outbox schema is version 2 now; d14d368 refuses it with
+   is_dirty). The schema is version 3 now; d14d368 refuses it with
    "Update Sezam to open it; nothing was changed". A vault newer than this
-   Sezam is a message here, not a traceback.
+   Sezam is a message here, not a traceback (an older one too: R11 part 3,
+   tests/test_r11_part3_old_vault.py).
 """
 
 from __future__ import annotations
@@ -22,12 +23,10 @@ import sys
 import pytest
 
 from sezam import cli
-from sezam.vault.crud import Vault
 from sezam.vault.schema import SCHEMA_VERSION
 from tests.test_integration_client_server import PASSWORD, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_r16_push_lock_network import CLI
-from tests.test_review12_vault_from_d14d368 import _copy
 
 DEAD = "http://127.0.0.1:9"
 
@@ -103,30 +102,6 @@ def test_a_new_vault_is_one_d14d368_refuses(tmp_path):
     vault.lock()
     assert _schema(tmp_path / "laptop" / "sezam.db") == str(SCHEMA_VERSION)
     assert not _d14d368_opens(_schema(tmp_path / "laptop" / "sezam.db"))
-
-
-def test_a_vault_of_the_outbox_schema_marked_1_is_marked_2(tmp_path):
-    """A vault 782dde8 (or 18c300f) made or upgraded: outbox schema, version 1."""
-    vault = _vault(tmp_path / "laptop", "admin")
-    vault.create_node("kept")
-    vault.lock()
-    db_path = tmp_path / "laptop" / "sezam.db"
-    _set_schema(db_path, "1")
-    vault = Vault(tmp_path / "laptop")
-    vault.unlock(PASSWORD)
-    assert [n["name"] for n in vault.list_nodes()] == ["kept"]
-    vault.lock()
-    assert _schema(db_path) == "2"
-    assert not _d14d368_opens(_schema(db_path))
-
-
-def test_a_vault_of_d14d368_upgraded_is_one_d14d368_refuses(tmp_path):
-    path, expected = _copy(tmp_path)
-    assert _d14d368_opens(_schema(path / "sezam.db"))
-    vault = Vault(path)
-    vault.unlock(expected["password"])
-    vault.lock()
-    assert not _d14d368_opens(_schema(path / "sezam.db"))
 
 
 def test_a_vault_newer_than_this_sezam_is_a_message(tmp_path):

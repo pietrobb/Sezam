@@ -253,13 +253,12 @@ void main() {
       expect(jsonEncode(row['write_policy']), '"shared"');
     });
 
-    test('pull keeps the server row; DB v6 adds the column', () {
+    test('pull keeps the server row in the conflict', () {
       final db = File(
         'lib/services/database_service.dart',
       ).readAsStringSync().replaceAll('\r\n', '\n');
       expect(db, contains("'server_row': encodeConflictServerRow(object),"));
-      expect(db, contains('if (oldVersion < 6 && oldVersion >= 3) {'));
-      expect(db, contains('ALTER TABLE sync_conflicts ADD COLUMN server_row'));
+      expect(db, contains('server_row TEXT'));
     });
 
     test('keep mine rebases on the server version; server takes one copy', () {
@@ -278,7 +277,9 @@ void main() {
       );
       expect(
         vault,
-        contains('final newVersion = (rebaseOn?.version ?? existing.version) + 1;'),
+        contains(
+          'final newVersion = (rebaseOn?.version ?? existing.version) + 1;',
+        ),
       );
       expect(vault, contains('_db.takeServerConflictCopy(objectId)'));
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 from nacl.public import PrivateKey
 
 from sezam import cli
-from sezam.models import new_ulid
 from sezam.vault import sync_push
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -99,43 +98,6 @@ def test_a_grant_made_while_its_folder_is_being_sent_is_sent(server, tmp_path, m
 
     _client(laptop, url).push()
     assert granted[0] in _server_ids(db, "envelope")
-    laptop.lock()
-
-
-def test_a_grant_an_older_version_lost_is_sent_after_the_update(server, tmp_path):
-    url, db = server
-    laptop = _connected_laptop(url, tmp_path)
-    folder = laptop.create_node("Ops")
-    assert _client(laptop, url).push()["conflicts"] == []
-    envelope_id = laptop.grant_folder_access(folder, _server_member(db), _member_pk())
-    dek_id = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
-    foreign_envelope = new_ulid()
-    laptop.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (foreign_envelope, dek_id, _server_member(db), _server_member(db), b"\x00" * 72),
-    )
-    # The state an older version left: folder marked clean, grant never sent,
-    # no envelope push state at all (it is moved into the outbox on open).
-    laptop.db.execute(
-        "DELETE FROM outbox WHERE kind = 'write' AND object_id IN (SELECT id FROM nodes)"
-    )
-    laptop.db.execute("DELETE FROM outbox WHERE kind = 'envelope'")
-    laptop.db.execute("CREATE TABLE envelope_sync_state (envelope_id TEXT PRIMARY KEY)")
-    laptop.db.close()
-    laptop.db.open()
-    assert not laptop.db.fetchone(
-        "SELECT 1 FROM sqlite_master WHERE name = 'envelope_sync_state'"
-    )
-
-    sent = [
-        o["id"] for o in _client(laptop, url)._collect_dirty_objects()
-        if o["object_type"] == "envelope"
-    ]
-    assert sent == [envelope_id]  # another admin's envelope came from the server
-    assert _client(laptop, url).push()["conflicts"] == []
-    assert envelope_id in _server_ids(db, "envelope")
     laptop.lock()
 
 

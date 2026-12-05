@@ -29,7 +29,7 @@ from .securefile import csv_escape, private_output
 from .usernames import normalize_username
 from .vault import ai_access, oplock
 from .vault.crud import Vault, require_usable_password
-from .vault.db import VaultSchemaTooNew
+from .vault.db import VaultSchemaRefused
 
 logger = logging.getLogger(__name__)
 
@@ -350,7 +350,7 @@ class _SezamGroup(click.Group):
         except oplock.VaultBusy as exc:
             # R16-M3: a message, not a traceback; nothing was written.
             raise click.ClickException(str(exc)) from exc
-        except VaultSchemaTooNew as exc:
+        except VaultSchemaRefused as exc:
             raise click.ClickException(str(exc)) from exc
         except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
             # Review 18c300f R16-L7: an unreachable server was a traceback

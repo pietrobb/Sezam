@@ -11,7 +11,10 @@ from typing import Optional
 # (docs/SYNC_SINGLE_SOURCE.md). Review 18c300f R16-L7: that change kept 1, so
 # d14d368 (knows 1) opened an upgraded vault and died on its is_dirty
 # triggers with a raw sqlite error; now it refuses with its own message.
-SCHEMA_VERSION = 2
+# 3: R11 part 3, one schema: tables added since 2 were created on open in an
+# older vault and 1 was upgraded; nothing upgrades now, an older vault is
+# refused (db.check_vault_schema) and made again.
+SCHEMA_VERSION = 3
 
 
 def row_payload(meta: bytes, data: Optional[bytes]) -> bytes:
@@ -122,8 +125,7 @@ CREATE TABLE IF NOT EXISTS team_log (
 );
 """
 
-# Run once the nodes and entries tables exist (new vault or on every open).
-# docs/SYNC_SINGLE_SOURCE.md point 1: a row without a queued write is the
+# Part of SCHEMA_SQL, after the tables. docs/SYNC_SINGLE_SOURCE.md point 1: a row without a queued write is the
 # server copy, so its base is (version, payload hash of its own blobs) and is
 # not stored. When a write is queued, that pair is kept on the row: the copy
 # the edit is made on (the write is queued before the row changes).

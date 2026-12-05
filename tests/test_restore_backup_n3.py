@@ -91,13 +91,13 @@ def test_backup_of_newer_schema_is_refused(vault_dir, tmp_path):  # noqa: F811
 
 
 def test_vault_of_newer_schema_is_not_opened_or_written(vault_dir):  # noqa: F811
-    from sezam.vault.db import VaultSchemaTooNew
+    from sezam.vault.db import VaultSchemaRefused
 
     db_path = vault_dir / "sezam.db"
     _set_schema(db_path, "99")
     before = hashlib.sha256(db_path.read_bytes()).hexdigest()
 
-    with pytest.raises(VaultSchemaTooNew):
+    with pytest.raises(VaultSchemaRefused):
         Vault(vault_dir).unlock(MASTER)
 
     assert hashlib.sha256(db_path.read_bytes()).hexdigest() == before

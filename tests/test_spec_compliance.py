@@ -1858,10 +1858,11 @@ class TestSearchIndex:
 class TestSchemaIntegrity:
     """Verify SQLite schema matches spec expectations."""
 
-    def test_schema_version_is_2(self):
+    def test_schema_version_is_3(self):
         # 2 = the outbox schema (R16-L7); d14d368 knows only 1 and refuses it.
+        # 3 = R11 part 3: one schema, an older vault is refused, not upgraded.
         from sezam.vault.schema import SCHEMA_VERSION
-        assert SCHEMA_VERSION == 2
+        assert SCHEMA_VERSION == 3
 
     def test_all_tables_created(self, vault):
         tables = vault.db.fetchall(

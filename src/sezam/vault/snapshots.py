@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ..securefile import private_temp_path, publish
 from . import ai_access
-from .db import VaultDB, VaultSchemaTooNew, check_vault_schema
+from .db import VaultDB, VaultSchemaRefused, check_vault_schema
 from .inuse import InUseLock, VaultInUse
 
 SNAPSHOT_DIR = "snapshots"
@@ -290,7 +290,7 @@ def stage_file(vault_dir: str | Path, source: str | Path, label: str) -> Path:
 def check_schema_version(value: str | None, label: str) -> None:
     try:
         check_vault_schema(value)
-    except VaultSchemaTooNew as exc:
+    except VaultSchemaRefused as exc:
         raise SnapshotError(f"{label}: {exc} Nothing restored.") from exc
 
 
