@@ -42,7 +42,7 @@ class _Vault:
     def __init__(self, entry):
         self.entry = entry
 
-    def read_entry(self, _entry_id):
+    def read_entry(self, _entry_id, *, audit=True):
         return self.entry
 
 
