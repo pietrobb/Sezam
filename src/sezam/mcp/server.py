@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..vault.crud import Vault
+from . import approval
 from .approval import ApprovalManager
 from .broker import MCPBroker, MCPError
 from .control import (
@@ -737,6 +738,7 @@ class SezamMCPServer:
             return admission.identify(slot, winpipe.pipe_client_sid(handle))
 
         def run() -> None:
+            approval.serve_as(slot)
             try:
                 self._serve_pipe_client(
                     kernel32, handle, buffer_size, identify if group else None

@@ -39,9 +39,13 @@ def test_parallel_requests_never_open_two_dialogs(monkeypatch):
     manager = ApprovalManager()
     approval.install_desktop_approval_handler(manager)
 
+    def agent(**kwargs):
+        approval.serve_as(object())  # four agents, each on its own connection (R11-P2-6p)
+        manager.request_approval(**kwargs)
+
     threads = [
         threading.Thread(
-            target=manager.request_approval,
+            target=agent,
             kwargs=dict(
                 request_id=f"r{i}", path=f"Servers/{i}", action="use_secret:ssh",
                 agent_name="agent", grant_minutes=5,

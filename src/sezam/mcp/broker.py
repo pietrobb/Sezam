@@ -530,7 +530,7 @@ class MCPBroker:
         while time.time() - start < APPROVAL_TIMEOUT:
             self._cut_waiting_question()
             result = self._approval.check_and_consume(request_id)
-            if result in ("approved", "denied", "expired"):
+            if result in ("approved", "denied", "busy", "expired"):
                 return result, result == "approved" and request.granted
             time.sleep(0.1)
         return "timeout", False
@@ -730,9 +730,9 @@ class MCPBroker:
                 self._audit_decision(entry, "read_secret", agent_name, result)
                 self._require_access()
                 return self._release_secret(entry, field_data, agent_name)
-            elif result == "denied":
+            elif result in ("denied", "busy"):
                 self._audit_decision(entry, "read_secret", agent_name, result)
-                return {"status": "denied"}
+                return {"status": result}
             elif result == "expired":
                 self._audit_decision(entry, "read_secret", agent_name, "timeout")
                 return {"status": "timeout"}

@@ -41,6 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
+from . import approval
+
 if TYPE_CHECKING:
     from ..vault import ai_access
 
@@ -382,6 +384,7 @@ def _start_connection(conn, admission: Admission, handle, name: str, peer) -> No
         return
 
     def run() -> None:
+        approval.serve_as(slot)
         try:
             with conn:
                 handle(conn)

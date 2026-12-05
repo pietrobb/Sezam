@@ -7,10 +7,29 @@ TTL: default 5 min, per-request, single-use (one read, then expires).
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
+
+# R11-P2-6p (review 11 A3/A4): every connection asks as 'mcp-client', so the
+# questions waiting for the owner are counted per OS user of the connection
+# (per connection for the owner's own agents, whose peer is not looked up).
+MAX_WAITING_PER_USER = 2
+_connection: contextvars.ContextVar[Any] = contextvars.ContextVar("sezam_mcp_connection", default=None)
+
+
+def serve_as(slot) -> None:
+    """Questions asked on this thread count towards ``slot`` (an admission
+    slot; its peer is read when asking, a pipe learns it after the first read)."""
+    _connection.set(slot)
+
+
+def _asker():
+    slot = _connection.get()
+    peer = getattr(slot, "peer", None)
+    return ("user", peer) if peer is not None else ("connection", slot)
 
 
 @dataclass
@@ -31,6 +50,7 @@ class ApprovalRequest:
     # without asking for this many minutes (0 = not offered).
     grant_minutes: int = 0
     granted: bool = False
+    asker: Any = None
 
     @property
     def is_expired(self) -> bool:
@@ -75,11 +95,18 @@ class ApprovalManager:
             target=target or {},
             ttl_seconds=self._default_ttl,
             grant_minutes=grant_minutes,
+            asker=_asker(),
         )
         with self._lock:
+            self._cleanup_expired()
+            waiting = sum(
+                1 for r in self._requests.values() if r.status == "pending" and r.asker == req.asker
+            )
+            if waiting >= MAX_WAITING_PER_USER:
+                req.status = "busy"  # refused without a dialog
             self._requests[request_id] = req
 
-        if self._on_request_callback:
+        if req.status == "pending" and self._on_request_callback:
             self._on_request_callback(req)
 
         return req
@@ -109,7 +136,7 @@ class ApprovalManager:
     def check_and_consume(self, request_id: str) -> str:
         """Check approval status and consume if approved (single-use).
 
-        Returns: 'approved', 'denied', 'pending', 'expired', 'not_found'
+        Returns: 'approved', 'denied', 'busy', 'pending', 'expired', 'not_found'
         """
         with self._lock:
             req = self._requests.get(request_id)
@@ -122,9 +149,9 @@ class ApprovalManager:
                 # Single-use: consume and delete
                 del self._requests[request_id]
                 return "approved"
-            if req.status == "denied":
+            if req.status in ("denied", "busy"):
                 del self._requests[request_id]
-                return "denied"
+                return req.status
             return "pending"
 
     def is_pending(self, request_id: str) -> bool:
