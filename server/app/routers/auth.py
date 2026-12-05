@@ -13,6 +13,7 @@ Spec 2.7, 8.6:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -292,8 +293,14 @@ async def bootstrap(
             signing_pk,
         ):
             raise HTTPException(status_code=401, detail="Reseed proof rejected")
-    archives = identity_archives.checked(
-        user_id, signing_pk, encryption_pk, req.archived_keys
+        # R11-P1-2: spent before the certificates are verified (off the
+        # event loop), so one challenge pays for one such run.
+        await _spend_challenge(
+            db, challenge_bytes, req.username.strip(),
+            HTTPException(status_code=401, detail="Reseed proof rejected"),
+        )
+    archives = await asyncio.to_thread(
+        identity_archives.checked, user_id, signing_pk, encryption_pk, req.archived_keys
     ) if reseed else []
 
     import hashlib as _hashlib
@@ -334,13 +341,6 @@ async def bootstrap(
                  fingerprint, now_ms, json.dumps([network_mac])),
             )
             if reseed:
-                await cur.execute(
-                    "INSERT IGNORE INTO spent_challenges (challenge_hash, used_at) "
-                    "VALUES (%s, %s)",
-                    (challenge_hash(challenge_bytes, req.username.strip()), now_ms),
-                )
-                if cur.rowcount != 1:
-                    raise HTTPException(status_code=401, detail="Reseed proof rejected")
                 # The local key material is at this epoch; the next push
                 # continues from it instead of having to "advance" from 0.
                 await cur.execute(
@@ -362,6 +362,18 @@ async def bootstrap(
         )
 
     return BootstrapResponse(user_id=user_id, token=token)
+
+
+async def _spend_challenge(db: Database, challenge_bytes: bytes, username: str, refused) -> None:
+    """Mark a verified challenge spent now; ``refused`` when it was already."""
+    async with db.transaction() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "INSERT IGNORE INTO spent_challenges (challenge_hash, used_at) VALUES (%s, %s)",
+                (challenge_hash(challenge_bytes, username), int(time.time() * 1000)),
+            )
+            if cur.rowcount != 1:
+                raise refused
 
 
 def _rejoin_name_taken(username: str) -> ApiError:
@@ -415,7 +427,6 @@ async def rejoin(
         signing_pk,
     ):
         raise refused
-    archives = identity_archives.checked(req.user_id, signing_pk, encryption_pk, req.archived_keys)
     # Review c78fd19 (medium): anyone can sign a challenge with keys of their
     # own, and each such call took the lock every push waits on. Keys the
     # log does not hold for this id, or an id that has an account, are
@@ -427,6 +438,12 @@ async def rejoin(
             await cur.execute("SELECT id FROM users WHERE id = %s", (req.user_id,))
             if await cur.fetchone():
                 raise ApiError(409, ACCOUNT_EXISTS, "The account exists; sign in")
+    # R11-P1-2: up to 64 certificates to verify; only after the cheap
+    # refusals, once per challenge, and off the event loop.
+    await _spend_challenge(db, challenge_bytes, username, refused)
+    archives = await asyncio.to_thread(
+        identity_archives.checked, req.user_id, signing_pk, encryption_pk, req.archived_keys
+    )
     now_ms = int(time.time() * 1000)
     try:
         async with db.transaction() as conn:
@@ -451,12 +468,6 @@ async def rejoin(
                      1 if team_log.core.is_admin(state, req.user_id) else 0, now_ms,
                      json.dumps([_request_network_mac(request, config)])),
                 )
-                await cur.execute(
-                    "INSERT IGNORE INTO spent_challenges (challenge_hash, used_at) VALUES (%s, %s)",
-                    (challenge_hash(challenge_bytes, username), now_ms),
-                )
-                if cur.rowcount != 1:
-                    raise refused
                 # The device's key material is at this epoch (as for a reseed).
                 await cur.execute(
                     "INSERT INTO sync_state "
