@@ -89,7 +89,8 @@ def test_replace_over_another_admin_names_the_way_out(server, tmp_path, monkeypa
     # The log has one admin: nobody can allow a key reset (review 8595ec1 #3).
     assert "--replace-other-admin" in result.output and "(former) admin" in result.output
     assert "allow-key-reset" not in result.output
-    assert "409" not in result.output
+    # Not the bare status: the admin's ULID in the message may hold '409' (CI d70aba5).
+    assert "409" not in result.output.replace(admin_id, "")
     assert _blob(db)["created_by"] == admin_id
 
     result = _cli(tmp_path / "bob", monkeypatch, [*SETUP, "--replace-other-admin"])
