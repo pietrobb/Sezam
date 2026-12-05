@@ -566,6 +566,14 @@ MUTANTS = (
         ("tests/test_sync_state_machine.py::test_sync_state_machine_team_log_hands_the_role_over_and_back",),
         "INV-1 (8bc70f7 M1): a handover grants the new admin no access, the role holds the keys",
     ),
+    # R11-close-5: an 'off' a device with stale keys cannot anchor says why.
+    Mutant(
+        "AO1", "revert", "src/sezam/mcp/control.py",
+        "        return str(exc) or type(exc).__name__\n    return None\n",
+        "        return None\n    return None\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_counterexample[TeamLogMachine@69]",),
+        "INV-7 (R11-P0-5): an 'off' the server did not take is reported, never silently dropped",
+    ),
     # Review 11 R11-P2-4: the review's mutants no test killed at de4a8891.
     Mutant(
         "O12w", "open", "web/static/js/app.js",

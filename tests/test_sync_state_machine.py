@@ -3525,12 +3525,28 @@ class SyncMachine(RuleBasedStateMachine):
         assert not result.state.enabled and not state.enabled, f"{where}: AI still on\n" + self._trace()
         assert state.epoch > before, f"{where}: the off kept epoch {before}\n" + self._trace()
         if not held and not down and ai_access.anchor_expected(vault):
-            assert result.unanchored is None, f"{where}: off not anchored: {result.unanchored}\n" + self._trace()
+            if self._keys_rotated_elsewhere(vault):
+                # Another device of the account rotated its keys: this one signs
+                # in only after the password takes them over, so the 'off' stays
+                # here and says why it is not on the server.
+                assert result.unanchored and "stale" in result.unanchored, (
+                    f"{where}: off on a device with stale keys not reported: {result.unanchored}\n"
+                    + self._trace())
+            else:
+                assert result.unanchored is None, f"{where}: off not anchored: {result.unanchored}\n" + self._trace()
         coverage_event(f"ai off, lock {'held' if held else 'free'}, server {'down' if down else 'up'}"
                        f"{', unanchored' if result.unanchored else ''}")
         self.ai_braked.add(device)
         self.log.append(f"{device}: ai off at {state.epoch}, lock {'held' if held else 'free'}, "
                         f"server {'down' if down else 'up'}{', unanchored' if result.unanchored else ''}")
+
+    @staticmethod
+    def _keys_rotated_elsewhere(vault) -> bool:
+        try:
+            org_recovery_server._client(vault).authenticate()
+        except KeyEpochStale:
+            return True
+        return False
 
     @invariant()
     def ai_stays_off(self):
