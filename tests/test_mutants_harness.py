@@ -82,6 +82,21 @@ def test_the_push_subset_has_what_review_11_asked_for():
     assert job.index("python scripts/mutants.py --here --push") > job.index("python -m pytest -q")
 
 
+def test_a_mutant_test_needing_qt_has_qt_in_the_job_that_runs_it():
+    """Dispatch run 47546441710: KS5's test skips without PySide6, the
+    mutants job did not install it and KS5 read as survived."""
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    jobs = {name: workflow.split(f"\n  {name}:\n", 1)[-1].split("\n\n  ", 1)[0] for name in ("mutants", "mutants-pr")}
+    pr = set(getattr(mutants_module, "PR", ()))
+    for mutant in MUTANTS:
+        files = {t.split("::")[0] for t in mutant.tests + mutant.py if t.startswith("tests/")}
+        if not any('importorskip("PySide6")' in (ROOT / f).read_text(encoding="utf-8") for f in files):
+            continue
+        for name in ("mutants",) + (("mutants-pr",) if mutant.name in pr else ()):
+            job = jobs[name]
+            assert "--extra gui" in job and "QT_QPA_PLATFORM: offscreen" in job and "libegl1" in job, (mutant.name, name)
+
+
 def test_the_pull_request_subset_has_what_review_10_asked_for():
     """Review 10 section 7 point 5: O2, the vouchers' binding, the web's
     identity from the verify reply, the core's tombstone and the personal

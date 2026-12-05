@@ -204,12 +204,15 @@ MUTANTS = (
         "instead of leaving it in the saved copy",
     ),
     Mutant(
-        "B5", "branch", "server/app/authority.py",
-        "    if state is not None and state.members:\n        from .team_log import core\n",
-        "    if cached:\n        return True\n    if state is not None and state.members:\n        from .team_log import core\n",
-        # The restore asks admin_by with the users row's answer (team_admin passes False).
-        ("tests/test_inv1_admin_from_log.py", "tests/test_inv1_restore_admin_from_log.py") + SERVER_TL,
-        "the cache as a second source of admin next to the log",
+        "B5", "branch", SERVER_CORE,
+        "    let by_held = if held.members.is_empty() {\n",
+        "    let by_held = if cached_admin || held.members.is_empty() {\n",
+        # R11-P2-1c moved the uploader's admin into the core (server.rs
+        # uploader_team_admin); authority.admin_by keeps no caller that gives
+        # it both a held log and the users row's answer (a restored genesis
+        # continues an empty head; team_admin passes False).
+        SERVER_VECTORS, "the cache as a second source of admin next to the log",
+        py=("tests/test_inv1_restore_admin_from_log.py",),
     ),
     Mutant(
         "R10", "revert", "src/sezam/vault/oplock.py",
