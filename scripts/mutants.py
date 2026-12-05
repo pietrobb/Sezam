@@ -539,6 +539,14 @@ MUTANTS = (
         ("tests/test_core_differential.py::test_each_client_function_answers_as_the_core_through_the_core",),
         "R12-N3: the desktop sends no hash of its copy (every same version a conflict)",
     ),
+    # R12-N5: the page saves its own copies by their verified signer.
+    Mutant(
+        "N5a", "revert", "web/static/js/app.js",
+        "    const lost = lostByServer(held, servedObjects, obj => obj.signer === state.userId);\n",
+        "    const lost = lostByServer(held, servedObjects, obj => obj.owner_id === state.userId);\n",
+        ("tests/test_r12_n5_web_export_own.py",),
+        "R12-N5: the page tells its own copies by the owner, not the verified signer",
+    ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
