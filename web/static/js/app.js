@@ -5543,7 +5543,9 @@ function deriveKEKViaWorker(password, salt, params) {
     return new Promise((resolve, reject) => {
         let worker;
         try {
-            worker = new Worker('/static/js/argon2-worker.js');
+            // The URL the server versioned in the page (R11-P2-6i), so a new
+            // release never runs a cached old worker.
+            worker = new Worker(document.getElementById('argon2-worker').getAttribute('href'));
         } catch (e) {
             const err = new Error('Cannot create Argon2 Worker: ' + e.message);
             err.workerUnavailable = true;

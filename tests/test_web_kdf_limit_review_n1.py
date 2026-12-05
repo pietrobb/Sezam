@@ -36,6 +36,7 @@ def _run(body: str) -> dict:
     script = "\n".join([
         "const t = key => key;",
         "console.warn = () => {};",
+        "const document = { getElementById: () => ({ getAttribute: () => '/static/js/argon2-worker.js?v=1' }) };",
         _function(src, "normalizeKdfParams"),
         _function(src, "canonicalPassword"),
         _function(src, "deriveKEK"),
