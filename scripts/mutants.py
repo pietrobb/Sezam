@@ -329,6 +329,13 @@ MUTANTS = (
         "a top-level folder sealed with a team key counts as a personal root",
     ),
     Mutant(
+        "D1", "open", "core/src/authority.rs",
+        "        if too_deep {\n            j.refusals.insert(rec.id.clone(), TOO_DEEP.to_string());\n            return true;\n",
+        "        if too_deep {\n            j.refusals.insert(rec.id.clone(), TOO_DEEP.to_string());\n            return false;\n",
+        ("authority_vectors",),
+        "R11-P1-1: past 64 folders (or in a cycle) a folder or item is let through",
+    ),
+    Mutant(
         "P2", "open", "core/src/authority.rs",
         "rec.is_deleted && (self.team.is_none() || author.as_deref() == Some(owner));\n",
         "rec.is_deleted;\n",

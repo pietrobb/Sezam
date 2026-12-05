@@ -31,6 +31,9 @@ use crate::teamlog::{rules, State};
 /// Why another account's folder or item is refused while no log is held.
 pub const NO_TEAM_LOG: &str = "signed by another account while this device holds no team log";
 
+/// Why a folder or item deeper than MAX_DEPTH (or in a cycle) is refused.
+pub const TOO_DEEP: &str = "more than 64 folders above it, or a cycle";
+
 /// Depth bound of every walk up a tree (as each client had it).
 const MAX_DEPTH: usize = 64;
 
@@ -167,6 +170,21 @@ impl<'a> Snapshot<'a> {
             Some(o) => Some(o).filter(|o| o.object_type == "node"),
             None => self.known.get(id).copied(),
         }
+    }
+
+    /// R11-P1-1: the folders above `rec` end within MAX_DEPTH (no cycle).
+    /// Then every walk up from it reaches the top, and judging a folder's
+    /// parent first decides the tree from the top down, whatever the order
+    /// the server or the database gave.
+    fn ends_within_limit(&self, rec: &Obj) -> bool {
+        let mut current = rec.parent();
+        for _ in 0..MAX_DEPTH {
+            let Some(parent) = current.and_then(|id| self.node(id)) else {
+                return true;
+            };
+            current = parent.parent();
+        }
+        false
     }
 
     /// The team folder at or above node `node_id`, or None.
@@ -408,25 +426,26 @@ pub fn team_folder_above(
 
 impl<'a> Ctx<'a> {
     /// true: `rec` is blocked.
-    fn judge(&self, j: &mut Judged, rec: &Obj, depth: usize) -> bool {
+    fn judge(&self, j: &mut Judged, rec: &Obj) -> bool {
         if let Some(v) = j.verdicts.get(&rec.id) {
             return *v;
         }
-        let v = self.decide(j, rec, depth);
+        let v = self.decide(j, rec);
         j.verdicts.insert(rec.id.clone(), v);
         v
     }
 
-    fn decide(&self, j: &mut Judged, rec: &Obj, depth: usize) -> bool {
-        let parent = rec
-            .parent()
-            .and_then(|p| self.snap.node(p))
-            .filter(|_| depth < MAX_DEPTH);
+    fn decide(&self, j: &mut Judged, rec: &Obj) -> bool {
+        // R11-P1-1: the walks up stop at MAX_DEPTH; past it a folder went
+        // unjudged and the write passed. A deeper tree or a cycle is refused
+        // (by the log first, when the log refuses it).
+        let too_deep = !self.snap.ends_within_limit(rec);
+        let parent = rec.parent().and_then(|p| self.snap.node(p));
         let decided = self.team.and_then(|t| self.team_refusal(t, rec));
         let author = &rec.signer;
-        if let Some(p) = rec.parent() {
+        if let Some(p) = rec.parent().filter(|_| !too_deep) {
             let parent_blocked = if self.snap.judged_here(p) {
-                parent.is_some_and(|parent| self.judge(j, parent, depth + 1))
+                parent.is_some_and(|parent| self.judge(j, parent))
             } else {
                 self.refused.contains(p)
             };
@@ -446,12 +465,17 @@ impl<'a> Ctx<'a> {
         }
         // The log decides first, a top-level folder too (a team folder's
         // own meta, one sealed with a team folder's key; the desktop's rule).
-        if let Some(refusal) = decided {
-            if let Some(why) = refusal {
-                j.by_team_log.insert(rec.id.clone());
-                j.refusals.insert(rec.id.clone(), why.to_string());
-            }
-            return refusal.is_some();
+        if let Some(Some(why)) = decided {
+            j.by_team_log.insert(rec.id.clone());
+            j.refusals.insert(rec.id.clone(), why.to_string());
+            return true;
+        }
+        if too_deep {
+            j.refusals.insert(rec.id.clone(), TOO_DEEP.to_string());
+            return true;
+        }
+        if decided.is_some() {
+            return false;
         }
         if self.team.is_some()
             && rec.parent().is_none()
@@ -623,7 +647,7 @@ pub fn unauthorized_writes(
     for rec in &records {
         if (rec.object_type == "node" || rec.object_type == "entry")
             && !held_ids.contains(rec.id.as_str())
-            && ctx.judge(&mut judged, rec, 0)
+            && ctx.judge(&mut judged, rec)
         {
             blocked.push(rec.id.clone());
         }
