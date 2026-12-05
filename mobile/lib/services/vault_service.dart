@@ -1967,6 +1967,7 @@ class VaultService {
         for (final e in _entries.values)
           if (!e.isDeleted && rows[e.id] != null) rows[e.id]!,
       ]),
+      signed: _signedByThisAccount,
     );
     final newIds = <String, String>{};
     String parentFor(String? exported) {
@@ -2103,7 +2104,8 @@ class VaultService {
                 fields: exported.fields,
                 tags: exported.tags,
                 notes: exported.notes,
-                writePolicy: object['write_policy'] as String? ?? 'owner_only',
+                // R11-P1-3: not the file's (no signature covers it).
+                writePolicy: 'owner_only',
                 keepId: step.action == UnsentAction.copyEntry
                     ? null
                     : await unknownId(step.id),
@@ -2124,6 +2126,50 @@ class VaultService {
       applied: applied,
       alreadyPresent: alreadyPresent,
       notApplied: notApplied,
+    );
+  }
+
+  /// R11-P1-3 (review 11 of de4a8891): an exported row this account's
+  /// current key signed over the fields the core's signed message covers
+  /// (parent_ref among them), its payload matching the signed hash. An
+  /// edited file moved an item to another folder, sealed again under that
+  /// folder's key.
+  ///
+  /// A row of the wrong shape is not one; base64 or hex that does not decode
+  /// fails the import with a [FormatException] before anything is written.
+  bool _signedByThisAccount(Map<String, dynamic> object) {
+    final pk = _signingPublicKey;
+    final signature = object['client_signature'];
+    final payload = object['payload'];
+    final hash = object['payload_hash'];
+    final parentRef = object['parent_ref'];
+    final target = object['target_user_id'];
+    final deleted = object['is_deleted'] ?? 0;
+    if (pk == null ||
+        signature is! String ||
+        signature.length != 128 ||
+        payload is! String ||
+        hash is! String ||
+        parentRef is! String? ||
+        target is! String? ||
+        deleted is! int) {
+      return false;
+    }
+    if (_crypto.sha256Hex(base64Decode(payload)) != hash.toLowerCase()) {
+      return false;
+    }
+    return _crypto.verifyDetached(
+      signature: hexToBytes(signature),
+      message: _crypto.buildSyncSignatureData(
+        id: object['id'] as String,
+        objectType: object['object_type'] as String,
+        parentRef: parentRef,
+        targetUserId: target,
+        isDeleted: deleted,
+        version: object['version'] as int,
+        payloadHashHex: hash,
+      ),
+      publicKey: pk,
     );
   }
 

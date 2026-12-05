@@ -91,6 +91,7 @@ void main() {
         ],
         liveNodeIds: {'ROOT'},
         liveEntryBases: {},
+        signed: (_) => true,
       );
       expect(plan.map((s) => s.id), ['N1', 'N2', 'E1']);
       expect(plan.map((s) => s.action), [
@@ -108,6 +109,7 @@ void main() {
         ],
         liveNodeIds: {},
         liveEntryBases: {'E1': _v3, 'E2': _v4},
+        signed: (_) => true,
       );
       expect(plan[0].action, UnsentAction.updateEntry);
       // Another device committed E2 since: the edit stays on v3, the push
@@ -123,6 +125,7 @@ void main() {
         [_obj('E1', 'entry', version: 5, base: _v3)],
         liveNodeIds: {},
         liveEntryBases: {'E1': _v4},
+        signed: (_) => true,
       );
       expect(plan.single.action, UnsentAction.updateOnItsBase);
     });
@@ -135,6 +138,7 @@ void main() {
         [_obj('E1', 'entry', version: 5, base: _v4)],
         liveNodeIds: {},
         liveEntryBases: {'E1': (version: 4, hash: 'other')},
+        signed: (_) => true,
       );
       expect(plan.single.action, UnsentAction.updateOnItsBase);
     });
@@ -148,6 +152,7 @@ void main() {
         ],
         liveNodeIds: {},
         liveEntryBases: {'E1': null, 'E2': _v3},
+        signed: (_) => true,
       );
       expect(plan.map((s) => s.action), [
         UnsentAction.copyEntry,
@@ -172,6 +177,7 @@ void main() {
         ],
         liveNodeIds: {},
         liveEntryBases: live,
+        signed: (_) => true,
       );
       expect(plan.map((s) => s.action), [
         UnsentAction.copyEntry,
@@ -191,6 +197,7 @@ void main() {
         ],
         liveNodeIds: {'N3'},
         liveEntryBases: {},
+        signed: (_) => true,
       );
       expect(plan.every((s) => s.action == UnsentAction.skip), isTrue);
       expect(plan, hasLength(6));

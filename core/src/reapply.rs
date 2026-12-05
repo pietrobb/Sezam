@@ -23,6 +23,12 @@ pub struct SetAside {
     /// export from before S1).
     #[serde(default)]
     pub base: Option<Version>,
+    /// R11-P1-3 (review 11 of de4a8891): this account's key signed the row
+    /// (the client checks client_signature over the core's signed message
+    /// and the payload against its hash). Nothing else in the file is
+    /// signed: an unsigned row is never replayed, since its parent_ref could
+    /// move an item into another folder, sealed again with that one's key.
+    pub signed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +69,8 @@ pub struct Live {
     pub entries: HashMap<String, Option<Version>>,
 }
 
+pub const NOT_SIGNED: &str = "not signed by this account's key";
+
 /// Skipped rows as met, then folders parent before child, then entries.
 /// Deletes and key or share changes are never replayed: a delete from an old
 /// export could remove what other devices added since, and sharing must be
@@ -77,7 +85,9 @@ pub fn plan(rows: &[SetAside], live: &Live) -> Vec<Step> {
     let mut pending: Vec<usize> = Vec::new();
     let mut entries = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        if row.is_deleted {
+        if !row.signed {
+            steps.push(skip(index, NOT_SIGNED));
+        } else if row.is_deleted {
             steps.push(skip(index, "delete is not replayed"));
         } else if row.object_type == "node" {
             if live.nodes.contains(&row.id) {
@@ -168,6 +178,7 @@ mod tests {
             parent_ref: parent.map(str::to_string),
             is_deleted: false,
             base,
+            signed: true,
         }
     }
 
@@ -265,6 +276,20 @@ mod tests {
         );
         assert_eq!(steps.len(), 6);
         assert!(steps.iter().all(|s| s.action == Action::Skip));
+    }
+
+    #[test]
+    fn a_row_this_account_did_not_sign_is_never_replayed() {
+        // R11-P1-3: an edited parent_ref breaks the row's signature.
+        let mut moved = row("E1", "entry", Some("TEAM"), None);
+        moved.signed = false;
+        let mut folder = row("N1", "node", Some("TEAM"), None);
+        folder.signed = false;
+        let steps = plan(&[moved, folder], &Live::default());
+        assert_eq!(actions(&steps), [Action::Skip, Action::Skip]);
+        assert!(steps
+            .iter()
+            .all(|s| s.reason.as_deref() == Some(NOT_SIGNED)));
     }
 
     #[test]

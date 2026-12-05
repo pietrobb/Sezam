@@ -163,10 +163,15 @@ Map<String, EntryBase?> liveEntryConfirmedBases(
 /// Deletes and key/share changes are never replayed: deleting from an old
 /// export could remove what other devices added since, and sharing must be
 /// redone knowingly. They are listed as not applied.
+///
+/// R11-P1-3 (review 11 of de4a8891): [signed] says whether this account's
+/// key signed a row (client_signature over the signed fields, payload
+/// matching its hash); a row it did not sign is never replayed.
 List<UnsentStep> planUnsentReapply(
   List<Map<String, dynamic>> objects, {
   required Set<String> liveNodeIds,
   required Map<String, EntryBase?> liveEntryBases,
+  required bool Function(Map<String, dynamic> object) signed,
 }) {
   // The shared sync core plans it (core/src/reapply.rs), as on the desktop.
   final steps =
@@ -182,6 +187,7 @@ List<UnsentStep> planUnsentReapply(
                     null => null,
                     final base => {'version': base.version, 'hash': base.hash},
                   },
+                  'signed': signed(object),
                 },
             ],
             'live': {

@@ -44,11 +44,15 @@ SCRIPT = """
     state.syncConflicts = {};
     const tampered = await signed({ id: ID(4) });
     tampered.payload = bytesToBase64(new Uint8Array(64).fill(9));
+    // R11-P1-3: parent_ref is signed; an edited one moves nothing.
+    const moved = await signed({ id: ID(9), parent_ref: ID(1) });
+    moved.parent_ref = ID(2);
     const objects = [
-        await signed({ id: ID(1), extra: { access_level: 'admin', base_version: 5 } }),   // new here
+        await signed({ id: ID(1), extra: { access_level: 'admin', write_policy: 'shared', base_version: 5 } }),   // new here
         await signed({ id: ID(2), extra: { base_version: 1, base_payload_hash: 'c'.repeat(64) } }),
         await signed({ id: ID(3), extra: { base_version: 1, base_payload_hash: 'd'.repeat(64) } }),
         tampered,
+        moved,
         await signed({ id: ID(5) }, other),
         await signed({ id: ID(6), is_deleted: 1 }),
         await signed({ id: ID(7) }),
@@ -83,9 +87,9 @@ def test_the_import_queues_only_what_this_account_signed():
     me = {**_secrets(B), "uid": B.uid}
     got = _run_source(helpers, "(async () => {" + SCRIPT % (json.dumps(me), json.dumps(_secrets(A))) + "\n})()")
     first, second, third = (f"01JE00000000000000000000{n:02d}" for n in (1, 2, 3))
-    assert got["counts"] == {"queued": 2, "conflicted": 1, "skipped": 5}
+    assert got["counts"] == {"queued": 2, "conflicted": 1, "skipped": 6}
     assert got["queued"] == [first, second]
-    # Only the signed fields: no level, no unsigned base for a copy not held here.
+    # Only the signed fields: no level, no write_policy (R11-P1-3), no unsigned base for a copy not held here.
     assert got["new_fields"] == sorted(["id", "object_type", "parent_ref", "is_deleted", "version",
                                         "payload", "payload_hash", "signature"])
     assert got["base_kept"] == [1, True]
