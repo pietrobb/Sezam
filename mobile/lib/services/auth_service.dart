@@ -3514,6 +3514,8 @@ class AuthService {
         if (landed != true) return _unpublished(landed, e.message);
       } on StateError catch (e) {
         return AuthResult.failure('Nothing was published: ${e.message}');
+      } on SyncCoreRefusal catch (e) {
+        return AuthResult.failure('Nothing was published: ${e.message}');
       } on LocalDekRekeyException catch (e) {
         return AuthResult.failure('Nothing was published: $e');
       } catch (e) {
@@ -3522,6 +3524,8 @@ class AuthService {
         if (landed != true) return _unpublished(landed, e);
       }
     } on StateError catch (e) {
+      return AuthResult.failure(e.message);
+    } on SyncCoreRefusal catch (e) {
       return AuthResult.failure(e.message);
     } catch (e) {
       return AuthResult.failure('Nothing was published: $e');

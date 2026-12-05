@@ -100,7 +100,7 @@ void main() {
         'reply': {'head_commit_seq': 4},
         'rollback_pending': false,
       }),
-      throwsA(isA<StateError>()),
+      throwsA(isA<SyncCoreRefusal>()),
     );
   });
 
@@ -152,6 +152,9 @@ void main() {
   );
 
   test('a refused input throws, nothing else is answered', () {
-    expect(() => syncCore('no_such_operation', {}), throwsA(isA<StateError>()));
+    expect(
+      () => syncCore('no_such_operation', {}),
+      throwsA(isA<SyncCoreRefusal>()),
+    );
   });
 }

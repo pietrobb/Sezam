@@ -13,6 +13,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sezam_mobile/services/sync_core.dart';
 import 'package:sezam_mobile/models/vault_models.dart';
 import 'package:sezam_mobile/services/ai_brake_service.dart';
 import 'package:sezam_mobile/services/crypto_service.dart';
@@ -151,7 +152,7 @@ void main() {
       () => computeStateHash([
         {...object, 'version': 0x100000000},
       ], crypto),
-      throwsStateError,
+      throwsA(isA<SyncCoreRefusal>()),
     );
   });
 

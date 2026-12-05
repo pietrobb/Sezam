@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sezam_mobile/services/sync_core.dart';
 import 'package:sezam_mobile/services/ai_brake_service.dart';
 import 'package:sezam_mobile/services/crypto_service.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
@@ -49,7 +50,7 @@ void main() {
           hexToBytes(good['new_signing_pk'] as String),
           hexToBytes(good['new_encryption_pk'] as String),
         ),
-        throwsStateError,
+        throwsA(isA<SyncCoreRefusal>()),
         reason: v['why'] as String,
       );
     }
@@ -104,7 +105,7 @@ void main() {
           false,
           epoch ?? good['epoch'] as int,
         ),
-        throwsStateError,
+        throwsA(isA<SyncCoreRefusal>()),
         reason: v['why'] as String,
       );
     }
@@ -118,7 +119,10 @@ void main() {
       );
     }
     for (final v in cases('team_log_sig_refused')) {
-      expect(() => TeamLog.sigMessage(v['body'] as String), throwsStateError);
+      expect(
+        () => TeamLog.sigMessage(v['body'] as String),
+        throwsA(isA<SyncCoreRefusal>()),
+      );
     }
   });
 }

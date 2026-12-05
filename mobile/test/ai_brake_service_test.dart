@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:sezam_mobile/services/sync_core.dart';
 import 'package:sezam_mobile/services/ai_brake_service.dart';
 
 const userId = '01JACC0000000000000000000F';
@@ -122,7 +123,7 @@ void main() {
   test('the message rejects a user id that is not 26 characters', () {
     expect(
       () => AiBrakeService.policyMessage('short', false, 1),
-      throwsStateError,
+      throwsA(isA<SyncCoreRefusal>()),
     );
   });
 }

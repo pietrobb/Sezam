@@ -73,7 +73,7 @@ CanonicalAuditRecord parseCanonicalAuditRecord(
               'payload': bytesToHex(payload),
             })
             as Map<String, dynamic>;
-  } on StateError catch (e) {
+  } on SyncCoreRefusal catch (e) {
     throw SyncIntegrityException('REJECT audit $objectId — ${e.message}');
   }
   final timestamp = parsed['timestamp'];
@@ -115,7 +115,7 @@ void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
         for (final r in records) {'id': r.id, 'parent_ids': r.parentIds},
       ],
     });
-  } on StateError catch (e) {
+  } on SyncCoreRefusal catch (e) {
     throw SyncIntegrityException('REJECT audit DAG — ${e.message}');
   }
 }

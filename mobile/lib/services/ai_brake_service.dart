@@ -30,7 +30,7 @@ class AiBrakeService {
   final Uint8List Function(Uint8List message) _sign;
   final int Function() _nowMs;
 
-  /// One the core cannot build throws StateError.
+  /// One the core cannot build throws [SyncCoreRefusal].
   static Uint8List policyMessage(String userId, bool enabled, int epoch) =>
       hexToBytes(
         syncCore('ai_policy_message', {

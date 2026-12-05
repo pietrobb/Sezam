@@ -14,6 +14,7 @@ import 'services/vault_service.dart';
 import 'services/auth_service.dart';
 import 'services/auto_lock.dart';
 import 'services/clipboard_service.dart';
+import 'services/sync_core.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,17 +34,21 @@ void main() async {
     ),
   );
 
-  runApp(await startSezam(() async {
-    // Initialize crypto and vault services
-    await CryptoService().init();
-    // Before the database opens: an account join killed midway is undone.
-    await AuthService().recoverInterruptedJoin();
-    await VaultService().init();
+  runApp(
+    await startSezam(() async {
+      // The bundled core first: every decision below is its (R11-P1-6).
+      checkSyncCoreVersion();
+      // Initialize crypto and vault services
+      await CryptoService().init();
+      // Before the database opens: an account join killed midway is undone.
+      await AuthService().recoverInterruptedJoin();
+      await VaultService().init();
 
-    // Check if a local vault already exists (init() above has just created
-    // the database file, so that file says nothing).
-    return AuthService().hasLocalVault();
-  }));
+      // Check if a local vault already exists (init() above has just created
+      // the database file, so that file says nothing).
+      return AuthService().hasLocalVault();
+    }),
+  );
 }
 
 /// Review 8595ec1 (R10-F): a failure before the app ran left a blank screen

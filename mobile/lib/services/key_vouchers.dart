@@ -37,7 +37,7 @@ String keyVoucherKey(String id, int version, String digest) =>
 Object? _core(String op, Map<String, Object?> args) {
   try {
     return syncCore(op, args);
-  } on StateError catch (e) {
+  } on SyncCoreRefusal catch (e) {
     throw FormatException(e.message);
   }
 }

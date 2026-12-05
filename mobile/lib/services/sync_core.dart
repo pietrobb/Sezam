@@ -53,10 +53,30 @@ Map<String, Object?> syncCoreTeam(
   };
 }
 
-/// Run one core operation; throws [StateError] on a refused input.
+/// The core this app is built for (core/Cargo.toml); the bundled library
+/// must answer the same to `version` (R11-P1-6, as the desktop's
+/// sezam.teamlog.CORE_VERSION).
+const syncCoreVersion = '0.3.0';
+
+/// The core refused an input (or failed inside: "internal"). An [Exception]
+/// (review 11 R11-P1-6): as a StateError it passed every `on Exception`, so a
+/// refusal in the pull before a push held the personal tree's rows back.
+class SyncCoreRefusal implements Exception {
+  SyncCoreRefusal(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// Run one core operation; throws [SyncCoreRefusal] on a refused input.
 Object? syncCore(String op, Map<String, Object?> args) {
+  // Encoded before anything is allocated: an input jsonEncode cannot take
+  // throws here and leaks nothing (R11-P1-6: opPtr leaked).
+  final input = jsonEncode(args);
   final opPtr = op.toNativeUtf8();
-  final inputPtr = jsonEncode(args).toNativeUtf8();
+  final inputPtr = input.toNativeUtf8();
   try {
     final answer = _call(opPtr, inputPtr);
     final String text;
@@ -67,11 +87,22 @@ Object? syncCore(String op, Map<String, Object?> args) {
     }
     final out = jsonDecode(text) as Map<String, Object?>;
     if (out.containsKey('error')) {
-      throw StateError('sync core $op: ${out['error']}');
+      throw SyncCoreRefusal('sync core $op: ${out['error']}');
     }
     return out['ok'];
   } finally {
     malloc.free(opPtr);
     malloc.free(inputPtr);
+  }
+}
+
+/// At start: the bundled core is the one this app is built for, or the app
+/// does not start (StartupErrorApp names it).
+void checkSyncCoreVersion() {
+  final bundled = syncCore('version', {});
+  if (bundled != syncCoreVersion) {
+    throw SyncCoreRefusal(
+      'sezam-sync-core $bundled is bundled, this Sezam needs $syncCoreVersion',
+    );
   }
 }

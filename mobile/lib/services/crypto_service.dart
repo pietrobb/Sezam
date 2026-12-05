@@ -179,7 +179,7 @@ class CryptoService {
             })
             as String,
       );
-    } on StateError catch (e) {
+    } on SyncCoreRefusal catch (e) {
       throw ArgumentError(e.message);
     }
   }
@@ -527,7 +527,7 @@ class CryptoService {
   static Object? _bundleCore(String op, Map<String, Object?> args) {
     try {
       return syncCore(op, args);
-    } on StateError catch (e) {
+    } on SyncCoreRefusal catch (e) {
       throw FormatException(e.message);
     }
   }
@@ -933,7 +933,7 @@ class CryptoService {
                 'challenge': bytesToHex(challenge),
               })
               as String;
-    } on StateError {
+    } on SyncCoreRefusal {
       throw ArgumentError(
         'Server sent a malformed login challenge (${challenge.length} bytes)',
       );
@@ -996,7 +996,7 @@ class CryptoService {
           'payload_hash': payloadHashHex,
         },
       });
-    } on StateError catch (e) {
+    } on SyncCoreRefusal catch (e) {
       throw ArgumentError(e.message);
     }
     return _hexToBytes(hex as String);
