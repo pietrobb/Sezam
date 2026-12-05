@@ -150,7 +150,7 @@ fn follow(case: &Value) -> Value {
 fn every_mismatch_case_gives_the_oracles_answer() {
     let file = vectors("team_log_mismatch.json");
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 160);
+    assert_eq!(cases.len(), 165);
     for case in cases {
         let mut want = case["expect"].clone();
         want.as_object_mut().unwrap().remove("risk");
