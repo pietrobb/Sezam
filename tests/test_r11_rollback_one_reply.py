@@ -193,10 +193,10 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
     assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
     assert client.push()["accepted"]
     _assert_all_there(laptop)
-    assert pending_states.not_served(laptop.db) == [gone]
+    assert pending_states.still_not_served(laptop.db) == [gone]
     laptop.delete_entry(gone)
     assert client.push()["conflicts"] == []
-    assert pending_states.not_served(laptop.db) == []
+    assert pending_states.still_not_served(laptop.db) == []
     assert "gone" not in {e["name"] for n in laptop.list_nodes() for e in laptop.list_entries(n["id"])}
     laptop.lock()
     tablet = _vault(tmp_path / "tablet", "admin")

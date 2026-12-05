@@ -110,6 +110,13 @@ struct LostIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NotServedIn {
+    held: Vec<pull::HeldRow>,
+    served: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IdsIn {
     ids: Vec<String>,
 }
@@ -192,6 +199,10 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
         "lost_by_server" => {
             let i: LostIn = parse(input)?;
             json!(pull::lost_by_server(&i.held, &i.served))
+        }
+        "not_served" => {
+            let i: NotServedIn = parse(input)?;
+            json!(pull::not_served(&i.held, &i.served))
         }
         "equivocation_warning" => {
             let i: IdsIn = parse(input)?;
@@ -453,6 +464,11 @@ mod tests {
             (
                 "lost_by_server",
                 json!({"held": [{"id": "E", "version": 1, "is_deleted": false}], "served": []}),
+            ),
+            ("not_served", json!({"held": []})),
+            (
+                "not_served",
+                json!({"held": [{"id": "E", "object_type": "entry", "queued": false, "is_deleted": false}], "served": []}),
             ),
             ("equivocation_warning", json!({})),
         ] {

@@ -8,8 +8,16 @@ from __future__ import annotations
 
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import outbox, pending_states
+from . import outbox, pending_states, sync_core
 from .sync_common import DETACHED_DEKS_META, REATTACHED_META, logger
+
+
+def not_served(rows: list, served: set) -> list[str]:
+    """Of the folders and items held (``rows``), those a list from 0 left out:
+    the core decides (pull.rs not_served, tests/vectors/not_served.json)."""
+    held = [{"id": r["id"], "object_type": r["object_type"], "queued": bool(r["queued"]),
+             "is_deleted": bool(r["is_deleted"]), "confirmed": bool(r["confirmed"])} for r in rows]
+    return sync_core.call("not_served", held=held, served=sorted(served))
 
 
 class OrphansMixin:
@@ -22,13 +30,14 @@ class OrphansMixin:
         deleted them, history and folders too). They stay as they are and
         'sezam status' names them; deleted on another device meanwhile, the
         user deletes them here."""
-        missing = {
-            row["id"] for table in ("entries", "nodes") for row in self._db.fetchall(
-                f"SELECT t.id FROM {table} t JOIN object_server_seq s ON s.object_id = t.id "
-                f"WHERE t.is_deleted = 0 AND {outbox.not_queued('t')}"
+        rows = [
+            row for table, kind in (("entries", "entry"), ("nodes", "node")) for row in self._db.fetchall(
+                f"SELECT t.id, '{kind}' AS object_type, {outbox.queued('t')} AS queued, t.is_deleted, "
+                f"EXISTS (SELECT 1 FROM object_server_seq s WHERE s.object_id = t.id) AS confirmed "
+                f"FROM {table} t"
             )
-            if row["id"] not in served
-        }
+        ]
+        missing = set(not_served(rows, served))
         if missing:
             pending_states.note_not_served(self._db, missing)
             logger.warning(

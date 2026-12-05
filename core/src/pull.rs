@@ -242,6 +242,35 @@ pub fn lost_by_server(held: &[HeldCopy], served: &[ServedCopy]) -> Vec<LostCopy>
         .collect()
 }
 
+/// A folder or item a client holds, as a list from 0 is checked against it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldRow {
+    pub id: String,
+    pub object_type: String,
+    /// A write of it waits in the outbox.
+    pub queued: bool,
+    pub is_deleted: bool,
+    /// The server confirmed it once (it has a commit seq).
+    pub confirmed: bool,
+}
+
+/// R12-N1 (review 12 of d70aba5): after a 410, the folders and items the
+/// server held once and left out of its list from 0. That list is unsigned
+/// and proves no delete: a server left items out and the desktop and the
+/// phone deleted them, history and folders too. What this names is kept and
+/// shown to the user; there is no answer that deletes. An unsent write goes
+/// out as it is, a tombstone is already gone, and what the server never
+/// confirmed it cannot have left out. In the order held.
+pub fn not_served(held: &[HeldRow], served: &[String]) -> Vec<String> {
+    let served: HashSet<&str> = served.iter().map(String::as_str).collect();
+    held.iter()
+        .filter(|h| matches!(h.object_type.as_str(), "entry" | "node"))
+        .filter(|h| h.confirmed && !h.queued && !h.is_deleted && !served.contains(h.id.as_str()))
+        .map(|h| h.id.clone())
+        .collect()
+}
+
 /// A key archive of the batch and the key that replaces it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
