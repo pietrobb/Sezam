@@ -175,6 +175,14 @@ class _VaultScreenState extends State<VaultScreen>
           ),
         );
       }
+      if (mounted && result.notServed.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(notServedWarning(result.notServed.length)),
+            duration: const Duration(seconds: 8),
+          ),
+        );
+      }
       if (mounted && result.conflicts.isNotEmpty) {
         await _resolveConflicts(result.conflicts);
       }

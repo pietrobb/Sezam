@@ -353,7 +353,10 @@ class SyncMachine(RuleBasedStateMachine):
     # Pending states that warn but hold nothing back: a settle does not wait on
     # them. The log is founded at the first invitation (ROOT_CAUSE_PLAN S6.1);
     # its way out ('sezam org-recovery-setup') is the setup_org_recovery step.
-    ADVISORY: frozenset[str] = frozenset({"lone_admin_without_recovery"})
+    # R12-N1: what a list from 0 left out stays named; the machine deletes
+    # what was deleted elsewhere (_delete_what_was_deleted_elsewhere), the
+    # rest the server still holds.
+    ADVISORY: frozenset[str] = frozenset({"lone_admin_without_recovery", "not_in_servers_full_list"})
 
     def _waiting_members(self) -> set[str]:
         return set()
@@ -2622,6 +2625,14 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _phone_sync(self, keep: str = "server") -> None:
         self._phone_ready()
+        for obj in self.phone_view.get("not_served") or []:
+            # R12-N1: as _delete_what_was_deleted_elsewhere on a desktop.
+            held = self._phone_snap(self.phone_view)
+            if obj in self.collected and obj in held:
+                coverage_event("the phone deletes what a list from 0 left out and was deleted elsewhere")
+                folder = obj in self._phone_folders()
+                self._phone_write(obj, (False, *held[obj][1:]), f"delete {obj} (deleted elsewhere)",
+                                  "delete_folder" if folder else "delete_entry", id=obj)
         before = set(self.phone_view.get("dirty") or [])
         known_before = set(self.knowledge[PHONE_DEVICE])
         result = self._phone_do("sync", f"sync (conflicts: {keep})", keep=keep)
@@ -3303,6 +3314,64 @@ class SyncMachine(RuleBasedStateMachine):
             f"{device} took {picked} v{forged['version']} {changed}, signed again by {user_id}'s retired key\n"
             + self._trace())
 
+    @rule(data=st.data())
+    def zeroed_list_after_a_410_leaves_out_held_objects(self, data):
+        """R12-N1 (review 12 of d70aba5): the server answers a device's pull
+        with 410 and the pull from 0 with a list that leaves out folders and
+        items the device holds (and the server still holds). R11-P0-4 deleted
+        them, with their history: nothing in that unsigned list proves a
+        delete. Every one stays as it was. (Named to sort last: the saved
+        counterexamples keep fitting.)"""
+        device = self._device(data)
+        dev = self._command(device)
+        db = dev.vault.db
+        if int(db.get_meta("last_known_commit_seq") or 0) == 0:
+            return
+        held = sorted(
+            row["id"] for table, extra in (("entries", ""), ("nodes", " AND t.parent_id IS NOT NULL"))
+            for row in db.fetchall(
+                f"SELECT t.id FROM {table} t JOIN object_server_seq s ON s.object_id = t.id "
+                f"WHERE t.is_deleted = 0{extra}")
+        )
+        if not held:
+            return
+        hide = set(data.draw(st.lists(st.sampled_from(held), min_size=1, max_size=3, unique=True),
+                             label="left out"))
+        before = snapshot(dev.vault)
+        client = dev.client
+        real = client._request
+        sent = {"gone": False}
+
+        def lying(m, path, *args, **kwargs):
+            if m == "GET" and path.startswith("/api/sync"):
+                if not sent["gone"]:
+                    sent["gone"] = True
+                    raise ServerError(410, json.dumps({"detail": "compacted"}))
+                reply = real(m, path, *args, **kwargs)
+                if isinstance(reply, dict):
+                    reply = {**reply, "objects": [
+                        o for o in reply.get("objects") or [] if o.get("id") not in hide]}
+                return reply
+            return real(m, path, *args, **kwargs)
+
+        client._request = lying
+        try:
+            try:
+                result = client.pull()
+            except REFUSALS as exc:
+                result = {"refused": str(exc)}
+        finally:
+            client._request = real
+        self.log.append(f"server: 410, then a list from 0 without {sorted(hide)} -> {device}: {result}")
+        after = snapshot(dev.vault)
+        for obj in hide:
+            assert after.get(obj) == before.get(obj), (
+                f"{device}: the server's list from 0 left out {obj}, which it still holds, and the device "
+                f"took {before.get(obj)} to {after.get(obj)}\n" + self._trace())
+        if sent["gone"] and "refused" not in result:
+            coverage_event("a list from 0 leaves out held objects and the device keeps them")
+        self._observe(device)
+
     def _withhold_archives_from_a_new_device(self) -> None:
         """Run 157: only the re-key archive ties a folder's new key to the one
         it retired, and both name the folder. A new device whose first pull
@@ -3589,12 +3658,31 @@ class SyncMachine(RuleBasedStateMachine):
         if client.set_aside_team_changes():
             self.log.append(f"{device}: team-log retry -> {client.retry_set_aside_team_changes()}")
 
+    def _delete_what_was_deleted_elsewhere(self, device: str) -> None:
+        """R12-N1: the way out 'sezam status' names for a folder or item a list
+        from 0 (after a 410) left out: deleted on another device meanwhile (its
+        tombstone collected), the user deletes it here too."""
+        db = self.devices[device].vault.db
+
+        def held(obj: str) -> bool:
+            return db.fetchone("SELECT 1 FROM entries WHERE id = ? AND is_deleted = 0 UNION ALL "
+                               "SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (obj, obj)) is not None
+
+        for obj in db.get_meta_json("not_in_servers_full_list") or []:
+            if obj not in self.collected or not held(obj):
+                continue
+            coverage_event("an object deleted elsewhere and left out of a list from 0 is deleted here too")
+            node = db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (obj,)) is not None
+            self._local(device, f"delete {obj} (deleted elsewhere; not in the server's full list)",
+                        lambda v, o=obj: v.delete_node(o) if node else v.delete_entry(o))
+
     def _settle(self, choose) -> None:
         self.log.append("-- settle --")
         for _ in range(SETTLE_ROUNDS):
             for user_id in self._member_desktops():
                 self._member_sync(user_id)
             for device in sorted(self.devices):
+                self._delete_what_was_deleted_elsewhere(device)
                 self._push(device)
                 self._pull(device)
                 if device in self.resync_due:
@@ -5025,6 +5113,46 @@ def test_sync_state_machine_full_resync_lies(loopback_server, monkeypatch, trigg
         machine.server_lies_into_full_resync(_Scripted(device="B"), trigger, True)
         assert any("old DEK wraps" in line for line in machine.log), (
             "the lie had no old wraps to send\n" + machine._trace())
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("gc", [False, True])
+def test_sync_state_machine_from_zero_list_leaves_out_held_objects(loopback_server, monkeypatch, gc):
+    """R12-N1 (review 12 of d70aba5): a 410, then a list from 0 without a
+    folder and its item the device holds. R11-P0-4 deleted both. They stay;
+    the settle agrees. With gc: B deleted another item meanwhile and the
+    tombstone GC collected it; A keeps it too, named, and the user deletes it
+    there (the way out 'sezam status' names)."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        had = set(machine._folders("A"))
+        machine.create_folder(_Scripted(device="A", parent="ROOT"))
+        (folder,) = set(machine._folders("A")) - had
+        machine.create_entry(_Scripted(device="A", folder=folder))
+        machine.create_entry(_Scripted(device="A", folder=folder))
+        kept, doomed = sorted(row["id"] for row in machine.devices["A"].vault.db.fetchall(
+            "SELECT id FROM entries WHERE node_id = ?", (folder,)))
+        machine.push(_Scripted(device="A"), None)
+        machine.pull(_Scripted(device="A"), None)
+        machine.pull(_Scripted(device="B"), None)
+        if gc:
+            machine.delete_entry(_Scripted(device="B", entry=doomed))
+            machine.push(_Scripted(device="B"), None)
+            machine.gc_tombstones()
+        else:
+            machine.create_entry(_Scripted(device="B", folder=folder))
+            machine.push(_Scripted(device="B"), None)
+        machine.zeroed_list_after_a_410_leaves_out_held_objects(
+            _Scripted(device="A", **{"left out": [folder, kept]}))
+        held = {row["id"] for row in machine.devices["A"].vault.db.fetchall(
+            "SELECT id FROM entries WHERE is_deleted = 0 UNION SELECT id FROM nodes WHERE is_deleted = 0")}
+        assert {folder, kept} <= held, machine._trace()
+        assert gc == (doomed in (machine.devices["A"].vault.db.get_meta_json("not_in_servers_full_list") or [])), (
+            machine._trace())
+        machine.settle(_Scripted(**{"keep (n-th conflict)": ["server"] * 8}))
     finally:
         machine.teardown()
 

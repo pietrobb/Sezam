@@ -533,6 +533,29 @@ def discard_work_in_unopened_folders(db) -> int:
     return dropped
 
 
+# R12-N1: folders and items a list from 0 (after a 410) left out; kept.
+NOT_SERVED_META = "not_in_servers_full_list"
+
+
+def note_not_served(db, ids) -> None:
+    db.set_meta_json(NOT_SERVED_META, sorted(set(db.get_meta_json(NOT_SERVED_META) or []) | set(ids)))
+
+
+def served_again(db, ids) -> None:
+    """The server named them again (a pull, an accepted push)."""
+    held = db.get_meta_json(NOT_SERVED_META) or []
+    if held and set(held) & set(ids):
+        db.set_meta_json(NOT_SERVED_META, [i for i in held if i not in ids])
+
+
+def not_served(db) -> list[str]:
+    return [
+        i for i in db.get_meta_json(NOT_SERVED_META) or []
+        if db.fetchone("SELECT 1 FROM entries WHERE id = ? AND is_deleted = 0", (i,))
+        or db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (i,))
+    ]
+
+
 def envelopes_waiting_for_rejoin(db) -> dict[str, str]:
     return {
         i: u for i, u in (db.get_meta_json(ENVELOPES_WAITING_FOR_REJOIN_META) or {}).items()
@@ -821,6 +844,16 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "If no device of that account changed its key, the server may be lying: "
                 "'sezam pull --drop-held' drops them (they never came in); this device's unsent "
                 "work stays and goes out with the next push.",
+            ))
+        missing = not_served(db)
+        if missing:
+            states.append(PendingState(
+                "not_in_servers_full_list",
+                f"{len(missing)} object(s) this device holds were not in the server's full list "
+                "(after it said it dropped old history); they stay here.",
+                "Deleted on another device meanwhile: delete them here too. If not, the server "
+                "may have lost or withheld them: 'sezam export' keeps a copy.",
+                None,
             ))
         waiting = envelopes_waiting_for_rejoin(db)
         if waiting:

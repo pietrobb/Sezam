@@ -498,12 +498,21 @@ MUTANTS = (
         ("tests/test_r11_phone_gc_410.py",),
         "R11-P0-4: a 410 from tombstone GC sets the phone's unsent work aside",
     ),
+    # R12-N1: what a list from 0 leaves out is kept and named, never deleted.
     Mutant(
-        "RG10", "revert", "mobile/lib/services/sync_service.dart",
-        "        drop: collected,\n",
-        "",
-        ("tests/test_r11_phone_gc_410.py",),
-        "R11-P0-4: after a 410 the phone keeps what was deleted while it was away",
+        "N1a", "revert", "src/sezam/vault/sync_orphans.py",
+        "            pending_states.note_not_served(self._db, missing)\n",
+        '            [self._db.execute(f"DELETE FROM {t} WHERE id = ?", (i,)) for t in ("entries", "nodes") for i in missing]\n',
+        ("tests/test_r12_n1_from_zero_omits.py",
+         "tests/test_sync_state_machine.py::test_sync_state_machine_from_zero_list_leaves_out_held_objects"),
+        "R12-N1: an unsigned list from 0 that leaves out held objects deletes them on the desktop",
+    ),
+    Mutant(
+        "N1b", "revert", "mobile/lib/services/sync_service.dart",
+        "        ? notServedRows(await _db.getAllObjects(), servedIds)\n",
+        "        ? const <String>{}\n",
+        ("tests/test_r12_n1_phone_from_zero_omits.py", "tests/test_r11_phone_gc_410.py"),
+        "R12-N1: the phone does not name what a list from 0 left out",
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",

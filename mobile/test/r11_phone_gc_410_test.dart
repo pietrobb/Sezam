@@ -63,6 +63,14 @@ void main() {
         );
         expect(await sync.getDirtyObjectCount(), 0);
         await vault.reloadData();
+        expect(vault.allEntries.map((e) => e.name), contains('gone'));
+        // R12-N1: the unsigned list from 0 proves no delete; 'gone' stays and
+        // is named, and goes once deleted here.
+        final gone = vault.allEntries.firstWhere((e) => e.name == 'gone');
+        expect(result.pull.notServed, [gone.id]);
+        await vault.deleteEntry(gone.id);
+        expect((await sync.sync()).push.errors, isEmpty);
+        await vault.reloadData();
         final names = vault.allEntries.map((e) => e.name).toSet();
         expect(names, containsAll(['db01', 'later', 'offline']));
         expect(names, isNot(contains('gone')));

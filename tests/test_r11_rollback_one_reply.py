@@ -160,7 +160,9 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
     """A device away longer than tombstones are kept got a 410, and the only
     way on was a full resync that set its unsent work aside, though the
     server never went back. The pull takes the server's state now, keeps the
-    queue and sends it; what was deleted meanwhile goes."""
+    queue and sends it. What was deleted meanwhile stays and is named (R12-N1:
+    the unsigned list from 0 proves no delete); deleted here too, it goes."""
+    from sezam.vault import pending_states
     from tests.test_full_resync_unsent_r5v6 import _assert_all_there
     from tests.test_integration_client_server import _gc_tombstones
 
@@ -191,6 +193,10 @@ def test_a_410_from_tombstone_gc_keeps_the_unsent_work_and_sends_it(server, tmp_
     assert laptop.db.get_meta(SERVER_ROLLBACK_META) is None
     assert client.push()["accepted"]
     _assert_all_there(laptop)
+    assert pending_states.not_served(laptop.db) == [gone]
+    laptop.delete_entry(gone)
+    assert client.push()["conflicts"] == []
+    assert pending_states.not_served(laptop.db) == []
     assert "gone" not in {e["name"] for n in laptop.list_nodes() for e in laptop.list_entries(n["id"])}
     laptop.lock()
     tablet = _vault(tmp_path / "tablet", "admin")

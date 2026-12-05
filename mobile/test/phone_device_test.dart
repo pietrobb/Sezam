@@ -69,6 +69,10 @@ void main() {
                 c['object_id'],
             ],
             'session': sync.isAuthenticated,
+            // R12-N1: kept, though a list from 0 left them out.
+            'not_served': jsonDecode(
+              await DatabaseService().getSetting(notServedSetting) ?? '[]',
+            ),
           };
         }
 
@@ -137,6 +141,9 @@ void main() {
               return null;
             case 'delete_entry':
               await vault.deleteEntry(cmd['id'] as String);
+              return null;
+            case 'delete_folder':
+              await vault.deleteNode(cmd['id'] as String);
               return null;
             // Like the app (vault_screen.dart): no session, no sync.
             case 'pull' || 'push' || 'sync' || 'full_resync'

@@ -8,48 +8,32 @@ from __future__ import annotations
 
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import outbox
+from . import outbox, pending_states
 from .sync_common import DETACHED_DEKS_META, REATTACHED_META, logger
 
 
 class OrphansMixin:
     """SyncClient methods: orphaned keys and objects after a pull."""
 
-    def _drop_collected(self, served: set) -> None:
-        """After a 410, the folders and items the server held once and no
-        longer serves: deleted, their tombstones collected. One with a queued
-        write stays and goes (as an ordinary pull keeps it); so does a folder
-        that still holds something."""
-        def collected(table: str, extra: str = "") -> list[str]:
-            return [
-                row["id"] for row in self._db.fetchall(
-                    f"SELECT t.id FROM {table} t JOIN object_server_seq s ON s.object_id = t.id "
-                    f"WHERE {outbox.not_queued('t')}{extra}"
-                )
-                if row["id"] not in served
-            ]
-
-        def drop(table: str, ids: list[str]) -> None:
-            for obj_id in ids:
-                if table == "entries":
-                    self._db.execute("DELETE FROM entry_history WHERE entry_id = ?", (obj_id,))
-                self._db.execute(f"DELETE FROM {table} WHERE id = ?", (obj_id,))
-                self._db.execute("DELETE FROM object_server_seq WHERE object_id = ?", (obj_id,))
-                self._db.execute("DELETE FROM object_server_time WHERE object_id = ?", (obj_id,))
-
-        gone = collected("entries")
-        drop("entries", gone)
-        if gone:
-            logger.info("Dropped %d item(s) deleted while this device was away", len(gone))
-        # A folder goes once nothing is left in it: after its items, then its
-        # emptied subfolders (R11-P0-6: the folders were asked for before
-        # their items went and stayed).
-        while nodes := collected(
-            "nodes",
-            " AND NOT EXISTS (SELECT 1 FROM nodes c WHERE c.parent_id = t.id)"
-            " AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.node_id = t.id)",
-        ):
-            drop("nodes", nodes)
+    def _mark_not_served(self, served: set) -> None:
+        """After a 410, the folders and items the server held once and left
+        out of its list from 0. R12-N1 (review 12 of d70aba5): that list is
+        unsigned and proves no delete (a server left items out and the device
+        deleted them, history and folders too). They stay as they are and
+        'sezam status' names them; deleted on another device meanwhile, the
+        user deletes them here."""
+        missing = {
+            row["id"] for table in ("entries", "nodes") for row in self._db.fetchall(
+                f"SELECT t.id FROM {table} t JOIN object_server_seq s ON s.object_id = t.id "
+                f"WHERE t.is_deleted = 0 AND {outbox.not_queued('t')}"
+            )
+            if row["id"] not in served
+        }
+        if missing:
+            pending_states.note_not_served(self._db, missing)
+            logger.warning(
+                "The server's list from 0 left out %d object(s) this device holds; kept "
+                "('sezam status')", len(missing))
 
     def _detach_orphan_deks(self) -> None:
         """Unbind DEKs whose folder no longer exists locally.

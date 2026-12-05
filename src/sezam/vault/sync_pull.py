@@ -180,8 +180,8 @@ class PullMixin:
         # tombstones past this checkpoint (the device was away longer than they
         # are kept), not that it went back. The core's gate answers from_zero:
         # the pull asks from 0, gated as any other; the queue stays and is
-        # sent, and what the server no longer serves of what it held goes
-        # (_drop_collected).
+        # sent; what that unsigned list leaves out of what it held stays and is
+        # named (R12-N1, _mark_not_served).
         since = last_seq
 
         def fetch() -> dict:
@@ -313,8 +313,9 @@ class PullMixin:
             self._bind_pulled_deks()
             self._resolve_entry_deks()
             self._adopt_server_root()
+            pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})
             if since == 0 and last_seq:
-                self._drop_collected({obj.get("id") for obj in resp.get("objects", [])})
+                self._mark_not_served({obj.get("id") for obj in resp.get("objects", [])})
                 if pending_states.rekey_batch(self._db).get("identity_rotation"):
                     # SM57, as the full resync it replaces: an unsent identity
                     # rotation re-seals the envelopes the server holds now.

@@ -127,40 +127,23 @@ void validateAuditDag(Iterable<CanonicalAuditRecord> records) {
 bool isServerConfirmedRow(Map<String, dynamic> row) =>
     !(row['queued'] == 1 && row['commit_seq'] == null);
 
-/// R11-P0-4: after a 410, the folders and items the server held once and no
-/// longer [served]: deleted, their tombstones collected. One with a queued
-/// write stays and goes (as an ordinary pull keeps it); so does a folder that
-/// still holds something. As the desktop's _drop_collected.
-Set<String> collectedRows(List<Map<String, dynamic>> rows, Set<String> served) {
-  final gone = <String>{
-    for (final row in rows)
-      if (row['object_type'] == 'entry' &&
-          row['queued'] != 1 &&
-          row['commit_seq'] != null &&
-          !served.contains(row['id']))
-        row['id'] as String,
-  };
-  while (true) {
-    final holding = <Object?>{
-      for (final row in rows)
-        if (!gone.contains(row['id']) &&
-            (row['object_type'] == 'node' || row['object_type'] == 'entry'))
-          row['parent_ref'],
-    };
-    final nodes = [
-      for (final row in rows)
-        if (row['object_type'] == 'node' &&
-            row['queued'] != 1 &&
-            row['commit_seq'] != null &&
-            !served.contains(row['id']) &&
-            !gone.contains(row['id']) &&
-            !holding.contains(row['id']))
-          row['id'] as String,
-    ];
-    if (nodes.isEmpty) return gone;
-    gone.addAll(nodes);
-  }
-}
+/// After a 410, the folders and items the server held once and left out of
+/// its list from 0 ([served]). R12-N1 (review 12 of d70aba5): that list is
+/// unsigned and proves no delete (a server left items out and the phone
+/// deleted them, folders too). They stay and are named
+/// ([notServedWarning]). As the desktop's _mark_not_served.
+Set<String> notServedRows(
+  List<Map<String, dynamic>> rows,
+  Set<String> served,
+) => {
+  for (final row in rows)
+    if ((row['object_type'] == 'entry' || row['object_type'] == 'node') &&
+        row['queued'] != 1 &&
+        row['is_deleted'] != 1 &&
+        row['commit_seq'] != null &&
+        !served.contains(row['id']))
+      row['id'] as String,
+};
 
 /// Local owner_id of a pulled object whose signature already verified. A DEK
 /// is wrapped under its owner's KEK, so its owner is the user whose signature
@@ -1481,7 +1464,6 @@ class SyncService {
   Future<String> _computeStateHash({
     List<Map<String, dynamic>> replacements = const [],
     bool replaceAll = false,
-    Set<String> dropped = const {},
   }) async {
     final objects = <String, Map<String, dynamic>>{};
     if (!replaceAll) {
@@ -1511,7 +1493,6 @@ class SyncService {
     for (final replacement in replacements) {
       objects[replacement['id'] as String] = replacement;
     }
-    dropped.forEach(objects.remove);
     return computeStateHash(objects.values, _crypto);
   }
 
@@ -2459,15 +2440,15 @@ class SyncService {
       stateReplacements.removeWhere((r) => stale.contains(r['id']));
     }
 
-    final collected = fromZero
-        ? collectedRows(await _db.getAllObjects(), {
-            for (final obj in pagedObjects) (obj as Map)['id'] as String,
-          })
+    final servedIds = {
+      for (final obj in pagedObjects) (obj as Map)['id'] as String,
+    };
+    final notServed = fromZero
+        ? notServedRows(await _db.getAllObjects(), servedIds)
         : const <String>{};
     final candidateStateHash = await _computeStateHash(
       replacements: stateReplacements,
       replaceAll: fullResync,
-      dropped: collected,
     );
     if (checkpoint != null && !fullResync) {
       if (checkpoint['state_v'] != stateHashVersion) {
@@ -2589,7 +2570,6 @@ class SyncService {
     } else {
       conflictRows = await _db.applyPullAndCommitCheckpoint(
         objects: rowsToApply,
-        drop: collected,
         seq: cursor,
         checkpointKey: _checkpointKey(),
         encryptedCheckpoint: encryptedCheckpoint,
@@ -2620,6 +2600,10 @@ class SyncService {
     if (adoptKeyEpoch) {
       await _db.setSetting('key_epoch', serverKeyEpoch.toString());
     }
+    final stillNotServed = await _noteNotServed(notServed, servedIds);
+    if (stillNotServed.isNotEmpty) {
+      debugPrint(notServedWarning(stillNotServed.length));
+    }
     // A folder deleted elsewhere that holds work this phone has not sent
     // comes back (the server refuses the work below a deleted folder).
     // Review c78fd19 (medium): the pull is committed by now; a revive that
@@ -2644,7 +2628,34 @@ class SyncService {
         for (final MapEntry(key: id, value: obj) in heldForRetiredKey.entries)
           id: (obj['signature_user_id'] ?? obj['owner_id'] ?? '') as String,
       },
+      notServed: stillNotServed,
     );
+  }
+
+  /// R12-N1: remembers what a list from 0 left out ([added]) until the
+  /// server names it again ([served]) or it is deleted here; returns what is
+  /// still held so.
+  Future<List<String>> _noteNotServed(
+    Set<String> added,
+    Set<String> served,
+  ) async {
+    final before =
+        (jsonDecode(await _db.getSetting(notServedSetting) ?? '[]') as List)
+            .cast<String>();
+    final live = {
+      for (final row in await _db.getAllObjects())
+        if (row['is_deleted'] != 1) row['id'] as String,
+    };
+    final now = ({
+      ...before,
+      ...added,
+    }..removeAll(served)).where(live.contains).toList()..sort();
+    if (now.isEmpty) {
+      if (before.isNotEmpty) await _db.deleteSetting(notServedSetting);
+    } else {
+      await _db.setSetting(notServedSetting, jsonEncode(now));
+    }
+    return now;
   }
 
   /// obj, signer: whether the signature verifies under a signing key the
@@ -3460,6 +3471,16 @@ String retiredKeyHeldWarning(Map<String, String> held) =>
     'pull came in. If no device of that account changed its key, the server '
     'may be lying: the changes stay out.';
 
+/// R12-N1: folders and items a list from 0 (after a 410) left out; kept.
+const notServedSetting = 'not_in_servers_full_list';
+
+/// R12-N1: told to the user as on the desktop ('sezam status').
+String notServedWarning(int count) =>
+    '$count object(s) this phone holds were not in the server\'s full list '
+    '(after it said it dropped old history); they stay here. Deleted on '
+    'another device meanwhile: delete them here too. If not, the server may '
+    'have lost or withheld them.';
+
 class PullResult {
   final int newObjects;
   final int maxCommitSeq;
@@ -3472,12 +3493,16 @@ class PullResult {
   /// #517: held back, signed by a key the log retired (id → signer).
   final Map<String, String> heldForRetiredKey;
 
+  /// R12-N1: kept, though the server's list from 0 left them out.
+  final List<String> notServed;
+
   const PullResult({
     required this.newObjects,
     required this.maxCommitSeq,
     required this.conflicts,
     this.equivocations = const [],
     this.heldForRetiredKey = const {},
+    this.notServed = const [],
   });
 }
 

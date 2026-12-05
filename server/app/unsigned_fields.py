@@ -177,8 +177,10 @@ FIELDS: dict[str, Field] = {
     # taken only when it is the base copy of the move and its signature holds.
     "PushObjectResult.stored_object": _signed(*_OBJECT_SIG, "vault.move_back:signed_server_parent"),
     "PullResponse.objects": Field(
-        HINT, "each object is checked on its own; which ones come and in what order is the server's",
-        (), ("server_withholds", "server_lies:replay", "server_lies:dek_order")),
+        HINT, "each object is checked on its own; which ones come and in what order is the server's; "
+        "one left out of a list from 0 is never deleted (R12-N1: kept and named)",
+        (), ("server_withholds", "server_lies:replay", "server_lies:dek_order",
+             "zeroed_list_after_a_410_leaves_out_held_objects")),
     "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused", (), ("server_withholds",)),
     "PullResponse.key_epoch": Field(
         HINT, "a higher epoch makes the client ask for the account password; its keys stay",
