@@ -20,7 +20,7 @@ import json
 import subprocess
 
 from tests.node_support import node_cmd
-from tests.test_web_personal_migration import APP_JS, HARNESS, VENDOR, pytestmark  # noqa: F401
+from tests.web_app_harness import APP_JS, HARNESS, VENDOR, pytestmark  # noqa: F401
 
 ME = "01ME000000000000000000000A"
 MEMBER = "01MB000000000000000000000A"

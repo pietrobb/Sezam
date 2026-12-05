@@ -60,3 +60,18 @@ def test_without_a_log_another_accounts_write_is_refused_not_kept_for_later():
     assert "no_log" not in verdict
     assert "team log" in verdict["refusals"][_folder(OTHER)["id"]]
     assert not hasattr(sync_writers, "NO_LOG_WRITES_META")
+
+
+def test_the_web_pull_reseals_nothing_an_older_web_build_made():
+    """Older web builds sealed what was below a personal folder with the
+    account root key; every web pull re-sealed such objects under the
+    personal key (migrateLegacyPersonalDescendants). Today's web seals a
+    personal branch with its personal key when it makes it
+    (test_web_personal_branch), so the repair only re-wrote objects on a
+    server's word about their keys."""
+    from tests.test_review_web import APP
+    from server.app.unsigned_fields import CLIENT_FIELDS
+
+    assert "migrateLegacyPersonalDescendants" not in APP
+    assert not any("migrateLegacyPersonalDescendants" in field.why + "".join(field.checks)
+                   for field in CLIENT_FIELDS["web"].values())

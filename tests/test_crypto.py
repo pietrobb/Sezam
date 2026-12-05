@@ -3504,9 +3504,6 @@ class TestWebPersonalDekInheritance:
             name + src.split(name, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
             for name in ("function webBase(", "function webBaseNow(")
         )
-        migrator = "async function migrateLegacyPersonalDescendants" + src.split(
-            "async function migrateLegacyPersonalDescendants", 1
-        )[1].split("/**\n * Perform TOFU", 1)[0]
         script = f"""
 const assert = require('assert');
 let state = {{
@@ -3534,7 +3531,6 @@ state.acceptedBases = {{}};
 {resolver}
 {deleter}
 {bases}
-{migrator}
 assert.strictEqual(resolveInheritedPersonalDekId('grandchild'), 'PERSONAL_DEK');
 assert.strictEqual(resolveInheritedPersonalDekId('shared'), undefined);
 let usedDekId = null;
@@ -3560,8 +3556,6 @@ const hexToBytes = () => new Uint8Array(32);
 const signSyncObject = () => new Uint8Array(64);
 const bytesToHex = () => '00'.repeat(64);
 const pushEncryptedVaultObject = async (obj) => {{ pushedObject = obj; }};
-const migratedObjects = [];
-const pushVaultObjectLocked = async (obj) => {{ migratedObjects.push(obj); }};
 const closeDeleteModal = () => {{}};
 const logFieldAccess = () => {{}};
 const pullAndBuildTree = async () => {{}};
@@ -3569,10 +3563,6 @@ const pullAndBuildTree = async () => {{}};
   await handleDeleteConfirm();
   assert.strictEqual(usedDekId, 'PERSONAL_DEK');
   assert.strictEqual(pushedObject.is_deleted, 1);
-  assert.strictEqual(await migrateLegacyPersonalDescendants(), true);
-  assert.deepStrictEqual(migratedObjects.map((obj) => obj.id), ['child', 'grandchild', 'secret']);
-  assert.ok(migratedObjects.every((obj) => obj.dekId === 'PERSONAL_DEK'));
-  assert.ok(migratedObjects.every((obj) => obj.write_policy === 'owner_only'));
   state.nodes.child.parent_ref = 'grandchild';
   assert.throws(() => resolveInheritedPersonalDekId('grandchild'), /cycle/);
 }})().catch((error) => {{ console.error(error); process.exit(1); }});

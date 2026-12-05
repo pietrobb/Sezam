@@ -120,22 +120,6 @@ def test_own_unreadable_ancestor_still_fails_closed():
     assert _run(_function("resolveInheritedPersonalDekId"), script, unknown) == "Parent folder is unavailable."
 
 
-def test_member_login_migration_passes_a_shared_folder():
-    source = _function("resolveInheritedPersonalDekId") + "\n" + _function("migrateLegacyPersonalDescendants")
-    state = _nodes(ADMIN)
-    state["rootDekId"] = None
-    state["allNodes"] = list(state["nodes"].values())
-    state["allEntries"] = [
-        {"id": "MYENTRY", "parent_ref": "TEAM", "owner_id": ME, "signer": ME, "dekId": "TEAMDEK"},
-    ]
-    script = """(async () => {
-      let pushed = 0;
-      pushVaultObjectLocked = async () => { pushed++; };
-      return { migrated: await migrateLegacyPersonalDescendants(), pushed };
-    })()"""
-    assert _run(source, script, state) == {"migrated": False, "pushed": 0}
-
-
 def test_pull_keeps_the_signer_of_an_unreadable_node():
     pull = _function("pullAndBuildTreeLocked")
     line = next(x for x in pull.splitlines() if "_undecryptable: true, parent_ref" in x

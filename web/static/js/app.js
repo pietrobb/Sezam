@@ -3847,14 +3847,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     await performTOFUChecks();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
 
-    // Repair descendants created by older web builds that encrypted only the
-    // personal root itself. Each accepted object is versioned independently;
-    // an interrupted migration safely resumes on the next pull.
-    if (await migrateLegacyPersonalDescendants()) {
-        await pullAndBuildTreeLocked(session);
-        return;
-    }
-    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (await resealOwnWritesUnderSuccessors()) {
         await pullAndBuildTreeLocked(session);
         return;
@@ -4033,52 +4025,6 @@ async function sealToRotatedMembers(_sodium, session) {
         await idbKeysRequest('readwrite', store => store.put({ id: markerId, seq: team.headSeq }));
     }
     return objects.length > 0;
-}
-
-async function migrateLegacyPersonalDescendants() {
-    let migrated = false;
-    // Only the DEKs the old web build wrongly used below a personal root are
-    // repaired. A tier-2 / share / personal / audit DEK is there on purpose.
-    const keptScopes = new Set(['tier2', 'personal', 'share', 'audit']);
-    const legacyDek = (dekId) => {
-        const dekObj = (state.syncObjects || {})[dekId];
-        return !(dekObj && keptScopes.has(dekObj.scope));
-    };
-
-    const repair = async (obj, objectType) => {
-        // INV-3: only what this account signed, never what owner_id names.
-        if (obj._undecryptable || obj.signer !== state.userId) return;
-        let inheritedDekId;
-        try {
-            inheritedDekId = resolveInheritedPersonalDekId(obj.parent_ref);
-        } catch {
-            // Stateful test SM68: its folder was deleted elsewhere (or is
-            // unreadable). Nothing to repair; throwing here stopped every pull.
-            return;
-        }
-        const currentDekId = obj.dekId || state.rootDekId;
-        if (!inheritedDekId || currentDekId === inheritedDekId || !legacyDek(currentDekId)) return;
-
-        await pushVaultObjectLocked({
-            id: obj.id,
-            object_type: objectType,
-            payloadData: storedPayload(obj),
-            parent_ref: obj.parent_ref,
-            version: (obj.version || 1) + 1,
-            dekId: inheritedDekId,
-            write_policy: obj.write_policy || 'owner_only',
-        });
-        migrated = true;
-    };
-
-    for (const node of state.allNodes) {
-        if (!node.personal) await repair(node, 'node');
-    }
-    for (const entry of state.allEntries) {
-        if (Number(entry.tier) !== 2) await repair(entry, 'entry');
-    }
-
-    return migrated;
 }
 
 // Keys the web adds to a decrypted object; never part of its encrypted payload.

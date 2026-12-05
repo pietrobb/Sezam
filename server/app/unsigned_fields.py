@@ -466,16 +466,15 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PullObject.owner_id": Field(
             HINT, "who wrote a copy is its verified signer (pullAndBuildTreeLocked's verifiedSigner: the "
             "signature checked at pull, "
-            "or this account for a queued change), which resolveInheritedPersonalDekId and "
-            "migrateLegacyPersonalDescendants ask (a personal object is signed by its author only, TL7); "
+            "or this account for a queued change), which resolveInheritedPersonalDekId asks "
+            "(a personal object is signed by its author only, TL7); "
             "owner_id is left to canEditObject's edit UI, every receiver checks the write by signature "
             "(unauthorizedWrites). As the signer fallback it is checked like signature_user_id",
-            ("pullAndBuildTreeLocked", "resolveInheritedPersonalDekId", "migrateLegacyPersonalDescendants")),
+            ("pullAndBuildTreeLocked", "resolveInheritedPersonalDekId")),
         "PullObject.scope": Field(
-            HINT, "a label: it picks which items below this account's personal root move to its personal "
-            "key (migrateLegacyPersonalDescendants), the root key among the ones this KEK opened, and an "
-            "order; every choice is a key this account holds",
-            ("migrateLegacyPersonalDescendants",)),
+            HINT, "a label: it picks the root key among the ones this KEK opened (selectRootDekId) and "
+            "orders a folder's own keys (nearestFolderDekId); every choice is a key this account holds",
+            ("selectRootDekId", "nearestFolderDekId")),
         "PullResponse.gc_floor_seq": Field(
             HINT, "into the shared core as on the desktop (against_held, next_cursor); it picks only which "
             "held copy a pull keeps and where the next pull resumes; nothing is sent again (RC1 rule b), "

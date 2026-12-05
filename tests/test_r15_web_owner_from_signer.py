@@ -4,9 +4,8 @@ the server's unsigned PullObject.owner_id.
 resolveInheritedPersonalDekId walked past an unreadable folder whose
 owner_id named another account, so a server that renamed the owner of this
 account's own unreadable folder had a new item sealed outside the personal
-tree. migrateLegacyPersonalDescendants re-sealed what owner_id gave to this
-account and skipped what it gave to another. A personal object is signed by
-its author only (TL7): the verified signer decides both.
+tree. A personal object is signed by its author only (TL7): the verified
+signer decides.
 """
 
 from __future__ import annotations
@@ -47,30 +46,6 @@ def test_own_unreadable_folder_the_server_gives_to_another_fails_closed():
 def test_another_accounts_unreadable_folder_the_server_gives_to_me_is_walked_past():
     source = _function("resolveInheritedPersonalDekId")
     assert _run_source(source, RESOLVE, _state(root_owner=ME, root_signer=ADMIN)) == "none"
-
-
-def _migrate(entry_owner: str, entry_signer: str) -> int:
-    source = _function("resolveInheritedPersonalDekId") + "\n" + _function("migrateLegacyPersonalDescendants")
-    state = _state(root_owner=ADMIN, root_signer=ADMIN)
-    state["allNodes"] = list(state["nodes"].values())
-    state["allEntries"] = [{"id": "E", "parent_ref": "MINE", "dekId": "ROOT_DEK", "version": 1,
-                            "owner_id": entry_owner, "signer": entry_signer}]
-    script = """(async () => {
-      let pushed = 0;
-      storedPayload = () => ({});
-      pushVaultObjectLocked = async () => { pushed++; };
-      await migrateLegacyPersonalDescendants();
-      return pushed;
-    })()"""
-    return _run_source(source, script, state)
-
-
-def test_migration_repairs_what_this_account_signed_whatever_owner_id_says():
-    assert _migrate(entry_owner=ADMIN, entry_signer=ME) == 1
-
-
-def test_migration_never_reseals_what_another_signed_though_owner_id_names_me():
-    assert _migrate(entry_owner=ME, entry_signer=ADMIN) == 0
 
 
 def test_every_decrypted_copy_carries_its_verified_signer():
