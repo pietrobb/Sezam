@@ -8540,7 +8540,10 @@ async function publishWebTeamAnchorLocked(password, newPassword, session, _sodiu
         for (const obj of deks) {
             state.syncObjects[obj.id] = { ...state.syncObjects[obj.id], version: obj.version, payload: obj.payload };
         }
+        // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
+        const oldKek = state.kek;
         state.kek = newKek.slice();
+        _sodium.memzero(oldKek);
         state.kdf = { argon2_salt: journal.argon2_salt, argon2_params: argon2Params };
         state.keypair.confirmedGenesis = genesis;
         state.keypair.preAnchor = preAnchor;
@@ -11505,6 +11508,7 @@ async function handleOrgRecovery(threshold, totalShares) {
     spinnerEl.classList.remove('hidden');
     document.getElementById('org-recovery-submit-btn').disabled = true;
 
+    let opened = false;
     try {
         const _sodium = await ensureSodium();
 
@@ -11750,6 +11754,7 @@ async function handleOrgRecovery(threshold, totalShares) {
         const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
         await renderUserInfoWithFingerprint(keypairResp.username);
         showScreen('vault-screen');
+        opened = true;
 
         alert(t('recovery.success'));
         if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
@@ -11762,6 +11767,9 @@ async function handleOrgRecovery(threshold, totalShares) {
             endSessionForKeyEpochChange();
             return;
         }
+        // Review 11 part 5.6 (W6): signed in with the recovered keypair and
+        // KEK, the page stays on the login screen; wipe them and the token.
+        if (!opened) resetSession();
         errorEl.textContent = t('recovery.failed', { error: err.message || t('common.unknown_error') });
         errorEl.classList.remove('hidden');
     }
