@@ -1,6 +1,6 @@
-// tests/vectors/password_forms.json: the master password stays with the
-// phone (docs/CORE_UNIFICATION.md U6j), so its copy is checked against the
-// desktop's forms here.
+// tests/vectors/password_forms.json: the phone's password forms are the
+// core's (review 11 part 5.6), checked here on the shared vectors, Unicode 16
+// compositions included.
 
 import 'dart:convert';
 import 'dart:io';

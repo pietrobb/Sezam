@@ -33,7 +33,7 @@ from server.app.models import schemas
 from server.app.routers import ai_policy as server_ai
 from server.app.routers import recovery as server_recovery
 from sezam import teamlog, usernames
-from sezam.crypto import padding
+from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
 from sezam.vault import key_rotation, reseed, sync_common, sync_core, sync_vouchers, team_log_state
 from tests.node_support import requires_node
@@ -62,6 +62,7 @@ PADDING = _vectors("padding.json")
 TRUST = _vectors("team_log_trust.json")
 SERVER = _vectors("server_rules.json")
 FOLDER_KEY = _vectors("folder_key.json")
+PASSWORDS = _vectors("password_forms.json")
 # Every head a server serves in tests/vectors/team_log_mismatch.json, as the
 # pull (team_log_head) and the team log endpoint (head) reply with it.
 HEAD_REPLIES = list({
@@ -264,6 +265,12 @@ CORE_UNIFICATION = [
         desktop=lambda a: usernames.normalize_username(a["value"]),
         server=lambda a: schemas.normalize_username(a["value"]),
         web=Page("normalizeUsername(c.value)", ("normalizeUsername",)), phone=True),
+    Row("password_forms", [{"password": c["password"]} for c in PASSWORDS["cases"]],
+        desktop=lambda a: {"canonical": kdf.canonical_password(a["password"]),
+                           "forms": kdf.password_forms(a["password"])},
+        web=Page("({ canonical: canonicalPassword(c.password), forms: passwordForms(c.password) })",
+                 ("canonicalPassword", "passwordForms")),
+        phone=True),
     Row("padded_size", [{"n": n} for n, _ in PADDING["padded_size"]],
         desktop=lambda a: padding.padded_size(a["n"]),
         web=Page("paddedSize(c.n)", ("paddedSize",)), phone=True),

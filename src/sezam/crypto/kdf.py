@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import time
-import unicodedata
 from dataclasses import dataclass
 
 import argon2
@@ -111,10 +110,12 @@ def canonical_password(password: str) -> str:
 
     The same visible password can arrive as different code points (an
     accented letter precomposed or as letter + combining mark, depending on
-    keyboard, OS or paste). Desktop, web and mobile all derive from NFC so
-    the password opens the account on every client.
+    keyboard, OS or paste). The core's password_forms computes it with one
+    table set (review 11 part 5.6: Python's own unicodedata is Unicode 14)
+    for desktop, web and mobile, so the password opens the account on every
+    client.
     """
-    return unicodedata.normalize("NFC", password)
+    return _password_forms(password)["canonical"]
 
 
 def password_forms(password: str) -> list[str]:
@@ -125,11 +126,13 @@ def password_forms(password: str) -> list[str]:
     Verification therefore falls back to the typed and the NFD form when
     they differ from NFC. New passwords use canonical_password only.
     """
-    forms: list[str] = []
-    for form in (canonical_password(password), password, unicodedata.normalize("NFD", password)):
-        if form not in forms:
-            forms.append(form)
-    return forms
+    return _password_forms(password)["forms"]
+
+
+def _password_forms(password: str) -> dict:
+    from ..vault import sync_core
+
+    return sync_core.call("password_forms", password=password)
 
 
 def derive_kek(

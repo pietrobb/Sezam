@@ -5478,25 +5478,23 @@ function accountKdfParams(meta) {
 
 // The KDF input of a master password is its Unicode NFC form on every client
 // (lockout review M8): the same visible password may be typed or pasted
-// precomposed or decomposed.
+// precomposed or decomposed. The core computes it with one table set (review
+// 11 part 5.6: each browser's own ICU has its own Unicode version).
 function canonicalPassword(password) {
-    return password.normalize('NFC');
+    return globalThis.SezamSyncCore.call('password_forms', { password }).canonical;
 }
 
 // KDF inputs to try for an EXISTING password, canonical first. An account
 // created before normalization derived from the password exactly as typed,
 // possibly decomposed. New passwords use canonicalPassword only.
 function passwordForms(password) {
-    const forms = [];
-    for (const form of [canonicalPassword(password), password, password.normalize('NFD')]) {
-        if (!forms.includes(form)) forms.push(form);
-    }
-    return forms;
+    return globalThis.SezamSyncCore.call('password_forms', { password }).forms;
 }
 
 // options.exact: derive from `password` as given (one of passwordForms).
 async function deriveKEK(password, salt, serverParams = null, options = null) {
-    if (!options?.exact) password = password.normalize('NFC');
+    await globalThis.SezamSyncCore.ready;  // canonicalPassword is the core's
+    if (!options?.exact) password = canonicalPassword(password);
     const normalized = normalizeKdfParams(serverParams);
     const time = normalized.time_cost, mem = normalized.memory_cost;
     const parallelism = normalized.parallelism;

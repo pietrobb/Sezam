@@ -285,14 +285,25 @@ prípadov, 160 kontrol, 10 odmietnutí, z desktopu pred zmenou) v
 `core/tests/rekey_archive_vectors.rs` a `tests/test_rekey_archive_vectors.py`
 (desktop, web).
 
-`password_forms` a Shamir GF(256) (U6j): výnimka z riadku E podľa pravidla 3 —
-`password_forms`/`canonical_password` berú hlavné heslo a Shamir pracuje s
-podielmi obnovovacieho kľúča, preto zostávajú na platformách a jadro ich
-nemá. Kópie drží rovnaké zdieľaný súbor vektorov, ktorý musí prejsť každá
-strana: `tests/vectors/password_forms.json` (20 hesiel: NFC/NFD, singletony
-Å/Ω, Hangul, výnimky kompozície, NBSP a ligatúra bez NFKC, mimo BMP) v
-`tests/test_password_forms_shamir_vectors.py` (desktop, web) a
-`mobile/test/password_forms_vectors_test.dart` (mobil);
+`password_forms` (review 11 časť 5.6, R11-P2-6d): operácia jadra
+`password_forms` (`core/src/kdf.rs`) vráti NFC formu hesla (`canonical`) a
+formy na skúšanie (NFC, ako napísané, NFD bez opakovaní) podľa tabuliek
+Unicode 16 a novších. Každá platforma mala vlastné tabuľky (Python 3.11
+Unicode 14, `unorm_dart`, ICU prehliadača), takže heslo s novšími znakmi
+(Kirat Rai, Tulu-Tigalari, Gurung Khema, Todhri) dalo na rôznych klientoch
+iný vstup KDF. Desktop `kdf.canonical_password`/`password_forms`, web
+`canonicalPassword`/`passwordForms` a mobil `password_forms.dart` jadro volajú;
+balík `unorm_dart` je preč. Heslo jadro len normalizuje, Argon2 zostáva na
+platforme. Vektory `tests/vectors/password_forms.json` (26 hesiel: NFC/NFD,
+singletony Å/Ω, Hangul, výnimky kompozície, NBSP a ligatúra bez NFKC, mimo
+BMP, kompozície Unicode 16) čítajú `core/tests/kdf_vectors.rs`,
+`tests/test_password_forms_shamir_vectors.py` (desktop, web),
+`mobile/test/password_forms_vectors_test.dart` a riadok `password_forms` v
+`tests/test_core_differential.py`.
+
+Shamir GF(256) (U6j): výnimka z riadku E podľa pravidla 3 — pracuje s
+podielmi obnovovacieho kľúča, preto zostáva na platformách a jadro ho nemá.
+Kópie drží rovnaké zdieľaný súbor vektorov, ktorý musí prejsť každá strana:
 `tests/vectors/shamir.json` (7 rozdelení s danými koeficientmi, 28 zložení,
 5 + 7 odmietnutí) na desktope a webe (mobil org recovery nemá). Zjednotené:
 webové `shamirSplit`/`shamirReconstruct` neodmietali zlé parametre ani
@@ -429,7 +440,7 @@ pomocníci obalov `call`/`ask`/`answer`, serverové `_core_message`, modul
 (desktop, server, web `app.js` a `teamlog.js`, mobil). Výnimka s menom, no inou
 vecou: `sync_rekey.py` `current_key` (reťaz archívov odobratia tohto
 zariadenia, nie `current_key` team logu). Pravidlá na platformách (U6j) stráži
-tým, že `password_forms.json` a `shamir.json` existujú a testy strán ich čítajú.
+tým, že `shamir.json` existuje a testy strán ho čítajú.
 
 Inventár kontextov `sezam-*` mimo `core/` (git grep v `src`, `server/app`,
 `web/static/js`, `mobile/lib`, po U6i): všetky podpisované a hashované formáty

@@ -356,13 +356,10 @@ def test_a_copy_inserted_on_each_side_fails():
         assert len(after) == len(before) + 1, (rel, after)
 
 
-# U6j: password_forms and Shamir stay on the platforms (rule 3); one vector
-# file holds the copies alike, and each side's test reads it.
+# U6j: Shamir stays on the platforms (rule 3); one vector file holds the
+# copies alike, and each side's test reads it. password_forms is the core's
+# (R11-P2-6d) and has its row in tests/test_core_differential.py.
 SHARED_VECTORS = {
-    "tests/vectors/password_forms.json": (
-        "tests/test_password_forms_shamir_vectors.py",
-        "mobile/test/password_forms_vectors_test.dart",
-    ),
     "tests/vectors/shamir.json": ("tests/test_password_forms_shamir_vectors.py",),
 }
 

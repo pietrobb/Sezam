@@ -3,10 +3,34 @@
 //! server's AccountKdfParams bounds, the desktop's server_account_kdf floor
 //! and _validate_sezam_key_kdf, the web's normalizeKdfParams clamp and
 //! validateSezamKeyKdf, and the phone's accountKdfParams and
-//! _validateSezamKeyMetadata ranges. The derivation stays with each
-//! platform's Argon2.
+//! _validateSezamKeyMetadata ranges. password_forms replaced their NFC
+//! (canonical_password / canonicalPassword) and NFD copies. The derivation
+//! stays with each platform's Argon2.
 
 use serde_json::{json, Map, Value};
+use unicode_normalization::UnicodeNormalization;
+
+/// The KDF inputs of a master password (lockout review M8, review 11 part
+/// 5.6): `canonical` is its NFC form, which new passwords derive from;
+/// `forms` are NFC, as typed and NFD without repeats, which an existing
+/// password is tried with (an account from before normalization derived
+/// from the password as typed). One table set, Unicode 16 or later: each
+/// platform's own (Python 3.11 has Unicode 14) left a password with newer
+/// characters opening on one client and not on another.
+pub fn password_forms(password: &str) -> (String, Vec<String>) {
+    let canonical: String = password.nfc().collect();
+    let mut forms: Vec<String> = Vec::new();
+    for form in [
+        canonical.clone(),
+        password.to_string(),
+        password.nfd().collect(),
+    ] {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    }
+    (canonical, forms)
+}
 
 /// time_cost, memory_cost (KiB), parallelism.
 #[derive(Clone, Copy)]
@@ -116,7 +140,10 @@ fn hash_len_ok(map: &Map<String, Value>) -> bool {
 }
 
 pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
-    if !matches!(op, "account_kdf_refusal" | "sezam_key_kdf_refusal") {
+    if !matches!(
+        op,
+        "account_kdf_refusal" | "sezam_key_kdf_refusal" | "password_forms"
+    ) {
         return None;
     }
     let out = (|| -> Result<Value, String> {
@@ -156,6 +183,15 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                     _ => Some("Invalid .sezam-key Argon2 parameters"),
                 };
                 json!(refusal)
+            }
+            "password_forms" => {
+                let map = fields(&input, &["password"])?;
+                let password = map
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .ok_or("password must be a string")?;
+                let (canonical, forms) = password_forms(password);
+                json!({"canonical": canonical, "forms": forms})
             }
             _ => unreachable!(),
         })

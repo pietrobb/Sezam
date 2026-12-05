@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sezam_mobile/services/ai_brake_service.dart';
 import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/crypto_service.dart';
+import 'package:sezam_mobile/services/password_forms.dart';
 import 'package:sezam_mobile/services/sync_core.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
 import 'package:sezam_mobile/services/team_log.dart';
@@ -69,6 +70,10 @@ final clients = <String, Object? Function(Map c)>{
   ),
   'normalize_username': (c) => normalizeUsername(c['value'] as String),
   'padded_size': (c) => paddedSize(c['n'] as int),
+  'password_forms': (c) => {
+    'canonical': canonicalPassword(c['password'] as String),
+    'forms': passwordForms(c['password'] as String),
+  },
   'team_log_founder_lineage': (c) {
     final got = teamFounderLineage(_local(c));
     return {

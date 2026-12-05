@@ -1,10 +1,11 @@
 """tests/vectors/password_forms.json and shamir.json on the desktop and the web.
 
-Both take secrets (the master password, recovery shares), so they stay with
-each platform instead of moving into the core (docs/CORE_UNIFICATION.md U6j,
-rule 3); these shared vectors keep the copies the same. The phone checks
-password_forms.json in mobile/test/password_forms_vectors_test.dart and has
-no org recovery."""
+The password forms are the core's (review 11 part 5.6: each platform's own
+Unicode tables differed); these vectors include Unicode 16 compositions.
+Shamir takes recovery shares, so it stays with each platform instead of
+moving into the core (docs/CORE_UNIFICATION.md U6j, rule 3); its shared
+vectors keep the copies the same. The phone checks password_forms.json in
+mobile/test/password_forms_vectors_test.dart and has no org recovery."""
 
 from __future__ import annotations
 

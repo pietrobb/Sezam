@@ -1,5 +1,7 @@
 //! tests/vectors/kdf.json in the core: which Argon2id params a client derives
-//! an account KEK or a .sezam-key backup with (docs/CORE_UNIFICATION.md U6).
+//! an account KEK or a .sezam-key backup with (docs/CORE_UNIFICATION.md U6),
+//! and tests/vectors/password_forms.json: what it derives from (review 11
+//! part 5.6).
 
 use serde_json::{json, Value};
 
@@ -52,4 +54,24 @@ fn sezam_key_params() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn password_forms() {
+    let path = format!(
+        "{}/../tests/vectors/password_forms.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cases = v["cases"].as_array().unwrap();
+    assert!(cases
+        .iter()
+        .any(|c| c["name"].as_str().unwrap().starts_with("unicode16_")));
+    for case in cases {
+        let out = call("password_forms", &json!({"password": case["password"]}));
+        let want = json!({"canonical": case["canonical"], "forms": case["forms"]});
+        assert_eq!(out["ok"], want, "{}", case["name"]);
+    }
+    let refused = call("password_forms", &json!({"password": "x", "exact": true}));
+    assert!(refused.get("error").is_some());
 }
