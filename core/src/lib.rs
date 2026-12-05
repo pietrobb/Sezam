@@ -30,6 +30,7 @@
 pub mod account;
 pub mod audit;
 pub mod authority;
+pub mod folder_key;
 pub mod formats;
 pub mod gate;
 pub mod json;

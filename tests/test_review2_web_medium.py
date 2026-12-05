@@ -12,7 +12,7 @@ ADMIN = "01AD000000000000000000000A"
 FOLDER = "01F0000000000000000000000A"
 FOLDER_DEK = "01D0000000000000000000000A"
 TIER2_DEK = "01Z0000000000000000000000A"  # newer ULID than FOLDER_DEK
-KEY_HELPERS = _function("keyAuthors") + _function("folderTreeOwner") + _function("ulidTimeMs")
+KEY_HELPERS = _function("webKeyAuthors") + _function("webFolderTree")
 
 
 # ── a tier-2 entry's DEK never becomes the folder DEK ──

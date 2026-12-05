@@ -57,7 +57,7 @@ KEYS = {
 
 FUNCTIONS = [
     "nearestFolderDekId", "resolveWriteDekId", "resolveInheritedPersonalDekId",
-    "provenDekSuccessors", "finalDekSuccessor", "keyAuthors", "folderTreeOwner", "keyEnvelopesForUser", "ulidTimeMs",
+    "provenDekSuccessors", "finalDekSuccessor", "webKeyAuthors", "webFolderTree", "keyEnvelopesForUser",
     "unwrapDEK", "idBytes26", "buildAAD", "unpadPlaintext",
 ]
 CONSTANTS = (

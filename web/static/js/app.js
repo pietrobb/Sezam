@@ -10157,97 +10157,67 @@ function selectRootDekId(nodes, syncObjects, kekDekIds, heldDeks, userId) {
 }
 
 /**
- * The account that signed the top-level folder `nodeId` lies under, or null
- * when the chain breaks (a folder this browser does not know) or, given
- * `openedNodes`, when that top-level folder does not open here (a version
- * another account re-signed cannot be sealed under the owner's key).
+ * What the core's folder key questions read (core/src/folder_key.rs, review
+ * 11 R11-P2-1d): the signed objects, this account, the keys its KEK opens,
+ * the log's admins and, given `openedNodes`, the folders that opened here.
  */
-function folderTreeOwner(syncObjects, nodeId, openedNodes = null, ownUserId = null) {
-    const seen = new Set();
-    let rec = nodeId ? syncObjects?.[nodeId] : null;
-    while (rec && rec.object_type === 'node' && !seen.has(rec.id)) {
-        if (!rec.parent_ref) {
-            if (openedNodes && (!openedNodes[rec.id] || openedNodes[rec.id]._undecryptable)) return null;
-            // Review 1141a20 H5: the AAD binds no signer, so a lying server
-            // serves this account's own top-level folder as a copy another
-            // account ('Eve') signed, and it opens. Sealed with a key this
-            // account's KEK opens, it is this account's whoever signed the
-            // copy; with a team log only a log admin owns one, or its signer
-            // under a key of their own (TL7: a personal tree).
-            const signer = rec.signer || rec.owner_id || null;
-            const dekId = openedNodes?.[rec.id]?.dekId ?? (rec.payload ? sealingDekId(rec) : null);
-            if (ownUserId && dekId && (state.kekDekIds || []).includes(dekId)) return ownUserId;
-            if (state.teamLog?.team && signer && !webLogAdmins(state.teamLog).has(signer)) {
-                const dek = dekId ? syncObjects[dekId] : null;
-                const personal = dek && dek.object_type === 'dek' && !dek.parent_ref &&
-                    (dek.signer || dek.owner_id) === signer;
-                if (!personal) return null;
-            }
-            return signer;
-        }
-        seen.add(rec.id);
-        rec = syncObjects[rec.parent_ref];
+function webFolderTree(syncObjects, ownUserId, openedNodes = null) {
+    const teamLog = state.teamLog?.team ? state.teamLog : null;
+    const tree = {
+        objects: authorityObjects(syncObjects),
+        own_user_id: ownUserId || null,
+        own_kek_deks: [...(state.kekDekIds || [])],
+        log_admins: teamLog ? [...webLogAdmins(teamLog)] : null,
+    };
+    if (openedNodes) {
+        tree.nodes = Object.fromEntries(Object.entries(openedNodes).map(([id, n]) => [id, {
+            parent_ref: n.parent_ref || null, dek_id: n.dekId || null, opened: !n._undecryptable,
+        }]));
     }
-    return null;
+    return tree;
 }
 
 /**
- * Review 7c10379 H3: the accounts whose keys, key envelopes and key archives
- * this browser takes for folder `nodeId`. #345 (desktop: capability run 196):
- * these were this account and every account that signed a top-level folder,
- * taken for the admin. The server decides which top-level folders it takes
- * and serves, so an account it made ('Eve') with a folder of her own counted
- * as an admin for every folder: her key for the admin's empty folder sealed
- * the next item there, her archive retired the folder's key. A folder's keys
- * now come from this account or the account that signed the top of the
- * folder's tree only.
+ * Review 7c10379 H3, #345: the accounts whose keys, key envelopes and key
+ * archives this browser takes for each of `folders` - this account and the
+ * account owning the folder's tree (review 1141a20 H5, TL7). The core's rule
+ * (folder_key_authors); a Set per folder.
  */
-function keyAuthors(syncObjects, ownUserId, nodeId, openedNodes = null) {
-    const authors = new Set(ownUserId ? [ownUserId] : []);
-    const owner = folderTreeOwner(syncObjects, nodeId, openedNodes, ownUserId);
-    if (owner) authors.add(owner);
-    return authors;
+function webKeyAuthors(syncObjects, ownUserId, folders, openedNodes = null) {
+    if (!folders.length) return [];
+    return globalThis.SezamSyncCore.call('folder_key_authors', {
+        ...webFolderTree(syncObjects, ownUserId, openedNodes), folders,
+    }).map(authors => new Set(authors));
 }
 
 /**
  * The key envelopes addressed to `userId` that this account signed or the
- * owner of the folder tree the enveloped key names (keyAuthors). With a team
- * log, another account's envelope counts only on a key the log knows.
+ * owner of the folder tree the enveloped key names (webKeyAuthors). With a
+ * team log, another account's envelope counts only on a key the log knows.
  */
 function keyEnvelopesForUser(envelopes, syncObjects, userId, teamLog = null, _sodium = null) {
-    return envelopes.filter(envelope => {
-        if (envelope.target_user_id !== userId) return false;
-        if (teamLog) {
-            if (!webTeamLogTrusted(_sodium, teamLog)) return false;
-            const team = teamLog.team;
-            if (team.dekIndex[envelope.parent_ref]) {
-                const signer = envelope.signature_user_id || envelope.signer || envelope.owner_id;
-                const encryptionPk = bytesToHex(_sodium.crypto_scalarmult_base(state.keypair.encryptionSk));
-                if (!globalThis.SezamTeamLog.envelopeValid(team, signer, userId, envelope.parent_ref,
-                    envelope.access_level, encryptionPk)) return false;
-                // Archived account keys alone cannot authorize a new team envelope.
-                return verifyObjectSignature(envelope, hexToBytes(team.members[signer].signingPk), _sodium);
-            }
-            // Review 1141a20 H6: with a log, another account's key reaches this
-            // one only through the log (§9), not by who signed the folder tree.
-            return (envelope.signature_user_id || envelope.signer || envelope.owner_id) === userId;
-        }
-        const folder = syncObjects?.[envelope.parent_ref]?.parent_ref || null;
-        return keyAuthors(syncObjects, userId, folder)
-            .has(envelope.signature_user_id || envelope.signer || envelope.owner_id);
-    });
-}
-
-/** The millisecond time in a ULID's first ten characters, or NaN. */
-function ulidTimeMs(id) {
-    const ENCODING = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-    let time = 0;
-    for (const ch of String(id || '').slice(0, 10).toUpperCase()) {
-        const digit = ENCODING.indexOf(ch);
-        if (digit < 0) return NaN;
-        time = time * 32 + digit;
+    const mine = envelopes.filter(envelope => envelope.target_user_id === userId);
+    if (!teamLog) {
+        const authors = webKeyAuthors(syncObjects, userId,
+            mine.map(envelope => syncObjects?.[envelope.parent_ref]?.parent_ref || null));
+        return mine.filter((envelope, i) =>
+            authors[i].has(envelope.signature_user_id || envelope.signer || envelope.owner_id));
     }
-    return String(id || '').length >= 10 ? time : NaN;
+    return mine.filter(envelope => {
+        if (!webTeamLogTrusted(_sodium, teamLog)) return false;
+        const team = teamLog.team;
+        if (team.dekIndex[envelope.parent_ref]) {
+            const signer = envelope.signature_user_id || envelope.signer || envelope.owner_id;
+            const encryptionPk = bytesToHex(_sodium.crypto_scalarmult_base(state.keypair.encryptionSk));
+            if (!globalThis.SezamTeamLog.envelopeValid(team, signer, userId, envelope.parent_ref,
+                envelope.access_level, encryptionPk)) return false;
+            // Archived account keys alone cannot authorize a new team envelope.
+            return verifyObjectSignature(envelope, hexToBytes(team.members[signer].signingPk), _sodium);
+        }
+        // Review 1141a20 H6: with a log, another account's key reaches this
+        // one only through the log (§9), not by who signed the folder tree.
+        return (envelope.signature_user_id || envelope.signer || envelope.owner_id) === userId;
+    });
 }
 
 /**
@@ -10266,11 +10236,12 @@ function provenDekSuccessors() {
     const held = [...Object.entries(state.deks || {}), ...Object.entries(state.supersededDeks || {})]
         .filter(([, bytes]) => bytes instanceof Uint8Array);
     const successors = {};
-    for (const obj of Object.values(state.syncObjects || {})) {
-        if (obj.object_type !== 'dek_archive' || obj.is_deleted || !obj.parent_ref) continue;
-        const folder = state.syncObjects[obj.parent_ref]?.parent_ref || null;
-        if (!keyAuthors(state.syncObjects, state.userId, folder, state.nodes)
-            .has(obj.signer || obj.owner_id)) continue;
+    const archives = Object.values(state.syncObjects || {})
+        .filter(obj => obj.object_type === 'dek_archive' && !obj.is_deleted && obj.parent_ref);
+    const authors = webKeyAuthors(state.syncObjects, state.userId,
+        archives.map(obj => state.syncObjects[obj.parent_ref]?.parent_ref || null), state.nodes);
+    for (const [i, obj] of archives.entries()) {
+        if (!authors[i].has(obj.signer || obj.owner_id)) continue;
         const newDek = state.deks?.[obj.parent_ref];
         if (!(newDek instanceof Uint8Array)) continue;
         let oldDek;
@@ -10309,10 +10280,11 @@ function retiredFolderDekIds() {
 /**
  * The current DEK of the nearest folder (self or ancestor) that has one we
  * hold. Review d615826 H3: only signed facts pick the folder - the DEK's
- * parent_ref, a tier-2 entry naming it, an archive retiring it. The unsigned
- * scope label only orders a folder's own keys: a server labelling a
- * subfolder's key 'tier2' had a new entry sealed under the parent folder's
- * key, which a member with access to the parent only could read.
+ * parent_ref, a tier-2 entry naming it, an archive retiring it: a server
+ * labelling a subfolder's key 'tier2' had a new entry sealed under the parent
+ * folder's key, which a member with access to the parent only could read.
+ * Review 11 R11-P2-1d: the label still ordered a folder's own keys; it no
+ * longer counts, and the rule is the core's (core/src/folder_key.rs).
  *
  * Review 7c10379 H3: any entry with tier 2 in its meta took its key out, so
  * one item a write member sealed under the folder's key with tier 2 (or an
@@ -10324,7 +10296,7 @@ function retiredFolderDekIds() {
  * 0/1 item of the folder, or a re-key's successor, is the folder's; a key
  * only tier-2 items name (signed by the admin or us - only they make keys)
  * comes last. Keys come from the folder tree's owner or this account only
- * (keyAuthors, #345), and a key id from the future is ignored.
+ * (webKeyAuthors, #345), and a key id from the future is ignored.
  */
 function nearestFolderDekId(folderId) {
     // TL5 (§4.3.2): in a team folder the key is the log's current generation
@@ -10336,65 +10308,33 @@ function nearestFolderDekId(folderId) {
         if (state.deks?.[current]) return current;
         throw teamLogRefusedError("this browser does not hold the folder's current key");
     }
-    const visited = new Set();
-    const nonFolderScopes = new Set(['root', 'tier2', 'personal', 'audit', 'share']);
-    const authors = keyAuthors(state.syncObjects, state.userId, folderId, state.nodes);
-    const retired = provenDekSuccessors();
-    const successors = new Set(Object.values(retired));
-    const latest = Date.now() + 10 * 60 * 1000;  // a key id may run this far ahead of our clock
-    const author = id => {
-        const rec = state.syncObjects?.[id];
-        return rec ? (rec.signer || rec.owner_id) : null;
-    };
-    const entries = Object.values(state.entries || {}).filter(e => !e._undecryptable && e.dekId);
-    const role = (dekId, nodeId) => {
-        if (successors.has(dekId) ||
-                Object.values(state.nodes || {}).some(n => n.parent_ref === nodeId && n.dekId === dekId) ||
-                entries.some(e => e.parent_ref === nodeId && e.dekId === dekId && Number(e.tier) !== 2)) {
-            return 2;
-        }
-        return entries.some(e => e.dekId === dekId && Number(e.tier) === 2 && authors.has(author(e.id)))
-            ? 0 : 1;
-    };
     // RC1 #530: and the key of a folder made here whose key is still queued
     // (pushFolderKey offline): what is made in the folder meanwhile is sealed
     // under it, as on the desktop.
-    const keys = [
-        ...Object.values(state.syncObjects || {}),
-        ...Object.values(state.outbox || {})
-            .filter(obj => obj.object_type === 'dek' && !state.syncObjects?.[obj.id])
-            .map(obj => ({ ...obj, signer: state.userId })),
-    ];
-    let nodeId = folderId;
-    while (nodeId && !visited.has(nodeId)) {
-        visited.add(nodeId);
-        const folderKeys = keys
-            .filter(obj => obj.object_type === 'dek' && !obj.is_deleted &&
-                obj.parent_ref === nodeId && state.deks[obj.id] && !retired[obj.id] &&
-                authors.has(obj.signer || obj.owner_id));
-        const held = folderKeys.filter(obj => ulidTimeMs(obj.id) <= latest);
-        if (!held.length && folderKeys.length) {
-            // Review a159e97 H5: the folder's only key has an id from the
-            // future (this computer's clock is behind, or the key was made
-            // with a clock ahead). Skipping it sealed the item under the
-            // parent folder's key, which members of the parent only can read.
-            const err = new Error(typeof t === 'function'
-                ? t('vault.folder_key_from_future')
-                : "This folder's key is dated in the future; check this computer's clock");
-            err.folderKeyFromFuture = true;
-            throw err;
-        }
-        if (held.length) {
-            const roles = new Map(held.map(obj => [obj.id, held.length > 1 ? role(obj.id, nodeId) : 2]));
-            held.sort((a, b) =>
-                roles.get(a.id) - roles.get(b.id) ||
-                (nonFolderScopes.has(b.scope) ? 1 : 0) - (nonFolderScopes.has(a.scope) ? 1 : 0) ||
-                (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)));
-            return held[held.length - 1].id;  // the folder's key, newest
-        }
-        nodeId = state.nodes[nodeId]?.parent_ref;
+    const out = globalThis.SezamSyncCore.call('folder_key', {
+        ...webFolderTree(state.syncObjects, state.userId, state.nodes || {}),
+        folder: folderId || null,
+        entries: Object.values(state.entries || {})
+            .filter(e => !e._undecryptable && e.dekId)
+            .map(e => ({ id: e.id, parent_ref: e.parent_ref || null, dek_id: e.dekId, tier: Number(e.tier) })),
+        queued: authorityObjects(Object.fromEntries(Object.values(state.outbox || {})
+            .filter(obj => obj.object_type === 'dek').map(obj => [obj.id, obj]))),
+        held: Object.keys(state.deks || {}).filter(id => state.deks[id]),
+        successors: provenDekSuccessors(),
+        now_ms: Date.now(),
+    });
+    if (out.from_future) {
+        // Review a159e97 H5: the folder's only key has an id from the
+        // future (this computer's clock is behind, or the key was made
+        // with a clock ahead). Skipping it sealed the item under the
+        // parent folder's key, which members of the parent only can read.
+        const err = new Error(typeof t === 'function'
+            ? t('vault.folder_key_from_future')
+            : "This folder's key is dated in the future; check this computer's clock");
+        err.folderKeyFromFuture = true;
+        throw err;
     }
-    return null;
+    return out.key;
 }
 
 /**

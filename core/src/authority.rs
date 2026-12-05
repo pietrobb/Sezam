@@ -59,7 +59,7 @@ pub struct Obj {
 }
 
 impl Obj {
-    fn read_head(&mut self) -> Result<(), String> {
+    pub(crate) fn read_head(&mut self) -> Result<(), String> {
         if let Some(head) = self.head.take() {
             let bytes =
                 crate::teamlog::from_hex(&head.to_ascii_lowercase()).ok_or("head must be hex")?;

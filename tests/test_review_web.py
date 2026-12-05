@@ -207,7 +207,7 @@ def test_pull_opens_envelopes_addressed_to_current_user():
     step = pull.split("Step 1b", 1)[1].split("Step 2", 1)[0]
     assert "keyEnvelopesForUser(" in step
     assert "candidateSyncObjects, state.userId, teamLog, _sodium)" in step
-    assert "envelope.target_user_id !== userId" in _function("keyEnvelopesForUser")
+    assert "envelope.target_user_id === userId" in _function("keyEnvelopesForUser")
     assert "candidateDeks[envelope.parent_ref] = openDekEnvelope(envelope, _sodium)" in step
 
 
@@ -245,7 +245,7 @@ def test_write_dek_follows_header_then_folder_then_root():
 
     result = _run(
         ["resolveInheritedPersonalDekId", "nearestFolderDekId", "provenDekSuccessors",
-         "finalDekSuccessor", "resolveWriteDekId", "keyAuthors", "folderTreeOwner", "ulidTimeMs"],
+         "finalDekSuccessor", "resolveWriteDekId", "webKeyAuthors", "webFolderTree"],
         script,
         DEK_STATE,
     )
