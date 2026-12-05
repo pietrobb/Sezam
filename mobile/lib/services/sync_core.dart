@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:ffi';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'team_log.dart';
 
@@ -70,8 +71,14 @@ class SyncCoreRefusal implements Exception {
   String toString() => message;
 }
 
+/// Told each operation asked (mobile/test/core_differential_test.dart: a
+/// client function answers through the core, R11-P2-2).
+@visibleForTesting
+void Function(String op)? syncCoreAsked;
+
 /// Run one core operation; throws [SyncCoreRefusal] on a refused input.
 Object? syncCore(String op, Map<String, Object?> args) {
+  syncCoreAsked?.call(op);
   // Encoded before anything is allocated: an input jsonEncode cannot take
   // throws here and leaks nothing (R11-P1-6: opPtr leaked).
   final input = jsonEncode(args);

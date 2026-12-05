@@ -15,6 +15,10 @@ is in NOT_YET; a new operation comes with its row, and NOT_YET only shrinks.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,6 +38,8 @@ from sezam.mcp import remote_policy
 from sezam.vault import key_rotation, reseed, sync_common, sync_core, sync_vouchers, team_log_state
 from tests.node_support import requires_node
 from tests.test_core_ratchet import core_operations
+from tests.test_r11_p2_1d_folder_key_in_core import _input as _folder_input
+from tests.test_r11_p2_1d_folder_key_in_core import _page as _folder_page
 from tests.test_review_web import _function, _run_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,11 +204,16 @@ class Row:
     cases: list[dict]
     desktop: Callable[[dict], object] | None = None
     server: Callable[[dict], object] | None = None
-    web: Page | None = None
+    # The page: a Page, or a runner of its own (cases -> [{answer, asked}]).
+    web: Page | Callable[[list[dict]], list[dict]] | None = None
+    # The phone's function for the op in mobile/test/core_differential_test.dart.
+    phone: bool = False
     # Cases a client cannot be given (the desktop always holds its keys...).
     skip: dict[str, Callable[[dict], bool]] = field(default_factory=dict)
     # The client's answer and the core's in one form (an unordered set...).
     normal: Callable[[object], object] = lambda x: x
+    # The core's input from a case (a case may carry what only a client is given).
+    core_input: Callable[[dict], dict] = lambda a: a
 
 
 CORE_UNIFICATION = [
@@ -218,9 +229,12 @@ CORE_UNIFICATION = [
         server=_rotation(server_auth.key_rotation_message),
         web=Page("bytesToHex(keyRotationMessage(c.user_id, hexToBytes(c.old_signing_pk),"
                  " hexToBytes(c.old_encryption_pk), hexToBytes(c.new_signing_pk), hexToBytes(c.new_encryption_pk)))",
-                 ("keyRotationMessage",))),
+                 ("keyRotationMessage",)),
+        phone=True),
     Row("reseed_message", [_without(c) for c in SIGNED["reseed"]],
-        desktop=_reseed(reseed.reseed_message), server=_reseed(server_auth.reseed_message)),
+        desktop=_reseed(reseed.reseed_message), server=_reseed(server_auth.reseed_message),
+        # The phone builds the rejoin message only (rejoinMessage).
+        phone=True, skip={"phone": lambda a: not a["rejoin"]}),
     Row("org_recovery_rewrap_message",
         [_without(c) for c in SIGNED["org_recovery_rewrap"]]
         + _overridden(SIGNED["org_recovery_rewrap"][1], SIGNED["org_recovery_rewrap_refused"]),
@@ -231,7 +245,9 @@ CORE_UNIFICATION = [
     Row("ai_policy_message",
         [_without(c) for c in SIGNED["ai_policy"]] + _overridden(SIGNED["ai_policy"][0], SIGNED["ai_policy_refused"]),
         desktop=lambda a: remote_policy.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex(),
-        server=lambda a: server_ai.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex()),
+        server=lambda a: server_ai.policy_message(a["user_id"], a["enabled"], a["epoch"]).hex(),
+        # An epoch past 2^63 is no Dart int: it never reaches the phone's function.
+        phone=True, skip={"phone": lambda a: a["epoch"] >= 2**63}),
     Row("ai_anchor_message",
         [_without(c) for c in SIGNED["ai_anchor"]] + _overridden(SIGNED["ai_anchor"][0], SIGNED["ai_anchor_refused"]),
         desktop=lambda a: remote_policy.anchor_message(a["user_id"], a["anchor"], a["epoch"], a["mac"]).hex(),
@@ -239,15 +255,16 @@ CORE_UNIFICATION = [
     Row("normalize_username", [{"value": v} for v, _ in FORMATS["normalize_username"]],
         desktop=lambda a: usernames.normalize_username(a["value"]),
         server=lambda a: schemas.normalize_username(a["value"]),
-        web=Page("normalizeUsername(c.value)", ("normalizeUsername",))),
+        web=Page("normalizeUsername(c.value)", ("normalizeUsername",)), phone=True),
     Row("padded_size", [{"n": n} for n, _ in PADDING["padded_size"]],
         desktop=lambda a: padding.padded_size(a["n"]),
-        web=Page("paddedSize(c.n)", ("paddedSize",))),
+        web=Page("paddedSize(c.n)", ("paddedSize",)), phone=True),
     Row("team_log_founder_lineage", [{"bodies": c["bodies"]} for c in TRUST["lineage"]],
         desktop=_lineage,
         web=Page("(({ founderId, known }) => ({ founder_id: founderId, keys: known }))("
                  "webFounderLineage({ records: c.bodies.map(body => ({ body })), team: {} }))",
                  ("webFounderLineage", "hexToBytes")),
+        phone=True,
         normal=lambda x: x if x == REFUSED else {"founder_id": x["founder_id"], "keys": sorted(x["keys"])}),
     Row("team_log_trusted", [_without(c) for c in TRUST["trusted"]],
         desktop=_trusted,
@@ -258,20 +275,32 @@ CORE_UNIFICATION = [
                  " return webTeamLogTrusted(sodium, { records: c.bodies.map(body => ({ body })),"
                  " team: { genesisHash: c.genesis_hash } }, c.refused ? new Error('refused') : null); })()",
                  ("webTeamLogTrusted", "webFounderLineage", "hexToBytes")),
+        phone=True,
         # The desktop always holds its keys and has no state of a refused
-        # log; the page holds no confirmed member fingerprints.
+        # log; the page and the phone hold no confirmed member fingerprints,
+        # and the phone refuses a log before asking.
         skip={"desktop": lambda a: a["refused"] or a["signing_pk"] is None,
-              "web": lambda a: bool(a["confirmed_member_keys"])}),
+              "web": lambda a: bool(a["confirmed_member_keys"]),
+              "phone": lambda a: bool(a["confirmed_member_keys"]) or a["refused"]}),
     Row("key_voucher_posters", [_without(c) for c in TRUST["posters"]],
         desktop=_posters,
         web=Page("(() => { state.userId = c.user_id; state.keypair = c.signing_pk === null ? null"
                  " : { signingPk: hexToBytes(c.signing_pk) };"
                  " return webVoucherPosters(c.signer_id, c.signer_key, c.team, c.trusted); })()",
                  ("webVoucherPosters", "hexToBytes"),
-                 "globalThis.SezamTeamLog = { teamArgument: team => ({ team }) };")),
+                 "globalThis.SezamTeamLog = { teamArgument: team => ({ team }) };"),
+        phone=True),
     Row("server_restored_keys_refusal", [_without(c) for c in SERVER["restored_keys"]], server=_restored_keys),
     Row("server_uploader_team_admin", [_uploader_input(c) for c in SERVER["uploader_admin"]], server=_uploader_admin),
     Row("server_tree_owner", [_without(c) for c in SERVER["tree_owner"]], server=_tree_owner),
+    # A case carries the labels the server serves on its keys; the core is never given them.
+    Row("folder_key", FOLDER_KEY["folder_key"],
+        web=lambda cases: _folder_page(cases, "{ key: nearestFolderDekId(c.folder), from_future: false }"),
+        core_input=_folder_input),
+    Row("folder_key_authors", FOLDER_KEY["key_authors"],
+        web=lambda cases: _folder_page(cases, "webKeyAuthors(state.syncObjects, state.userId, c.folders,"
+                                              " c.opened ? state.nodes : null).map(s => [...s].sort())"),
+        core_input=_folder_input),
 ]
 
 # Operations of the core without a row yet. A row taken out of here is a
@@ -281,7 +310,7 @@ NOT_YET = {
     "against_held", "audit_dag", "audit_message", "audit_parse", "audit_payload", "authority_log_admins",
     "authority_personal_tree", "authority_sealing_dek_id", "authority_team_folder_above", "authority_team_key_ids",
     "authority_unauthorized_writes", "authority_write_refusal", "check_state", "current_key", "decide_pulled",
-    "decide_pulled_batch", "envelope_valid", "equivocation_warning", "folder_key", "folder_key_authors", "gate",
+    "decide_pulled_batch", "envelope_valid", "equivocation_warning", "gate",
     "is_admin", "is_stale", "is_team_folder", "item_refusal", "key_generation", "key_recipients", "key_ring",
     "key_ring_checks", "key_voucher_canonical", "key_voucher_lists", "key_voucher_message",
     "key_voucher_object_entry", "key_voucher_signed_message", "key_voucher_vouched", "lost_by_server",
@@ -303,9 +332,9 @@ NOT_YET = {
 ROWS = {row.op: row for row in CORE_UNIFICATION}
 
 
-def _core(op: str, a: dict):
+def _core(row: Row, a: dict):
     try:
-        return sync_core.call(op, **a)
+        return sync_core.call(row.op, **row.core_input(a))
     except Exception:
         return REFUSED
 
@@ -333,7 +362,7 @@ def _python_side(row: Row, side: str, client: Callable[[dict], object]) -> list[
         finally:
             sezam_sync_core.call = real
         ran += 1
-        want = _core(row.op, a)
+        want = _core(row, a)
         if row.normal(got) != row.normal(want):
             bad.append(f"{row.op} case {i}: the {side} answers {str(got)[:120]}, the core {str(want)[:120]}")
         elif row.op not in asked:
@@ -347,6 +376,64 @@ def _page_side(row: Row) -> list[str]:
     page = row.web
     skip = row.skip.get("web", lambda a: False)
     cases = [a for a in row.cases if not skip(a)]
+    return _compare(row, "page", cases, page(cases) if callable(page) else _run_page(page, cases))
+
+
+def _compare(row: Row, side: str, cases: list[dict], out: list[dict]) -> list[str]:
+    bad = []
+    for i, (a, got) in enumerate(zip(cases, out, strict=True)):
+        want = _core(row, a)
+        if row.normal(got["answer"]) != row.normal(want):
+            bad.append(f"{row.op} case {i}: the {side} answers {str(got['answer'])[:120]}, the core {str(want)[:120]}")
+        elif row.op not in got["asked"]:
+            bad.append(f"{row.op} case {i}: the {side} answers without asking the core")
+    if not cases:
+        bad.append(f"{row.op}: the {side} ran on no vector")
+    return bad
+
+
+def _phone_cases(row: Row) -> list[dict]:
+    skip = row.skip.get("phone", lambda a: False)
+    return [a for a in row.cases if not skip(a)]
+
+
+def _phone_answers(copy: str | None = None) -> dict:
+    """One `flutter test` of mobile/test/core_differential_test.dart for every
+    phone row (with ``copy``, that op's function is the test's copy of the rule)."""
+    from tests.test_cross_client_password_change import _mobile_build_lock
+
+    flutter = shutil.which("flutter")
+    if flutter is None:
+        if os.environ.get("SEZAM_REQUIRE_FLUTTER") == "1":
+            pytest.fail("flutter is not installed but SEZAM_REQUIRE_FLUTTER=1")
+        pytest.skip("flutter is not installed")
+    work = Path(tempfile.mkdtemp(prefix="sezam-core-diff-"))
+    try:
+        given, answers = work / "rows.json", work / "answers.json"
+        given.write_text(json.dumps({row.op: _phone_cases(row) for row in CORE_UNIFICATION if row.phone}),
+                         encoding="utf-8")
+        env = {**os.environ, "SEZAM_CORE_DIFF": str(given), "SEZAM_CORE_DIFF_OUT": str(answers)}
+        if copy:
+            env["SEZAM_CORE_DIFF_COPY"] = copy
+        with _mobile_build_lock():
+            proc = subprocess.run(
+                [flutter, "test", "--reporter", "expanded", "test/core_differential_test.dart"],
+                cwd=ROOT / "mobile", env=env, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=900,
+            )
+        assert proc.returncode == 0 and answers.is_file(), proc.stdout[-3000:] + proc.stderr[-3000:]
+        return json.loads(answers.read_text(encoding="utf-8"))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _phone_side(row: Row, answers: dict) -> list[str]:
+    if row.op not in answers["clients"]:
+        return [f"{row.op}: mobile/test/core_differential_test.dart has no client function for it"]
+    return _compare(row, "phone", _phone_cases(row), answers[row.op])
+
+
+def _run_page(page: Page, cases: list[dict]) -> list[dict]:
     script = """(() => {
       %s
       const real = globalThis.SezamSyncCore.call;
@@ -362,17 +449,7 @@ def _page_side(row: Row) -> list[str]:
       return JSON.stringify(out).replace(/[\\u007f-\\uffff]/g,
         (ch) => '\\\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
     })()""" % (page.stubs, page.expression, json.dumps(REFUSED))
-    out = json.loads(_run_source("\n".join(_function(name) for name in page.functions), script, {"cases": cases}))
-    bad = []
-    for i, (a, got) in enumerate(zip(cases, out, strict=True)):
-        want = _core(row.op, a)
-        if row.normal(got["answer"]) != row.normal(want):
-            bad.append(f"{row.op} case {i}: the page answers {str(got['answer'])[:120]}, the core {str(want)[:120]}")
-        elif row.op not in got["asked"]:
-            bad.append(f"{row.op} case {i}: the page answers without asking the core")
-    if not cases:
-        bad.append(f"{row.op}: the page ran on no vector")
-    return bad
+    return json.loads(_run_source("\n".join(_function(name) for name in page.functions), script, {"cases": cases}))
 
 
 SIDES = [pytest.param(row.op, side, id=f"{row.op}-{side}", marks=[requires_node] if side == "web" else [])
@@ -384,6 +461,22 @@ def test_each_client_function_answers_as_the_core_through_the_core(op, side):
     row = ROWS[op]
     bad = _page_side(row) if side == "web" else _python_side(row, side, getattr(row, side))
     assert not bad, f"{len(bad)} of {len(row.cases)}:\n" + "\n".join(bad[:10])
+
+
+def test_each_phone_function_answers_as_the_core_through_the_core():
+    """One flutter run for every row with a phone function."""
+    rows = [row for row in CORE_UNIFICATION if row.phone]
+    assert len(rows) >= 8
+    answers = _phone_answers()
+    bad = [b for row in rows for b in _phone_side(row, answers)]
+    assert not bad, f"{len(bad)}:\n" + "\n".join(bad[:20])
+
+
+def test_a_phone_copy_fails():
+    row = ROWS["padded_size"]
+    bad = _phone_side(row, _phone_answers(copy="padded_size"))
+    # Each case: a wrong answer, or a right one without asking the core.
+    assert len(bad) == len(_phone_cases(row)), bad
 
 
 # Proof the ratchet bites: a copy of the rule under another name, on each side.
