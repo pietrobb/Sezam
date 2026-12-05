@@ -37,6 +37,7 @@ SCRIPT = """
     const map = (...objs) => Object.fromEntries(objs.map(o => [o.id, o]));
     async function checkpointOf(objects, seq) {
         return {
+            state_v: 2,  // R11 part 3: an older checkpoint is refused
             last_sync_seq: seq,
             state_hash: await computeWebStateHash(objects, _sodium),
             live_state_hash: await computeWebStateHash(liveSyncObjects(objects), _sodium),
