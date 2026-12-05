@@ -122,6 +122,22 @@ pub fn head_check(head: &Value) -> Value {
     }
 }
 
+/// `team_log_head_in_reply`: the head under `field` of a server reply, read
+/// from the reply's text (review 11 R11-P2-6). The page's JSON.parse reads
+/// `"seq": 2.0` as 2, a head the desktop and the phone refuse; a seq that is
+/// a number but no whole one is handed back as its text, so head_check
+/// refuses it on the page as it does there.
+pub fn head_in_reply(text: &str, field: &str) -> Result<Value, String> {
+    let mut reply: Value = serde_json::from_str(text).map_err(|e| format!("bad reply: {e}"))?;
+    let mut head = reply.get_mut(field).map(Value::take).unwrap_or(Value::Null);
+    if let Some(seq) = head.get_mut("seq") {
+        if seq.is_number() && seq.as_u64().is_none() {
+            *seq = Value::String(seq.to_string());
+        }
+    }
+    Ok(head)
+}
+
 fn head_field<'a>(head: &'a Value, key: &str) -> Option<&'a str> {
     head.get(key).and_then(Value::as_str)
 }

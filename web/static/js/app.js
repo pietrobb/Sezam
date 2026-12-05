@@ -3125,7 +3125,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     // Review 1141a20 (R9-G): the last page's head, as on the desktop. Objects
     // of a later page can need log records the first page's head has not
     // reached yet (a team folder shared while the pages were fetched).
-    const teamLogHead = data.team_log_head ?? null;  // R17-R9s T4: a falsy head is no "no log"
+    const teamLogHead = replyTeamLogHead(data, 'team_log_head');  // R17-R9s T4: a falsy head is no "no log"
 
     const responseSeq = Number(data.max_commit_seq ?? sinceSeq);
     if (!Number.isSafeInteger(responseSeq) || responseSeq < 0) {
@@ -7308,7 +7308,7 @@ async function apiFetch(path, options = {}) {
                 error.status = retryResp.status;
                 throw error;
             }
-            return retryResp.json();
+            return parseReply(await retryResp.text());
         }
         // Stateful test (web): the server revoked the session (a password
         // change on another device revokes every token) and it cannot be
@@ -7330,7 +7330,24 @@ async function apiFetch(path, options = {}) {
         throw error;
     }
 
-    return resp.json();
+    return parseReply(await resp.text());
+}
+
+// Review 11 R11-P2-6: JSON.parse reads a head's "seq": 2.0 as 2, a head the
+// desktop and the phone refuse. A reply keeps its text, and the core reads
+// the team log head from it (team_log_head_in_reply).
+function parseReply(text) {
+    const reply = JSON.parse(text);
+    if (reply && typeof reply === 'object') Object.defineProperty(reply, Symbol.for('sezam.replyText'), { value: text });
+    return reply;
+}
+
+/** The team log head under `field` of a server reply. A reply built on the
+ * page (no text) holds no number JSON.parse changed. */
+function replyTeamLogHead(reply, field) {
+    const text = reply?.[Symbol.for('sezam.replyText')];
+    if (typeof text !== 'string') return reply?.[field] ?? null;
+    return globalThis.SezamSyncCore.call('team_log_head_in_reply', { text, field });
 }
 
 // ── Utils ──
@@ -8356,7 +8373,7 @@ async function webTeamLogRefusal(_sodium) {
     const local = state.teamLog || null;
     const resp = await apiFetch(`/api/team-log?since=${local ? local.team.headSeq : -1}`);
     try {
-        await syncWebTeamLog(resp?.head ?? null, local, state.syncCheckpoint?.team_log || null, _sodium);
+        await syncWebTeamLog(replyTeamLogHead(resp, 'head'), local, state.syncCheckpoint?.team_log || null, _sodium);
     } catch (err) {
         if (err.teamLogCause) return err;
         throw err;
@@ -9215,7 +9232,7 @@ async function restoreWebTeamLog(head, local, pin, _sodium) {
         end = TL.restorePartEnd(bodies, start, TEAM_LOG_PAGES);
         const part = local.records.slice(start, end).map(r => ({ body: r.body, sig: r.sig }));
         try {
-            current = (await apiFetch('/api/team-log/restore', { method: 'POST', body: { records: part } }))?.head || null;
+            current = replyTeamLogHead(await apiFetch('/api/team-log/restore', { method: 'POST', body: { records: part } }), 'head') || null;
         } catch (err) {
             // 409: its head is not the one it announced (another device put
             // them back meanwhile, or a lie): the next pull compares again.

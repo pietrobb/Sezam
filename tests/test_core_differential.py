@@ -62,6 +62,14 @@ PADDING = _vectors("padding.json")
 TRUST = _vectors("team_log_trust.json")
 SERVER = _vectors("server_rules.json")
 FOLDER_KEY = _vectors("folder_key.json")
+# Every head a server serves in tests/vectors/team_log_mismatch.json, as the
+# pull (team_log_head) and the team log endpoint (head) reply with it.
+HEAD_REPLIES = list({
+    (field, text): {"text": text, "field": field}
+    for case in _vectors("team_log_mismatch.json")["cases"] if case["name"].startswith("fresh/")
+    for field in ("team_log_head", "head")
+    for text in [json.dumps({field: case["server"]["head"]})]
+}.values())
 
 
 def _key_rotation_cases() -> list[dict]:
@@ -301,6 +309,9 @@ CORE_UNIFICATION = [
         web=lambda cases: _folder_page(cases, "webKeyAuthors(state.syncObjects, state.userId, c.folders,"
                                               " c.opened ? state.nodes : null).map(s => [...s].sort())"),
         core_input=_folder_input),
+    # R11-P2-6: a server reply's team log head, read from the reply's text.
+    Row("team_log_head_in_reply", HEAD_REPLIES,
+        web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),
 ]
 
 # Operations of the core without a row yet. A row taken out of here is a

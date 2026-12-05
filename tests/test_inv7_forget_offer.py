@@ -137,7 +137,8 @@ WEB_SCRIPT = """
             return { records: c.server.records.filter(r => JSON.parse(r.body).seq > since) };
         };
         try {
-            const got = await syncWebTeamLog(c.server.head, local, pin, sodium);
+            // R11-P2-6: the head as the reply's text has it (2.0 is no 2).
+            const got = await syncWebTeamLog(replyTeamLogHead(parseReply(c.reply), 'head'), local, pin, sodium);
             out[c.name] = { follows: got ? got.team.headSeq : null };
         } catch (err) {
             if (!String(err.message).startsWith('TEAM LOG MISMATCH')) throw err;
@@ -153,8 +154,10 @@ WEB_SCRIPT = """
 
 def _web() -> dict:
     helpers = (TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, "
-               "BLOB_KIND = { NODE_META: 1 };\n" + "\n".join(_function(n) for n in FUNCTIONS))
-    script = "const TL = globalThis.SezamTeamLog;\n" + WEB_SCRIPT % (json.dumps(CASES), json.dumps(RISK))
+               "BLOB_KIND = { NODE_META: 1 };\n"
+               + "\n".join(_function(n) for n in (*FUNCTIONS, "parseReply", "replyTeamLogHead")))
+    cases = [c | {"reply": json.dumps({"head": c["server"]["head"]})} for c in CASES]
+    script = "const TL = globalThis.SezamTeamLog;\n" + WEB_SCRIPT % (json.dumps(cases), json.dumps(RISK))
     return _run_source(helpers, "(async () => {" + script + "\n})()")
 
 

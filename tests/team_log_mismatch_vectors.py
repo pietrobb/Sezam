@@ -108,6 +108,8 @@ def _malformed_heads(head: dict) -> dict:
         "seq_negative": head | {"seq": -1},
         "seq_true": head | {"seq": True},
         "seq_fraction": head | {"seq": head["seq"] + 0.5},
+        # R11-P2-6: written 2.0; the page's JSON.parse read it as 2.
+        "seq_whole_float": head | {"seq": float(head["seq"])},
         "seq_null": head | {"seq": None},
         "no_hash": without("hash"),
         "hash_null": head | {"hash": None},

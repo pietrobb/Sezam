@@ -134,7 +134,8 @@ WEB_SCRIPT = """
         state.outbox = {}; state.outboxOps = []; state.syncConflicts = {};
         apiFetch = async url => {
             const since = Number(url.split('since=')[1]);
-            return { head: c.server.head, records: c.server.records.filter(r => JSON.parse(r.body).seq > since) };
+            // R11-P2-6: the head as the reply's text has it (2.0 is no 2).
+            return Object.assign(parseReply(c.reply), { records: c.server.records.filter(r => JSON.parse(r.body).seq > since) });
         };
         const pins = webPinnedTeamGenesis();
         let typed = pins.length ? pins[0] : '0'.repeat(16);
@@ -157,9 +158,9 @@ def _web() -> dict:
         extra.append("webTeamLogRefusal")
     helpers = (TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, "
                "FORGET_PIN_MIN_CHARS = 16, BLOB_KIND = { NODE_META: 1 };\n"
-               + "\n".join(_function(n) for n in FUNCTIONS + extra))
+               + "\n".join(_function(n) for n in FUNCTIONS + extra + ["parseReply"]))
     script = FAKE_IDB + "\nconst TL = globalThis.SezamTeamLog;\n" + WEB_SCRIPT % (
-        json.dumps(CASES), json.dumps(_secrets(B)), json.dumps(B.uid))
+        json.dumps([c | {"reply": json.dumps({"head": c["server"]["head"]})} for c in CASES]), json.dumps(_secrets(B)), json.dumps(B.uid))
     return _run_source(helpers, "(async () => {" + script + "\n})()")
 
 

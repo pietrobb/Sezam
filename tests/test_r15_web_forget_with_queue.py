@@ -66,7 +66,8 @@ SCRIPT = """
         state.outboxOps = [{ op: 'revoke' }];
         apiFetch = async url => {
             const since = Number(url.split('since=')[1]);
-            return { head: c.server.head, records: c.server.records.filter(r => JSON.parse(r.body).seq > since) };
+            // R11-P2-6: the head as the reply's text has it (2.0 is no 2).
+            return Object.assign(parseReply(c.reply), { records: c.server.records.filter(r => JSON.parse(r.body).seq > since) });
         };
         const pins = webPinnedTeamGenesis();
         let typed = pins.length ? pins[0] : '0'.repeat(16);
@@ -95,11 +96,11 @@ def _expected(case: dict) -> dict:
 def test_the_team_trust_forget_leaves_a_lost_log_with_anything_queued():
     names = FUNCTIONS + ["webPinnedTeamGenesis", "forgetWebTeamLogPinLocked", "loadWebLocalStateLocked",
                          "loadSyncCheckpoint", "saveSyncCheckpoint", "syncCheckpointRecordId",
-                         "syncCheckpointAAD", "webTeamLogRefusal", "handleForgetTeamPin"]
+                         "syncCheckpointAAD", "webTeamLogRefusal", "handleForgetTeamPin", "parseReply"]
     helpers = (TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, "
                "FORGET_PIN_MIN_CHARS = 16, BLOB_KIND = { NODE_META: 1 };\n"
                + "\n".join(_function(n) for n in names))
     script = FAKE_IDB + "\nconst TL = globalThis.SezamTeamLog;\n" + SCRIPT % (
-        json.dumps(CASES), json.dumps(_secrets(B)), json.dumps(B.uid))
+        json.dumps([c | {"reply": json.dumps({"head": c["server"]["head"]})} for c in CASES]), json.dumps(_secrets(B)), json.dumps(B.uid))
     got = _run_source(helpers, "(async () => {" + script + "\n})()")
     assert got == {case["name"]: _expected(case) for case in CASES}

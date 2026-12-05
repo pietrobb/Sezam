@@ -152,6 +152,13 @@ struct HeadIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ReplyIn {
+    text: String,
+    field: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RecordIn {
     body: String,
     sig: String,
@@ -469,6 +476,10 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
             "team_log_head_check" => {
                 let i: HeadIn = parse(input)?;
                 super::follow::head_check(&i.head)
+            }
+            "team_log_head_in_reply" => {
+                let i: ReplyIn = parse(input)?;
+                super::follow::head_in_reply(&i.text, &i.field)?
             }
             "team_log_follow_plan" => super::follow::plan(parse(input)?),
             "team_log_follow_served" => super::follow::served(parse(input)?),
