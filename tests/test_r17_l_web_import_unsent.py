@@ -75,7 +75,10 @@ SCRIPT = """
 NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectMessage", "idBytes26",
          "signSyncObject", "sha256hexBytes", "bytesToBase64", "hexToBytes",
          # R11-P0-1: a key only when this account's KEK opens it (ID(8) is no key wrap).
-         "webKekOpensKey", "unwrapDEK", "base64ToBytes"]
+         "webKekOpensKey", "unwrapDEK", "base64ToBytes",
+         # R12-N4: the file parsed once; a key of a former KEK re-wrapped.
+         "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "sealingDekId",
+         "buildSignedSyncObject", "wrapDEK", "bytesToHex"]
 
 
 @pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")
@@ -87,7 +90,8 @@ def test_the_import_queues_only_what_this_account_signed():
     me = {**_secrets(B), "uid": B.uid}
     got = _run_source(helpers, "(async () => {" + SCRIPT % (json.dumps(me), json.dumps(_secrets(A))) + "\n})()")
     first, second, third = (f"01JE00000000000000000000{n:02d}" for n in (1, 2, 3))
-    assert got["counts"] == {"queued": 2, "conflicted": 1, "skipped": 6}
+    # ID(8), a key no KEK opens, is also named as a key left out (R12-N4).
+    assert got["counts"] == {"queued": 2, "conflicted": 1, "skipped": 6, "keys_left": 1}
     assert got["queued"] == [first, second]
     # Only the signed fields: no level, no write_policy (R11-P1-3), no unsigned base for a copy not held here.
     assert got["new_fields"] == sorted(["id", "object_type", "parent_ref", "is_deleted", "version",
