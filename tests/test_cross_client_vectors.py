@@ -369,7 +369,7 @@ def test_web_client_reproduces_the_shared_vectors():
             "decryptEnvelope", "unwrapDEK", "signSyncObject", "buildAuditCanonical",
             "keyRotationMessage", "signedObjectMessage", "hexToBytes", "padPlaintext", "paddedSize", "encryptKeypairWrap", "decryptKeypairWrap",
             "expandDesktopKeypair", "base64ToBytes", "bytesToHex", "computeWebStateHash",
-            "openDekEnvelope", "normalizeKdfParams", "deriveKEK", "deriveKEKViaWorker",
+            "openDekEnvelope", "normalizeKdfParams", "canonicalPassword", "deriveKEK", "deriveKEKViaWorker",
         )
     )
     constants = "\n".join(
