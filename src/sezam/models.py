@@ -93,7 +93,8 @@ class EntryField:
     """A single field within an entry."""
 
     key: str
-    value: str
+    # Not in the repr (R11-P2-6l): a log line or a traceback printed the secret.
+    value: str = field(repr=False)
     sensitive: bool = False
     sort_order: int = 0
     field_type: Optional[str] = None  # e.g. "totp" for TOTP seeds
