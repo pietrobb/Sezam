@@ -3165,6 +3165,7 @@ class SyncMachine(RuleBasedStateMachine):
                 try:
                     client.full_resync(confirmed=True)
                     outcome = "full resync done"
+                    self._exported_by_full_resync(device)
                 except REFUSALS as exc:
                     outcome = f"refused: {exc}"
                 row = self.devices[device].vault.db.fetchone("SELECT version FROM entries WHERE id = ?", (obj,))
@@ -3204,12 +3205,20 @@ class SyncMachine(RuleBasedStateMachine):
             waits = self.devices[device].vault.db.get_meta_json(pending_store.RETIRED_KEY_HELD_META) or {}
             if obj in waits:
                 # #513 capability run 792: the forgery waits, not taken; the
-                # pending state's way out once the server no longer serves it.
+                # pending state's way out. R11-P1-5: it drops only what is
+                # held; the device's unsent work stays queued.
                 coverage_event("leaked retired key (full_resync): held, then the way out")
-                self._command(device).client.full_resync(confirmed=True)
-                waits = self.devices[device].vault.db.get_meta_json(pending_store.RETIRED_KEY_HELD_META) or {}
-                self.log.append(f"{device}: full resync, the way out -> {len(waits)} still held")
+                vault_db = self.devices[device].vault.db
+                def outbox_rows():
+                    return [tuple(r) for r in vault_db.fetchall(
+                        "SELECT kind, object_id FROM outbox ORDER BY kind, object_id")]
+
+                queued = outbox_rows()
+                self._command(device).client.drop_retired_key_holds()
+                waits = vault_db.get_meta_json(pending_store.RETIRED_KEY_HELD_META) or {}
+                self.log.append(f"{device}: pull --drop-held, the way out -> {len(waits)} still held")
                 assert obj not in waits, self._trace()
+                assert not waits and outbox_rows() == queued, self._trace()
             self._observe(device)
 
     @precondition(lambda self: self._retired_signers())
@@ -3271,6 +3280,11 @@ class SyncMachine(RuleBasedStateMachine):
                 try:
                     result = client.full_resync(confirmed=True) if how == "full_resync" else client.pull()
                     outcome = "accepted" + (" (equivocation)" if (result or {}).get("equivocations") else "")
+                    if how == "full_resync":
+                        # R11-P1-5 (TeamLogMachine 20261204): rule (b), as the
+                        # full_resync rule; what only this device had went to
+                        # the saved copy, not lost without a conflict.
+                        self._exported_by_full_resync(device)
                 except REFUSALS as exc:
                     outcome = f"refused: {exc}"
         finally:

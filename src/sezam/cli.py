@@ -3187,11 +3187,18 @@ def history_cmd(path: str, show_id: Optional[str], restore_id: Optional[str]):
     "('sezam restore PATH' loads it back; it opens with the current password).",
 )
 @click.option("--yes", is_flag=True, help="Confirm the destructive full resync.")
+@click.option(
+    "--drop-held",
+    is_flag=True,
+    help="Drop the changes held back because a retired key signed them "
+    "(they never came in); unsent work on this device stays.",
+)
 def pull(
     server: Optional[str],
     full_resync: bool,
     export_dirty: Optional[Path],
     yes: bool,
+    drop_held: bool,
 ):
     """Pull changes from server."""
     vault = _open_vault()
@@ -3210,6 +3217,10 @@ def pull(
     try:
         if export_dirty is not None and not full_resync:
             raise click.UsageError("--export-dirty requires --full-resync")
+        if drop_held:
+            if full_resync:
+                raise click.UsageError("--drop-held and --full-resync are separate ways out")
+            click.echo(f"Dropped {client.drop_retired_key_holds()} held-back change(s).")
         if full_resync:
             blocker = client.full_resync_blocker()
             if blocker:

@@ -803,9 +803,9 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "carry a key the team log retired (a device of that account behind its key change).",
                 "They come in on the next pull after that account syncs the device that changed "
                 "its key; ask them to open Sezam there.",
-                "If no device of that account changed its key, the server may be lying: the "
-                "changes stay out, and 'sezam pull --full-resync' clears this once the server "
-                "no longer serves them.",
+                "If no device of that account changed its key, the server may be lying: "
+                "'sezam pull --drop-held' drops them (they never came in); this device's unsent "
+                "work stays and goes out with the next push.",
             ))
         waiting = envelopes_waiting_for_rejoin(db)
         if waiting:

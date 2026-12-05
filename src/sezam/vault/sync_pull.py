@@ -463,6 +463,18 @@ class PullMixin:
             obj["id"] for obj in before if obj["id"] not in held_now and obj["id"] not in retired_now}
         return verified, held_now, retired_now, list(changed.values())
 
+    def drop_retired_key_holds(self) -> int:
+        """Forgets the copies a retired key signed that this device holds back
+        (never applied here); returns how many. R11-P1-5 (review 11 of
+        de4a8891): the way out was a full resync, and a server that kept
+        serving them forced this device's unsent work out with it. Unsent
+        work stays queued; a copy served again later is judged again."""
+        held = self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}
+        self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, {})
+        if held:
+            logger.warning("Dropped %d held-back object(s) a retired key signed", len(held))
+        return len(held)
+
     def _retired_key_judge(self):
         """obj, signer -> whether ``obj`` verifies under a signing key the local
         team log named for ``signer`` and has retired (#513 capability run 792)."""

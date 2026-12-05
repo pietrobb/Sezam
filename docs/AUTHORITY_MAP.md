@@ -113,7 +113,7 @@ Server: 56 routes, 35 of them change something.
 | `org-recovery` | the KEK from recovery shares | whoever holds the threshold of shares | — | runs `Vault.org_recovery` |
 | `org-recovery-setup` | the organisation's recovery | the team admin in the local team log; the server takes only records the log allows | — | runs `org_recovery_server:setup_and_register` |
 | `provision-device` | a one-time device token | the signed-in account, for itself | — | runs `SyncClient.create_provisioning_token` |
-| `pull` | applies the server's changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.pull` |
+| `pull` | applies the server's changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.pull`<br>`SyncClient.drop_retired_key_holds` |
 | `push` | sends local changes | a team member; each object by the signer's write access, team folders by the log | — | runs `revocation:push_with_queued_revocations` |
 | `restore` | replaces the vault with a backup file | whoever unlocked the vault (master password, or the broker's session key) | — | runs `snapshots:stage_file`<br>`snapshots:install_staged` |
 | `revoke-user` | removes a member | the team admin in the local team log; the server takes only records the log allows | — | runs `revocation:revoke_member` |
@@ -240,6 +240,7 @@ The client side of every route; the team log's records are checked against the l
 | `create_provisioning_token` | a one-time device token for this account | the signed-in account, for itself | `POST /api/auth/provisioning-token` | test_team_log_desktop.py |
 | `dirty_object_count` | — | — | — | test_sync_state_machine.py |
 | `discard_set_aside_team_changes` | drops team changes set aside (refused by the log) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_team_queue.py |
+| `drop_retired_key_holds` | forgets held-back copies a retired key signed (never applied); unsent work stays | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r11_p1_5_drop_retired_holds.py |
 | `drop_superseded_org_recovery` | withholds a local recovery setup the server reports replaced | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review13_org_recovery_queued_record.py |
 | `drop_team_grant` | drops a queued grant the log refuses | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
 | `finish_pending_change` | adds the server password's proof to an older queued change | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review11_pre_proof_change.py |
