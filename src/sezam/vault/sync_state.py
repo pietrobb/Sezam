@@ -433,7 +433,7 @@ class SyncStateMixin:
                     (obj["id"], obj["version"], obj["payload_hash"]),
                 )
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
 

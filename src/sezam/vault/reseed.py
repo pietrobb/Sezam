@@ -490,7 +490,7 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
             db.execute("DELETE FROM vault_meta WHERE key = ?", (key,))
         pending_states.set_reseed_state(db, f"push {server_url}")
         db.commit()
-    except Exception:
+    except BaseException:
         db.rollback()
         if log_keys is not None:
             log_keys.zeroize()

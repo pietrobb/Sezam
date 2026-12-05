@@ -862,7 +862,7 @@ class Database:
             try:
                 yield conn
                 await conn.commit()
-            except Exception:
+            except BaseException:
                 await conn.rollback()
                 raise
 

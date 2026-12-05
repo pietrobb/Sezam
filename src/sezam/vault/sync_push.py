@@ -1119,7 +1119,7 @@ class PushMixin:
                 # (certified) for this account.
                 self._signing_key_rings.pop(self._user_id, None)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
 

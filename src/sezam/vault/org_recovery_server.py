@@ -422,7 +422,7 @@ def _setup_and_register(
             else:
                 pending_states.set_org_recovery_registration(vault.db, old_registration)
             vault.db.commit()
-        except Exception:
+        except BaseException:
             vault.db.rollback()
             raise
         raise OrgRecoveryNotReplaced(str(exc)) from exc

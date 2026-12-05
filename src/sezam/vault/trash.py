@@ -169,7 +169,7 @@ def _write(vault: Vault, nodes: list[tuple], entries: list[tuple]) -> None:
             entries,
         )
         db.commit()
-    except Exception:
+    except BaseException:
         db.rollback()
         raise
     vault._rebuild_search_index()

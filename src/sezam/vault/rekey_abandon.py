@@ -574,7 +574,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
             queue.remove(member)
         pending_states.set_revocation_queue(db, queue)
         db.commit()
-    except Exception:
+    except BaseException:
         db.rollback()
         raise
     client._push_cache.clear()

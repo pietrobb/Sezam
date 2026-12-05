@@ -364,7 +364,7 @@ class WritersMixin:
                 seq = int(self._db.get_meta("last_known_commit_seq") or "0")
                 self._save_sync_checkpoint(seq, self._compute_state_hash())
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         if removed:

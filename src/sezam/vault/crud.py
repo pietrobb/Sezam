@@ -1349,7 +1349,7 @@ class Vault:
                 [(item_id,) for item_id in node_ids],
             )
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
 
@@ -1827,7 +1827,7 @@ class Vault:
             )
 
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
 
@@ -2381,7 +2381,7 @@ class Vault:
             if before_commit is not None:
                 before_commit()
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             self.dek_mgr._kek = old_kek
             self.dek_mgr._kek_dek_id = old_kek_dek_id
@@ -2752,7 +2752,7 @@ class Vault:
             self._drop_pending_org_recovery_registration()
 
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             held_keypair.confirmed_genesis = previous_anchor
             held_keypair.pre_anchor = previous_pre_anchor
@@ -3117,7 +3117,7 @@ class Vault:
             self._drop_pending_org_recovery_registration()
 
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         finally:
@@ -3908,7 +3908,7 @@ class Vault:
                 "envelope_tombstones": envelope_tombstones,
             })
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             for dek_id in new_dek_ids:
                 cached = self._dek_mgr._dek_cache.pop(dek_id, None)

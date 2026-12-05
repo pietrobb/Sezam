@@ -132,7 +132,7 @@ class RekeyMixin:
             self._restore_held_edits(pending.get("held_edits") or {}, {})
             pending_states.clear_rekey_batch(self._db)
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         self._push_cache.clear()
@@ -570,7 +570,7 @@ class RekeyMixin:
                 "held_edits": held,
             })
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         for obj_id in settled | tombstoned:
@@ -702,7 +702,7 @@ class RekeyMixin:
             if changed:
                 pending_states.set_rekey_batch(self._db, {**pending, "object_ids": sorted(object_ids)})
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         return changed
@@ -915,7 +915,7 @@ class RekeyMixin:
                     # push; the pull had revived such folders before this ran.
                     self._revive_folders_of_unsent()
                 self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         for object_id in resealed:

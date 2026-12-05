@@ -369,7 +369,7 @@ class PullMixin:
                 "checkpoint: %s",
                 warning,
             )
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         if pulled and rollback_warning is None:
@@ -620,7 +620,7 @@ class PullMixin:
             self._revive_folders_of_unsent()
             self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (object_id,))
             self._db.commit()
-        except Exception:
+        except BaseException:
             self._db.rollback()
             raise
         self._push_cache.pop(object_id, None)
