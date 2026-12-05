@@ -139,7 +139,8 @@ def test_cli_pull_shows_rollback_warning(tmp_path, monkeypatch):
     monkeypatch.setattr(SyncClient, "pull", lambda self: dict(ROLLBACK))
 
     result = CliRunner().invoke(cli.main, ["pull"], input=f"{PASSWORD}\n")
-    assert result.exit_code == 0, result.output
+    # R11-P0-4: the pull was refused, so a script does not see 0.
+    assert result.exit_code == 1, result.output
     assert "ROLLBACK WARNING" in result.output
     assert "head commit_seq 3 < local checkpoint 9" in result.output
 
