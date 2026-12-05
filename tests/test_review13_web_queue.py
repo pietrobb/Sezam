@@ -229,7 +229,6 @@ def test_a_push_remembers_what_it_sends_before_it_goes():
 def test_every_asset_url_carries_its_content_hash():
     from server.app import main
 
-    main._web_shell.cache_clear()
     for route, page in ((main.web_vault, "index.html"), (lambda: main.share_page("x"), "share.html")):
         response = asyncio.run(route())
         body = response.body.decode("utf-8")

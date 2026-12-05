@@ -546,7 +546,6 @@ async def health(db: Database = Depends(get_db)):
 _STATIC_REF = re.compile(r'((?:src|href)=")(/static/[A-Za-z0-9_./-]+)(?:\?v=[^"]*)?(")')
 
 
-@functools.lru_cache(maxsize=4)
 def _web_shell(name: str) -> str:
     """The page with each /static asset it names versioned by its content.
 
@@ -554,12 +553,22 @@ def _web_shell(name: str) -> str:
     teamlog.js changed under the same ?v= came from the browser's cache next
     to the new app.js, which then failed every login. A file of another
     content now has another URL (also the vendor files, whose SRI hash
-    changes with them).
+    changes with them). Review 11 part 5.6 (W6): the cache was keyed by the
+    name alone, so files replaced without a restart kept their old URLs; it
+    is keyed by the template and each asset's size and mtime now.
     """
     html = (_WEB_ROOT / "templates" / name).read_text(encoding="utf-8")
+    stamps = []
+    for ref in sorted({m.group(2) for m in _STATIC_REF.finditer(html)}):
+        stat = (_WEB_ROOT / ref.lstrip("/")).stat()
+        stamps.append((ref, stat.st_mtime_ns, stat.st_size))
+    return _versioned_shell(_WEB_ROOT, html, tuple(stamps))
 
+
+@functools.lru_cache(maxsize=8)
+def _versioned_shell(root: Path, html: str, _stamps: tuple) -> str:
     def versioned(match: re.Match) -> str:
-        asset = _WEB_ROOT / match.group(2).lstrip("/")
+        asset = root / match.group(2).lstrip("/")
         digest = hashlib.sha256(asset.read_bytes()).hexdigest()[:16]
         return f"{match.group(1)}{match.group(2)}?v={digest}{match.group(3)}"
 
