@@ -4754,13 +4754,13 @@ function showInviteModal(token, inviteLink) {
 
     document.getElementById('invite-copy-btn').onclick = () => {
         linkInput.select();
-        navigator.clipboard.writeText(inviteLink).then(() => {
+        copySecretToClipboard(inviteLink).then(() => {
             const btn = document.getElementById('invite-copy-btn');
             btn.textContent = t('invite.copied');
             setTimeout(() => { btn.textContent = t('invite.copy_link'); }, 2000);
         }).catch(() => {
             // Fallback
-            document.execCommand('copy');
+            if (document.execCommand('copy')) claimCopiedSecret(inviteLink);
         });
     };
 
@@ -5135,7 +5135,7 @@ function renderEntry(entry) {
             const idx = btn.dataset.totpIdx;
             const codeEl = document.getElementById(`totp-code-${idx}`);
             if (codeEl) {
-                navigator.clipboard.writeText(codeEl.textContent.trim()).catch(() => {});
+                copySecretToClipboard(codeEl.textContent.trim()).catch(() => {});
             }
         });
     });
@@ -5364,14 +5364,24 @@ async function clearClipboardIfUnchanged(expectedValue, clipboard = navigator.cl
     }
 }
 
+// A secret Sezam put on the clipboard: claimed, and cleared after 15 s
+// unless something else replaced it. Review 11 part 5.6 (W6): the invite
+// link (#g= carries the invitation secret) and TOTP codes skipped this.
+function claimCopiedSecret(value) {
+    claimClipboard(value);
+    setTimeout(() => clearClipboardIfUnchanged(value), 15000);
+}
+
+function copySecretToClipboard(value) {
+    return navigator.clipboard.writeText(value).then(() => claimCopiedSecret(value));
+}
+
 function copyFieldBtn(btn) {
     const valueEl = btn.closest('.field-row').querySelector('.field-value');
     const value = valueEl.dataset.value;
-    navigator.clipboard.writeText(value).then(() => {
-        claimClipboard(value);
+    copySecretToClipboard(value).then(() => {
         btn.textContent = t('common.copied');
         setTimeout(() => { btn.textContent = t('common.copy'); }, 2000);
-        setTimeout(() => clearClipboardIfUnchanged(value), 15000);
         // Log field copy
         const fieldKey = btn.closest('.field-row').querySelector('.field-key')?.textContent || '';
         const entryName = state.selectedEntry?.name || '';
