@@ -60,6 +60,11 @@ UNKNOWN_KEY = "sealed with a key the team log does not know"
 # and the member lost the folder ('No authorized team envelope opens this key').
 UNKNOWN_KEY_ENVELOPES_META = "envelopes_on_keys_the_log_lacks"
 BELOW_REFUSED_WRITES_META = "writes_below_refused_folders"
+# R11-P1-1 follow-up: id -> pulled folder or item the core refused as in a
+# cycle (or below 64 folders). An unsent crossed move of this device closes
+# that cycle until the server refuses it (SM22); judged again on every pull.
+CYCLE_REFUSED_WRITES_META = "writes_in_a_cycle"
+TOO_DEEP = "more than 64 folders above it, or a cycle"
 # id -> [version, payload_hash] of the server copy last refused here (not
 # applied). R16-Z SM4: a refused re-key batch builds on it when it rebases.
 REFUSED_COPIES_META = "refused_server_copies"
@@ -114,6 +119,13 @@ class WritersMixin:
         author the team log now lets write in the team folder above them, the
         ones refused for a key the log now names, and what was below them."""
         self._revived_write_ids: set[str] = set()
+        in_batch = {obj.get("id") for obj in objects}
+        cycled = [
+            obj for obj_id, obj in (self._db.get_meta_json(CYCLE_REFUSED_WRITES_META) or {}).items()
+            if obj_id not in in_batch
+        ]
+        objects = cycled + objects
+        self._revived_write_ids = {obj["id"] for obj in cycled}
         refused = self._db.get_meta_json(LOG_REFUSED_WRITES_META) or {}
         unknown_key = self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
@@ -155,7 +167,7 @@ class WritersMixin:
                     judged.add(obj_id)
                     del waiting[obj_id]
                     progress = True
-        self._revived_write_ids = {obj["id"] for obj in revived}
+        self._revived_write_ids |= {obj["id"] for obj in revived}
         return revived + objects if revived else objects
 
     def _unauthorized_writes(self, objects: list[dict], full: bool = False) -> set[str]:
@@ -180,6 +192,7 @@ class WritersMixin:
         no_access = stored(LOG_REFUSED_WRITES_META)
         unknown_key = stored(UNKNOWN_KEY_WRITES_META)
         below_refused = stored(BELOW_REFUSED_WRITES_META)
+        cycled = stored(CYCLE_REFUSED_WRITES_META)
         refused_copies = stored(REFUSED_COPIES_META)
         judged = self._order_pulled_objects(objects)
         was_held = set(deferred)
@@ -189,6 +202,7 @@ class WritersMixin:
                 no_access.pop(obj["id"], None)
                 unknown_key.pop(obj["id"], None)
                 below_refused.pop(obj["id"], None)
+                cycled.pop(obj["id"], None)
 
         team = self.team_state()
         previous = self._authority_previous(judged)
@@ -245,6 +259,8 @@ class WritersMixin:
                     no_access[obj_id] = obj
                 elif refusal == UNKNOWN_KEY and not obj.get("is_deleted"):
                     unknown_key[obj_id] = obj
+                elif refusal == TOO_DEEP:
+                    cycled[obj_id] = obj
             else:
                 logger.warning(
                     "Pulled %s %s below folder %s by %s, who may not write it there "
@@ -262,6 +278,7 @@ class WritersMixin:
         self._db.set_meta_json(LOG_REFUSED_WRITES_META, no_access)
         self._db.set_meta_json(UNKNOWN_KEY_WRITES_META, unknown_key)
         self._db.set_meta_json(BELOW_REFUSED_WRITES_META, below_refused)
+        self._db.set_meta_json(CYCLE_REFUSED_WRITES_META, cycled)
         if full:
             self._db.set_meta(WRITES_AUDITED_META, "1")
         return (blocked & {obj["id"] for obj in judged}) | held
