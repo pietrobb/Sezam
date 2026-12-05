@@ -2718,6 +2718,9 @@ function exportWebDirtyObjects(outbox) {
     const backup = {
         exported_at: new Date().toISOString(),
         reason: 'full_resync',
+        // R12-N4: the KDF of the KEK its folder keys are sealed under, so an
+        // import after a password change can ask for that day's password.
+        kdf: state.kdf ? { argon2_salt: state.kdf.argon2_salt, argon2_params: state.kdf.argon2_params } : null,
         objects: outbox,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -2746,24 +2749,83 @@ const UNSENT_SIGNED_FIELDS = ['id', 'object_type', 'parent_ref', 'target_user_id
  * the user settles. The push then sends it under today's rules (the log, the
  * folder's key, the server's copy). Call with the sync lock held.
  */
-async function importWebUnsentChangesLocked(text, _sodium) {
+function parseWebUnsentFile(text) {
     if (text.length > MAX_UNSENT_IMPORT_CHARS) throw new Error(t('sync.import_unsent_too_large'));
     let backup = null;
     try { backup = JSON.parse(text); } catch { /* named below */ }
     if (!Array.isArray(backup?.objects)) throw new Error(t('sync.import_unsent_not_export'));
+    return backup;
+}
+
+function unsentSignedFields(raw) {
+    return raw && typeof raw === 'object' && typeof raw.id === 'string'
+        ? Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(raw, k)).map(k => [k, raw[k]]))
+        : null;
+}
+
+/**
+ * R12-N4 (review 12 of d70aba5): a folder key in the file the current KEK does
+ * not open was sealed before a password change. The file names the KDF of that
+ * day; the KEKs of that day's password (each of its forms) are derived here,
+ * outside the sync lock, so the dialog never holds it. [] when none is needed
+ * or the dialog was cancelled.
+ */
+async function formerKeksForUnsentFile(backup, _sodium) {
+    const sealedElsewhere = backup.objects.some(raw => {
+        const object = unsentSignedFields(raw);
+        return object?.object_type === 'dek' && typeof object.payload === 'string' && !kekOpensKey(object, state.kek, _sodium);
+    });
+    const kdf = backup.kdf;
+    if (!sealedElsewhere || typeof kdf?.argon2_salt !== 'string' || !kdf.argon2_params) return [];
+    const password = await askWebPassword(t('sync.import_unsent_former_password'));
+    if (password === null) return [];
+    const keks = [];
+    for (const form of passwordForms(password)) {
+        const derived = await deriveKEK(form, hexToBytes(kdf.argon2_salt), kdf.argon2_params, { exact: true });
+        keks.push(derived.slice(0, 32));
+        _sodium.memzero(derived);
+    }
+    return keks;
+}
+
+async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
+    const backup = parseWebUnsentFile(text);
     const outbox = { ...state.outbox }, conflicts = { ...state.syncConflicts };
     let queued = 0, conflicted = 0, skipped = 0;
+    // A folder key goes out sealed under the current KEK, re-wrapped from the
+    // KEK of the day it was saved; one neither opens stays out, and so does
+    // everything sealed under it and the folder it is the key of (R12-N4).
+    const keys = {}, keysLeft = new Set(), keyFolders = new Set();
     for (const raw of backup.objects) {
-        const object = raw && typeof raw === 'object' && typeof raw.id === 'string'
-            ? Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(raw, k)).map(k => [k, raw[k]]))
-            : null;
+        const object = unsentSignedFields(raw);
+        if (object?.object_type !== 'dek' || typeof object.payload !== 'string' || object.is_deleted) continue;
+        if (kekOpensKey(object, state.kek, _sodium)) continue;
+        const former = formerKeks.find(kek => kekOpensKey(object, kek, _sodium));
+        if (!former || !state.keypair?.signingPk || !verifyObjectSignature(object, state.keypair.signingPk, _sodium)) {
+            keysLeft.add(object.id);
+            if (object.parent_ref) keyFolders.add(object.parent_ref);
+            continue;
+        }
+        const dek = unwrapDEK(base64ToBytes(object.payload), former, object.id, Number(object.version), _sodium);
+        try {
+            keys[object.id] = await buildSignedSyncObject(
+                _sodium, object, wrapDEK(dek, object.id, Number(object.version), state.kek, _sodium));
+        } finally {
+            _sodium.memzero(dek);
+        }
+    }
+    for (const raw of backup.objects) {
+        const filed = unsentSignedFields(raw);
+        const object = filed && (keys[filed.id] || filed);
         const held = object && state.syncObjects?.[object.id];
         if (!object || !['node', 'entry', 'dek'].includes(object.object_type) || object.is_deleted ||
+                keysLeft.has(object.id) || keyFolders.has(object.id) ||
+                (object.object_type !== 'dek' && keysLeft.has(sealingDekId(object))) ||
                 (object.object_type === 'dek' && !webKekOpensKey(object, _sodium)) ||
                 typeof object.payload !== 'string' || outbox[object.id] || conflicts[object.id] ||
-                held?.payload_hash === object.payload_hash ||
-                await sha256hexBytes(base64ToBytes(object.payload)) !== object.payload_hash ||
-                !state.keypair?.signingPk || !verifyObjectSignature(object, state.keypair.signingPk, _sodium)) {
+                held?.payload_hash === filed.payload_hash || held?.payload_hash === object.payload_hash ||
+                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash ||
+                !state.keypair?.signingPk || !verifyObjectSignature(filed, state.keypair.signingPk, _sodium)) {
             skipped++;
             continue;
         }
@@ -2786,19 +2848,24 @@ async function importWebUnsentChangesLocked(text, _sodium) {
         state.outbox = outbox;
         state.syncConflicts = conflicts;
     }
-    return { queued, conflicted, skipped };
+    return { queued, conflicted, skipped, keys_left: keysLeft.size };
+}
+
+function kekOpensKey(object, kek, _sodium) {
+    try {
+        _sodium.memzero(unwrapDEK(base64ToBytes(object.payload), kek, object.id, Number(object.version), _sodium));
+    } catch {
+        return false;
+    }
+    return true;
 }
 
 // R11-P0-1: a folder's own key comes back from the file only sealed under
 // this account's KEK (the items saved with it are sealed under it).
 function webKekOpensKey(object, _sodium) {
-    try {
-        unwrapDEK(base64ToBytes(object.payload), state.kek, object.id, Number(object.version), _sodium);
-    } catch (err) {
-        console.warn(`The import skips key ${object.id}: ${err.message}`);
-        return false;
-    }
-    return true;
+    if (kekOpensKey(object, state.kek, _sodium)) return true;
+    console.warn(`The import skips key ${object.id}`);
+    return false;
 }
 
 async function handleImportUnsentFile(event) {
@@ -2811,8 +2878,16 @@ async function handleImportUnsentFile(event) {
         if (file.size > MAX_UNSENT_IMPORT_CHARS) throw new Error(t('sync.import_unsent_too_large'));
         const _sodium = await ensureSodium();
         const text = await file.text();
-        const counts = await withWebSyncLock(() => importWebUnsentChangesLocked(text, _sodium));
-        result.textContent = t('sync.import_unsent_done', counts);
+        const formerKeks = await formerKeksForUnsentFile(parseWebUnsentFile(text), _sodium);
+        let counts;
+        try {
+            counts = await withWebSyncLock(() => importWebUnsentChangesLocked(text, _sodium, formerKeks));
+        } finally {
+            formerKeks.forEach(kek => _sodium.memzero(kek));
+        }
+        const done = t('sync.import_unsent_done', counts);
+        result.textContent = counts.keys_left
+            ? `${t('sync.import_unsent_keys_left', { count: counts.keys_left })} ${done}` : done;
         renderWebSyncConflicts();
     } catch (err) {
         result.textContent = err.message;

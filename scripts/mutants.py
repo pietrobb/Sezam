@@ -547,6 +547,22 @@ MUTANTS = (
         ("tests/test_r12_n5_web_export_own.py",),
         "R12-N5: the page tells its own copies by the owner, not the verified signer",
     ),
+    # R12-N4: an import after a password change sends no item under a key the server lacks.
+    Mutant(
+        "N4a", "revert", "web/static/js/app.js",
+        "        const former = formerKeks.find(kek => kekOpensKey(object, kek, _sodium));\n",
+        "        const former = null;\n",
+        ("tests/test_r12_n4_web_import_after_password_change.py",),
+        "R12-N4: the page does not re-wrap a key of the former password",
+    ),
+    Mutant(
+        "N4b", "revert", "web/static/js/app.js",
+        "                keysLeft.has(object.id) || keyFolders.has(object.id) ||\n"
+        "                (object.object_type !== 'dek' && keysLeft.has(sealingDekId(object))) ||\n",
+        "                keysLeft.has(object.id) ||\n",
+        ("tests/test_r12_n4_web_import_after_password_change.py",),
+        "R12-N4: the page queues what is sealed under a key it left out",
+    ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
