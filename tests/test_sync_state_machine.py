@@ -4014,6 +4014,12 @@ class TeamLogMachine(SyncMachine):
     and grants, revocations, rotations and appointments go through the log.
     There is no organisation of several accounts without one."""
 
+    # R12-N1's rule runs in SyncMachine only: one more rule here took this
+    # machine's (and SecondAdminMachine's) rule count past a power of two,
+    # which changes the shape of every saved counterexample
+    # (property_seeds.txt) - "named to sort last" is not enough.
+    zeroed_list_after_a_410_leaves_out_held_objects = None
+
     def __init__(self):
         # Members whose last sync stopped because the server's log went back
         # (a restored server): they wait, fail-closed, until an admin device
