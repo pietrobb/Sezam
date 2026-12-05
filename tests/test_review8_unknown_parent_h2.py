@@ -148,7 +148,7 @@ def test_an_account_the_server_calls_admin_may_not_write_below_the_root(member):
     assert "IT - nove VPN prihlasenie" not in _names(laptop, root)
 
 
-def test_an_item_held_back_for_its_parent_is_applied_when_the_parent_may_hold_it(member):
+def test_an_item_held_back_for_its_parent_another_account_wrote_without_a_log_is_refused(member):
     url, laptop, root, _payloads, (token, sk), db = member
     personal_dek, personal, item = new_ulid(), new_ulid(), new_ulid()
     _push(url, token, sk, personal_dek, "dek", None, b"k" * 72)
@@ -160,16 +160,14 @@ def test_an_item_held_back_for_its_parent_is_applied_when_the_parent_may_hold_it
         assert not _visible_anywhere(laptop, item)
 
     # Her personal folder (sealed with her own key) arrives with a later
-    # change of it. S6.4: without a team log nothing she signed is applied;
-    # once a log names her, the folder and the item in it (sealed with her
-    # key as well) are.
+    # change of it. S6.4: without a team log nothing she signed is applied.
+    # R11 part 3: that refusal is for good; no copy waits for a later log, so
+    # founding one does not bring the folder or the item in it back.
     _push(url, token, sk, personal, "node", root, sealed(personal_dek), version=2)
     _client(laptop, url).pull()
     assert not _visible_anywhere(laptop, personal)
     assert not _visible_anywhere(laptop, item)
     found_team_log(laptop, _client(laptop, url), lambda _uid, _fp: True)
     _client(laptop, url).pull()
-    assert laptop.db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (personal,)) is not None
-    assert laptop.db.fetchone(
-        "SELECT node_id FROM entries WHERE id = ?", (item,)
-    )["node_id"] == personal
+    assert not _visible_anywhere(laptop, personal)
+    assert not _visible_anywhere(laptop, item)
