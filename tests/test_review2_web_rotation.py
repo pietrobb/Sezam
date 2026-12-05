@@ -104,7 +104,7 @@ def _apply(url: str, journal: dict, auth_proof: str, signing_sk: str, token: str
         typed_error, "function assertSyncUnitFits() {}",
         "const MAX_PUSH_OBJECTS = 1000; const MAX_PUSH_REQUEST_BYTES = 15 * 1024 * 1024;",
         _function("splitForPush"), _function("postAtomicSyncBatch"),
-        _function("applyKekRotationJournal"), _api_fetch(),
+        _function("applyKekRotationJournal"), _api_fetch(), _function("parseReply"),
         _function("hexToBytes"), _function("signAuthChallenge"),
     ])
     payload = json.dumps({
@@ -272,7 +272,8 @@ def _pull(state: dict, server_epoch: int) -> dict:
             base64.b64encode(payload.encode()).decode(),
             str(SYNC_CORE_JS),
         ],
-        input=_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover"), encoding="utf-8",
+        input=_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover")
+        + _function("replyTeamLogHead"), encoding="utf-8",
         capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr

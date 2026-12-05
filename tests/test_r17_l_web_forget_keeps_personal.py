@@ -58,11 +58,12 @@ def test_the_forget_keeps_the_personal_writes_rule_1_sends():
     names = FUNCTIONS + ["webPinnedTeamGenesis", "forgetWebTeamLogPinLocked", "loadWebLocalStateLocked",
                          "loadSyncCheckpoint", "saveSyncCheckpoint", "syncCheckpointRecordId",
                          "syncCheckpointAAD", "webTeamLogRefusal", "handleForgetTeamPin",
-                         "bytesToBase64", "base64ToBytes"]
+                         "bytesToBase64", "base64ToBytes", "parseReply"]
     helpers = (TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, "
                "FORGET_PIN_MIN_CHARS = 16, BLOB_KIND = { NODE_META: 1 };\n"
                + "\n".join(_function(n) for n in names))
-    lost = [case for case in CASES if _forgets(case)]
+    # R11-P2-6a: the page reads the head from the reply's text (as R15's test).
+    lost = [case | {"reply": json.dumps({"head": case["server"]["head"]})} for case in CASES if _forgets(case)]
     assert lost
     full = FAKE_IDB + "\nconst TL = globalThis.SezamTeamLog;\n" + script % (
         json.dumps(lost), json.dumps(_secrets(B)), json.dumps(B.uid))
