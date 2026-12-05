@@ -1,0 +1,68 @@
+{
+  "about": "R12-N1 (review 12 of d70aba5): after a 410, the folders and items a client holds that the server's unsigned list from 0 left out (core/src/pull.rs not_served). They are kept and named, never deleted; the core has no answer that deletes. The desktop (sync_orphans.py) and the phone (notServedRows) ask the core and run these cases.",
+  "cases": [
+    {
+      "name": "confirmed_entry_left_out_is_named",
+      "held": [{"id": "E1", "object_type": "entry", "queued": false, "is_deleted": false, "confirmed": true}],
+      "served": [],
+      "expect": ["E1"]
+    },
+    {
+      "name": "confirmed_folder_left_out_is_named",
+      "held": [{"id": "N1", "object_type": "node", "queued": false, "is_deleted": false, "confirmed": true}],
+      "served": ["E9"],
+      "expect": ["N1"]
+    },
+    {
+      "name": "served_is_not_named",
+      "held": [{"id": "E1", "object_type": "entry", "queued": false, "is_deleted": false, "confirmed": true}],
+      "served": ["E1"],
+      "expect": []
+    },
+    {
+      "name": "unsent_write_goes_out_as_it_is",
+      "held": [{"id": "E1", "object_type": "entry", "queued": true, "is_deleted": false, "confirmed": true}],
+      "served": [],
+      "expect": []
+    },
+    {
+      "name": "tombstone_is_not_named",
+      "held": [{"id": "E1", "object_type": "entry", "queued": false, "is_deleted": true, "confirmed": true}],
+      "served": [],
+      "expect": []
+    },
+    {
+      "name": "never_confirmed_is_not_named",
+      "held": [{"id": "E1", "object_type": "entry", "queued": false, "is_deleted": false, "confirmed": false}],
+      "served": [],
+      "expect": []
+    },
+    {
+      "name": "keys_and_envelopes_are_not_named",
+      "held": [
+        {"id": "D1", "object_type": "dek", "queued": false, "is_deleted": false, "confirmed": true},
+        {"id": "V1", "object_type": "access_envelope", "queued": false, "is_deleted": false, "confirmed": true}
+      ],
+      "served": [],
+      "expect": []
+    },
+    {
+      "name": "mixed_in_the_order_held",
+      "held": [
+        {"id": "N2", "object_type": "node", "queued": false, "is_deleted": false, "confirmed": true},
+        {"id": "E3", "object_type": "entry", "queued": true, "is_deleted": false, "confirmed": true},
+        {"id": "E2", "object_type": "entry", "queued": false, "is_deleted": false, "confirmed": true},
+        {"id": "N1", "object_type": "node", "queued": false, "is_deleted": false, "confirmed": true},
+        {"id": "E1", "object_type": "entry", "queued": false, "is_deleted": true, "confirmed": true}
+      ],
+      "served": ["N1", "X9"],
+      "expect": ["N2", "E2"]
+    },
+    {
+      "name": "nothing_held",
+      "held": [],
+      "served": ["E1"],
+      "expect": []
+    }
+  ]
+}

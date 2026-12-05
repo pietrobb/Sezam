@@ -35,9 +35,10 @@ from server.app.routers import recovery as server_recovery
 from sezam import teamlog, usernames
 from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
-from sezam.vault import key_rotation, reseed, sync_common, sync_core, sync_vouchers, team_log_state
+from sezam.vault import key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_vouchers, team_log_state
 from tests.node_support import requires_node
 from tests.test_core_ratchet import core_operations
+from tests.test_not_served_vectors import desktop_rows as _desktop_rows
 from tests.test_r11_p2_1d_folder_key_in_core import _input as _folder_input
 from tests.test_r11_p2_1d_folder_key_in_core import _page as _folder_page
 from tests.test_review_web import _function, _run_source
@@ -63,6 +64,7 @@ TRUST = _vectors("team_log_trust.json")
 SERVER = _vectors("server_rules.json")
 FOLDER_KEY = _vectors("folder_key.json")
 PASSWORDS = _vectors("password_forms.json")
+NOT_SERVED = _vectors("not_served.json")
 # Every head a server serves in tests/vectors/team_log_mismatch.json, as the
 # pull (team_log_head) and the team log endpoint (head) reply with it.
 HEAD_REPLIES = list({
@@ -316,6 +318,10 @@ CORE_UNIFICATION = [
         web=lambda cases: _folder_page(cases, "webKeyAuthors(state.syncObjects, state.userId, c.folders,"
                                               " c.opened ? state.nodes : null).map(s => [...s].sort())"),
         core_input=_folder_input),
+    # R12-N1: what a list from 0 left out, kept and named (never deleted).
+    Row("not_served", [_without(c) for c in NOT_SERVED["cases"]],
+        desktop=lambda a: sync_orphans.not_served(_desktop_rows(a["held"]), set(a["served"])),
+        phone=True),
     # R11-P2-6: a server reply's team log head, read from the reply's text.
     Row("team_log_head_in_reply", HEAD_REPLIES,
         web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),

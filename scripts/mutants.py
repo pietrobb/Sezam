@@ -515,6 +515,14 @@ MUTANTS = (
         "R12-N1: the phone does not name what a list from 0 left out",
     ),
     Mutant(
+        "N1c", "revert", "core/src/pull.rs",
+        "        .filter(|h| h.confirmed && !h.queued && !h.is_deleted && !served.contains(h.id.as_str()))\n",
+        "        .filter(|h| h.confirmed && !h.is_deleted && !served.contains(h.id.as_str()))\n",
+        ("not_served_vectors",),
+        "R12-N1: the core names an unsent write a list from 0 left out",
+        py=("tests/test_not_served_vectors.py::test_each_case",),
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

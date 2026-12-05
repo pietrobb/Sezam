@@ -131,18 +131,25 @@ bool isServerConfirmedRow(Map<String, dynamic> row) =>
 /// its list from 0 ([served]). R12-N1 (review 12 of d70aba5): that list is
 /// unsigned and proves no delete (a server left items out and the phone
 /// deleted them, folders too). They stay and are named
-/// ([notServedWarning]). As the desktop's _mark_not_served.
+/// ([notServedWarning]). The core decides (pull.rs not_served,
+/// tests/vectors/not_served.json), as on the desktop.
 Set<String> notServedRows(
   List<Map<String, dynamic>> rows,
   Set<String> served,
 ) => {
-  for (final row in rows)
-    if ((row['object_type'] == 'entry' || row['object_type'] == 'node') &&
-        row['queued'] != 1 &&
-        row['is_deleted'] != 1 &&
-        row['commit_seq'] != null &&
-        !served.contains(row['id']))
-      row['id'] as String,
+  ...(syncCore('not_served', {
+    'held': [
+      for (final row in rows)
+        {
+          'id': row['id'],
+          'object_type': row['object_type'],
+          'queued': row['queued'] == 1,
+          'is_deleted': row['is_deleted'] == 1,
+          'confirmed': row['commit_seq'] != null,
+        },
+    ],
+    'served': served.toList(),
+  }) as List).cast<String>(),
 };
 
 /// Local owner_id of a pulled object whose signature already verified. A DEK
@@ -1751,8 +1758,8 @@ class SyncService {
     // R11-P0-4 (review 11 of de4a8891): a 410 says the server collected
     // tombstones past this checkpoint (the phone was away longer than they
     // are kept), not that it went back. The pull asks from 0, gated as any
-    // other; the queue stays and is sent, and what the server no longer
-    // serves of what it held goes (collectedRows below).
+    // other; the queue stays and is sent, and what the list from 0 leaves
+    // out of what it held stays and is named (R12-N1, notServedRows below).
     final fromZero =
         !fullResync &&
         response.statusCode == 410 &&

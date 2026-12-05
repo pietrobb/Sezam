@@ -548,7 +548,7 @@ def served_again(db, ids) -> None:
         db.set_meta_json(NOT_SERVED_META, [i for i in held if i not in ids])
 
 
-def not_served(db) -> list[str]:
+def still_not_served(db) -> list[str]:
     return [
         i for i in db.get_meta_json(NOT_SERVED_META) or []
         if db.fetchone("SELECT 1 FROM entries WHERE id = ? AND is_deleted = 0", (i,))
@@ -845,7 +845,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "'sezam pull --drop-held' drops them (they never came in); this device's unsent "
                 "work stays and goes out with the next push.",
             ))
-        missing = not_served(db)
+        missing = still_not_served(db)
         if missing:
             states.append(PendingState(
                 "not_in_servers_full_list",

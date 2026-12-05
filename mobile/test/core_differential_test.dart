@@ -101,6 +101,20 @@ final clients = <String, Object? Function(Map c)>{
     ))
       [p.$1, p.$2],
   ],
+  // The phone's rows (getAllObjects): SQLite ints, a commit_seq once confirmed.
+  'not_served': (c) => notServedRows(
+    [
+      for (final h in c['held'] as List)
+        {
+          'id': h['id'],
+          'object_type': h['object_type'],
+          'queued': h['queued'] == true ? 1 : 0,
+          'is_deleted': h['is_deleted'] == true ? 1 : 0,
+          'commit_seq': h['confirmed'] == true ? 1 : null,
+        },
+    ],
+    {for (final s in c['served'] as List) s as String},
+  ).toList(),
 };
 
 // Proof the ratchet bites (SEZAM_CORE_DIFF_COPY=padded_size): a copy of the
