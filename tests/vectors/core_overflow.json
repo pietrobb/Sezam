@@ -1,0 +1,83 @@
+{
+ "about": "Review 11 R11-P1-6: inputs whose arithmetic overflowed in the core (wrapped in a release build, panicked in a debug one). Each is refused, or answered without wrapping. input is the JSON text as sent (integers past 2^53 kept exact). Checked by core/tests/overflow_vectors.rs and tests/test_r11_p1_6_core_overflow.py.",
+ "cases": [
+  {
+   "name": "a size whose padded size needs more than u64",
+   "op": "padded_size",
+   "input": "{\"n\":18446744073709551615}",
+   "refused": true
+  },
+  {
+   "name": "a size above 2^63: no power of two fits, the next 64 KiB does",
+   "op": "padded_size",
+   "input": "{\"n\":9223372036854775809}",
+   "ok": 9223372036854841344
+  },
+  {
+   "name": "the largest size that still pads",
+   "op": "padded_size",
+   "input": "{\"n\":18446744073709486080}",
+   "ok": 18446744073709486080
+  },
+  {
+   "name": "two objects whose sizes sum past u64 go in two requests",
+   "op": "split_for_push",
+   "input": "{\"sizes\":[18446744073709551615,1]}",
+   "ok": [
+    1,
+    1
+   ]
+  },
+  {
+   "name": "a tombstone at the highest version has none after it",
+   "op": "revive_folders",
+   "input": "{\"deleted\":[{\"id\":\"F\",\"version\":9223372036854775807}],\"work_in\":[\"F\"]}",
+   "refused": true
+  },
+  {
+   "name": "a sent version at the highest has none after it",
+   "op": "revive_folders",
+   "input": "{\"deleted\":[{\"id\":\"F\",\"version\":1,\"sent\":9223372036854775807}],\"work_in\":[\"F\"]}",
+   "refused": true
+  },
+  {
+   "name": "a team log state at the highest seq is refused (next_body)",
+   "op": "team_log_ask",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
+   "refused": true
+  },
+  {
+   "name": "a team log state below -1 is refused",
+   "op": "team_log_ask",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":-2,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
+   "refused": true
+  },
+  {
+   "name": "a team log state at the highest seq is refused (project)",
+   "op": "team_log_project",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"kind\":\"member.add\",\"author\":\"A\",\"data\":{}}",
+   "refused": true
+  },
+  {
+   "name": "a team log state at the highest seq is refused (load)",
+   "op": "team_log_load",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}}}",
+   "refused": true
+  },
+  {
+   "name": "a team log state one below the highest is the last one with a next record",
+   "op": "team_log_ask",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775806,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
+   "ok": [
+    {
+     "author": "A",
+     "data": {},
+     "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+     "seq": 9223372036854775807,
+     "type": "member.add",
+     "v": 2
+    }
+   ]
+  }
+ ]
+}

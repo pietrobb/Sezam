@@ -90,6 +90,9 @@ pub struct Generation {
 pub struct State {
     pub org: String,
     pub genesis_hash: String,
+    /// -1 (no record yet) up to below i64::MAX, so the next record's seq
+    /// fits (R11-P1-6: a state naming i64::MAX wrapped every `head_seq + 1`).
+    #[serde(deserialize_with = "head_seq")]
     pub head_seq: i64,
     pub head_hash: String,
     pub members: BTreeMap<String, Member>,
@@ -111,6 +114,17 @@ pub struct State {
     pub org_recovery: BTreeMap<String, String>,
     /// admin -> the KEK wrap of that key (org.recovery.wrap data)
     pub org_recovery_wrap: BTreeMap<String, Map<String, Value>>,
+}
+
+fn head_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let seq = i64::deserialize(d)?;
+    if (-1..i64::MAX).contains(&seq) {
+        Ok(seq)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "head_seq {seq} is out of range"
+        )))
+    }
 }
 
 impl Default for State {

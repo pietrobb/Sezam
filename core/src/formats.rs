@@ -57,14 +57,16 @@ pub fn aad(
 
 /// The size a padded blob of `n` bytes takes (spec 2.6, review 18c300f
 /// R16-L3): the next power of two, at least 32; where that needs more padding
-/// than the u16 prefix holds, the next multiple of 64 KiB.
-pub fn padded_size(n: u64) -> u64 {
-    let target = n.max(32).next_power_of_two();
-    if target - n > MAX_PADDING {
-        n.div_ceil(BUCKET) * BUCKET
-    } else {
-        target
+/// than the u16 prefix holds, the next multiple of 64 KiB. A size no padded
+/// one fits in a u64 is refused (R11-P1-6: it wrapped to 0 and panicked in a
+/// debug build).
+pub fn padded_size(n: u64) -> Result<u64, String> {
+    let bucket = || n.div_ceil(BUCKET).checked_mul(BUCKET);
+    match n.max(32).checked_next_power_of_two() {
+        Some(target) if target - n <= MAX_PADDING => Some(target),
+        _ => bucket(),
     }
+    .ok_or_else(|| format!("no padded size of {n} bytes fits a u64"))
 }
 
 /// Consecutive push chunks within the per-request limits, order kept: the
@@ -74,7 +76,10 @@ pub fn split_for_push(sizes: &[u64]) -> Vec<usize> {
     let mut chunks = Vec::new();
     let (mut count, mut size) = (0usize, 0u64);
     for &obj in sizes {
-        if count > 0 && (count >= MAX_PUSH_OBJECTS || size + obj > MAX_PUSH_REQUEST_BYTES) {
+        // Saturating (R11-P1-6): a sum past u64 is past the limit too; it wrapped.
+        if count > 0
+            && (count >= MAX_PUSH_OBJECTS || size.saturating_add(obj) > MAX_PUSH_REQUEST_BYTES)
+        {
             chunks.push(count);
             (count, size) = (0, 0);
         }
@@ -220,7 +225,7 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                     u64_arg(&input, "version")?,
                 )?))
             }
-            "padded_size" => json!(padded_size(u64_arg(&input, "n")?)),
+            "padded_size" => json!(padded_size(u64_arg(&input, "n")?)?),
             "split_for_push" => {
                 let sizes = input
                     .get("sizes")

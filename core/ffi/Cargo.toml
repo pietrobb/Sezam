@@ -17,4 +17,6 @@ sync_core = { package = "sezam-sync-core", path = ".." }
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Unwind (review 11 R11-P1-6): json::call turns a panic into {"error": "internal"}
+# only where a panic unwinds; on abort it took the whole app down.
+panic = "unwind"

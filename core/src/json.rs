@@ -254,12 +254,22 @@ fn run(op: &str, input: &str) -> Result<Value, String> {
 }
 
 /// Run one operation: `{"ok": <result>}` or `{"error": "<why>"}`.
+///
+/// A panic inside is `{"error": "internal"}` (review 11 R11-P1-6): through
+/// PyO3 it was a PanicException past `except Exception`, through dart:ffi it
+/// unwound into C. The web module aborts on a panic (wasm32 cannot unwind);
+/// its loader turns the trap into the same refusal (core/build_web.py).
 pub fn call(op: &str, input: &str) -> String {
-    match run(op, input) {
+    guarded(|| match run(op, input) {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error }),
-    }
+    })
     .to_string()
+}
+
+fn guarded(answer: impl FnOnce() -> Value) -> Value {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(answer))
+        .unwrap_or_else(|_| json!({ "error": "internal" }))
 }
 
 #[cfg(test)]
@@ -374,6 +384,12 @@ mod tests {
         assert!(out["error"].as_str().unwrap().starts_with("bad input"));
         let out: Value = serde_json::from_str(&call("nope", "{}")).unwrap();
         assert!(out["error"].as_str().unwrap().contains("unknown operation"));
+    }
+
+    #[test]
+    fn a_panic_is_an_internal_error() {
+        assert_eq!(guarded(|| panic!("a bug")), json!({"error": "internal"}));
+        assert_eq!(guarded(|| json!({"ok": 1})), json!({"ok": 1}));
     }
 
     fn refused(op: &str, input: Value) -> String {

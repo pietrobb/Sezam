@@ -38,18 +38,25 @@ pub struct ReviveIn {
 /// every version this device sent of it too (R16-Z SM18): a revive at a
 /// version already on the server (its reply lost) was a second content of
 /// it, no longer read as this device's own write, refused on every push.
-pub fn revive(i: ReviveIn) -> Value {
+///
+/// A version with no next one in an i64 is refused (R11-P1-6: it wrapped to
+/// the lowest version and panicked in a debug build).
+pub fn revive(i: ReviveIn) -> Result<Value, String> {
     let work: BTreeSet<&str> = i.work_in.iter().map(String::as_str).collect();
     let mut due: BTreeMap<&str, i64> = BTreeMap::new();
     for d in i.deleted.iter().filter(|d| work.contains(d.id.as_str())) {
-        let version = d.version.max(d.sent.unwrap_or(0)) + 1;
+        let version = d
+            .version
+            .max(d.sent.unwrap_or(0))
+            .checked_add(1)
+            .ok_or_else(|| format!("folder {} has no version after its own", d.id))?;
         let at = due.entry(d.id.as_str()).or_insert(version);
         *at = (*at).max(version);
     }
-    json!(due
+    Ok(json!(due
         .into_iter()
         .map(|(id, version)| json!({"id": id, "version": version}))
-        .collect::<Vec<_>>())
+        .collect::<Vec<_>>()))
 }
 
 pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
@@ -58,7 +65,7 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
     }
     Some(
         serde_json::from_str(input)
-            .map(revive)
-            .map_err(|e| format!("bad input: {e}")),
+            .map_err(|e| format!("bad input: {e}"))
+            .and_then(revive),
     )
 }
