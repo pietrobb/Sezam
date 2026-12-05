@@ -73,7 +73,7 @@ def test_desktop_and_server_parse_the_voucher_cases():
 
 def test_web_parses_the_voucher_cases():
     result = _run(["keyVoucherKey", "canonicalKeyVoucherEntries", "keyVoucherMessage", "idBytes26",
-                   "vouchedEntries", "hexToBytes"], f"""(() => {{
+                   "vouchedEntries", "namedSignatureHolds", "hexToBytes"], f"""(() => {{
         const cases = {json.dumps(_cases())};
         const out = {{}};
         for (const c of cases) {{

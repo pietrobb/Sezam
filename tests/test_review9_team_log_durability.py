@@ -101,7 +101,7 @@ def _post_elsewhere(client, real, changes) -> None:
     signing_key = client._keypair.to_nacl_signing_key()
     for kind, data in changes:
         record = teamlog.sign_record(teamlog.next_body(state, kind, client._user_id, data), signing_key)
-        state = teamlog.apply_record(state, record)
+        state = teamlog.replay([record], state)
         records.append(record)
     real("POST", "/api/team-log", {"records": records}, auth=True)
 

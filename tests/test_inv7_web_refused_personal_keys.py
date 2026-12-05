@@ -26,7 +26,7 @@ def _keys(nodes: dict, signers: dict) -> list[str]:
       const syncObjects = Object.fromEntries(Object.entries({json.dumps(signers)}).map(([id, s]) => [id, {{ signer: s }}]));
       return [...refusedLogPersonalKeys(nodes, syncObjects)].sort();
     }})()"""
-    return _run(["webPersonalTree", "webInPersonalTree", "refusedLogPersonalKeys"], script, {"userId": ME})
+    return _run(["webPersonalTree", "refusedLogPersonalKeys"], script, {"userId": ME})
 
 
 def test_a_replayed_team_folder_below_the_personal_root_opens_no_team_key():
@@ -69,10 +69,10 @@ def test_the_web_gives_the_personal_tree_vectors_answers():
           const syncObjects = Object.fromEntries(Object.entries({json.dumps(signers)}).map(([id, s]) => [id, {{ signer: s }}]));
           return {{
             root_keys: [...refusedLogPersonalKeys(nodes, syncObjects)].sort(),
-            tree: Object.keys(nodes).filter(id => webInPersonalTree(nodes, syncObjects, id)).sort(),
+            tree: Object.keys(nodes).filter(id => webPersonalTree(nodes, syncObjects).tree.includes(id)).sort(),
           }};
         }})()"""
-        got = _run(["webPersonalTree", "webInPersonalTree", "refusedLogPersonalKeys"], script, {"userId": ME_VECTORS})
+        got = _run(["webPersonalTree", "refusedLogPersonalKeys"], script, {"userId": ME_VECTORS})
         assert got == {"root_keys": case["expect"]["root_keys"], "tree": case["expect"]["tree"]}, case["name"]
 
 

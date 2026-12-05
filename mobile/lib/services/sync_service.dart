@@ -810,10 +810,11 @@ class SyncService {
 
   static String? _rotatedAccountName(String body) {
     try {
-      final detail = (jsonDecode(body) as Map<String, dynamic>)['detail'];
+      final decoded = jsonDecode(body);
+      final detail = decoded is Map ? decoded['detail'] : null;
       final name = detail is Map ? detail['username'] : null;
       return name is String && name.isNotEmpty ? name : null;
-    } catch (_) {
+    } on FormatException {
       return null;
     }
   }
@@ -3239,7 +3240,7 @@ class SyncService {
       return body is Map && body['code'] is String
           ? body['code'] as String
           : null;
-    } catch (_) {
+    } on FormatException {
       return null;
     }
   }

@@ -123,7 +123,7 @@ vektory `tests/vectors/personal_tree.json`) dáva korene (horný priečinok
 (čo ostáva otvorené pri odmietnutom logu), `tree` (priečinky v strome, každý
 na ceste otvorený a tento účet) a `shown` (pravidlo 3 INV-7: celá cesta pod
 kľúčom koreňa, položky tohto účtu pod ním alebo pod otvoreným tier-2
-kľúčom). Web (`webInPersonalTree`, `refusedLogPersonalKeys`), mobil
+kľúčom). Web (`webPersonalTree`, `refusedLogPersonalKeys`), mobil
 (`refusedLogPersonalTree`, strom pre `sendableWhileRefused`) a desktop
 (`in_personal_tree`, pravidlo `is_personal_root`) ho volajú. Rozhodnutia:
 koreň je len priečinok najvyššej úrovne (web bral `personal` na akejkoľvek

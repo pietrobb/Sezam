@@ -83,7 +83,7 @@ class Log:
     def _push(self, record: dict) -> "Log":
         self.records.append(record)
         try:
-            self.state = tl.apply_record(self.state, record)
+            self.state = tl.replay([record], self.state)
         except tl.TeamLogError:
             self.state = None  # only the last record of a failing scenario may fail
         return self

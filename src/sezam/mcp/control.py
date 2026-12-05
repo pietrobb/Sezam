@@ -945,19 +945,26 @@ def settle_after_brake(vault, result: BrakeResult) -> BrakeResult:
     return result
 
 
+def _anchor_off(vault, epoch: int) -> Optional[str]:
+    """Anchor the 'off' at ``epoch`` on the sync server; why it was not, or None."""
+    from .remote_policy import ServerAnchor
+
+    try:
+        ServerAnchor(vault, {}).anchor_off(epoch)
+    except Exception as exc:
+        logger.warning("The AI 'off' was not anchored on the sync server", exc_info=True)
+        return str(exc) or type(exc).__name__
+    return None
+
+
 def _anchor_now(vault, result: BrakeResult) -> BrakeResult:
     from ..vault import ai_access
-    from .remote_policy import ServerAnchor
 
     state, stopped = result.state, result.stopped
     unanchored = None
     if ai_access.anchor_expected(vault):
         if vault.is_unlocked:
-            try:
-                ServerAnchor(vault, {}).anchor_off(state.epoch)
-            except Exception as exc:
-                logger.warning("The AI 'off' was not anchored on the sync server", exc_info=True)
-                unanchored = str(exc) or type(exc).__name__
+            unanchored = _anchor_off(vault, state.epoch)
         elif not stopped:  # a broker that saved it anchors it from its unlocked vault
             unanchored = "the vault is locked"
     return dataclasses.replace(result, unanchored=unanchored)
@@ -1002,20 +1009,13 @@ def unlock_after_brake(vault, result: BrakeResult, unlock: Optional[Callable[[],
 
 def anchor_after_brake(vault, result: BrakeResult, unlock: Optional[Callable[[], None]]) -> BrakeResult:
     """Unlock (if asked) and anchor an 'off' the brake left unanchored."""
-    from .remote_policy import ServerAnchor
-
     from ..vault import oplock
 
     result = unlock_after_brake(vault, result, unlock)
     if result.unanchored is None or not vault.is_unlocked:
         return result
-    try:
-        with oplock.patience(AFTER_BRAKE_WAIT):
-            ServerAnchor(vault, {}).anchor_off(result.state.epoch)
-    except Exception as exc:
-        logger.warning("The AI 'off' was not anchored on the sync server", exc_info=True)
-        return dataclasses.replace(result, unanchored=str(exc) or type(exc).__name__)
-    return dataclasses.replace(result, unanchored=None)
+    with oplock.patience(AFTER_BRAKE_WAIT):
+        return dataclasses.replace(result, unanchored=_anchor_off(vault, result.state.epoch))
 
 
 def broker_handlers(broker, lock: Callable[[], None]) -> Handlers:

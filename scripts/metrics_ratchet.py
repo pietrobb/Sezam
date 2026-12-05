@@ -101,8 +101,10 @@ def problems(register: dict, now: dict[str, int]) -> list[str]:
         if count > allowed:
             out.append(f"{name} rose to {count} (allowed {allowed}): remove it, or add an entry to "
                        f"{REGISTER.name} under '{name}' with 'where' and 'reason'")
-        elif count < entry["baseline"]:
-            out.append(f"{name} fell to {count} (baseline {entry['baseline']}): lower the baseline to keep the gain "
+        elif count < allowed:
+            # R11-P2-3: a registered exception is counted too; once it or
+            # another hit goes, the room it left goes with it.
+            out.append(f"{name} fell to {count} (allowed {allowed}): lower the baseline to keep the gain "
                        f"(python scripts/metrics_ratchet.py --update)")
     out += [f"{name}: in {REGISTER.name} but not measured" for name in register if name not in now]
     return out
@@ -110,8 +112,11 @@ def problems(register: dict, now: dict[str, int]) -> list[str]:
 
 def update(register: dict, now: dict[str, int]) -> dict:
     for name, count in now.items():
-        if name in register and count < register[name]["baseline"]:
-            register[name]["baseline"] = count
+        if name not in register:
+            continue
+        registered = len(register[name].get("exceptions", []))
+        if count < register[name]["baseline"] + registered:
+            register[name]["baseline"] = count - registered
     return register
 
 

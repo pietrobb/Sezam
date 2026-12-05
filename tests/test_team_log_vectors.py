@@ -78,5 +78,5 @@ def test_incremental_replay_equals_full_replay():
     records = scenario["records"]
     state = tl.replay(records[:3])
     for record in records[3:]:
-        state = tl.apply_record(state, record)
+        state = tl.replay([record], state)
     assert state.to_json() == scenario["state"]

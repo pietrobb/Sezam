@@ -240,7 +240,7 @@ def _found_elsewhere(real, admin, changes) -> None:
     records = []
     for kind, data in changes:
         record = teamlog.sign_record(teamlog.next_body(state, kind, admin.db.get_meta("user_id"), data), signing_key)
-        state = teamlog.apply_record(state, record)
+        state = teamlog.replay([record], state)
         records.append(record)
     real("POST", "/api/team-log", {"records": records}, auth=True)
 

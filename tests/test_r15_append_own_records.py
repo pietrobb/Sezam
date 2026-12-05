@@ -17,11 +17,11 @@ def test_a_member_cannot_append_the_admins_record_with_its_own():
     assert h._commit("A", [("folder.key", "A", {"folder": folder, "gen": 0, "dek_id": T._dek(1), "prev_dek_id": None})])
     grant = teamlog.next_body(h.state, "access.set", IDS["A"], {"folder": folder, "user_id": IDS["B"], "level": "write"})
     grant = teamlog.sign_record(grant, h.current("A").sk)
-    state = teamlog.apply_record(h.state, grant)
+    state = teamlog.replay([grant], h.state)
     new = h.keys.new()
     _, _, payload = T._rotation(state, "B", new)
     own = teamlog.sign_record(teamlog.next_body(state, "member.keys", IDS["B"], payload), h.current("B").sk)
-    teamlog.apply_record(state, own)  # both replay
+    teamlog.replay([own], state)  # both replay
 
     T.REFUSALS.clear()
     assert not T.append(h.db, [grant, own], IDS["B"], (new.pk, new.enc))

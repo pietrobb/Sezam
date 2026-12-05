@@ -33,7 +33,7 @@ def _forged_takeover(admin_id: str, bob, bob_id: str) -> list[dict]:
     def add(kind, author, data, key):
         nonlocal state
         record = teamlog.sign_record(teamlog.next_body(state, kind, author, data), key)
-        state = teamlog.apply_record(state, record)
+        state = teamlog.replay([record], state)
         records.append(record)
 
     add("genesis", admin_id, {

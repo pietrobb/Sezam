@@ -255,11 +255,6 @@ def replay(records: list[dict], state: Optional[TeamState] = None) -> TeamState:
     return TeamState.from_core(_replay(records, state)["state"])
 
 
-def apply_record(state: TeamState, record: dict) -> TeamState:
-    """Return the state after ``record``; raise TeamLogError and leave ``state`` untouched."""
-    return replay([record], state)
-
-
 def replay_batch(records: list[dict], state: Optional[TeamState] = None) -> tuple[TeamState, list[dict]]:
     """Replay an uploaded batch: the state after it and, per record, what the
     server records (seq, hash, admin, level, keys, admin_policy,

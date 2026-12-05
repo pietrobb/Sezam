@@ -96,7 +96,7 @@ def _swap_log(rules: int) -> tuple[list, str]:
         record = teamlog.sign_record(body, sk)
         records.append(record)
         try:
-            state = teamlog.apply_record(state, record)
+            state = teamlog.replay([record], state)
         except teamlog.TeamLogError as exc:
             return exc.code
         return None
@@ -128,7 +128,7 @@ def _rules_1_cycle() -> list:
         body = teamlog.next_body(state, kind, author, data)
         body["v"] = 1
         record = teamlog.sign_record(body, sk)
-        state = teamlog.apply_record(state, record)
+        state = teamlog.replay([record], state)
         records.append(record)
 
     add("genesis", A_ID, {"org": ORG, "user_id": A_ID, "signing_pk": _pk(10), "encryption_pk": _pk(11)}, _sk(10))

@@ -263,7 +263,7 @@ class Honest:
                 if rules is not None:
                     body["v"] = rules
                 record = teamlog.sign_record(body, self.current(author).sk)
-                state = teamlog.apply_record(state, record)
+                state = teamlog.replay([record], state)
                 batch.append(record)
         except teamlog.TeamLogError:
             return False
@@ -361,7 +361,7 @@ class Forger:
         body["v"] = self.rules  # a log still at rules 1 takes rules 1 records on replay
         record = teamlog.sign_record(body, key.sk)
         try:
-            self.state = teamlog.apply_record(self.state, record)
+            self.state = teamlog.replay([record], self.state)
         except teamlog.TeamLogError:
             return
         self.records.append(record)

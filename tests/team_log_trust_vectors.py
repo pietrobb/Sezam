@@ -54,7 +54,7 @@ class _Log:
     def add(self, kind: str, author: str, data: dict, signer: int) -> "_Log":
         body = teamlog.next_body(self.state, kind, author, data)
         record = teamlog.sign_record(body, _sk(signer))
-        self.state = teamlog.apply_record(self.state, record)
+        self.state = teamlog.replay([record], self.state)
         self.records.append(record)
         return self
 

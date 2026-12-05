@@ -79,10 +79,10 @@ def _tree_with_trash(deleted: dict):
     script = """(() => {
         const tree = webPersonalTree(state.nodes, state.syncObjects);
         return { roots: tree.roots, tree: tree.tree,
-                 underS: webInPersonalTree(state.nodes, state.syncObjects, 'S') };
+                 underS: tree.tree.includes('S') };
     })()"""
     return _run_source(
-        TRASHED + _function("webPersonalTree") + "\n" + _function("webInPersonalTree"),
+        TRASHED + _function("webPersonalTree"),
         script,
         state,
     )

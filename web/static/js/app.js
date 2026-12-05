@@ -8071,11 +8071,8 @@ function signedObjectMessage(obj) {
         target_user_id: obj.target_user_id || null, is_deleted: obj.is_deleted ?? 0,
         version: obj.version ?? 1, payload_hash: obj.payload_hash || '',
     };
-    try {
-        return hexToBytes(globalThis.SezamSyncCore.call('key_voucher_signed_message', {object}));
-    } catch {
-        return null;
-    }
+    const out = globalThis.SezamSyncCore.answer('key_voucher_signed_message', {object});
+    return out.error === undefined ? hexToBytes(out.ok) : null;
 }
 
 /**
@@ -8737,12 +8734,6 @@ function webPersonalTree(nodes, syncObjects) {
     return globalThis.SezamSyncCore.call('authority_personal_tree', {objects, own_user_id: state.userId ?? null});
 }
 
-/** INV-7: folder `id` is this account's personal root or lies below one, each
- * folder on the way opened and signed by this account. */
-function webInPersonalTree(nodes, syncObjects, id) {
-    return webPersonalTree(nodes, syncObjects).tree.includes(id);
-}
-
 /** The keys that stay open while the team log is refused: each personal
  * root's own. Review e443cbc (R15-P4 rule 3): not every key sealing something
  * below a personal root. */
@@ -9363,7 +9354,7 @@ function teamLogRefusedError(reason) {
 function webPersonalWrite(vaultObj) {
     const objects = state.syncObjects || {};
     const held = objects[vaultObj.id] && !objects[vaultObj.id].is_deleted ? objects[vaultObj.id] : null;
-    const personal = parent => parent ? webInPersonalTree(state.nodes || {}, objects, parent)
+    const personal = parent => parent ? webPersonalTree(state.nodes || {}, objects).tree.includes(parent)
         : vaultObj.object_type === 'node' && !!(state.nodes?.[vaultObj.id]?.personal ?? !held);
     if (vaultObj.object_type === 'dek' && !vaultObj.parent_ref && !held) return true;
     const dekId = vaultObj.is_deleted ? held && sealingDekId(held) : payloadDekId(vaultObj);
@@ -9552,15 +9543,12 @@ function keyVoucherKey(id, version, digest) {
  * account and key. Null when malformed.
  */
 function keyVoucherObjectEntry(obj, signerId, signingPk, _sodium) {
-    try {
-        const signed = {};
-        for (const name of ['id', 'object_type', 'parent_ref', 'target_user_id', 'is_deleted', 'version', 'payload_hash']) if (obj && name in obj) signed[name] = obj[name];
-        return globalThis.SezamSyncCore.call('key_voucher_object_entry', {
-            object: signed, signer_id: signerId, signing_pk: bytesToHex(signingPk),
-        });
-    } catch {
-        return null;
-    }
+    const signed = {};
+    for (const name of ['id', 'object_type', 'parent_ref', 'target_user_id', 'is_deleted', 'version', 'payload_hash']) if (obj && name in obj) signed[name] = obj[name];
+    const out = globalThis.SezamSyncCore.answer('key_voucher_object_entry', {
+        object: signed, signer_id: signerId, signing_pk: bytesToHex(signingPk),
+    });
+    return out.error === undefined ? out.ok : null;
 }
 
 function canonicalKeyVoucherEntries(entries) {
@@ -9575,23 +9563,28 @@ function keyVoucherMessage(userId, signingPk, entries) {
     return hexToBytes(out.message);
 }
 
-function vouchedEntries(userId, currentSigningPk, lists, _sodium) {
+// A signature the core named (hex) verifies under `publicKey` (null: the
+// check's own public_key); a malformed one does not.
+function namedSignatureHolds(check, publicKey, _sodium) {
     try {
-        const args = { user_id: userId, current_signing_pk: bytesToHex(currentSigningPk), lists: lists ?? null };
-        const verified = globalThis.SezamSyncCore.call('key_voucher_lists', args).map((check) => {
-            try {
-                return !!check && _sodium.crypto_sign_verify_detached(
-                    hexToBytes(check.signature), hexToBytes(check.message), currentSigningPk
-                );
-            } catch {
-                return false;
-            }
-        });
-        const entries = globalThis.SezamSyncCore.call('key_voucher_vouched', { ...args, verified });
-        return new Set(entries.map(([id, version, digest]) => keyVoucherKey(id, version, digest)));
+        return !!check && _sodium.crypto_sign_verify_detached(
+            hexToBytes(check.signature), hexToBytes(check.message), publicKey ?? hexToBytes(check.public_key)
+        );
     } catch {
-        return new Set();
+        return false;
     }
+}
+
+// The entries `userId`'s lists vouch for; none when the core refuses the lists.
+function vouchedEntries(userId, currentSigningPk, lists, _sodium) {
+    const core = globalThis.SezamSyncCore;
+    const args = { user_id: userId, current_signing_pk: bytesToHex(currentSigningPk), lists: lists ?? null };
+    const checks = core.answer('key_voucher_lists', args);
+    if (checks.error !== undefined) return new Set();
+    const verified = checks.ok.map((check) => namedSignatureHolds(check, currentSigningPk, _sodium));
+    const entries = core.answer('key_voucher_vouched', { ...args, verified });
+    if (entries.error !== undefined) return new Set();
+    return new Set(entries.ok.map(([id, version, digest]) => keyVoucherKey(id, version, digest)));
 }
 
 const KEY_VOUCHER_MAX_PAGES = 64;
@@ -9631,13 +9624,7 @@ function keyRing(userId, currentSigningPk, currentEncryptionPk, archivedKeys, _s
         archived_keys: archivedKeys ?? null,
     };
     const verified = globalThis.SezamSyncCore.call('key_ring_checks', args).map((check) => {
-        try {
-            return _sodium.crypto_sign_verify_detached(
-                hexToBytes(check.signature), hexToBytes(check.message), hexToBytes(check.public_key)
-            );
-        } catch {
-            return false;
-        }
+        return namedSignatureHolds(check, null, _sodium);
     });
     return globalThis.SezamSyncCore.call('key_ring', { ...args, verified }).map((pair) => ({
         signingPk: hexToBytes(pair.signing_pk), encryptionPk: hexToBytes(pair.encryption_pk),
@@ -10069,7 +10056,7 @@ function trashedNode(nodeId, objects = state.syncObjects) {
 
 function resolveInheritedPersonalDekId(parentRef) {
     // INV-7: outside the personal tree a refused log names itself and its way out.
-    if (state.teamLogRefusal && parentRef && !webInPersonalTree(state.nodes || {}, state.syncObjects || {}, parentRef)) {
+    if (state.teamLogRefusal && parentRef && !webPersonalTree(state.nodes || {}, state.syncObjects || {}).tree.includes(parentRef)) {
         throw state.teamLogRefusal;
     }
     const visited = new Set();

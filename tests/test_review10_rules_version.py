@@ -99,7 +99,7 @@ async def test_a_log_stored_under_older_rules_still_serves_and_signs_in(app_clie
     assert resp.json()["detail"]["team_log_code"] == "rules_outdated"
     # The rules themselves refuse it as well (every client replays by them).
     with pytest.raises(tl.TeamLogError) as refused:
-        tl.apply_record(team.state, tl.sign_record(back, team.sk[ADMIN]))
+        tl.replay([tl.sign_record(back, team.sk[ADMIN])], team.state)
     assert refused.value.code == "rules_downgrade"
 
 
@@ -117,7 +117,7 @@ async def test_a_log_still_at_rules_1_takes_no_new_rules_1_record(app_client, mo
     old = tl.next_body(state, "member.add", ADMIN, readd)
     old["v"] = 1
     back = tl.sign_record(old, team.sk[ADMIN])
-    assert tl.apply_record(state, back).members[BOB].active  # rules 1 allow it
+    assert tl.replay([back], state).members[BOB].active  # rules 1 allow it
     resp = await _append(app_client, team, ADMIN, back)
     assert resp.status_code == 400, resp.text
     assert resp.json()["detail"]["team_log_code"] == "rules_outdated"

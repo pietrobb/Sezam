@@ -215,7 +215,9 @@ const bytes = Uint8Array.from(atob(WASM), c => c.charCodeAt(0));
 let loaded = false;
 let broken = false;
 const ready = wasm_bindgen({ module_or_path: bytes }).then(() => { loaded = true; });
-function call(op, args) {
+// The core's answer {ok} or {error}: a refusal is returned, never thrown;
+// an unloaded or broken core throws.
+function answer(op, args) {
     if (!loaded) throw new Error('sync core is not loaded yet');
     if (broken) throw new Error(`sync core ${op}: internal (reload the page)`);
     const input = JSON.stringify(args);
@@ -228,9 +230,12 @@ function call(op, args) {
         broken = true;
         throw new Error(`sync core ${op}: internal`);
     }
-    const out = JSON.parse(text);
+    return JSON.parse(text);
+}
+function call(op, args) {
+    const out = answer(op, args);
     if (out.error !== undefined) throw new Error(`sync core ${op}: ${out.error}`);
     return out.ok;
 }
-return { ready, call };
+return { ready, call, answer };
 })();

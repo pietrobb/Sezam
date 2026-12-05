@@ -68,13 +68,8 @@ def is_personal_root(db, dek_mgr, node_id: str) -> bool:
         return False
     team_keys = team_key_ids(db) | ({dek_id} if dek_mgr.opened_by_envelope(dek_id) else set())
     root = {"id": node_id, "object_type": "node", "dek_id": dek_id, "personal": bool(personal)}
-    return node_id in personal_tree([root], team_keys)["roots"]
-
-
-def personal_tree(objects: list[dict], team_keys=()) -> dict:
-    """The core's personal trees (authority_personal_tree) of folders this
-    device applied: signers are not checked again."""
-    return sync_core.call("authority_personal_tree", objects=objects, team_keys=sorted(team_keys))
+    # The core's personal trees of folders this device applied: signers are not checked again.
+    return node_id in sync_core.call("authority_personal_tree", objects=[root], team_keys=sorted(team_keys))["roots"]
 
 
 def personal_root_ids(db, dek_mgr) -> list[str]:
@@ -94,7 +89,7 @@ def in_personal_tree(db, node_id, roots) -> bool:
         objects.append({"id": current, "object_type": "node", "parent_ref": row["parent_id"],
                         "dek_id": row["dek_id"], "personal": current in roots})
         current = row["parent_id"]
-    return node_id in personal_tree(objects)["tree"]
+    return node_id in sync_core.call("authority_personal_tree", objects=objects, team_keys=[])["tree"]
 
 
 def dek_parent_ref(db, row, detached: dict, roots) -> str | None:

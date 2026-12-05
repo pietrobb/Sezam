@@ -110,7 +110,7 @@ class _Gen:
         record = tl.sign_record(body, signer.sk)
         self.records.append(record)
         try:
-            self.state = tl.apply_record(self.state, record)
+            self.state = tl.replay([record], self.state)
         except tl.TeamLogError:
             self.failed = True
 
@@ -193,7 +193,7 @@ def scenario(seed: int) -> dict:
             tl.replay(gen.records)
         except tl.TeamLogError as exc:
             return {"name": name, "records": gen.records, "error": {"seq": exc.seq, "code": exc.code}}
-        raise AssertionError(f"{name}: apply_record refused but replay accepted")
+        raise AssertionError(f"{name}: one record at a time refused, the whole log replays")
     state = tl.replay(gen.records)
     assert state.to_json() == gen.state.to_json(), name
     return {"name": name, "records": gen.records, "state": state.to_json(), "questions": _questions(state, rng)}

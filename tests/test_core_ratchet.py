@@ -35,14 +35,14 @@ DEFINITION = {
     r"(?:[A-Za-z_][\w<>?,\[\]]*(?:<[^>]*>)?\??\s+)({0})\s*(?:<[^>]*>)?\(",
 }
 
-# The core's entry points on each side: sync_core.call / SezamSyncCore.call /
+# The core's entry points on each side: sync_core.call / SezamSyncCore.call|answer /
 # syncCore, and the team log wrapper modules (sezam.teamlog, SezamTeamLog),
 # whose own functions this ratchet checks. Review 11 R11-P2-2: any call(,
 # ask(, answer(, _core( or _call( counted, so a copy calling any helper of
 # that name passed; a helper counts now only when it reaches an entry point
 # itself (CoreReach).
 CALLS_CORE = re.compile(
-    r"sync_core\.call\(|SezamSyncCore\.call\(|\bsyncCore\(|\bteamlog\.[a-z_]+\(|SezamTeamLog\.[A-Za-z]+\("
+    r"sync_core\.call\(|SezamSyncCore\.(?:call|answer)\(|\bsyncCore\(|\bteamlog\.[a-z_]+\(|SezamTeamLog\.[A-Za-z]+\("
 )
 
 ANY_NAME = r"[A-Za-z_]\w*"

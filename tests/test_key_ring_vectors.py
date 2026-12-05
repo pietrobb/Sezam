@@ -44,7 +44,7 @@ def test_the_desktop_trusts_what_the_vectors_name(case):
 
 
 def test_the_web_trusts_what_the_vectors_name():
-    result = _run(["hexToBytes", "keyRing"], f"""(() => {{
+    result = _run(["hexToBytes", "keyRing", "namedSignatureHolds"], f"""(() => {{
         const v = {json.dumps(VECTORS)};
         return v.cases.map(c => {{
             try {{

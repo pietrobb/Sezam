@@ -586,7 +586,7 @@ class TeamLogMixin:
             if resolved is None:
                 continue
             record = teamlog.sign_record(teamlog.next_body(state, kind, self._user_id, resolved), signing_key)
-            state = teamlog.apply_record(state, record)
+            state = teamlog.replay([record], state)
             records.append((index, record))
         return records
 
@@ -648,7 +648,7 @@ class TeamLogMixin:
             return records
         try:
             record = member_keys_record(state, self._user_id, old, self._keypair)
-            teamlog.apply_record(state, record)
+            teamlog.replay([record], state)
             records.append(record)
             return records
         finally:
@@ -694,7 +694,7 @@ class TeamLogMixin:
                 resolved = resolve_change(state, kind, data)
                 if resolved is not None:
                     body = teamlog.next_body(state, kind, self._user_id, resolved)
-                    state = teamlog.apply_record(state, teamlog.sign_record(body, signing_key))
+                    state = teamlog.replay([teamlog.sign_record(body, signing_key)], state)
             except teamlog.TeamLogError as exc:
                 refused[index] = str(exc)
                 if kind == "genesis":

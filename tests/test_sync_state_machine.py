@@ -4801,7 +4801,7 @@ class TeamLogMachine(SyncMachine):
             refusal = teamlog.todays_rules_refusal(state, teamlog.parse_body(record["body"]))
             assert refusal is None, f"the server stored a record today's rules refuse: {refusal}\n" + self._trace()
             try:
-                state = teamlog.apply_record(state, record)
+                state = teamlog.replay([record], state)
             except teamlog.TeamLogError as exc:
                 raise AssertionError(f"the server stored a log the rules refuse: {exc}\n" + self._trace()) from exc
         stored = {teamlog.record_hash(r) for r in records}

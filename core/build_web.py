@@ -122,7 +122,9 @@ def main() -> None:
         "let loaded = false;\n"
         "let broken = false;\n"
         "const ready = wasm_bindgen({ module_or_path: bytes }).then(() => { loaded = true; });\n"
-        "function call(op, args) {\n"
+        "// The core's answer {ok} or {error}: a refusal is returned, never thrown;\n"
+        "// an unloaded or broken core throws.\n"
+        "function answer(op, args) {\n"
         "    if (!loaded) throw new Error('sync core is not loaded yet');\n"
         "    if (broken) throw new Error(`sync core ${op}: internal (reload the page)`);\n"
         "    const input = JSON.stringify(args);\n"
@@ -135,11 +137,14 @@ def main() -> None:
         "        broken = true;\n"
         "        throw new Error(`sync core ${op}: internal`);\n"
         "    }\n"
-        "    const out = JSON.parse(text);\n"
+        "    return JSON.parse(text);\n"
+        "}\n"
+        "function call(op, args) {\n"
+        "    const out = answer(op, args);\n"
         "    if (out.error !== undefined) throw new Error(`sync core ${op}: ${out.error}`);\n"
         "    return out.ok;\n"
         "}\n"
-        "return { ready, call };\n"
+        "return { ready, call, answer };\n"
         "})();\n",
         encoding="utf-8", newline="\n",
     )

@@ -1,12 +1,12 @@
 {
   "except_exception": {
     "what": "Python handlers for every exception (except Exception / BaseException)",
-    "baseline": 193,
+    "baseline": 190,
     "exceptions": []
   },
   "swallowing_catch_js": {
     "what": "JS catches that swallow the error (empty, comment only, or return a constant)",
-    "baseline": 36,
+    "baseline": 31,
     "exceptions": [
       {
         "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
@@ -16,7 +16,7 @@
   },
   "swallowing_catch_dart": {
     "what": "Dart catches that swallow the error",
-    "baseline": 46,
+    "baseline": 43,
     "exceptions": [
       {
         "where": "mobile/lib/services/vault_service.dart _openThroughOwnArchive: open (R19 #523, capability run 823)",
@@ -26,7 +26,7 @@
   },
   "personal_tree_functions": {
     "what": "functions deciding the personal tree (one rule, review 9 W2)",
-    "baseline": 5,
+    "baseline": 3,
     "exceptions": []
   },
   "no_log_and_pre_log": {
@@ -36,7 +36,7 @@
   },
   "team_log_replays_outside_core": {
     "what": "team log replay functions outside core/ (INV-9: one implementation)",
-    "baseline": 23,
+    "baseline": 20,
     "exceptions": []
   }
 }

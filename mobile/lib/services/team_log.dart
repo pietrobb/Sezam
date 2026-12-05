@@ -318,9 +318,6 @@ class TeamLog {
   }
 
   /// The state after [record]; throws [TeamLogError] and leaves [state] as is.
-  TeamState applyRecord(TeamState state, Object? record) =>
-      replay([record], state);
-
   // ── Decisions (design §4.3), all the core's. Unknown is always "no". ─
 
   static bool isTeamFolder(TeamState s, String folder) =>

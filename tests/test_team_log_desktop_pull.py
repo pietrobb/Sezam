@@ -269,7 +269,7 @@ def test_server_signed_genesis_cannot_replace_confirmed_founder(team, monkeypatc
         ]
         for author, signer, kind, data in changes:
             records.append(teamlog.sign_record(teamlog.next_body(fake, kind, author, data), signer))
-            fake = teamlog.apply_record(fake, records[-1])
+            fake = teamlog.replay([records[-1]], fake)
     head = {"seq": fake.head_seq, "hash": fake.head_hash, "genesis_hash": fake.genesis_hash}
     request = bob_client._request
     before = bob.db.get_meta("last_known_commit_seq")

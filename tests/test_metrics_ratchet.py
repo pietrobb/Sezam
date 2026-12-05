@@ -52,6 +52,32 @@ def test_a_rise_needs_an_entry_and_a_fall_lowers_the_baseline():
     assert mr.problems(mr.update(copy.deepcopy(register), fell), fell) == []
 
 
+def test_no_metric_allows_more_than_review_10_counted():
+    """R11-P2-3: the baselines were set after the counts grew (except
+    Exception 190 at c02cc47, 193 allowed). What c02cc47 counted, with the
+    patterns used now, is the ceiling; a registered exception counts in it."""
+    at_c02cc47 = {
+        "except_exception": 190, "swallowing_catch_js": 32, "swallowing_catch_dart": 45,
+        "personal_tree_functions": 4, "no_log_and_pre_log": 20, "team_log_replays_outside_core": 21,
+    }
+    register = _mr().load()
+    allowed = {name: entry["baseline"] + len(entry["exceptions"]) for name, entry in register.items()}
+    assert {name: n for name, n in allowed.items() if n > at_c02cc47[name]} == {}
+
+
+def test_a_registered_exception_leaves_no_room_once_it_goes():
+    """R11-P2-3: with one exception registered, a count one below the
+    allowed number passed as 'within' and the gain was not kept."""
+    mr = _mr()
+    register = {"except_exception": {"what": "x", "baseline": 10,
+                                     "exceptions": [{"where": "a.py:f", "reason": "the OS raises anything"}]}}
+    assert mr.problems(register, {"except_exception": 11}) == []
+    assert any("except_exception fell" in p for p in mr.problems(register, {"except_exception": 10}))
+    lowered = mr.update(copy.deepcopy(register), {"except_exception": 10})
+    assert lowered["except_exception"]["baseline"] == 9
+    assert mr.problems(lowered, {"except_exception": 10}) == []
+
+
 def test_the_no_log_metric_sees_every_name_of_the_mode():
     """R11 part 3: it looked for NO_LOG alone, so NO_LOG_WRITES_META and
     _NO_LOG_GRANT, the mode's last names, were not counted."""
@@ -75,5 +101,5 @@ def test_the_patterns_see_what_they_name():
     dart = by["swallowing_catch_dart"]
     assert dart.search("} catch (_) {}") and dart.search("on X catch (e) {\n  // gone\n}")
     assert not dart.search("} catch (e) {\n  rethrow;\n}")
-    assert by["personal_tree_functions"].search("function webInPersonalTree(node) {")
+    assert by["personal_tree_functions"].search("function webPersonalTree(nodes, syncObjects) {")
     assert by["team_log_replays_outside_core"].search("def replay_team_log(records):")

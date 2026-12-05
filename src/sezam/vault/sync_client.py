@@ -641,6 +641,7 @@ class SyncClient(
                 self._db.set_meta("username", candidate)
             self._db.set_meta(ROTATED_USERNAME_META, "")
         server_keypair = former_sk = None
+        adopted = False
         carried: dict = {}
         try:
             if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
@@ -705,11 +706,10 @@ class SyncClient(
 
             vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch,
                                     own_rotation_landed=own_rotation_landed, before_commit=bind)
-        except BaseException:
-            if former_sk is not None:
-                former_sk[:] = b"\x00" * len(former_sk)
-            raise
+            adopted = True
         finally:
+            if not adopted and former_sk is not None:
+                former_sk[:] = b"\x00" * len(former_sk)
             kek[:] = b"\x00" * len(kek)
             for raw, _level in carried.values():
                 raw[:] = b"\x00" * len(raw)

@@ -436,9 +436,11 @@ def _phone_side(row: Row, answers: dict) -> list[str]:
 def _run_page(page: Page, cases: list[dict]) -> list[dict]:
     script = """(() => {
       %s
-      const real = globalThis.SezamSyncCore.call;
       let asked = [];
-      globalThis.SezamSyncCore.call = (op, args) => { asked.push(op); return real(op, args); };
+      for (const entry of ['call', 'answer']) {
+        const real = globalThis.SezamSyncCore[entry];
+        globalThis.SezamSyncCore[entry] = (op, args) => { asked.push(op); return real(op, args); };
+      }
       const out = state.cases.map((c) => {
         asked = [];
         let answer;

@@ -127,6 +127,7 @@ def _verify_sync_signature(
     """Verify Ed25519 signature on a sync object over the bytes the core's
     key_voucher_signed_message builds (spec 8.2); a field the message cannot
     hold exactly verifies nothing."""
+    from nacl.exceptions import BadSignatureError
     from nacl.signing import VerifyKey
 
     fields = {name: getattr(obj, name, None) for name in (
@@ -137,7 +138,7 @@ def _verify_sync_signature(
     try:
         VerifyKey(signing_pk).verify(bytes.fromhex(out["ok"]), signature_bytes)
         return True
-    except Exception:
+    except (BadSignatureError, ValueError, TypeError):
         return False
 
 
