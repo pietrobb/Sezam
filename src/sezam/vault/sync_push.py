@@ -799,6 +799,22 @@ class PushMixin:
                     # lost the log; refused as a member's DEKs it raised raw.
                     raise AdminWaitsForTeamLog(f"{exc}. {ADMIN_WAITS_FOR_LOG}") from exc
                 envelope_ids = {obj["id"] for obj in objects if obj["object_type"] == "envelope"}
+                if (
+                    password_rewrap_pending
+                    and "identity" in (landed_journal or {})
+                    and refused
+                    and all(
+                        c.get("code") == TEAM_LOG_ENVELOPE and c.get("id") in envelope_ids
+                        for c in refused
+                    )
+                    and not getattr(self, "_pulled_for_key_change", False)
+                ):
+                    # R11 #543 (review10 seed 377002 after R11 part 3): another
+                    # device of this account re-keyed a folder since this
+                    # device's last pull, so the rotation re-sealed to itself a
+                    # key the log no longer makes current. The pull brings the
+                    # new head and the rotation re-seals what it names.
+                    raise _KeyChangeMissesDeks() from exc
                 if refused and all(
                     c.get("code") == REVOKED_ENVELOPE and c.get("id") in envelope_ids
                     for c in refused
