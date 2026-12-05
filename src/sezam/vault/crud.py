@@ -1926,6 +1926,8 @@ class Vault:
                 (new_parent_id, encrypted_meta, new_version, node_id),
             )
             reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes)
+        # Every item below has a new path and maybe a new key (R11-P2-6m).
+        self._rebuild_search_index()
 
         self._audit_log(
             "move",
