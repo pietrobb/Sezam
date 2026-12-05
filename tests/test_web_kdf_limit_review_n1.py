@@ -37,6 +37,7 @@ def _run(body: str) -> dict:
         "const t = key => key;",
         "console.warn = () => {};",
         _function(src, "normalizeKdfParams"),
+        _function(src, "canonicalPassword"),
         _function(src, "deriveKEK"),
         _function(src, "deriveKEKViaWorker"),
         body,
