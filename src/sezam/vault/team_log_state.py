@@ -14,7 +14,6 @@ import re
 from typing import Iterator, Optional
 from .. import teamlog
 from . import outbox, sync_core
-from ..crypto.keys import compute_fingerprint
 from .sync_common import CONFIRMED_MEMBER_KEYS_META, TEAM_LOG_REFUSED, server_error
 
 logger = logging.getLogger("sezam.vault.team_log_local")
@@ -621,28 +620,14 @@ def log_admins(db, state: teamlog.TeamState) -> set[str]:
 
 
 def founder_key_lineage(db) -> tuple[str, set[tuple[str, str]]]:
-    """Keys linked to the genesis identity in an already replayed local log."""
-    first = db.fetchone("SELECT body FROM team_log WHERE seq = 0")
-    genesis = teamlog.parse_body(first["body"])["data"]
-    founder_id = genesis["user_id"]
-    # Only a two-key rotation extends the genesis identity. A member.add
-    # naming a public key does not prove that key's owner signed this genesis.
-    known = {(genesis["signing_pk"], genesis["encryption_pk"])}
-    linked = True
-    # A fingerprint confirmed between rotations remains an anchor of this
-    # verified chain, even after another double-signed member.keys record.
-    for row in db.fetchall("SELECT body FROM team_log ORDER BY seq"):
-        body = teamlog.parse_body(row["body"])
-        data = body["data"]
-        if data.get("user_id") != founder_id:
-            continue
-        if body["type"] == "member.remove":
-            linked = False
-        elif body["type"] == "member.add":
-            linked = (data["signing_pk"], data["encryption_pk"]) in known
-        elif body["type"] == "member.keys" and linked:
-            known.add((data["signing_pk"], data["encryption_pk"]))
-    return founder_id, known
+    """Keys linked to the genesis identity in an already replayed local log
+    (the core's, core/src/trust.rs, R11-P2-1a)."""
+    out = sync_core.call("team_log_founder_lineage", bodies=_log_bodies(db))
+    return out["founder_id"], {tuple(k) for k in out["keys"]}
+
+
+def _log_bodies(db) -> list[str]:
+    return [row["body"] for row in db.fetchall("SELECT body FROM team_log ORDER BY seq")]
 
 
 def log_retired_signing_keys(db, state: Optional[teamlog.TeamState], user_id: str) -> set[str]:
@@ -656,21 +641,21 @@ def log_retired_signing_keys(db, state: Optional[teamlog.TeamState], user_id: st
 
 
 def log_trusted(db, user_id: str, keypair, state: Optional[teamlog.TeamState]) -> bool:
-    """Is the pinned genesis anchored by our identity or a confirmed founder key?"""
+    """Is the pinned genesis anchored by our identity or a confirmed founder
+    key? The core's rule (core/src/trust.rs, R11-P2-1a)."""
     if state is None:
         return False
-    confirmed_genesis = db.get_meta(CONFIRMED_GENESIS_META)
-    if confirmed_genesis is not None:
-        return confirmed_genesis == state.genesis_hash
     # Review 8bc70f7 M8: asked on every team key unlock of a reseal pass (a
     # founder device has no confirmed genesis); read once with the log.
-    founder_id, known = _read_once(db, "founder_key_lineage", lambda: founder_key_lineage(db))
-    own = (bytes(keypair.signing_pk).hex(), bytes(keypair.encryption_pk).hex())
-    if founder_id == user_id and own in known:
-        return True
-    confirmed = (db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {}).get(founder_id)
-    return any(
-        confirmed == compute_fingerprint(bytes.fromhex(spk), bytes.fromhex(epk)) for spk, epk in known
+    return sync_core.call(
+        "team_log_trusted",
+        bodies=_read_once(db, "team_log_bodies", lambda: _log_bodies(db)),
+        genesis_hash=state.genesis_hash,
+        confirmed_genesis=db.get_meta(CONFIRMED_GENESIS_META),
+        user_id=user_id,
+        signing_pk=bytes(keypair.signing_pk).hex(),
+        encryption_pk=bytes(keypair.encryption_pk).hex(),
+        confirmed_member_keys=db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {},
     )
 
 

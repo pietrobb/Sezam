@@ -387,42 +387,35 @@ bool localTeamLogTrusted(
   String? signingPk,
   String? encryptionPk,
 ) {
+  // The core's rule (core/src/trust.rs, R11-P2-1a).
   if (local == null || local.records.isEmpty) return false;
-  if (confirmedGenesis != null)
-    return local.team.genesisHash == confirmedGenesis;
-  if (signingPk == null || encryptionPk == null) return false;
-  final founder = teamFounderLineage(local);
-  return founder.userId == userId &&
-      founder.keys.contains((signingPk, encryptionPk));
+  return syncCore('team_log_trusted', {
+        'bodies': [for (final r in local.records) r['body'] as String],
+        'genesis_hash': local.team.genesisHash,
+        'confirmed_genesis': confirmedGenesis,
+        'user_id': userId,
+        'signing_pk': signingPk,
+        'encryption_pk': encryptionPk,
+      })
+      as bool;
 }
 
 // Input must be a freshly signature-verified log, never a server key directory.
 ({String userId, List<(String, String)> keys}) teamFounderLineage(
   LocalTeamLog local,
 ) {
-  final genesis =
-      (jsonDecode(local.records.first['body'] as String) as Map)['data'] as Map;
-  final userId = genesis['user_id'] as String;
-  final known = <(String, String)>[
-    (genesis['signing_pk'] as String, genesis['encryption_pk'] as String),
-  ];
-  var linked = true;
-  for (final record in local.records) {
-    final body = jsonDecode(record['body'] as String) as Map;
-    final data = body['data'] as Map;
-    if (data['user_id'] != userId) continue;
-    if (body['type'] == 'member.remove') {
-      linked = false;
-    } else if (body['type'] == 'member.add') {
-      linked = known.contains((data['signing_pk'], data['encryption_pk']));
-    } else if (body['type'] == 'member.keys' && linked) {
-      known.add((
-        data['signing_pk'] as String,
-        data['encryption_pk'] as String,
-      ));
-    }
-  }
-  return (userId: userId, keys: known);
+  final out =
+      syncCore('team_log_founder_lineage', {
+            'bodies': [for (final r in local.records) r['body'] as String],
+          })
+          as Map;
+  return (
+    userId: out['founder_id'] as String,
+    keys: [
+      for (final k in out['keys'] as List)
+        ((k as List)[0] as String, k[1] as String),
+    ],
+  );
 }
 
 Map<String, Object?>? teamLogPin(TeamState? team) => team == null

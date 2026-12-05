@@ -44,6 +44,7 @@ pub mod reseal;
 pub mod revive;
 pub mod signers;
 pub mod teamlog;
+pub mod trust;
 pub mod vouchers;
 
 use serde::{Deserialize, Serialize};

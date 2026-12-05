@@ -9248,31 +9248,25 @@ async function restoreWebTeamLog(head, local, pin, _sodium) {
  * confirmation and cross-device account transport remain separate work.
  */
 function webTeamLogTrusted(_sodium, teamLog = state.teamLog, refusal = state.teamLogRefusal) {
-    if (refusal || !teamLog?.records?.length) return false;
-    if (state.confirmedTeamGenesis) return teamLog.team.genesisHash === state.confirmedTeamGenesis;
-    if (!state.keypair?.signingPk || !state.keypair?.encryptionSk) return false;
-    const { founderId, known } = webFounderLineage(teamLog);
-    const encryptionPk = bytesToHex(_sodium.crypto_scalarmult_base(state.keypair.encryptionSk));
-    return founderId === state.userId && known.some(([s, e]) => s === bytesToHex(state.keypair.signingPk) && e === encryptionPk);
+    // The core's rule (core/src/trust.rs, R11-P2-1a).
+    if (!teamLog?.records?.length) return false;
+    const own = state.keypair?.signingPk && state.keypair?.encryptionSk;
+    return globalThis.SezamSyncCore.call('team_log_trusted', {
+        bodies: teamLog.records.map(r => r.body),
+        genesis_hash: teamLog.team.genesisHash,
+        confirmed_genesis: state.confirmedTeamGenesis || null,
+        user_id: state.userId || '',
+        signing_pk: own ? bytesToHex(state.keypair.signingPk) : null,
+        encryption_pk: own ? bytesToHex(_sodium.crypto_scalarmult_base(state.keypair.encryptionSk)) : null,
+        refused: Boolean(refusal),
+    });
 }
 
 function webFounderLineage(teamLog) {
-    const TL = globalThis.SezamTeamLog;
-    const genesis = TL.parseBody(teamLog.records[0].body, 0).data;
-    const known = [[genesis.signing_pk, genesis.encryption_pk]];
-    let linked = true;
-    for (const record of teamLog.records) {
-        const body = TL.parseBody(record.body);
-        const data = body.data;
-        if (data.user_id !== genesis.user_id) continue;
-        if (body.type === 'member.remove') linked = false;
-        else if (body.type === 'member.add') {
-            linked = known.some(([s, e]) => s === data.signing_pk && e === data.encryption_pk);
-        } else if (body.type === 'member.keys' && linked) {
-            known.push([data.signing_pk, data.encryption_pk]);
-        }
-    }
-    return { founderId: genesis.user_id, known };
+    const out = globalThis.SezamSyncCore.call('team_log_founder_lineage', {
+        bodies: teamLog.records.map(r => r.body),
+    });
+    return { founderId: out.founder_id, known: out.keys };
 }
 
 /**

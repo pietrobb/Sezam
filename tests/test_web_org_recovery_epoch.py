@@ -94,6 +94,9 @@ ANCHOR = STUBS + """
     applyRecord: team => team,
   };
   state.teamLog = { records: [{}], team: { genesisHash: 'G', orgRecovery: {} } };
+  // A stub log without bodies: only its pinned genesis is asked here (the
+  // core's trust rule: tests/test_r11_p2_1a_trust_in_core.py).
+  webTeamLogTrusted = () => state.teamLog.team.genesisHash === state.confirmedTeamGenesis;
   state.keypair = { signingSk: new Uint8Array(64) };
   state.keyEpoch = 3;
   confirm = () => true;
@@ -104,7 +107,7 @@ ANCHOR = STUBS + """
     return {};
   };
 """
-ANCHOR_FUNCTIONS = ["handleShamirGenerate", "bytesToHex", "anchorWebOrgRecovery", "webTeamLogTrusted",
+ANCHOR_FUNCTIONS = ["handleShamirGenerate", "bytesToHex", "anchorWebOrgRecovery",
                     "sendWebTeamRecords", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken"]
 
 
