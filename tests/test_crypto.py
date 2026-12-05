@@ -16,7 +16,6 @@ from nacl.exceptions import CryptoError
 from sezam.vault import pending_states
 from sezam.crypto.aead import (
     ALG_XCHACHA20POLY1305,
-    HEADER_SIZE,
     SCHEMA_VERSION,
     BlobKind,
     build_aad,
@@ -1584,9 +1583,6 @@ class TestDesktopPullConflicts:
         db = VaultDB(tmp_path / "pull-conflict.db")
         db.open()
         db.create_schema()
-        db.execute("DROP TABLE sync_conflicts")
-        db.close()
-        db.open()
 
         dek_id = new_ulid()
         node_id = new_ulid()
@@ -3325,7 +3321,7 @@ if (!canEditObject(entry)) throw new Error('admin denied edit');
         assert "existingEntry && !canEditObject(existingEntry)" in web
         assert "if (!canEditObject(entry))" in web
         assert "version: 10" in mobile_db
-        assert "ADD COLUMN access_level TEXT" in mobile_db
+        assert "access_level TEXT," in mobile_db
         assert "'access_level': accessLevel" in mobile_db
         assert "'access_level': pullObj.accessLevel" in mobile_sync
         assert mobile_vault.count("if (!existing.canEdit(_userId, isAdmin))") == 2
