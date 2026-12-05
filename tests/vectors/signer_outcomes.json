@@ -1,0 +1,516 @@
+{
+ "_comment": "R11-P1-4 (review 11 of de4a8891): core/src/signers.rs signer_outcomes. Keys or voucher lists that did not come withhold that signer's objects and refuse the team for the pull; this account's own objects are never a reject.",
+ "cases": [
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "reject"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "withhold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "hold"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": false,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": false,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": false
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": true,
+     "keys_missing": true,
+     "lists_missing": true
+    }
+   ],
+   "outcomes": [
+    "apply"
+   ],
+   "team_refused": true
+  },
+  {
+   "items": [
+    {
+     "verified": true,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": false
+    },
+    {
+     "verified": false,
+     "own": false,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": true
+    },
+    {
+     "verified": false,
+     "own": true,
+     "retired_signed": false,
+     "keys_missing": false,
+     "lists_missing": false
+    }
+   ],
+   "outcomes": [
+    "apply",
+    "withhold",
+    "withhold"
+   ],
+   "team_refused": true
+  }
+ ]
+}

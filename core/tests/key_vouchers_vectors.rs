@@ -58,6 +58,23 @@ fn every_malformed_entry_is_refused() {
 }
 
 #[test]
+fn every_malformed_object_has_no_signed_message_and_no_entry() {
+    let v = vectors("key_vouchers.json");
+    let good = &v["object_entries"][0];
+    for bad in v["malformed_objects"].as_array().unwrap() {
+        assert!(
+            call("key_voucher_signed_message", json!({"object": bad})).is_err(),
+            "{bad}"
+        );
+        let entry = call(
+            "key_voucher_object_entry",
+            json!({"object": bad, "signer_id": good["signer_id"], "signing_pk": good["signing_pk"]}),
+        );
+        assert_eq!(entry, Ok(Value::Null), "{bad}");
+    }
+}
+
+#[test]
 fn every_vouched_case_is_vouched_once_its_signature_verified() {
     let v = vectors("key_vouchers.json");
     for c in v["cases"].as_array().unwrap() {

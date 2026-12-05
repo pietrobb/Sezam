@@ -112,7 +112,7 @@ const document = {
 const alerts = [];
 const calls = [];
 let dropKeyRotation = false;
-// The next request matching {method, path} fails: 'before' it is sent,
+// The next request matching {method, path or paths} fails: 'before' it is sent,
 // 'after' the server processed it (the reply is lost), or with 'status'.
 let failNext = null;
 // What the user answers to window.confirm.
@@ -160,9 +160,12 @@ const context = {
         call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
       } catch (_) { /* not JSON */ }
     }
-    const failure = failNext && call.method === failNext.method && call.path === failNext.path ? failNext : null;
+    // 'always': every matching request of the step fails (a server down for
+    // those paths); 'paths' names several.
+    const failure = failNext && call.method === failNext.method &&
+      (failNext.paths || [failNext.path]).includes(call.path) ? failNext : null;
     if (failure) {
-      failNext = null;
+      if (!failure.always) failNext = null;
       failure.fired = true;
       call.status = `injected ${failure.mode}`;
       calls.push(call);

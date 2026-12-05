@@ -42,6 +42,42 @@ Object? _core(String op, Map<String, Object?> args) {
   }
 }
 
+/// What a pull checked of one object (core/src/signers.rs `Checked`).
+class SignerCheck {
+  bool verified = false;
+  final bool own;
+  bool retiredSigned = false;
+  bool keysMissing = false;
+  bool listsMissing = false;
+
+  SignerCheck({required this.own});
+
+  Map<String, bool> toJson() => {
+    'verified': verified,
+    'own': own,
+    'retired_signed': retiredSigned,
+    'keys_missing': keysMissing,
+    'lists_missing': listsMissing,
+  };
+}
+
+/// R11-P1-4: what a pull does with each object as checked ('apply', 'hold',
+/// 'withhold', 'reject'), and whether the team is refused for this pull; the
+/// core decides (signer_outcomes), the same as on the web.
+({List<String> outcomes, bool teamRefused}) signerOutcomes(
+  List<SignerCheck> items,
+) {
+  final out =
+      _core('signer_outcomes', {
+            'items': [for (final c in items) c.toJson()],
+          })
+          as Map;
+  return (
+    outcomes: [for (final o in out['outcomes'] as List) o as String],
+    teamRefused: out['team_refused'] as bool,
+  );
+}
+
 /// R17-N1: the entry a voucher names for an object as [signingPk] of
 /// [signerId] signed it; null when malformed.
 (String, int, String)? keyVoucherObjectEntry({

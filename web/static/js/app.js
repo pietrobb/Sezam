@@ -3170,7 +3170,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
 
     // Step 0: populate trusted key rings for every latest-version signer.
     const signerIds = new Set();
-    for (const obj of data.objects) {
+    // The held ones too (#517): they are judged again with this pull.
+    for (const obj of [...data.objects, ...Object.values(state.heldForRetiredKey || {})]) {
         const signerId = obj.signature_user_id || obj.owner_id;
         if (signerId) signerIds.add(signerId);
     }
@@ -3207,22 +3208,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
             teamLogRefusal ||= err.teamLogCause ? err : teamLogUnreachable(`The team log (${err.message || err})`);
         }
     }
-    if (unreachableSigners.length && !teamLogRefusal) {
-        teamLogRefusal = teamLogUnreachable(`The keys of ${unreachableSigners.join(', ')}`);
-    }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-    if (teamLogRefusal && teamLogRefusal.teamLogCause !== 'unreachable' &&
-            teamLogRefusal.message !== state.teamLogRefusal?.message) alert(teamLogRefusal.message);
-    if (state.teamLogRefusal && !teamLogRefusal && !isFullPull) {
-        // The refused pulls dropped the team keys and a delta pull does not
-        // resend their envelopes: once the team's log is served again, all is pulled.
-        state.teamLogRefusal = null;
-        state.fullPullHeld = state.syncObjects;  // M7: the full pull meets what was held
-        state.syncObjects = null;
-        return pullAndBuildTreeLocked(session);
-    }
-    state.teamLogRefusal = teamLogRefusal;
-    const teamUsable = teamLogRefusal ? null : teamLog;
     // Review c02cc47 R17-L: an admin's voucher list counts only by a log this
     // browser trusts (§7), as the desktop's admins_by_log; a served or refused
     // log's admins were any keys the server named.
@@ -3240,28 +3226,29 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
     const inBatch = new Set(data.objects.map(obj => obj.id));
     const heldBefore = isFullPull ? [] : Object.values(state.heldForRetiredKey || {})
         .filter(obj => !inBatch.has(obj.id));
-    for (const obj of [...heldBefore, ...data.objects]) {
-        // Fail-closed (spec §8.2 pull 3a/4): every object MUST carry a valid
-        // Ed25519 signature from a known owner. Missing signature, missing owner,
-        // or missing/unknown signing key => REJECT (do not apply). A compromised
-        // server must not be able to fabricate or delete objects unsigned.
+    // Fail-closed (spec §8.2 pull 3a/4): every object MUST carry a valid
+    // Ed25519 signature from a known owner, or it is not applied. What the
+    // page saw of each is judged by the core (signer_outcomes, R11-P1-4): a
+    // signer whose keys or voucher lists did not come waits and refuses the
+    // team for this pull; this account's own objects never fail the pull; a
+    // forgery of another account's object does (REJECT).
+    const judge = async obj => {
         const sigHex = obj.client_signature || obj.signature;
         const signerId = obj.signature_user_id || obj.owner_id;
-        if (!sigHex || !signerId) {
-            throw new Error(`REJECT object ${obj.id} — missing signature or signer (fail-closed)`);
-        }
+        const seen = {
+            verified: false, own: !!signerId && signerId === state.userId, retired_signed: false,
+            keys_missing: !!signerId && unreachableSigners.includes(signerId), lists_missing: false,
+        };
+        if (!sigHex || !signerId) return { seen, signerId, why: 'missing signature or signer (fail-closed)' };
         const sigPks = signerKeys.get(signerId);
-        if (!sigPks) {  // withheld this pull (the team is refused above); never applied
-            withheld++;
-            continue;
-        }
+        if (!sigPks) return { seen, signerId, why: `the keys of signer ${signerId} did not come` };
         if (sigPks.length === 0) {
-            throw new Error(`REJECT object ${obj.id} — no signing key for signer ${signerId} (fail-closed)`);
+            return { seen, signerId, why: `no signing key for signer ${signerId} (fail-closed)` };
         }
         const payloadBytes = base64ToBytes(obj.payload || '');
         const actualPayloadHash = bytesToHex(_sodium.crypto_hash_sha256(payloadBytes));
         if (actualPayloadHash !== String(obj.payload_hash || '').toLowerCase()) {
-            throw new Error(`REJECT object ${obj.id} — payload_hash does not match ciphertext`);
+            return { seen, signerId, why: 'payload_hash does not match ciphertext' };
         }
         const retired = state.retiredKeys[signerId] || new Set();
         const vouches = async sigPk => {
@@ -3286,35 +3273,56 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
                     }
                 }
                 const out = new Set();
+                let missing = false;
                 for (const [poster, keyHex] of posters) {
-                    for (const key of await fetchVouchedEntries(poster, keyHex, _sodium)) out.add(key);
+                    const named = await fetchVouchedEntries(poster, keyHex, _sodium);
+                    if (!named) missing = true;
+                    for (const key of named || []) out.add(key);
                 }
-                vouchedBySigner.set(signerId, out);
+                vouchedBySigner.set(signerId, { named: out, missing });
             }
             // R17-N1: the entry names the whole signed message, signer and key.
             const entry = keyVoucherObjectEntry(obj, signerId, sigPk, _sodium);
-            return !!entry && vouchedBySigner.get(signerId).has(keyVoucherKey(...entry));
+            return !!entry && vouchedBySigner.get(signerId).named.has(keyVoucherKey(...entry));
         };
-        let verified = false;
         for (const sigPk of sigPks) {
             if (await vouches(sigPk) && verifyObjectSignature(obj, sigPk, _sodium)) {
-                verified = true;
-                break;
+                seen.verified = true;
+                return { seen, signerId };
             }
         }
-        if (!verified) {
-            // #517, as the desktop's pull (f8e2297): what verifies only under
-            // a signing key this page's log named for its signer and has
-            // retired waits (a server restored behind that account's key
-            // change, or a forgery under a leaked retired key). It is never
-            // applied and is judged again on the next pull; the rest comes in.
-            if (signedByALogRetiredKey(obj, signerId, teamLog?.team, _sodium)) {
-                heldForRetiredKey[obj.id] = obj;
-                continue;
-            }
-            throw new Error(`REJECT object ${obj.id} — invalid Ed25519 signature from signer ${signerId}`);
+        // #517, as the desktop's pull (f8e2297): what verifies only under a
+        // signing key this page's log named for its signer and has retired
+        // waits (a server restored behind that account's key change, or a
+        // forgery under a leaked retired key); judged again on the next pull.
+        seen.retired_signed = signedByALogRetiredKey(obj, signerId, teamLog?.team, _sodium);
+        seen.lists_missing = !!vouchedBySigner.get(signerId)?.missing;
+        return { seen, signerId, why: `invalid Ed25519 signature from signer ${signerId}` };
+    };
+    const judged = [];
+    for (const obj of [...heldBefore, ...data.objects]) judged.push({ obj, ...await judge(obj) });
+    const decided = globalThis.SezamSyncCore.call('signer_outcomes', { items: judged.map(j => j.seen) });
+    const listsMissing = new Set();
+    const withheldById = {};
+    judged.forEach(({ obj, seen, signerId, why }, i) => {
+        const outcome = decided.outcomes[i];
+        if (outcome === 'apply') {
+            verifiedObjects.push(obj);
+        } else if (outcome === 'hold') {
+            heldForRetiredKey[obj.id] = obj;
+        } else if (outcome === 'withhold') {
+            withheld++;
+            withheldById[obj.id] = obj;
+            if (seen.lists_missing) listsMissing.add(signerId);
+            console.warn(`Withheld ${obj.id} this pull: ${why}`);
+        } else {
+            throw new Error(`REJECT object ${obj.id} — ${why}`);
         }
-        verifiedObjects.push(obj);
+    });
+    if (decided.team_refused && !teamLogRefusal) {
+        teamLogRefusal = teamLogUnreachable(listsMissing.size
+            ? `The key voucher lists of ${[...listsMissing].join(', ')}`
+            : `The keys of ${unreachableSigners.join(', ')}`);
     }
     const heldIds = Object.keys(heldForRetiredKey);
     for (const id of heldIds) {
@@ -3326,7 +3334,23 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         }
     }
     holdWebAuditChildren(verifiedObjects, heldForRetiredKey);
+    // An audit record below one withheld waits with it (the DAG has no gap).
+    const withheldAudit = { ...withheldById };
+    holdWebAuditChildren(verifiedObjects, withheldAudit);
+    withheld += Object.keys(withheldAudit).length - Object.keys(withheldById).length;
     withheld += Object.keys(heldForRetiredKey).length;
+    if (teamLogRefusal && teamLogRefusal.teamLogCause !== 'unreachable' &&
+            teamLogRefusal.message !== state.teamLogRefusal?.message) alert(teamLogRefusal.message);
+    if (state.teamLogRefusal && !teamLogRefusal && !isFullPull) {
+        // The refused pulls dropped the team keys and a delta pull does not
+        // resend their envelopes: once the team's log is served again, all is pulled.
+        state.teamLogRefusal = null;
+        state.fullPullHeld = state.syncObjects;  // M7: the full pull meets what was held
+        state.syncObjects = null;
+        return pullAndBuildTreeLocked(session);
+    }
+    state.teamLogRefusal = teamLogRefusal;
+    const teamUsable = teamLogRefusal ? null : teamLog;
     // Review 8bc70f7 M7: a full pull (Use the server's version, a 410, the
     // team log served again) took an older copy than the one held here: it
     // started from nothing. It meets what this page held as a delta pull
@@ -9584,8 +9608,10 @@ async function fetchVouchedEntries(userId, currentHex, _sodium) {
             if (!after) break;
         }
     } catch (err) {
+        // R11-P1-4: lists that did not come are no empty list; the signer's
+        // objects that need one wait (signer_outcomes).
         console.warn('No key vouchers for', userId, err.message);
-        return new Set();
+        return null;
     }
     return vouchedEntries(userId, hexToBytes(currentHex), lists, _sodium);
 }

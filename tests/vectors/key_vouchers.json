@@ -1,5 +1,5 @@
 {
- "_comment": "Key voucher vectors (review e443cbc, goal #443), produced by tests/key_vouchers_vectors.py from src/sezam/key_vouchers.py. Web and mobile must reproduce them; never regenerate this file to make a client pass.",
+ "_comment": "Key voucher vectors (review e443cbc, goal #443), produced by tests/key_vouchers_vectors.py from src/sezam/key_vouchers.py. Web and mobile must reproduce them; never regenerate this file to make a client pass. malformed_objects (R11-P1-4): objects whose id, parent_ref or target_user_id is not 26 letters or digits; the core refuses their signed message and names no entry for them.",
  "user_id": "01JACC0000000000000000000F",
  "current_signing_pk": "250089e993d7f95e82d085378264f95d76f3f66e2a1fe60ac07ed0a8236e1207",
  "retired_signing_pk": "3ecb1718830a8b5df3ac44c310745b4865450022e317f04f0dcab4e09f5e0a14",
@@ -481,6 +481,89 @@
     "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
    ],
    "vouched": false
+  }
+ ],
+ "malformed_objects": [
+  {
+   "id": "01JOBJ:0000000000000000004",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ0000000000000000004",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ000000000000000000044",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ00000000000000000-04",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ00000000000000000\u00e904",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ00000000000000000004",
+   "object_type": "node",
+   "parent_ref": "01JOBJ:0000000000000000003",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ00000000000000000004",
+   "object_type": "node",
+   "parent_ref": "E",
+   "target_user_id": null,
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
+  },
+  {
+   "id": "01JOBJ00000000000000000004",
+   "object_type": "node",
+   "parent_ref": "01JOBJ00000000000000000003",
+   "target_user_id": "01JUSR0000000000000000000:",
+   "is_deleted": 0,
+   "version": 7,
+   "payload_hash": "034a0062488256f14c8b14d025ec3988b148938f7f9db94ca0ac73f4b3614d8a"
   }
  ]
 }

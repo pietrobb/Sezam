@@ -1977,57 +1977,117 @@ class SyncService {
           ];
     final heldForRetiredKey = <String, Map<String, dynamic>>{};
 
-    // Verify the complete response before mutating local state. Any malformed,
-    // unsigned, unknown-key, payload-hash-mismatched or forged object aborts the
-    // whole pull, preserving both checkpoint and sequence.
+    // Verify the complete response before mutating local state. What the
+    // phone saw of each object is judged by the core (signer_outcomes,
+    // R11-P1-4): a signer whose keys or voucher lists did not come waits,
+    // this account's own objects never fail the pull, and a malformed,
+    // unsigned, payload-hash-mismatched or forged object of another account
+    // aborts the whole pull, preserving both checkpoint and sequence.
     final judged = [...revived, ...heldBefore, ...objects];
+    final keysMissing = <String>{};
+    final listsMissing = <String>{};
+    final checked =
+        <
+          ({
+            Map obj,
+            PullObject pullObj,
+            Uint8List? payload,
+            SignerCheck seen,
+            String why,
+          })
+        >[];
     for (final obj in judged) {
+      final pullObj = PullObject.fromJson(obj as Map<String, dynamic>);
+      final signerId = pullObj.signatureUserId;
+      final seen = SignerCheck(own: signerId == currentUserId);
+      Uint8List? payloadBytes;
       try {
-        final pullObj = PullObject.fromJson(obj as Map<String, dynamic>);
-        late Uint8List payloadBytes;
+        payloadBytes = base64Decode(pullObj.payload);
+      } catch (e) {
+        checked.add((
+          obj: obj,
+          pullObj: pullObj,
+          payload: null,
+          seen: seen,
+          why: 'invalid payload encoding',
+        ));
+        continue;
+      }
+      void check(String why) => checked.add((
+        obj: obj,
+        pullObj: pullObj,
+        payload: payloadBytes,
+        seen: seen,
+        why: why,
+      ));
+      if (_crypto.sha256Hex(payloadBytes) !=
+          pullObj.payloadHash.toLowerCase()) {
+        check('payload_hash does not match ciphertext');
+        continue;
+      }
+      final sigHex = pullObj.clientSignature;
+      if (sigHex == null || sigHex.isEmpty) {
+        check('missing client signature');
+        continue;
+      }
+      if (keysMissing.contains(signerId)) {
+        seen.keysMissing = true;
+        check('the keys of signer $signerId did not come');
+        continue;
+      }
+      try {
+        var unavailable = false;
+        final List<Uint8List> authorPks;
         try {
-          payloadBytes = base64Decode(pullObj.payload);
-        } catch (e) {
-          throw SyncIntegrityException(
-            'REJECT object ${pullObj.id} — invalid payload encoding',
-          );
+          authorPks =
+              authorKeys[signerId] ??
+              await resolveAuthorSigningKeys(
+                ownerId: signerId,
+                currentUserId: currentUserId,
+                currentUserSigningPk: signingPk,
+                loadKnownKey: _db.getKnownKey,
+                fetchPublicKeys: (userId) async {
+                  try {
+                    return await _fetchPublicKeys(userId);
+                  } catch (_) {
+                    unavailable = true;
+                    rethrow;
+                  }
+                },
+                saveKnownKey: _db.upsertKnownKey,
+              );
+        } on SyncIntegrityException {
+          if (!unavailable) rethrow;
+          keysMissing.add(signerId);
+          seen.keysMissing = true;
+          check('the keys of signer $signerId did not come');
+          continue;
         }
-        final actualPayloadHash = _crypto.sha256Hex(payloadBytes);
-        if (actualPayloadHash != pullObj.payloadHash.toLowerCase()) {
-          throw SyncIntegrityException(
-            'REJECT object ${pullObj.id} — payload_hash does not match ciphertext',
-          );
-        }
-
-        final sigHex = pullObj.clientSignature;
-        if (sigHex == null || sigHex.isEmpty) {
-          throw SyncIntegrityException(
-            'REJECT object ${pullObj.id} — missing client signature',
-          );
-        }
-        final signerId = pullObj.signatureUserId;
-        final authorPks =
-            authorKeys[signerId] ??
-            await resolveAuthorSigningKeys(
-              ownerId: signerId,
-              currentUserId: currentUserId,
-              currentUserSigningPk: signingPk,
-              loadKnownKey: _db.getKnownKey,
-              fetchPublicKeys: _fetchPublicKeys,
-              saveKnownKey: _db.upsertKnownKey,
-            );
         authorKeys[signerId] = authorPks;
         if (authorPks.length > 1 && !vouchedBySigner.containsKey(signerId)) {
           // Capability review run 480: an account that rotated before #443
           // and never syncs again has no list; this account's own lists (its
           // other devices hold the versions), a current admin's, and what
-          // this phone holds vouch as well.
-          Future<Set<String>> listsOf(String poster, Uint8List key) async =>
-              listsByPoster['$poster:${bytesToHex(key)}'] ??= vouchedEntries(
-                poster,
-                key,
-                await fetchKeyVoucherLists(poster),
-              );
+          // this phone holds vouch as well. R11-P1-4: lists that did not
+          // come are no empty list; what needs one waits.
+          Future<Set<String>> listsOf(String poster, Uint8List key) async {
+            final cached = listsByPoster['$poster:${bytesToHex(key)}'];
+            if (cached != null) return cached;
+            final Object? lists;
+            try {
+              lists = await fetchKeyVoucherLists(poster);
+            } on Exception catch (e) {
+              debugPrint('No key vouchers for $poster: $e');
+              listsMissing.add(signerId);
+              return const <String>{};
+            }
+            return listsByPoster['$poster:${bytesToHex(key)}'] = vouchedEntries(
+              poster,
+              key,
+              lists,
+            );
+          }
+
           final out = {
             ...await listsOf(signerId, authorPks.first),
             ...await listsOf(currentUserId, signingPk),
@@ -2081,8 +2141,6 @@ class SyncService {
               : keyVoucherKey(entry.$1, entry.$2, entry.$3);
         }
 
-        bool sigValid;
-        var retiredSigned = false;
         try {
           final signature = hexToBytes(sigHex);
           final message = _crypto.buildSyncSignatureData(
@@ -2094,7 +2152,7 @@ class SyncService {
             version: pullObj.version,
             payloadHashHex: pullObj.payloadHash,
           );
-          sigValid = authorPks.any(
+          seen.verified = authorPks.any(
             (authorPk) =>
                 keyMayVouch(
                   authorPk,
@@ -2114,8 +2172,13 @@ class SyncService {
                   publicKey: authorPk,
                 ),
           );
-          retiredSigned =
-              !sigValid &&
+          // #517, as the desktop's pull (f8e2297): what verifies only under
+          // a signing key the log named for its signer and has retired (a
+          // server restored behind that account's key change, or a forgery
+          // under a leaked retired key) waits; the rest comes in.
+          seen.retiredSigned =
+              !seen.verified &&
+              !revivedIds.contains(pullObj.id) &&
               _signedByALogRetiredKey(
                 teamLog?.team,
                 signerId,
@@ -2123,38 +2186,47 @@ class SyncService {
                 message,
               );
         } catch (e) {
-          sigValid = false;
+          seen.verified = false;
         }
-        if (!sigValid) {
-          // #517, as the desktop's pull (f8e2297): what verifies only under
-          // a signing key the log named for its signer and has retired (a
-          // server restored behind that account's key change, or a forgery
-          // under a leaked retired key) waits; the rest comes in.
-          if (retiredSigned && !revivedIds.contains(pullObj.id)) {
-            heldForRetiredKey[pullObj.id] = Map<String, dynamic>.from(
-              obj as Map,
-            );
-            continue;
-          }
-          throw SyncIntegrityException(
-            'REJECT object ${pullObj.id} — invalid Ed25519 signature',
-          );
-        }
-
-        verified.add({'object': pullObj, 'payload': payloadBytes});
-        stateReplacements.add({
-          'id': pullObj.id,
-          'version': pullObj.version,
-          'payload': payloadBytes,
-          'parent_ref': pullObj.parentRef,
-          'is_deleted': pullObj.isDeleted,
-        });
-      } on SyncIntegrityException {
+        seen.listsMissing = listsMissing.contains(signerId);
+        check('invalid Ed25519 signature');
+      } on SyncIntegrityException catch (e) {
         // A kept copy that no longer verifies (its key retired since) is
         // dropped; it never fails the pull of what the server sends now.
-        final id = (obj as Map)['id'];
-        if (!revivedIds.remove(id)) rethrow;
-        noWriteAccess.remove(id);
+        if (!revivedIds.remove(pullObj.id)) rethrow;
+        noWriteAccess.remove(pullObj.id);
+        debugPrint('Dropped the kept copy ${pullObj.id}: ${e.message}');
+      }
+    }
+    final decided = signerOutcomes([for (final c in checked) c.seen]);
+    if (decided.teamRefused) {
+      debugPrint(
+        'Signers whose keys or voucher lists did not come wait this pull: '
+        '${{...keysMissing, ...listsMissing}.join(', ')}',
+      );
+    }
+    for (final (i, c) in checked.indexed) {
+      final outcome = decided.outcomes[i];
+      if (outcome == 'apply') {
+        verified.add({'object': c.pullObj, 'payload': c.payload});
+        stateReplacements.add({
+          'id': c.pullObj.id,
+          'version': c.pullObj.version,
+          'payload': c.payload,
+          'parent_ref': c.pullObj.parentRef,
+          'is_deleted': c.pullObj.isDeleted,
+        });
+      } else if (revivedIds.remove(c.pullObj.id)) {
+        // A kept copy that no longer verifies is dropped (above).
+        noWriteAccess.remove(c.pullObj.id);
+      } else if (outcome == 'hold' || outcome == 'withhold') {
+        // Withheld: never applied; it waits with what a retired key signed
+        // and is judged again on every pull (a delta pull does not send it).
+        heldForRetiredKey[c.pullObj.id] = Map<String, dynamic>.from(c.obj);
+      } else {
+        throw SyncIntegrityException(
+          'REJECT object ${c.pullObj.id} — ${c.why}',
+        );
       }
     }
     final heldIds = {...heldForRetiredKey.keys};
@@ -2396,11 +2468,13 @@ class SyncService {
       }
       final previousSeq = checkpoint['last_sync_seq'] as int;
       final previousHash = checkpoint['state_hash'] as String;
-      // Applying only writes the log now allows (served before) changes the
-      // state at this seq here, not on the server.
-      final servedNow = verified.any(
-        (item) => !revivedIds.contains((item['object'] as PullObject).id),
-      );
+      // Applying only writes the log now allows, or what waited and verifies
+      // now (R11-P1-4, both served before), changes the state at this seq
+      // here, not on the server.
+      bool served(Map<String, dynamic> item) =>
+          inBatch.contains((item['object'] as PullObject).id);
+      final servedNow = verified.any(served);
+      final appliedAgain = !verified.every(served);
       // The shared sync core decides (core/src/gate.rs check_state).
       final verdict =
           syncCore('check_state', {
@@ -2408,7 +2482,7 @@ class SyncService {
                 'candidate': {
                   'max_commit_seq': maxSeq,
                   'state_hash': candidateStateHash,
-                  'served': servedNow || revivedIds.isEmpty,
+                  'served': servedNow || !appliedAgain,
                 },
               })
               as Map<String, Object?>;

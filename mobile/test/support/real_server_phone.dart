@@ -47,6 +47,10 @@ class Net extends http.BaseClient {
   String? refusePath;
   int refuseStatus = 401;
 
+  /// Every request to these paths gets a 503 without reaching the server
+  /// (a service down until the set is emptied).
+  final downPaths = <String>{};
+
   /// The next GET to this path answers with these fields over the server's.
   ({String path, Map<String, Object?> fields})? patchGet;
 
@@ -57,7 +61,14 @@ class Net extends http.BaseClient {
     if (refusePath != null && request.url.path == refusePath) {
       refusePath = null;
       return http.StreamedResponse(
-        Stream.value(utf8.encode('{"detail":"refused (test)"}')), refuseStatus,
+        Stream.value(utf8.encode('{"detail":"refused (test)"}')),
+        refuseStatus,
+      );
+    }
+    if (downPaths.contains(request.url.path)) {
+      return http.StreamedResponse(
+        Stream.value(utf8.encode('{"detail":"down (test)"}')),
+        503,
       );
     }
     if (failPath != null && request.url.path == failPath) {
@@ -153,7 +164,10 @@ void _mockPlugins(String dir) {
           if (key == secureWriteKillsApp) {
             // The app is killed before this Keychain write lands.
             secureWriteKillsApp = null;
-            throw PlatformException(code: 'killed', message: 'app killed (test)');
+            throw PlatformException(
+              code: 'killed',
+              message: 'app killed (test)',
+            );
           }
           secure[key!] = args['value'] as String;
           return null;

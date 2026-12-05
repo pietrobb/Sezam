@@ -47,7 +47,13 @@ fn is_digest(text: &str) -> bool {
 /// The bytes a sync object's signature covers (spec 8.2).
 pub fn signed_message(obj: &Value) -> Result<Vec<u8>, String> {
     let field = |name: &str| obj.get(name).filter(|v| !v.is_null());
-    let id = obj.get("id").and_then(Value::as_str).ok_or("id")?;
+    // R11-P1-4: an id is 26 letters or digits, never one a client splits or
+    // pads into another (a ':' broke the phone's voucher keys).
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| is_object_id(id))
+        .ok_or("id must be 26 letters or digits")?;
     let object_type = obj
         .get("object_type")
         .and_then(Value::as_str)
@@ -56,8 +62,8 @@ pub fn signed_message(obj: &Value) -> Result<Vec<u8>, String> {
         match field(name) {
             None => Ok([0u8; 26]),
             Some(Value::String(s)) if s.is_empty() => Ok([0u8; 26]),
-            Some(Value::String(s)) => id_bytes(s),
-            Some(_) => Err(format!("{name} must be an id")),
+            Some(Value::String(s)) if is_object_id(s) => id_bytes(s),
+            Some(_) => Err(format!("{name} must be an id of 26 letters or digits")),
         }
     };
     let is_deleted = match obj.get("is_deleted") {
