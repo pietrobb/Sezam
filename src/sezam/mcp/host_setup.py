@@ -294,17 +294,32 @@ $homes
 SEZAM_EOF
 }"""
 
-# Review 10 A2: what sshd applies to the account, not what was appended. For
-# each keyword sshd takes the first value it reads, so an earlier Match or an
-# Include in sshd_config (sshd_config.d) could keep keys or forwarding on.
+# R11-P1-8 (review 11 of de4a8891): for each keyword sshd takes the first value
+# it reads, so a block appended at the end lost to an earlier 'Match Address'
+# for remote logins. The account's block is its own file (closed with 'Match
+# all') included by the first line of sshd_config, before anything else.
+_SSHD_INCLUDE = r"""sezam_sshd_include() {
+  line="Include $2"
+  [ "$(head -n 1 -- "$1")" = "$line" ] && return 0
+  t=$(mktemp)
+  { printf '%s\n' "$line"; grep -vxF -- "$line" "$1" || true; } > "$t"
+  cat -- "$t" > "$1"
+  rm -f -- "$t"
+}"""
+
+# Review 10 A2: what sshd applies to the account, not what was written; for a
+# local and for remote addresses (R11-P1-8: a Match Address/Host elsewhere).
 _SSHD_EFFECTIVE = r"""sezam_sshd_effective() {
   u=$1; shift
-  eff=$(sshd -T -C "user=$u,host=localhost,addr=127.0.0.1") || { echo "Sezam: sshd -T failed." >&2; return 1; }
-  for want in "$@"; do
-    printf '%s\n' "$eff" | grep -qxF -- "$want" || {
-      echo "Sezam: sshd does not apply '$want' to $u (an earlier Match or Include wins); fix sshd_config and run this again." >&2
-      return 1
-    }
+  for c in "host=localhost,addr=127.0.0.1" "host=sezam-check.invalid,addr=192.0.2.1" \
+           "host=sezam-check6.invalid,addr=2001:db8::1"; do
+    eff=$(sshd -T -C "user=$u,$c") || { echo "Sezam: sshd -T failed." >&2; return 1; }
+    for want in "$@"; do
+      printf '%s\n' "$eff" | grep -qxF -- "$want" || {
+        echo "Sezam: sshd does not apply '$want' to $u ($c); fix sshd_config and run this again." >&2
+        return 1
+      }
+    done
   done
 }"""
 
@@ -408,6 +423,7 @@ def host_setup_script(
     q = shlex.quote
     ca_file = f"/etc/ssh/sezam_ai_ca_{user}.pub"
     principals = f"{PRINCIPALS_DIR}/{user}"
+    sshd_file = f"/etc/ssh/sezam_ai_{user}.conf"
     marker = f"# sezam-ai-host-setup {user}"
     ca_line = f"ssh-ed25519 {ca_key.get_base64()} sezam-ai-ca"
 
@@ -483,20 +499,25 @@ def host_setup_script(
         f"printf '%s\\n' {q(user)} > {principals}",
         f"chmod 0644 {ca_file} {principals}",
         "",
-        "# 6. sshd: certificates only, no forwarding. Appended once at the end of",
-        "#    sshd_config, where a Match block cannot capture other settings.",
-        f"if ! grep -qxF {q(marker)} {SSHD_CONFIG}; then",
-        f"cat >> {SSHD_CONFIG} <<'SEZAM_EOF'",
-        "",
+        "# 6. sshd: certificates only, no forwarding. Its own file, included by",
+        "#    the first line of sshd_config: sshd keeps the first value it reads,",
+        "#    so no Match elsewhere wins; 'Match all' ends the block. Checked as",
+        "#    sshd applies it, for local and remote addresses.",
+        f"cat > {sshd_file} <<'SEZAM_EOF'",
         marker,
         f"Match User {user}",
         *(f"    {k} {v}" for k, v in _sshd_settings(ca_file)),
+        "Match all",
         "SEZAM_EOF",
-        "fi",
+        f"chmod 0644 {sshd_file}",
+        _SSHD_INCLUDE,
+        f"sezam_sshd_include {SSHD_CONFIG} {sshd_file}",
         "sshd -t",
         _SSHD_EFFECTIVE,
         f"sezam_sshd_effective {q(user)} "
-        + " ".join(q(f"{k.lower()} {v}") for k, v in _sshd_settings(ca_file)),
+        + " ".join(q(f"{k.lower()} {v}") for k, v in _sshd_settings(ca_file))
+        # Global only (not allowed in Match): ~/.ssh/environment would set LD_PRELOAD.
+        + " " + q("permituserenvironment no"),
         "systemctl reload ssh 2>/dev/null || systemctl reload sshd",
         "",
     ]

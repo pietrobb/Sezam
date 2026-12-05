@@ -217,7 +217,8 @@ def test_printed_script_gives_a_certificate_only_account(tmp_path, ca_pem):
     for _ in range(2):  # idempotent
         result = subprocess.run(["sh", str(script)], capture_output=True, text=True, env=env)
         assert result.returncode == 0, result.stdout + result.stderr
-    assert open("/etc/ssh/sshd_config").read().count("Match User ai-web") == 1
+    config = open("/etc/ssh/sshd_config").read().splitlines()
+    assert config[0] == "Include /etc/ssh/sezam_ai_ai-web.conf" and config.count(config[0]) == 1
 
     def effective(user_name):
         out = subprocess.run(
