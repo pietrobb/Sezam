@@ -1,5 +1,5 @@
 {
-  "about": "R11-P0-1: what a client saves to a file before it takes a restored server's state (core/src/pull.rs lost_by_server). Every client asks the core; the web (app.js), the desktop and the phone run these cases.",
+  "about": "R11-P0-1: what a client saves to a file before it takes a restored server's state (core/src/pull.rs lost_by_server). Review 12 N3: only the very copy held (same version, same hash) is no loss; other content at that version or above is a conflict. Every client asks the core; the web (app.js), the desktop and the phone run these cases.",
   "cases": [
     {
       "name": "nothing_held",
@@ -9,60 +9,78 @@
     },
     {
       "name": "own_copy_the_server_lost",
-      "held": [{"id": "F", "version": 1, "is_deleted": false, "own": true}],
+      "held": [{"id": "F", "version": 1, "is_deleted": false, "own": true, "hash": "f1"}],
       "served": [],
-      "expect": [{"id": "F", "base": null}]
+      "expect": [{"id": "F", "base": null, "conflict": false}]
     },
     {
       "name": "own_edit_the_server_holds_older",
-      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true}],
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true, "hash": "r3"}],
       "served": [{"id": "R", "version": 2, "hash": "r2"}],
-      "expect": [{"id": "R", "base": {"version": 2, "hash": "r2"}}]
+      "expect": [{"id": "R", "base": {"version": 2, "hash": "r2"}, "conflict": false}]
     },
     {
-      "name": "the_same_version_is_no_loss",
-      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true}],
+      "name": "the_very_copy_held_is_no_loss",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true, "hash": "r3"}],
+      "served": [{"id": "R", "version": 3, "hash": "r3"}],
+      "expect": []
+    },
+    {
+      "name": "other_content_at_the_version_held_is_a_conflict",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true, "hash": "r3"}],
       "served": [{"id": "R", "version": 3, "hash": "other"}],
-      "expect": []
+      "expect": [{"id": "R", "base": null, "conflict": true}]
     },
     {
-      "name": "a_newer_copy_on_the_server_is_no_loss",
-      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true}],
+      "name": "a_newer_copy_on_the_server_is_a_conflict",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true, "hash": "r3"}],
       "served": [{"id": "R", "version": 4, "hash": "r4"}],
-      "expect": []
+      "expect": [{"id": "R", "base": null, "conflict": true}]
+    },
+    {
+      "name": "a_hash_the_server_left_out_is_a_conflict",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true, "hash": "r3"}],
+      "served": [{"id": "R", "version": 3, "hash": ""}],
+      "expect": [{"id": "R", "base": null, "conflict": true}]
+    },
+    {
+      "name": "a_hash_not_known_here_is_a_conflict",
+      "held": [{"id": "R", "version": 3, "is_deleted": false, "own": true, "hash": ""}],
+      "served": [{"id": "R", "version": 3, "hash": ""}],
+      "expect": [{"id": "R", "base": null, "conflict": true}]
     },
     {
       "name": "another_accounts_copy_is_not_saved",
-      "held": [{"id": "M", "version": 2, "is_deleted": false, "own": false}],
+      "held": [{"id": "M", "version": 2, "is_deleted": false, "own": false, "hash": "m2"}],
       "served": [],
       "expect": []
     },
     {
       "name": "a_delete_is_not_saved",
-      "held": [{"id": "D", "version": 4, "is_deleted": true, "own": true}],
+      "held": [{"id": "D", "version": 4, "is_deleted": true, "own": true, "hash": "d4"}],
       "served": [{"id": "D", "version": 3, "hash": "d3"}],
       "expect": []
     },
     {
       "name": "a_folder_its_key_and_items_in_the_order_held",
       "held": [
-        {"id": "K", "version": 1, "is_deleted": false, "own": true},
-        {"id": "F", "version": 1, "is_deleted": false, "own": true},
-        {"id": "S", "version": 1, "is_deleted": false, "own": true},
-        {"id": "f1", "version": 1, "is_deleted": false, "own": true},
-        {"id": "c1", "version": 1, "is_deleted": false, "own": true},
-        {"id": "r1", "version": 2, "is_deleted": false, "own": true}
+        {"id": "K", "version": 1, "is_deleted": false, "own": true, "hash": "k1"},
+        {"id": "F", "version": 1, "is_deleted": false, "own": true, "hash": "f1"},
+        {"id": "S", "version": 1, "is_deleted": false, "own": true, "hash": "s1"},
+        {"id": "f1", "version": 1, "is_deleted": false, "own": true, "hash": "f1v1"},
+        {"id": "c1", "version": 1, "is_deleted": false, "own": true, "hash": "c1v1"},
+        {"id": "r1", "version": 2, "is_deleted": false, "own": true, "hash": "r1v2"}
       ],
       "served": [
         {"id": "S", "version": 1, "hash": "s1"},
         {"id": "r1", "version": 1, "hash": "r1v1"}
       ],
       "expect": [
-        {"id": "K", "base": null},
-        {"id": "F", "base": null},
-        {"id": "f1", "base": null},
-        {"id": "c1", "base": null},
-        {"id": "r1", "base": {"version": 1, "hash": "r1v1"}}
+        {"id": "K", "base": null, "conflict": false},
+        {"id": "F", "base": null, "conflict": false},
+        {"id": "f1", "base": null, "conflict": false},
+        {"id": "c1", "base": null, "conflict": false},
+        {"id": "r1", "base": {"version": 1, "hash": "r1v1"}, "conflict": false}
       ]
     }
   ]

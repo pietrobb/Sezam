@@ -115,6 +115,29 @@ final clients = <String, Object? Function(Map c)>{
     ],
     {for (final s in c['served'] as List) s as String},
   ).toList(),
+  // Review 12 N3: held rows of an export, served rows confirmed (commit_seq).
+  'lost_by_server': (c) => lostByServerRows(
+    [
+      for (final h in c['held'] as List)
+        {
+          'id': h['id'],
+          'version': h['version'],
+          'is_deleted': h['is_deleted'] == true ? 1 : 0,
+          'own': h['own'],
+          'payload_hash': h['hash'],
+        },
+    ],
+    [
+      for (final s in c['served'] as List)
+        {
+          'id': s['id'],
+          'version': s['version'],
+          'payload_hash': s['hash'],
+          'commit_seq': 1,
+        },
+    ],
+    (row) => row['own'] == true,
+  ),
 };
 
 // Proof the ratchet bites (SEZAM_CORE_DIFF_COPY=padded_size): a copy of the

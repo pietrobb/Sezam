@@ -2874,19 +2874,25 @@ function setAsideWebCopiesForServerState() {
  * KEK). Settings imports the file again by hand. Then the queue empties.
  * Queued re-keys stay (they are not item data).
  */
+function lostByServer(held, servedObjects, own) {
+    return globalThis.SezamSyncCore.call('lost_by_server', {
+        held: held.map(obj => ({
+            id: obj.id, version: Number(obj.version), is_deleted: !!obj.is_deleted, own: own(obj),
+            // Review 12 N3: other content the server holds at that version is a conflict.
+            hash: obj.payload_hash || '',
+        })),
+        served: servedObjects.map(obj => ({ id: obj.id, version: Number(obj.version), hash: obj.payload_hash || '' })),
+    });
+}
+
 async function saveWebServerTakeover(servedObjects) {
     const takeover = state.serverTakeover;
     if (!takeover) return;
     const _sodium = await ensureSodium();
     const held = Object.values(takeover.held).filter(obj => ['node', 'entry', 'dek'].includes(obj.object_type));
-    const lost = globalThis.SezamSyncCore.call('lost_by_server', {
-        held: held.map(obj => ({
-            id: obj.id, version: Number(obj.version), is_deleted: !!obj.is_deleted,
-            own: (obj.signature_user_id || obj.owner_id) === state.userId &&
-                verifyObjectSignature(obj, state.keypair?.signingPk, _sodium),
-        })),
-        served: servedObjects.map(obj => ({ id: obj.id, version: Number(obj.version), hash: obj.payload_hash || '' })),
-    });
+    const lost = lostByServer(held, servedObjects, obj =>
+        (obj.signature_user_id || obj.owner_id) === state.userId &&
+            verifyObjectSignature(obj, state.keypair?.signingPk, _sodium));
     const queued = Object.values(state.outbox || {});
     const conflicts = Object.values(state.syncConflicts || {});
     const objects = [...queued, ...conflicts.map(c => c.local_object)];

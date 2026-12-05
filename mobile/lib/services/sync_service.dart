@@ -152,6 +152,36 @@ Set<String> notServedRows(
   }) as List).cast<String>(),
 };
 
+/// Of the [held] rows, the copies [own] says this account signed that the
+/// server's confirmed rows ([served]) lack, hold older, or hold with other
+/// content (review 12 N3: a conflict, base none); the core decides
+/// (pull.rs lost_by_server, tests/vectors/lost_by_server.json).
+List<Map<String, Object?>> lostByServerRows(
+  List<Map<String, dynamic>> held,
+  List<Map<String, dynamic>> served,
+  bool Function(Map<String, dynamic> row) own,
+) => (syncCore('lost_by_server', {
+  'held': [
+    for (final row in held)
+      {
+        'id': row['id'],
+        'version': row['version'],
+        'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
+        'own': own(row),
+        'hash': row['payload_hash'] ?? '',
+      },
+  ],
+  'served': [
+    for (final row in served)
+      if (isServerConfirmedRow(row))
+        {
+          'id': row['id'],
+          'version': row['version'],
+          'hash': row['payload_hash'] ?? '',
+        },
+  ],
+}) as List<Object?>).cast<Map<String, Object?>>();
+
 /// Local owner_id of a pulled object whose signature already verified. A DEK
 /// is wrapped under its owner's KEK, so its owner is the user whose signature
 /// verified — never the server's unsigned owner_id. A forged one would hide
@@ -1596,31 +1626,14 @@ class SyncService {
     final signingPk = _vault.signingPublicKey;
     if (held.isEmpty || signingPk == null) return const [];
     final served = await _db.getAllObjects();
-    final lost =
-        syncCore('lost_by_server', {
-              'held': [
-                for (final row in held)
-                  {
-                    'id': row['id'],
-                    'version': row['version'],
-                    'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
-                    'own': _signedByMe(row, signingPk),
-                  },
-              ],
-              'served': [
-                for (final row in served)
-                  if (isServerConfirmedRow(row))
-                    {
-                      'id': row['id'],
-                      'version': row['version'],
-                      'hash': row['payload_hash'] ?? '',
-                    },
-              ],
-            })
-            as List<Object?>;
+    final lost = lostByServerRows(
+      held,
+      served,
+      (row) => _signedByMe(row, signingPk),
+    );
     final byId = {for (final row in held) row['id'] as String: row};
     return [
-      for (final item in lost.cast<Map<String, Object?>>())
+      for (final item in lost)
         if (!listed.contains(item['id']))
           {
             ...byId[item['id']]!,

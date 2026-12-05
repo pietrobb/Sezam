@@ -11,7 +11,7 @@ fn every_case_saves_what_the_vectors_say() {
     );
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 11);
     for c in cases {
         let input = json!({"held": c["held"], "served": c["served"]});
         let out: Value = serde_json::from_str(&sezam_sync_core::json::call(

@@ -37,9 +37,16 @@ def test_the_page_gives_each_case():
 
 
 def test_the_page_has_no_rule_of_its_own():
+    # Review 12 N3: the page's function (lostByServer) runs on these vectors
+    # in tests/test_core_differential.py; the takeover asks it.
     text = APP_JS.read_text(encoding="utf-8")
-    start = text.index("async function saveWebServerTakeover(")
-    body = text[start:text.index("\n}\n", start)]
-    assert "lost_by_server" in body
-    for copy in ("version <", "version >", ".version) <", ".version) >"):
-        assert copy not in body, copy
+
+    def body(head: str) -> str:
+        start = text.index(head)
+        return text[start:text.index("\n}\n", start)]
+
+    assert "lostByServer(" in body("async function saveWebServerTakeover(")
+    rule = body("function lostByServer(")
+    assert "'lost_by_server'" in rule
+    for copy in ("version <", "version >", ".version) <", ".version) >", "hash ==", "hash !="):
+        assert copy not in rule, copy

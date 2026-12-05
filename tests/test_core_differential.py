@@ -35,7 +35,9 @@ from server.app.routers import recovery as server_recovery
 from sezam import teamlog, usernames
 from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
-from sezam.vault import key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_vouchers, team_log_state
+from sezam.vault import (
+    key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_push, sync_vouchers, team_log_state,
+)
 from tests.node_support import requires_node
 from tests.test_core_ratchet import core_operations
 from tests.test_not_served_vectors import desktop_rows as _desktop_rows
@@ -65,6 +67,7 @@ SERVER = _vectors("server_rules.json")
 FOLDER_KEY = _vectors("folder_key.json")
 PASSWORDS = _vectors("password_forms.json")
 NOT_SERVED = _vectors("not_served.json")
+LOST = _vectors("lost_by_server.json")
 # Every head a server serves in tests/vectors/team_log_mismatch.json, as the
 # pull (team_log_head) and the team log endpoint (head) reply with it.
 HEAD_REPLIES = list({
@@ -322,6 +325,15 @@ CORE_UNIFICATION = [
     Row("not_served", [_without(c) for c in NOT_SERVED["cases"]],
         desktop=lambda a: sync_orphans.not_served(_desktop_rows(a["held"]), set(a["served"])),
         phone=True),
+    # R11-P0-1, review 12 N3: what a restored server lost (or holds with
+    # other content). The desktop's rows are its sent copies, all its own.
+    Row("lost_by_server", [_without(c) for c in LOST["cases"]],
+        desktop=lambda a: sync_push.lost_by_server(
+            [{**h, "payload_hash": h["hash"]} for h in a["held"]],
+            [{**s, "payload_hash": s["hash"], "object_type": "entry"} for s in a["served"]]),
+        web=Page("lostByServer(c.held.map(h => ({ ...h, payload_hash: h.hash })),"
+                 " c.served.map(s => ({ ...s, payload_hash: s.hash })), o => o.own)", ("lostByServer",)),
+        phone=True, skip={"desktop": lambda a: not all(h["own"] for h in a["held"])}),
     # R11-P2-6: a server reply's team log head, read from the reply's text.
     Row("team_log_head_in_reply", HEAD_REPLIES,
         web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),
@@ -337,7 +349,7 @@ NOT_YET = {
     "decide_pulled_batch", "envelope_valid", "equivocation_warning", "gate",
     "is_admin", "is_stale", "is_team_folder", "item_refusal", "key_generation", "key_recipients", "key_ring",
     "key_ring_checks", "key_voucher_canonical", "key_voucher_lists", "key_voucher_message",
-    "key_voucher_object_entry", "key_voucher_signed_message", "key_voucher_vouched", "lost_by_server",
+    "key_voucher_object_entry", "key_voucher_signed_message", "key_voucher_vouched",
     "may_hold_key", "may_open_superseded", "may_seal", "may_write", "missing_successor", "move_refusal",
     "next_body", "next_cursor", "order_pulled", "parents_first", "plan_reapply", "pre_anchor_add",
     "pre_anchor_merge", "pre_anchor_parse", "recovery_key", "recovery_wrap", "rekey_due", "removal_archive_check",

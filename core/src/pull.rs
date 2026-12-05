@@ -194,6 +194,9 @@ pub struct HeldCopy {
     pub is_deleted: bool,
     /// The client checked its signature: this account signed this copy.
     pub own: bool,
+    /// The payload hash of the copy held, compared with the server's
+    /// (review 12 N3).
+    pub hash: String,
 }
 
 /// The server's copy of an object, as the full pull served it.
@@ -206,38 +209,55 @@ pub struct ServedCopy {
 }
 
 /// A held copy the server lost, and the server's copy it builds on now
-/// (none: the server has no copy).
+/// (none: the server has no copy, or `conflict`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LostCopy {
     pub id: String,
     pub base: Option<Version>,
+    /// Review 12 N3: the server holds other content at the version held or
+    /// above. The copy held is sent on no server copy (base none): the
+    /// server refuses it as a conflict and the user chooses; it never
+    /// overwrites the server's copy unasked, nor is it dropped.
+    pub conflict: bool,
 }
 
 /// R11-P0-1 (review 11 of de4a8891): what a client must save to a file
 /// before it takes a restored server's state. The web saved its queue alone,
 /// and what it had sent and the server lost was gone. Every copy this
 /// account signed that the server does not hold, or holds at an older
-/// version, is saved; a delete is not (an import never sends one). A newer
-/// copy on the server, or another copy of the same version, is not a loss.
-/// In the order held.
+/// version, is saved; a delete is not (an import never sends one).
+///
+/// Review 12 N3: a server copy at the version held or newer counted as no
+/// loss whatever it held, so a restored server with another copy at that
+/// version (or a later write on top of it) took the own edit without a file
+/// or a conflict. Only the very copy held (same version, same hash) is no
+/// loss now; any other content there, or a hash not known on either side,
+/// is a conflict. In the order held.
 pub fn lost_by_server(held: &[HeldCopy], served: &[ServedCopy]) -> Vec<LostCopy> {
     let served: std::collections::HashMap<&str, &ServedCopy> =
         served.iter().map(|s| (s.id.as_str(), s)).collect();
     held.iter()
         .filter(|h| h.own && !h.is_deleted)
-        .filter_map(|h| match served.get(h.id.as_str()) {
-            None => Some(LostCopy {
+        .filter_map(|h| {
+            let (base, conflict) = match served.get(h.id.as_str()) {
+                None => (None, false),
+                Some(s) if s.version < h.version => (
+                    Some(Version {
+                        version: s.version,
+                        hash: s.hash.clone(),
+                    }),
+                    false,
+                ),
+                Some(s) if s.version == h.version && !h.hash.is_empty() && s.hash == h.hash => {
+                    return None
+                }
+                Some(_) => (None, true),
+            };
+            Some(LostCopy {
                 id: h.id.clone(),
-                base: None,
-            }),
-            Some(s) if s.version < h.version => Some(LostCopy {
-                id: h.id.clone(),
-                base: Some(Version {
-                    version: s.version,
-                    hash: s.hash.clone(),
-                }),
-            }),
-            Some(_) => None,
+                base,
+                conflict,
+            })
         })
         .collect()
 }
