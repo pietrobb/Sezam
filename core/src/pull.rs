@@ -123,7 +123,8 @@ pub enum HeldDecision {
     Apply,
     /// The very copy held: nothing changes (storing it again is harmless).
     Same,
-    /// An older version than held: the held copy stays.
+    /// An older version than held, or the version held with a hash not
+    /// known on either side: the held copy stays.
     KeepHeld,
     /// Another copy of the version held: the held copy stays, and the client
     /// reports the server for it.
@@ -157,7 +158,13 @@ pub fn against_held(held: Option<&Held>, pulled: &Version, gc_floor_seq: i64) ->
     if collected && pulled.hash != held.hash {
         return HeldDecision::Apply;
     }
-    if !pulled.hash.is_empty() && !held.hash.is_empty() && pulled.hash != held.hash {
+    // Review 11 R11-P2-6b: an empty hash is "not known", not the copy held
+    // (the page and the phone store the pulled copy again on Same); it
+    // proves no equivocation either, so the copy held just stays.
+    if pulled.hash.is_empty() || held.hash.is_empty() {
+        return HeldDecision::KeepHeld;
+    }
+    if pulled.hash != held.hash {
         return HeldDecision::Equivocation;
     }
     HeldDecision::Same
@@ -388,6 +395,13 @@ mod tests {
         assert_eq!(against_held(None, &v(1, "a"), 0), HeldDecision::Apply);
         assert_eq!(against_held(Some(&h), &v(4, "d"), 0), HeldDecision::Apply);
         assert_eq!(against_held(Some(&h), &v(3, "c"), 0), HeldDecision::Same);
+        // R11-P2-6b: a hash not known is not the copy held.
+        assert_eq!(against_held(Some(&h), &v(3, ""), 0), HeldDecision::KeepHeld);
+        let unknown = held(3, "", false, Some(9));
+        assert_eq!(
+            against_held(Some(&unknown), &v(3, "c"), 0),
+            HeldDecision::KeepHeld
+        );
         // An older, validly signed copy served again (review c78fd19).
         assert_eq!(
             against_held(Some(&h), &v(2, "b"), 0),
