@@ -1126,6 +1126,17 @@ function initTreePanelSplitter() {
 
 // ── Init ──
 
+// Offline fallback (spec 7.2). A worker controls only pages under its own
+// folder, so it is served from / (R11-P2-6j): /static/sw.js never controlled
+// the page at /.
+function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('/sw.js').then(
+        (reg) => console.log('Service worker registered, scope:', reg.scope),
+        (err) => console.warn('Service worker registration failed:', err)
+    );
+}
+
 async function init() {
     if (typeof sodium !== 'undefined' && sodium.ready) {
         await sodium.ready;
@@ -1136,13 +1147,7 @@ async function init() {
         console.log('Waiting for libsodium...');
     }
 
-    // Register service worker for offline fallback (spec 7.2)
-    if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/static/sw.js').then(
-            (reg) => console.log('Service worker registered, scope:', reg.scope),
-            (err) => console.warn('Service worker registration failed:', err)
-        );
-    }
+    registerServiceWorker();
 
     const params = new URLSearchParams(window.location.search);
     if (params.has('invite')) {

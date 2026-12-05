@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 from .auth import OUTDATED_CLIENT_SIGNATURE, OutdatedClientSignature
 from .config import JWTKeyManager, ServerConfig, require_hmac_secret
@@ -584,6 +584,16 @@ def _shell_response(name: str) -> HTMLResponse:
 async def web_vault():
     """Serve the web vault shell (all crypto runs client-side)."""
     return _shell_response("index.html")
+
+
+@app.get("/sw.js")
+async def service_worker():
+    """The offline worker from /, so its scope covers the page (R11-P2-6j)."""
+    return FileResponse(
+        _WEB_ROOT / "static" / "sw.js",
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/s/{share_id}", response_class=HTMLResponse)
