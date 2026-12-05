@@ -512,6 +512,17 @@ def _no_account(db, uid: str) -> bool:
     return not any(u["id"] == uid for u in db._storage["users"])
 
 
+def _rotated_to(rotated: dict, start) -> list:
+    """The keys ``start`` rotated to, in order, each once (the walk the
+    server's _after made; the core's since R11-P2-1c)."""
+    chain, seen = [], {start}
+    while start in rotated and rotated[start] not in seen:
+        start = rotated[start]
+        seen.add(start)
+        chain.append(start)
+    return chain
+
+
 class NormalPath:
     """Would the main path get the server where the restore did?
 
@@ -706,7 +717,7 @@ class NormalPath:
             elif earlier["type"] == "member.keys" and current is not None:
                 rotated[current], current = keys, keys
         account = (row["signing_pk"].hex(), row["encryption_pk"].hex())
-        return (data["signing_pk"], data["encryption_pk"]) in team_log._after(rotated, account)
+        return (data["signing_pk"], data["encryption_pk"]) in _rotated_to(rotated, account)
 
     def _cut(self, upload: list, i: int, earliest: int) -> str:
         """Record ``i`` cannot join the batch: the append must end at least

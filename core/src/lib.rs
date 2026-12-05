@@ -42,6 +42,7 @@ pub mod reapply;
 pub mod rekey_archive;
 pub mod reseal;
 pub mod revive;
+pub mod server;
 pub mod signers;
 pub mod teamlog;
 pub mod trust;

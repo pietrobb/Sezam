@@ -20,6 +20,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Optional
 
+import sezam_sync_core
+
 from . import authority
 from .errors import TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_UNREADABLE, ApiError
 
@@ -634,66 +636,41 @@ def key_retired(state: Optional[TeamState], user_id: str, signing_pk: Optional[b
     return bool(signing_pk) and core.signing_key_retired(state, user_id, bytes(signing_pk).hex())
 
 
-def _own_rotations(before: TeamState, bodies: list[dict], steps: list[dict], member_id: str) -> tuple[set, dict]:
-    """Every key pair the upload gives ``member_id``, and its own rotations
-    old -> new from the server's head on (whose keys the server took already).
-
-    A member.keys is signed by the old key and proven by the new one
-    (new_key_sig), so only the key's holder makes that edge; a genesis or
-    member.add starts the member over on keys anyone could name.
-
-    Review e443cbc H3: a re-added member starts over on the keys its account
-    signs in with now, so the keys of a membership it left were the account's
-    once and are no longer: the honest history was refused for good. Keys of
-    such a membership count only where it was admin (then its records shaped
-    the team); a member's own records end with its membership (member.keys only).
-    """
-    member = before.members.get(member_id)
-    current = (member.signing_pk, member.encryption_pk) if member is not None else None
-    admin = member is not None and member.active and member.role == "admin"
-    keys, rotated = set(), {}
-    left: tuple[set, dict, bool] = (set(), {}, False)  # the membership before a re-add
-    for body, step in zip(bodies, steps):
-        data = body["data"]
-        if data.get("user_id") != member_id:
-            continue
-        admin = admin or step["admin"]
-        if body["type"] == "member.remove":
-            left = (keys | left[0], {**left[1], **rotated}, admin or left[2])
-            keys, rotated, admin = set(), {}, False
-            continue
-        if body["type"] in ("genesis", "member.add"):
-            current = (data["signing_pk"], data["encryption_pk"])
-        elif body["type"] == "member.keys":
-            new = (data["signing_pk"], data["encryption_pk"])
-            rotated[current] = new
-            current = new
-        else:
-            continue
-        keys.add(current)
-    if left[2] or not keys:  # it left as admin, or the upload ends with it gone
-        keys = keys | left[0]
-    # Review e443cbc P2 (deep property run): the rotations of a membership it
-    # left are still the key holder's own (signed by the old key, proven by
-    # the new one). A server restored from a backup older than such a
-    # rotation signs the account in on the key before it, and the re-add on
-    # the rotated key was linked to nothing: the honest history was refused.
-    return keys, {**left[1], **rotated}
+def core_rule(op: str, **arguments):
+    """A decision of the shared core (core/src/server.rs, review 11
+    R11-P2-1c); the server only reads its tables for it."""
+    out = json.loads(sezam_sync_core.call(op, json.dumps(arguments)))
+    if "error" in out:
+        raise ValueError(f"sync core {op}: {out['error']}")
+    return out["ok"]
 
 
-def _after(rotated: dict, start) -> list:
-    """The keys ``start`` rotated to, in order, each once.
-
-    Review e443cbc H1: rules 1 let a member rotate back to a retired key and
-    every version let it swap its keys there and back; walking such a cycle
-    until it ended spun the worker forever. Each key is visited once, so no
-    upload (and no later hole in the rules) makes this loop."""
-    chain, seen = [], {start}
-    while start in rotated and rotated[start] not in seen:
-        start = rotated[start]
-        seen.add(start)
-        chain.append(start)
-    return chain
+def restored_keys_refusal(member_id: str, before: TeamState, bodies: list[dict], steps: list[dict], row,
+                          current: TeamState, *, locked: bool, uploader_team_admin: bool) -> Optional[str]:
+    """INV-2 for ``member_id`` (``_refuse_restored_keys``): None, ``"keys"``
+    or ``"admin_only"``, the core's. ``row``: its users row (status,
+    is_admin, signing_pk, encryption_pk) or None."""
+    held = before.members.get(member_id)
+    member = current.members[member_id]
+    return core_rule(
+        "server_restored_keys_refusal",
+        member_id=member_id,
+        before=None if held is None else {
+            "signing_pk": held.signing_pk, "encryption_pk": held.encryption_pk,
+            "admin": core.is_admin(before, member_id),
+        },
+        bodies=bodies,
+        step_admin=[bool(step["admin"]) for step in steps],
+        account=None if row is None else {
+            "active": row[0] == "active",
+            "signing_pk": None if row[2] is None else bytes(row[2]).hex(),
+            "encryption_pk": None if row[3] is None else bytes(row[3]).hex(),
+        },
+        current_keys=[member.signing_pk, member.encryption_pk],
+        current_active=member.active,
+        locked=locked,
+        uploader_team_admin=uploader_team_admin,
+    )
 
 
 def _named_members(bodies: list[dict]) -> list[str]:
@@ -713,10 +690,18 @@ def _uploader_team_admin(uploader, before: TeamState, current: TeamState, user_i
     # INV-1: the log this server holds says who the admin is here; once the
     # server lost all of it, the signed log uploaded (capability run 453: a
     # users row older than the handover named the founder). The users row
-    # only when no log names anyone (authority.admin_by).
-    active = uploader is not None and uploader[0] == "active"
-    held = before if before is not None and before.members else current
-    return active and (authority.admin_by(held, user_id, bool(uploader[1])) or core.is_admin(current, user_id))
+    # only when no log names anyone (authority.admin_by). The core's rule
+    # (core/src/server.rs uploader_team_admin, R11-P2-1c).
+    sides = {}
+    for side, state in (("before", before), ("current", current)):
+        if state is not None:
+            ((name, value),) = core.core_argument(state).items()
+            sides[side + name.removeprefix("team")] = value
+    return core_rule(
+        "server_uploader_team_admin", user_id=user_id,
+        uploader=None if uploader is None else {"active": uploader[0] == "active", "cached_admin": bool(uploader[1])},
+        **sides,
+    )
 
 
 async def _refuse_restored_keys(
@@ -736,27 +721,19 @@ async def _refuse_restored_keys(
     rotation's key material again) come back only from the team admin
     (review c78fd19 #2: a thief of the identity key signs such a rotation too).
     ``lock``: under the push lock, after the users table took the records."""
-    refuse = lambda message: ApiError(400, TEAM_LOG_REFUSED, {"message": message})  # noqa: E731
+    # Review 8595ec1 #1: a member without a users row (the backup is older
+    # than this registration) is no refusal; the account comes back under
+    # this id with exactly these keys (POST /auth/rejoin). The rule is the
+    # core's (core/src/server.rs restored_keys_refusal, R11-P2-1c).
     for member_id in _named_members(bodies):
         row = await _user_row(cur, member_id, lock=lock)
-        if row is None:
-            # Review 8595ec1 #1: the backup is older than this registration.
-            # Refusing the log locked the whole organisation out; the account
-            # comes back under this id with exactly these keys (POST /auth/rejoin).
-            continue
-        wrong = refuse(f"the restored team log gives {member_id} keys the account does not sign in with")
-        if lock and current.members[member_id].active and row[0] != "active":
-            raise wrong
-        keys, rotated = _own_rotations(before, bodies, steps, member_id)
-        if row[2] is None or row[3] is None:
-            raise wrong
-        account = (bytes(row[2]).hex(), bytes(row[3]).hex())
-        later = _after(rotated, account)
-        linked = {account, *later} | {k for k in keys if account in _after(rotated, k)}
-        member = current.members[member_id]
-        if not keys <= linked or (member.signing_pk, member.encryption_pk) not in {account, *later}:
-            raise wrong
-        if later and not uploader_team_admin:
+        refusal = restored_keys_refusal(member_id, before, bodies, steps, row, current,
+                                        locked=lock, uploader_team_admin=uploader_team_admin)
+        if refusal == "keys":
+            raise ApiError(400, TEAM_LOG_REFUSED, {
+                "message": f"the restored team log gives {member_id} keys the account does not sign in with",
+            })
+        if refusal == "admin_only":
             raise ApiError(403, TEAM_LOG_REFUSED, {
                 "message": f"only the team admin puts back the key rotation of {member_id} "
                            "the server lost",

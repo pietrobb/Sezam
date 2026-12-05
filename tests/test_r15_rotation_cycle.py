@@ -11,13 +11,14 @@ Two causes, both fixed:
 - the rules (all three clients and the server, tests/vectors/team_log.json
   ``rotation_swaps_its_own_keys``): a rotation names two keys the member does
   not hold yet, so under rules 2 the rotations of a member never form a cycle;
-- the walk (``server/app/team_log.py`` ``_after``) visits each key once, so
-  an upload the rules accept under rules 1 (or any later hole in the rules)
-  cannot make it loop.
+- the walk (``server/app/team_log.py`` ``_after``, the core's
+  core/src/server.rs ``after`` since review 11 R11-P2-1c) visits each key
+  once, so an upload the rules accept under rules 1 (or any later hole in
+  the rules) cannot make it loop.
 
 ``test_rotation_walk_terminates`` (Hypothesis) builds arbitrary member uploads,
-cycles included, and fails when the walk asks for more steps than the upload
-has rotations. Red on e443cbc: ``python -m pytest -q
+cycles included, and asks the core's restore check, which must answer as
+the reference rule (tests/server_rule_vectors.py). Red on e443cbc: ``python -m pytest -q
 tests/test_r15_rotation_cycle.py`` -> the walk test fails (step bound) and the
 restore test times out in its child process.
 """
@@ -36,6 +37,8 @@ from nacl.signing import SigningKey
 
 from sezam import teamlog
 from server.app import team_log
+from sezam.vault import sync_core
+from tests.server_rule_vectors import _restored_keys as reference_restored_keys
 from server.app.errors import ApiError
 
 EXAMPLES = int(os.environ.get("SEZAM_PROPERTY_EXAMPLES", "0")) or 300
@@ -51,30 +54,6 @@ def _pk(n: int) -> str:
     return bytes(_sk(n).verify_key).hex()
 
 
-class _Bounded(dict):
-    """The rotation map; fails once a walk asks more than ``limit`` times."""
-
-    def __init__(self, data: dict, limit: int):
-        super().__init__(data)
-        self.limit, self.asked = limit, 0
-
-    def __contains__(self, key) -> bool:
-        self.asked += 1
-        if self.asked > self.limit:
-            raise AssertionError(f"the rotation walk did not stop after {self.limit} steps")
-        return super().__contains__(key)
-
-
-def _reachable(rotated: dict, start) -> list:
-    """Reference: the keys ``start`` rotates to, in order, each once."""
-    chain, seen = [], {start}
-    while start in rotated and rotated[start] not in seen:
-        start = rotated[start]
-        seen.add(start)
-        chain.append(start)
-    return chain
-
-
 KEY_PAIRS = st.tuples(st.integers(0, 3), st.integers(0, 3)).map(lambda p: (_pk(p[0]), _pk(p[1])))
 BODIES = st.lists(
     st.tuples(st.sampled_from(["member.keys", "member.keys", "member.keys", "member.add"]), KEY_PAIRS),
@@ -85,13 +64,17 @@ BODIES = st.lists(
 @settings(max_examples=EXAMPLES, deadline=None, derandomize=not os.environ.get("SEZAM_PROPERTY_EXAMPLES"), print_blob=True)
 @given(BODIES, KEY_PAIRS)
 def test_rotation_walk_terminates(uploads, account):
-    """Any upload a member sends: the restore check's walk ends, each key once."""
+    """Any upload a member sends: the restore check (the core's since
+    R11-P2-1c) answers, as the reference walk that visits each key once."""
     bodies = [{"type": kind, "data": {"user_id": B_ID, "signing_pk": s, "encryption_pk": e}}
               for kind, (s, e) in uploads]
-    keys, rotated = team_log._own_rotations(teamlog.TeamState(), bodies, [{"admin": False}] * len(bodies), B_ID)
-    for start in {account, *keys}:
-        walk = _Bounded(rotated, limit=len(rotated) + 1)
-        assert team_log._after(walk, start) == _reachable(rotated, start)
+    case = {
+        "member_id": B_ID, "before": None, "bodies": bodies, "step_admin": [False] * len(bodies),
+        "account": {"active": True, "signing_pk": account[0], "encryption_pk": account[1]},
+        "current_keys": list(uploads[-1][1]), "current_active": True, "locked": True,
+        "uploader_team_admin": False,
+    }
+    assert sync_core.call("server_restored_keys_refusal", **case) == reference_restored_keys(**case)
 
 
 # --- the rules: no rotation onto keys the member already holds -------------

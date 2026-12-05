@@ -62,16 +62,21 @@ async def is_personal_root(cur, owner_id: str, cache: dict) -> bool:
 
 
 async def tree_owner(cur, node_id: Optional[str], cache: dict) -> Optional[str]:
-    """The account whose personal tree holds node ``node_id`` (the node included), or None."""
+    """The account whose personal tree holds node ``node_id`` (the node
+    included), or None: the core's (core/src/server.rs tree_owner,
+    R11-P2-1c). Here only the folders up to the top and whether the top's
+    owner ever was the admin are read."""
+    from .team_log import core_rule
+
+    nodes: dict = {}
+    ever: dict = {}
     current = node_id
-    for _ in range(_MAX_DEPTH):
-        if current is None:
-            return None
+    while current is not None and current not in nodes and len(nodes) < _MAX_DEPTH:
         row = await node_row(cur, current, cache)
+        nodes[current] = row
         if row is None:
-            return None
-        owner_id, parent_ref = row
-        if parent_ref is None:
-            return owner_id if await is_personal_root(cur, owner_id, cache) else None
-        current = parent_ref
-    return None
+            break
+        owner_id, current = row
+        if current is None:
+            ever[owner_id] = await ever_admin(cur, owner_id, cache)
+    return core_rule("server_tree_owner", node_id=node_id, nodes=nodes, ever_admin=ever)
