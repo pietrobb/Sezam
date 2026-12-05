@@ -15,8 +15,10 @@ import hmac
 import json
 import logging
 import os
+import shutil
 import socket
 import sqlite3
+import stat
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -165,27 +167,82 @@ def off_marker(db_path) -> str:
     return f"{db_path}{OFF_MARKER_SUFFIX}"
 
 
-def mark_off(db_path, source: str, detail: dict | None = None) -> None:
-    """Append an 'off' to the marker (durable before it returns)."""
-    line = json.dumps({**(detail or {}), **_origin(source)}, sort_keys=True) + "\n"
-    with open(off_marker(db_path), "a", encoding="utf-8") as marker:
-        marker.write(line)
-        marker.flush()
-        os.fsync(marker.fileno())
+# Review 12 N2: an agent under the owner's OS user put a FIFO, a directory or
+# a symlink where the marker goes. The blocking open(..., "a") hung or failed
+# before the brokers were told, and a dangling symlink read as no marker.
+# The marker is now never opened through a symlink, never waits on a FIFO
+# and only a regular file is written or read; anything at its place counts
+# as off.
+_NO_FOLLOW_NO_WAIT = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 
 
-def _marker_bytes(db_path) -> bytes | None:
-    """The marker's content; None without one. An unreadable one raises."""
+def _plain_file(path) -> bool | None:
+    """True for a regular file at ``path`` (the link itself, not its target),
+    False for anything else there, None for nothing."""
     try:
-        with open(off_marker(db_path), "rb") as marker:
-            return marker.read()
+        return stat.S_ISREG(os.lstat(path).st_mode)
     except FileNotFoundError:
         return None
 
 
-def marked_off(db_path) -> bool:
+def mark_off(db_path, source: str, detail: dict | None = None) -> bool:
+    """Append an 'off' to the marker (durable before it returns). False when
+    something other than a regular file stands there: it already counts as
+    off (marked_off) and is left alone."""
+    path = off_marker(db_path)
+    line = json.dumps({**(detail or {}), **_origin(source)}, sort_keys=True) + "\n"
+    if _plain_file(path) is False:  # no O_NOFOLLOW on Windows
+        logger.warning("The AI 'off' marker is not a regular file; it counts as off as it is")
+        return False
     try:
-        return _marker_bytes(db_path) is not None
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _NO_FOLLOW_NO_WAIT, 0o600)
+    except OSError:
+        if _plain_file(path) is False:  # swapped meanwhile (ELOOP, ENXIO, EISDIR)
+            logger.warning("The AI 'off' marker is not a regular file; it counts as off as it is")
+            return False
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            logger.warning("The AI 'off' marker is not a regular file; it counts as off as it is")
+            return False
+        os.write(fd, line.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return True
+
+
+def _plain_bytes(path) -> bytes | None:
+    """A regular file's content; None for anything else or nothing there."""
+    if not _plain_file(path):
+        return None
+    fd = os.open(path, os.O_RDONLY | _NO_FOLLOW_NO_WAIT)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        while chunk := os.read(fd, 1 << 16):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _marker_bytes(db_path) -> bytes | None:
+    """The marker's content; None without one, b"" for something at its
+    place that is not a regular file. An unreadable one raises."""
+    path = off_marker(db_path)
+    content = _plain_bytes(path)
+    if content is None and _plain_file(path) is not None:
+        return b""
+    return content
+
+
+def marked_off(db_path) -> bool:
+    """Anything at the marker's place is off: a dangling symlink, a FIFO and
+    a directory too (R12-N2); only its absence is not."""
+    try:
+        return _plain_file(off_marker(db_path)) is not None
     except OSError:
         logger.warning("The AI 'off' marker is unreadable; treating it as off", exc_info=True)
         return True
@@ -381,26 +438,45 @@ def anchor_home(vault: "Vault") -> AnchorHome | None:
     if kek is None:
         raise AnchorUnverifiable("the vault is locked")
     db = vault.db
+    # Review 12 N2: the vault lock was taken to read a home already sealed;
+    # an agent holding it left every 'off' unanchored, deleted the marker and
+    # wrote its saved 'on' back. Only sealing a new home takes the lock.
+    with _meta_db(vault) as meta:
+        home = _home_in_rows(meta, kek)
+    if home is not _NEW_HOME:
+        return home
     with oplock.exclusive(db.path), db.transaction(immediate=True):
-        server_url, user_id = db.get_meta("server_url"), db.get_meta("user_id")
-        raw = _sealed_home_rows(db, kek)
-        if raw is not None:
-            if "released" not in raw:
-                return AnchorHome(str(raw["anchor"]), str(raw["server_url"]), str(raw["user_id"]))
-            # R16-L6: the owner let this server go ('sezam ai on
-            # --server-gone'); a vault connected to another one anchors there.
-            if raw["released"] == server_url:
-                return None
-        if not server_url or not user_id:
-            return None
-        if not _server_sealed(kek, db, server_url, user_id):
-            raise AnchorUnverifiable(
-                f"no master password confirmed the sync server {server_url}; "
-                "'sezam ai on' anchors the AI switch there"
-            )
-        home = AnchorHome(os.urandom(32).hex(), server_url, user_id)
+        home = _home_in_rows(db, kek)
+        if home is not _NEW_HOME:
+            return home
+        home = AnchorHome(os.urandom(32).hex(), db.get_meta("server_url"), db.get_meta("user_id"))
         _seal_home(db, kek, home)
         return home
+
+
+_NEW_HOME = object()
+
+
+def _home_in_rows(db: VaultDB, kek: bytes):
+    """The home the rows hold (None: the vault expects no anchor), or
+    _NEW_HOME when one is to be sealed for the confirmed server."""
+    server_url, user_id = db.get_meta("server_url"), db.get_meta("user_id")
+    raw = _sealed_home_rows(db, kek)
+    if raw is not None:
+        if "released" not in raw:
+            return AnchorHome(str(raw["anchor"]), str(raw["server_url"]), str(raw["user_id"]))
+        # R16-L6: the owner let this server go ('sezam ai on
+        # --server-gone'); a vault connected to another one anchors there.
+        if raw["released"] == server_url:
+            return None
+    if not server_url or not user_id:
+        return None
+    if not _server_sealed(kek, db, server_url, user_id):
+        raise AnchorUnverifiable(
+            f"no master password confirmed the sync server {server_url}; "
+            "'sezam ai on' anchors the AI switch there"
+        )
+    return _NEW_HOME
 
 
 def name_server(vault: "Vault", server_url: str) -> None:
@@ -661,9 +737,10 @@ def _end_marker(db_path, seen: bytes) -> None:
             "to turn it on."
         ) from exc
     try:
-        with open(taken, "rb") as marker:
-            later = marker.read()
-        if later != seen:
+        # R12-N2: a FIFO, directory or symlink an agent left there is
+        # removed, never read (a FIFO would block the 'on').
+        later = _plain_bytes(taken)
+        if later is not None and later != seen:
             with open(path, "ab") as marker:  # an 'off' since the read: it stays
                 marker.write(later)
                 marker.flush()
@@ -673,7 +750,10 @@ def _end_marker(db_path, seen: bytes) -> None:
                 "to turn it on."
             )
     finally:
-        os.unlink(taken)
+        if _plain_file(taken) is False and stat.S_ISDIR(os.lstat(taken).st_mode):
+            shutil.rmtree(taken)
+        else:
+            os.unlink(taken)
 
 
 def _write_audit(vault: "Vault", action: str, detail: dict) -> bool:

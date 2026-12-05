@@ -900,13 +900,15 @@ def pull_brake(vault, source: str) -> BrakeResult:
     Then, on an unlocked vault, the new 'off' is anchored on the sync server
     (R14-M3). Never needs a password; ``vault`` may be locked.
 
-    R11-P0-5: the marker next to the vault first (no SQLite); the rows only
-    if they can be written at once, else they follow (settle_after_brake).
+    R11-P0-5: the marker next to the vault (no SQLite); the rows only if
+    they can be written at once, else they follow (settle_after_brake).
+    R12-N2: the brokers first; whatever an agent put at the marker's place
+    can neither hold back nor fail their brake.
     """
     from ..vault import ai_access, oplock
 
-    ai_access.mark_off(vault.db.path, source)
     replies = send_all("ai_off")
+    ai_access.mark_off(vault.db.path, source)
     stopped = sum(
         1 for _, reply in replies if reply and reply.get("status") == "ok" and reply.get("persisted")
     )
