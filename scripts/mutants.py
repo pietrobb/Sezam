@@ -494,8 +494,9 @@ MUTANTS = (
     ),
     Mutant(
         "RG4", "revert", "web/static/js/app.js",
-        "        if (err.status === 410 && globalThis.SezamSyncCore.call('gate', {\n",
-        "        if (err.message && err.message.includes('410') && globalThis.SezamSyncCore.call('gate', {\n",
+        "        if (err.status === 410 && webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {\n",
+        "        if (err.message && err.message.includes('410') &&\n"
+        "                webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {\n",
         ("tests/test_r11_web_rollback_one_reply.py",),
         "R11-P0-4: a 502 whose text holds \"410\" starts a full pull on the web",
     ),
@@ -522,7 +523,7 @@ MUTANTS = (
     ),
     Mutant(
         "RG8", "revert", "src/sezam/vault/sync_pull.py",
-        '                if not server_error(e, 410) or since == 0 or gate({}, False, gone=True) != "from_zero":\n',
+        '                if not server_error(e, 410) or since == 0 or gate_of({}, False, gone=True) != "from_zero":\n',
         "                if True:\n",
         ("tests/test_r11_rollback_one_reply.py", "tests/test_r12_410_pull_learns_the_server.py",
          "tests/test_sync_state_machine.py::test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant"),
@@ -762,8 +763,8 @@ MUTANTS = (
     ),
     Mutant(
         "N9", "revert", "server/app/database.py",
-        "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
-        "                    if True:\n",
+        "                    pass  # the first error is raised below\n",
+        "                    raise\n",
         ("tests/test_r12_n9_rollback_keeps_cancellation.py",),
         "R12-N9: a failed rollback's error replaces the cancellation, shutdown waits for SIGKILL",
     ),

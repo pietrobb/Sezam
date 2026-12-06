@@ -16,7 +16,7 @@ import json
 import subprocess
 
 from tests.node_support import node_cmd, requires_node
-from tests.test_review_web import SYNC_CORE_JS, _function
+from tests.test_review_web import SYNC_CORE_JS, _function, _with_helpers
 
 pytestmark = requires_node
 
@@ -55,8 +55,8 @@ def _pull(state: dict, server_hash: str) -> dict:
             base64.b64encode(payload.encode()).decode(),
             str(SYNC_CORE_JS),
         ],
-        input=_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover")
-        + _function("replyTeamLogHead"), encoding="utf-8",
+        input=_with_helpers(_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover")),
+        encoding="utf-8",
         capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr

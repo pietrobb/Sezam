@@ -25,7 +25,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _vault,
     server,
 )
-from tests.test_review_web import APP, SYNC_CORE_JS, VENDOR, _function
+from tests.test_review_web import APP, SYNC_CORE_JS, VENDOR, _function, _with_helpers
 from tests.node_support import node_cmd, requires_node
 
 pytestmark = requires_node
@@ -272,8 +272,8 @@ def _pull(state: dict, server_epoch: int) -> dict:
             base64.b64encode(payload.encode()).decode(),
             str(SYNC_CORE_JS),
         ],
-        input=_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover")
-        + _function("replyTeamLogHead"), encoding="utf-8",
+        input=_with_helpers(_function("pullAndBuildTreeLocked") + _function("saveWebServerTakeover")),
+        encoding="utf-8",
         capture_output=True, text=True, timeout=60,
     )
     assert out.returncode == 0, out.stderr
