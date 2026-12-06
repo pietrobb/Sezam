@@ -824,6 +824,16 @@ MUTANTS = (
         ("tests/test_r12_one_current_schema.py",),
         "R12 part 3 (capability review 858): a column of an older type starts",
     ),
+    # Capability run 871: the state machine's step 4 after a restore shares
+    # again only what the restore took; the oracle still kills a revocation
+    # queued on a former admin after a restore (0653e21, seed 120506 @73).
+    Mutant(
+        "SA73", "revert", "src/sezam/vault/sync_common.py",
+        "    if team is None or not teamlog.is_admin(team, user_id):\n",
+        "    if team is None:\n",
+        ("tests/test_r12_former_admin_queues_no_revocation.py",),
+        "R12 seed 120506 @73: a former admin queues no withdrawal it cannot run",
+    ),
     # Review 12 of d70aba5, process: three holes of commit discipline and
     # recommendation 2.
     Mutant(

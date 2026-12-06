@@ -3440,6 +3440,15 @@ class SyncMachine(RuleBasedStateMachine):
         self.backup = (copy.deepcopy(self.db._storage), copy.deepcopy(self.server_known))
         self.log.append("server: backup")
 
+    def _note_envelopes_lost(self, before: dict, after: dict) -> None:
+        """Capability run 871: the (member, DEK) envelopes a restore or a lost
+        database took from the server — the only ones step 4 shares again."""
+        def live(storage):
+            return {(o.get("target_user_id"), o.get("parent_ref")) for o in storage.get("vault_objects", [])
+                    if o["object_type"] == "envelope" and not o.get("is_deleted")}
+        self.envelopes_lost_by_restore = getattr(self, "envelopes_lost_by_restore", set()) | (
+            live(before) - live(after))
+
     @precondition(lambda self: self.backup is not None)
     @rule()
     def server_restore(self):
@@ -3450,6 +3459,7 @@ class SyncMachine(RuleBasedStateMachine):
             return {teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in rows}
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | (
             hashes(self.db._storage.get("team_log", [])) - hashes(storage.get("team_log", [])))
+        self._note_envelopes_lost(self.db._storage, storage)
         self.db._storage.clear()
         self.db._storage.update(storage)
         # RC1 #528 rule (b): what the server lost stays lost; the devices take
@@ -4634,6 +4644,7 @@ class TeamLogMachine(SyncMachine):
             return
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
+        self._note_envelopes_lost(self.db._storage, {})
         self.db = self.server.reset()
         self.server_known = {}
         self.backup = None  # the operator had none
@@ -4678,24 +4689,29 @@ class TeamLogMachine(SyncMachine):
         done = super()._full_resync(device, lie)
         client = self.devices[device].client
         team = client.team_state()
-        if (done and hasattr(self, "last_event_before_restore")
+        if (done and getattr(self, "envelopes_lost_by_restore", None)
                 and team is not None and teamlog.is_admin(team, client._user_id)):
             self._share_again_what_the_server_lost(device)
         return done
 
     def _share_again_what_the_server_lost(self, device: str) -> None:
         """RC1 #528 step 4 of the manual recovery: the admin shares again
-        ('sezam grant-access') each folder whose envelope the server lost."""
-        live = [o for o in self.db._storage.get("vault_objects", [])
-                if o["object_type"] == "envelope" and not o.get("is_deleted")]
+        ('sezam grant-access') each folder whose envelope the server lost.
+        Capability run 871: only an envelope the restore took (noted by
+        _note_envelopes_lost); an envelope lost any other way stays missing
+        for the oracle to report."""
+        lost = getattr(self, "envelopes_lost_by_restore", set())
+        live = {(o.get("target_user_id"), o.get("parent_ref")) for o in self.db._storage.get("vault_objects", [])
+                if o["object_type"] == "envelope" and not o.get("is_deleted")}
+        lost -= live  # shared again already
         db = self.devices[device].vault.db
         for user_id in self._active_members():
             if user_id in self.revoked:
                 continue
-            shared = {o.get("parent_ref") for o in live if o.get("target_user_id") == user_id}
             for folder in sorted(self.granted[user_id]):
                 row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
-                if row is not None and row["dek_id"] not in shared:
+                if row is not None and (user_id, row["dek_id"]) in lost:
+                    lost.discard((user_id, row["dek_id"]))
                     coverage_event("the admin shares again what the server lost")
                     access = "write" if folder in self.write_granted[user_id] else "read"
                     self._grant(device, user_id, folder, access)
