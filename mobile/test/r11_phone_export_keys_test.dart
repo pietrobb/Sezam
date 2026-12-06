@@ -105,6 +105,11 @@ void main() {
         // The file stands alone: a phone that kept no key for it (a reinstall
         // of the same account) reads it with the keys it carries.
         await DatabaseService().deleteSetting(VaultService.unsentKeysSetting);
+        // R12-KX2: the file in the app's folder needs no former KEK; only
+        // the copy saved elsewhere, which a password change cannot re-wrap.
+        if (cfg['saved_elsewhere'] != true) {
+          await DatabaseService().deleteSetting(VaultService.formerKeksSetting);
+        }
         await vault.reloadData();
         final bytes = await File(imported).readAsBytes();
         final result = await vault.reapplyUnsentChanges(
