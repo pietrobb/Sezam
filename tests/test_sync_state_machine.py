@@ -898,6 +898,9 @@ class SyncMachine(RuleBasedStateMachine):
                 f"{device}: cannot {what} with the account password: {exc!r}\n" + self._trace()
             ) from exc
         dev.password = password
+        # R12-N7e: a rotation the server lost goes out again under a new salt
+        # of the typed password; the next takeover asks for it by that salt.
+        self.salt_password[dev.vault.db.get_meta("argon2_salt")] = password
         self.log.append(f"{device}: {'abandoned own change, ' if abandon else ''}"
                         f"took the account keys over ({password})")
         if not abandon and bytes(dev.vault.keypair.encryption_pk) != held_pk:
@@ -5441,6 +5444,35 @@ def test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_
         account = next(u for u in machine.db._storage["users"] if u["id"] == vault.db.get_meta("user_id"))
         assert bytes(account["signing_pk"]) == vault.keypair.signing_pk, machine._trace()
         assert snapshot(machine.devices["B"].vault)[entry][0], machine._trace()
+    finally:
+        machine.teardown()
+
+
+def test_sync_state_machine_takeover_after_a_lost_rotation_went_out_again(loopback_server, monkeypatch):
+    """R12-N7e (review 12, seed 7070707; a targeted search of the 403 path):
+    A rotates its identity, the server goes back to a backup from before it,
+    B changes the password. A takes B's change over and sends its lost
+    rotation again, under a new salt of B's password. B's next takeover was
+    typed the first password: the model knew only the salts of its own
+    password changes, so the honest refusal looked like a device locked out."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        machine._invite_member("A")
+        machine.server_backup()
+        machine.rotate_identity(_Scripted(device="A"), None)
+        machine.server_restore()
+        machine.change_password(_Scripted(device="B"), None)
+        before = set(machine.names)
+        machine.create_entry(_Scripted(device="B", folder=sorted(machine._folders("B"))[0]))
+        (entry,) = set(machine.names) - before
+        for device in ("B", "A", "B", "A"):
+            machine._push(device)
+            machine._pull(device)
+        machine._settle(lambda _obj: "server")
+        assert machine.devices["A"].password == machine.devices["B"].password, machine._trace()
+        assert snapshot(machine.devices["A"].vault)[entry][0], machine._trace()
     finally:
         machine.teardown()
 
