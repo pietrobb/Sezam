@@ -66,7 +66,7 @@ from .sync_common import (
     server_error,
     vouched_access_level,
 )
-from .sync_writers import WRITES_AUDITED_META
+from .sync_writers import REFUSED_COPIES_META, WRITES_AUDITED_META
 from .team_log_local import (
     CONFIRMED_GENESIS_META, identity_continuation, import_account_anchor, local_team_state, log_trusted,
     keep_identity_continuation, projected_team_state, publishable_anchor,
@@ -3469,6 +3469,7 @@ class Vault:
 
         rows = []
         member = team.members.get(former_admin_id)
+        refused = self._db.get_meta_json(REFUSED_COPIES_META) or {}
         for folder in sorted(team.folders):
             # Review e443cbc R15 (TeamLogMachine, goal #429): write lowered to
             # read leaves the member's key stale in the log, which then refuses
@@ -3511,6 +3512,15 @@ class Vault:
                 self._dek_mgr.unlock_dek(dek_id)
             except (KeyError, CryptoError, ValueError):
                 continue  # the handover grant has not reached this device
+            if folder in refused and not self._opens_own_meta(folder):
+                # Manual stateful-deep on b9fabba (SecondAdminMachine@74): the
+                # server lost the re-keys that sealed this folder's name again
+                # and holds only a later move by the former admin, which the
+                # log here refuses. This copy is sealed with a key no envelope
+                # or archive here opens: the re-key put it over the refused copy
+                # (onto_refused_copy) with 'DEK not found' on every sync. It
+                # waits, as above, until a copy this device opens arrives.
+                continue
             rows.append({"dek_id": dek_id, "sealed_here": 1})
         # R16-N19 (capability review run 638): a share a server without its log
         # took alone and the log then would not take; the member may hold the
@@ -3524,6 +3534,16 @@ class Vault:
                 continue
             rows.append({"dek_id": dek_id, "sealed_here": 1})
         return rows
+
+    def _opens_own_meta(self, node_id: str) -> bool:
+        from nacl.exceptions import CryptoError
+
+        row = self._db.fetchone("SELECT encrypted_meta FROM nodes WHERE id = ?", (node_id,))
+        try:
+            self._dek_mgr.unlock_dek(bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id))
+        except (KeyError, CryptoError, ValueError):
+            return False
+        return True
 
     @oplock.held  # review 8bc70f7 #3: lost in 3975939 (tests/test_review14_oplock_coverage.py)
     def rekey_after_revocation(self, revoked_user_id: str, handover: bool = False) -> int:
