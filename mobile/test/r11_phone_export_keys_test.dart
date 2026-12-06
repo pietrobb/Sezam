@@ -86,6 +86,12 @@ void main() {
         // The next sync: no unsent row needs the kept key any more.
         final next = await sync.sync();
         expect(next.push.errors, isEmpty);
+        // R12-N7 (review 12 of d70aba5): the user saved the file elsewhere
+        // (unsent_changes_dialog), where a password change cannot re-wrap it.
+        var imported = path!;
+        if (cfg['saved_elsewhere'] == true) {
+          imported = File(imported).copySync('$dir/saved-elsewhere.json').path;
+        }
         if (cfg['password_change'] == true) {
           final changed = await auth.publishTeamAnchor(
             currentPassword: cfg['password'] as String,
@@ -100,12 +106,12 @@ void main() {
         // of the same account) reads it with the keys it carries.
         await DatabaseService().deleteSetting(VaultService.unsentKeysSetting);
         await vault.reloadData();
-        final bytes = await File(path!).readAsBytes();
+        final bytes = await File(imported).readAsBytes();
         final result = await vault.reapplyUnsentChanges(
           parseUnsentExport(bytes),
           keys: parseUnsentExportKeys(bytes),
         );
-        expect(result.notApplied, isEmpty);
+        expect(result.notApplied, isEmpty, reason: 'imported $imported');
         expect(result.applied, 1);
         final sent = await sync.push();
         expect(sent.errors, isEmpty);

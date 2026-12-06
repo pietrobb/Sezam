@@ -1437,6 +1437,18 @@ class SyncService {
       if (keys != null) {
         moved = {...settings, VaultService.unsentKeysSetting: jsonEncode(keys)};
       }
+      // R12-N7 (review 12 of d70aba5): a file saved outside the app is not
+      // among those re-wrapped above; the old KEK is kept under the new one,
+      // so its import still opens it.
+      final former = _formerKeksUnder(
+        await _db.getSetting(VaultService.formerKeksSetting),
+        oldKek,
+        newKek,
+        kekDekId,
+      );
+      if (former != null) {
+        moved = {...moved, VaultService.formerKeksSetting: jsonEncode(former)};
+      }
     }
     if (changed.isEmpty && encryptedCheckpoint == null && moved == settings) {
       return;
@@ -1469,6 +1481,43 @@ class SyncService {
       any = true;
     }
     return any ? out : null;
+  }
+
+  /// The former KEKs ([raw], each under [oldKek]) and [oldKek] itself, all
+  /// wrapped under [newKek]; null when the KEK did not change.
+  List<String>? _formerKeksUnder(
+    String? raw,
+    Uint8List oldKek,
+    Uint8List newKek,
+    String kekDekId,
+  ) {
+    var differ = oldKek.length != newKek.length ? 1 : 0;
+    for (var i = 0; i < oldKek.length && i < newKek.length; i++) {
+      differ |= oldKek[i] ^ newKek[i];
+    }
+    if (differ == 0) return null;
+    final keks = <Uint8List>[Uint8List.fromList(oldKek)];
+    for (final wrapped in raw == null ? const [] : jsonDecode(raw) as List) {
+      if (wrapped is! String) continue;
+      final kek = _crypto.unwrapDEKOrNull(
+        wrapped,
+        oldKek,
+        VaultService.formerKekId,
+      );
+      if (kek != null) keks.add(kek);
+    }
+    try {
+      return [
+        for (final kek in keks)
+          base64Encode(
+            _crypto.wrapDEK(kek, VaultService.formerKekId, newKek, kekDekId),
+          ),
+      ];
+    } finally {
+      for (final kek in keks) {
+        _crypto.zeroize(kek);
+      }
+    }
   }
 
   Future<void> _rewrapExportKeys(

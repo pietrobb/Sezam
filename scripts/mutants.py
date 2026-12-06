@@ -616,6 +616,20 @@ MUTANTS = (
         "R12-N6: 'sezam status' does not name the copy of the unsent work",
     ),
     Mutant(
+        "N7a", "revert", "mobile/lib/services/vault_service.dart",
+        "        for (final kek in former) {\n          if (dek != null) break;\n",
+        "        for (final kek in const <Uint8List>[]) {\n          if (dek != null) break;\n",
+        ("tests/test_r11_phone_export_keys.py",),
+        "R12-N7: the phone's import does not try the KEKs before a password change",
+    ),
+    Mutant(
+        "N7b", "revert", "mobile/lib/services/sync_service.dart",
+        "      if (former != null) {\n",
+        "      if (false && former != null) {\n",
+        ("tests/test_r11_phone_export_keys.py",),
+        "R12-N7: the phone's password change keeps no former KEK",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

@@ -30,10 +30,12 @@ from tests.test_team_log_desktop_changes import _carol, _member, _ops
 PHONE_TEST = "test/r11_phone_export_keys_test.dart"
 
 
-@pytest.mark.parametrize("password_change", [False, True])
+@pytest.mark.parametrize(("password_change", "saved_elsewhere"), [(False, False), (True, False), (True, True)])
 def test_a_full_resync_file_still_reads_after_the_next_sync(
-    team, server, tmp_path, monkeypatch, password_change,  # noqa: F811
+    team, server, tmp_path, monkeypatch, password_change, saved_elsewhere,  # noqa: F811
 ):
+    """R12-N7 (review 12 of d70aba5): a copy saved outside the app before the
+    password change is not re-wrapped by it; its import opens it all the same."""
     url, db = server
     _, admin, admin_client, bob, _bob_client = team
     carol = _carol(url, admin_client, tmp_path, monkeypatch)
@@ -62,7 +64,7 @@ def test_a_full_resync_file_still_reads_after_the_next_sync(
 
     out = _phone(url, tmp_path, {
         "username": "bob", "password": PASSWORD, "new_password": NEW_PASSWORD, "ops": ops,
-        "password_change": password_change,
+        "password_change": password_change, "saved_elsewhere": saved_elsewhere,
         "fingerprint": compute_fingerprint(admin.keypair.signing_pk, admin.keypair.encryption_pk),
     }, {"rekeyed": rekeyed, "restored": lambda: _restore(db, backup)}, PHONE_TEST)
     assert "All tests passed!" in out, out
