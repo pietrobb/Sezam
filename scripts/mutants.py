@@ -675,6 +675,13 @@ MUTANTS = (
         "R12-N7f: a refused fingerprint the grant's own pull pinned stays pinned",
     ),
     Mutant(
+        "N9", "revert", "server/app/database.py",
+        "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
+        "                    if True:\n",
+        ("tests/test_r12_n9_rollback_keeps_cancellation.py",),
+        "R12-N9: a failed rollback's error replaces the cancellation, shutdown waits for SIGKILL",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",
