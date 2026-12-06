@@ -649,7 +649,12 @@ def restored_keys_refusal(member_id: str, before: TeamState, bodies: list[dict],
                           current: TeamState, *, locked: bool, uploader_team_admin: bool) -> Optional[str]:
     """INV-2 for ``member_id`` (``_refuse_restored_keys``): None, ``"keys"``
     or ``"admin_only"``, the core's. ``row``: its users row (status,
-    is_admin, signing_pk, encryption_pk) or None."""
+    is_admin, signing_pk, encryption_pk) or None.
+
+    Review 12 N8: only the records about ``member_id`` go to the core (its
+    own_rotations skips the rest); every body for every member made a
+    restore of N records naming M members cost M x N under the push lock."""
+    own = [(body, step) for body, step in zip(bodies, steps) if _about(body, member_id)]
     held = before.members.get(member_id)
     member = current.members[member_id]
     return core_rule(
@@ -659,8 +664,8 @@ def restored_keys_refusal(member_id: str, before: TeamState, bodies: list[dict],
             "signing_pk": held.signing_pk, "encryption_pk": held.encryption_pk,
             "admin": core.is_admin(before, member_id),
         },
-        bodies=bodies,
-        step_admin=[bool(step["admin"]) for step in steps],
+        bodies=[body for body, _ in own],
+        step_admin=[bool(step["admin"]) for _, step in own],
         account=None if row is None else {
             "active": row[0] == "active",
             "signing_pk": None if row[2] is None else bytes(row[2]).hex(),
@@ -671,6 +676,11 @@ def restored_keys_refusal(member_id: str, before: TeamState, bodies: list[dict],
         locked=locked,
         uploader_team_admin=uploader_team_admin,
     )
+
+
+def _about(body: dict, member_id: str) -> bool:
+    data = body.get("data")
+    return isinstance(data, dict) and data.get("user_id") == member_id
 
 
 def _named_members(bodies: list[dict]) -> list[str]:
@@ -725,9 +735,16 @@ async def _refuse_restored_keys(
     # than this registration) is no refusal; the account comes back under
     # this id with exactly these keys (POST /auth/rejoin). The rule is the
     # core's (core/src/server.rs restored_keys_refusal, R11-P2-1c).
+    own: dict[str, tuple[list[dict], list[dict]]] = {}
+    for body, step in zip(bodies, steps):
+        data = body.get("data")
+        if isinstance(data, dict) and isinstance(data.get("user_id"), str):
+            group = own.setdefault(data["user_id"], ([], []))
+            group[0].append(body)
+            group[1].append(step)
     for member_id in _named_members(bodies):
         row = await _user_row(cur, member_id, lock=lock)
-        refusal = restored_keys_refusal(member_id, before, bodies, steps, row, current,
+        refusal = restored_keys_refusal(member_id, before, *own.get(member_id, ([], [])), row, current,
                                         locked=lock, uploader_team_admin=uploader_team_admin)
         if refusal == "keys":
             raise ApiError(400, TEAM_LOG_REFUSED, {

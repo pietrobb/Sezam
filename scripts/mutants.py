@@ -675,6 +675,13 @@ MUTANTS = (
         "R12-N7f: a refused fingerprint the grant's own pull pinned stays pinned",
     ),
     Mutant(
+        "N8", "revert", "server/app/team_log.py",
+        "        bodies=[body for body, _ in own],\n        step_admin=[bool(step[\"admin\"]) for _, step in own],\n",
+        "        bodies=bodies,\n        step_admin=[bool(step[\"admin\"]) for step in steps],\n",
+        ("tests/test_r12_n8_restore_sends_each_body_once.py::test_the_core_gets_only_the_member_s_records_and_their_steps",),
+        "R12-N8: every body of the restore goes to the core for every member it names",
+    ),
+    Mutant(
         "N9", "revert", "server/app/database.py",
         "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
         "                    if True:\n",
