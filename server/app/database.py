@@ -686,16 +686,20 @@ class Database:
             try:
                 yield conn
                 await conn.commit()
-            except BaseException as exc:
+            except BaseException:
+                # A connection whose rollback failed never goes back to the
+                # pool. The rollback's connection error never hides the first
+                # error (a cancellation or Ctrl-C, which shutdown waits for);
+                # a cancellation of the rollback itself goes on as one.
+                rolled_back = False
                 try:
                     await conn.rollback()
-                except BaseException as failed:
-                    # A connection whose rollback failed never goes back to
-                    # the pool, and the rollback's error never hides a
-                    # cancellation or Ctrl-C: shutdown waits for those.
-                    conn.close()
-                    if isinstance(exc, Exception) and not isinstance(failed, Exception):
-                        raise
+                    rolled_back = True
+                except (pymysql.err.MySQLError, OSError, asyncio.TimeoutError, RuntimeError):
+                    pass  # the first error is raised below
+                finally:
+                    if not rolled_back:
+                        conn.close()
                 raise
 
 
