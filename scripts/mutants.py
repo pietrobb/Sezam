@@ -775,6 +775,20 @@ MUTANTS = (
         "R12: the owner's own agents get MAX_WAITING_PER_USER questions per connection",
     ),
     Mutant(
+        "R12l", "revert", "src/sezam/mcp/server.py",
+        "            with oplock.patience(AI_LOCK_WAIT):\n",
+        "            with oplock.patience(oplock.capped(3600)):\n",
+        ("tests/test_r12_ai_refusal_under_lock.py",),
+        "R12: an agent's call waits the vault's full lock time (5 s SQLite, 120 s write lock)",
+    ),
+    Mutant(
+        "R12s", "revert", "src/sezam/mcp/broker.py",
+        "                raise  # review 12: a busy vault is not \"nothing found\"\n",
+        "                continue\n",
+        ("tests/test_r12_ai_refusal_under_lock.py",),
+        "R12: a search under another program's lock answers 'nothing found'",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

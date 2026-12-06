@@ -15,12 +15,14 @@ import json
 import logging
 import secrets
 import socket
+import sqlite3
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Optional
 
+from ..vault import oplock
 from ..vault.crud import Vault
 from . import approval
 from .approval import ApprovalManager
@@ -36,6 +38,9 @@ from .control import (
 # Review 1141a20 H7: bounds of the MCP endpoint (see _new_admission).
 MCP_MAX_CONNECTIONS = 64
 MCP_MAX_PEER_CONNECTIONS = 16
+# Review 12 of d70aba5: the longest a tool call waits for another program's
+# vault or SQLite write lock before it is refused as 'vault_busy'.
+AI_LOCK_WAIT = 2.0
 # Longest JSON-RPC line accepted (stdio, socket, pipe); a longer one is
 # answered with an error and its connection closed instead of buffered.
 MAX_LINE = 8 * 1024 * 1024
@@ -320,11 +325,17 @@ class SezamMCPServer:
         ]
 
     def handle_tool_call(self, tool_name: str, arguments: dict) -> dict:
-        """Handle an MCP tool call. Returns result dict."""
+        """Handle an MCP tool call. Returns result dict.
+
+        Review 12 of d70aba5: under another program's SQLite write
+        transaction a call waited 5 s (under its vault write lock 120 s) and
+        failed without saying why. Every lock wait of a call is at most
+        AI_LOCK_WAIT now; then it is refused as 'vault_busy'."""
         with self._activity_lock:
             self._calls_in_flight += 1
         try:
-            return self._handle_tool_call(tool_name, arguments)
+            with oplock.patience(AI_LOCK_WAIT):
+                return self._handle_tool_call(tool_name, arguments)
         finally:
             with self._activity_lock:
                 self._calls_in_flight -= 1
@@ -447,6 +458,13 @@ class SezamMCPServer:
         except MCPError as exc:
             status = "ai_disabled" if exc.code == "ai_disabled" else "error"
             return {"status": status, "code": exc.code, "error": exc.message}
+        except (oplock.VaultBusy, sqlite3.OperationalError) as exc:
+            if isinstance(exc, sqlite3.OperationalError) and "locked" not in str(exc) and "busy" not in str(exc):
+                logger.exception("Unhandled MCP tool failure: %s", tool_name)
+                return {"status": "error", "code": "operation_failed",
+                        "error": "The operation failed without exposing internal details."}
+            return {"status": "error", "code": "vault_busy",
+                    "error": "Another Sezam program is writing to the vault; try again in a moment."}
         except (KeyError, TypeError, ValueError):
             return {"status": "error", "code": "invalid_request", "error": "Invalid tool arguments."}
         except Exception:

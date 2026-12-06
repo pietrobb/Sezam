@@ -20,13 +20,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
 import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator, Optional
 
-from ..vault import ai_access
+from ..vault import ai_access, oplock
 from ..vault.crud import Vault
 from .approval import ApprovalManager
 from .ftp import PLAIN_FTP_WARNING, FTPCredentials, FTPManager
@@ -758,6 +759,8 @@ class MCPBroker:
                         "name": r["name"],
                         "path": r["path"],
                     })
+            except (oplock.VaultBusy, sqlite3.OperationalError):
+                raise  # review 12: a busy vault is not "nothing found"
             except Exception:
                 continue
 

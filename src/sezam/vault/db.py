@@ -332,11 +332,29 @@ class VaultDB:
         if self._in_use is not None:
             self._in_use.ensure_held()
 
+    @contextmanager
+    def _patient(self) -> Iterator[None]:
+        """Review 12 of d70aba5: inside oplock.patience (an agent's call) a
+        statement waits for SQLite's write lock no longer than this thread's
+        patience; the connection's own wait is set back after it (the brake
+        sets its own). Called with the guard held."""
+        wait = _busy_ms(BUSY_TIMEOUT_MS)
+        if wait >= BUSY_TIMEOUT_MS or self._braking() or self._conn is None:
+            yield
+            return
+        self._conn.execute(f"PRAGMA busy_timeout={wait}")
+        try:
+            yield
+        finally:
+            if self._conn is not None:
+                self._conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._ordered(sql), self._guard:
             self._check_held()
             try:
-                return self.conn.execute(sql, params)
+                with self._patient():
+                    return self.conn.execute(sql, params)
             finally:
                 self._settle_transaction()
 
@@ -344,7 +362,8 @@ class VaultDB:
         with self._ordered(sql), self._guard:
             self._check_held()
             try:
-                return self.conn.executemany(sql, params_list)
+                with self._patient():
+                    return self.conn.executemany(sql, params_list)
             finally:
                 self._settle_transaction()
 
