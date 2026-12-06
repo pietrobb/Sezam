@@ -6,7 +6,6 @@ Spec 8.6: JWT with alg=EdDSA, crv=Ed25519, expiry=1h.
 
 from __future__ import annotations
 
-import datetime
 import functools
 import hashlib
 import hmac
@@ -158,56 +157,9 @@ def verify_challenge_signature(
         message = auth_challenge_message(challenge)
     except ValueError:
         return False
-    if _signature_ok(message, signature, signing_pk):
-        return True
-    # Bare signatures of clients released before that verify only until
-    # legacy_bare_signature_until() (review 688edcb, low): the challenge is
-    # this server's own fresh random MAC'd value, so nothing signed for any
-    # other purpose can pass as one, but the old form must not live forever.
-    if not _signature_ok(challenge, signature, signing_pk):
-        return False
-    until = legacy_bare_signature_until()
-    key_id = bytes(signing_pk).hex()[:16]
-    if datetime.datetime.now(datetime.timezone.utc).date() >= until:
-        logger.warning(
-            "Refused a bare challenge signature (no signature context) from key %s: "
-            "the old form ended on %s; the client must be updated.",
-            key_id, until.isoformat(),
-        )
-        raise OutdatedClientSignature()
-    logger.warning(
-        "Accepted a bare challenge signature (no signature context) from key %s; "
-        "this old form is refused from %s on (SEZAM_LEGACY_BARE_SIGNATURE_UNTIL), "
-        "update that client.",
-        key_id, until.isoformat(),
-    )
-    return True
-
-
-OUTDATED_CLIENT_SIGNATURE = (
-    "This app version signs logins in a form the server no longer accepts. "
-    "Update the Sezam app."
-)
-
-
-class OutdatedClientSignature(Exception):
-    """A valid bare challenge signature past the grace period.
-
-    Review e4cd15a (low): it was answered like a wrong signature (401), so a
-    client released before the signature context showed "authentication
-    failed" instead of asking for an update. main.py answers it with 426.
-    """
-
-
-# Last day (exclusive) a bare, context-less challenge signature still verifies.
-LEGACY_BARE_SIGNATURE_DEFAULT_END = datetime.date(2027, 5, 1)
-
-
-def legacy_bare_signature_until() -> datetime.date:
-    """End of the bare-signature grace period; SEZAM_LEGACY_BARE_SIGNATURE_UNTIL
-    (YYYY-MM-DD) overrides the default, a past date refuses them now."""
-    raw = os.getenv("SEZAM_LEGACY_BARE_SIGNATURE_UNTIL", "").strip()
-    return datetime.date.fromisoformat(raw) if raw else LEGACY_BARE_SIGNATURE_DEFAULT_END
+    # A bare signature over the challenge (clients before idea #8) is no login
+    # (review 12 of d70aba5, part 3).
+    return _signature_ok(message, signature, signing_pk)
 
 
 def auth_challenge_message(challenge: bytes, current_key: bool = False) -> bytes:

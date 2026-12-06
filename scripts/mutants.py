@@ -789,6 +789,20 @@ MUTANTS = (
         "R12: a search under another program's lock answers 'nothing found'",
     ),
     Mutant(
+        "R12g", "revert", "server/app/auth.py",
+        "    return _signature_ok(message, signature, signing_pk)\n",
+        "    return _signature_ok(message, signature, signing_pk) or _signature_ok(challenge, signature, signing_pk)\n",
+        ("tests/test_r12_bare_signature_login_gone.py",),
+        "R12 part 3: a bare challenge signature logs in again",
+    ),
+    Mutant(
+        "R12h", "revert", "src/sezam/vault/sync_org_recovery.py",
+        "            signature = signing_key.sign(auth_challenge_message(challenge)).signature\n",
+        "            signature = signing_key.sign(bytes.fromhex(challenge)).signature\n",
+        ("tests/test_r12_bare_signature_login_gone.py",),
+        "R12 part 3: the desktop signs the org recovery challenge bare",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

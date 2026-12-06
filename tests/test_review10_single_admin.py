@@ -16,6 +16,8 @@ admin with no recovery anchored in the log.
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import copy
 import json
 import os
@@ -282,5 +284,5 @@ def test_a_restored_server_takes_only_the_recovery_key_the_log_names(team, serve
     challenge = admin_client._request("POST", "/api/org-recovery/challenge", {})["challenge"]
     with pytest.raises(RuntimeError, match="401"):
         admin_client._request("POST", "/api/org-recovery/keypair", {
-            "challenge": challenge, "signature": thief.sign(bytes.fromhex(challenge)).signature.hex(),
+            "challenge": challenge, "signature": thief.sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex(),
         })

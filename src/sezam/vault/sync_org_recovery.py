@@ -17,7 +17,7 @@ from .key_rotation import (
     org_recovery_signing_key,
     org_recovery_version,
 )
-from .sync_common import logger, server_error
+from .sync_common import auth_challenge_message, logger, server_error
 from .team_log_state import SERVER_WRAP_META, _refusal_from_server
 
 if TYPE_CHECKING:
@@ -42,7 +42,8 @@ class OrgRecoveryMixin:
                 logger.warning("No org recovery proof for the password change: %s", exc)
                 return {}
             signing_key = org_recovery_signing_key(secret, self._org_recovery_version(secret))
-            signature = signing_key.sign(bytes.fromhex(challenge)).signature
+            # Review 12: the bare challenge only passed until 2027-05-01.
+            signature = signing_key.sign(auth_challenge_message(challenge)).signature
             return {"recovery_challenge": challenge, "recovery_signature": signature.hex()}
         finally:
             secret[:] = b"\x00" * len(secret)

@@ -7,6 +7,8 @@ challenge stamped in the future passed the freshness check forever.
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import os
 import time
 
@@ -70,7 +72,7 @@ def test_challenge_stamped_in_the_future_is_rejected():
     sk = SigningKey.generate()
     future_ms = int(time.time() * 1000) + 3600 * 1000
     challenge = os.urandom(32) + future_ms.to_bytes(8, "big")
-    sig = sk.sign(challenge).signature
+    sig = sk.sign(auth_challenge_message(challenge)).signature
     assert not server_auth.verify_challenge_signature(challenge, sig, bytes(sk.verify_key))
 
     now_ms = int(time.time() * 1000)

@@ -7,6 +7,8 @@ vault pushes everything again. Runs against the real FastAPI server.
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import asyncio
 import urllib.error
 
@@ -118,7 +120,7 @@ def test_reseed_proof_is_bound_to_key_account_epoch_and_a_server_challenge(serve
     elif tamper == "key_epoch":
         body["key_epoch"] = 5
     elif tamper == "login_signature":
-        body["signature"] = key.sign(bytes.fromhex(challenge)).signature.hex()
+        body["signature"] = key.sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex()
     elif tamper == "foreign_challenge":
         # Right shape, not issued by this server (HMAC binding fails).
         body = _bootstrap_body(key, "00" * 40 + challenge[80:], USER_ID, key_epoch=2)
