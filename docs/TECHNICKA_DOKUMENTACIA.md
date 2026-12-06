@@ -2434,7 +2434,7 @@ docker cp sezam-api:/app/data/jwt_key.bin ./jwt_key.bin
 
 Zálohu chráňte ako tajomstvo: `jwt_key.bin` s databázou stačí na podpísanie platných JWT a databáza obsahuje zabalené keypairy (offline hádanie hesiel, `9.4`). Obnovu raz za čas vyskúšajte na samostatnom stroji.
 
-**Obnova:** zastaviť `sezam-api`, naliať dump do prázdnej databázy (`gunzip -c … | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'`), vrátiť `jwt_key.bin` a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api` (migrácie schémy prebehnú samy pod `GET_LOCK`). Zariadenia potom:
+**Obnova:** zastaviť `sezam-api`, naliať dump do prázdnej databázy (`gunzip -c … | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'`), vrátiť `jwt_key.bin` a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api`. Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má jej schému; databázu, ktorej chýba stĺpec, index alebo má staršiu kolaciu (vytvorila ju staršia verzia), odmietne pri štarte s výpisom toho, čo chýba, a nič v nej nezmení. Vtedy treba spustiť server na novej prázdnej databáze a tím vrátiť zo zariadení (`sezam server reseed`). Zariadenia potom:
 
 - uvidia server ako rollback (nižší `commit_seq` ako ich checkpoint) a lokálne dáta si nechajú; po overení, že obnovu urobil prevádzkovateľ, `sezam pull --full-resync` (`16.6`; vyhrá stav servera, neodoslané sa uložia do súboru);
 - vrátia na server koniec tímového denníka, ktorý záloha nemá (`DESIGN_TEAM_LOG.md`, „Obnova servera“);

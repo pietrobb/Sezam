@@ -1,8 +1,7 @@
 """Review c02cc47 R17-N10 on a real MariaDB: a voucher list is kept once.
 
-A database from before the fix may already hold copies of one list; the
-upgrade keeps the oldest and then adds UNIQUE (user_id, signing_pk,
-signature), and a list sent again after it is stored once.
+UNIQUE (user_id, signing_pk, signature) keeps a list sent again from being
+stored twice. A database from before the key is not migrated (review 12).
 """
 
 from __future__ import annotations
@@ -32,31 +31,37 @@ async def _rows(cur) -> list[tuple]:
     return list(await cur.fetchall())
 
 
+async def _unique_key_columns(cur) -> int:
+    await cur.execute(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
+        "AND TABLE_NAME = 'key_vouchers' AND INDEX_NAME = 'uq_kv_list' AND NON_UNIQUE = 0"
+    )
+    return (await cur.fetchone())[0]
+
+
 @pytest.mark.asyncio
-async def test_the_upgrade_keeps_one_copy_and_later_copies_are_not_stored(mariadb):  # noqa: F811
+async def test_a_list_sent_again_is_stored_once(mariadb):  # noqa: F811
     user_id, sk = await _add_user(mariadb, "alice")
     key, sig, other_sig = bytes(sk.verify_key), os.urandom(64), os.urandom(64)
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
-            # The database as it was before the fix: no unique key, three copies.
-            await cur.execute("ALTER TABLE key_vouchers DROP INDEX IF EXISTS uq_kv_list")
-            oldest = await _insert(cur, user_id, key, sig)
-            await _insert(cur, user_id, key, sig)
-            await _insert(cur, user_id, key, sig)
-            kept_other = await _insert(cur, user_id, key, other_sig)
-            await conn.commit()
-
-    await mariadb.create_schema()  # the upgrade runs the migrations
-
-    async with mariadb.acquire() as conn:
-        async with conn.cursor() as cur:
-            assert await _rows(cur) == [(oldest, sig), (kept_other, other_sig)]
+            assert await _unique_key_columns(cur) == 3  # one row per column of the key
+            first = await _insert(cur, user_id, key, sig)
             await _insert(cur, user_id, key, sig, ignore=True)
             assert cur.rowcount == 0
+            other = await _insert(cur, user_id, key, other_sig)
             await conn.commit()
-            assert len(await _rows(cur)) == 2
-            await cur.execute(
-                "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() "
-                "AND TABLE_NAME = 'key_vouchers' AND INDEX_NAME = 'uq_kv_list' AND NON_UNIQUE = 0"
-            )
-            assert (await cur.fetchone())[0] == 3  # one row per column of the key
+            assert await _rows(cur) == [(first, sig), (other, other_sig)]
+
+
+@pytest.mark.asyncio
+async def test_a_database_without_the_unique_key_is_refused_unaltered(mariadb):  # noqa: F811
+    """Review 12 of d70aba5, part 3: no migration adds the key any more."""
+    async with mariadb.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("ALTER TABLE key_vouchers DROP INDEX uq_kv_list")
+    with pytest.raises(RuntimeError, match=r"index key_vouchers\.uq_kv_list"):
+        await mariadb.create_schema()
+    async with mariadb.acquire() as conn:
+        async with conn.cursor() as cur:
+            assert await _unique_key_columns(cur) == 0

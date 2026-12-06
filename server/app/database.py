@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import secrets
 import aiomysql
 import pymysql
@@ -387,280 +388,68 @@ CREATE TABLE IF NOT EXISTS team_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii;
 """
 
-SCHEMA_TABLE_OPTIONS = "DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci"
 SCHEMA_COLLATION = "utf8mb4_uca1400_ai_ci"
 
 
-def schema_sql_for(charset: str, collation: str) -> str:
-    """SCHEMA_SQL with the new utf8mb4 tables in ``charset``/``collation``.
+def _schema_shape(sql: str) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
+    """Each table's columns and named indexes, as SCHEMA_SQL declares them."""
+    shape = {}
+    for statement in sql.split(";"):
+        found = re.search(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*)\)", statement, re.S)
+        if not found:
+            continue
+        columns, indexes = set(), set()
+        for line in found.group(2).splitlines():
+            words = line.strip().rstrip(",").split()
+            if not words or words[0].startswith(("FOREIGN", "PRIMARY", "CHECK")):
+                continue
+            if words[0] == "INDEX":
+                indexes.add(words[1])
+            elif words[0] == "UNIQUE":
+                indexes.add(words[2])
+            else:
+                columns.add(words[0])
+        shape[found.group(1)] = (frozenset(columns), frozenset(indexes))
+    return shape
 
-    Review 4acfdde (R11 #1): a database an older version created holds users
-    (and shared_links) in the server's default collation of that time, e.g.
-    utf8mb4_general_ci on 10.x. A foreign key needs the same collation on both
-    columns, so a new table in utf8mb4_uca1400_ai_ci referencing users failed
-    with errno 150 and the server never started. New tables take the
-    collation of the existing users table instead."""
-    if not (charset.isidentifier() and collation.isidentifier()):
-        raise ValueError(f"unexpected charset/collation {charset!r}/{collation!r}")
-    return SCHEMA_SQL.replace(SCHEMA_TABLE_OPTIONS, f"DEFAULT CHARSET={charset} COLLATE={collation}")
+
+SCHEMA_SHAPE = _schema_shape(SCHEMA_SQL)
 
 
-async def _schema_sql(cur) -> str:
+async def _outdated_schema(cur) -> Optional[list[str]]:
+    """None for a new, empty database; else what an existing one lacks of
+    SCHEMA_SQL (review 12 of d70aba5, part 3: this version migrates nothing,
+    a database an older version created is not patched column by column)."""
     await cur.execute(
-        "SELECT CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'id'"
+        "SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA = DATABASE()"
     )
-    row = await cur.fetchone()
-    if row and row[1] and row[1] != SCHEMA_COLLATION:
-        logger.warning(
-            "users.id uses %s/%s (created by an older version): new tables "
-            "use the same collation so their foreign keys to users hold",
-            row[0], row[1],
-        )
-        return schema_sql_for(row[0], row[1])
-    if not row:
-        await cur.execute("SHOW COLLATION LIKE %s", (SCHEMA_COLLATION,))
-        if not await cur.fetchall():
-            raise RuntimeError(
-                f"The database server has no {SCHEMA_COLLATION} collation: "
-                "a new Sezam database needs MariaDB 10.10 or later"
-            )
-    return SCHEMA_SQL
+    columns: dict[str, set[str]] = {}
+    collations = set()
+    for table, column, collation in await cur.fetchall():
+        columns.setdefault(table, set()).add(column)
+        if collation and collation.startswith("utf8mb4") and collation != SCHEMA_COLLATION:
+            collations.add(collation)
+    if not columns:
+        return None
+    await cur.execute(
+        "SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS "
+        "WHERE TABLE_SCHEMA = DATABASE()"
+    )
+    indexes = {(table, index) for table, index in await cur.fetchall()}
+    lacking = [f"collation {c}" for c in sorted(collations)]
+    for table, (wanted_columns, wanted_indexes) in SCHEMA_SHAPE.items():
+        if table not in columns:
+            lacking.append(f"table {table}")
+            continue
+        lacking += [f"{table}.{c}" for c in sorted(wanted_columns - columns[table])]
+        lacking += [f"index {table}.{i}" for i in sorted(wanted_indexes) if (table, i) not in indexes]
+    return lacking
 
 
 INIT_SQL = """
 INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0);
 """
-
-# Migrations for existing databases
-_KV_UNIQUE_CHECK = (
-    "SELECT COUNT(*) FROM information_schema.STATISTICS "
-    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'key_vouchers' AND INDEX_NAME = 'uq_kv_list'"
-)
-
-MIGRATIONS_SQL = [
-    # Add client_ip column to server_audit if not present
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'server_audit' AND COLUMN_NAME = 'client_ip'",
-        "ALTER TABLE server_audit ADD COLUMN client_ip VARCHAR(45)",
-    ),
-    # Widen commit_seq_range from VARCHAR(100) to TEXT for existing databases
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'server_audit' "
-        "AND COLUMN_NAME = 'commit_seq_range' AND DATA_TYPE = 'text'",
-        "ALTER TABLE server_audit MODIFY COLUMN commit_seq_range TEXT",
-    ),
-    # Add write_policy column to vault_objects (ownership ACL)
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vault_objects' AND COLUMN_NAME = 'write_policy'",
-        "ALTER TABLE vault_objects ADD COLUMN write_policy VARCHAR(16) NOT NULL DEFAULT 'owner_only'",
-    ),
-    # Server-visible envelope permission. NULL is fail-closed for legacy rows.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vault_objects' AND COLUMN_NAME = 'access_level'",
-        "ALTER TABLE vault_objects ADD COLUMN access_level VARCHAR(5) NULL",
-    ),
-    # DEK type label (root/audit/tier2/...) so a full resync keeps DEK roles.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vault_objects' AND COLUMN_NAME = 'dek_scope'",
-        "ALTER TABLE vault_objects ADD COLUMN dek_scope VARCHAR(8) NULL",
-    ),
-    # Public key used for one-time proof of org recovery key reconstruction.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'org_recovery_blobs' "
-        "AND COLUMN_NAME = 'recovery_signing_pk'",
-        "ALTER TABLE org_recovery_blobs ADD COLUMN recovery_signing_pk BINARY(32) NULL",
-    ),
-    # Owner key epoch the recovery blob wraps; a later rotation makes it stale.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'org_recovery_blobs' "
-        "AND COLUMN_NAME = 'key_epoch'",
-        "ALTER TABLE org_recovery_blobs ADD COLUMN key_epoch BIGINT NULL",
-    ),
-    # Preserve object ownership while authenticating the user who signed its latest version.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vault_objects' "
-        "AND COLUMN_NAME = 'signature_user_id'",
-        "ALTER TABLE vault_objects ADD COLUMN signature_user_id VARCHAR(26) NULL",
-    ),
-    # Existing deployments predate password/key epoch enforcement.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sync_state' "
-        "AND COLUMN_NAME = 'key_epoch'",
-        "ALTER TABLE sync_state ADD COLUMN key_epoch INTEGER NOT NULL DEFAULT 0",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'shared_links' "
-        "AND COLUMN_NAME = 'notify_on_view'",
-        "ALTER TABLE shared_links ADD COLUMN notify_on_view TINYINT(1) NOT NULL DEFAULT 1",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'share_views' "
-        "AND COLUMN_NAME = 'owner_id'",
-        "ALTER TABLE share_views ADD COLUMN owner_id VARCHAR(26) NULL",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'share_views' "
-        "AND COLUMN_NAME = 'notification_pending'",
-        "ALTER TABLE share_views ADD COLUMN notification_pending TINYINT(1) NOT NULL DEFAULT 0",
-    ),
-    # Per-account Argon2id params so every client derives the same KEK.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'argon2_params'",
-        "ALTER TABLE users ADD COLUMN argon2_params VARCHAR(255) NULL",
-    ),
-    # Bumped on key rotation / keypair replacement to revoke older JWTs.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'token_epoch'",
-        "ALTER TABLE users ADD COLUMN token_epoch INTEGER NOT NULL DEFAULT 0",
-    ),
-    # Rotation certificate: the successor key vouches for the archived key, so
-    # a server cannot invent "historical" keys clients would trust.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_key_archives' "
-        "AND COLUMN_NAME = 'successor_signing_pk'",
-        "ALTER TABLE user_key_archives ADD COLUMN successor_signing_pk BINARY(32) NULL",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_key_archives' "
-        "AND COLUMN_NAME = 'rotation_signature'",
-        "ALTER TABLE user_key_archives ADD COLUMN rotation_signature BINARY(64) NULL",
-    ),
-    # Review 688edcb K1: an admin lets a user without the old password
-    # (org recovery on the desktop) replace the key material once.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'key_reset_until'",
-        "ALTER TABLE users ADD COLUMN key_reset_until BIGINT NULL",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'key_reset_by'",
-        "ALTER TABLE users ADD COLUMN key_reset_by VARCHAR(26) NULL",
-    ),
-    # Review 688edcb V2: a locked name verifies one proof per window
-    # (recovery_probe_slots), except from the networks its owner last
-    # recovered from.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'recovery_trusted_nets'",
-        "ALTER TABLE users ADD COLUMN recovery_trusted_nets TEXT NULL",
-    ),
-    # Review e4cd15a: an admin unlock hands the owner a one-time code that
-    # gets one /recover past the locked-name rations from any network.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'recovery_unlock_hash'",
-        "ALTER TABLE users ADD COLUMN recovery_unlock_hash VARCHAR(64) NULL",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'recovery_unlock_until'",
-        "ALTER TABLE users ADD COLUMN recovery_unlock_until BIGINT NULL",
-    ),
-    # Review 688edcb V4: the old key's consent to the rotation, and the last
-    # commit_seq the archived key could have signed (clients trust it no later).
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_key_archives' "
-        "AND COLUMN_NAME = 'authorization_signature'",
-        "ALTER TABLE user_key_archives ADD COLUMN authorization_signature BINARY(64) NULL",
-    ),
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_key_archives' "
-        "AND COLUMN_NAME = 'retired_seq'",
-        "ALTER TABLE user_key_archives ADD COLUMN retired_seq BIGINT NULL",
-    ),
-    # Review e4cd15a (low): the name a migration-renamed account's devices
-    # still sign in with (trim_stored_usernames).
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' "
-        "AND COLUMN_NAME = 'renamed_from'",
-        "ALTER TABLE users ADD COLUMN renamed_from VARCHAR(255) NULL",
-    ),
-    # Review d150605 N7: the clock tombstone GC ages tombstones by.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'commit_counter' "
-        "AND COLUMN_NAME = 'gc_clock_ms'",
-        "ALTER TABLE commit_counter ADD COLUMN gc_clock_ms BIGINT NOT NULL DEFAULT 0",
-    ),
-    # Review 8595ec1: the wall clock at the last GC run, which bounds how far
-    # a worker's first run may move the GC clock.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'commit_counter' "
-        "AND COLUMN_NAME = 'gc_clock_wall_ms'",
-        "ALTER TABLE commit_counter ADD COLUMN gc_clock_wall_ms BIGINT NOT NULL DEFAULT 0",
-    ),
-    # Review 4acfdde R11 #2: the team-log head when the blob was stored, so
-    # the newer of the blob and a key the log names is the current recovery.
-    (
-        "SELECT COUNT(*) FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'org_recovery_blobs' "
-        "AND COLUMN_NAME = 'log_seq'",
-        "ALTER TABLE org_recovery_blobs ADD COLUMN log_seq BIGINT NULL",
-    ),
-    # Review c78fd19 (medium): a member's own records (personal_tree) were
-    # found by reading the whole log.
-    (
-        "SELECT COUNT(*) FROM information_schema.STATISTICS "
-        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'team_log' "
-        "AND INDEX_NAME = 'idx_team_log_author'",
-        "ALTER TABLE team_log ADD INDEX idx_team_log_author (author)",
-    ),
-    # R17-N10: a voucher list is kept once. Copies stored before the key are
-    # dropped first (the oldest stays), while the key does not exist yet.
-    (
-        _KV_UNIQUE_CHECK,
-        "DELETE k1 FROM key_vouchers k1 JOIN key_vouchers k2 ON k1.user_id = k2.user_id "
-        "AND k1.signing_pk = k2.signing_pk AND k1.signature = k2.signature AND k1.id > k2.id",
-    ),
-    (
-        _KV_UNIQUE_CHECK,
-        "ALTER TABLE key_vouchers ADD UNIQUE KEY uq_kv_list (user_id, signing_pk, signature)",
-    ),
-]
-
-# A blob from before log_seq was the server's current recovery at upgrade
-# time: it ranks with the log head then.
-BACKFILL_RECOVERY_LOG_SEQ_SQL = (
-    "UPDATE org_recovery_blobs SET log_seq = "
-    "(SELECT COALESCE(MAX(seq), -1) FROM team_log) WHERE log_seq IS NULL"
-)
-
-# Archives from before V4 never recorded when their key was retired: bound
-# them by the head at upgrade time (nothing later can be theirs).
-BACKFILL_RETIRED_SEQ_SQL = (
-    "UPDATE user_key_archives SET retired_seq = "
-    "(SELECT next_seq - 1 FROM commit_counter WHERE id = 1) "
-    "WHERE retired_seq IS NULL"
-)
 
 
 async def _username_taken(cur, username: str, user_id: str) -> bool:
@@ -752,13 +541,28 @@ class Database:
         async with self.acquire() as conn:
             async with conn.cursor() as cur:
                 # Every worker calls this at startup; serialize them so two
-                # workers never run the same ALTER TABLE concurrently.
+                # workers never create a new database's tables concurrently.
                 await cur.execute("SELECT GET_LOCK(%s, 120)", (SCHEMA_LOCK_NAME,))
                 row = await cur.fetchone()
                 if not row or row[0] != 1:
                     raise RuntimeError("Timed out waiting for the schema migration lock")
                 try:
-                    for statement in (await _schema_sql(cur)).split(";"):
+                    lacking = await _outdated_schema(cur)
+                    if lacking:
+                        raise RuntimeError(
+                            "This database was created by an older Sezam server and lacks "
+                            f"{', '.join(lacking)}. This version does not migrate a database: "
+                            "start it on a new, empty one and bring the team back from the "
+                            "devices ('sezam server reseed', docs/TECHNICKA_DOKUMENTACIA.md)."
+                        )
+                    if lacking is None:
+                        await cur.execute("SHOW COLLATION LIKE %s", (SCHEMA_COLLATION,))
+                        if not await cur.fetchall():
+                            raise RuntimeError(
+                                f"The database server has no {SCHEMA_COLLATION} collation: "
+                                "a new Sezam database needs MariaDB 10.10 or later"
+                            )
+                    for statement in SCHEMA_SQL.split(";"):
                         stmt = statement.strip()
                         if stmt:
                             await cur.execute(stmt)
@@ -769,14 +573,6 @@ class Database:
                     )
                     await cur.execute("SELECT instance_id FROM server_instance WHERE id = 1")
                     self.instance_id = bytes((await cur.fetchone())[0])
-                    # Run migrations for existing databases
-                    for check_sql, migrate_sql in MIGRATIONS_SQL:
-                        await cur.execute(check_sql)
-                        row = await cur.fetchone()
-                        if row and row[0] == 0:
-                            await cur.execute(migrate_sql)
-                    await cur.execute(BACKFILL_RETIRED_SEQ_SQL)
-                    await cur.execute(BACKFILL_RECOVERY_LOG_SEQ_SQL)
                     await trim_stored_usernames(cur)
                     await conn.commit()
                 finally:

@@ -112,24 +112,18 @@ def test_another_admins_setup_voids_the_replaced_admins_shares(team, server):  #
 
 
 @pytest.mark.asyncio
-async def test_a_blob_from_before_the_upgrade_ranks_with_the_log_head(mariadb):  # noqa: F811
-    """On a real MariaDB: the log_seq column arrives by migration, and a blob
-    stored before it ranks with the log head at the upgrade."""
+async def test_a_database_from_before_log_seq_is_refused_unaltered(mariadb):  # noqa: F811
+    """On a real MariaDB (review 12 of d70aba5, part 3): no migration adds
+    the log_seq column or backfills it any more."""
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE org_recovery_blobs DROP COLUMN log_seq")
-            await cur.execute(
-                "INSERT INTO org_recovery_blobs (id, wrapped_kek, recovery_signing_pk, created_by, "
-                "created_at) VALUES (1, %s, %s, 'A', 0)", (b"w" * 72, b"k" * 32),
-            )
-            for seq in (0, 1, 2):
-                await cur.execute(
-                    "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
-                    "VALUES (%s, %s, %s, '{}', %s, 'A', 0)",
-                    (seq, "0" * 64, f"{seq:064d}", "0" * 128),
-                )
-    await mariadb.create_schema()
+    with pytest.raises(RuntimeError, match=r"org_recovery_blobs\.log_seq"):
+        await mariadb.create_schema()
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
-            await cur.execute("SELECT log_seq FROM org_recovery_blobs WHERE id = 1")
-            assert (await cur.fetchone())[0] == 2
+            await cur.execute(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'org_recovery_blobs' AND COLUMN_NAME = 'log_seq'"
+            )
+            assert (await cur.fetchone())[0] == 0
