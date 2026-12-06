@@ -297,12 +297,12 @@ MUTANTS = (
         INV2 + SERVER_TL, "a member.keys append without a pending identity is not checked against the account",
     ),
     Mutant(
-        "O6", "open", "server/app/routers/sync.py",
-        # fbbede3 (R15-M): the earlier grant must still stand.
-        "                                regrant = any(\n",
-        "                                regrant = True or any(\n",
-        ("tests/test_team_log_server_push.py",),
-        "b5050d8: a key outside the log goes to another account as if it were a re-seal",
+        "O6", "open", "server/app/team_log.py",
+        # Review 12 of d70aba5 part 3: no re-seal of a grant from before the log.
+        "        if target_id != user_id:\n            return ANOTHER_ACCOUNT_NEEDS_ACCESS_SET\n",
+        "        if target_id != user_id and False:\n            return ANOTHER_ACCOUNT_NEEDS_ACCESS_SET\n",
+        ("tests/test_team_log_server_push.py", "tests/test_r12_write_acl_only_from_log.py"),
+        "b5050d8: a key outside the log goes to another account without an access.set",
     ),
     Mutant(
         "O7", "open", "src/sezam/vault/outbox.py",
@@ -803,11 +803,26 @@ MUTANTS = (
         "R12 part 3: the desktop signs the org recovery challenge bare",
     ),
     Mutant(
+        "R12c", "revert", "web/static/js/app.js",
+        "            if (!isEncryptedEnvelope(payloadBytes)) throw new Error('Folder is not sealed');\n",
+        "            if (!isEncryptedEnvelope(payloadBytes)) { decryptedNodes.push({ ...JSON.parse(atob(obj.payload)), "
+        "...signedFields(obj), personal: false }); continue; }\n",
+        ("tests/test_r12_web_no_legacy_readers.py",),
+        "R12 part 3: the page reads a plaintext folder again",
+    ),
+    Mutant(
         "R12k", "revert", "server/app/database.py",
-        "        lacking += [f\"{table}.{c}\" for c in sorted(wanted_columns - columns[table])]\n",
-        "",
+        "                lacking.append(f\"{table}.{column}\")\n",
+        "                pass\n",
         ("tests/test_r12_one_current_schema.py",),
         "R12 part 3: a database an older version created, lacking a column, starts",
+    ),
+    Mutant(
+        "R12y", "revert", "server/app/database.py",
+        "            elif have != wanted:\n",
+        "            elif False:\n",
+        ("tests/test_r12_one_current_schema.py",),
+        "R12 part 3 (capability review 858): a column of an older type starts",
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
