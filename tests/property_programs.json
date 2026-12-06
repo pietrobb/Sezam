@@ -8382,5 +8382,304 @@
    }
   ],
   "phone": true
+ },
+ "SecondAdminMachine-r12-ci-410-pull-learns-the-page-move": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R12 CI stateful-deep 47567058851 on d70aba5 (SecondAdminMachine blob AXicY3BkcFRncGRg...): B pulled from 0 after a 410 and edited on the page's move; C kept its own over B's, and the oracle called the page's move lost because a made-up 410's pull taught it nothing",
+  "steps": [
+   {
+    "rule": "setup_org_recovery",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rename_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "web_move",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "object",
+      "index",
+      3
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": true,
+     "trigger": "gone"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "B",
+       "C"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      3
+     ],
+     [
+      "B op",
+      "index",
+      0
+     ],
+     [
+      "C op",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_to_the_web_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "AuditEntry.action"
+    },
+    "draws": []
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "dek"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_create_entry",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "settle",
+    "args": {},
+    "draws": [
+     [
+      "keep (n-th conflict)",
+      "value",
+      [
+       "local",
+       "local",
+       "local",
+       "server",
+       "server",
+       "server",
+       "server",
+       "local"
+      ]
+     ]
+    ]
+   }
+  ]
  }
 }

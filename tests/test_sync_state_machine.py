@@ -1120,6 +1120,11 @@ class SyncMachine(RuleBasedStateMachine):
         if result.get("rollback_warning"):
             self.resync_due.add(device)
             return
+        self._note_pulled(device, snap)
+
+    def _note_pulled(self, device: str, snap: dict) -> None:
+        """After a pull: what the device holds sent is what the server has."""
+        dev = self.devices[device]
         dirty = _dirty_ids(dev.vault)
         conflicts = {c["id"] for c in dev.client.get_pull_conflicts()}
         for obj, state in snap.items():
@@ -3076,6 +3081,12 @@ class SyncMachine(RuleBasedStateMachine):
         finally:
             undo()
         self.log.append(f"server: made-up {trigger} -> {device}: {result}")
+        if trigger == "gone" and "refused" not in result and not result.get("rollback_warning"):
+            # R12 (CI stateful-deep 47567058851 on d70aba5, property_seeds.txt
+            # @70): the pull from 0 after the 410 is a pull. B learnt W's move
+            # there and edited on it; C then kept its own over B's, and W's
+            # move looked lost without a conflict.
+            self._note_pulled(device, self._observe(device))
         wants = result.get("rollback_warning") or "full resync" in result.get("refused", "") \
             or "full-resync" in result.get("refused", "")
         if wants:
