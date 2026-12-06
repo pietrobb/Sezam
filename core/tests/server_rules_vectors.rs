@@ -71,7 +71,8 @@ fn every_restore_uploader_is_the_admin_the_server_named() {
 
 /// The core's error for `input`, none when it answered.
 fn refusal(op: &str, input: Value) -> Option<String> {
-    let out: Value = serde_json::from_str(&sezam_sync_core::json::call(op, &input.to_string())).unwrap();
+    let out: Value =
+        serde_json::from_str(&sezam_sync_core::json::call(op, &input.to_string())).unwrap();
     out.get("error").map(|e| e.to_string())
 }
 
@@ -90,23 +91,41 @@ fn a_left_out_input_is_no_answer() {
         let mut partial = input.clone();
         partial.remove(left_out);
         let got = refusal("server_restored_keys_refusal", Value::Object(partial));
-        assert!(got.is_some_and(|e| e.contains(&format!("missing field `{left_out}`"))), "{left_out}");
+        assert!(
+            got.is_some_and(|e| e.contains(&format!("missing field `{left_out}`"))),
+            "{left_out}"
+        );
     }
     let m = "01JF00000000000000000000MM";
     let tree = |nodes: Value, ever: Value| serde_json::json!({"node_id": "n000", "nodes": nodes, "ever_admin": ever});
     let two = serde_json::json!({"n000": [m, "n001"], "n001": [m, null]});
-    assert_eq!(refusal("server_tree_owner", tree(two.clone(), serde_json::json!({m: false}))), None);
-    assert!(refusal("server_tree_owner", tree(two, serde_json::json!({}))).is_some_and(|e| e.contains("not asked")));
+    assert_eq!(
+        refusal(
+            "server_tree_owner",
+            tree(two.clone(), serde_json::json!({m: false}))
+        ),
+        None
+    );
+    assert!(
+        refusal("server_tree_owner", tree(two, serde_json::json!({})))
+            .is_some_and(|e| e.contains("not asked"))
+    );
     let unread = serde_json::json!({"n000": [m, "n001"]});
-    assert!(refusal("server_tree_owner", tree(unread, serde_json::json!({m: false})))
-        .is_some_and(|e| e.contains("folder n001 not read")));
+    assert!(refusal(
+        "server_tree_owner",
+        tree(unread, serde_json::json!({m: false}))
+    )
+    .is_some_and(|e| e.contains("folder n001 not read")));
 }
 
 /// Review 12 P2-6: sync.py _is_below and _require_vouched.
 #[test]
 fn every_move_and_rotation_is_judged_as_the_server_judged_it() {
     let v = vectors();
-    for (op, section, at_least) in [("server_is_below", "is_below", 20), ("server_rotation_unvouched", "unvouched", 200)] {
+    for (op, section, at_least) in [
+        ("server_is_below", "is_below", 20),
+        ("server_rotation_unvouched", "unvouched", 200),
+    ] {
         let cases = v[section].as_array().unwrap();
         assert!(cases.len() >= at_least, "{section}");
         for c in cases {
@@ -119,7 +138,8 @@ fn every_move_and_rotation_is_judged_as_the_server_judged_it() {
     let mut no_flag = split(&v["unvouched"][0]).0;
     no_flag["objects"] = serde_json::json!([{"id": "01JF0000000000000000000000", "object_type": "entry",
         "version": 1, "payload_hash": "00".repeat(32)}]);
-    assert!(refusal("server_rotation_unvouched", Value::Object(no_flag)).is_some_and(|e| e.contains("signed is required")));
+    assert!(refusal("server_rotation_unvouched", Value::Object(no_flag))
+        .is_some_and(|e| e.contains("signed is required")));
 }
 
 #[test]

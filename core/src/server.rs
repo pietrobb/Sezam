@@ -199,7 +199,9 @@ pub fn tree_owner(
         if !seen.insert(current.clone()) {
             return Ok(None);
         }
-        let row = nodes.get(&current).ok_or_else(|| format!("folder {current} not read"))?;
+        let row = nodes
+            .get(&current)
+            .ok_or_else(|| format!("folder {current} not read"))?;
         let Some((owner, parent)) = row else {
             return Ok(None);
         };
@@ -406,7 +408,9 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
             let pk = crate::teamlog::from_hex(&i.old_signing_pk)
                 .filter(|pk| pk.len() == 32)
                 .ok_or("old_signing_pk must be 32 bytes of hex")?;
-            let vouched = crate::vouchers::canonical_entries(&i.vouched)?.into_iter().collect();
+            let vouched = crate::vouchers::canonical_entries(&i.vouched)?
+                .into_iter()
+                .collect();
             Ok(json!(unvouched(&i.user_id, &pk, &vouched, &i.objects)?))
         })(),
         _ => return None,
