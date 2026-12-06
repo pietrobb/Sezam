@@ -129,9 +129,6 @@ class ServerConfig:
             raise ValueError("SEZAM_HMAC_SECRET must be set and non-empty")
         # Its length is checked at startup, once the database says whether
         # this is a new installation (require_hmac_secret).
-        from .auth import legacy_bare_signature_until
-
-        legacy_bare_signature_until()  # a malformed date fails at startup
         # Review 8595ec1: 0 (or less) collected every tombstone on the next
         # run, and every device that had not pulled it needed a full resync.
         tombstone_gc_days = int(os.getenv("SEZAM_TOMBSTONE_GC_DAYS", "90"))

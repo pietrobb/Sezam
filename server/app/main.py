@@ -22,7 +22,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
-from .auth import OUTDATED_CLIENT_SIGNATURE, OutdatedClientSignature
 from .config import JWTKeyManager, ServerConfig, require_hmac_secret
 from .database import Database
 from .dependencies import get_db, set_globals
@@ -389,10 +388,6 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-
-@app.exception_handler(OutdatedClientSignature)
-async def _outdated_client_signature(request: Request, exc: OutdatedClientSignature):
-    return JSONResponse(status_code=426, content={"detail": OUTDATED_CLIENT_SIGNATURE})
 
 
 @app.exception_handler(ApiError)

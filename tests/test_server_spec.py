@@ -13,6 +13,8 @@ Covers:
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import asyncio
 import base64
 import copy
@@ -583,7 +585,7 @@ def _make_ed25519_keypair() -> tuple[SigningKey, bytes]:
 
 def _sign_challenge(sk: SigningKey, challenge_bytes: bytes) -> bytes:
     """Sign a challenge with Ed25519."""
-    return sk.sign(challenge_bytes).signature
+    return sk.sign(auth_challenge_message(challenge_bytes)).signature
 
 
 def _sign_sync_object(
@@ -1621,7 +1623,7 @@ class TestOrgRecoveryProof:
         challenge_resp = await app_client.post("/api/org-recovery/challenge", json={})
         assert challenge_resp.status_code == 200
         challenge = challenge_resp.json()["challenge"]
-        signature = recovery_sk.sign(bytes.fromhex(challenge)).signature.hex()
+        signature = recovery_sk.sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex()
         proof = {"challenge": challenge, "signature": signature}
 
         response = await app_client.post("/api/org-recovery/keypair", json=proof)
@@ -1642,7 +1644,7 @@ class TestOrgRecoveryProof:
         challenge_resp = await app_client.post("/api/org-recovery/challenge", json={})
         challenge = challenge_resp.json()["challenge"]
         attacker_sk = SigningKey.generate()
-        forged = attacker_sk.sign(bytes.fromhex(challenge)).signature.hex()
+        forged = attacker_sk.sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex()
 
         response = await app_client.post("/api/org-recovery/keypair", json={
             "challenge": challenge,

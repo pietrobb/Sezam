@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import asyncio
 import hashlib
 import pathlib
@@ -236,7 +238,7 @@ async def test_verify_rejects_case_alias(app_client, mock_db, case_insensitive_u
     response = await app_client.post("/api/auth/verify", json={
         "username": "ADMIN",
         "challenge": challenge,
-        "signature": sk.sign(bytes.fromhex(challenge)).signature.hex(),
+        "signature": sk.sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex(),
     })
     assert response.status_code == 401
 

@@ -12,6 +12,8 @@ own), and nothing below a folder it left out.
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import base64
 import hashlib
 import json
@@ -46,7 +48,7 @@ def _post(url, path, body, token=None):
 
 def _login(url, sk, username):
     challenge = _post(url, "/api/auth/challenge", {"username": username})["challenge"]
-    signature = sk.sign(bytes.fromhex(challenge)).signature.hex()
+    signature = sk.sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex()
     return _post(url, "/api/auth/verify", {
         "username": username, "challenge": challenge, "signature": signature,
     })["token"]

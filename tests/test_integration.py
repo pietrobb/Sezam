@@ -7,6 +7,8 @@ Run with:
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import base64
 import hashlib
 import json
@@ -292,7 +294,7 @@ class TestRegistrationLifecycle:
         challenge_bytes = bytes.fromhex(challenge_hex)
 
         # Sign the challenge
-        signed = signing_key.sign(challenge_bytes)
+        signed = signing_key.sign(auth_challenge_message(challenge_bytes))
         signature_hex = signed.signature.hex()
 
         status4, body4, _ = _request("POST", "/api/auth/verify", {
@@ -367,7 +369,7 @@ class TestChallengeResponseAuth:
 
         challenge_hex = body["challenge"]
         challenge_bytes = bytes.fromhex(challenge_hex)
-        signed = signing_key.sign(challenge_bytes)
+        signed = signing_key.sign(auth_challenge_message(challenge_bytes))
 
         # Verify
         status2, body2, _ = _request("POST", "/api/auth/verify", {
@@ -434,7 +436,7 @@ class TestChallengeResponseAuth:
         assert status == 200
         challenge_hex = body["challenge"]
         challenge_bytes = bytes.fromhex(challenge_hex)
-        signed = signing_key.sign(challenge_bytes)
+        signed = signing_key.sign(auth_challenge_message(challenge_bytes))
 
         import time
         time.sleep(0.5)  # Give server time to commit challenge to DB
@@ -482,7 +484,7 @@ class TestChallengeResponseAuth:
         # Sign with a random key (wrong key)
         wrong_key = SigningKey.generate()
         challenge_bytes = bytes.fromhex(challenge_hex)
-        signed = wrong_key.sign(challenge_bytes)
+        signed = wrong_key.sign(auth_challenge_message(challenge_bytes))
 
         status2, body2, _ = _request("POST", "/api/auth/verify", {
             "username": "__wrong_sig_test__",
@@ -524,7 +526,7 @@ class TestSyncPushPull:
             pytest.skip(f"Challenge failed: {status}")
 
         challenge_bytes = bytes.fromhex(body["challenge"])
-        signed = signing_key.sign(challenge_bytes)
+        signed = signing_key.sign(auth_challenge_message(challenge_bytes))
 
         status2, body2, _ = _request("POST", "/api/auth/verify", {
             "username": username,
@@ -756,7 +758,7 @@ class TestShareLifecycle:
             pytest.skip(f"Challenge failed: {status}")
 
         challenge_bytes = bytes.fromhex(body["challenge"])
-        signed = signing_key.sign(challenge_bytes)
+        signed = signing_key.sign(auth_challenge_message(challenge_bytes))
 
         status2, body2, _ = _request("POST", "/api/auth/verify", {
             "username": username,
@@ -1130,7 +1132,7 @@ class TestEdgeCases:
         if status != 200:
             pytest.skip(f"Challenge failed: {status}")
         challenge_bytes = bytes.fromhex(body["challenge"])
-        signed = signing_key.sign(challenge_bytes)
+        signed = signing_key.sign(auth_challenge_message(challenge_bytes))
 
         status2, body2, _ = _request("POST", "/api/auth/verify", {
             "username": username,

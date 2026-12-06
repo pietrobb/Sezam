@@ -788,11 +788,8 @@ Klient                                  Server
 
                                         6. Overenie:
                                            a) Ed25519_verify(signing_pk, prefix ‖ challenge, signature)
-                                              (holá challenge len pre staršie klienty
-                                               do 2027-05-01, potom 426 „aktualizuj
-                                               aplikáciu“, nie 401; každé prijatie
-                                               aj odmietnutie zapíše WARNING s ID kľúča;
-                                               SEZAM_LEGACY_BARE_SIGNATURE_UNTIL mení dátum)
+                                              (podpis holej challenge bez prefixu
+                                               je zlý podpis, 401; review 12)
                                            b) timestamp < 30s starý (replay protection)
                                            c) SHA-256(challenge||username) NOT IN spent_challenges
                                            d) Označ challenge ako "spent"

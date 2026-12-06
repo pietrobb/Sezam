@@ -63,36 +63,6 @@ def test_server_accepts_the_domain_separated_login_signature():
     )
 
 
-def test_bare_signature_is_logged_and_has_an_end_date(monkeypatch, caplog):
-    kp = generate_keypair()
-    sk = kp.to_nacl_signing_key()
-    pk = bytes(sk.verify_key)
-    challenge, _ = generate_challenge()
-    bare = sk.sign(challenge).signature
-
-    monkeypatch.setenv("SEZAM_LEGACY_BARE_SIGNATURE_UNTIL", "2999-01-01")
-    with caplog.at_level("WARNING", logger="server.app.auth"):
-        assert verify_challenge_signature(challenge, bare, pk)
-    assert "bare challenge signature" in caplog.text
-    assert "2999-01-01" in caplog.text
-    caplog.clear()
-
-    # After the end date the old form is refused as an outdated client (426,
-    # review e4cd15a) and the refusal logged.
-    monkeypatch.setenv("SEZAM_LEGACY_BARE_SIGNATURE_UNTIL", "2020-01-01")
-    with caplog.at_level("WARNING", logger="server.app.auth"):
-        with pytest.raises(server_auth.OutdatedClientSignature):
-            verify_challenge_signature(challenge, bare, pk)
-    assert "Refused a bare challenge signature" in caplog.text
-    # The current form is unaffected.
-    assert verify_challenge_signature(challenge, sk.sign(CONTEXT + challenge).signature, pk)
-
-
-def test_bare_signature_default_end_date_is_set(monkeypatch):
-    monkeypatch.delenv("SEZAM_LEGACY_BARE_SIGNATURE_UNTIL", raising=False)
-    assert server_auth.legacy_bare_signature_until().isoformat() == "2027-05-01"
-
-
 def test_desktop_login_signs_context_and_challenge_not_the_bare_bytes():
     challenge, _ = generate_challenge()
     client, sent = _client([{"challenge": challenge.hex()}, {"token": "jwt"}])

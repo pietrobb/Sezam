@@ -11,6 +11,8 @@ stored, a logged key with its last org.recovery record.
 
 from __future__ import annotations
 
+from server.app.auth import auth_challenge_message
+
 import os
 
 import pytest
@@ -44,7 +46,7 @@ def _store(vault, client, *, anchor: bool, replace: bool = False) -> bytes:
 def _recovers(client, secret: bytes) -> str | None:
     """The account the shares' proof opens (web handleOrgRecovery), or None when refused."""
     challenge = client._request("POST", "/api/org-recovery/challenge")["challenge"]
-    signature = org_recovery_signing_key(secret).sign(bytes.fromhex(challenge)).signature.hex()
+    signature = org_recovery_signing_key(secret).sign(auth_challenge_message(bytes.fromhex(challenge))).signature.hex()
     try:
         return client._request("POST", "/api/org-recovery/keypair", {
             "challenge": challenge, "signature": signature,
