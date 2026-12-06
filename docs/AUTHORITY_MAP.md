@@ -356,6 +356,7 @@ Keyed `module:function` under `sezam.vault`.
 | `snapshots:stage_file` | stages a backup file for restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:restore_backup` |
 | `snapshots:stage_snapshot` | stages a snapshot for restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
 | `snapshots:take_snapshot` | a snapshot of the vault file | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
+| `snapshots:unsent_copies` | — | — | — | run by `sezam.cli:status` |
 | `snapshots:vault_salt` | — | — | — | run by `sezam.cli:snapshot_list` |
 | `sync_common:pull_warnings` | — | — | — | test_sync_conflicts_review_m1.py |
 | `sync_common:server_error` | — | — | — | test_review6_server_error_codes.py |

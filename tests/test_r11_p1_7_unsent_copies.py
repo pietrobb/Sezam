@@ -32,7 +32,7 @@ def _unsent_copy(vault) -> object:
     return path
 
 
-def test_a_password_change_drops_the_unsent_copy_and_a_left_restore_dir(tmp_path):
+def test_a_password_change_leaves_no_old_password_copy_and_no_restore_dir(tmp_path):
     path = tmp_path / "v"
     vault = _make_vault(path)
     copy = _unsent_copy(vault)
@@ -41,9 +41,12 @@ def test_a_password_change_drops_the_unsent_copy_and_a_left_restore_dir(tmp_path
     vault.lock()
     reopened = Vault(path)
     reopened.unlock(NEW)
+    salt = reopened.db.get_meta("argon2_salt")
     reopened.lock()
 
-    assert not copy.exists()
+    # R12-N6: the unsent copy is sealed again under NEW, not deleted.
+    assert copy.exists()
+    assert not snapshots_of_other_passwords(path, salt)
     assert not left.exists()
 
 

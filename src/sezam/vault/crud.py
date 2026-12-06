@@ -56,6 +56,7 @@ from .snapshots import (
     SnapshotError,
     drop_snapshot_of_other_password,
     drop_snapshots_of_other_passwords,
+    reseal_unsent_copies,
     take_snapshot,
 )
 from .sync_common import (
@@ -2399,6 +2400,7 @@ class Vault:
             self.dek_mgr._kek_dek_id = old_kek_dek_id
             new_kek[:] = b"\x00" * len(new_kek)
             raise
+        self._reseal_unsent_copies(old_kek)
         old_kek[:] = b"\x00" * len(old_kek)
         if connect_snapshot is None:
             # Review 8595ec1: the snapshots of the old password go below; one
@@ -2408,6 +2410,21 @@ class Vault:
             except SnapshotError as exc:  # the takeover is done; never undo it here
                 logger.warning("No snapshot under the adopted password: %s", exc)
         self._drop_old_password_snapshots(None, keep=connect_snapshot)
+
+    def _reseal_unsent_copies(self, old_kek: bytearray) -> None:
+        """The copies of the work a full resync set aside open with the
+        vault's KEK now (R12-N6); a failure never undoes the change."""
+        meta = {
+            key: self._db.get_meta(key)
+            for key in ("argon2_salt", "argon2_params", "org_recovery_wrapped_kek", "org_recovery_stale")
+        }
+        try:
+            left = reseal_unsent_copies(self._db.path.parent, old_kek, self.dek_mgr._kek, meta)
+        except Exception as exc:
+            logger.warning("The copies of unsent work were not sealed again: %s", exc)
+            return
+        for name in left:
+            logger.warning("%s opens with an earlier password; it is kept ('sezam status')", name)
 
     def _drop_old_password_snapshots(
         self, spare: Optional[Path], keep: Optional[Path] = None
@@ -2422,7 +2439,7 @@ class Vault:
         kept = spare or keep
         try:
             drop_snapshots_of_other_passwords(
-                vault_dir, self._db.get_meta("argon2_salt"), kept.name if kept else None
+                vault_dir, self._db.get_meta("argon2_salt"), kept.name if kept else None, unsent=False
             )
             if spare is not None:
                 self._db.set_meta(KEY_CHANGE_SNAPSHOT_META, spare.name)
@@ -2778,6 +2795,7 @@ class Vault:
                 new_keypair.zeroize()
             raise
 
+        self._reseal_unsent_copies(old_kek)
         active_kek[:] = b"\x00" * len(active_kek)
         old_kek[:] = b"\x00" * len(old_kek)
         current_proof[:] = b"\x00" * len(current_proof)
