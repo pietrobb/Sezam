@@ -78,6 +78,37 @@ void main() {
           expect(await sync.getDirtyObjectCount(), 0);
         }
 
+        // Review 12 of d70aba5: one push answered 409 history_changed (as
+        // unsigned) set the flag, which spares the gate its second question;
+        // one more lying pull reply then asked for the full resync. The pull
+        // decides now: nothing is set, and the item goes out next time.
+        await add('after a 409');
+        net
+          ..refusePath = '/api/sync'
+          ..refuseMethod = 'POST'
+          ..refuseStatus = 409
+          ..refuseBody =
+              '{"detail":"history changed (test)","code":"history_changed"}';
+        await expectLater(sync.sync(), throwsA(isA<SyncException>()));
+        expect(net.refusePath, isNull, reason: 'the 409 was served');
+        expect(
+          await DatabaseService().getSetting(serverRollbackSetting),
+          isNull,
+        );
+        net.patchGet = (path: '/api/sync', fields: {'head_commit_seq': 0});
+        final after409 = await sync.sync();
+        expect(net.patchGet, isNull, reason: 'the lie was served');
+        expect(after409.push.errors, isEmpty);
+        expect(
+          await DatabaseService().getSetting(serverRollbackSetting),
+          isNull,
+        );
+        expect(await sync.getDirtyObjectCount(), 0);
+        net
+          ..refuseMethod = null
+          ..refuseStatus = 401
+          ..refuseBody = '{"detail":"refused (test)"}';
+
         // As a push reply alone sets it: the pull that matches clears it and
         // the push goes out.
         await DatabaseService().setSetting(serverRollbackSetting, '1');

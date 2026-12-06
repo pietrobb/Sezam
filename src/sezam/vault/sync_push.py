@@ -748,15 +748,27 @@ class PushMixin:
                 raise _AuditLostByRestore() from exc
             if server_error(exc, 409, HISTORY_CHANGED):
                 # Stateful test SM7: the server lost a commit this device saw
-                # (its own push included). Nothing was applied; the next pull
-                # asks for the full resync that keeps and resends what was lost.
-                message = (
+                # (its own push included). Nothing was applied.
+                # Review 12 of d70aba5: this one unsigned answer set the flag,
+                # which spares the pull's gate its second question. The pull
+                # decides now (R11-P0-4): only a server that went back sets it.
+                try:
+                    pulled = self.pull()
+                except RuntimeError as e:
+                    if self._db.get_meta(SERVER_ROLLBACK_META) is None:
+                        raise
+                    pulled = {"rollback_warning": str(e)}
+                if self._db.get_meta(SERVER_ROLLBACK_META) is None:
+                    raise RuntimeError(
+                        "The server refused the push as built on a commit it no longer "
+                        "holds, but its pull still shows that commit; nothing was sent. "
+                        "Sync again."
+                    ) from exc
+                message = pulled.get("rollback_warning") or (
                     f"Sync rollback detected: the server no longer holds commit_seq "
                     f"{anchor_seq} as this device saw it (restored from a backup). "
                     f"{FULL_RESYNC_HINT}"
                 )
-                logger.error(message)
-                self._db.set_meta(SERVER_ROLLBACK_META, str(anchor_seq))
                 return {"accepted": [], "conflicts": [], "rollback_warning": message}
             if server_error(exc, 409, STALE_KEY_EPOCH):
                 raise KeyEpochStale() from exc
