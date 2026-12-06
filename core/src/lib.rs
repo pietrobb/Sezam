@@ -49,7 +49,19 @@ pub mod teamlog;
 pub mod trust;
 pub mod vouchers;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// An input the caller must name, `null` included (review 12 of d70aba5: a
+/// left-out `account`, `refused` or `ever_admin` read as "nothing against
+/// it" and the decision allowed what it should have refused). Without
+/// `deserialize_with` serde reads a missing `Option` as None.
+pub fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d)
+}
 
 /// The rules' version. A client names the one it was written for and refuses
 /// another (review 782dde8: the rules changed under an unchanged 0.1.0, so a

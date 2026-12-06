@@ -30,9 +30,9 @@ pub struct BeforeMember {
 #[serde(deny_unknown_fields)]
 pub struct Account {
     pub active: bool,
-    #[serde(default)]
+    #[serde(deserialize_with = "crate::present")]
     pub signing_pk: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "crate::present")]
     pub encryption_pk: Option<String>,
 }
 
@@ -182,43 +182,52 @@ pub type NodeRow = (String, Option<String>);
 
 /// The account whose personal tree holds `node_id` (the node included):
 /// the owner of its top-level folder when that account is not and never
-/// was the admin (personal_tree.py tree_owner, TL7). A missing folder, a
-/// cycle or more than MAX_DEPTH folders: none.
+/// was the admin (personal_tree.py tree_owner, TL7). A missing folder (a
+/// null row), a cycle or more than MAX_DEPTH folders: none. A folder the
+/// caller did not read, or a top-level owner it did not ask about: an error
+/// (review 12 of d70aba5: read as "the admin's", no personal root).
 pub fn tree_owner(
     node_id: Option<&str>,
     nodes: &BTreeMap<String, Option<NodeRow>>,
     ever_admin: &BTreeMap<String, bool>,
-) -> Option<String> {
-    let mut current = node_id?.to_string();
+) -> Result<Option<String>, String> {
+    let Some(mut current) = node_id.map(str::to_string) else {
+        return Ok(None);
+    };
     let mut seen = BTreeSet::new();
     for _ in 0..MAX_DEPTH {
         if !seen.insert(current.clone()) {
-            return None;
+            return Ok(None);
         }
-        let (owner, parent) = nodes.get(&current)?.as_ref()?;
+        let row = nodes.get(&current).ok_or_else(|| format!("folder {current} not read"))?;
+        let Some((owner, parent)) = row else {
+            return Ok(None);
+        };
         match parent {
             None => {
-                // An owner nobody asked about counts as an admin: no personal root.
-                let admin = ever_admin.get(owner).copied().unwrap_or(true);
-                return (!admin).then(|| owner.clone());
+                let admin = ever_admin
+                    .get(owner)
+                    .ok_or_else(|| format!("whether {owner} was the admin was not asked"))?;
+                return Ok((!admin).then(|| owner.clone()));
             }
             Some(p) => current = p.clone(),
         }
     }
-    None
+    Ok(None)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RestoredKeysIn {
     member_id: String,
-    #[serde(default)]
+    #[serde(deserialize_with = "crate::present")]
     before: Option<BeforeMember>,
     /// The upload's parsed record bodies, in order.
     bodies: Vec<Map<String, Value>>,
     /// Per record: signed by an admin of the log before it.
     step_admin: Vec<bool>,
-    #[serde(default)]
+    /// null: no such account; left out: no answer (review 12).
+    #[serde(deserialize_with = "crate::present")]
     account: Option<Account>,
     current_keys: Keys,
     current_active: bool,
@@ -252,12 +261,11 @@ struct UploaderIn {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TreeOwnerIn {
-    #[serde(default)]
+    #[serde(deserialize_with = "crate::present")]
     node_id: Option<String>,
     /// Each folder read: its row, or None (no live folder).
     nodes: BTreeMap<String, Option<NodeRow>>,
     /// Whether each top-level owner read is or ever was the admin.
-    #[serde(default)]
     ever_admin: BTreeMap<String, bool>,
 }
 
@@ -300,7 +308,7 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                 i.node_id.as_deref(),
                 &i.nodes,
                 &i.ever_admin
-            )))
+            )?))
         })(),
         _ => return None,
     })
