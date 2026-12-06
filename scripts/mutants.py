@@ -524,7 +524,7 @@ MUTANTS = (
         "RG8", "revert", "src/sezam/vault/sync_pull.py",
         '                if not server_error(e, 410) or since == 0 or gate({}, False, gone=True) != "from_zero":\n',
         "                if True:\n",
-        ("tests/test_r11_rollback_one_reply.py",
+        ("tests/test_r11_rollback_one_reply.py", "tests/test_r12_410_pull_learns_the_server.py",
          "tests/test_sync_state_machine.py::test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant"),
         "R11-P0-4: a 410 from tombstone GC sets the unsent work aside",
     ),
