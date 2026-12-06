@@ -768,6 +768,13 @@ MUTANTS = (
         "R12-N9: a failed rollback's error replaces the cancellation, shutdown waits for SIGKILL",
     ),
     Mutant(
+        "R12q", "revert", "src/sezam/mcp/approval.py",
+        "    return (\"user\", peer) if peer is not None else _OWNER\n",
+        "    return (\"user\", peer) if peer is not None else (\"connection\", _connection.get())\n",
+        ("tests/test_r12_approval_cap_l1_global.py",),
+        "R12: the owner's own agents get MAX_WAITING_PER_USER questions per connection",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",
