@@ -773,7 +773,6 @@ async def _sync_push(
             authority_cache: dict = {}
             written_node = None
             removed_here = {obj.id for obj in objects if obj.is_deleted}
-            live_before = await _live_envelopes(cur, objects) if team_state is not None else frozenset()
             cleared_folders: set[str] = set()
             cleared_moves: set[str] = set()
             for obj in objects:
@@ -928,41 +927,24 @@ async def _sync_push(
                             ))
                             continue
                     if not obj.is_deleted and (existing is None or existing[0] < obj.version):
-                        if team_state is not None:
-                            regrant = False
-                            if (obj.parent_ref not in team_state.dek_index
-                                    and obj.target_user_id != user_id):
-                                # Review c78fd19 R13-10: a key outside the log
-                                # goes to another account only as a re-seal of
-                                # this sender's own earlier grant (identity
-                                # rotation sends it with a new id, the old
-                                # one's tombstone in the same batch).
-                                # Review e443cbc R15 (goal #438 item 5): the
-                                # earlier grant must still stand when the batch
-                                # comes; a grant withdrawn before (its member's
-                                # access taken away) let the sender give the key
-                                # again without an access.set.
-                                await cur.execute(
-                                    "SELECT id, is_deleted FROM vault_objects "
-                                    "WHERE object_type = 'envelope' "
-                                    "AND parent_ref = %s AND target_user_id = %s "
-                                    "AND access_level = %s AND owner_id = %s",
-                                    (obj.parent_ref, obj.target_user_id, obj.access_level,
-                                     user_id),
-                                )
-                                regrant = any(
-                                    not row[1] or row[0] in live_before
-                                    for row in await cur.fetchall()
-                                )
+                        # Review 12 of d70aba5, part 3: another account gets a
+                        # key only by the log's access.set; without a log the
+                        # organisation is one account (S6). The re-seal of a
+                        # grant from before the log is gone with that past.
+                        if team_state is None and obj.target_user_id != user_id:
+                            refusal = team_log.ANOTHER_ACCOUNT_NEEDS_ACCESS_SET
+                        elif team_state is not None:
                             refusal = team_log.envelope_refusal(
                                 team_state, user_id, obj.target_user_id, obj.parent_ref,
-                                envelope_acl_node, obj.access_level, regrant=regrant,
+                                envelope_acl_node, obj.access_level,
                             )
-                            if refusal:
-                                conflicts.append(PushObjectResult(
-                                    id=obj.id, error=refusal, code=TEAM_LOG_ENVELOPE,
-                                ))
-                                continue
+                        else:
+                            refusal = None
+                        if refusal:
+                            conflicts.append(PushObjectResult(
+                                id=obj.id, error=refusal, code=TEAM_LOG_ENVELOPE,
+                            ))
+                            continue
                 elif obj.access_level is not None:
                     conflicts.append(PushObjectResult(
                         id=obj.id, error="access_level is only valid for envelopes"
@@ -1183,23 +1165,6 @@ async def _sync_push(
                         conflicts.append(PushObjectResult(id=obj.id, error="conflict"))
                         continue
 
-                    # Envelope ACL metadata is server-visible by design (spec 4.2);
-                    # a team folder's write_acl comes from the team log instead.
-                    if stored_type == "envelope" and not team_log.is_team_key(
-                        team_state, obj.parent_ref, envelope_acl_node
-                    ):
-                        if obj.is_deleted:
-                            await cur.execute(
-                                "DELETE FROM write_acl WHERE user_id = %s AND node_id = %s",
-                                (obj.target_user_id, envelope_acl_node),
-                            )
-                        elif obj.access_level == "write":
-                            await cur.execute(
-                                "INSERT IGNORE INTO write_acl (user_id, node_id, granted_at) "
-                                "VALUES (%s, %s, %s)",
-                                (obj.target_user_id, envelope_acl_node, now_ms),
-                            )
-
                     accepted.append(PushObjectResult(id=obj.id, commit_seq=commit_seq))
 
                 elif existing[0] < obj.version and _builds_on(
@@ -1257,39 +1222,6 @@ async def _sync_push(
                             server_version=existing[0], server_payload_hash=existing[1],
                         ))
                         continue
-
-                    if stored_type == "envelope":
-                        old_parent, old_target, old_access = existing[5], existing[6], existing[7]
-                        await cur.execute(
-                            "SELECT parent_ref FROM vault_objects "
-                            "WHERE id = %s AND object_type = 'dek'",
-                            (old_parent,),
-                        )
-                        old_dek_row = await cur.fetchone()
-                        old_acl_node = old_dek_row[0] if old_dek_row else None
-                        if team_log.is_team_key(team_state, old_parent, old_acl_node):
-                            old_access = None  # the team log keeps that write_acl
-                        if old_access == "write" and old_acl_node and (
-                            obj.is_deleted
-                            or obj.access_level != "write"
-                            or obj.parent_ref != old_parent
-                            or obj.target_user_id != old_target
-                        ):
-                            await cur.execute(
-                                "DELETE FROM write_acl WHERE user_id = %s AND node_id = %s",
-                                (old_target, old_acl_node),
-                            )
-                        if (
-                            not obj.is_deleted and obj.access_level == "write"
-                            and not team_log.is_team_key(
-                                team_state, obj.parent_ref, envelope_acl_node
-                            )
-                        ):
-                            await cur.execute(
-                                "INSERT IGNORE INTO write_acl (user_id, node_id, granted_at) "
-                                "VALUES (%s, %s, %s)",
-                                (obj.target_user_id, envelope_acl_node, now_ms),
-                            )
 
                     accepted.append(PushObjectResult(id=obj.id, commit_seq=commit_seq))
 
@@ -1989,26 +1921,6 @@ async def _own_personal_object(cur, state, user_id: str, existing, obj_id: str) 
         (stored, user_id),
     )
     return bool(await cur.fetchone())
-
-
-async def _live_envelopes(cur, objects) -> frozenset[str]:
-    """The envelopes this push withdraws that were live before it.
-
-    A re-seal (identity rotation) withdraws the old envelope in the same
-    batch; the loop may have applied that tombstone before it reaches the new
-    one. Only an envelope live when the batch came vouches for it.
-    """
-    if not any(o.object_type == "envelope" and not o.is_deleted for o in objects):
-        return frozenset()
-    live = set()
-    for obj in objects:
-        if obj.object_type != "envelope" or not obj.is_deleted:
-            continue
-        await cur.execute("SELECT is_deleted FROM vault_objects WHERE id = %s", (obj.id,))
-        row = await cur.fetchone()
-        if row is not None and not row[0]:
-            live.add(obj.id)
-    return frozenset(live)
 
 
 async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectResult]:

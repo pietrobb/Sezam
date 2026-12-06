@@ -11,11 +11,13 @@ A member in the queue is now never sealed a new key, whatever the server says.
 
 from __future__ import annotations
 
-from sezam.models import new_ulid
 from sezam.vault import oplock, pending_states
-from tests.test_integration_client_server import server  # noqa: F401
+from tests.test_integration_client_server import (  # noqa: F401
+    _logged_member,
+    _share_with_logged_member,
+    server,
+)
 from tests.test_rekey_rebase_review8 import _folder_shared_with_member
-from tests.test_review7_rekey_seals_only_trusted_holders_h2 import _grant, _pin
 
 
 def test_a_rekey_does_not_seal_the_new_key_to_a_member_queued_for_removal(
@@ -23,11 +25,11 @@ def test_a_rekey_does_not_seal_the_new_key_to_a_member_queued_for_removal(
 ):
     url, db = server
     laptop, phone, folder, _entry, old_dek, member_id = _folder_shared_with_member(url, tmp_path, db)
-    own = laptop.db.get_meta("user_id")
-    carol, dave = new_ulid(), new_ulid()
+    # Review 12 of d70aba5 (part 3): both are members the log grants the folder.
+    carol = _logged_member(url, tmp_path, laptop, "carol")
+    dave = _logged_member(url, tmp_path, laptop, "dave")
     for user_id in (carol, dave):
-        _pin(laptop, user_id)
-        _grant(laptop, old_dek, user_id, own)
+        _share_with_logged_member(url, laptop, user_id, folder)
     with oplock.exclusive(laptop.db.path):  # INV-6
         pending_states.set_revocation_queue(laptop.db, [carol])
 

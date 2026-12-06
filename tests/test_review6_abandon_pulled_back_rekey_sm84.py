@@ -12,15 +12,16 @@ as sent: the member stays removed.
 
 from __future__ import annotations
 
-import os
-
 from sezam.vault import pending_states
-from sezam.models import new_ulid
 from sezam.vault.rekey_abandon import abandon_pending_rekey
-from tests.test_integration_client_server import _client, _server_member, server  # noqa: F401
+from tests.test_integration_client_server import (  # noqa: F401
+    _client,
+    _logged_member,
+    _share_with_logged_member,
+    server,
+)
 from tests.test_rekey_rebase_review8 import _assert_member_cut_off, _folder_shared_with_member
 from tests.test_sync_state_machine import _fail_once
-from sezam.vault import outbox
 
 
 def test_dropping_a_rekey_a_pull_brought_back_closes_it_as_sent(server, tmp_path):  # noqa: F811
@@ -46,13 +47,10 @@ def test_dropping_a_rekey_a_pull_brought_back_closes_it_as_sent(server, tmp_path
     phone_client = _client(phone, url)
     phone_client.pull()
     assert phone.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"] == new_dek
-    phone.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (new_ulid(), new_dek, _server_member(db), phone.db.get_meta("user_id"), os.urandom(72)),
-    )
-    outbox.queue_write(phone.db, folder)
+    # Review 12 of d70aba5 (part 3): a grant goes with its access.set.
+    other = _logged_member(url, tmp_path, laptop, "other")
+    phone_client.pull()
+    _share_with_logged_member(url, phone, other, folder)
     assert phone_client.push()["conflicts"] == []
 
     client.pull()

@@ -15,7 +15,7 @@ import pytest
 def allow_members_without_log(monkeypatch) -> None:
     """The older server also took its cache's admin as the admin next to other
     accounts (S6.3 today: only the lone account's, authority.lone_account)."""
-    from server.app import authority
+    from server.app import authority, team_log
     from server.app.routers import users
     from sezam.vault.sync_client import SyncClient
 
@@ -26,6 +26,9 @@ def allow_members_without_log(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(authority, "lone_account", older_admin)
+    # It also took another account's envelope without a log (review 12 of
+    # d70aba5, part 3: today's server refuses it), the shares founding adopts.
+    monkeypatch.setattr(team_log, "ANOTHER_ACCOUNT_NEEDS_ACCESS_SET", None)
 
     def older_client_invitation(self):
         if not self._token:

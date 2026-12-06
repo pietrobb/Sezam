@@ -11,14 +11,12 @@ way the member never got the folder and nothing showed it as pending.
 
 from __future__ import annotations
 
-from nacl.public import PrivateKey
-
 from sezam import cli
-from sezam.vault import sync_push
+from sezam.vault import outbox, sync_push
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
-    _server_member,
+    _logged_member,
     _vault,
     server,
 )
@@ -31,8 +29,26 @@ def _server_ids(db, object_type: str) -> set[str]:
     }
 
 
-def _member_pk() -> bytes:
-    return bytes(PrivateKey.generate().public_key)
+def _member(url, tmp_path, laptop) -> tuple[str, bytes]:
+    """A member the log names (review 12 of d70aba5, part 3: the server takes
+    another account's envelope only by the log's access.set)."""
+    member_id = _logged_member(url, tmp_path, laptop)
+    return member_id, _client(laptop, url).verified_encryption_pk(member_id)
+
+
+def _grant(laptop, folder: str, member: tuple[str, bytes]) -> str:
+    """A team grant as grant_member makes it, left for the push: the envelope
+    with its folder.key and access.set waiting in the outbox."""
+    member_id, encryption_pk = member
+    envelope_id = laptop.grant_folder_access(folder, member_id, encryption_pk)
+    dek_id = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
+    records = [
+        ["folder.key", {"folder": folder, "dek_id": dek_id, "prev_dek_id": None}],
+        ["access.set", {"folder": folder, "user_id": member_id, "level": "read"}],
+    ]
+    with laptop.db.transaction():
+        outbox.put(laptop.db, outbox.TEAM_GRANT, records, envelope_id)
+    return envelope_id
 
 
 def _connected_laptop(url, tmp_path):
@@ -46,7 +62,7 @@ def test_a_grant_is_sent_after_the_chunk_with_it_failed(server, tmp_path, monkey
     laptop = _connected_laptop(url, tmp_path)
     folder = laptop.create_node("Ops")
     laptop.create_entry(folder, "vpn", [{"key": "password", "value": "v1"}])
-    envelope_id = laptop.grant_folder_access(folder, _server_member(db), _member_pk())
+    envelope_id = _grant(laptop, folder, _member(url, tmp_path, laptop))
 
     # Folder and entry go in the first chunk, the folder's DEK and the
     # envelope in the second, which fails.
@@ -83,13 +99,14 @@ def test_a_grant_made_while_its_folder_is_being_sent_is_sent(server, tmp_path, m
     url, db = server
     laptop = _connected_laptop(url, tmp_path)
     folder = laptop.create_node("Ops")
+    member = _member(url, tmp_path, laptop)
     client = _client(laptop, url)
     real_request = client._request
     granted = []
 
     def grant_during_post(method, path, *args, **kwargs):
         if method == "POST" and path == "/api/sync" and not granted:
-            granted.append(laptop.grant_folder_access(folder, _server_member(db), _member_pk()))
+            granted.append(_grant(laptop, folder, member))
         return real_request(method, path, *args, **kwargs)
 
     monkeypatch.setattr(client, "_request", grant_during_post)
@@ -105,7 +122,7 @@ def test_envelopes_from_the_server_are_not_sent_back(server, tmp_path):
     url, db = server
     laptop = _connected_laptop(url, tmp_path)
     folder = laptop.create_node("Ops")
-    envelope_id = laptop.grant_folder_access(folder, _server_member(db), _member_pk())
+    envelope_id = _grant(laptop, folder, _member(url, tmp_path, laptop))
     assert _client(laptop, url).push()["conflicts"] == []
     assert envelope_id in _server_ids(db, "envelope")
 

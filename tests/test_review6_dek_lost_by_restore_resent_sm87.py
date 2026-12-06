@@ -15,9 +15,13 @@ from __future__ import annotations
 import copy
 
 from sezam.vault import trash
-from tests.test_integration_client_server import _client, server  # noqa: F401
+from tests.test_integration_client_server import (  # noqa: F401
+    _client,
+    _logged_member,
+    _share_with_logged_member,
+    server,
+)
 from tests.test_rekey_rebase_review8 import _folder_shared_with_member
-from tests.test_review6_abandon_rekey_keeps_grants import _pinned_member
 from tests.test_rollback_commit_token_sm7 import _restore
 
 
@@ -25,8 +29,9 @@ def test_push_past_a_restore_sends_the_lost_dek_again(server, tmp_path):  # noqa
     url, db = server
     laptop, phone, folder, entry, old_dek, member_id = _folder_shared_with_member(url, tmp_path, db)
     client = _client(laptop, url)
-    second, keys = _pinned_member(db, laptop)
-    laptop.grant_folder_access(folder, second, keys.encryption_pk, "read")
+    # Review 12 of d70aba5 (part 3): a member the log names, granted through it.
+    second = _logged_member(url, tmp_path, laptop, "second")
+    _share_with_logged_member(url, laptop, second, folder)
     assert client.push()["conflicts"] == []
     backup = copy.deepcopy(db._storage)
 

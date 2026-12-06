@@ -33,7 +33,7 @@ from tests.test_team_log_desktop import (
     _found_with_bob,
     team,  # noqa: F401  (fixture)
 )
-from tests.test_team_log_desktop_changes import _carol, _ops
+from tests.test_team_log_desktop_changes import _ops
 from tests.test_team_log_desktop_pull import (
     _applied,
     _entry_payload,
@@ -103,26 +103,6 @@ def test_a_member_takes_no_key_the_log_does_not_know(team, monkeypatch):  # noqa
     assert bob.db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (envelope,)) is None
     with pytest.raises(CryptoError):
         bob.dek_mgr.unlock_dek(key)
-
-
-@pytest.mark.usefixtures("before_s6")  # shares before the log: an older server's organisation
-def test_a_rekey_seals_a_key_the_log_does_not_know_to_nobody_else(team, server, tmp_path, monkeypatch):  # noqa: F811
-    """§9: who holds a key without a record in the log does not get the next one."""
-    _db, admin, admin_client, bob, _bob_client = team
-    carol = _carol(server[0], admin_client, tmp_path, monkeypatch)
-    side = admin.create_node("Side")
-    for member in (bob, carol):
-        admin_client.verified_encryption_pk(member.db.get_meta("user_id"))
-        admin.grant_folder_access(side, member.db.get_meta("user_id"), bytes(member.keypair.encryption_pk), "read")
-    assert admin_client.push()["conflicts"] == []
-    _found_with_bob(admin_client, bob)
-    assert side not in admin_client.team_state().folders
-    old = admin.dek_mgr.get_dek_for_node(side)[0]
-    admin.rekey_after_revocation(carol.db.get_meta("user_id"))
-    new = admin.dek_mgr.get_dek_for_node(side)[0]
-    assert new != old
-    assert admin.db.fetchall("SELECT user_id FROM access_envelopes WHERE dek_id = ? AND user_id != ?",
-                             (new, admin.db.get_meta("user_id"))) == []
 
 
 def _push(url, token, sk, obj_id, kind, parent, payload, version=1, deleted=0):

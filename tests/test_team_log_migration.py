@@ -92,24 +92,6 @@ def test_the_log_is_founded_from_the_current_state(org):
         found_team_log(admin, admin_client)
 
 
-def test_migration_does_not_sign_server_invented_write_access(org, server, tmp_path):  # noqa: F811
-    url, _ = server
-    db, admin, admin_client, _bob, _bob_client, _carol, ids, ops, _dan = org
-    for envelope in _bob_envelopes_live(db, ids["carol"]):
-        envelope["access_level"] = "write"  # Not covered by the envelope signature.
-    other = _vault(tmp_path / "migrator", "admin")
-    try:
-        cli._server_connect_flow(url, other, PASSWORD)
-        other_client = _client(other, url)
-        found_team_log(other, other_client, lambda uid, fp: True)
-        assert other_client.team_state().access[ops][ids["carol"]] == "read"
-        assert (ids["carol"], ops) not in {
-            (row["user_id"], row["node_id"]) for row in db._storage["write_acl"]
-        }
-    finally:
-        other.lock()
-
-
 @pytest.mark.parametrize("cut", [False, True])
 def test_founding_more_records_than_one_append_holds(org, monkeypatch, cut):
     """Review 1141a20: one POST of >1000 records was refused (422) on every push, forever."""

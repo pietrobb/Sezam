@@ -17,6 +17,7 @@ from sezam.vault import revocation
 from sezam.vault.rekey_abandon import abandon_pending_rekey
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _client,
+    _logged_member,
     _server_member,
     server,
 )
@@ -35,6 +36,24 @@ def _pinned_member(db, laptop):
     return carol_id, carol
 
 
+def _grant_with_its_record(laptop, folder, member_id, member) -> str:
+    """A team grant made while the re-key waits: the envelope and its access.set."""
+    from sezam.vault import outbox
+    from sezam.vault.sync_common import confirm_member_keys
+
+    known = laptop.db.fetchone("SELECT fingerprint FROM known_keys WHERE user_id = ?", (member_id,))
+    confirm_member_keys(laptop.db, {member_id: known["fingerprint"]})
+    laptop.grant_folder_access(folder, member_id, member.encryption_pk, "write")
+    dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
+    grant = laptop.db.fetchone(
+        "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (dek, member_id)
+    )["id"]
+    records = [["access.set", {"folder": folder, "user_id": member_id, "level": "write"}]]
+    with laptop.db.transaction():
+        outbox.put(laptop.db, outbox.TEAM_GRANT, records, grant)
+    return grant
+
+
 def _opens_for(laptop, carol, envelope) -> bytes:
     return bytes(open_envelope(
         bytes(envelope["encrypted_dek"]), bytes(carol.encryption_sk), laptop.keypair.encryption_pk,
@@ -44,10 +63,14 @@ def _opens_for(laptop, carol, envelope) -> bytes:
 def test_a_grant_made_while_the_rekey_waited_survives_abandon(server, tmp_path):  # noqa: F811
     url, db = server
     laptop, phone, folder, _entry, old_dek, bob = _folder_shared_with_member(url, tmp_path, db)
-    carol_id, carol = _pinned_member(db, laptop)
+    # Review 12 of d70aba5 (part 3): Carol is a member the log names, and her
+    # grant waits with its access.set (a bare envelope goes to no server).
+    carol_id, carol_vault = _logged_member(url, tmp_path, laptop, "carol", keep=True)
+    carol = carol_vault.keypair
+    _client(laptop, url).verified_encryption_pk(carol_id)  # pins her keys
 
     assert laptop.rekey_after_revocation(bob) == 1
-    laptop.grant_folder_access(folder, carol_id, carol.encryption_pk, "write")
+    _grant_with_its_record(laptop, folder, carol_id, carol)
 
     client = _client(laptop, url)
     abandon_pending_rekey(client)
@@ -78,6 +101,7 @@ def test_a_grant_made_while_the_rekey_waited_survives_abandon(server, tmp_path):
     assert _opens_for(laptop, carol, current) == bytes(laptop.dek_mgr.unlock_dek(new_dek))
     laptop.lock()
     phone.lock()
+    carol_vault.lock()
 
 
 def test_a_waiting_grant_keeps_its_log_records_through_abandon(server, tmp_path):  # noqa: F811

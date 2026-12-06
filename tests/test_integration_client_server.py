@@ -90,6 +90,40 @@ def _server_member(db, member_id: str | None = None) -> str:
     return member_id
 
 
+def _logged_member(url, tmp_path, admin: Vault, name: str = "member", keep: bool = False):
+    """A member the admin invited and approved through the team log.
+
+    Review 12 of d70aba5, part 3: the server gives another account a key only
+    by the log's access.set, so a share needs a member the log names (a row
+    written past the log, as _server_member, can no longer be granted).
+    Returns its id, with ``keep`` also its vault, unlocked."""
+    from sezam.vault.team_migration import add_member
+
+    admin_client = _client(admin, url)
+    invitation = admin_client.create_invitation()
+    member = _vault(tmp_path / name, name)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
+        cli._server_register_and_upload(
+            url, member, PASSWORD, is_bootstrap=False,
+            invitation_token=invitation["invitation_token"],
+            genesis_hash=invitation.get("genesis_hash"),
+        )
+    member_id = member.db.get_meta("user_id")
+    admin_client.approve_user(member_id)
+    add_member(admin, admin_client, member_id, lambda fp: True)  # 'sezam team-log add-member'
+    if keep:
+        return member_id, member  # unlocked; the caller locks it
+    member.lock()
+    return member_id
+
+
+def _share_with_logged_member(url, admin: Vault, member_id: str, folder: str, level: str = "read") -> str:
+    from sezam.vault.revocation import grant_member
+
+    return grant_member(admin, _client(admin, url), member_id, folder, level, confirm_fingerprint=lambda fp: True)
+
+
 def _vault(path, username: str) -> Vault:
     vault = Vault.create(path, PASSWORD, PARAMS)
     vault.db.set_meta("username", username)
