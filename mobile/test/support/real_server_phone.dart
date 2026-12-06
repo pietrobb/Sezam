@@ -46,6 +46,10 @@ class Net extends http.BaseClient {
   /// server (e.g. a resume that came before an earlier request landed).
   String? refusePath;
   int refuseStatus = 401;
+  String refuseBody = '{"detail":"refused (test)"}';
+
+  /// Only a request of this method is refused (null: any).
+  String? refuseMethod;
 
   /// Every request to these paths gets a 503 without reaching the server
   /// (a service down until the set is emptied).
@@ -58,10 +62,12 @@ class Net extends http.BaseClient {
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     paths.add(request.url.path);
     onSend?.call(request.url.path);
-    if (refusePath != null && request.url.path == refusePath) {
+    if (refusePath != null &&
+        request.url.path == refusePath &&
+        (refuseMethod == null || request.method == refuseMethod)) {
       refusePath = null;
       return http.StreamedResponse(
-        Stream.value(utf8.encode('{"detail":"refused (test)"}')),
+        Stream.value(utf8.encode(refuseBody)),
         refuseStatus,
       );
     }

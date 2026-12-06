@@ -1035,10 +1035,17 @@ class SyncService {
       }
       if (response.statusCode == 409 &&
           _errorCode(response) == 'history_changed') {
-        await _db.setSetting(serverRollbackSetting, '$checkSeq');
-        throw const FullResyncRequiredException(
-          'The server lost a commit this device saw (restored from a '
-          'backup?); a full resync is required before pushing',
+        // Review 12 of d70aba5: this one unsigned answer set the flag, which
+        // spares the pull's gate its second question. The pull decides now
+        // (R11-P0-4): a server that went back sets it and throws there.
+        await _pull(fullResync: false);
+        throw const SyncException(
+          operation: 'push',
+          statusCode: 409,
+          message:
+              'The server refused the push as built on a commit it no longer '
+              'holds, but its pull still shows that commit; nothing was sent. '
+              'Sync again.',
         );
       }
       _checkResponse(response, 'push');

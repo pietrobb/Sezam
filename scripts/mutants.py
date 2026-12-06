@@ -412,8 +412,8 @@ MUTANTS = (
     ),
     Mutant(
         "KX1", "revert", "mobile/lib/services/sync_service.dart",
-        "    ).writeAsBytes(encodeUnsentExport(objects, keys: wrapped), flush: true);\n",
-        "    ).writeAsBytes(encodeUnsentExport(objects), flush: true);\n",
+        "        keys: wrapped,\n        held: held.map(_exportedRow).toList(),\n",
+        "        held: held.map(_exportedRow).toList(),\n",
         ("tests/test_r11_phone_export_keys.py",),
         "R11-P0-3: the phone's export holds no key; after the next sync its items cannot be read",
     ),
@@ -644,6 +644,21 @@ MUTANTS = (
         "",
         ("tests/test_r12_n7_phone_resync_crash.py",),
         "R12-N7: no sync finishes the file a crash left mid full resync",
+    ),
+    Mutant(
+        "R409a", "revert", "src/sezam/vault/sync_push.py",
+        "                    pulled = self.pull()\n",
+        "                    self._db.set_meta(SERVER_ROLLBACK_META, str(anchor_seq))\n"
+        "                    pulled = {}\n",
+        ("tests/test_r12_one_409_no_rollback_flag.py",),
+        "R12 (desktop): one 409 history_changed marks the server as gone back",
+    ),
+    Mutant(
+        "R409b", "revert", "mobile/lib/services/sync_service.dart",
+        "        await _pull(fullResync: false);\n",
+        "        await _db.setSetting(serverRollbackSetting, '$checkSeq');\n",
+        ("tests/test_r11_phone_rollback_one_reply.py",),
+        "R12 (phone): one 409 history_changed marks the server as gone back",
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
