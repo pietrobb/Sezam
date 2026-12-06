@@ -216,6 +216,93 @@ pub fn tree_owner(
     Ok(None)
 }
 
+/// The folders a move check may pass (sync.py _MAX_MOVE_CHECK_DEPTH).
+pub const MAX_MOVE_CHECK_DEPTH: usize = 1024;
+
+/// Whether stored folder `node_id` is `ancestor_id` or lies below it
+/// (sync.py _is_below, R16-Z SM22, review 12 P2-6): a folder moved under
+/// it would close a parent cycle. A chain that loops without reaching it or
+/// ends (a missing folder, the top): no. A chain deeper than
+/// MAX_MOVE_CHECK_DEPTH: yes (the move is refused). A folder on the way the
+/// caller did not read: an error.
+pub fn is_below(
+    node_id: &str,
+    ancestor_id: &str,
+    nodes: &BTreeMap<String, Option<NodeRow>>,
+) -> Result<bool, String> {
+    let mut seen = BTreeSet::new();
+    let mut current = node_id.to_string();
+    loop {
+        if current == ancestor_id || seen.len() >= MAX_MOVE_CHECK_DEPTH {
+            return Ok(true);
+        }
+        if !seen.insert(current.clone()) {
+            return Ok(false);
+        }
+        let Some(row) = nodes.get(&current) else {
+            return Err(format!("folder {current} not read"));
+        };
+        match row {
+            Some((_, Some(parent))) => current = parent.clone(),
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// The objects a rotation's key vouchers leave out (sync.py
+/// _require_vouched, goal #443, review 12 P2-6): signed, by fields a
+/// signature can cover, and not named in `vouched`. Per object: its index
+/// and the message the retired key would have signed; the server verifies
+/// those signatures (the client's libsodium split) and refuses the rotation
+/// on the first one that holds.
+pub fn unvouched(
+    user_id: &str,
+    old_signing_pk: &[u8],
+    vouched: &BTreeSet<crate::vouchers::Entry>,
+    objects: &[Map<String, Value>],
+) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for (index, obj) in objects.iter().enumerate() {
+        let signed = obj
+            .get("signed")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("object {index}: signed is required"))?;
+        if !signed {
+            continue;
+        }
+        let obj = Value::Object(obj.clone());
+        let Ok(message) = crate::vouchers::signed_message(&obj) else {
+            continue; // no signature covers it, so none verifies
+        };
+        let entry = crate::vouchers::object_entry(&obj, user_id, old_signing_pk);
+        if entry.is_some_and(|e| vouched.contains(&e)) {
+            continue;
+        }
+        out.push(json!({ "index": index, "message": crate::teamlog::to_hex(&message) }));
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IsBelowIn {
+    node_id: String,
+    ancestor_id: String,
+    /// Each folder read on the way up: its row, or None (no live folder).
+    nodes: BTreeMap<String, Option<NodeRow>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnvouchedIn {
+    user_id: String,
+    old_signing_pk: String,
+    vouched: Value,
+    /// Each object the retired key may have signed: its signed fields and
+    /// `signed` (whether it carries a signature).
+    objects: Vec<Map<String, Value>>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RestoredKeysIn {
@@ -309,6 +396,18 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                 &i.nodes,
                 &i.ever_admin
             )?))
+        })(),
+        "server_is_below" => (|| {
+            let i: IsBelowIn = serde_json::from_str(input).map_err(bad)?;
+            Ok(json!(is_below(&i.node_id, &i.ancestor_id, &i.nodes)?))
+        })(),
+        "server_rotation_unvouched" => (|| {
+            let i: UnvouchedIn = serde_json::from_str(input).map_err(bad)?;
+            let pk = crate::teamlog::from_hex(&i.old_signing_pk)
+                .filter(|pk| pk.len() == 32)
+                .ok_or("old_signing_pk must be 32 bytes of hex")?;
+            let vouched = crate::vouchers::canonical_entries(&i.vouched)?.into_iter().collect();
+            Ok(json!(unvouched(&i.user_id, &pk, &vouched, &i.objects)?))
         })(),
         _ => return None,
     })
