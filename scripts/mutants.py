@@ -595,6 +595,27 @@ MUTANTS = (
         "R12 web: the import queues a copy not above the server's by the file's unsigned base_*",
     ),
     Mutant(
+        "N6a", "revert", "src/sezam/vault/snapshots.py",
+        "        if info.reason == UNSENT_COPY and not unsent:\n            continue\n",
+        "",
+        ("tests/test_r12_n6_password_change_keeps_unsent_copy.py",),
+        "R12-N6: a password change deletes the only copy of the work the server lost",
+    ),
+    Mutant(
+        "N6b", "revert", "src/sezam/vault/crud.py",
+        "        self._reseal_unsent_copies(old_kek)\n        active_kek[:]",
+        "        active_kek[:]",
+        ("tests/test_r12_n6_password_change_keeps_unsent_copy.py",),
+        "R12-N6: the copy of the unsent work stays under the old password",
+    ),
+    Mutant(
+        "N6c", "revert", "src/sezam/cli.py",
+        "        unsent = unsent_copies(vault.db.path.parent)\n",
+        "        unsent = []\n",
+        ("tests/test_r12_n6_password_change_keeps_unsent_copy.py",),
+        "R12-N6: 'sezam status' does not name the copy of the unsent work",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

@@ -123,6 +123,81 @@ def _delete_copy(info: SnapshotInfo) -> None:
         info.path.unlink()
 
 
+def unsent_copies(vault_dir: str | Path) -> list[SnapshotInfo]:
+    """The copies of the work a full resync set aside, oldest first."""
+    return sorted(
+        (info for info in _vault_copies(vault_dir) if info.reason == UNSENT_COPY),
+        key=lambda info: info.name,
+    )
+
+
+def reseal_unsent_copies(
+    vault_dir: str | Path, old_kek: bytes | bytearray, new_kek: bytes | bytearray, meta: dict
+) -> list[str]:
+    """After a password change: each copy a full resync saved opens with the new one.
+
+    R12-N6 (review 12 of d70aba5): R11-P1-7 made the change delete these
+    copies with the other old-password ones, though nothing else holds the
+    work the server lost. Each is sealed again instead: its keys go under
+    ``new_kek`` and ``meta`` (salt, KDF, org recovery of the live vault) is
+    written in, so the old password opens nothing in it. The copy is replaced
+    atomically; a crash leaves the old one whole. Returns the names of the
+    copies ``old_kek`` does not open (left as they are).
+    """
+    left = []
+    for info in unsent_copies(vault_dir):
+        try:
+            _reseal_copy(info.path, old_kek, new_kek, meta)
+        except Exception:
+            left.append(info.name)
+    return left
+
+
+def _reseal_copy(path: Path, old_kek, new_kek, meta: dict) -> None:
+    from ..crypto.aead import decrypt_keypair_wrap, encrypt_keypair_wrap
+    from ..models import ulid_to_bytes
+    from .dek import DEKManager
+
+    tmp = private_temp_path(path)
+    try:
+        shutil.copyfile(path, tmp)
+        db = VaultDB(tmp, hold_in_use=False)
+        db.open()
+        try:
+            user_object_id = ulid_to_bytes(db.get_meta("user_id"))
+            keypair = decrypt_keypair_wrap(
+                envelope_blob=bytes.fromhex(db.get_meta("encrypted_keypair")),
+                kek=bytes(old_kek), user_object_id=user_object_id,
+            )
+            manager = DEKManager(db, bytearray(old_kek))
+            try:
+                with db.transaction(immediate=True):
+                    manager.rewrap_all_deks(bytearray(new_kek), bump_version=False)
+                    sealed = encrypt_keypair_wrap(
+                        keypair_data=keypair, kek=bytes(new_kek),
+                        kek_dek_id=ulid_to_bytes(manager.kek_dek_id), user_object_id=user_object_id,
+                    )
+                    db.set_meta("encrypted_keypair", sealed.hex())
+                    for key, value in meta.items():
+                        if value is None:
+                            db.execute("DELETE FROM vault_meta WHERE key = ?", (key,))
+                        else:
+                            db.set_meta(key, value)
+            finally:
+                keypair[:] = b"\x00" * len(keypair)
+                manager.zeroize()
+            db.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            db.close()
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        publish(tmp, path)
+    except BaseException:
+        with suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 def drop_restored_unsent_copy(vault_dir: str | Path, source: str | Path) -> bool:
     """A copy a full resync saved goes once it is the vault (R11-P1-7)."""
     source = Path(source)
@@ -248,7 +323,7 @@ def snapshots_of_other_passwords(
 
 
 def drop_snapshots_of_other_passwords(
-    vault_dir: str | Path, current_salt: str, spare: str | None = None
+    vault_dir: str | Path, current_salt: str, spare: str | None = None, *, unsent: bool
 ) -> int:
     """Delete the snapshots a password other than the current one opens.
 
@@ -256,10 +331,14 @@ def drop_snapshots_of_other_passwords(
     snapshot taken before it opened with the old (perhaps leaked) password
     and its keys still decrypted today's data; up to 20 of them were kept.
     ``spare`` (the snapshot the change itself took) stays until the new
-    password has opened the vault once. Unreadable files stay.
+    password has opened the vault once. Unreadable files stay. A copy a full
+    resync saved goes only with ``unsent`` (asked by name, R12-N6): it may
+    be the only one of the work the server lost.
     """
     removed = 0
     for info in snapshots_of_other_passwords(vault_dir, current_salt, spare):
+        if info.reason == UNSENT_COPY and not unsent:
+            continue
         with suppress(OSError):
             _delete_copy(info)
             removed += 1

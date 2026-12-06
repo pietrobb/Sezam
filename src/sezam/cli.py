@@ -2050,7 +2050,7 @@ def snapshot_drop_old_passwords(yes: bool):
         if not sys.stdin.isatty():
             raise click.ClickException("Pass --yes to delete them without a TTY.")
         click.confirm(f"Delete these {len(doomed)} snapshot(s)?", abort=True)
-    removed = drop_snapshots_of_other_passwords(vault_path, salt)
+    removed = drop_snapshots_of_other_passwords(vault_path, salt, unsent=True)
     click.echo(f"Deleted {removed} snapshot(s).")
 
 
@@ -2856,7 +2856,7 @@ def abandon_rekey(yes: bool, queued: bool):
 def status():
     """List everything this vault keeps waiting for the server, with the way out."""
     from .vault.pending_states import pending_states
-    from .vault.snapshots import snapshots_of_other_passwords
+    from .vault.snapshots import snapshots_of_other_passwords, unsent_copies
 
     vault = _open_vault()
     _unlock_vault(vault)
@@ -2865,11 +2865,18 @@ def status():
         click.echo(f"Server: {server}" if server else "Server: not connected")
         states = pending_states(vault)
         old_snapshots = snapshots_of_other_passwords(vault.db.path.parent, vault.db.get_meta("argon2_salt"))
+        unsent = unsent_copies(vault.db.path.parent)
     finally:
         vault.lock()
+    old_names = {info.name for info in old_snapshots}
+    for copy in unsent:
+        # R12-N6: the work a full resync set aside, perhaps its only copy.
+        earlier = " (opens with an earlier master password)" if copy.name in old_names else ""
+        click.echo(f"- Work the server lost, set aside by a full resync: {copy.path}{earlier}")
+        click.echo(f"    resolve: sezam restore {copy.path}")
     if old_snapshots:
         click.echo(_OLD_PASSWORD_SNAPSHOTS.format(count=len(old_snapshots)))
-    if not states:
+    if not states and not unsent:
         click.echo("Nothing is waiting.")
         return
     for state in states:
