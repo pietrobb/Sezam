@@ -521,6 +521,7 @@ MUTANTS = (
         ("not_served_vectors",),
         "R12-N1: the core names an unsent write a list from 0 left out",
         py=("tests/test_not_served_vectors.py::test_each_case",),
+        web=("tests/test_not_served_vectors.py::test_the_page_module_gives_each_case",),
     ),
     # R12-N3: other content at the version held is a conflict, not "no loss".
     Mutant(
@@ -531,6 +532,7 @@ MUTANTS = (
         "R12-N3: a server copy at the version held or newer is no loss whatever it holds",
         py=("tests/test_lost_by_server_vectors.py::test_each_case",
             "tests/test_r12_n3_other_content_same_version.py"),
+        web=("tests/test_lost_by_server_vectors.py::test_the_page_gives_each_case",),
     ),
     Mutant(
         "N3b", "revert", "src/sezam/vault/sync_push.py",
@@ -660,7 +662,7 @@ MUTANTS = (
     ),
     Mutant(
         "KS4", "revert", "src/sezam/vault/ai_access.py",
-        "        if later != seen:\n",
+        "        if later is not None and later != seen:\n",
         "        if False:\n",
         ("tests/test_r11_ai_off_without_sqlite.py",),
         "R11-P0-5: 'ai on' removes an 'off' marked while it ran",
