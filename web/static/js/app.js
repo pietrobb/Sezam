@@ -911,10 +911,7 @@ function decryptEnvelope(envelopeBytes, objectId, version, dekMap, _sodium, expe
     return JSON.parse(new TextDecoder().decode(jsonBytes));
 }
 
-/**
- * Check if a base64-decoded payload is an encrypted envelope (starts with alg=1)
- * vs legacy plaintext JSON (starts with '{' = 0x7B or other printable ASCII).
- */
+/** Whether a base64-decoded payload is one envelope (alg, schema in its header). */
 function isEncryptedEnvelope(bytes) {
     return bytes.length >= 53 && bytes[0] === ENVELOPE_ALG && bytes[1] === SCHEMA_VERSION;
 }
@@ -3784,23 +3781,18 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     for (const obj of nodeObjs) {
         try {
             const payloadBytes = base64ToBytes(obj.payload);
-            if (isEncryptedEnvelope(payloadBytes)) {
-                // Extract DEK ID from envelope header (bytes 3..29)
-                const nodeDekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
-                // New format: encrypted envelope
-                const meta = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium,
-                    BLOB_KIND.NODE_META);
-                // A personal folder is this account's (signed by it, TL7) and
-                // sealed with a key of its own (its KEK opens it), never one an
-                // envelope gave: a teammate's node is no personal folder here.
-                const isPersonal = !!(meta && meta.personal) && verifiedSigner(obj) === state.userId &&
-                    kekDekIds.has(nodeDekId);
-                decryptedNodes.push({ ...meta, ...signedFields(obj), personal: isPersonal, dekId: nodeDekId });
-            } else {
-                // Legacy format: plaintext base64 JSON (transition support)
-                const payload = JSON.parse(atob(obj.payload));
-                decryptedNodes.push({ ...payload, ...signedFields(obj), personal: false, dekId: undefined });
-            }
+            // Review 12 of d70aba5 (part 3): only a sealed folder is read; a
+            // plaintext one is content no key sealed.
+            if (!isEncryptedEnvelope(payloadBytes)) throw new Error('Folder is not sealed');
+            const nodeDekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
+            const meta = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium,
+                BLOB_KIND.NODE_META);
+            // A personal folder is this account's (signed by it, TL7) and
+            // sealed with a key of its own (its KEK opens it), never one an
+            // envelope gave: a teammate's node is no personal folder here.
+            const isPersonal = !!(meta && meta.personal) && verifiedSigner(obj) === state.userId &&
+                kekDekIds.has(nodeDekId);
+            decryptedNodes.push({ ...meta, ...signedFields(obj), personal: isPersonal, dekId: nodeDekId });
         } catch (err) {
             console.warn('Failed to decrypt node', obj.id, err.message);
             // Node could not be decrypted — likely a personal folder of another user
@@ -3811,23 +3803,16 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     for (const obj of entryObjs) {
         try {
             const payloadBytes = base64ToBytes(obj.payload);
-            if (isEncryptedEnvelope(payloadBytes)) {
-                // Legacy single-envelope entry (pre-C6 web format): whole {name,tags,fields}
-                // in one ENTRY_DATA blob. Read it directly for backward compatibility.
-                const entryDekId = new TextDecoder().decode(payloadBytes.slice(3, 29)).replace(/\0/g, '');
-                const decrypted = decryptEnvelope(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium,
-                    BLOB_KIND.ENTRY_DATA);
-                decryptedEntries.push({ ...decrypted, ...signedFields(obj), dekId: entryDekId });
-            } else if (payloadBytes.length >= 4 + 53 && payloadBytes[4] === ENVELOPE_ALG && payloadBytes[5] === SCHEMA_VERSION) {
-                // Canonical two-envelope framing: u32be(meta_len) || meta_env || data_env
-                const entryDekId = new TextDecoder().decode(payloadBytes.slice(7, 33)).replace(/\0/g, '');
-                const decrypted = decryptEntryPayload(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium);
-                decryptedEntries.push({ ...decrypted, ...signedFields(obj), dekId: entryDekId });
-            } else {
-                // Legacy format: plaintext base64 JSON
-                const payload = JSON.parse(atob(obj.payload));
-                decryptedEntries.push({ ...payload, ...signedFields(obj), dekId: undefined });
+            // Only the two-envelope framing: u32be(meta_len) || meta_env ||
+            // data_env. Review 12 of d70aba5 (part 3): no plaintext item and
+            // no single ENTRY_DATA envelope (the web's format before C6).
+            if (!(payloadBytes.length >= 4 + 53 && payloadBytes[4] === ENVELOPE_ALG &&
+                    payloadBytes[5] === SCHEMA_VERSION)) {
+                throw new Error('Item is not in the two-envelope format');
             }
+            const entryDekId = new TextDecoder().decode(payloadBytes.slice(7, 33)).replace(/\0/g, '');
+            const decrypted = decryptEntryPayload(payloadBytes, obj.id, obj.version || 1, candidateDeks, _sodium);
+            decryptedEntries.push({ ...decrypted, ...signedFields(obj), dekId: entryDekId });
         } catch (err) {
             console.warn('Failed to decrypt entry', obj.id, err.message);
             decryptedEntries.push({
@@ -4420,11 +4405,9 @@ async function buildSignedSyncObject(_sodium, fields, payloadBytes) {
 
 function encryptedPayloadDekId(syncObj) {
     const payload = base64ToBytes(syncObj.payload || '');
-    let offset = -1;
-    if (payload.length >= 53 && payload[0] === ENVELOPE_ALG) offset = 0;
-    if (syncObj.object_type === 'entry' && payload.length >= 57 &&
-            payload[4] === ENVELOPE_ALG) offset = 4;
-    if (offset < 0) return null;
+    // An item: u32be(meta_len) || meta_env || data_env; anything else: one envelope.
+    const offset = syncObj.object_type === 'entry' ? 4 : 0;
+    if (payload.length < offset + 53 || payload[offset] !== ENVELOPE_ALG) return null;
     return new TextDecoder().decode(payload.slice(offset + 3, offset + 29)).replace(/\0/g, '');
 }
 
@@ -4559,10 +4542,8 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                         plaintext, BLOB_KIND.NODE_META, newDekId, syncObj.id, version, newDek, _sodium
                     );
                 } else {
-                    const plaintext = oldPayload[0] === ENVELOPE_ALG
-                        ? decryptEnvelope(oldPayload, syncObj.id, syncObj.version, state.deks, _sodium,
-                            BLOB_KIND.ENTRY_DATA)
-                        : decryptEntryPayload(oldPayload, syncObj.id, syncObj.version, state.deks, _sodium);
+                    const plaintext = decryptEntryPayload(oldPayload, syncObj.id, syncObj.version, state.deks,
+                        _sodium);
                     newPayload = encryptEntryPayload(
                         plaintext, newDekId, syncObj.id, version, newDek, _sodium
                     );

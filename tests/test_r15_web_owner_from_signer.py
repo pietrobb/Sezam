@@ -52,7 +52,7 @@ def test_every_decrypted_copy_carries_its_verified_signer():
     pull = _function("pullAndBuildTreeLocked")
     pushes = [line for line in pull.splitlines() if "decryptedNodes.push(" in line
               or "decryptedEntries.push(" in line]
-    assert len(pushes) == 7
+    assert len(pushes) == 4  # review 12 part 3: no plaintext/legacy reader pushes a copy
     tail = pull.split("decryptedEntries.push({\n", 1)[1].split("});", 1)[0]
     # R16-H2: the signed fields come from signedFields(obj), after the content.
     signed = pull.split("const signedFields = obj => ({", 1)[1].split("});", 1)[0]
