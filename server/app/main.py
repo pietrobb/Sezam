@@ -334,17 +334,6 @@ async def _db_watchdog(db: Database, exit_process=os._exit) -> None:
                 return
 
 
-async def _warm_team_log(db: Database) -> None:
-    """Replay the stored team log once at start (review c78fd19: the first
-    requests of a fresh worker each waited for the whole replay)."""
-    try:
-        async with db.acquire() as conn:
-            async with conn.cursor() as cur:
-                await team_log_state.load_state(cur)
-    except Exception as exc:  # a request replays it again and reports why
-        logger.warning("Team log not replayed at start: %s", exc)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup/shutdown: connect DB, load JWT key, start cleanup tasks."""
@@ -358,17 +347,21 @@ async def lifespan(app: FastAPI):
         async with conn.cursor() as cur:
             await cur.execute("SELECT 1 FROM users LIMIT 1")
             require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
+    # Replays the log once before serving (review c78fd19: the first requests
+    # of a fresh worker each waited for it) and makes write_acl its access.
+    async with db.transaction() as conn:
+        async with conn.cursor() as cur:
+            await team_log_state.rebuild_write_acl(cur)
     jwt_mgr.bind_database(db.instance_id)
     set_globals(config, db, jwt_mgr)
 
     # Start periodic cleanup background task
     cleanup_task = asyncio.create_task(_periodic_cleanup(db, config))
     watchdog_task = asyncio.create_task(_db_watchdog(db))
-    warm_task = asyncio.create_task(_warm_team_log(db))
 
     yield
 
-    for task in (cleanup_task, watchdog_task, warm_task):
+    for task in (cleanup_task, watchdog_task):
         task.cancel()
         try:
             await task
