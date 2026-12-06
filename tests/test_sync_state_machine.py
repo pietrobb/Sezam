@@ -3313,6 +3313,9 @@ class SyncMachine(RuleBasedStateMachine):
         assert not took, (
             f"{device} took {picked} v{forged['version']} {changed}, signed again by {user_id}'s retired key\n"
             + self._trace())
+        # R12-N7c (seed 7070707): the pull brought in what others sent; a
+        # later delete on this device builds on it, not over it.
+        self._observe(device)
 
     @rule(data=st.data())
     def zeroed_list_after_a_410_leaves_out_held_objects(self, data):
@@ -5378,6 +5381,32 @@ def test_sync_state_machine_leaked_key_signs_a_held_version_again(loopback_serve
         machine.zero_trust_in_a_held_version_a_leaked_key_signs_again(
             _Scripted(**{"leaked key": 0, "object": signed[0], "folder": folder, "device": "B"}), change, how)
         machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+def test_sync_state_machine_delete_after_a_pull_the_leaked_key_rule_made(loopback_server, monkeypatch):
+    """R12-N7c (review 12, SyncMachine seed 7070707 at CI's 300 examples): A
+    moves E3 into F2 and sends it; B pulls it in the leaked-key rule, then
+    deletes F1 (and F2, E3 with it). B saw the move: E3 goes to the trash with
+    A's content and place. The rule's pull did not tell the model what B saw,
+    so the settle called that delete A's move lost without a conflict."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        names = {name: obj for obj, held in machine.names.items() for name in held}
+        f1, f2, e3, e4 = names["F1"], names["F2"], names["E3"], names["E4"]
+        machine.rotate_identity(_Scripted(device="A"), None)
+        machine._settle(lambda _obj: "server")
+        machine.move_entry(_Scripted(device="A", entry=e3, target=f2))
+        machine.push(_Scripted(device="A"), None)
+        machine.zero_trust_in_a_held_version_a_leaked_key_signs_again(
+            _Scripted(**{"leaked key": 0, "object": e4, "device": "B"}), "deleted", "pull")
+        assert snapshot(machine.devices["B"].vault)[e3] == (True, "E3", f2), machine._trace()
+        machine.delete_folder(_Scripted(device="B", folder=f1))
+        machine._settle(lambda _obj: "server")
+        assert snapshot(machine.devices["A"].vault)[e3] == (False, "E3", f2), machine._trace()
     finally:
         machine.teardown()
 
