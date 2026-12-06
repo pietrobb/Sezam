@@ -21,6 +21,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import core_calls  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 REGISTER = ROOT / "docs" / "METRICS_RATCHET.json"
 
@@ -131,11 +134,18 @@ def main(argv=None) -> int:
             print(f"{hits:4} {name}")
         return 0
     register, now = load(), counts()
+    # Review 12 of d70aba5 (process): the clients keep asking the core.
+    texts = {name: (ROOT / name).read_text(encoding="utf-8", errors="replace")
+             for name in _files(core_calls.FILES)}
+    called = core_calls.calls(texts)
     if args.update:
         REGISTER.write_text(json.dumps(update(register, now), indent=2, ensure_ascii=False) + "\n",
                             encoding="utf-8", newline="\n")
         register = load()
-    found = problems(register, now)
+        core_calls.REGISTER.write_text(
+            json.dumps(core_calls.update(core_calls.load(), called), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8", newline="\n")
+    found = problems(register, now) + core_calls.problems(core_calls.load(), called, texts)
     for problem in found:
         print(f"metrics ratchet: {problem}", file=sys.stderr)
     for metric in METRICS:

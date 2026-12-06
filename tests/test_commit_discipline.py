@@ -217,6 +217,9 @@ def test_loosening_the_oracle_names_the_invariant_and_a_mutant(repo):
     _git(repo, "reset", "-q", "--soft", base)
     (repo / "scripts" / "mutants.py").write_text('MUTANTS = (Mutant(\n    "O99", "open", "src/x.py",),)\n')
     _git(repo, "add", "scripts")
+    # Review 12 of d70aba5 (recommendation 2): with its own attacking test.
+    (repo / "tests" / "test_waits.py").write_text("def test_waits():\n    assert False\n")
+    red += f"\nRed on {base[:9]}: python -m pytest -q tests/test_waits.py"
     assert _commit(repo, _message(red=note + "Mutant: O99\n" + red)).returncode == 0
     assert cd.check_range(base, _head(repo), repo, verify=False, timeout=120) == []
 

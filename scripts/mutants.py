@@ -824,6 +824,50 @@ MUTANTS = (
         ("tests/test_r12_one_current_schema.py",),
         "R12 part 3 (capability review 858): a column of an older type starts",
     ),
+    # Review 12 of d70aba5, process: three holes of commit discipline and
+    # recommendation 2.
+    Mutant(
+        "P12a", "revert", "scripts/commit_discipline.py",
+        "            if probes_only_names(done.stdout, _rule_before(commit, repo)):\n",
+        "            if False:\n",
+        ("tests/test_r12_commit_discipline_holes.py",),
+        "R12 process: a red failing only on hasattr counts as red",
+    ),
+    Mutant(
+        "P12b", "revert", "scripts/commit_discipline.py",
+        "    if ORACLE_HELPERS in before:\n",
+        "    if False:\n",
+        ("tests/test_r12_commit_discipline_holes.py",),
+        "R12 process: an assert removed from an oracle helper is no loosening",
+    ),
+    Mutant(
+        "P12c", "revert", "scripts/commit_discipline.py",
+        "    if changed := product_paths(paths):\n",
+        "    if changed := []:\n",
+        ("tests/test_r12_commit_discipline_holes.py",),
+        "R12 process: 'No fix:' may change product code",
+    ),
+    Mutant(
+        "P12d", "revert", "scripts/commit_discipline.py",
+        "        if not attacked:\n",
+        "        if False:\n",
+        ("tests/test_r12_commit_discipline_holes.py",),
+        "R12 process: a narrowed oracle needs no attacking test",
+    ),
+    Mutant(
+        "P12e", "revert", "scripts/core_calls.py",
+        "        if have < allowed:\n",
+        "        if False:\n",
+        ("tests/test_r12_core_rule_copies.py",),
+        "R12 process: a client's core call may go (a rule decided in the client)",
+    ),
+    Mutant(
+        "P12f", "revert", "scripts/core_calls.py",
+        "            if not asks:\n",
+        "            if False:\n",
+        ("tests/test_r12_core_rule_copies.py",),
+        "R12 process: a client function under a core rule's name may decide it",
+    ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",

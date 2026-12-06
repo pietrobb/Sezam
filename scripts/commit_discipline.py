@@ -9,7 +9,9 @@ Every commit after FLOOR carries in its message:
   or ``No fix: <reason>`` for a commit that fixes nothing (docs, tooling);
 * a commit that loosens the state machine oracle (removes or changes an
   assert, adds an escape or changes a condition):
-  ``Oracle narrowed: INV-<n> <what>`` and ``Mutant: <name>`` (range mode).
+  ``Oracle narrowed: INV-<n> <what>`` and ``Mutant: <name>`` (range mode),
+  and a red line on a test outside the oracle (its helpers count as oracle);
+* ``No fix:`` only without product code (src/, server/, web/, mobile/lib/, core/).
 
 Modes:
   msg FILE                      check one message (the commit-msg hook)
@@ -73,6 +75,26 @@ MISSING_NAME = re.compile(
     r"|NameError: name '[^']+' is not defined|ValueError: substring not found"
     r"|ReferenceError: \w+ is not defined")
 SUMMARY = re.compile(r"^(?:FAILED|ERROR) \S+(?: - (.*))?$", re.M)
+# Review 12 of d70aba5 (process): a red failing only on `assert hasattr(...)`
+# (or a getattr with a default, or an attribute an object lacks) also shows
+# a new name. The summary line says only 'assert False'; the traceback's E
+# lines say why. Held to it like RED_ON_PARENT (marker "name-probe").
+NAME_PROBE_MARK = "name-probe"
+FAILURE = re.compile(r"^_{3,} (.+?) _{3,}$", re.M)
+NAME_PROBE = re.compile(
+    r"^E\s+\+\s+where \S+ = (?:hasattr\(|getattr\([^\n]*, None\)$)"
+    r"|^E\s+AttributeError: '(?!NoneType')[^']+' object has no attribute", re.M)
+# Review 12 of d70aba5 (process): an assert removed from a module the state
+# machine imports (tests/<helper>.py) loosens the oracle too (marker
+# "oracle-helpers"); a narrowed oracle carries a red on a test outside it
+# (recommendation 2, marker "oracle-attack"); "No fix:" changes no product
+# code (marker "no-fix-product").
+ORACLE_HELPERS = "oracle-helpers"
+ORACLE_ATTACK = "oracle-attack"
+HELPER_IMPORT = re.compile(r"^from tests(?:\.(\w+))? import ([\w, ]+?)(?: as \w+)?\s*(?:#.*)?$", re.M)
+NO_FIX_PRODUCT = "no-fix-product"
+PRODUCT = ("src/", "server/", "web/", "mobile/lib/", "core/", "Dockerfile", "compose.yaml",
+           "pyproject.toml", "uv.lock")
 # Review 11 part 5.5: CI checked the pushed range only, so a commit breaking
 # the rule (749fe16) stayed on main once a later push passed. The whole
 # history after FLOOR is checked (mode history); main cannot be rewritten, so
@@ -189,6 +211,41 @@ def loosened(diff: str, exceptions: bool) -> list[str]:
     return out
 
 
+def oracle_helpers(source: str) -> set[str]:
+    """tests/<module>.py the state machine imports, other than test files."""
+    names = set()
+    for module, imported in HELPER_IMPORT.findall(source):
+        names |= {module} if module else {n.strip() for n in imported.split(",")}
+    return {f"tests/{n}.py" for n in names if n and not n.startswith("test_")}
+
+
+def oracle_files(commit: str, before: str, repo: Path) -> list[str]:
+    """The oracle as of ``commit``'s parent and ``commit``: the state machine
+    and, when the parent's rule has ORACLE_HELPERS, the helpers it imports."""
+    files = set(ORACLE_FILES)
+    if ORACLE_HELPERS in before:
+        for rev in (f"{commit}^", commit):
+            for path in ORACLE_FILES:
+                try:
+                    files |= oracle_helpers(_git("show", f"{rev}:{path}", cwd=repo))
+                except subprocess.CalledProcessError:
+                    pass
+    return sorted(files)
+
+
+def product_paths(paths: list[str]) -> list[str]:
+    return [p for p in paths if p.startswith(PRODUCT) and "/tests/" not in p and "/test/" not in p]
+
+
+def no_fix_problem(text: str, paths: list[str]) -> str:
+    """'' unless a 'No fix:' message (no red line) comes with product code."""
+    if RED.search(text) or not NO_FIX.search(text):
+        return ""
+    if changed := product_paths(paths):
+        return f"'No fix:' but changes product code ({changed[0]}); a fix carries 'Red on <sha>: <command>'"
+    return ""
+
+
 def oracle_problem(commit: str, text: str, repo: Path) -> str:
     """'' unless ``commit`` loosens the oracle without naming why."""
     try:
@@ -197,7 +254,8 @@ def oracle_problem(commit: str, text: str, repo: Path) -> str:
         return ""
     if ORACLE_NARROWED not in before:
         return ""
-    diff = _git("diff", "-U0", f"{commit}^", commit, "--", *ORACLE_FILES, cwd=repo)
+    files = oracle_files(commit, before, repo)
+    diff = _git("diff", "-U0", f"{commit}^", commit, "--", *files, cwd=repo)
     removed = loosened(diff, exceptions=ORACLE_EXCEPTIONS in before)
     if not removed:
         return ""
@@ -214,7 +272,32 @@ def oracle_problem(commit: str, text: str, repo: Path) -> str:
     missing = [n for n in names if f'"{n}", ' not in mutants]
     if missing:
         return f"mutant {missing[0]} is not in scripts/mutants.py of this commit"
+    if ORACLE_ATTACK in before:
+        attacked = [p for _, command in red_lines(text) if not command_problem(command)
+                    for p in shlex.split(command)[3:] if p.startswith("tests/")
+                    and p.split("::")[0] not in files]
+        if not attacked:
+            return ("an oracle narrowed without its attacking test: a 'Red on <sha>' line on a test "
+                    "outside the oracle, failing on the parent, for what the narrowing relies on")
     return ""
+
+
+def _rule_before(commit: str, repo: Path) -> str:
+    try:
+        return _git("show", f"{commit}^:scripts/commit_discipline.py", cwd=repo)
+    except subprocess.CalledProcessError:
+        return ""
+
+
+def probes_only_names(stdout: str, before: str) -> bool:
+    """Every failure of a pytest run (its traceback's E lines) is a probe for
+    a name: hasattr, getattr with a default, or an attribute an object lacks."""
+    if NAME_PROBE_MARK not in before:
+        return False
+    stdout = stdout.split(" short test summary info ", 1)[0]
+    bodies = FAILURE.split(stdout)[2::2]
+    errors = ["\n".join(line for line in body.splitlines() if line.startswith("E ")) for body in bodies]
+    return bool(errors) and all(MISSING_NAME.search(e) or NAME_PROBE.search(e) for e in errors)
 
 
 def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) -> str:
@@ -251,7 +334,8 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
         # COLUMNS: the summary lines whole, with the error they name.
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), COLUMNS="100000")
         try:
-            done = subprocess.run([sys.executable, *argv[1:], "-rfE"], cwd=work, env=env,
+            # --tb=short last: the E lines of each failure, whatever the command asks.
+            done = subprocess.run([sys.executable, *argv[1:], "-rfE", "--tb=short"], cwd=work, env=env,
                                   capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
             # Slow is not red (capability run 448): a test for a hang bounds it itself.
@@ -260,6 +344,8 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
             reasons = SUMMARY.findall(done.stdout)
             if reasons and all(MISSING_NAME.search(reason) for reason in reasons):
                 return f"'{command}' on {sha}: fails only on a name the code there lacks ({reasons[0][:80]})"
+            if probes_only_names(done.stdout, _rule_before(commit, repo)):
+                return f"'{command}' on {sha}: fails only on a name the code there lacks (hasattr/getattr)"
             return ""
         tail = (done.stdout + done.stderr).strip().splitlines()[-3:]
         why = "it passes" if done.returncode == 0 else f"pytest exit {done.returncode} (not a test failure)"
@@ -278,6 +364,10 @@ def problems_in(base: str, head: str, repo: Path, verify: bool, timeout: int) ->
         found = check_message(text)
         if not SKIP_SUBJECT.match(subject) and (why := oracle_problem(commit, text, repo)):
             found.append(why)
+        if not SKIP_SUBJECT.match(subject) and NO_FIX_PRODUCT in _rule_before(commit, repo):
+            paths = _git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()
+            if why := no_fix_problem(text, paths):
+                found.append(why)
         for sha, command in red_lines(text):
             if command_problem(command):
                 continue  # check_message named it
@@ -325,7 +415,17 @@ def main(argv: list[str] | None = None) -> int:
     whole.add_argument("head")
     args = parser.parse_args(argv)
     if args.mode == "msg":
-        problems = check_message(Path(args.file).read_text(encoding="utf-8"))
+        text = Path(args.file).read_text(encoding="utf-8")
+        problems = check_message(text)
+        if not SKIP_SUBJECT.match(text):
+            # The hook runs before the commit: what is staged is what it changes.
+            try:
+                staged = _git("diff", "--cached", "--name-only", cwd=Path.cwd()).split()
+            except subprocess.CalledProcessError:
+                staged = []  # a message checked outside a repository
+            text = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+            if why := no_fix_problem(text, staged):
+                problems.append(why)
     else:
         repo = Path(_git("rev-parse", "--show-toplevel", cwd=Path.cwd()).strip())
         if args.mode == "history":
