@@ -1900,34 +1900,57 @@ class VaultService {
     // file alone still has. It is kept until no unsent row needs it.
     final team = teamLog?.team;
     final adopted = <String, String>{};
-    for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
-      if (readDeks.containsKey(dekId)) continue;
-      final dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
-      if (dek == null) continue; // another account's file, or an older KEK
-      readDeks[dekId] = dek;
-      if (team != null &&
-          teamLogRefusal == null &&
-          TeamLog.mayHoldKey(team, _userId!, dekId)) {
-        _deks[dekId] = readDeks[dekId]!;
-        _keptOnly.add(dekId);
-        adopted[dekId] = wrapped;
+    // R12-N7: a file saved before a password change is sealed under a
+    // former KEK; what it opens is kept under the current one.
+    final former = await _formerKeks();
+    try {
+      for (final MapEntry(key: dekId, value: wrapped) in keys.entries) {
+        if (readDeks.containsKey(dekId)) continue;
+        var current = wrapped;
+        var dek = _crypto.unwrapDEKOrNull(wrapped, _kek!, dekId);
+        for (final kek in former) {
+          if (dek != null) break;
+          dek = _crypto.unwrapDEKOrNull(wrapped, kek, dekId);
+          if (dek != null) {
+            current = base64Encode(
+              _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!),
+            );
+          }
+        }
+        if (dek == null) continue; // another account's file
+        readDeks[dekId] = dek;
+        if (team != null &&
+            teamLogRefusal == null &&
+            TeamLog.mayHoldKey(team, _userId!, dekId)) {
+          _deks[dekId] = readDeks[dekId]!;
+          _keptOnly.add(dekId);
+          adopted[dekId] = current;
+        }
       }
-    }
-    if (adopted.isNotEmpty) await _keepAdoptedKeys(adopted);
-    for (final object in objects) {
-      if (object['object_type'] != 'dek' ||
-          readDeks.containsKey(object['id'])) {
-        continue;
+      if (adopted.isNotEmpty) await _keepAdoptedKeys(adopted);
+      for (final object in objects) {
+        if (object['object_type'] != 'dek' ||
+            readDeks.containsKey(object['id'])) {
+          continue;
+        }
+        final payload = base64Decode(object['payload'] as String);
+        for (final kek in [_kek!, ...former]) {
+          try {
+            readDeks[object['id'] as String] = _crypto.unwrapDEK(
+              payload,
+              kek,
+              object['id'] as String,
+              version: object['version'] as int,
+            );
+            break;
+          } catch (_) {
+            // Another user's wrap or a damaged one: its objects stay unread.
+          }
+        }
       }
-      try {
-        readDeks[object['id'] as String] = _crypto.unwrapDEK(
-          base64Decode(object['payload'] as String),
-          _kek!,
-          object['id'] as String,
-          version: object['version'] as int,
-        );
-      } catch (_) {
-        // Another user's wrap or a damaged one: its objects stay unread.
+    } finally {
+      for (final kek in former) {
+        _crypto.zeroize(kek);
       }
     }
     // A key the resync no longer holds (a retired one the server lost),
@@ -2798,6 +2821,26 @@ class VaultService {
   /// Keys kept for unsent rows ([keepKeysOfUnsent]); a KEK move re-wraps them.
   static const unsentKeysSetting = 'unsent_team_keys';
   static const _unsentKeysSetting = unsentKeysSetting;
+
+  /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
+  /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
+  /// export file saved outside the app before a change is still sealed
+  /// under one; its import opens it with them. A KEK move re-wraps them.
+  static const formerKeksSetting = 'former_keks';
+  static const formerKekId = '00000000000000000000FMRKEK';
+
+  /// The former KEKs ([formerKeksSetting]) the current KEK opens.
+  Future<List<Uint8List>> _formerKeks() async {
+    final raw = await _db.getSetting(formerKeksSetting);
+    final keks = <Uint8List>[];
+    if (raw == null || _kek == null) return keks;
+    for (final wrapped in jsonDecode(raw) as List) {
+      if (wrapped is! String) continue;
+      final kek = _crypto.unwrapDEKOrNull(wrapped, _kek!, formerKekId);
+      if (kek != null) keks.add(kek);
+    }
+    return keks;
+  }
 
   /// The key [payload] of a folder or item row is sealed under, or null.
   String? _sealedUnder(String type, Uint8List payload) {
