@@ -84,6 +84,9 @@ logger = logging.getLogger(__name__)
 # Review 9 E3: how long an unlock waits for another program's sync (INV-7:
 # never long, and never refused for it).
 UNLOCK_SYNC_WAIT = 2.0
+# Every client refuses a folder or item with this many folders above it, or
+# more (core authority.rs MAX_DEPTH).
+MAX_FOLDERS_ABOVE = 64
 
 # The snapshot a password change took; removed once the new password opened the vault.
 KEY_CHANGE_SNAPSHOT_META = "key_change_snapshot"
@@ -1040,6 +1043,7 @@ class Vault:
             parent_id = self._db.get_meta("root_node_id")
 
         self._require_trusted_node_write(parent_id)
+        self._require_within_depth(parent_id)
 
         # A personal tree has one key, as on the web and the phone: the server
         # takes no key of a member's that names a folder, so a folder key
@@ -1389,6 +1393,7 @@ class Vault:
         self._require_unlocked()
 
         self._require_trusted_node_write(node_id)
+        self._require_within_depth(node_id)
         entry_id = new_ulid()
         entry_meta = EntryMeta(
             name=name,
@@ -1777,6 +1782,7 @@ class Vault:
         self._require_owner_write(entry_id, old_node_id)
         if old_node_id == new_node_id:
             return  # No-op
+        self._require_within_depth(new_node_id)
 
         new_version = row["version"] + 1
 
@@ -1888,6 +1894,7 @@ class Vault:
         # Prevent moving a node into itself or a descendant
         if self._is_descendant(new_parent_id, node_id):
             raise ValueError("Cannot move a folder into its own descendant")
+        self._require_within_depth(new_parent_id, self._levels_below(node_id))
 
         # Decrypt meta with old parent's DEK (a personal root: its own)
         meta_dek_id, meta_dek = self._node_meta_dek({**dict(row), "id": node_id})
@@ -1986,6 +1993,43 @@ class Vault:
                 "This folder holds a tier-2 entry, whose own key is not in the team log: shared, "
                 "nobody else could read it. Move it to a folder of its own first."
             )
+
+    def _require_within_depth(self, folder_id: str, below: int = 0) -> None:
+        """Review 12 of d70aba5: every client refuses a folder or item with
+        MAX_FOLDERS_ABOVE folders or more above it (core authority.rs,
+        R11-P1-1). One put in `folder_id`, with `below` more levels under it,
+        must stay within that, or this device keeps what the others refuse."""
+        above, current, seen = 0, folder_id, set()
+        while current and current not in seen and above + below < MAX_FOLDERS_ABOVE:
+            seen.add(current)
+            above += 1
+            row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
+            current = row["parent_id"] if row else None
+        if above + below >= MAX_FOLDERS_ABOVE:
+            raise ValueError(
+                f"Too deep: the other devices refuse a folder or item with {MAX_FOLDERS_ABOVE} "
+                "folders or more above it."
+            )
+
+    def _levels_below(self, node_id: str) -> int:
+        """How many levels of folders and items lie under `node_id` (0: none)."""
+        levels, layer, seen = 0, [node_id], {node_id}
+        while layer and levels <= MAX_FOLDERS_ABOVE:
+            marks = ",".join("?" * len(layer))
+            entries = self._db.fetchone(
+                f"SELECT 1 FROM entries WHERE is_deleted = 0 AND node_id IN ({marks}) LIMIT 1", tuple(layer),
+            )
+            children = [
+                r["id"] for r in self._db.fetchall(
+                    f"SELECT id FROM nodes WHERE is_deleted = 0 AND parent_id IN ({marks})", tuple(layer),
+                ) if r["id"] not in seen
+            ]
+            if not children and entries is None:
+                break
+            levels += 1
+            seen.update(children)
+            layer = children
+        return levels
 
     def _is_descendant(self, candidate_id: str, ancestor_id: str) -> bool:
         """Check if candidate_id is a descendant of (or equal to) ancestor_id."""

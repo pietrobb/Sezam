@@ -696,6 +696,20 @@ MUTANTS = (
         "R12: any truthy core answer makes the uploader the team admin",
     ),
     Mutant(
+        "R12d", "revert", "src/sezam/vault/crud.py",
+        "        if above + below >= MAX_FOLDERS_ABOVE:\n            raise ValueError(\n",
+        "        if above + below > MAX_FOLDERS_ABOVE:\n            raise ValueError(\n",
+        ("tests/test_r12_own_folders_past_the_depth_limit.py",),
+        "R12: the desktop keeps a folder with 64 folders above it, which the other devices refuse",
+    ),
+    Mutant(
+        "R12m", "revert", "src/sezam/vault/crud.py",
+        "        self._require_within_depth(new_parent_id, self._levels_below(node_id))\n",
+        "        self._require_within_depth(new_parent_id)\n",
+        ("tests/test_r12_own_folders_past_the_depth_limit.py::test_a_subtree_is_not_moved_past_the_limit",),
+        "R12: a folder's subtree is moved past the limit, only the folder itself is counted",
+    ),
+    Mutant(
         "N9", "revert", "server/app/database.py",
         "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
         "                    if True:\n",
