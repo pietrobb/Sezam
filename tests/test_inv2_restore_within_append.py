@@ -129,6 +129,7 @@ def _active(db, uid: str) -> bool:
 def append(db, records: list, uid: str, pending=None) -> bool:
     """POST /api/team-log (or a push with ``pending``: its own new identity)."""
     if not _active(db, uid):
+        REFUSALS.append({"message": "require_full_jwt: the account is not active"})
         return False
     team_log.forget_cache()
 
@@ -505,6 +506,20 @@ RESTORE_EXCEPTIONS = {
         "admin role on such keys stays refused (R15-N1: no device of it may be "
         "there and the team freezes)"
     ),
+    # server/app/team_log.py restore takes any author's records (R12 seed 79,
+    # stateful-deep 47685226648, red on b9fabba; capability run 892). Attacking
+    # test: tests/test_r12_inv2_revoked_author_restore.py.
+    "E8 records of an account revoked since": (
+        "records signed with the key the log holds for an account whose row the "
+        "server holds as revoked, uploaded by the server's admin, where the "
+        "upload removes that account too. The append refuses them only because "
+        "a revoked account cannot sign in; a restore cannot apply that, because "
+        "honest records of later-revoked authors look the same. The restored log "
+        "ends where the server's rows already are (the account removed); the "
+        "upload is the admin's word after a loss, and a member holding such a "
+        "key is refused by the restore's admin checks (founder or uploader as "
+        "the last admin, one admin wherever the author changes)"
+    ),
 }
 
 
@@ -539,6 +554,8 @@ class NormalPath:
         self.kept = [{"body": r["body"], "sig": r["sig"]}
                      for r in sorted(server.get("team_log", []), key=lambda r: r["seq"])]
         self.me = me
+        # E8: the uploader is the admin of the server it restores
+        self.admin_here = any(u["id"] == IDS[me] and u.get("is_admin") for u in server["users"])
         # accounts whose appends the uploader can make (a stolen identity key
         # signs in as its account: review c78fd19 #2)
         self.own = {IDS[me]} | ({IDS[stolen]} if stolen else set())
@@ -562,13 +579,20 @@ class NormalPath:
                 "id": 1, "created_by": author, "recovery_signing_pk": bytes.fromhex(named[-1]),
             }]
         self._send_lost_rotations()
+        revoked = self._revoked_since(author)
+        if revoked is not None:
+            coverage_event("restore exception E8 records of an account revoked since")
+            revoked["status"] = "active"
         rules = self.batch[0][1]["v"]
+        REFUSALS.clear()
         if rules < teamlog.FORMAT_VERSION:  # E4: the append as today's records of the same changes
             coverage_event("restore exception E4 records under older rules")
             with mock.patch.object(team_log.core, "FORMAT_VERSION", rules):
                 done = append(self.db, records, author, pending)
         else:
             done = append(self.db, records, author, pending)
+        if revoked is not None:
+            revoked["status"] = "revoked"
         kinds = ", ".join(f"{i} {body['type']}" for i, body, _ in self.batch)
         self.batch.clear()
         if not done:
@@ -576,6 +600,19 @@ class NormalPath:
         if pending:
             _set_row_keys(self.db, author, *pending)
         return ""
+
+    def _revoked_since(self, author: str) -> dict | None:
+        """E8: the users row of ``author`` when the server holds it as revoked,
+        the uploader is the server's admin and the upload removes ``author``
+        from this batch on."""
+        row = next((u for u in self.db._storage["users"] if u["id"] == author), None)
+        if row is None or row["status"] != "revoked" or not self.admin_here:
+            return None
+        for record in self.upload[self.batch[0][0]:]:
+            body = teamlog.parse_body(record["body"])
+            if body["type"] == "member.remove" and body["data"].get("user_id") == author:
+                return row
+        return None
 
     def _send_lost_rotations(self) -> None:
         """An account of the uploader's whose rotation the server lost (it
