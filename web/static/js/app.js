@@ -2411,7 +2411,9 @@ function clearSensitiveDom() {
     document.getElementById('team-trust-form')?.reset();
     document.getElementById('team-trust-details')?.replaceChildren();
     document.getElementById('team-trust-error')?.replaceChildren();
-    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal']);
+    // The password dialog is in the page once: removed, the next takeover
+    // or import could not ask.
+    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-confirm-modal']);
     document.querySelectorAll('.modal-overlay').forEach(el => {
         if (staticModals.has(el.id)) el.classList.add('hidden');
         else el.remove();
@@ -2473,6 +2475,7 @@ function endSessionWithMessage(messageKey) {
 /** Wipe keys, decrypted vault data and DOM of the current (or a half-finished) session. */
 function resetSession() {
     state.sessionSerial = (state.sessionSerial || 0) + 1;
+    _openPasswordDialog?.(null);
     // Stop JWT refresh timer
     if (_jwtRefreshTimer) {
         clearInterval(_jwtRefreshTimer);
@@ -2830,7 +2833,12 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
             continue;
         }
         const base = held && !held.is_deleted ? { version: Number(held.version), payload_hash: held.payload_hash } : null;
-        if (!base || (Number(raw.base_version) === base.version && raw.base_payload_hash === base.payload_hash)) {
+        // Review 12 of d70aba5: base_* are not signed. A copy whose signed
+        // version is not above the server's current one would be sealed one
+        // above it at the push (renumberedAboveBase) and put older content
+        // back: it is a conflict, whatever the file's base_* name.
+        if (!base || (Number(object.version) > base.version &&
+                Number(raw.base_version) === base.version && raw.base_payload_hash === base.payload_hash)) {
             outbox[object.id] = base ? { ...object, base_version: base.version, base_payload_hash: base.payload_hash }
                 : object;
             queued++;
@@ -2878,10 +2886,15 @@ async function handleImportUnsentFile(event) {
         if (file.size > MAX_UNSENT_IMPORT_CHARS) throw new Error(t('sync.import_unsent_too_large'));
         const _sodium = await ensureSodium();
         const text = await file.text();
+        const session = state.sessionSerial;
         const formerKeks = await formerKeksForUnsentFile(parseWebUnsentFile(text), _sodium);
         let counts;
         try {
-            counts = await withWebSyncLock(() => importWebUnsentChangesLocked(text, _sodium, formerKeks));
+            counts = await withWebSyncLock(() => {
+                // A lock while the dialog was open ended the session it was asked in.
+                if (session !== state.sessionSerial) throw new Error('The session this import started in has ended; nothing was imported');
+                return importWebUnsentChangesLocked(text, _sodium, formerKeks);
+            });
         } finally {
             formerKeks.forEach(kek => _sodium.memzero(kek));
         }
@@ -2908,6 +2921,11 @@ async function confirmWebServerTakeover(detail) {
     return true;
 }
 
+// Review 12 of d70aba5: the open password dialog's answer. A lock answers it
+// as cancelled (resetSession): the takeover dialog waits inside the sync
+// lock, and a dialog nobody answered kept that lock and froze the tab.
+let _openPasswordDialog = null;
+
 function askWebPassword(message) {
     const modal = document.getElementById('password-confirm-modal');
     const form = document.getElementById('password-confirm-form');
@@ -2917,6 +2935,7 @@ function askWebPassword(message) {
     input.value = '';
     return new Promise(resolve => {
         const finish = value => {
+            _openPasswordDialog = null;
             modal.classList.add('hidden');
             input.value = '';
             form.onsubmit = null;
@@ -2925,6 +2944,8 @@ function askWebPassword(message) {
         };
         form.onsubmit = event => { event.preventDefault(); finish(input.value); };
         cancel.onclick = () => finish(null);
+        _openPasswordDialog?.(null);
+        _openPasswordDialog = finish;
         modal.classList.remove('hidden');
         input.focus();
     });
@@ -3107,7 +3128,7 @@ function pullAndBuildTree() {
     return withWebSyncLock(pullAndBuildTreeLocked);
 }
 
-async function pullAndBuildTreeLocked(session = state.sessionSerial) {
+async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechecked = false) {
     const _sodium = await ensureSodium();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (!state.syncCheckpointLoaded || !state.outboxLoaded) await loadWebLocalStateLocked(session, _sodium);
@@ -3542,6 +3563,10 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial) {
         // with 'sezam pull --full-resync', the user may accept the server's
         // state as it is now; the full pull below is verified as usual.
         if (!/^(ROLLBACK DETECTED|STATE MISMATCH)/.test(err.message || '')) throw err;
+        // R12 (review 12 of d70aba5): max_commit_seq is unsigned. One reply
+        // with a low one passed the gate (its head was right) and asked here
+        // at once; as at the gate, only a second reply showing it asks.
+        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);
         if (!(await confirmWebServerTakeover(err.message))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
