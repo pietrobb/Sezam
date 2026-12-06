@@ -217,6 +217,49 @@ class ResyncMixin:
             )
         return in_use
 
+    def _own_keys_the_log_names(
+        self, own_wraps: dict[str, tuple[bytes, int]], served_dek_ids: list[str], served_envelope_ids: list[str]
+    ) -> tuple[list[str], list[str]]:
+        """This account's own folder keys the team log names current that the
+        snapshot left out, and the envelopes this account sent of them to
+        members the log lets hold them.
+
+        R12 seed 120506 (SecondAdminMachine @74): A's re-key after the role
+        came back landed, then the server lost its data. B reseeded it without
+        that key and A's log put the folder.key back (INV-7); A's full resync
+        took nothing of the folder (the server had none) and pruned the key
+        and its envelopes. No device held the folder's current key any more:
+        the folder was gone on the server and A, and every re-key of it
+        waited for good (rekey_waiting_for_log_key). The log is the
+        authority, as for R16-N8: the key, A's confirmed copies sealed with
+        it (kept_sent) and its sent envelopes stay and go back with the next
+        push; an envelope for a member not rejoined yet waits for the rejoin
+        (_envelopes_for_unknown_accounts)."""
+        from .. import teamlog
+
+        team = self.team_state()
+        if team is None:
+            return [], []
+        served = set(served_dek_ids)
+        named = []
+        for folder in team.folders:
+            dek_id = teamlog.current_key(team, folder)
+            if dek_id in own_wraps and dek_id not in served and team.folders[folder][-1] == (dek_id, self._user_id):
+                named.append(dek_id)
+        if not named:
+            return [], []
+        served_envelopes = set(served_envelope_ids)
+        envelopes = [
+            row["id"] for row in self._db.fetchall(
+                "SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ?", (self._user_id,)
+            )
+            if row["dek_id"] in named and row["id"] not in served_envelopes
+            and not outbox.is_pending(self._db, outbox.ENVELOPE, row["id"])
+            and teamlog.may_hold_key(team, row["user_id"], row["dek_id"])
+        ]
+        logger.warning("Full resync: the server lost %d folder key(s) the team log names; kept", len(named))
+        return named, envelopes
+
     def _restore_own_dek_wraps(
         self, own_wraps: dict[str, tuple[bytes, int]], objects: list[dict]
     ) -> None:
@@ -382,6 +425,14 @@ class ResyncMixin:
             }
             for table in ("nodes", "entries")
         }
+        own_sent_keys = {
+            row["id"]: row["dek_id"] for table in ("nodes", "entries") for row in self._db.fetchall(
+                f"SELECT t.id, t.dek_id FROM {table} t JOIN object_sent_version s "
+                "ON s.object_id = t.id AND s.version = t.version"
+            )
+        }
+        log_named, log_named_envelopes = self._own_keys_the_log_names(
+            own_wraps, ids_by_type["dek"], ids_by_type["envelope"])
 
         self._db.begin()
         try:
@@ -423,8 +474,14 @@ class ResyncMixin:
             # restore lost: that copy is on the replaced key). This device's
             # own confirmed copy stays and goes back; dropped, the item was
             # gone on every device. A copy the server confirmed, not a merge.
+            # R12 seed 120506 (@74): so does one the server lost with the
+            # folder key the log names (_own_keys_the_log_names).
+            served = set(ids_by_type["node"]) | set(ids_by_type["entry"])
             kept_sent = {
-                table: {i: v for i, v in own_sent[table].items() if i in unauthorized}
+                table: {
+                    i: v for i, v in own_sent[table].items()
+                    if i in unauthorized or (i not in served and own_sent_keys.get(i) in log_named)
+                }
                 for table in own_sent
             }
             for obj in self._order_pulled_objects(objects):
@@ -462,7 +519,9 @@ class ResyncMixin:
                 ):
                     if row["user_id"] in queued and row["id"] not in served:
                         pending_states.note_withdrawn_holder(self._db, row["dek_id"], row["user_id"])
-            prune("access_envelopes", ids_by_type["envelope"])
+            prune("access_envelopes", ids_by_type["envelope"] + log_named_envelopes)
+            for envelope_id in log_named_envelopes:
+                outbox.requeue(self._db, outbox.ENVELOPE, envelope_id)
             prune("dek_archive", ids_by_type["dek_archive"])
             prune("entries", [i for i in ids_by_type["entry"] if i not in unauthorized] + held_ids
                   + list(kept_sent["entries"]))
@@ -482,6 +541,7 @@ class ResyncMixin:
             self._detach_orphan_deks()
             kept_dek_ids = list(ids_by_type["dek"]) + ([own_root["dek_id"]] if own_root and own_root["dek_id"] else [])
             kept_dek_ids += self._own_deks_still_in_use(own_wraps, kept_dek_ids)
+            kept_dek_ids += [dek_id for dek_id in log_named if dek_id not in kept_dek_ids]
             local_audit_ids = [
                 row["id"] for row in self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'")
             ]
