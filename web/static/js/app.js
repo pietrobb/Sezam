@@ -2860,8 +2860,13 @@ function kekOpensKey(object, kek, _sodium) {
     try {
         _sodium.memzero(unwrapDEK(base64ToBytes(object.payload), kek, object.id, Number(object.version), _sodium));
     } catch (err) {
-        // Only a key that does not open it is "no"; a malformed key is an error.
-        if (err?.message !== 'ciphertext cannot be decrypted using that key') throw err;
+        // A wrap this KEK does not open, or one the file damaged or forged, is
+        // "no": the key and what it seals stay out. This runs before any
+        // signature check, so it must not stop the rest of the import. A fault
+        // of the page itself (TypeError, ReferenceError) is an error.
+        const notOpened = ['ciphertext cannot be decrypted using that key',
+            'Invalid canonical DEK_WRAP envelope', 'Invalid DEK_WRAP key ID'];
+        if (!notOpened.includes(err?.message) && err?.name !== 'InvalidCharacterError') throw err;
         return false;
     }
     return true;

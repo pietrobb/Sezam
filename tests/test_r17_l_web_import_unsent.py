@@ -83,7 +83,8 @@ NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectM
 
 @pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")
 def test_the_import_queues_only_what_this_account_signed():
-    helpers = ("var MAX_UNSENT_IMPORT_CHARS = 64 * 1024 * 1024;\n"
+    # The key-wrap header: without it unwrapDEK throws, and only a "cannot be decrypted" counts as no key (R12).
+    helpers = ("var MAX_UNSENT_IMPORT_CHARS = 64 * 1024 * 1024, ENVELOPE_ALG = 1, SCHEMA_VERSION = 1;\n"
                "var UNSENT_SIGNED_FIELDS = ['id', 'object_type', 'parent_ref', 'target_user_id', 'is_deleted', "
                "'version', 'payload', 'payload_hash', 'signature'];\n"
                + "\n".join(_function(n) for n in NAMES + WEB_DIRTY_SAVE))
@@ -99,3 +100,64 @@ def test_the_import_queues_only_what_this_account_signed():
     assert got["base_kept"] == [1, True]
     assert got["conflict"] == [third] and got["conflict_server"]
     assert got["not_export"] == "sync.import_unsent_not_export"
+
+
+DAMAGED = """
+    const me = %s;
+    const sodiumOk = sodium;
+    btoa = value => Buffer.from(value, 'binary').toString('base64');
+    // The browser's atob is strict: a DOMException named InvalidCharacterError.
+    atob = value => {
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw Object.assign(new Error('Invalid character'),
+                                                                       { name: 'InvalidCharacterError' });
+        return Buffer.from(value, 'base64').toString('binary');
+    };
+    let saved = null;
+    saveWebDirtyState = async (outbox, conflicts) => { saved = { outbox, conflicts }; };
+    state.userId = me.uid;
+    state.keypair = { signingSk: hexToBytes(me.signingSk), signingPk: hexToBytes(me.signingPk) };
+    state.kek = sodiumOk.randombytes_buf(32);
+    state.syncObjects = {}; state.outbox = {}; state.syncConflicts = {};
+    const ID = n => '01JE00000000000000000000' + String(n).padStart(2, '0');
+    const payload = new Uint8Array(64); payload[0] = 1;
+    const hash = await sha256hexBytes(payload);
+    const entry = { id: ID(1), object_type: 'entry', parent_ref: null, is_deleted: 0, version: 2,
+                    payload: bytesToBase64(payload), payload_hash: hash,
+                    signature: bytesToHex(signSyncObject(sodiumOk, ID(1), 'entry', null, null, 0, 2, hexToBytes(hash))) };
+    const badKeyId = new Uint8Array(80); badKeyId.set([ENVELOPE_ALG, SCHEMA_VERSION, BLOB_KIND.DEK_WRAP]);
+    const dek = (n, body) => ({ id: ID(n), object_type: 'dek', parent_ref: null, is_deleted: 0, version: 1,
+                                payload: body, payload_hash: 'a'.repeat(64), signature: '00'.repeat(64) });
+    // A damaged file: a key that is no base64 and one whose key ID is no ULID.
+    const file = JSON.stringify({ reason: 'full_resync',
+        objects: [dek(2, '%%%%not base64%%%%'), dek(3, bytesToBase64(badKeyId)), entry] });
+    const counts = await importWebUnsentChangesLocked(file, sodiumOk);
+    // A fault of the page itself (here: no AEAD) is no "key that does not open" and stops the import.
+    const real = sodiumOk.crypto_aead_xchacha20poly1305_ietf_decrypt;
+    delete sodiumOk.crypto_aead_xchacha20poly1305_ietf_decrypt;
+    const good = new Uint8Array(80); good.set([ENVELOPE_ALG, SCHEMA_VERSION, BLOB_KIND.DEK_WRAP]);
+    good.set(new TextEncoder().encode(ID(9)), 3);
+    let fault = null;
+    try {
+        await importWebUnsentChangesLocked(JSON.stringify({ reason: 'full_resync', objects: [dek(4, bytesToBase64(good))] }),
+                                           sodiumOk);
+    } catch (err) { fault = err.constructor.name; }
+    sodiumOk.crypto_aead_xchacha20poly1305_ietf_decrypt = real;
+    return { counts, queued: Object.keys(saved?.outbox || {}), fault };
+"""
+
+
+@pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")
+def test_a_damaged_key_in_the_file_is_left_out_and_the_rest_is_imported():
+    """R12 (be4f932 narrowed kekOpensKey): a key wrap the file damaged or forged
+    is a key that does not open: it and what it seals stay out, the rest of
+    the user's unsent changes are imported. It runs before any signature
+    check, so an abort here would let one bad object block the whole file."""
+    helpers = ("var MAX_UNSENT_IMPORT_CHARS = 64 * 1024 * 1024, ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, "
+               "BLOB_KIND = { DEK_WRAP: 6 };\n"
+               "var UNSENT_SIGNED_FIELDS = ['id', 'object_type', 'parent_ref', 'target_user_id', 'is_deleted', "
+               "'version', 'payload', 'payload_hash', 'signature'];\n"
+               + "\n".join(_function(n) for n in NAMES + WEB_DIRTY_SAVE + ["buildAAD", "unpadPlaintext"]))
+    got = _run_source(helpers, "(async () => {" + DAMAGED % json.dumps({**_secrets(B), "uid": B.uid}) + "\n})()")
+    assert got["counts"] == {"queued": 1, "conflicted": 0, "skipped": 2, "keys_left": 2}
+    assert got["queued"] == ["01JE0000000000000000000001"]
+    assert got["fault"] == "TypeError"
