@@ -170,6 +170,34 @@ async def load_recovery_seqs(cur) -> tuple[Optional[TeamState], dict]:
     return (entry.state, entry.recovery_seq) if entry is not None else (None, {})
 
 
+async def rebuild_write_acl(cur) -> None:
+    """write_acl again from the log's access.set records, before serving.
+
+    Review 12 of d70aba5 (capability finding 864): d70aba5 wrote write_acl
+    from an envelope on a key outside the log and took it away only when the
+    envelope was withdrawn. The push no longer does either, so such a row
+    would outlive its withdrawal. Only the log vouches for write access: no
+    log, no row; a log that does not replay, no row (every push refuses then).
+    """
+    await cur.execute("DELETE FROM write_acl")
+    try:
+        state = await load_state(cur)
+    except ApiError as exc:
+        logger.error("write_acl left empty, the team log does not replay: %s", exc)
+        return
+    if state is None:
+        return
+    now = int(time.time() * 1000)
+    for folder, access in sorted(state.access.items()):
+        for user_id, level in sorted(access.items()):
+            member = state.members.get(user_id)
+            if level == "write" and member is not None and member.active:
+                await cur.execute(
+                    "INSERT IGNORE INTO write_acl (user_id, node_id, granted_at) VALUES (%s, %s, %s)",
+                    (user_id, folder, now),
+                )
+
+
 async def admin_authors(cur) -> frozenset:
     """Every account that signed a record of the stored log as the admin."""
     entry = await _load(cur)

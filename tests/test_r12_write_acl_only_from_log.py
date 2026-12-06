@@ -15,9 +15,14 @@ import hashlib
 
 import pytest
 
+from server.app import dependencies, main, team_log
+from server.app.config import ServerConfig
+from server.app.errors import TEAM_LOG_UNREADABLE, ApiError
 from tests.test_server_spec import app_client, mock_db  # noqa: F401  (fixtures)
 from tests.test_team_log_server import ADMIN, BOB, Team
-from tests.test_team_log_server_push import _acl, _entry, _errors, _obj, _push, _sealed, _team_folder
+from tests.test_team_log_server_push import (
+    FOLDER, _acl, _entry, _errors, _obj, _push, _sealed, _team_folder,
+)
 
 OUTSIDE, KEY = "01JN000000000000000000000E", "01JD000000000000000000000E"
 OLD, NEW = "01JV000000000000000000000F", "01JV000000000000000000000E"
@@ -41,6 +46,25 @@ async def _admin_folder_outside_the_log(app_client, team: Team, mock_db) -> None
     })
 
 
+async def _start_the_server(mock_db, monkeypatch, tmp_path) -> None:  # noqa: F811
+    """Runs the server's real start (main.lifespan) on this database, then
+    gives the test client its own globals back."""
+    config, jwt_mgr = dependencies.get_config(), dependencies.get_jwt_manager()
+    monkeypatch.setattr(ServerConfig, "from_env", classmethod(lambda cls: ServerConfig(
+        jwt_signing_key_path=str(tmp_path / "start_jwt_key.bin"), hmac_server_secret="s" * 32)))
+
+    async def idle(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(main, "_periodic_cleanup", idle)
+    monkeypatch.setattr(main, "_db_watchdog", idle)
+    monkeypatch.setattr(main, "Database", lambda _config: mock_db)
+    monkeypatch.setattr(mock_db, "instance_id", b"i" * 32, raising=False)
+    async with main.lifespan(main.app):
+        pass
+    dependencies.set_globals(config, mock_db, jwt_mgr)
+
+
 @pytest.mark.asyncio
 async def test_a_reseal_outside_the_log_gives_bob_no_key_and_no_write(app_client, mock_db):  # noqa: F811
     team = Team(mock_db)
@@ -57,6 +81,47 @@ async def test_a_reseal_outside_the_log_gives_bob_no_key_and_no_write(app_client
     resp = await _push(app_client, team, BOB, [_entry(team, BOB, KEY, BOBS_ENTRY, parent=OUTSIDE)])
     assert resp.status_code == 409, resp.text
     assert not any(o["id"] == BOBS_ENTRY for o in mock_db._storage["vault_objects"])
+
+
+@pytest.mark.asyncio
+async def test_a_write_acl_row_from_an_envelope_does_not_outlive_the_upgrade(  # noqa: F811
+        app_client, mock_db, monkeypatch, tmp_path):  # noqa: F811
+    """Capability finding 864: d70aba5 wrote (Bob, OUTSIDE) for envelope OLD
+    and took it away when OLD was withdrawn; the push does neither now. The
+    row stayed, and Bob kept writing into the admin's folder after the
+    withdrawal. At start the server makes write_acl the log's access again."""
+    team = Team(mock_db)
+    await _admin_folder_outside_the_log(app_client, team, mock_db)
+    mock_db._storage["write_acl"].append({"user_id": BOB, "node_id": OUTSIDE, "granted_at": 1})
+    await _start_the_server(mock_db, monkeypatch, tmp_path)
+    assert _acl(mock_db) == [(BOB, FOLDER)]  # the log's own write access stays
+    tombstone = _obj(team.sk[ADMIN], OLD, "envelope", b"", parent=KEY, target=BOB, level="write",
+                     version=2, deleted=1)
+    assert (await _push(app_client, team, ADMIN, [tombstone])).status_code == 200
+    resp = await _push(app_client, team, BOB, [_entry(team, BOB, KEY, BOBS_ENTRY, parent=OUTSIDE)])
+    assert resp.status_code == 409, resp.text
+    assert not any(o["id"] == BOBS_ENTRY for o in mock_db._storage["vault_objects"])
+
+
+@pytest.mark.asyncio
+async def test_no_write_acl_without_a_log_that_replays(app_client, mock_db, monkeypatch):  # noqa: F811
+    """No log: one account, no row. A log that does not replay: no row either."""
+    mock_db._storage["write_acl"] = [{"user_id": BOB, "node_id": OUTSIDE, "granted_at": 1}]
+    async with mock_db.transaction() as conn:
+        async with conn.cursor() as cur:
+            await team_log.rebuild_write_acl(cur)
+    assert _acl(mock_db) == []
+    team = Team(mock_db)
+    await _team_folder(app_client, team)
+
+    async def unreadable(cur):
+        raise ApiError(503, TEAM_LOG_UNREADABLE, "does not replay")
+
+    monkeypatch.setattr(team_log, "load_state", unreadable)
+    async with mock_db.transaction() as conn:
+        async with conn.cursor() as cur:
+            await team_log.rebuild_write_acl(cur)
+    assert _acl(mock_db) == []
 
 
 @pytest.mark.asyncio

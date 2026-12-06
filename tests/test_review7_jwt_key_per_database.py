@@ -65,7 +65,7 @@ def _database(storage: dict) -> Database:
         async def commit():
             return None
 
-        conn.commit = commit
+        conn.begin = conn.commit = commit  # the start rebuilds write_acl in a transaction
         yield conn
 
     db.acquire = acquire
