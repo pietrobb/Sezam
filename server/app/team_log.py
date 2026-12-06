@@ -711,7 +711,7 @@ def _uploader_team_admin(uploader, before: TeamState, current: TeamState, user_i
         "server_uploader_team_admin", user_id=user_id,
         uploader=None if uploader is None else {"active": uploader[0] == "active", "cached_admin": bool(uploader[1])},
         **sides,
-    )
+    ) is True  # review 12: any other answer is not "the admin"
 
 
 async def _refuse_restored_keys(
@@ -746,15 +746,17 @@ async def _refuse_restored_keys(
         row = await _user_row(cur, member_id, lock=lock)
         refusal = restored_keys_refusal(member_id, before, *own.get(member_id, ([], [])), row, current,
                                         locked=lock, uploader_team_admin=uploader_team_admin)
-        if refusal == "keys":
-            raise ApiError(400, TEAM_LOG_REFUSED, {
-                "message": f"the restored team log gives {member_id} keys the account does not sign in with",
-            })
+        if refusal is None:
+            continue
         if refusal == "admin_only":
             raise ApiError(403, TEAM_LOG_REFUSED, {
                 "message": f"only the team admin puts back the key rotation of {member_id} "
                            "the server lost",
             })
+        # "keys", or (review 12) a verdict the server does not know: refused.
+        raise ApiError(400, TEAM_LOG_REFUSED, {
+            "message": f"the restored team log gives {member_id} keys the account does not sign in with",
+        })
 
 
 async def _refuse_restored_founder(
