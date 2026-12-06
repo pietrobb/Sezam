@@ -93,6 +93,7 @@ RECOVERY_STUBS = """
   state.sodium = sodium;
   KeyEpochChangedError = class extends Error {};
   _jwtRefreshTimer = null;
+  _openPasswordDialog = null;
 """
 
 
