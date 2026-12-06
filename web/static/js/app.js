@@ -2859,7 +2859,9 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
 function kekOpensKey(object, kek, _sodium) {
     try {
         _sodium.memzero(unwrapDEK(base64ToBytes(object.payload), kek, object.id, Number(object.version), _sodium));
-    } catch {
+    } catch (err) {
+        // Only a key that does not open it is "no"; a malformed key is an error.
+        if (err?.message !== 'ciphertext cannot be decrypted using that key') throw err;
         return false;
     }
     return true;

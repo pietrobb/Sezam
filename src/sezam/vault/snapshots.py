@@ -17,6 +17,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from nacl.exceptions import CryptoError
+
 from ..securefile import private_temp_path, publish
 from . import ai_access
 from .db import VaultDB, VaultSchemaRefused, check_vault_schema
@@ -148,7 +150,9 @@ def reseal_unsent_copies(
     for info in unsent_copies(vault_dir):
         try:
             _reseal_copy(info.path, old_kek, new_kek, meta)
-        except Exception:
+        # A key that does not open (CryptoError), a damaged or refused copy
+        # (sqlite3, VaultSchemaRefused, missing meta) or the disk: left whole.
+        except (CryptoError, sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
             left.append(info.name)
     return left
 
@@ -159,6 +163,7 @@ def _reseal_copy(path: Path, old_kek, new_kek, meta: dict) -> None:
     from .dek import DEKManager
 
     tmp = private_temp_path(path)
+    published = False
     try:
         shutil.copyfile(path, tmp)
         db = VaultDB(tmp, hold_in_use=False)
@@ -192,10 +197,11 @@ def _reseal_copy(path: Path, old_kek, new_kek, meta: dict) -> None:
         if os.name != "nt":
             os.chmod(tmp, 0o600)
         publish(tmp, path)
-    except BaseException:
-        with suppress(OSError):
-            tmp.unlink()
-        raise
+        published = True
+    finally:
+        if not published:
+            with suppress(OSError):
+                tmp.unlink()
 
 
 def drop_restored_unsent_copy(vault_dir: str | Path, source: str | Path) -> bool:
