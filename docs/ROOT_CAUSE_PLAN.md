@@ -343,6 +343,15 @@ Odpovede patria do popisu commitu alebo PR. Vynucuje to commit-msg hook
 (`scripts/commit_discipline.py`): riadok `Checklist (docs/ROOT_CAUSE_PLAN.md section 6)`
 s odpoveďami `1.` až `9.` a riadok `Red on <sha>: python -m pytest ...` (príkaz na <sha>
 s testami commitu padne; CI ho spustí) alebo `No fix: <dôvod>`.
+Review 12 (d70aba5, proces): červený test, ktorý na <sha> padá len na `hasattr`,
+`getattr(..., None)` alebo chýbajúcom atribúte objektu, ukazuje nové meno, nie chybu
+kódu, a neplatí; `No fix:` nesmie meniť produktový kód (`src/`, `server/`, `web/`,
+`mobile/lib/`, `core/`, závislosti); orákulum stavového stroja sú aj moduly
+`tests/<pomocník>.py`, ktoré importuje; commit, ktorý orákulum zužuje
+(`Oracle narrowed: INV-<n>`, `Mutant: <meno>`), nesie aj vlastný útočný test mimo
+orákula (`Red on <rodič>` na tom, o čo sa zúženie opiera). Ochrana vetvy `main`
+(GitHub, 2026-12-06): povinné kontroly `python`, `core`, `host`, `mobile`, `commits`,
+`docker`, platia aj pre adminov (`enforce_admins`).
 
 1. Mení zmena autoritu (kto smie čo) alebo dáta iného používateľa? Ak áno, kde je
    v mape autority (S1) a ktorou funkciou sa overuje?
