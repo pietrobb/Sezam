@@ -661,6 +661,13 @@ MUTANTS = (
         "R12 (phone): one 409 history_changed marks the server as gone back",
     ),
     Mutant(
+        "N7g", "revert", "src/sezam/vault/sync_client.py",
+        "                    or self._server_lost_anchored_rotation(server_keypair, vault.keypair)):\n",
+        "                    or False):\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_it",),
+        "R12-N7d: a restore lost an anchored password change and the rotation on it; the abandon refuses the server's keys",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

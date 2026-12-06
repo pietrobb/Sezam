@@ -5411,6 +5411,40 @@ def test_sync_state_machine_delete_after_a_pull_the_leaked_key_rule_made(loopbac
         machine.teardown()
 
 
+def test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_it(
+    loopback_server, monkeypatch,
+):
+    """R12-N7d (review 12, desktop 403 after taking keys over, seed 7070707):
+    with a member in the team log, A changes the password (sent), rotates its
+    identity (sent, reply lost); the server goes back to a backup from before
+    both. A's push: 403 wrong_current_password, as advised A abandons the
+    change with the server's password, and the server's account keys (sealed
+    before A had the anchor) were refused as a downgrade: A pushed nothing
+    ever again. The rotation goes out again from the server's keys."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        machine._invite_member("A")
+        machine.server_backup()
+        machine.change_password(_Scripted(device="A"), None)
+        machine.rotate_identity(_Scripted(device="A"), "after")
+        machine.server_restore()
+        before = set(machine.names)
+        machine.create_entry(_Scripted(device="A", folder=sorted(machine._folders("A"))[0]))
+        (entry,) = set(machine.names) - before
+        machine._push("A")
+        assert not [line for line in machine.log if "authenticated anchor" in line], machine._trace()
+        machine._settle(lambda _obj: "server")
+        vault = machine.devices["A"].vault
+        assert vault.keypair.confirmed_genesis is not None, machine._trace()
+        account = next(u for u in machine.db._storage["users"] if u["id"] == vault.db.get_meta("user_id"))
+        assert bytes(account["signing_pk"]) == vault.keypair.signing_pk, machine._trace()
+        assert snapshot(machine.devices["B"].vault)[entry][0], machine._trace()
+    finally:
+        machine.teardown()
+
+
 @pytest.mark.parametrize("key", field_lies.GENERIC)
 def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch, key):
     """Review e443cbc #428 (INV-3): each hint of the register without a rule
