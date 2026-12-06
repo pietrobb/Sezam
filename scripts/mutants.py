@@ -632,6 +632,20 @@ MUTANTS = (
         "R12-N7: the phone's password change keeps no former KEK",
     ),
     Mutant(
+        "N7e", "revert", "mobile/lib/services/sync_service.dart",
+        "      held: held,\n",
+        "      held: const [],\n",
+        ("tests/test_r12_n7_phone_resync_crash.py",),
+        "R12-N7: the full resync holds its own copies only in memory over the pull",
+    ),
+    Mutant(
+        "N7f", "revert", "mobile/lib/services/sync_service.dart",
+        "    if (!fullResync) await _finishInterruptedResyncExports();\n",
+        "",
+        ("tests/test_r12_n7_phone_resync_crash.py",),
+        "R12-N7: no sync finishes the file a crash left mid full resync",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",
