@@ -1,0 +1,77 @@
+{
+  "about": "Review 12 recommendation 5: where deltas resume after an applied pull (core/src/gate.rs next_cursor). A pull from 0 whose newest commits were collected tombstones continues from the GC floor (review a159e97), but never past the server's head; the cursor never moves back. Input: last_seq, max_commit_seq, gc_floor_seq, head_commit_seq (null: the reply named none). Every client asks the core; the desktop, the web (app.js) and the phone run these cases.",
+  "cases": [
+    {
+      "name": "from_zero_below_the_floor_continues_from_the_floor",
+      "last_seq": 0,
+      "max_commit_seq": 7,
+      "gc_floor_seq": 10,
+      "head_commit_seq": null,
+      "expect": 10
+    },
+    {
+      "name": "from_zero_above_the_floor",
+      "last_seq": 0,
+      "max_commit_seq": 12,
+      "gc_floor_seq": 10,
+      "head_commit_seq": null,
+      "expect": 12
+    },
+    {
+      "name": "a_delta_ignores_the_floor",
+      "last_seq": 5,
+      "max_commit_seq": 7,
+      "gc_floor_seq": 10,
+      "head_commit_seq": null,
+      "expect": 7
+    },
+    {
+      "name": "the_cursor_never_moves_back",
+      "last_seq": 9,
+      "max_commit_seq": 7,
+      "gc_floor_seq": 0,
+      "head_commit_seq": null,
+      "expect": 9
+    },
+    {
+      "name": "the_floor_never_passes_the_head",
+      "last_seq": 0,
+      "max_commit_seq": 7,
+      "gc_floor_seq": 10,
+      "head_commit_seq": 8,
+      "expect": 8
+    },
+    {
+      "name": "a_head_above_the_floor_leaves_it",
+      "last_seq": 0,
+      "max_commit_seq": 7,
+      "gc_floor_seq": 10,
+      "head_commit_seq": 20,
+      "expect": 10
+    },
+    {
+      "name": "a_floor_past_the_head_at_the_last_commit",
+      "last_seq": 0,
+      "max_commit_seq": 3,
+      "gc_floor_seq": 9,
+      "head_commit_seq": 3,
+      "expect": 3
+    },
+    {
+      "name": "a_delta_with_a_head_below_the_floor",
+      "last_seq": 5,
+      "max_commit_seq": 7,
+      "gc_floor_seq": 10,
+      "head_commit_seq": 6,
+      "expect": 7
+    },
+    {
+      "name": "an_empty_server",
+      "last_seq": 0,
+      "max_commit_seq": 0,
+      "gc_floor_seq": 0,
+      "head_commit_seq": null,
+      "expect": 0
+    }
+  ]
+}
