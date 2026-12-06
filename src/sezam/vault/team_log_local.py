@@ -159,6 +159,22 @@ class TeamLogMixin:
                     kept.zeroize()
         return self._keypair.to_nacl_signing_key()
 
+    def _server_lost_anchored_rotation(self, server_keypair, held) -> bool:
+        """R12-N7d (review 12, seed 7070707): the server went back to a backup
+        holding this device's keys from before its pending rotation, sealed
+        before it had the anchor. Taking them over is the downgrade
+        rebind_server_identity refuses, and every push stopped; the rotation
+        goes out again from them, anchored."""
+        if server_keypair.confirmed_genesis is not None or held.confirmed_genesis is None:
+            return False
+        old = self._pending_old_keypair()
+        if old is None:
+            return False
+        try:
+            return (old.signing_pk, old.encryption_pk) == (server_keypair.signing_pk, server_keypair.encryption_pk)
+        finally:
+            old.zeroize()
+
     def _server_lost_rotation_before_pending(self, server_keypair):
         """R16-N12: the pending rotation's old keypair when the server went back to
         a backup from before the committed rotation to it (the log names those

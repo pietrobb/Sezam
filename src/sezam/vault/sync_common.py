@@ -615,3 +615,21 @@ def serialize_audit_row(row) -> bytes:
         encrypted_details=bytes(row["encrypted_details"] or b"").hex(),
         signature=bytes(row["signature"]).hex(),
     ).encode("ascii")
+
+
+def lost_by_server(sent: list[dict], served_objects: list[dict]) -> list[dict]:
+    """Of the copies this device sent (rows: id, version, is_deleted,
+    payload_hash as sent), what the restored server lost; the core decides
+    (lost_by_server). Review 12 N3: the hash goes with them, so other content
+    at the version sent, or above, is a conflict and not 'no loss'."""
+    served = [
+        {"id": obj["id"], "version": int(obj.get("version") or 0), "hash": obj.get("payload_hash") or ""}
+        for obj in served_objects
+        if obj.get("object_type") in ("node", "entry")
+    ]
+    held = [
+        {"id": row["id"], "version": row["version"], "is_deleted": bool(row["is_deleted"]),
+         "own": True, "hash": row["payload_hash"] or ""}
+        for row in sent
+    ]
+    return sync_core.call("lost_by_server", held=held, served=served)

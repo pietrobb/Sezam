@@ -572,7 +572,7 @@ MUTANTS = (
         web=("tests/test_lost_by_server_vectors.py::test_the_page_gives_each_case",),
     ),
     Mutant(
-        "N3b", "revert", "src/sezam/vault/sync_push.py",
+        "N3b", "revert", "src/sezam/vault/sync_common.py",
         '         "own": True, "hash": row["payload_hash"] or ""}\n',
         '         "own": True, "hash": ""}\n',
         ("tests/test_core_differential.py::test_each_client_function_answers_as_the_core_through_the_core",),
@@ -683,10 +683,10 @@ MUTANTS = (
         "R12-N7: no sync finishes the file a crash left mid full resync",
     ),
     Mutant(
-        "R409a", "revert", "src/sezam/vault/sync_push.py",
-        "                    pulled = self.pull()\n",
-        "                    self._db.set_meta(SERVER_ROLLBACK_META, str(anchor_seq))\n"
-        "                    pulled = {}\n",
+        "R409a", "revert", "src/sezam/vault/sync_resync.py",
+        "            pulled = self.pull()\n",
+        "            self._db.set_meta(SERVER_ROLLBACK_META, str(anchor_seq))\n"
+        "            pulled = {}\n",
         ("tests/test_r12_one_409_no_rollback_flag.py",),
         "R12 (desktop): one 409 history_changed marks the server as gone back",
     ),

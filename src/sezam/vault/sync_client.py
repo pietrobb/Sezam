@@ -591,22 +591,6 @@ class SyncClient(
             return  # a state left without the anchor: rebind_server_identity refuses it
         server_keypair.confirmed_genesis = anchor
 
-    def _server_lost_anchored_rotation(self, server_keypair: KeyPair, held: KeyPair) -> bool:
-        """R12-N7d (review 12, seed 7070707): the server went back to a backup
-        holding this device's keys from before its pending rotation, sealed
-        before it had the anchor. Taking them over is the downgrade
-        rebind_server_identity refuses, and every push stopped; the rotation
-        goes out again from them, anchored."""
-        if server_keypair.confirmed_genesis is not None or held.confirmed_genesis is None:
-            return False
-        old = self._pending_old_keypair()
-        if old is None:
-            return False
-        try:
-            return (old.signing_pk, old.encryption_pk) == (server_keypair.signing_pk, server_keypair.encryption_pk)
-        finally:
-            old.zeroize()
-
     @oplock.held
     def adopt_rotated_key_material(self, vault: "Vault", account_password: str) -> int:
         """Take over a password change made on another device (review 2052248 #1).

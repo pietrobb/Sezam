@@ -13,6 +13,7 @@ from .personal_root import is_personal_root
 
 from .sync_common import (
     logger,
+    FULL_RESYNC_HINT,
     RESEED_ARCHIVES_META,
     SERVER_ROLLBACK_META,
 )
@@ -39,6 +40,31 @@ class ResyncMixin:
         found = pending_states.blocker(self._db, pending_states.FULL_RESYNC)
         return found.message if found else None
 
+    def _after_history_changed(self, exc: Exception, anchor_seq: int) -> dict:
+        """A push the server refused with 409 history_changed (from sync_push)."""
+        # Stateful test SM7: the server lost a commit this device saw
+        # (its own push included). Nothing was applied.
+        # Review 12 of d70aba5: this one unsigned answer set the flag,
+        # which spares the pull's gate its second question. The pull
+        # decides now (R11-P0-4): only a server that went back sets it.
+        try:
+            pulled = self.pull()
+        except RuntimeError as e:
+            if self._db.get_meta(SERVER_ROLLBACK_META) is None:
+                raise
+            pulled = {"rollback_warning": str(e)}
+        if self._db.get_meta(SERVER_ROLLBACK_META) is None:
+            raise RuntimeError(
+                "The server refused the push as built on a commit it no longer "
+                "holds, but its pull still shows that commit; nothing was sent. "
+                "Sync again."
+            ) from exc
+        message = pulled.get("rollback_warning") or (
+            f"Sync rollback detected: the server no longer holds commit_seq "
+            f"{anchor_seq} as this device saw it (restored from a backup). "
+            f"{FULL_RESYNC_HINT}"
+        )
+        return {"accepted": [], "conflicts": [], "rollback_warning": message}
 
     def _writes_to_reseal_on_retired_keys(
         self, objects: list[dict], refused: set[str],
