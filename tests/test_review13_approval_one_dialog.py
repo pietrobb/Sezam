@@ -40,7 +40,9 @@ def test_parallel_requests_never_open_two_dialogs(monkeypatch):
     approval.install_desktop_approval_handler(manager)
 
     def agent(**kwargs):
-        approval.serve_as(object())  # four agents, each on its own connection (R11-P2-6p)
+        # Four agents of four peer users (review 12: the owner's own agents
+        # share one bound of MAX_WAITING_PER_USER questions).
+        approval.serve_as(type("Slot", (), {"peer": kwargs["request_id"]})())
         manager.request_approval(**kwargs)
 
     threads = [

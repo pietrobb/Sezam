@@ -14,9 +14,12 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 # R11-P2-6p (review 11 A3/A4): every connection asks as 'mcp-client', so the
-# questions waiting for the owner are counted per OS user of the connection
-# (per connection for the owner's own agents, whose peer is not looked up).
+# questions waiting for the owner are counted per OS user of the connection.
+# Review 12 (d70aba5): the owner's own agents (L1, whose peer is not looked
+# up) were counted per connection, so N connections kept 2 x N dialogs
+# waiting; they share one bound now.
 MAX_WAITING_PER_USER = 2
+_OWNER = ("user", None)
 _connection: contextvars.ContextVar[Any] = contextvars.ContextVar("sezam_mcp_connection", default=None)
 
 
@@ -27,9 +30,8 @@ def serve_as(slot) -> None:
 
 
 def _asker():
-    slot = _connection.get()
-    peer = getattr(slot, "peer", None)
-    return ("user", peer) if peer is not None else ("connection", slot)
+    peer = getattr(_connection.get(), "peer", None)
+    return ("user", peer) if peer is not None else _OWNER
 
 
 @dataclass
