@@ -17,7 +17,8 @@ Modes:
   msg FILE                      check one message (the commit-msg hook)
   range BASE HEAD [--verify-red]  check every commit in BASE..HEAD (CI);
                                 --verify-red also runs each red command on
-                                its <sha>, with the commit's own test files,
+                                its <sha>, with the commit's own test files
+                                (without product code: less the oracle's),
                                 and requires it to fail there (pytest exit 1;
                                 a run past --timeout, or one failing only on
                                 a name the code there lacks, is no failure)
@@ -315,6 +316,11 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
     # mobile/test/ a red line runs through _phone, 3c239f3) on the code before it.
     changed = _git("diff", "--name-only", "--diff-filter=AM", f"{commit}^", commit, "--",
                    *TEST_DIRS, cwd=repo).split()
+    if not product_paths(_git("diff", "--name-only", f"{commit}^", commit, cwd=repo).split()):
+        # Capability run 871: without product code the code before is the
+        # same; the red runs on the parent's oracle, what it let through.
+        oracle = set(oracle_files(commit, _rule_before(commit, repo), repo))
+        changed = [path for path in changed if path not in oracle]
     work = Path(tempfile.mkdtemp(prefix="sezam-red-"))
     try:
         _git("worktree", "add", "--detach", str(work), full, cwd=repo)
