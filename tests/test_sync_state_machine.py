@@ -4670,6 +4670,19 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
         self._share_again_what_the_server_lost(device)
 
+    def _full_resync(self, device: str, lie=None) -> bool | None:
+        """R12 seed 120506 (TeamLogMachine @73/@74): after a server restore the
+        admin's full resync takes the server's state (rule (b)); a grant sent
+        after the backup is gone with it. Step 4 of the recovery the message
+        names follows: the admin shares again what the server lost."""
+        done = super()._full_resync(device, lie)
+        client = self.devices[device].client
+        team = client.team_state()
+        if (done and hasattr(self, "last_event_before_restore")
+                and team is not None and teamlog.is_admin(team, client._user_id)):
+            self._share_again_what_the_server_lost(device)
+        return done
+
     def _share_again_what_the_server_lost(self, device: str) -> None:
         """RC1 #528 step 4 of the manual recovery: the admin shares again
         ('sezam grant-access') each folder whose envelope the server lost."""
