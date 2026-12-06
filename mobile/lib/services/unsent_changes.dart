@@ -67,9 +67,15 @@ bool sameEntryContent(VaultEntry live, VaultEntry exported, {String? asName}) {
 /// sealed under, each wrapped under this account's KEK (dek id -> base64).
 /// Without them a key the phone held only for the unsent rows was dropped
 /// by the next sync, and the file could no longer be read.
+///
+/// R12-N7 (review 12 of d70aba5): [held] are the copies this account signed,
+/// written before a full resync's pull. The file holds them until the pull
+/// is applied and the ones the server lost moved to [objects]; one a crash
+/// left with them is finished by the next sync. An import never reads them.
 Uint8List encodeUnsentExport(
   List<Map<String, dynamic>> objects, {
   Map<String, String> keys = const {},
+  List<Map<String, dynamic>> held = const [],
 }) => Uint8List.fromList(
   utf8.encode(
     jsonEncode({
@@ -78,6 +84,7 @@ Uint8List encodeUnsentExport(
       'reason': 'full_resync',
       'objects': objects,
       if (keys.isNotEmpty) 'keys': keys,
+      if (held.isNotEmpty) 'held': held,
     }),
   ),
 );
