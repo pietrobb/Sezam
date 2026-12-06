@@ -407,3 +407,31 @@ def test_a_red_line_that_only_runs_long_is_no_red(repo):
     assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_calc.py")).returncode == 0
     problems = cd.check_range(base, _head(repo), repo, verify=True, timeout=3)
     assert len(problems) == 1 and "timed out" in problems[0], problems
+
+
+@needs_git
+@pytest.mark.parametrize("product", [False, True])
+def test_a_commit_without_product_code_runs_its_red_on_the_parents_oracle(repo, product):
+    """Capability run 871 (R12 seed 120506): a commit that changes only the
+    state machine and its tests ran its red with its own machine on the code
+    before it, which is the same code: no such red could fail. Without
+    product code the red runs on the parent's oracle (it shows what the
+    machine before let through); with product code the oracle is the commit's."""
+    oracle = repo / "tests" / "test_sync_state_machine.py"
+    oracle.write_text("def share_again(store, taken):\n    store.add('grant')\n")
+    _git(repo, "add", "tests")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "oracle")
+    base = _head(repo)
+    oracle.write_text("def share_again(store, taken):\n    store.update(taken)\n")
+    (repo / "tests" / "test_attack.py").write_text(
+        "def test_a_loss_the_restore_did_not_take_stays():\n"
+        "    machine = {}\n    exec(open('tests/test_sync_state_machine.py').read(), machine)\n"
+        "    store = set()\n    machine['share_again'](store, set())\n    assert 'grant' not in store\n")
+    if product:
+        (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_attack.py")).returncode == 0
+    problems = cd.check_range(base, _head(repo), repo, verify=True, timeout=120)
+    if product:
+        assert len(problems) == 1 and "it passes" in problems[0], problems
+    else:
+        assert problems == [], problems

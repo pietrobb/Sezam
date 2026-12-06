@@ -869,6 +869,13 @@ MUTANTS = (
         "R12 process: a client function under a core rule's name may decide it",
     ),
     Mutant(
+        "P12g", "revert", "scripts/commit_discipline.py",
+        "        changed = [path for path in changed if path not in oracle]\n",
+        "",
+        ("tests/test_commit_discipline.py::test_a_commit_without_product_code_runs_its_red_on_the_parents_oracle[False]",),
+        "Capability run 871: a red of a commit without product code runs on its own oracle",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",
