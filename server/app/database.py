@@ -391,29 +391,49 @@ CREATE TABLE IF NOT EXISTS team_log (
 SCHEMA_COLLATION = "utf8mb4_uca1400_ai_ci"
 
 
-def _schema_shape(sql: str) -> dict[str, tuple[frozenset[str], frozenset[str]]]:
-    """Each table's columns and named indexes, as SCHEMA_SQL declares them."""
+_SIZED = ("char", "varchar", "binary", "varbinary")
+
+
+def _schema_shape(sql: str) -> dict[str, tuple[dict[str, tuple], frozenset[str]]]:
+    """Each table's columns, as (DATA_TYPE, CHARACTER_MAXIMUM_LENGTH,
+    IS_NULLABLE) the way information_schema reports them, and named indexes,
+    as SCHEMA_SQL declares them."""
     shape = {}
     for statement in sql.split(";"):
         found = re.search(r"CREATE TABLE IF NOT EXISTS (\w+) \((.*)\)", statement, re.S)
         if not found:
             continue
-        columns, indexes = set(), set()
+        columns, indexes, primary = {}, set(), set()
         for line in found.group(2).splitlines():
-            words = line.strip().rstrip(",").split()
-            if not words or words[0].startswith(("FOREIGN", "PRIMARY", "CHECK")):
+            line = line.strip().rstrip(",")
+            words = line.split()
+            if not words or words[0].startswith(("FOREIGN", "CHECK")):
                 continue
-            if words[0] == "INDEX":
+            if words[0] == "PRIMARY":
+                primary.update(n.strip() for n in re.search(r"\((.*)\)", line).group(1).split(","))
+            elif words[0] == "INDEX":
                 indexes.add(words[1])
             elif words[0] == "UNIQUE":
                 indexes.add(words[2])
             else:
-                columns.add(words[0])
-        shape[found.group(1)] = (frozenset(columns), frozenset(indexes))
+                kind, size = re.match(r"([A-Za-z]+)(?:\((\d+)\))?", words[1]).groups()
+                kind = {"integer": "int"}.get(kind.lower(), kind.lower())
+                columns[words[0]] = [
+                    kind, int(size) if kind in _SIZED else None,
+                    "NOT NULL" not in line and "PRIMARY KEY" not in line,
+                ]
+        for name in primary:
+            columns[name][2] = False
+        shape[found.group(1)] = ({c: tuple(v) for c, v in columns.items()}, frozenset(indexes))
     return shape
 
 
 SCHEMA_SHAPE = _schema_shape(SCHEMA_SQL)
+
+
+def _column_text(column: tuple) -> str:
+    kind, size, nullable = column
+    return f"{kind}{f'({size})' if size else ''}{'' if nullable else ' NOT NULL'}"
 
 
 async def _outdated_schema(cur) -> Optional[list[str]]:
@@ -421,13 +441,16 @@ async def _outdated_schema(cur) -> Optional[list[str]]:
     SCHEMA_SQL (review 12 of d70aba5, part 3: this version migrates nothing,
     a database an older version created is not patched column by column)."""
     await cur.execute(
-        "SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME FROM information_schema.COLUMNS "
-        "WHERE TABLE_SCHEMA = DATABASE()"
+        "SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
+        "IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
     )
-    columns: dict[str, set[str]] = {}
+    columns: dict[str, dict[str, tuple]] = {}
     collations = set()
-    for table, column, collation in await cur.fetchall():
-        columns.setdefault(table, set()).add(column)
+    for table, column, collation, kind, size, nullable in await cur.fetchall():
+        kind = kind.lower()
+        columns.setdefault(table, {})[column] = (
+            kind, int(size) if kind in _SIZED and size is not None else None, nullable == "YES",
+        )
         if collation and collation.startswith("utf8mb4") and collation != SCHEMA_COLLATION:
             collations.add(collation)
     if not columns:
@@ -442,7 +465,12 @@ async def _outdated_schema(cur) -> Optional[list[str]]:
         if table not in columns:
             lacking.append(f"table {table}")
             continue
-        lacking += [f"{table}.{c}" for c in sorted(wanted_columns - columns[table])]
+        for column, wanted in sorted(wanted_columns.items()):
+            have = columns[table].get(column)
+            if have is None:
+                lacking.append(f"{table}.{column}")
+            elif have != wanted:
+                lacking.append(f"{table}.{column} as {_column_text(wanted)}, not {_column_text(have)}")
         lacking += [f"index {table}.{i}" for i in sorted(wanted_indexes) if (table, i) not in indexes]
     return lacking
 

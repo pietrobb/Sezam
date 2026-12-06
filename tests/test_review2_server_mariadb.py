@@ -258,3 +258,24 @@ async def test_pool_sessions_reject_truncation_instead_of_storing_it(mariadb):
                     await cur.execute("INSERT INTO t_ids (id, v) VALUES (%s, %s)", row)
             await cur.execute("SELECT COUNT(*) FROM t_ids")
             assert (await cur.fetchone())[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_today_s_schema_restarts_and_a_pre_widen_column_is_refused(mariadb):
+    """Capability review 858 (review 12, part 3): the startup check compares
+    each column's type, length and nullability with what the real server
+    reports, not only names. d70aba5 widened server_audit.commit_seq_range from
+    VARCHAR(100) to TEXT by MODIFY COLUMN; such a database is refused unaltered."""
+    await mariadb.create_schema()  # today's schema: no false refusal
+    async with mariadb.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute("ALTER TABLE server_audit MODIFY COLUMN commit_seq_range VARCHAR(100)")
+    with pytest.raises(RuntimeError, match=r"server_audit\.commit_seq_range as text, not varchar\(100\)"):
+        await mariadb.create_schema()
+    async with mariadb.acquire() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'server_audit' AND COLUMN_NAME = 'commit_seq_range'"
+            )
+            assert (await cur.fetchone())[0] == "varchar"  # nothing altered
