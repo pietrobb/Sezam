@@ -179,8 +179,8 @@ def test_deploy_uses_configured_compose_runtime(script_name: str, monkeypatch):
     script.main()
 
     assert any("http://127.0.0.1:19000/health" in command for command in ssh.commands)
-    if script_name == "deploy_audit_rebuild.py":
-        assert any("docker exec -i custom-sezam-db " in command for command in ssh.commands)
+    # Review 12 of d70aba5: no deploy patches the database's schema.
+    assert not any("ALTER TABLE" in command or "docker exec" in command for command in ssh.commands)
 
 
 @pytest.mark.parametrize("script_name", ["deploy_shamir.py", "deploy_audit_rebuild.py"])
@@ -550,18 +550,6 @@ def test_forwarded_for_is_trusted_only_from_the_own_network_gateway():
     (ipam,) = compose["networks"]["sezam-net"]["ipam"]["config"]
     assert trusted == ipaddress.ip_address(ipam["gateway"])
     assert trusted in ipaddress.ip_network(ipam["subnet"])
-
-
-def test_existing_audit_commit_range_is_migrated_to_text():
-    from server.app.database import MIGRATIONS_SQL
-
-    check_sql, migration_sql = next(
-        migration
-        for migration in MIGRATIONS_SQL
-        if "commit_seq_range" in migration[0]
-    )
-    assert "DATA_TYPE = 'text'" in check_sql
-    assert "MODIFY COLUMN commit_seq_range TEXT" in migration_sql
 
 
 def test_docker_context_excludes_generated_and_conventional_private_keys():

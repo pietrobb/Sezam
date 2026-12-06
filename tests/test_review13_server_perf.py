@@ -133,8 +133,9 @@ async def test_a_cold_worker_replays_the_log_once_for_parallel_requests(app_clie
 
 
 @pytest.mark.asyncio
-async def test_the_team_log_is_indexed_by_author_also_after_an_upgrade(mariadb):  # noqa: F811
-    """personal_tree reads a member's own records by author (MariaDB)."""
+async def test_the_team_log_is_indexed_by_author(mariadb):  # noqa: F811
+    """personal_tree reads a member's own records by author (MariaDB). A
+    database without the index is not migrated (review 12): it is refused."""
     async def indexed() -> bool:
         async with mariadb.acquire() as conn:
             async with conn.cursor() as cur:
@@ -146,8 +147,9 @@ async def test_the_team_log_is_indexed_by_author_also_after_an_upgrade(mariadb):
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE team_log DROP INDEX idx_team_log_author")
     assert not await indexed()
-    await mariadb.create_schema()  # a server from before this review starts
-    assert await indexed()
+    with pytest.raises(RuntimeError, match=r"index team_log\.idx_team_log_author"):
+        await mariadb.create_schema()
+    assert not await indexed()
 
 
 @pytest.mark.asyncio

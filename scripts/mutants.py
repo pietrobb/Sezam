@@ -803,6 +803,13 @@ MUTANTS = (
         "R12 part 3: the desktop signs the org recovery challenge bare",
     ),
     Mutant(
+        "R12k", "revert", "server/app/database.py",
+        "        lacking += [f\"{table}.{c}\" for c in sorted(wanted_columns - columns[table])]\n",
+        "",
+        ("tests/test_r12_one_current_schema.py",),
+        "R12 part 3: a database an older version created, lacking a column, starts",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

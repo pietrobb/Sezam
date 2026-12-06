@@ -23,7 +23,6 @@ SERVER = os.environ.get("SEZAM_SSH_HOST")
 USER = os.environ.get("SEZAM_SSH_USER", "root")
 SSH_PASSWORD = os.environ.get("SEZAM_SSH_PASSWORD")
 DEPLOY_DIR = os.environ.get("SEZAM_DEPLOY_DIR", "/root/sezam")
-DB_CONTAINER_NAME = os.environ.get("SEZAM_DB_CONTAINER_NAME", "sezam-db")
 PORT = os.environ.get("SEZAM_PORT", "8000")
 
 FILES = tracked_deploy_files(DEPLOY_DIR)
@@ -76,20 +75,6 @@ def main():
 
     sftp.close()
     print("\nAll files uploaded.")
-
-    # Run migration on existing DB (add client_ip column if missing)
-    print("\nRunning database migration...")
-    migration_sql = (
-        "ALTER TABLE server_audit ADD COLUMN IF NOT EXISTS client_ip VARCHAR(45);"
-    )
-    run_remote(
-        ssh,
-        "docker exec -i "
-        + shlex.quote(DB_CONTAINER_NAME)
-        + " sh -c 'exec mariadb -usezam -p\"$MARIADB_PASSWORD\" sezam'",
-        timeout=30,
-        input_data=migration_sql,
-    )
 
     print("\nRebuilding and starting the tracked deployment...")
     deploy_dir = shlex.quote(DEPLOY_DIR)
