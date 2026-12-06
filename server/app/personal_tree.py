@@ -79,4 +79,7 @@ async def tree_owner(cur, node_id: Optional[str], cache: dict) -> Optional[str]:
         owner_id, current = row
         if current is None:
             ever[owner_id] = await ever_admin(cur, owner_id, cache)
-    return core_rule("server_tree_owner", node_id=node_id, nodes=nodes, ever_admin=ever)
+    answer = core_rule("server_tree_owner", node_id=node_id, nodes=nodes, ever_admin=ever)
+    if answer is not None and not isinstance(answer, str):
+        raise ValueError(f"sync core server_tree_owner: not an account id: {answer!r}")  # review 12
+    return answer

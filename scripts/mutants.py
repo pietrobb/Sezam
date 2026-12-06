@@ -682,6 +682,20 @@ MUTANTS = (
         "R12-N8: every body of the restore goes to the core for every member it names",
     ),
     Mutant(
+        "R12v", "revert", "server/app/team_log.py",
+        "        if refusal is None:\n            continue\n",
+        "        if refusal not in (\"keys\", \"admin_only\"):\n            continue\n",
+        ("tests/test_r12_unknown_core_verdict_refuses.py::test_a_restore_with_an_unknown_verdict_is_refused",),
+        "R12: a restore with a core verdict the server does not know goes through",
+    ),
+    Mutant(
+        "R12u", "revert", "server/app/team_log.py",
+        "    ) is True  # review 12: any other answer is not \"the admin\"\n",
+        "    )\n",
+        ("tests/test_r12_unknown_core_verdict_refuses.py::test_only_true_makes_the_uploader_the_team_admin",),
+        "R12: any truthy core answer makes the uploader the team admin",
+    ),
+    Mutant(
         "N9", "revert", "server/app/database.py",
         "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
         "                    if True:\n",
