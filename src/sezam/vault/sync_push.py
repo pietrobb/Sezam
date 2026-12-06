@@ -64,28 +64,10 @@ from .sync_common import (
     SERVER_ROLLBACK_META,
     NO_SERVER_COPY_HASH,
     RESEND_LOST_META,
+    lost_by_server,
 )
-from . import sync_core
 
 _MAX_REVOKED_ENVELOPE_RETRIES = 100
-
-
-def lost_by_server(sent: list[dict], served_objects: list[dict]) -> list[dict]:
-    """Of the copies this device sent (rows: id, version, is_deleted,
-    payload_hash as sent), what the restored server lost; the core decides
-    (lost_by_server). Review 12 N3: the hash goes with them, so other content
-    at the version sent, or above, is a conflict and not 'no loss'."""
-    served = [
-        {"id": obj["id"], "version": int(obj.get("version") or 0), "hash": obj.get("payload_hash") or ""}
-        for obj in served_objects
-        if obj.get("object_type") in ("node", "entry")
-    ]
-    held = [
-        {"id": row["id"], "version": row["version"], "is_deleted": bool(row["is_deleted"]),
-         "own": True, "hash": row["payload_hash"] or ""}
-        for row in sent
-    ]
-    return sync_core.call("lost_by_server", held=held, served=served)
 
 
 class PushMixin:
@@ -747,29 +729,7 @@ class PushMixin:
                 # is accepted as is).
                 raise _AuditLostByRestore() from exc
             if server_error(exc, 409, HISTORY_CHANGED):
-                # Stateful test SM7: the server lost a commit this device saw
-                # (its own push included). Nothing was applied.
-                # Review 12 of d70aba5: this one unsigned answer set the flag,
-                # which spares the pull's gate its second question. The pull
-                # decides now (R11-P0-4): only a server that went back sets it.
-                try:
-                    pulled = self.pull()
-                except RuntimeError as e:
-                    if self._db.get_meta(SERVER_ROLLBACK_META) is None:
-                        raise
-                    pulled = {"rollback_warning": str(e)}
-                if self._db.get_meta(SERVER_ROLLBACK_META) is None:
-                    raise RuntimeError(
-                        "The server refused the push as built on a commit it no longer "
-                        "holds, but its pull still shows that commit; nothing was sent. "
-                        "Sync again."
-                    ) from exc
-                message = pulled.get("rollback_warning") or (
-                    f"Sync rollback detected: the server no longer holds commit_seq "
-                    f"{anchor_seq} as this device saw it (restored from a backup). "
-                    f"{FULL_RESYNC_HINT}"
-                )
-                return {"accepted": [], "conflicts": [], "rollback_warning": message}
+                return self._after_history_changed(exc, anchor_seq)
             if server_error(exc, 409, STALE_KEY_EPOCH):
                 raise KeyEpochStale() from exc
             if password_rewrap_pending and server_error(exc, 409, KEY_CHANGE_MISSES_DEKS):
