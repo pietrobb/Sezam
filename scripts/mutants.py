@@ -563,6 +563,37 @@ MUTANTS = (
         ("tests/test_r12_n4_web_import_after_password_change.py",),
         "R12-N4: the page queues what is sealed under a key it left out",
     ),
+    # Review 12 (web, low): M5 survived it; the others undo this round's fixes.
+    Mutant(
+        "M5", "revert", "web/static/js/app.js",
+        "    if (password === null) return false;\n"
+        "    if (!(await currentPasswordProof(password)))",
+        "    if (password === null) return true;\n"
+        "    if (!(await currentPasswordProof(password)))",
+        ("tests/test_r12_web_lock_during_password_dialog.py",),
+        "R12 web: a cancelled password dialog takes the server's state",
+    ),
+    Mutant(
+        "W12a", "revert", "web/static/js/app.js",
+        "        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);\n",
+        "",
+        ("tests/test_r12_web_low_max_seq_one_reply.py",),
+        "R12 web: one reply with a low max_commit_seq asks to take the server's state",
+    ),
+    Mutant(
+        "W12b", "revert", "web/static/js/app.js",
+        "    _openPasswordDialog?.(null);\n    // Stop JWT refresh timer\n",
+        "    // Stop JWT refresh timer\n",
+        ("tests/test_r12_web_lock_during_password_dialog.py",),
+        "R12 web: a lock leaves the password dialog open under the sync lock",
+    ),
+    Mutant(
+        "W12c", "revert", "web/static/js/app.js",
+        "        if (!base || (Number(object.version) > base.version &&\n",
+        "        if (!base || (true &&\n",
+        ("tests/test_r12_web_import_unsigned_base.py",),
+        "R12 web: the import queues a copy not above the server's by the file's unsigned base_*",
+    ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",

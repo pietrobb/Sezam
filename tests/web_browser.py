@@ -118,9 +118,12 @@ let failNext = null;
 // What the user answers to window.confirm.
 let confirmAnswer = false;
 const confirms = [];
-// What the user types into the password dialog; null cancels it.
+// What the user types into the password dialog; null cancels it, and
+// LOCK_IN_DIALOG locks the vault while the dialog is open (review 12).
 let passwordAnswer = null;
+const LOCK_IN_DIALOG = Symbol('lock in dialog');
 function answerPasswordDialog() {
+  if (passwordAnswer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
   if (passwordAnswer === null) { elements['password-confirm-cancel'].onclick(); return; }
   elements['password-confirm-input'].value = passwordAnswer;
   elements['password-confirm-form'].onsubmit({ preventDefault() {} });

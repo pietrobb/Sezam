@@ -329,7 +329,9 @@ async function runCommand(step) {
   // The password dialog (R11-P0-4): a confirming user types the account's
   // password, the one this step signs in with or the last sign-in's.
   if (step.action === 'login' && step.password) sessionPassword = step.password;
-  passwordAnswer = !step.confirm ? null : step.takeover_password ?? sessionPassword;
+  // cancel_password: confirmed, then the password dialog cancelled.
+  passwordAnswer = !step.confirm || step.cancel_password ? null
+    : step.lock_in_dialog ? LOCK_IN_DIALOG : step.takeover_password ?? sessionPassword;
   let error;
   let timer;
   try {
