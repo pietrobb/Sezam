@@ -69,6 +69,39 @@ fn every_restore_uploader_is_the_admin_the_server_named() {
     }
 }
 
+/// The core's error for `input`, none when it answered.
+fn refusal(op: &str, input: Value) -> Option<String> {
+    let out: Value = serde_json::from_str(&sezam_sync_core::json::call(op, &input.to_string())).unwrap();
+    out.get("error").map(|e| e.to_string())
+}
+
+/// Review 12 of d70aba5: a left-out input read as "nothing against it".
+#[test]
+fn a_left_out_input_is_no_answer() {
+    let v = vectors();
+    let refused = v["restored_keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| !c["account"].is_null() && c["expect"] == "keys")
+        .unwrap();
+    let (input, _) = split(refused);
+    for left_out in ["account", "before"] {
+        let mut partial = input.clone();
+        partial.remove(left_out);
+        let got = refusal("server_restored_keys_refusal", Value::Object(partial));
+        assert!(got.is_some_and(|e| e.contains(&format!("missing field `{left_out}`"))), "{left_out}");
+    }
+    let m = "01JF00000000000000000000MM";
+    let tree = |nodes: Value, ever: Value| serde_json::json!({"node_id": "n000", "nodes": nodes, "ever_admin": ever});
+    let two = serde_json::json!({"n000": [m, "n001"], "n001": [m, null]});
+    assert_eq!(refusal("server_tree_owner", tree(two.clone(), serde_json::json!({m: false}))), None);
+    assert!(refusal("server_tree_owner", tree(two, serde_json::json!({}))).is_some_and(|e| e.contains("not asked")));
+    let unread = serde_json::json!({"n000": [m, "n001"]});
+    assert!(refusal("server_tree_owner", tree(unread, serde_json::json!({m: false})))
+        .is_some_and(|e| e.contains("folder n001 not read")));
+}
+
 #[test]
 fn every_personal_tree_has_the_owner_the_server_found() {
     let v = vectors();

@@ -251,6 +251,19 @@ def _tree_cases() -> list[dict]:
     cases = []
 
     def add(name, node_id, nodes, ever_admin):
+        # Review 12 of d70aba5: the core refuses a folder not read or an owner
+        # not asked about; the input is what the server reads (personal_tree.
+        # tree_owner): a folder it found nothing for is null, an owner it did
+        # not ask about is "ever the admin" (its own default).
+        nodes, asked, current = dict(nodes), {}, node_id
+        while current is not None and len(asked) < MAX_DEPTH and current not in asked:
+            row = nodes.setdefault(current, None)
+            asked[current] = row
+            if row is None:
+                break
+            current = row[1]
+        tops = {row[0] for row in asked.values() if row is not None and row[1] is None}
+        ever_admin = {**{owner: True for owner in tops}, **ever_admin}
         case = {"name": name, "node_id": node_id, "nodes": nodes, "ever_admin": ever_admin}
         case["expect"] = _tree_owner(node_id, nodes, ever_admin)
         cases.append(case)

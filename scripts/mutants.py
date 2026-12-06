@@ -230,6 +230,29 @@ MUTANTS = (
         py=INV2,
     ),
     Mutant(
+        "R12a", "open", SERVER_CORE,
+        "    /// null: no such account; left out: no answer (review 12).\n    #[serde(deserialize_with = \"crate::present\")]\n",
+        "    /// null: no such account; left out: no answer (review 12).\n    #[serde(default)]\n",
+        SERVER_VECTORS, "R12: a restore that leaves the account out is refused nothing",
+        py=("tests/test_r12_core_missing_inputs.py",),
+    ),
+    Mutant(
+        "R12o", "open", SERVER_CORE,
+        "                    .ok_or_else(|| format!(\"whether {owner} was the admin was not asked\"))?;\n"
+        "                return Ok((!admin).then(|| owner.clone()));\n",
+        "                    .unwrap_or(&true);\n"
+        "                return Ok((!admin).then(|| owner.clone()));\n",
+        SERVER_VECTORS, "R12: a top-level owner nobody asked about counts as the admin, no personal root",
+        py=("tests/test_r12_core_missing_inputs.py",),
+    ),
+    Mutant(
+        "R12f", "open", SERVER_CORE,
+        "        let row = nodes.get(&current).ok_or_else(|| format!(\"folder {current} not read\"))?;\n",
+        "        let row = nodes.get(&current).unwrap_or(&None);\n",
+        SERVER_VECTORS, "R12: a folder the caller did not read counts as missing, no personal root",
+        py=("tests/test_r12_core_missing_inputs.py",),
+    ),
+    Mutant(
         "O2", "open", SERVER,
         "            if not (material and material[0]):\n",
         "            if material is None:\n",
