@@ -296,7 +296,7 @@ FUNCTIONS: dict[str, Op] = {
         "the recovery shares, the blob on the server and the log's org.recovery",
         LOG_ADMIN + "; " + SERVER_ADMIN + " for the blob", ("POST /api/org-recovery/store", APPEND),
         tests=("tests/test_review10_single_admin.py",)),
-    "outbox:queue_write": local("queues a local object for the next push", "tests/test_pending_states_status.py"),
+    "outbox:queue_write": local("queues a local object for the next push", "tests/test_inv6_every_writer_locked.py"),
     "pending_states:blocker": read("tests/test_pending_states_blocks.py"),
     "pending_states:change_lacks_server_proof": read("tests/test_review11_pre_proof_change.py"),
     "pending_states:key_change_journal": read("tests/test_review9_team_identity.py"),

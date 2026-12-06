@@ -328,7 +328,7 @@ Keyed `module:function` under `sezam.vault`.
 | `org_recovery_server:register_while_password_known` | the recovery blob on the server | an admin on the server (users.is_admin), with the password | `POST /api/org-recovery/store` | test_org_recovery_server_replace.py |
 | `org_recovery_server:registration_issue` | — | — | — | test_org_recovery_stale_told.py |
 | `org_recovery_server:setup_and_register` | the recovery shares, the blob on the server and the log's org.recovery | the team admin in the local team log; the server takes only records the log allows; an admin on the server (users.is_admin) for the blob | `POST /api/org-recovery/store`<br>`POST /api/team-log` | test_review10_single_admin.py |
-| `outbox:queue_write` | queues a local object for the next push | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_pending_states_status.py |
+| `outbox:queue_write` | queues a local object for the next push | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_inv6_every_writer_locked.py |
 | `pending_states:blocker` | — | — | — | test_pending_states_blocks.py |
 | `pending_states:change_lacks_server_proof` | — | — | — | test_review11_pre_proof_change.py |
 | `pending_states:discard_work_in_unopened_folders` | drops unsent changes below a deleted folder whose key this device cannot open | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r18_h3_unopened_deleted_folder.py |
