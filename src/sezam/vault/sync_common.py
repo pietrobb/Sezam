@@ -575,8 +575,14 @@ def withdraw_from_removed_members(db, team, user_id: str) -> None:
     envelopes B held, and A, which took the re-key over in this pull,
     queued nothing (the log had replaced the key): the removed member kept
     a live envelope on the server. The queued re-key finds no folder on
-    the key and sends just the tombstone."""
-    if team is None:
+    the key and sends just the tombstone.
+
+    R12 seed 120506 (@73): only an admin's. A former admin's envelopes are
+    the new admin's to re-key (queue_revoked_holders, SM14 R16-Z); queued
+    on a member, the re-key never ran and its sync waited for good."""
+    from .. import teamlog
+
+    if team is None or not teamlog.is_admin(team, user_id):
         return
     queue = pending_states.revocation_queue(db)
     pending = pending_states.rekey_batch(db).get("revoked_user_id")
