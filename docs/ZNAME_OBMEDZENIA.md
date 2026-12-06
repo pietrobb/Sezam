@@ -80,6 +80,7 @@ Známe pády hĺbkového testu v tejto oblasti:
 | ručný beh 47009352588 (32ffff8), SecondAdminMachine | Zariadenie A rotuje identitu, odpoveď sa stratí. Zariadenie B prevezme kľúče a pošle zmeny. Ďalší push z A skončí chybou 409 „Atomic batch conflict“. |
 | ručný beh 47009352588 (32ffff8), SecondAdminMachine | Po rotácii na inom zariadení B nevypne AI („Local key epoch is stale“), kým sa neprihlási aktuálnym heslom. Hláška vedie k riešeniu. |
 | review 11, TeamLogMachine seed 777001 (a SyncMachine 515151) | To isté: „off“ sa neukotví na serveri, kým zariadenie neprevezme kľúče rotované inde. Lokálne „off“ platí hneď (R11-P0-5). Blob 515151 sa lokálne neprejaví ani na de4a889. |
+| review 12, SyncMachine seed 7070707: „po prevzatí kľúčov odoslanie skončí 403“ | Neprejavilo sa. Na d70aba5: seed 7070707 pri 300 príkladoch (CI stateful-deep) bez 403; cielené hľadanie 128 kombinácií (rotácia/zmena hesla × strata odpovede × obnova servera × člen v denníku) so sondou na každú odpoveď 401/403: žiadny 403 na POST po úspešnom prevzatí kľúčov. Jediný 403 pri odosielaní: server obnovený zo zálohy stratil zmenu hesla aj rotáciu → push dostane 403 `wrong_current_password` (správne, server má staré heslo) a následné `sezam abandon-pending-change` zlyhalo („missing this device's authenticated anchor“), zariadenie už nič neposlalo. Opravené v R12-N7d (fa54781, `test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_it`). |
 
 ## Opravené z hĺbkového testu v RC1
 
