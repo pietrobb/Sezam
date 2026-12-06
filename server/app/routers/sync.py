@@ -1518,31 +1518,43 @@ async def _require_vouched(cur, user_id: str, old_signing_pk: bytes, vouched: se
     """Goal #443: after the rotation a live object the old key signed verifies
     only where the new key's lists name it; one pushed by another device after
     this one fetched /api/users/me/signed-objects would be lost to every new
-    device. 409: fetch the list again."""
-    from types import SimpleNamespace
+    device. 409: fetch the list again. Which objects the lists leave out is
+    the core's (core/src/server.rs unvouched, review 12 P2-6); here only the
+    rows are read and the retired key's signatures verified."""
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
 
     await cur.execute(
         "SELECT id, object_type, parent_ref, target_user_id, is_deleted, version, payload_hash, "
         "client_signature FROM vault_objects WHERE signature_user_id = %s",
         (user_id,),
     )
-    for obj_id, object_type, parent_ref, target_user_id, is_deleted, version, payload_hash, signature in (
-        await cur.fetchall()
-    ):
-        fields = {
+    rows = await cur.fetchall()
+    objects = [
+        {
             "id": obj_id, "object_type": object_type, "parent_ref": parent_ref,
             "target_user_id": target_user_id, "is_deleted": int(is_deleted or 0),
-            "version": version, "payload_hash": payload_hash,
+            "version": version, "payload_hash": payload_hash, "signed": bool(signature),
         }
-        # R17-N1: the entry names the whole message the old key signed.
-        if not signature or key_vouchers.core.object_entry(fields, user_id, old_signing_pk) in vouched:
+        for obj_id, object_type, parent_ref, target_user_id, is_deleted, version, payload_hash, signature in rows
+    ]
+    left_out = team_log.core_rule(
+        "server_rotation_unvouched", user_id=user_id, old_signing_pk=bytes(old_signing_pk).hex(),
+        vouched=[list(e) for e in vouched], objects=objects,
+    )
+    if not isinstance(left_out, list):
+        raise ValueError(f"sync core server_rotation_unvouched: not a list: {left_out!r}")  # review 12
+    for item in left_out:
+        obj = objects[item["index"]]
+        try:
+            VerifyKey(old_signing_pk).verify(bytes.fromhex(item["message"]), bytes(rows[item["index"]][7]))
+        except (BadSignatureError, ValueError, TypeError):
             continue
-        if _verify_sync_signature(SimpleNamespace(**fields), bytes(signature), old_signing_pk):
-            raise ApiError(
-                409, KEY_VOUCHERS_INCOMPLETE,
-                f"The identity rotation's key vouchers leave out {obj_id} version {version}, "
-                "signed by the retired key",
-            )
+        raise ApiError(
+            409, KEY_VOUCHERS_INCOMPLETE,
+            f"The identity rotation's key vouchers leave out {obj['id']} version {obj['version']}, "
+            "signed by the retired key",
+        )
 
 
 class WrongCurrentProof(ApiError):
@@ -2223,16 +2235,20 @@ async def _is_below(cur, node_id: str, ancestor_id: str, cache: dict) -> bool:
     the rows come from the push's authority cache now (shared with the
     personal-tree walk, read again after the push writes a node), and a chain
     deeper than _MAX_MOVE_CHECK_DEPTH counts as below (the move is refused).
+    Review 12 P2-6: the answer is the core's (core/src/server.rs is_below);
+    here only the folders on the way up are read.
     """
-    seen = set()
+    nodes: dict = {}
     current = node_id
-    while current is not None and current not in seen:
-        if current == ancestor_id or len(seen) >= _MAX_MOVE_CHECK_DEPTH:
-            return True
-        seen.add(current)
+    while (current is not None and current != ancestor_id and current not in nodes
+           and len(nodes) < _MAX_MOVE_CHECK_DEPTH):
         row = await personal_tree.node_row(cur, current, cache)
+        nodes[current] = row
         current = row[1] if row else None
-    return False
+    answer = team_log.core_rule("server_is_below", node_id=node_id, ancestor_id=ancestor_id, nodes=nodes)
+    if not isinstance(answer, bool):
+        raise ValueError(f"sync core server_is_below: not a verdict: {answer!r}")  # review 12
+    return answer
 
 
 _MAX_BURIED_CHECK = 10_000

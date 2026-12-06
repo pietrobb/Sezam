@@ -288,6 +288,120 @@ def _tree_cases() -> list[dict]:
     return cases
 
 
+# -- review 12 P2-6: the server's rule on d70aba5 (sync.py _is_below and
+# _require_vouched, the database and the Ed25519 check taken out) ------------
+
+MAX_MOVE_CHECK_DEPTH = 1024
+
+
+def _is_below(node_id, ancestor_id, nodes) -> bool:
+    seen, current = set(), node_id
+    while current is not None and current not in seen:
+        if current == ancestor_id or len(seen) >= MAX_MOVE_CHECK_DEPTH:
+            return True
+        seen.add(current)
+        row = nodes.get(current)
+        current = row[1] if row else None
+    return False
+
+
+def _unvouched(user_id, old_signing_pk, vouched, objects) -> list[dict]:
+    from sezam import key_vouchers
+
+    pk, vouched_set = bytes.fromhex(old_signing_pk), {tuple(e) for e in vouched}
+    out = []
+    for index, obj in enumerate(objects):
+        fields = {k: v for k, v in obj.items() if k != "signed"}
+        if not obj["signed"] or key_vouchers.object_entry(fields, user_id, pk) in vouched_set:
+            continue
+        try:
+            message = key_vouchers.signed_message(**fields)
+        except ValueError:
+            continue  # _verify_sync_signature: verifies nothing
+        out.append({"index": index, "message": message.hex()})
+    return out
+
+
+def _below_cases() -> list[dict]:
+    cases = []
+
+    def add(name, node_id, ancestor_id, nodes):
+        # The input is what the server reads (sync.py _is_below): every
+        # folder on the way up until it meets the ancestor, a loop, the top
+        # or MAX_MOVE_CHECK_DEPTH folders; one it found nothing for is null.
+        nodes, read, current = dict(nodes), {}, node_id
+        while (current is not None and current != ancestor_id and current not in read
+               and len(read) < MAX_MOVE_CHECK_DEPTH):
+            read[current] = nodes.setdefault(current, None)
+            current = read[current][1] if read[current] else None
+        case = {"name": name, "node_id": node_id, "ancestor_id": ancestor_id, "nodes": read}
+        case["expect"] = _is_below(node_id, ancestor_id, read)
+        cases.append(case)
+
+    for length in (1, 2, 5, 1024, 1025):
+        nodes = _chain(length, "o", "f")
+        add(f"chain_{length}__to_the_top", "f000", "zz", nodes)
+        add(f"chain_{length}__the_top_is_the_folder", "f000", f"f{length - 1:03d}", nodes)
+        if length < 10:
+            add(f"chain_{length}__the_start_is_the_folder", "f000", "f000", nodes)
+        if 2 < length < 10:
+            add(f"chain_{length}__the_folder_is_in_the_middle", "f000", f"f{length // 2:03d}", nodes)
+            add(f"chain_{length}__the_folder_is_below", f"f{length // 2:03d}", "f000", nodes)
+    add("missing_folder", "f000", "f002", {"f000": [M, "f001"], "f001": None})
+    add("unknown_start", "zz", "f000", {})
+    add("cycle_of_two", "f000", "f009", {"f000": [M, "f001"], "f001": [M, "f000"]})
+    add("self_parent", "f000", "f009", {"f000": [M, "f000"]})
+    add("cycle_above", "f000", "f009", {"f000": [M, "f001"], "f001": [M, "f002"], "f002": [M, "f001"]})
+    add("cycle_through_it", "f000", "f002", {"f000": [M, "f001"], "f001": [M, "f002"], "f002": [M, "f001"]})
+    add("other_owners", "f000", "f002", {"f000": [X, "f001"], "f001": [B, "f002"], "f002": [M, None]})
+    assert {c["expect"] for c in cases} == {True, False}
+    return cases
+
+
+def _oid(n: int) -> str:
+    return f"01JF0000000000000000000{n:03d}"
+
+
+def _unvouched_cases() -> list[dict]:
+    from sezam import key_vouchers
+
+    rnd = random.Random(1206)
+    cases = []
+    while len(cases) < 200:
+        pk = _pk(rnd.randint(1, 3))
+        objects, vouched = [], []
+        for n in range(rnd.randint(0, 6)):
+            obj = {
+                "id": _oid(n), "object_type": rnd.choice(["entry", "node", "folder_key"]),
+                "parent_ref": rnd.choice([None, _oid(900)]), "target_user_id": rnd.choice([None, X]),
+                "is_deleted": rnd.randint(0, 1), "version": rnd.randint(1, 9),
+                "payload_hash": f"{rnd.getrandbits(256):064x}", "signed": rnd.random() < 0.85,
+            }
+            roll = rnd.random()
+            if roll < 0.05:
+                obj["id"] = "01JF00000000000000000:0" + f"{n:03d}"
+            elif roll < 0.1:
+                obj["version"] = 1 << 33
+            fields = {k: v for k, v in obj.items() if k != "signed"}
+            entry = key_vouchers.object_entry(fields, M, bytes.fromhex(pk))
+            vouch = rnd.random()
+            if entry is not None and vouch < 0.45:
+                vouched.append(list(entry))
+            elif entry is not None and vouch < 0.6:  # the version again, under another parent
+                other = key_vouchers.object_entry({**fields, "parent_ref": _oid(901)}, M, bytes.fromhex(pk))
+                vouched.append(list(other))
+            elif entry is not None and vouch < 0.7:  # vouched under another key
+                other = key_vouchers.object_entry(fields, M, bytes.fromhex(_pk(9)))
+                vouched.append(list(other))
+            objects.append(obj)
+        case = {"user_id": M, "old_signing_pk": pk, "vouched": vouched, "objects": objects}
+        case["expect"] = _unvouched(**case)
+        case["name"] = f"unvouched_{len(cases):03d}"
+        cases.append(case)
+    assert any(c["expect"] for c in cases) and any(not c["expect"] for c in cases)
+    return cases
+
+
 def build_vectors() -> dict:
     teams = _teams()
     return {
@@ -301,6 +415,8 @@ def build_vectors() -> dict:
         "restored_keys": _restored_cases(),
         "uploader_admin": _uploader_cases(teams),
         "tree_owner": _tree_cases(),
+        "is_below": _below_cases(),
+        "unvouched": _unvouched_cases(),
     }
 
 
@@ -311,4 +427,5 @@ def dump(vectors: dict) -> str:
 if __name__ == "__main__":
     v = build_vectors()
     VECTORS_PATH.write_text(dump(v), encoding="utf-8", newline="\n")
-    print(VECTORS_PATH, {k: len(v[k]) for k in ("restored_keys", "uploader_admin", "tree_owner")})
+    print(VECTORS_PATH, {k: len(v[k]) for k in ("restored_keys", "uploader_admin", "tree_owner", "is_below",
+                                                 "unvouched")})

@@ -253,6 +253,20 @@ MUTANTS = (
         py=("tests/test_r12_core_missing_inputs.py",),
     ),
     Mutant(
+        "R12b", "open", SERVER_CORE,
+        "        if current == ancestor_id || seen.len() >= MAX_MOVE_CHECK_DEPTH {\n",
+        "        if current == ancestor_id {\n",
+        SERVER_VECTORS, "R12 P2-6: a folder chain deeper than the move check is taken as not below",
+        py=("tests/test_r12_p2_6_server_rules_in_core.py",),
+    ),
+    Mutant(
+        "R12x", "open", SERVER_CORE,
+        "        if entry.is_some_and(|e| vouched.contains(&e)) {\n",
+        "        if entry.is_some_and(|e| vouched.iter().any(|v| v.0 == e.0 && v.1 == e.1)) {\n",
+        SERVER_VECTORS, "R12 P2-6: a vouched version under another parent or key counts as vouched",
+        py=("tests/test_r12_p2_6_server_rules_in_core.py",),
+    ),
+    Mutant(
         "O2", "open", SERVER,
         "            if not (material and material[0]):\n",
         "            if material is None:\n",

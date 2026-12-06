@@ -102,6 +102,26 @@ fn a_left_out_input_is_no_answer() {
         .is_some_and(|e| e.contains("folder n001 not read")));
 }
 
+/// Review 12 P2-6: sync.py _is_below and _require_vouched.
+#[test]
+fn every_move_and_rotation_is_judged_as_the_server_judged_it() {
+    let v = vectors();
+    for (op, section, at_least) in [("server_is_below", "is_below", 20), ("server_rotation_unvouched", "unvouched", 200)] {
+        let cases = v[section].as_array().unwrap();
+        assert!(cases.len() >= at_least, "{section}");
+        for c in cases {
+            let (input, expect) = split(c);
+            assert_eq!(call(op, input), expect, "{}", c["name"]);
+        }
+    }
+    let unread = serde_json::json!({"node_id": "f000", "ancestor_id": "f009", "nodes": {"f000": ["o", "f001"]}});
+    assert!(refusal("server_is_below", unread).is_some_and(|e| e.contains("folder f001 not read")));
+    let mut no_flag = split(&v["unvouched"][0]).0;
+    no_flag["objects"] = serde_json::json!([{"id": "01JF0000000000000000000000", "object_type": "entry",
+        "version": 1, "payload_hash": "00".repeat(32)}]);
+    assert!(refusal("server_rotation_unvouched", Value::Object(no_flag)).is_some_and(|e| e.contains("signed is required")));
+}
+
 #[test]
 fn every_personal_tree_has_the_owner_the_server_found() {
     let v = vectors();

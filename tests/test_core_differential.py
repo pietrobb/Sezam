@@ -178,6 +178,65 @@ def _tree_owner(a: dict):
         personal_tree.node_row, personal_tree.ever_admin = real
 
 
+def _is_below(a: dict) -> bool:
+    import asyncio
+
+    from server.app.routers import sync
+
+    async def node_row(cur, node_id, cache):
+        row = a["nodes"].get(node_id)
+        return tuple(row) if row else None
+
+    real, personal_tree.node_row = personal_tree.node_row, node_row
+    try:
+        return asyncio.run(sync._is_below(None, a["node_id"], a["ancestor_id"], {}))
+    finally:
+        personal_tree.node_row = real
+
+
+def _unvouched(a: dict) -> list[int]:
+    """The objects the server refuses a rotation over, one refusal at a time
+    (it stops at the first): each signed by the retired key (the vectors'
+    keys are tests/team_log_trust_vectors _sk(1..3))."""
+    import asyncio
+
+    from nacl.signing import SigningKey
+
+    from server.app.errors import ApiError
+    from server.app.routers import sync
+    from sezam import key_vouchers
+
+    sk = next(k for k in (SigningKey(bytes([n]) * 32) for n in range(1, 10))
+              if bytes(k.verify_key).hex() == a["old_signing_pk"])
+    rows = {}
+    for index, obj in enumerate(a["objects"]):
+        fields = {k: v for k, v in obj.items() if k != "signed"}
+        try:
+            signature = sk.sign(key_vouchers.signed_message(**fields)).signature if obj["signed"] else None
+        except ValueError:
+            signature = b"\x00" * 64  # no message: a signature that cannot hold
+        rows[index] = (fields["id"], fields["object_type"], fields["parent_ref"], fields["target_user_id"],
+                       fields["is_deleted"], fields["version"], fields["payload_hash"], signature)
+
+    class Cur:
+        async def execute(self, *_):
+            pass
+
+        async def fetchall(self):
+            return list(rows.values())
+
+    vouched = {tuple(e) for e in a["vouched"]}
+    refused = []
+    while True:
+        try:
+            asyncio.run(sync._require_vouched(Cur(), a["user_id"], bytes.fromhex(a["old_signing_pk"]), vouched))
+            return refused
+        except ApiError as e:
+            index = next(i for i, row in rows.items() if f"leave out {row[0]} " in str(e.detail))
+            refused.append(index)
+            del rows[index]
+
+
 def _is_hex(text: str) -> bool:
     try:
         bytes.fromhex(text)
@@ -313,6 +372,10 @@ CORE_UNIFICATION = [
     Row("server_restored_keys_refusal", [_without(c) for c in SERVER["restored_keys"]], server=_restored_keys),
     Row("server_uploader_team_admin", [_uploader_input(c) for c in SERVER["uploader_admin"]], server=_uploader_admin),
     Row("server_tree_owner", [_without(c) for c in SERVER["tree_owner"]], server=_tree_owner),
+    Row("server_is_below", [_without(c) for c in SERVER["is_below"]], server=_is_below),
+    # The server verifies what the core leaves out; one whose signature holds refuses the rotation.
+    Row("server_rotation_unvouched", [_without(c) for c in SERVER["unvouched"]], server=_unvouched,
+        normal=lambda x: x if x == REFUSED or all(isinstance(i, int) for i in x) else [i["index"] for i in x]),
     # A case carries the labels the server serves on its keys; the core is never given them.
     Row("folder_key", FOLDER_KEY["folder_key"],
         web=lambda cases: _folder_page(cases, "{ key: nearestFolderDekId(c.folder), from_future: false }"),
