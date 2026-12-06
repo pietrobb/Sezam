@@ -3127,6 +3127,23 @@ function pullAndBuildTree() {
     return withWebSyncLock(pullAndBuildTreeLocked);
 }
 
+// May a pull reply be applied: the shared sync core decides (core/src/gate.rs).
+// A rollback is asked about at once, never left pending in this browser.
+// tests/test_core_differential.py runs this on tests/vectors/rollback_gate.json.
+function webPullGate(checkSeq, checkToken, reply, recheck, gone) {
+    const head = reply.head_commit_seq;
+    return globalThis.SezamSyncCore.call('gate', {
+        checkpoint: { seq: checkSeq, anchor_token: checkToken },
+        reply: {
+            gone,
+            head_commit_seq: Number.isSafeInteger(head) ? head : null,
+            check_token: reply.check_token ?? null,
+        },
+        rollback_pending: false,
+        recheck,
+    }).gate;
+}
+
 async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechecked = false) {
     const _sodium = await ensureSodium();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
@@ -3160,12 +3177,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // and it is no rollback: the full pull is gated like any other, so
         // only one that shows the server went back asks; the queue stays and
         // is sent again.
-        if (err.status === 410 && globalThis.SezamSyncCore.call('gate', {
-            checkpoint: { seq: checkSeq, anchor_token: checkToken },
-            reply: { gone: true },
-            rollback_pending: false,
-            recheck: false,
-        }).gate === 'from_zero') {
+        if (err.status === 410 && webPullGate(checkSeq, checkToken, {}, false, true) === 'from_zero') {
             console.warn('Server returned 410 Gone: a full pull follows');
             isFullPull = true;
             data = await apiFetch(`/api/sync?since_commit_seq=0&full_resync=true${checkQuery}`);
@@ -3177,22 +3189,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     if (!data || !Array.isArray(data.objects)) {
         throw new Error('Invalid sync response');
     }
-    // May the reply be applied: the shared sync core decides (core/src/gate.rs).
-    const gateOf = (reply, recheck) => {
-        const head = Number(reply.head_commit_seq);
-        return globalThis.SezamSyncCore.call('gate', {
-            checkpoint: { seq: checkSeq, anchor_token: checkToken },
-            // A 410 was turned into a gated full pull above; a rollback is
-            // asked about at once below, never left pending in this browser.
-            reply: {
-                gone: false,
-                head_commit_seq: Number.isSafeInteger(head) ? head : null,
-                check_token: reply.check_token ?? null,
-            },
-            rollback_pending: false,
-            recheck,
-        }).gate;
-    };
+    // A 410 was turned into a gated full pull above.
+    const gateOf = (reply, recheck) => webPullGate(checkSeq, checkToken, reply, recheck, false);
     let gate = gateOf(data, false);
     if (gate === 'recheck') {
         // R11-P0-4 (review 11 of de4a8891): one unsigned reply does not make

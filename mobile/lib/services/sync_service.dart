@@ -182,6 +182,43 @@ List<Map<String, Object?>> lostByServerRows(
   ],
 }) as List<Object?>).cast<Map<String, Object?>>();
 
+/// May a pull [reply] be applied: the core decides (core/src/gate.rs), as on
+/// the desktop and the web (tests/vectors/rollback_gate.json). [gone]: the
+/// server answered 410.
+Object? pullGate(
+  int lastSeq,
+  Object? checkToken,
+  Map reply, {
+  required bool rollbackPending,
+  required bool recheck,
+  bool gone = false,
+}) {
+  final head = reply['head_commit_seq'];
+  return (syncCore('gate', {
+            'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
+            'reply': {
+              'gone': gone,
+              'head_commit_seq': head is int ? head : null,
+              'check_token': reply['check_token'],
+            },
+            'rollback_pending': rollbackPending,
+            'recheck': recheck,
+          })
+          as Map<String, Object?>)['gate'];
+}
+
+/// Where deltas resume after an applied pull: the core's next_cursor (from
+/// the GC floor after a pull from 0, never past the server's head;
+/// tests/vectors/next_cursor.json).
+int nextCursorAfter(int lastSeq, int maxSeq, Object? floor, Object? head) =>
+    syncCore('next_cursor', {
+          'last_seq': lastSeq,
+          'max_commit_seq': maxSeq,
+          'gc_floor_seq': floor is int ? floor : 0,
+          'head_commit_seq': head is int ? head : null,
+        })
+        as int;
+
 /// Local owner_id of a pulled object whose signature already verified. A DEK
 /// is wrapped under its owner's KEK, so its owner is the user whose signature
 /// verified — never the server's unsigned owner_id. A forged one would hide
@@ -1901,13 +1938,14 @@ class SyncService {
     final fromZero =
         !fullResync &&
         response.statusCode == 410 &&
-        (syncCore('gate', {
-                  'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
-                  'reply': {'gone': true},
-                  'rollback_pending': false,
-                  'recheck': false,
-                })
-                as Map<String, Object?>)['gate'] ==
+        pullGate(
+              lastSeq,
+              checkToken,
+              const {},
+              rollbackPending: false,
+              recheck: false,
+              gone: true,
+            ) ==
             'from_zero';
     if (fromZero) {
       query = 'since_commit_seq=0&full_resync=true';
@@ -1928,20 +1966,14 @@ class SyncService {
     // May the reply be applied: the shared sync core decides
     // (core/src/gate.rs), as on the desktop and the web. A full resync is
     // applied anyway; the answer tells it whether the server went back.
-    Object? gateOf(Map<String, dynamic> reply, bool recheck) {
-      final head = reply['head_commit_seq'];
-      return (syncCore('gate', {
-            'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
-            'reply': {
-              'gone': false, // a 410 threw FullResyncRequiredException above
-              'head_commit_seq': head is int ? head : null,
-              'check_token': reply['check_token'],
-            },
-            'rollback_pending': !fullResync && rollbackHead != null,
-            'recheck': recheck,
-          })
-          as Map<String, Object?>)['gate'];
-    }
+    // A 410 threw FullResyncRequiredException above.
+    Object? gateOf(Map<String, dynamic> reply, bool recheck) => pullGate(
+      lastSeq,
+      checkToken,
+      reply,
+      rollbackPending: !fullResync && rollbackHead != null,
+      recheck: recheck,
+    );
 
     var gate = gateOf(data, false);
     if (gate == 'recheck') {
@@ -2666,16 +2698,12 @@ class SyncService {
     // for good. The cursor continues from the floor (nothing exists between
     // the two); the token stays anchored at the last commit seen.
     final floor = data['gc_floor_seq'];
-    final cursor =
-        syncCore('next_cursor', {
-              'last_seq': fullResync || fromZero || checkpoint == null
-                  ? 0
-                  : lastSeq,
-              'max_commit_seq': maxSeq,
-              'gc_floor_seq': floor is int ? floor : 0,
-              'head_commit_seq': head is int ? head : null,
-            })
-            as int;
+    final cursor = nextCursorAfter(
+      fullResync || fromZero || checkpoint == null ? 0 : lastSeq,
+      maxSeq,
+      floor,
+      head,
+    );
     var tokenSeq = maxSeq;
     String? token = maxToken is String && maxToken.isNotEmpty ? maxToken : null;
     if (!fullResync &&

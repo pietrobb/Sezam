@@ -180,5 +180,18 @@
     "web team_log_mismatch_causes": 1,
     "web team_log_trusted": 1
   },
-  "removed": []
+  "removed": [
+    {
+      "where": "desktop next_cursor",
+      "reason": "review 12 recommendation 5: the client's call sites ask the core through one function (sync_pull.cursor_after, also for the full resync), which tests/test_core_differential.py runs on tests/vectors/next_cursor.json"
+    },
+    {
+      "where": "web gate",
+      "reason": "review 12 recommendation 5: the client's call sites ask the core through one function (webPullGate, also after a 410), which tests/test_core_differential.py runs on tests/vectors/rollback_gate.json"
+    },
+    {
+      "where": "phone gate",
+      "reason": "review 12 recommendation 5: the client's call sites ask the core through one function (pullGate, also after a 410), which tests/test_core_differential.py runs on tests/vectors/rollback_gate.json"
+    }
+  ]
 }

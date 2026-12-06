@@ -36,6 +36,34 @@ from .sync_common import (
 )
 
 
+def _seq(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def pull_gate(seq: int, anchor_token: str | None, resp: dict, *,
+              rollback_pending: bool, recheck: bool, gone: bool = False) -> str:
+    """May a pull reply be applied: the core's gate (core/src/gate.rs).
+    tests/test_core_differential.py runs this on tests/vectors/rollback_gate.json."""
+    return sync_core.call(
+        "gate",
+        checkpoint={"seq": seq, "anchor_token": anchor_token},
+        reply={"gone": gone, "head_commit_seq": _seq(resp.get("head_commit_seq")),
+               "check_token": resp.get("check_token")},
+        rollback_pending=rollback_pending,
+        recheck=recheck,
+    )["gate"]
+
+
+def cursor_after(last_seq: int, max_seq: int, gc_floor, head) -> int:
+    """Where deltas resume after an applied pull: the core's next_cursor
+    (review a159e97: from the GC floor after a pull from 0, never past the
+    server's head). Run on tests/vectors/next_cursor.json."""
+    return sync_core.call(
+        "next_cursor", last_seq=last_seq, max_commit_seq=max_seq,
+        gc_floor_seq=_seq(gc_floor) or 0, head_commit_seq=_seq(head),
+    )
+
+
 class PullMixin:
     """SyncClient methods: pull: fetch, verify, order and bind what the server sent."""
 
@@ -162,19 +190,9 @@ class PullMixin:
         anchor = self._commit_anchor()
         rollback_head = self._db.get_meta(SERVER_ROLLBACK_META)
 
-        def gate(resp: dict, recheck: bool, gone: bool = False) -> str:
-            head = resp.get("head_commit_seq")
-            return sync_core.call(
-                "gate",
-                checkpoint={"seq": last_seq, "anchor_token": anchor[1]},
-                reply={
-                    "gone": gone,
-                    "head_commit_seq": head if isinstance(head, int) else None,
-                    "check_token": resp.get("check_token"),
-                },
-                rollback_pending=rollback_head is not None,
-                recheck=recheck,
-            )["gate"]
+        def gate_of(resp: dict, recheck: bool, gone: bool = False) -> str:
+            return pull_gate(last_seq, anchor[1], resp, rollback_pending=rollback_head is not None,
+                             recheck=recheck, gone=gone)
 
         # R11-P0-4 (review 11 of de4a8891): a 410 says the server collected
         # tombstones past this checkpoint (the device was away longer than they
@@ -189,19 +207,19 @@ class PullMixin:
             try:
                 return self._fetch_pull_pages(since, check=anchor)
             except RuntimeError as e:
-                if not server_error(e, 410) or since == 0 or gate({}, False, gone=True) != "from_zero":
+                if not server_error(e, 410) or since == 0 or gate_of({}, False, gone=True) != "from_zero":
                     raise
                 since = 0
                 return self._fetch_pull_pages(since, check=anchor)
 
         resp = fetch()
 
-        verdict = gate(resp, False)
+        verdict = gate_of(resp, False)
         if verdict == "recheck":
             # R11-P0-4 (review 11 of de4a8891): one unsigned reply does not
             # make the server one that went back; the head is asked again.
             resp = fetch()
-            verdict = gate(resp, True)
+            verdict = gate_of(resp, True)
         head = resp.get("head_commit_seq")
         if verdict == "apply" and rollback_head is not None:
             # The server still holds the commit this device saw at its anchor.
@@ -354,10 +372,7 @@ class PullMixin:
 
             # Review a159e97: a first pull ending below the GC floor (the
             # newest commits were collected tombstones) as for a full resync.
-            known = sync_core.call(
-                "next_cursor", last_seq=last_seq, max_commit_seq=max_seq,
-                gc_floor_seq=self._gc_floor,
-            )
+            known = cursor_after(last_seq, max_seq, self._gc_floor, head)
             if known > last_seq:
                 self._db.set_meta("last_known_commit_seq", str(known))
             if not last_seq:

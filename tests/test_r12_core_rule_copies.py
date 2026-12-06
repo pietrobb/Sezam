@@ -6,6 +6,10 @@ Each copy here is planted in a copy of the tree and scripts/metrics_ratchet.py
 runs there as CI runs it: every one adds a problem. A copy takes a core call's
 place (under another name, or in the body of the wrapper that made the call)
 or comes under the rule's own name.
+
+A copy that keeps the call and overrides its answer leaves the text alone:
+the ratchet cannot see it. The differential rows of gate and next_cursor do
+(tests/test_core_differential.py, test_a_*_that_asks_the_core_and_overrides_it_fails).
 """
 from __future__ import annotations
 
@@ -37,8 +41,7 @@ PLANTS = {
                      _sub(r'sync_core\.call\(\s*"gate",', "_gate_here(", GATE_PY)),
     "desktop next_cursor (pull)": ("src/sezam/vault/sync_pull.py",
                                    _sub(r'sync_core\.call\(\s*"next_cursor",', "_cursor_here(", CURSOR_PY)),
-    "desktop next_cursor (resync)": ("src/sezam/vault/sync_resync.py",
-                                     _sub(r'sync_core\.call\(\s*"next_cursor",', "_cursor_here(", CURSOR_PY)),
+
     "desktop lost_by_server": ("src/sezam/vault/sync_common.py", _sub(
         r'return sync_core\.call\("lost_by_server", held=held, served=served\)',
         "seen = {s['id']: s for s in served}\n    return [h for h in held if h['id'] not in seen "

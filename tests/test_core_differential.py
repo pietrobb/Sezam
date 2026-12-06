@@ -36,7 +36,7 @@ from sezam import teamlog, usernames
 from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
 from sezam.vault import (
-    key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_push, sync_vouchers, team_log_state,
+    key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_pull, sync_push, sync_vouchers, team_log_state,
 )
 from tests.node_support import requires_node
 from tests.test_core_ratchet import core_operations
@@ -68,6 +68,8 @@ FOLDER_KEY = _vectors("folder_key.json")
 PASSWORDS = _vectors("password_forms.json")
 NOT_SERVED = _vectors("not_served.json")
 LOST = _vectors("lost_by_server.json")
+GATE = _vectors("rollback_gate.json")
+CURSOR = _vectors("next_cursor.json")
 # Every head a server serves in tests/vectors/team_log_mismatch.json, as the
 # pull (team_log_head) and the team log endpoint (head) reply with it.
 HEAD_REPLIES = list({
@@ -271,6 +273,12 @@ class Page:
     stubs: str = ""
 
 
+def _desktop_gate(a: dict) -> str:
+    return sync_pull.pull_gate(
+        a["checkpoint"]["seq"], a["checkpoint"].get("anchor_token"), a["reply"],
+        rollback_pending=a["rollback_pending"], recheck=a["recheck"], gone=a["reply"]["gone"])
+
+
 @dataclass
 class Row:
     op: str
@@ -397,6 +405,21 @@ CORE_UNIFICATION = [
         web=Page("lostByServer(c.held.map(h => ({ ...h, payload_hash: h.hash })),"
                  " c.served.map(s => ({ ...s, payload_hash: s.hash })), o => o.own)", ("lostByServer",)),
         phone=True, skip={"desktop": lambda a: not all(h["own"] for h in a["held"])}),
+    # Review 12 recommendation 5: may a pull reply be applied, and where the
+    # next pull resumes. The page holds no pending rollback (it asks at once).
+    Row("gate", [_without(c) for c in GATE["cases"]],
+        desktop=_desktop_gate,
+        web=Page("webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck,"
+                 " c.reply.gone)", ("webPullGate",)),
+        phone=True, skip={"web": lambda a: a["rollback_pending"]},
+        normal=lambda x: x["gate"] if isinstance(x, dict) else x),
+    Row("next_cursor", [_without(c) for c in CURSOR["cases"]],
+        desktop=lambda a: sync_pull.cursor_after(
+            a["last_seq"], a["max_commit_seq"], a["gc_floor_seq"], a["head_commit_seq"]),
+        web=Page("syncPositionAfter(c.last_seq,"
+                 " { responseSeq: c.max_commit_seq, gcFloor: c.gc_floor_seq, headSeq: c.head_commit_seq })",
+                 ("syncPositionAfter",)),
+        phone=True),
     # R11-P2-6: a server reply's team log head, read from the reply's text.
     Row("team_log_head_in_reply", HEAD_REPLIES,
         web=Page("replyTeamLogHead(parseReply(c.text), c.field)", ("parseReply", "replyTeamLogHead"))),
@@ -409,12 +432,12 @@ NOT_YET = {
     "against_held", "audit_dag", "audit_message", "audit_parse", "audit_payload", "authority_log_admins",
     "authority_personal_tree", "authority_sealing_dek_id", "authority_team_folder_above", "authority_team_key_ids",
     "authority_unauthorized_writes", "authority_write_refusal", "check_state", "current_key", "decide_pulled",
-    "decide_pulled_batch", "envelope_valid", "equivocation_warning", "gate",
+    "decide_pulled_batch", "envelope_valid", "equivocation_warning",
     "is_admin", "is_stale", "is_team_folder", "item_refusal", "key_generation", "key_recipients", "key_ring",
     "key_ring_checks", "key_voucher_canonical", "key_voucher_lists", "key_voucher_message",
     "key_voucher_object_entry", "key_voucher_signed_message", "key_voucher_vouched",
     "may_hold_key", "may_open_superseded", "may_seal", "may_write", "missing_successor", "move_refusal",
-    "next_body", "next_cursor", "order_pulled", "parents_first", "plan_reapply", "pre_anchor_add",
+    "next_body", "order_pulled", "parents_first", "plan_reapply", "pre_anchor_add",
     "pre_anchor_merge", "pre_anchor_parse", "recovery_key", "recovery_wrap", "rekey_due", "removal_archive_check",
     "removal_archive_id", "removal_archive_messages", "reseal_targets", "resolve_change", "revive_folders",
     "sezam_key_kdf_refusal", "signer_outcomes", "signing_key_retired", "split_for_push", "state_hash", "state_json",
@@ -617,6 +640,47 @@ def test_a_server_copy_that_agrees_on_every_vector_fails(monkeypatch):
     monkeypatch.setattr(server_ai, "policy_message", remembered)
     bad = _python_side(row, "server", row.server)
     assert len(bad) == len(row.cases) and all("without asking" in b for b in bad), bad
+
+
+# Review 12 recommendation 5: a copy that keeps asking the core (the call
+# text the ratchet counts) and decides itself all the same.
+def test_a_desktop_gate_that_asks_the_core_and_overrides_it_fails(monkeypatch):
+    real = sync_pull.pull_gate
+
+    def overriding(seq, anchor_token, resp, *, rollback_pending, recheck, gone=False):
+        verdict = real(seq, anchor_token, resp, rollback_pending=rollback_pending, recheck=recheck, gone=gone)
+        return verdict if gone or recheck else "apply"
+
+    monkeypatch.setattr(sync_pull, "pull_gate", overriding)
+    bad = _python_side(ROWS["gate"], "desktop", ROWS["gate"].desktop)
+    assert any("the desktop answers apply, the core {'gate': 'recheck'}" in b for b in bad), bad
+
+
+def test_a_desktop_cursor_that_asks_the_core_and_overrides_it_fails(monkeypatch):
+    real = sync_pull.cursor_after
+
+    def floor_past_the_head(last_seq, max_seq, gc_floor, head):
+        known = real(last_seq, max_seq, gc_floor, head)
+        return max(known, gc_floor) if not last_seq else known
+
+    monkeypatch.setattr(sync_pull, "cursor_after", floor_past_the_head)
+    bad = _python_side(ROWS["next_cursor"], "desktop", ROWS["next_cursor"].desktop)
+    assert bad and all("answers 10, the core 8" in b or "answers 9, the core 3" in b for b in bad), bad
+
+
+@requires_node
+def test_a_page_gate_that_asks_the_core_and_overrides_it_fails():
+    row = ROWS["gate"]
+    gate = "webPullGate(c.checkpoint.seq, c.checkpoint.anchor_token ?? null, c.reply, c.recheck, c.reply.gone)"
+    copy = Row(row.op, row.cases, web=Page(f"(c.recheck || c.reply.gone ? {gate} : ({gate}, 'apply'))",
+                                           ("webPullGate",)),
+               skip=row.skip, normal=row.normal)
+    assert any("the page answers apply" in b for b in _page_side(copy))
+
+
+def test_a_phone_gate_that_asks_the_core_and_overrides_it_fails():
+    bad = _phone_side(ROWS["gate"], _phone_answers(copy="gate"))
+    assert any("the phone answers apply" in b for b in bad), bad
 
 
 @requires_node

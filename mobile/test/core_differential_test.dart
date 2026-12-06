@@ -138,6 +138,21 @@ final clients = <String, Object? Function(Map c)>{
     ],
     (row) => row['own'] == true,
   ),
+  // Review 12 recommendation 5: the pull's gate and cursor.
+  'gate': (c) => pullGate(
+    (c['checkpoint'] as Map)['seq'] as int,
+    (c['checkpoint'] as Map)['anchor_token'],
+    c['reply'] as Map,
+    rollbackPending: c['rollback_pending'] as bool,
+    recheck: c['recheck'] as bool,
+    gone: (c['reply'] as Map)['gone'] == true,
+  ),
+  'next_cursor': (c) => nextCursorAfter(
+    c['last_seq'] as int,
+    c['max_commit_seq'] as int,
+    c['gc_floor_seq'],
+    c['head_commit_seq'],
+  ),
 };
 
 // Proof the ratchet bites (SEZAM_CORE_DIFF_COPY=padded_size): a copy of the
@@ -149,6 +164,18 @@ final copies = <String, Object? Function(Map c)>{
       size *= 2;
     }
     return size;
+  },
+  // Review 12 recommendation 5: the core is still asked, its answer overridden.
+  'gate': (c) {
+    final asked = pullGate(
+      (c['checkpoint'] as Map)['seq'] as int,
+      (c['checkpoint'] as Map)['anchor_token'],
+      c['reply'] as Map,
+      rollbackPending: c['rollback_pending'] as bool,
+      recheck: c['recheck'] as bool,
+      gone: (c['reply'] as Map)['gone'] == true,
+    );
+    return c['recheck'] == true ? asked : 'apply';
   },
 };
 

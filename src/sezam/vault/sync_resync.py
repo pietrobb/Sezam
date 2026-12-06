@@ -8,7 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import oplock, outbox, pending_states, sync_core
+from . import oplock, outbox, pending_states
+from .sync_pull import cursor_after
 from .personal_root import is_personal_root
 
 from .sync_common import (
@@ -573,10 +574,7 @@ class ResyncMixin:
             # was refused with 410 for good.
             self._db.set_meta(
                 "last_known_commit_seq",
-                str(sync_core.call(
-                    "next_cursor", last_seq=0, max_commit_seq=max_seq,
-                    gc_floor_seq=gc_floor if isinstance(gc_floor, int) else 0,
-                )),
+                str(cursor_after(0, max_seq, gc_floor, resp.get("head_commit_seq"))),
             )
             self._db.execute("DELETE FROM vault_meta WHERE key = ?", (pending_states.JOINED_UNPULLED,))
             self._advance_commit_anchor(max_seq, resp.get("max_token"), reset=True)

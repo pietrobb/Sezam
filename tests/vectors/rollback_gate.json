@@ -105,6 +105,20 @@
       "reply": {"gone": true},
       "rollback_pending": true, "recheck": false,
       "expect": {"gate": "from_zero"}
+    },
+    {
+      "name": "review 12 rec. 5: a reply without a head, with the anchor's token, is applied (no head is no head 0)",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": null, "check_token": "t9"},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "apply"}
+    },
+    {
+      "name": "a reply without a head and without the anchor's token is fetched again",
+      "checkpoint": {"seq": 9, "anchor_token": "t9"},
+      "reply": {"gone": false, "head_commit_seq": null, "check_token": "other"},
+      "rollback_pending": false, "recheck": false,
+      "expect": {"gate": "recheck"}
     }
   ]
 }
