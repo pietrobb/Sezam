@@ -862,8 +862,16 @@ class Database:
             try:
                 yield conn
                 await conn.commit()
-            except BaseException:
-                await conn.rollback()
+            except BaseException as exc:
+                try:
+                    await conn.rollback()
+                except BaseException as failed:
+                    # A connection whose rollback failed never goes back to
+                    # the pool, and the rollback's error never hides a
+                    # cancellation or Ctrl-C: shutdown waits for those.
+                    conn.close()
+                    if isinstance(exc, Exception) and not isinstance(failed, Exception):
+                        raise
                 raise
 
 
