@@ -668,6 +668,13 @@ MUTANTS = (
         "R12-N7d: a restore lost an anchored password change and the rotation on it; the abandon refuses the server's keys",
     ),
     Mutant(
+        "N7h", "revert", "src/sezam/vault/revocation.py",
+        "        if not pinned_before:\n",
+        "        if not vault.db.fetchone(\"SELECT 1 FROM known_keys WHERE user_id = ?\", (user_id,)):\n",
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_refused_fingerprint_pinned_by_the_grants_pull",),
+        "R12-N7f: a refused fingerprint the grant's own pull pinned stays pinned",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",

@@ -86,13 +86,19 @@ def grant_member(
     # 688edcb #270) or under a folder key another admin's re-key superseded,
     # which the server refuses (409 team_log_envelope; Review 10 follow-up,
     # withheld_archive_then_a_stale_grant). Offline: the local log.
+    # R12 (review 12, seed 7070707): that pull may pin the server's word for
+    # the member on first contact (an object it signed); a fingerprint the
+    # admin then refuses must not stay pinned either.
+    pinned_before = vault.db.fetchone("SELECT 1 FROM known_keys WHERE user_id = ?", (user_id,)) is not None
     try:
         client.pull()
     except (RuntimeError, OSError) as exc:
         logger.warning("Grant to %s decided without a pull: %s", user_id, exc)
     team = local_team_state(vault.db)
     if team is not None:
-        return _grant_in_team_log(vault, client, team, user_id, node_id, access_level, confirm_fingerprint)
+        return _grant_in_team_log(
+            vault, client, team, user_id, node_id, access_level, confirm_fingerprint, pinned_before
+        )
     # ROOT_CAUSE_PLAN S6.2 (INV-9): no grant outside the team log. Before, a
     # share sealed without a log went to the server as a bare envelope and a
     # later log had to adopt or withdraw it.
@@ -117,12 +123,12 @@ def _push_grant(vault: Vault, client: SyncClient, envelope_id: str) -> str:
 
 def _add_to_team_log(
     vault: Vault, client: SyncClient, user_id: str, confirm_fingerprint: Optional[Callable[[str], bool]],
+    pinned_before: bool,
 ) -> None:
     from .team_migration import _member_keys, add_member
 
     if not any(u.get("id") == user_id and u.get("status") == "active" for u in client.list_users()):
         raise ValueError("Only an approved member can be given access to a folder")
-    pinned_before = vault.db.fetchone("SELECT 1 FROM known_keys WHERE user_id = ?", (user_id,)) is not None
     _, _, fingerprint = _member_keys(vault, client, user_id)
     confirmed = dict(vault.db.get_meta_json(CONFIRMED_MEMBER_KEYS_META) or {})
     if confirmed.get(user_id) != fingerprint and (
@@ -136,7 +142,8 @@ def _add_to_team_log(
 
 def _grant_in_team_log(
     vault: Vault, client: SyncClient, team, user_id: str, node_id: str, access_level: str,
-    confirm_fingerprint: Optional[Callable[[str], bool]] = None,
+    confirm_fingerprint: Optional[Callable[[str], bool]],
+    pinned_before: bool,
 ) -> str:
     """A grant once the organisation has a team log (docs/DESIGN_TEAM_LOG.md §4.3.1).
 
@@ -161,7 +168,7 @@ def _grant_in_team_log(
     projected = projected_team_state(vault.db, vault.db.get_meta("user_id"))
     member = projected.members.get(user_id)
     if member is None and user_id not in queued_for_removal(vault.db):
-        _add_to_team_log(vault, client, user_id, confirm_fingerprint)
+        _add_to_team_log(vault, client, user_id, confirm_fingerprint, pinned_before)
         team = local_team_state(vault.db)
         projected = projected_team_state(vault.db, vault.db.get_meta("user_id"))
         member = projected.members.get(user_id)

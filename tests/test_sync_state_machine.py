@@ -5477,6 +5477,37 @@ def test_sync_state_machine_takeover_after_a_lost_rotation_went_out_again(loopba
         machine.teardown()
 
 
+def test_sync_state_machine_refused_fingerprint_pinned_by_the_grants_pull(loopback_server, monkeypatch):
+    """R12-N7f (review 12, seed 7070707 at CI's 300 examples): a new device C
+    shares a folder with m6, and the server swaps m6's keys. The grant's pull
+    first met m6's objects and pinned the swapped keys on first contact; the
+    admin then refused their fingerprint (MemberKeyUnconfirmed), but the pin
+    counted as older than the grant and stayed. Every later change m6 signed
+    was held on C as a key change, and sync never settled."""
+    from sezam.vault import pending_states
+
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+    SyncMachine.server = loopback_server
+    machine = SyncMachine()
+    try:
+        names = {name: obj for obj, held in machine.names.items() for name in held}
+        machine._invite_member("A")
+        member = list(machine.members)[0]
+        machine.connect_another_device()
+        machine._member_sync(member)
+        machine.server_swaps_a_member_key(_Scripted(device="C", member=member, folder=names["F1"]), "write")
+        assert "MemberKeyUnconfirmed" in machine.log[-1], machine._trace()
+        real = machine.members[member].vault.keypair
+        pin = machine.devices["C"].vault.db.fetchone("SELECT signing_pk FROM known_keys WHERE user_id = ?", (member,))
+        assert pin is None or bytes(pin["signing_pk"]) == bytes(real.signing_pk), machine._trace()
+        machine._member_sync(member)
+        machine._pull("C")
+        held = machine.devices["C"].vault.db.get_meta_json(pending_states.KEY_CHANGE_HELD_META)
+        assert not held, machine._trace()
+    finally:
+        machine.teardown()
+
+
 @pytest.mark.parametrize("key", field_lies.GENERIC)
 def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch, key):
     """Review e443cbc #428 (INV-3): each hint of the register without a rule
