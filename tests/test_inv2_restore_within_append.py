@@ -541,7 +541,8 @@ class NormalPath:
         self.me = me
         # accounts whose appends the uploader can make (a stolen identity key
         # signs in as its account: review c78fd19 #2)
-        self.mine = {IDS[me]} | ({IDS[stolen]} if stolen else set())
+        self.own = {IDS[me]} | ({IDS[stolen]} if stolen else set())
+        self.mine = set(self.own)
         self.provisioned: set[str] = set()  # E2
         self.left: dict[str, tuple[str, str]] = {}  # E6: the account's own keys meanwhile
         self.upload: list = []
@@ -631,7 +632,16 @@ class NormalPath:
         if self._left_inside(i, body):
             coverage_event("restore exception E6 membership left inside the upload")
             _set_row_keys(self.db, data["user_id"], data["signing_pk"], data["encryption_pk"])
+            if data["signing_pk"] in self.held:
+                # whoever holds the record's keys signs in as the account for
+                # that membership, as for E2 (R12 CI d70aba5: member.keys as C)
+                coverage_event("restore exception E6 the uploader holds the membership's keys")
+                self.mine.add(data["user_id"])
+            elif data["user_id"] not in self.own | self.provisioned:
+                self.mine.discard(data["user_id"])
         else:
+            if data["user_id"] not in self.own | self.provisioned:
+                self.mine.discard(data["user_id"])
             del self.left[data["user_id"]]
             _set_row_keys(self.db, data["user_id"], *own)
 
@@ -982,6 +992,57 @@ def test_counterexample_a_recovery_key_the_same_batch_retires():
     assert restore(_db(storage), forger.records, IDS["C"]), REFUSED[-1:]
     why = NormalPath(storage, "C", "A", forger.held).takes([], forger.records)
     assert not why, why  # the append takes it as well
+
+
+def _a_membership_on_keys_of_the_admins() -> tuple[Honest, dict, Forger, Key]:
+    """C has an account and is no member; the server loses its log. A puts it
+    back, adds C on keys A holds, rotates them as C, removes C and re-adds it
+    on C's own keys."""
+    honest = Honest(Keys())
+    storage = copy.deepcopy(honest.snapshots[-1][1])
+    storage["team_log"] = []
+    forger = Forger(honest, "A", teamlog.replay(honest.records))
+    key = forger._key_of(IDS["A"])
+    fresh = honest.keys.new()
+    forger.held.append(fresh)
+    forger._try("member.add", IDS["A"], {
+        "user_id": IDS["C"], "signing_pk": fresh.pk, "encryption_pk": fresh.enc, "role": "member",
+    }, key)
+    new = honest.keys.new()
+    forger.held.append(new)
+    forger._try("member.keys", IDS["C"], _rotation(forger.state, "C", new)[2], fresh)
+    forger._try("member.remove", IDS["A"], {"user_id": IDS["C"]}, key)
+    forger._try("member.add", IDS["A"], {
+        "user_id": IDS["C"], "signing_pk": honest.current("C").pk,
+        "encryption_pk": honest.current("C").enc, "role": "member",
+    }, key)
+    assert forger.labels == ["member.add(A->C)", "member.keys(C->C)", "member.remove(A->C)", "member.add(A->C)"]
+    return honest, storage, forger, fresh
+
+
+def test_counterexample_a_rotation_on_keys_the_admin_gave_a_left_membership():
+    """CI stateful-deep 47567058851 on d70aba5 (R12): the restore took C's
+    rotation inside a membership A started on keys A holds (E6). On the main
+    path whoever holds those keys signs in as C for that membership (E2, E6),
+    so A's device sends the rotation as C; the restore takes the same."""
+    honest, storage, forger, _ = _a_membership_on_keys_of_the_admins()
+    upload = honest.records + forger.records
+
+    REFUSED.clear()
+    assert restore(_db(storage), upload, IDS["A"]), REFUSED[-1:]
+    assert not NormalPath(storage, "A", None, forger.held).takes(honest.records, upload)
+
+
+def test_the_oracle_still_refuses_a_rotation_on_membership_keys_the_uploader_lacks():
+    """What the R12 E6 oracle change relies on: only the holder of the
+    membership's keys signs as C. Without them the main path refuses C's
+    rotation, so a restore taking it would fail the property."""
+    honest, storage, forger, fresh = _a_membership_on_keys_of_the_admins()
+    upload = honest.records + forger.records
+    lacking = tuple(k for k in forger.held if k.pk != fresh.pk)
+
+    why = NormalPath(storage, "A", None, lacking).takes(honest.records, upload)
+    assert "(member.keys) is signed as C, not by A" in why, why
 
 
 def _lost_log() -> tuple[Honest, dict, Forger]:
