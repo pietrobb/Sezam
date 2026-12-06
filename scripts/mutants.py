@@ -247,7 +247,7 @@ MUTANTS = (
     ),
     Mutant(
         "R12f", "open", SERVER_CORE,
-        "        let row = nodes.get(&current).ok_or_else(|| format!(\"folder {current} not read\"))?;\n",
+        "        let row = nodes\n            .get(&current)\n            .ok_or_else(|| format!(\"folder {current} not read\"))?;\n",
         "        let row = nodes.get(&current).unwrap_or(&None);\n",
         SERVER_VECTORS, "R12: a folder the caller did not read counts as missing, no personal root",
         py=("tests/test_r12_core_missing_inputs.py",),
