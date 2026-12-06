@@ -10645,6 +10645,42 @@ async function queueFolderKey(nodeId) {
     });
 }
 
+/** Every client refuses a folder or item with this many folders above it, or more (core authority.rs MAX_DEPTH). */
+const WEB_MAX_FOLDERS_ABOVE = 64;
+
+/**
+ * Review 12 of d70aba5: one put in folder `folderId`, with `below` more
+ * levels under it (a moved folder's subtree), stays within the limit every
+ * client holds (R11-P1-1), or this browser keeps what the others refuse.
+ */
+function webRequireWithinDepth(folderId, below = 0) {
+    let above = 0;
+    const seen = new Set();
+    let current = folderId || null;
+    while (current && !seen.has(current) && above + below < WEB_MAX_FOLDERS_ABOVE) {
+        seen.add(current);
+        above++;
+        current = state.nodes[current]?.parent_ref || null;
+    }
+    if (above + below >= WEB_MAX_FOLDERS_ABOVE) throw new Error(t('entry.too_deep'));
+}
+
+/** How many levels of folders and items lie under folder `nodeId` (0: none). */
+function webLevelsBelow(nodeId) {
+    const objects = [...Object.values(state.nodes), ...Object.values(state.entries)].filter(o => !o.is_deleted);
+    let levels = 0;
+    let layer = new Set([nodeId]);
+    const seen = new Set(layer);
+    while (layer.size && levels <= WEB_MAX_FOLDERS_ABOVE) {
+        const inside = objects.filter(o => layer.has(o.parent_ref));
+        if (!inside.length) break;
+        levels++;
+        layer = new Set(inside.filter(o => state.nodes[o.id] === o && !seen.has(o.id)).map(o => o.id));
+        layer.forEach(id => seen.add(id));
+    }
+    return levels;
+}
+
 /** Seal and send what the entry/folder modal holds (handleModalSave). */
 async function saveModalObject(mode, entryId, name, parentRef) {
     if (mode === 'personal') {
@@ -10664,6 +10700,8 @@ async function saveModalObject(mode, entryId, name, parentRef) {
         if (existingNode && currentDekId !== destinationDekId && !webMovesWithOwnKey(existingNode, parentRef)) {
             throw new Error(t('entry.cross_scope_move'));
         }
+        if (!existingNode) webRequireWithinDepth(parentRef);
+        else if (existingNode.parent_ref !== parentRef) webRequireWithinDepth(parentRef, webLevelsBelow(id));
 
         // R11-P0-2: the key is queued, and the folder takes it along in one
         // atomic request; failed, both stay queued for Retry.
@@ -10699,6 +10737,7 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             throw new Error(t('entry.read_only_error'));
         }
         const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
+        if (!existingEntry || existingEntry.parent_ref !== parentRef) webRequireWithinDepth(parentRef);
 
         // Every descendant of a personal root inherits its private DEK;
         // otherwise the key comes from the ciphertext header / folder DEK.

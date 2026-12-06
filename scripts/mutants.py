@@ -717,6 +717,13 @@ MUTANTS = (
         "R12: the phone keeps a folder with 64 folders above it, which the other devices refuse",
     ),
     Mutant(
+        "R12w", "revert", "web/static/js/app.js",
+        "        else if (existingNode.parent_ref !== parentRef) webRequireWithinDepth(parentRef, webLevelsBelow(id));\n",
+        "        else if (existingNode.parent_ref !== parentRef) webRequireWithinDepth(parentRef);\n",
+        ("tests/test_r12_web_depth_limit.py",),
+        "R12: the browser moves a folder's subtree past the limit, only the folder itself is counted",
+    ),
+    Mutant(
         "N9", "revert", "server/app/database.py",
         "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
         "                    if True:\n",
