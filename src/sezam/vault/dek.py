@@ -451,11 +451,14 @@ class DEKManager:
         it, nobody else made it); the authority to hold ``dek_id`` was checked
         by _team_key_state. Exactly one key may come out, and it must open an
         archive ``dek_id``'s own re-key left (no first-key exception here).
+        R12 seed 120506 (@72): a pull labels a key naming a team folder that
+        the log here lacks 'tier2' (_bind_team_folder_dek), so the re-key's
+        own successor is looked for under that label too.
         """
         team_keys = set(team.dek_index)
         opened: list[bytearray] = []
         for row in self._db.fetchall(
-            "SELECT d.id, d.encrypted_dek, d.version FROM deks d WHERE d.scope = 'folder' "
+            "SELECT d.id, d.encrypted_dek, d.version FROM deks d WHERE d.scope IN ('folder', 'tier2') "
             "AND EXISTS (SELECT 1 FROM dek_archive a WHERE a.replaced_by = d.id)"
         ):
             if row["id"] in team_keys:
