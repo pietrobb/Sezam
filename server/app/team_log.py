@@ -863,24 +863,26 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
 write_refusal = core.write_refusal
 
 
+ANOTHER_ACCOUNT_NEEDS_ACCESS_SET = "team log: another account gets a key only with an access.set"
+
+
 def envelope_refusal(
     state: TeamState, user_id: str, target_id: str, dek_id: str,
-    folder: Optional[str], level: Optional[str], regrant: bool = False,
+    folder: Optional[str], level: Optional[str],
 ) -> Optional[str]:
     """A live envelope giving ``target_id`` the key ``dek_id`` (§4.3.5).
 
     Review c78fd19 R13-10: with a log, another account gets a key only by an
     ``access.set`` (§9); every client ignores another account's envelope on a
-    key the log does not know, yet the server took it and its write_acl. Only
-    ``regrant`` (the target held this key at this level before the log: a
-    re-seal after the sender's identity rotation) stays possible.
+    key the log does not know, yet the server took it and its write_acl.
+    Review 12 of d70aba5 (part 3): no re-seal of a grant from before the log.
     """
     found = state.dek_index.get(dek_id)
     if found is None:
         if folder is not None and folder in state.folders:
             return "envelope for a key the team log does not know"
-        if target_id != user_id and not regrant:
-            return "team log: another account gets a key only with an access.set"
+        if target_id != user_id:
+            return ANOTHER_ACCOUNT_NEEDS_ACCESS_SET
         return None
     key_folder, _ = found
     # Review 8bc70f7 M1: a handover sends the former admin's envelopes for the

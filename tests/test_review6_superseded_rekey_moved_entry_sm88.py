@@ -30,7 +30,9 @@ def test_entry_moved_out_before_a_superseded_rekey_stays_under_its_new_folder(se
     url, db = server
     laptop, phone, folder, entry, old_dek_id, member_id = _folder_shared_with_member(url, tmp_path, db)
     laptop_client = _client(laptop, url)
-    sub = laptop.create_node("Sub", parent_id=folder)
+    # Review 12 of d70aba5 (part 3): the shared folder is in the team log and a
+    # subfolder there takes the folder's key; a folder with its own is apart.
+    sub = laptop.create_node("Sub")
     laptop_client.push()
     _client(phone, url).pull()
     sub_dek = _dek_of(laptop, sub)

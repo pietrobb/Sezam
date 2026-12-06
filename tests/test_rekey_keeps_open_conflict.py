@@ -11,12 +11,9 @@ push after the user settled the conflict.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from sezam.vault import pending_states
-from sezam.models import new_ulid
 from sezam.vault.revocation import (
     finish_queued_revocations,
     queued_revocations,
@@ -25,7 +22,8 @@ from sezam.vault.revocation import (
 from tests.test_integration_client_server import (
     _client,
     _entry_value,
-    _server_member,
+    _logged_member,
+    _share_with_logged_member,
     server,  # noqa: F401  (fixture)
 )
 from tests.test_rekey_rebase_keeps_local_edit import _laptop_value
@@ -51,13 +49,9 @@ def test_second_rekey_waits_for_the_open_conflict(server, tmp_path, keep):  # no
     assert [c["id"] for c in client.get_pull_conflicts()] == [entry]
 
     # A second member on the re-keyed folder.
-    second = _server_member(db)
-    laptop.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (new_ulid(), first_dek, second, laptop.db.get_meta("user_id"), os.urandom(72)),
-    )
+    second = _logged_member(url, tmp_path, laptop, "second")
+    _share_with_logged_member(url, laptop, second, folder)
+    assert laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"] == first_dek
     before = laptop.db.fetchone("SELECT version FROM entries WHERE id = ?", (entry,))["version"]
 
     with pytest.raises(RuntimeError, match="unresolved sync conflicts") as blocked:
@@ -67,8 +61,7 @@ def test_second_rekey_waits_for_the_open_conflict(server, tmp_path, keep):  # no
     assert laptop.db.fetchone("SELECT version FROM entries WHERE id = ?", (entry,))["version"] == before
     assert [c["id"] for c in client.get_pull_conflicts()] == [entry]
 
-    # Through revoke_member (the server revocation is mocked away): queued.
-    client.revoke_user = lambda user_id: None
+    # Through revoke_member (the log removes the member): queued.
     with pytest.raises(RuntimeError, match="unresolved sync conflicts"):
         revoke_member(laptop, client, second)
     assert queued_revocations(laptop) == [second]

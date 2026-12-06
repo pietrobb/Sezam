@@ -10,18 +10,17 @@ is pulled, carried over the other device's changes and sent once more.
 
 from __future__ import annotations
 
-import os
 
 from sezam.vault import pending_states
 from sezam import cli
 from sezam.crypto.aead import parse_envelope
-from sezam.models import bytes_to_ulid, new_ulid
-from sezam.vault import outbox
+from sezam.models import bytes_to_ulid
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
     _entry_value,
-    _server_member,
+    _logged_member,
+    _share_with_logged_member,
     _vault,
     server,  # noqa: F401  (fixture)
 )
@@ -34,16 +33,9 @@ def _folder_shared_with_member(url, tmp_path, db):
         folder, "vpn", [{"key": "password", "value": "v1", "sensitive": True}]
     )
     cli._server_connect_flow(url, laptop, PASSWORD)
+    member_id = _logged_member(url, tmp_path, laptop)
+    _share_with_logged_member(url, laptop, member_id, folder)
     dek_id = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
-    member_id = _server_member(db)
-    laptop.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (new_ulid(), dek_id, member_id, laptop.db.get_meta("user_id"), os.urandom(72)),
-    )
-    outbox.queue_write(laptop.db, folder)
-    assert _client(laptop, url).push()["conflicts"] == []
 
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)

@@ -177,7 +177,7 @@ ROUTES: dict[str, Route] = {
         ("tests/test_review7_staged_push_memory_h7.py",),
     ),
     "POST /api/sync": Route(
-        "objects, write_acl, key material (rotation, password change), team log records",
+        "objects, key material (rotation, password change), team log records",
         ROTATION + "; each object by its signer's write access (team folders: the log), "
         "team records by the log, key material by the account's current key or a reset grant",
         (

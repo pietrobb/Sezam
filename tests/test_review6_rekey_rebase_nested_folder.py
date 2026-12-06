@@ -11,23 +11,22 @@ later push refused the whole batch ("Atomic re-key batch conflict").
 
 from __future__ import annotations
 
-import os
 
 import pytest
 
 from sezam.vault import oplock, pending_states
 from sezam import cli
 from sezam.crypto.aead import parse_envelope
-from sezam.models import bytes_to_ulid, new_ulid
+from sezam.models import bytes_to_ulid
 from tests.test_integration_client_server import (  # noqa: F401
     PASSWORD,
     _client,
-    _server_member,
+    _logged_member,
+    _share_with_logged_member,
     _vault,
     server,
 )
 from tests.test_rekey_rebase_review8 import _server_object
-from sezam.vault import outbox
 
 
 def _dek(vault, node_id):
@@ -42,16 +41,9 @@ def test_a_rebased_rekey_lands_over_a_renamed_subfolder(server, tmp_path, map_or
     sub = laptop.create_node("Sub", ops)
     laptop.create_entry(sub, "vpn", [{"key": "password", "value": "v1", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
-    member_id = _server_member(db)
+    member_id = _logged_member(url, tmp_path, laptop)
     for node in (ops, sub):
-        laptop.db.execute(
-            "INSERT INTO access_envelopes "
-            "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-            "VALUES (?, ?, ?, ?, 'read', ?)",
-            (new_ulid(), _dek(laptop, node), member_id, laptop.db.get_meta("user_id"), os.urandom(72)),
-        )
-        outbox.queue_write(laptop.db, node)
-    assert _client(laptop, url).push()["conflicts"] == []
+        _share_with_logged_member(url, laptop, member_id, node)
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)
 

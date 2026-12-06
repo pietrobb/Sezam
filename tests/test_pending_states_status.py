@@ -12,20 +12,20 @@ push.
 from __future__ import annotations
 
 import itertools
-import os
 import re
 
 import pytest
 from click.testing import CliRunner
 
 from sezam import cli
-from sezam.models import new_ulid
-from sezam.vault import oplock, outbox, pending_states
+from sezam.vault import oplock, pending_states
+from sezam.vault.org_recovery_server import setup_and_register
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
-    _server_member,
+    _logged_member,
+    _share_with_logged_member,
     _vault,
     server,
 )
@@ -46,14 +46,11 @@ COMBOS = [
 ]
 
 
-def _member_on(vault, db, dek_id: str) -> str:
-    member = _server_member(db)
-    vault.db.execute(
-        "INSERT INTO access_envelopes "
-        "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-        "VALUES (?, ?, ?, ?, 'read', ?)",
-        (new_ulid(), dek_id, member, vault.db.get_meta("user_id"), os.urandom(72)),
-    )
+def _member_on(url, tmp_path, vault, folder: str, name: str) -> str:
+    """A member the log names, alone on ``folder`` (review 12 of d70aba5,
+    part 3: the server takes another account's envelope only by the log)."""
+    member = _logged_member(url, tmp_path, vault, name)
+    _share_with_logged_member(url, vault, member, folder)
     return member
 
 
@@ -65,13 +62,10 @@ def _build(url, db, tmp_path, combo) -> str:
     misc = laptop.create_node("Misc")
     note = laptop.create_entry(misc, "note", [{"key": "text", "value": "n1"}])
     cli._server_connect_flow(url, laptop, PASSWORD)
-    def dek_of(node):
-        return laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node,))["dek_id"]
-
-    # (Fake members without keys: each one alone on a folder.)
-    first, second = _member_on(laptop, db, dek_of(ops)), _member_on(laptop, db, dek_of(misc))
-    outbox.queue_write(laptop.db, ops)
-    outbox.queue_write(laptop.db, misc)
+    first = _member_on(url, tmp_path, laptop, ops, "first")
+    second = _member_on(url, tmp_path, laptop, misc, "second")
+    # A team's only admin is told to name an org recovery key in the log.
+    setup_and_register(laptop, PASSWORD, 2, 3)
     assert _client(laptop, url).push()["conflicts"] == []
     password = PASSWORD
 
@@ -90,7 +84,7 @@ def _build(url, db, tmp_path, combo) -> str:
         laptop.change_password(PASSWORD, NEW)
         password = NEW
     if "org_recovery_registration" in combo:
-        laptop.setup_org_recovery(threshold=2, shares=3)  # never sent to the server
+        laptop.setup_org_recovery(threshold=2, shares=3, replace=True)  # never sent to the server
     if "rekey" in combo:
         assert laptop.rekey_after_revocation(first) == 1
     if "queued_revocations" in combo:

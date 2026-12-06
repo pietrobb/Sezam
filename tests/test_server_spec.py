@@ -3204,110 +3204,33 @@ class TestSyncPush:
         assert resp.status_code == 409
 
     @pytest.mark.asyncio
-    async def test_envelope_push_auto_creates_write_acl(self, app_client, mock_db):
-        """Pushing an envelope object should auto-create write_acl for target_user."""
-        sk, pk = _create_admin_user(mock_db._storage)
+    @pytest.mark.parametrize("level", ["read", "write"])
+    async def test_an_envelope_grants_no_write_acl(self, app_client, mock_db, level):
+        """Review 12 of d70aba5 (part 3): write_acl is the team log's access.
+        Without a log the organisation is one account (S6): an envelope for
+        another account is refused, at any level, and writes no write_acl."""
+        sk, _ = _create_admin_user(mock_db._storage)
         _create_regular_user(mock_db._storage)
         token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
         obj_id = "ENV00000000000000000000001"
         dek_id = "DEK00000000000000000000001"
         node_id = "NODE0000000000000000000001"
         self._seed_dek(mock_db, dek_id, node_id)
         target_user = "USER0000000000000000000001"
         payload = b"envelope data"
-        p_b64 = base64.b64encode(payload).decode("ascii")
         p_hash = hashlib.sha256(payload).hexdigest()
         sig = _sign_sync_object(sk, obj_id, "envelope", dek_id, target_user, 0, 1, p_hash)
-
         resp = await app_client.post("/api/sync", json={
-            "objects": [{"id": obj_id, "object_type": "envelope", "payload": p_b64,
+            "objects": [{"id": obj_id, "object_type": "envelope",
+                         "payload": base64.b64encode(payload).decode("ascii"),
                          "parent_ref": dek_id, "target_user_id": target_user,
-                         "access_level": "write",
-                         "version": 1, "is_deleted": 0, "payload_hash": p_hash,
-                         "signature": sig}],
+                         "access_level": level, "version": 1, "is_deleted": 0,
+                         "payload_hash": p_hash, "signature": sig}],
             "atomic_batch": False,
         }, headers={"Authorization": f"Bearer {token}"})
-
-        assert resp.status_code == 200
-        # Check write_acl was created
-        acls = [a for a in mock_db._storage["write_acl"]
-                if a["user_id"] == target_user and a["node_id"] == node_id]
-        assert len(acls) == 1
-
-    @pytest.mark.asyncio
-    async def test_read_envelope_does_not_create_write_acl(self, app_client, mock_db):
-        """A read-only envelope must never grant server write permission."""
-        sk, _ = _create_admin_user(mock_db._storage)
-        _create_regular_user(mock_db._storage)
-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-        obj_id = "READENV0000000000000000001"
-        dek_id = "DEK00000000000000000000003"
-        node_id = "NODE0000000000000000000003"
-        self._seed_dek(mock_db, dek_id, node_id)
-        target_user = "USER0000000000000000000001"
-        payload = b"read envelope"
-        payload_hash = hashlib.sha256(payload).hexdigest()
-        signature = _sign_sync_object(
-            sk, obj_id, "envelope", dek_id, target_user, 0, 1, payload_hash
-        )
-
-        resp = await app_client.post("/api/sync", json={
-            "objects": [{
-                "id": obj_id, "object_type": "envelope",
-                "payload": base64.b64encode(payload).decode("ascii"),
-                "parent_ref": dek_id, "target_user_id": target_user,
-                "access_level": "read", "version": 1, "is_deleted": 0,
-                "payload_hash": payload_hash, "signature": signature,
-            }],
-            "atomic_batch": False,
-        }, headers={"Authorization": f"Bearer {token}"})
-
-        assert len(resp.json()["accepted"]) == 1
-        assert not [
-            acl for acl in mock_db._storage["write_acl"]
-            if acl["user_id"] == target_user and acl["node_id"] == node_id
-        ]
-
-    @pytest.mark.asyncio
-    async def test_tombstone_envelope_removes_write_acl(self, app_client, mock_db):
-        """Pushing a tombstone envelope should remove write_acl."""
-        sk, pk = _create_admin_user(mock_db._storage)
-        _create_regular_user(mock_db._storage)
-        token = _create_jwt("ADMIN000000000000000000001", "admin", True)
-
-        target_user = "USER0000000000000000000001"
-        dek_id = "DEK00000000000000000000002"
-        node_id = "NODE0000000000000000000002"
-        self._seed_dek(mock_db, dek_id, node_id)
-
-        # First, grant write_acl
-        mock_db._storage["write_acl"].append({
-            "user_id": target_user, "node_id": node_id,
-            "granted_at": int(time.time() * 1000),
-        })
-
-        # Push tombstone envelope
-        obj_id = "ENV00000000000000000000002"
-        payload = b"tombstone"
-        p_b64 = base64.b64encode(payload).decode("ascii")
-        p_hash = hashlib.sha256(payload).hexdigest()
-        sig = _sign_sync_object(sk, obj_id, "envelope", dek_id, target_user, 1, 1, p_hash)
-
-        resp = await app_client.post("/api/sync", json={
-            "objects": [{"id": obj_id, "object_type": "envelope", "payload": p_b64,
-                         "parent_ref": dek_id, "target_user_id": target_user,
-                         "access_level": "write",
-                         "version": 1, "is_deleted": 1, "payload_hash": p_hash,
-                         "signature": sig}],
-            "atomic_batch": False,
-        }, headers={"Authorization": f"Bearer {token}"})
-
-        assert resp.status_code == 200
-        # write_acl should be removed
-        acls = [a for a in mock_db._storage["write_acl"]
-                if a["user_id"] == target_user and a["node_id"] == node_id]
-        assert len(acls) == 0
+        assert [c["error"] for c in resp.json()["conflicts"]] == [
+            "team log: another account gets a key only with an access.set"]
+        assert not [a for a in mock_db._storage["write_acl"] if a["user_id"] == target_user]
 
 
 class TestSyncPull:
