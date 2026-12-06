@@ -242,6 +242,10 @@ String resolveWriteDekId({
   return nearestFolderDekId ?? rootDekId;
 }
 
+/// Every client refuses a folder or item with this many folders above it, or
+/// more (core authority.rs MAX_DEPTH).
+const maxFoldersAbove = 64;
+
 class VaultService {
   static final VaultService _instance = VaultService._();
   factory VaultService() => _instance;
@@ -1002,6 +1006,26 @@ class VaultService {
     return '$tsStr${rand.toString()}';
   }
 
+  /// Review 12 of d70aba5: every client refuses a folder or item with
+  /// [maxFoldersAbove] folders or more above it (core authority.rs,
+  /// R11-P1-1). One put in [folderId] must stay within that, or this phone
+  /// keeps what the other devices refuse.
+  void _requireWithinDepth(String folderId) {
+    var above = 0;
+    final seen = <String>{};
+    String? current = folderId;
+    while (current != null && seen.add(current) && above < maxFoldersAbove) {
+      above++;
+      current = _nodes[current]?.parentRef;
+    }
+    if (above >= maxFoldersAbove) {
+      throw StateError(
+        'Too deep: the other devices refuse a folder or item with '
+        '$maxFoldersAbove folders or more above it.',
+      );
+    }
+  }
+
   String _writeDekId(
     String? parentRef, {
     String? existingDekId,
@@ -1382,6 +1406,7 @@ class VaultService {
     String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
+    if (keepId == null) _requireWithinDepth(parentRef);
 
     final id = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
@@ -1606,6 +1631,7 @@ class VaultService {
     String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
+    if (keepId == null) _requireWithinDepth(parentRef);
 
     final entryId = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);

@@ -14,13 +14,19 @@ from __future__ import annotations
 
 import pytest
 
+from sezam import cli
+from sezam.vault.sync_writers import IGNORED_WRITES_META
+from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+    PASSWORD,
     _client,
+    _vault,
     server,
 )
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
 LEVELS = 70  # past the limit of 64
+PHONE_TEST = "test/phone_depth_limit_test.dart"
 
 
 def _live(vault) -> tuple[set[str], set[str]]:
@@ -86,6 +92,26 @@ def test_an_item_is_not_moved_past_the_limit(server, tmp_path):  # noqa: F811
     with pytest.raises(ValueError):
         laptop.move_entry(item, deepest)
     _same_tree(laptop, phone, url)
+
+
+def test_the_phone_creates_nothing_the_laptop_refuses_as_too_deep(server, tmp_path):  # noqa: F811
+    url, _db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    laptop.create_node("Servers")
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    before = _live(laptop)[0]
+    seen: dict = {}
+
+    def pushed():
+        _client(laptop, url).pull()
+        seen["ignored"] = laptop.db.get_meta_json(IGNORED_WRITES_META) or {}
+        seen["new"] = _live(laptop)[0] - before
+
+    _phone(url, tmp_path, {"username": "admin", "password": PASSWORD}, {"pushed": pushed}, PHONE_TEST)
+    assert seen["ignored"] == {}, "the laptop refused what the phone created"
+    # Servers has one folder above it: L61 has 63, the most any client takes.
+    assert len(seen["new"]) == 62
+    laptop.lock()
 
 
 def test_the_deepest_allowed_folder_reaches_the_other_device(server, tmp_path):  # noqa: F811

@@ -710,6 +710,13 @@ MUTANTS = (
         "R12: a folder's subtree is moved past the limit, only the folder itself is counted",
     ),
     Mutant(
+        "R12p", "revert", "mobile/lib/services/vault_service.dart",
+        "    if (above >= maxFoldersAbove) {\n",
+        "    if (above > maxFoldersAbove) {\n",
+        ("tests/test_r12_own_folders_past_the_depth_limit.py::test_the_phone_creates_nothing_the_laptop_refuses_as_too_deep",),
+        "R12: the phone keeps a folder with 64 folders above it, which the other devices refuse",
+    ),
+    Mutant(
         "N9", "revert", "server/app/database.py",
         "                    if isinstance(exc, Exception) and not isinstance(failed, Exception):\n",
         "                    if True:\n",
