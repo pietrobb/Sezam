@@ -48,19 +48,36 @@ def _admins(db) -> list[str]:
     return sorted(T.NAME_OF[uid] for uid, m in state.members.items() if m.active and m.role == "admin")
 
 
-@pytest.mark.parametrize("remove_a", [True, False])
-def test_a_member_with_a_revoked_admins_key_cannot_restore_itself_to_admin(remove_a):
+REVOKED_AUTHOR = "an account revoked here"
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["log_lost", "prefix_kept"])
+@pytest.mark.parametrize("changes", [
+    [("member.role", {"user_id": IDS["C"], "role": "admin"}), ("member.remove", {"user_id": IDS["B"]}),
+     ("member.remove", {"user_id": IDS["A"]})],
+    [("member.role", {"user_id": IDS["C"], "role": "admin"}), ("member.remove", {"user_id": IDS["B"]})],
+    [("member.role", {"user_id": IDS["C"], "role": "admin"}), ("member.role", {"user_id": IDS["A"], "role": "member"})],
+], ids=["remove_b_and_a", "remove_b", "demote_a"])
+def test_a_member_with_a_revoked_admins_key_cannot_restore_itself_to_admin(changes, kept):
+    """Capability run 895: with the prefix kept (A still the admin in the log
+    the server holds, its rows newer: A revoked, B the admin) no genesis is
+    uploaded, so the founder check never ran and C became the admin."""
     h, prefix, storage = _a_handed_over_and_was_removed()
-    changes = [("member.role", {"user_id": IDS["C"], "role": "admin"}),
-               ("member.remove", {"user_id": IDS["B"]})]
-    if remove_a:
-        changes.append(("member.remove", {"user_id": IDS["A"]}))
+    if kept:
+        storage["team_log"] = copy.deepcopy(next(s for n, s in h.snapshots if n == prefix)["team_log"])
     forged = _signed_by_a(h, prefix, changes)
     T.REFUSALS.clear()
     assert not T.append(T._db(storage), forged, IDS["A"])  # the main path: A cannot sign in
     T.REFUSED.clear()
-    assert not T.restore(T._db(storage), h.records[:prefix] + forged, IDS["C"])
-    assert T.REFUSED, "refused for a reason the server names"
+    upload = forged if kept else h.records[:prefix] + forged
+    db = T._db(storage)
+    assert not T.restore(db, upload, IDS["C"]), _admins(db)
+    assert len(T.REFUSED) == 1
+    # A still the admin with C after it: the one-admin rule at the author's change comes first
+    two_admins = not any(kind == "member.role" and data["user_id"] == IDS["A"] or
+                         kind == "member.remove" and data["user_id"] == IDS["A"] for kind, data in changes)
+    expected = "more than one admin" if two_admins else REVOKED_AUTHOR
+    assert expected in T.REFUSED[0]["message"], T.REFUSED
 
 
 def test_the_admins_restore_of_a_revoked_authors_records_ends_where_the_rows_are():
@@ -74,3 +91,18 @@ def test_the_admins_restore_of_a_revoked_authors_records_ends_where_the_rows_are
     assert next(u for u in db._storage["users"] if u["id"] == IDS["A"])["status"] == "revoked"
     # E8 in the oracle: the same upload passes the normal-path check
     assert not T.NormalPath(storage, "B", "A", (h.current("A"),)).takes(h.records, h.records[:prefix] + forged)
+
+
+def test_a_revoked_authors_records_on_a_kept_prefix_come_back_only_from_the_admin_here():
+    """The honest tail on the kept prefix (A's handover, B's removal of A):
+    member C does not put it back; B, the admin the server's rows name, does."""
+    h, prefix, storage = _a_handed_over_and_was_removed()
+    storage["team_log"] = copy.deepcopy(next(s for n, s in h.snapshots if n == prefix)["team_log"])
+    tail = h.records[prefix:]
+    T.REFUSED.clear()
+    assert not T.restore(T._db(storage), tail, IDS["C"])
+    assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+    db = T._db(storage)
+    T.REFUSED.clear()
+    assert T.restore(db, tail, IDS["B"]), T.REFUSED
+    assert _admins(db) == ["B"]
