@@ -376,6 +376,7 @@ async def prepare_restore(cur, records: list, user_id: str) -> Prepared:
     refused restore never holds the lock."""
     prepared = await _prepare(cur, records, user_id, restore=True)
     uploader = await _user_row(cur, user_id, lock=False)
+    await _refuse_revoked_authors(cur, prepared.bodies, prepared.before, uploader, user_id, lock=False)
     await _refuse_restored_founder(cur, prepared.bodies, prepared.before, prepared.current, uploader, user_id,
                                    lock=False)
     await _refuse_restored_keys(
@@ -787,6 +788,26 @@ async def _refuse_restored_keys(
         })
 
 
+async def _refuse_revoked_authors(cur, bodies: list[dict], before: TeamState, uploader, user_id: str,
+                                  *, lock: bool) -> None:
+    """INV-2 (R12 seed 79, capability run 895): records signed by an account
+    this server holds as revoked come back only from the admin here (by its
+    users row, or by the log this server holds). The main path refuses them, as their
+    author cannot sign in; on a kept prefix no genesis is uploaded, so a
+    member holding a revoked admin's identity key made itself the admin."""
+    admin_here = uploader is not None and uploader[0] == "active" and (
+        bool(uploader[1]) or authority.admin_by(before, user_id, False))
+    if admin_here:
+        return
+    for author in sorted({b["author"] for b in bodies}):
+        row = await _user_row(cur, author, lock=lock)
+        if row is not None and row[0] == "revoked":
+            raise ApiError(403, TEAM_LOG_REFUSED, {
+                "message": f"the restored team log carries records of {author}, an account revoked here; "
+                           "only the team admin puts them back",
+            })
+
+
 async def _refuse_restored_founder(
     cur, bodies: list[dict], before: TeamState, current: TeamState, uploader, user_id: str, *, lock: bool,
 ) -> None:
@@ -868,6 +889,7 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
     bodies, current, steps = prepared.bodies, prepared.current, prepared.steps
     uploader = await _user_row(cur, user_id)
     uploader_team_admin = _uploader_team_admin(uploader, prepared.before, current, user_id)
+    await _refuse_revoked_authors(cur, bodies, prepared.before, uploader, user_id, lock=True)
     await _refuse_restored_founder(cur, bodies, prepared.before, current, uploader, user_id, lock=True)
     await _refuse_superseded_recovery(cur, bodies, restored=current, uploader=user_id, before=prepared.before)
     now_ms = int(time.time() * 1000)

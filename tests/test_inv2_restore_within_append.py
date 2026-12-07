@@ -507,8 +507,9 @@ RESTORE_EXCEPTIONS = {
         "there and the team freezes)"
     ),
     # server/app/team_log.py restore takes any author's records (R12 seed 79,
-    # stateful-deep 47685226648, red on b9fabba; capability run 892). Attacking
-    # test: tests/test_r12_inv2_revoked_author_restore.py.
+    # stateful-deep 47685226648, red on b9fabba; capability runs 892, 895).
+    # Server rule: _refuse_revoked_authors. Attacking test:
+    # tests/test_r12_inv2_revoked_author_restore.py (log lost and prefix kept).
     "E8 records of an account revoked since": (
         "records signed with the key the log holds for an account whose row the "
         "server holds as revoked, uploaded by the server's admin, where the "
@@ -516,9 +517,10 @@ RESTORE_EXCEPTIONS = {
         "a revoked account cannot sign in; a restore cannot apply that, because "
         "honest records of later-revoked authors look the same. The restored log "
         "ends where the server's rows already are (the account removed); the "
-        "upload is the admin's word after a loss, and a member holding such a "
-        "key is refused by the restore's admin checks (founder or uploader as "
-        "the last admin, one admin wherever the author changes)"
+        "upload is the admin's word after a loss. Anyone else's upload of a "
+        "revoked account's records is refused (_refuse_revoked_authors): a "
+        "member holding such a key does not make itself the admin, with or "
+        "without a genesis in the upload"
     ),
 }
 
