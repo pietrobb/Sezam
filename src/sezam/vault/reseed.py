@@ -255,11 +255,49 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
             "resumed": resumed,
             "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u}),
         }
+    client._served_from_zero = None
     client.pull()
+    if state.startswith("rejoin ") and client._served_from_zero is not None:
+        _drop_audit_the_server_lost(db, client._served_from_zero)
     pending_states.clear_reseed_state(db)
     _finish_handover_rekeys(vault, client)
     return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed,
             "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u})}
+
+
+def _drop_audit_the_server_lost(db, served: set) -> None:
+    """R12-SA2 (stateful-deep SecondAdminMachine @75): the audit records this
+    device sent that the rejoined server no longer holds, and what waits to be
+    sent on top of them.
+
+    The admin's stale device reseeded without the admin's last re-key record;
+    the member that had pulled it rejoined, kept it as a leaf and hung its next
+    record on it. The server took that record, and every other device's pull
+    and full resync refused it (audit_dag: missing parent). A member cannot
+    send another account's record back (the admin's to send), so it goes as
+    the full resync drops it (rule (b): the server's state wins)."""
+    import json
+
+    queued = {r["object_id"] for r in db.fetchall(
+        "SELECT object_id FROM outbox WHERE kind = ?", (outbox.AUDIT,))}
+    parents = {r["id"]: json.loads(r["parent_ids"]) for r in db.fetchall(
+        "SELECT id, parent_ids FROM audit_log")}
+    lost = {i for i in parents if i not in served and i not in queued}
+    grown = True
+    while grown:
+        on_lost = {i for i in queued - lost if i in parents and set(parents[i]) & lost}
+        grown = bool(on_lost)
+        lost |= on_lost
+    if not lost:
+        return
+    marks = ",".join("?" for _ in lost)
+    ids = tuple(sorted(lost))
+    with db.transaction():
+        db.execute(f"DELETE FROM outbox WHERE kind = ? AND object_id IN ({marks})", (outbox.AUDIT,) + ids)
+        db.execute(f"DELETE FROM audit_dag_edges WHERE child_id IN ({marks}) OR parent_id IN ({marks})",
+                   ids + ids)
+        db.execute(f"DELETE FROM audit_log WHERE id IN ({marks})", ids)
+    logger.warning("Rejoin: dropped %d audit record(s) the server lost", len(lost))
 
 
 def _finish_handover_rekeys(vault: Vault, client: SyncClient) -> None:

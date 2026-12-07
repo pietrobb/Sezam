@@ -332,6 +332,9 @@ class PullMixin:
             self._resolve_entry_deks()
             self._adopt_server_root()
             pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})
+            if since == 0:
+                # What the server holds now: a rejoin's closing pull reads it.
+                self._served_from_zero = {obj.get("id") for obj in resp.get("objects", [])}
             if since == 0 and last_seq:
                 self._mark_not_served({obj.get("id") for obj in resp.get("objects", [])})
                 if pending_states.rekey_batch(self._db).get("identity_rotation"):
