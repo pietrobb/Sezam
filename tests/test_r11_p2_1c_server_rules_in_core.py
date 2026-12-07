@@ -116,5 +116,9 @@ def test_the_server_s_copies_are_gone():
     assert "restored_keys_refusal(" in keys and "_after(" not in keys and "keys <=" not in keys
     uploader = inspect.getsource(team_log._uploader_team_admin)
     assert "server_uploader_team_admin" in uploader and "admin_by(" not in uploader and "is_admin(" not in uploader
+    # R12-INV2 (capability run 907): who may put back a revoked author's records.
+    revoked = inspect.getsource(team_log._refuse_revoked_authors) + inspect.getsource(team_log.revoked_author_refusal)
+    assert "revoked_author_refusal(" in revoked and "server_revoked_author_refusal" in revoked
+    assert "admin_by(" not in revoked and "is_admin" not in revoked and "uploader[1]" not in revoked.split("core_rule(")[0]
     owner = inspect.getsource(personal_tree.tree_owner)
     assert "server_tree_owner" in owner and "is_personal_root" not in owner and "return owner" not in owner

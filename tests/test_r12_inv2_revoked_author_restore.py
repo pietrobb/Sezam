@@ -93,16 +93,46 @@ def test_the_admins_restore_of_a_revoked_authors_records_ends_where_the_rows_are
     assert not T.NormalPath(storage, "B", "A", (h.current("A"),)).takes(h.records, h.records[:prefix] + forged)
 
 
-def test_a_revoked_authors_records_on_a_kept_prefix_come_back_only_from_the_admin_here():
-    """The honest tail on the kept prefix (A's handover, B's removal of A):
-    member C does not put it back; B, the admin the server's rows name, does."""
+def _prefix_kept_with_newer_rows():
     h, prefix, storage = _a_handed_over_and_was_removed()
     storage["team_log"] = copy.deepcopy(next(s for n, s in h.snapshots if n == prefix)["team_log"])
+    return h, prefix, storage
+
+
+def test_a_revoked_authors_records_on_a_kept_prefix_come_back_only_from_the_admin_the_held_log_names():
+    """Capability run 907 (INV-1): the log this server holds names A the
+    admin; its rows (newer: A revoked, B the admin) do not decide, as a row can
+    be older than the log too (run 453). Neither member C nor B, the admin by
+    the rows only, puts back the revoked A's records. A server restored from a
+    backup holds rows and log of one time (the property's "backup")."""
+    h, prefix, storage = _prefix_kept_with_newer_rows()
     tail = h.records[prefix:]
-    T.REFUSED.clear()
-    assert not T.restore(T._db(storage), tail, IDS["C"])
-    assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+    for uploader in ("C", "B"):
+        T.REFUSED.clear()
+        db = T._db(storage)
+        assert not T.restore(db, tail, IDS[uploader])
+        assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+        assert _admins(db) == ["A"]
+
+
+@pytest.mark.parametrize("stale", [("C",), ("B", "C")], ids=["c_alone", "b_and_c"])
+def test_a_stale_admin_row_does_not_let_a_revoked_admins_key_make_a_member_admin(stale):
+    """Capability run 907: C's users row says admin (older than the log this
+    server holds, run 453), the held log names A. C forges A's records making
+    itself the admin: refused, as the core's INV-1 rule answers."""
+    h, prefix, storage = _prefix_kept_with_newer_rows()
+    for user in storage["users"]:
+        user["is_admin"] = int(T.NAME_OF[user["id"]] in stale)
+    forged = _signed_by_a(h, prefix, [
+        ("member.role", {"user_id": IDS["C"], "role": "admin"}), ("member.remove", {"user_id": IDS["B"]}),
+        ("member.remove", {"user_id": IDS["A"]})])
+    held = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in sorted(storage["team_log"], key=lambda r: r["seq"])])
+    from server.app import team_log
+    assert team_log.revoked_author_refusal(("active", 1), held, IDS["C"], [IDS["A"]]) == IDS["A"]
     db = T._db(storage)
     T.REFUSED.clear()
-    assert T.restore(db, tail, IDS["B"]), T.REFUSED
-    assert _admins(db) == ["B"]
+    assert not T.restore(db, forged, IDS["C"]), _admins(db)
+    assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+    assert _admins(db) == ["A"]
+    # the same row with no log held: the row decides (INV-1, no log names anyone)
+    assert team_log.revoked_author_refusal(("active", 1), teamlog.TeamState(), IDS["C"], [IDS["A"]]) is None

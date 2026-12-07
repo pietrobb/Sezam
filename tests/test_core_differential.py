@@ -162,6 +162,17 @@ def _uploader_admin(a: dict) -> bool:
     return team_log._uploader_team_admin(row, before, teamlog.TeamState.from_core(a["current"]), a["user_id"])
 
 
+def _revoked_author(a: dict):
+    u = a["uploader"]
+    row = None if u is None else ("active" if u["active"] else "disabled", u["cached_admin"])
+    before = teamlog.TeamState.from_core(a["before"]) if a["before"] is not None else None
+    return team_log.revoked_author_refusal(row, before, a["user_id"], a["revoked_authors"])
+
+
+def _revoked_author_input(case: dict) -> dict:
+    return {**_without(case), "before": SERVER["teams"][case["before"]] if case["before"] is not None else None}
+
+
 def _tree_owner(a: dict):
     import asyncio
 
@@ -379,6 +390,8 @@ CORE_UNIFICATION = [
         phone=True),
     Row("server_restored_keys_refusal", [_without(c) for c in SERVER["restored_keys"]], server=_restored_keys),
     Row("server_uploader_team_admin", [_uploader_input(c) for c in SERVER["uploader_admin"]], server=_uploader_admin),
+    Row("server_revoked_author_refusal", [_revoked_author_input(c) for c in SERVER["revoked_author"]],
+        server=_revoked_author),
     Row("server_tree_owner", [_without(c) for c in SERVER["tree_owner"]], server=_tree_owner),
     Row("server_is_below", [_without(c) for c in SERVER["is_below"]], server=_is_below),
     # The server verifies what the core leaves out; one whose signature holds refuses the rotation.

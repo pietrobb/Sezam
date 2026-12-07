@@ -788,24 +788,44 @@ async def _refuse_restored_keys(
         })
 
 
+def revoked_author_refusal(uploader, before: TeamState, user_id: str, revoked: list[str]) -> Optional[str]:
+    """The core's answer (core/src/server.rs revoked_author_refusal): the
+    revoked author whose records the restore refuses, or None. ``revoked``:
+    the upload's authors whose users row is revoked here."""
+    sides = {}
+    if before is not None:
+        ((name, value),) = core.core_argument(before).items()
+        sides["before" + name.removeprefix("team")] = value
+    return core_rule(
+        "server_revoked_author_refusal", user_id=user_id, revoked_authors=revoked,
+        uploader=None if uploader is None else {"active": uploader[0] == "active", "cached_admin": bool(uploader[1])},
+        **sides,
+    )
+
+
 async def _refuse_revoked_authors(cur, bodies: list[dict], before: TeamState, uploader, user_id: str,
                                   *, lock: bool) -> None:
     """INV-2 (R12 seed 79, capability run 895): records signed by an account
-    this server holds as revoked come back only from the admin here (by its
-    users row, or by the log this server holds). The main path refuses them, as their
-    author cannot sign in; on a kept prefix no genesis is uploaded, so a
-    member holding a revoked admin's identity key made itself the admin."""
-    admin_here = uploader is not None and uploader[0] == "active" and (
-        bool(uploader[1]) or authority.admin_by(before, user_id, False))
-    if admin_here:
-        return
+    this server holds as revoked come back only from the admin here. The main
+    path refuses them, as their author cannot sign in; on a kept prefix no
+    genesis is uploaded, so a member holding a revoked admin's identity key
+    made itself the admin. Capability run 907: who the admin here is, the
+    log this server holds says (INV-1), not a users row older than it."""
+    revoked = []
     for author in sorted({b["author"] for b in bodies}):
         row = await _user_row(cur, author, lock=lock)
         if row is not None and row[0] == "revoked":
-            raise ApiError(403, TEAM_LOG_REFUSED, {
-                "message": f"the restored team log carries records of {author}, an account revoked here; "
-                           "only the team admin puts them back",
-            })
+            revoked.append(author)
+    if not revoked:
+        return
+    refused = revoked_author_refusal(uploader, before, user_id, revoked)
+    if refused is None:
+        return
+    # Review 12: an answer that names no revoked author is a refusal too.
+    raise ApiError(403, TEAM_LOG_REFUSED, {
+        "message": f"the restored team log carries records of {refused if refused in revoked else revoked[0]}, "
+                   "an account revoked here; only the team admin puts them back",
+    })
 
 
 async def _refuse_restored_founder(

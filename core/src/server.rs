@@ -174,6 +174,31 @@ pub fn uploader_team_admin(
     active && (by_held || is_admin(current, user_id))
 }
 
+/// INV-2 (R12 seed 79, capability runs 895 and 907; team_log.py
+/// _refuse_revoked_authors): records of an account this server holds as
+/// revoked come back in a restore only from the admin here. INV-1: the log
+/// this server holds says who that is; the users row only when no log names
+/// anyone (a row can be older than the log: run 453). Never the restored log,
+/// whose admin such records may name. The first revoked author refused, or none.
+pub fn revoked_author_refusal<'a>(
+    uploader: Option<(bool, bool)>,
+    user_id: &str,
+    before: Option<&State>,
+    revoked_authors: &'a [String],
+) -> Option<&'a str> {
+    let admin_here = uploader.is_some_and(|(active, cached_admin)| {
+        active
+            && match before.filter(|b| !b.members.is_empty()) {
+                Some(held) => is_admin(held, user_id),
+                None => cached_admin,
+            }
+    });
+    if admin_here {
+        return None;
+    }
+    revoked_authors.iter().min().map(String::as_str)
+}
+
 /// The folders a walk may pass (personal_tree.py _MAX_DEPTH).
 pub const MAX_DEPTH: usize = 64;
 
@@ -349,6 +374,20 @@ struct UploaderIn {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RevokedAuthorsIn {
+    #[serde(deserialize_with = "crate::present")]
+    uploader: Option<Uploader>,
+    user_id: String,
+    #[serde(default)]
+    before: Option<State>,
+    #[serde(default)]
+    before_handle: Option<u64>,
+    /// The upload's authors whose users row is revoked here.
+    revoked_authors: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TreeOwnerIn {
     #[serde(deserialize_with = "crate::present")]
     node_id: Option<String>,
@@ -389,6 +428,16 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                 &i.user_id,
                 before.as_deref(),
                 &current,
+            )))
+        })(),
+        "server_revoked_author_refusal" => (|| {
+            let i: RevokedAuthorsIn = serde_json::from_str(input).map_err(bad)?;
+            let before = crate::authority::team_of(i.before, i.before_handle)?;
+            Ok(json!(revoked_author_refusal(
+                i.uploader.map(|u| (u.active, u.cached_admin)),
+                &i.user_id,
+                before.as_deref(),
+                &i.revoked_authors,
             )))
         })(),
         "server_tree_owner" => (|| {

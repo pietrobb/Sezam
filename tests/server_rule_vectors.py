@@ -6,6 +6,8 @@ core/src/server.rs): the server's decisions the core now makes.
   _after): None, "keys" or "admin_only";
 * uploader_admin: the uploader of a restore is the team admin here
   (_uploader_team_admin), on real signed logs of tests/team_log_trust_vectors;
+* revoked_author: the revoked author whose records a restore refuses
+  (_refuse_revoked_authors, R12-INV2), on the same logs;
 * tree_owner: whose personal tree holds a folder
   (server/app/personal_tree.py tree_owner).
 
@@ -99,6 +101,15 @@ def _uploader_admin(uploader, user_id, before, current) -> bool:
     held = before if before is not None and before["members"] else current
     by_held = _is_admin(held, user_id) if held["members"] else bool(uploader and uploader["cached_admin"])
     return active and (by_held or _is_admin(current, user_id))
+
+
+def _revoked_author(uploader, user_id, before, revoked_authors) -> Optional[str]:
+    # R12-INV2 (capability runs 895, 907): the admin here by the held log
+    # (INV-1), by the users row only when no log names anyone.
+    held = before if before is not None and before["members"] else None
+    admin_here = uploader is not None and uploader["active"] and (
+        _is_admin(held, user_id) if held is not None else uploader["cached_admin"])
+    return None if admin_here or not revoked_authors else min(revoked_authors)
 
 
 def _tree_owner(node_id, nodes, ever_admin):
@@ -239,6 +250,35 @@ def _uploader_cases(teams: dict[str, dict]) -> list[dict]:
                         up, user, teams[before] if before is not None else None, teams[current])
                     cases.append(case)
     assert {c["expect"] for c in cases} == {True, False}
+    return cases
+
+
+def _revoked_author_cases(teams: dict[str, dict]) -> list[dict]:
+    """Each held log with each uploader row, including a row older than the
+    log (capability run 907: cached_admin set for an account the held log
+    names a member, or not at all)."""
+    cases = []
+    uploaders = {
+        "none": None,
+        "active_cached_admin": {"active": True, "cached_admin": True},
+        "active_cached_member": {"active": True, "cached_admin": False},
+        "disabled_cached_admin": {"active": False, "cached_admin": True},
+        "revoked_cached_member": {"active": False, "cached_admin": False},
+    }
+    for before in (None, "empty", "genesis", "member_added", "founder_removed", "relinked_rotated"):
+        for user in (F, B, X):
+            for up_name, up in uploaders.items():
+                for revoked_name, revoked in (("none", []), ("one", [F]), ("two", [X, B])):
+                    case = {"name": f"{before}__{user[-1]}__{up_name}__revoked_{revoked_name}", "uploader": up,
+                            "user_id": user, "before": before, "revoked_authors": revoked}
+                    case["expect"] = _revoked_author(up, user, teams[before] if before is not None else None,
+                                                     revoked)
+                    cases.append(case)
+    # The held log names F a member (relinked_rotated) or X nobody (genesis).
+    stale = [c for c in cases if (c["before"], c["user_id"]) in (("relinked_rotated", F), ("genesis", X))
+             and c["uploader"] == uploaders["active_cached_admin"] and c["revoked_authors"]]
+    assert len(stale) == 4 and all(c["expect"] is not None for c in stale), "a stale admin row is refused"
+    assert {c["expect"] for c in cases} == {None, F, B}
     return cases
 
 
@@ -414,6 +454,7 @@ def build_vectors() -> dict:
         "teams": teams,
         "restored_keys": _restored_cases(),
         "uploader_admin": _uploader_cases(teams),
+        "revoked_author": _revoked_author_cases(teams),
         "tree_owner": _tree_cases(),
         "is_below": _below_cases(),
         "unvouched": _unvouched_cases(),
@@ -427,5 +468,5 @@ def dump(vectors: dict) -> str:
 if __name__ == "__main__":
     v = build_vectors()
     VECTORS_PATH.write_text(dump(v), encoding="utf-8", newline="\n")
-    print(VECTORS_PATH, {k: len(v[k]) for k in ("restored_keys", "uploader_admin", "tree_owner", "is_below",
-                                                 "unvouched")})
+    print(VECTORS_PATH, {k: len(v[k]) for k in ("restored_keys", "uploader_admin", "revoked_author", "tree_owner",
+                                                 "is_below", "unvouched")})
