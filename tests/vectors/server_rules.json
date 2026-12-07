@@ -34222,6 +34222,3266 @@
    "expect": false
   }
  ],
+ "revoked_author": [
+  {
+   "name": "None__F__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__F__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__F__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__F__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__F__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "None__F__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "None__F__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__F__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__F__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__F__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__F__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__F__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__F__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__F__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__F__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__B__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__B__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__B__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__B__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__B__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "None__B__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "None__B__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__B__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__B__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__B__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__B__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__B__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__B__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__B__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__B__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__X__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__X__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__X__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__X__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__X__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "None__X__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "None__X__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__X__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__X__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__X__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__X__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__X__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "None__X__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "None__X__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "None__X__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": null,
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__F__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__F__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__F__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__F__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__F__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "empty__F__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "empty__F__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__F__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__F__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__F__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__F__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__F__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__F__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__F__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__F__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__B__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__B__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__B__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__B__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__B__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "empty__B__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "empty__B__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__B__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__B__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__B__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__B__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__B__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__B__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__B__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__B__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__X__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__X__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__X__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__X__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__X__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "empty__X__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "empty__X__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__X__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__X__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__X__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__X__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__X__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "empty__X__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "empty__X__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "empty__X__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "empty",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__F__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__F__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__F__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__F__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__F__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__F__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__F__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__B__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__B__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__B__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__B__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__B__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__B__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__B__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__B__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__B__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__B__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__B__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__B__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__B__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__B__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__B__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__X__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__X__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__X__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__X__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__X__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__X__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__X__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__X__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__X__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__X__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__X__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__X__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "genesis__X__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "genesis__X__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "genesis__X__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "genesis",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__F__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__F__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__F__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__F__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__F__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__F__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__F__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__B__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__B__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__B__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__B__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__B__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__B__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__B__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__X__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__X__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__X__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__X__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__X__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__X__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__X__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__X__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__X__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__X__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__X__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__X__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "member_added__X__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "member_added__X__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "member_added__X__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "member_added",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__F__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__F__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__F__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__F__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__F__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__F__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__F__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__F__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__F__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__F__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__F__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__F__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__F__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__F__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__F__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__B__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__B__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__B__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__B__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__B__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__B__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__B__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__X__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__X__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__X__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__X__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__X__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__X__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__X__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__X__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__X__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__X__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__X__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__X__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "founder_removed__X__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "founder_removed__X__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "founder_removed__X__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "founder_removed",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__F__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__F__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__F__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__F__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__F__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__F__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__F__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__F__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__F__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__F__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__F__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__F__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__F__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__F__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__F__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000F",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__B__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__B__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__B__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__B__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__B__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__B__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__B__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000B",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__X__none__revoked_none",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__X__none__revoked_one",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__X__none__revoked_two",
+   "uploader": null,
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__X__active_cached_admin__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__X__active_cached_admin__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__X__active_cached_admin__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__X__active_cached_member__revoked_none",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__X__active_cached_member__revoked_one",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__X__active_cached_member__revoked_two",
+   "uploader": {
+    "active": true,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__X__disabled_cached_admin__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__X__disabled_cached_admin__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__X__disabled_cached_admin__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": true
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  },
+  {
+   "name": "relinked_rotated__X__revoked_cached_member__revoked_none",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [],
+   "expect": null
+  },
+  {
+   "name": "relinked_rotated__X__revoked_cached_member__revoked_one",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000F"
+   ],
+   "expect": "01JF000000000000000000000F"
+  },
+  {
+   "name": "relinked_rotated__X__revoked_cached_member__revoked_two",
+   "uploader": {
+    "active": false,
+    "cached_admin": false
+   },
+   "user_id": "01JF000000000000000000000X",
+   "before": "relinked_rotated",
+   "revoked_authors": [
+    "01JF000000000000000000000X",
+    "01JF000000000000000000000B"
+   ],
+   "expect": "01JF000000000000000000000B"
+  }
+ ],
  "tree_owner": [
   {
    "name": "chain_1__member",

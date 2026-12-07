@@ -69,6 +69,29 @@ fn every_restore_uploader_is_the_admin_the_server_named() {
     }
 }
 
+/// R12-INV2 (capability runs 895, 907): a revoked author's records come back
+/// only from the admin the held log names (the users row only without a log).
+#[test]
+fn every_revoked_author_is_refused_as_the_server_refused_it() {
+    let v = vectors();
+    let cases = v["revoked_author"].as_array().unwrap();
+    assert!(cases.len() >= 270);
+    for c in cases {
+        let (mut input, expect) = split(c);
+        let team = match &input["before"] {
+            Value::String(name) => v["teams"][name.as_str()].clone(),
+            other => other.clone(),
+        };
+        input.insert("before".to_string(), team);
+        assert_eq!(
+            call("server_revoked_author_refusal", input),
+            expect,
+            "{}",
+            c["name"]
+        );
+    }
+}
+
 /// The core's error for `input`, none when it answered.
 fn refusal(op: &str, input: Value) -> Option<String> {
     let out: Value =

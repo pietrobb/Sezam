@@ -507,12 +507,14 @@ RESTORE_EXCEPTIONS = {
         "there and the team freezes)"
     ),
     # server/app/team_log.py restore takes any author's records (R12 seed 79,
-    # stateful-deep 47685226648, red on b9fabba; capability runs 892, 895).
-    # Server rule: _refuse_revoked_authors. Attacking test:
-    # tests/test_r12_inv2_revoked_author_restore.py (log lost and prefix kept).
+    # stateful-deep 47685226648, red on b9fabba; capability runs 892, 895, 907).
+    # Rule: core/src/server.rs revoked_author_refusal (_refuse_revoked_authors).
+    # Attacking test: tests/test_r12_inv2_revoked_author_restore.py (log lost,
+    # prefix kept, a users row older than the log naming a member the admin).
     "E8 records of an account revoked since": (
         "records signed with the key the log holds for an account whose row the "
-        "server holds as revoked, uploaded by the server's admin, where the "
+        "server holds as revoked, uploaded by the server's admin (by the log it "
+        "holds; by the users row only when no log names anyone, INV-1), where the "
         "upload removes that account too. The append refuses them only because "
         "a revoked account cannot sign in; a restore cannot apply that, because "
         "honest records of later-revoked authors look the same. The restored log "
@@ -556,8 +558,15 @@ class NormalPath:
         self.kept = [{"body": r["body"], "sig": r["sig"]}
                      for r in sorted(server.get("team_log", []), key=lambda r: r["seq"])]
         self.me = me
-        # E8: the uploader is the admin of the server it restores
-        self.admin_here = any(u["id"] == IDS[me] and u.get("is_admin") for u in server["users"])
+        # E8: the uploader is the admin of the server it restores: by the log
+        # it holds (INV-1, capability run 907), by the users row only when no
+        # log names anyone
+        held = teamlog.replay(self.kept) if self.kept else teamlog.TeamState()
+        row = next((u for u in server["users"] if u["id"] == IDS[me]), None)
+        member = held.members.get(IDS[me])
+        self.admin_here = row is not None and row["status"] == "active" and (
+            member is not None and member.active and member.role == "admin" if held.members
+            else bool(row.get("is_admin")))
         # accounts whose appends the uploader can make (a stolen identity key
         # signs in as its account: review c78fd19 #2)
         self.own = {IDS[me]} | ({IDS[stolen]} if stolen else set())
