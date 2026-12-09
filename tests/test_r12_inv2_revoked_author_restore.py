@@ -99,20 +99,55 @@ def _prefix_kept_with_newer_rows():
     return h, prefix, storage
 
 
-def test_a_revoked_authors_records_on_a_kept_prefix_come_back_only_from_the_admin_the_held_log_names():
-    """Capability run 907 (INV-1): the log this server holds names A the
-    admin; its rows (newer: A revoked, B the admin) do not decide, as a row can
-    be older than the log too (run 453). Neither member C nor B, the admin by
-    the rows only, puts back the revoked A's records. A server restored from a
-    backup holds rows and log of one time (the property's "backup")."""
+def test_the_admin_puts_back_the_log_lost_from_a_handover_on():
+    """Capability run 1001 (SM26a/R19: the server loses the log from a record
+    on and keeps its rows): the log held names the revoked A the admin, the
+    rows (one moment of the log, each written with its record) name B. B's
+    upload of the honest tail ends where the rows are: taken, B the admin.
+    Member C's upload of the same records is not B's word: refused."""
     h, prefix, storage = _prefix_kept_with_newer_rows()
     tail = h.records[prefix:]
-    for uploader in ("C", "B"):
-        T.REFUSED.clear()
-        db = T._db(storage)
-        assert not T.restore(db, tail, IDS[uploader])
-        assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
-        assert _admins(db) == ["A"]
+    T.REFUSED.clear()
+    db = T._db(storage)
+    assert not T.restore(db, tail, IDS["C"])
+    assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+    assert _admins(db) == ["A"]
+    T.REFUSED.clear()
+    assert T.restore(db, tail, IDS["B"]), T.REFUSED
+    assert _admins(db) == ["B"]
+    assert next(u for u in db._storage["users"] if u["id"] == IDS["A"])["status"] == "revoked"
+    # the team works on: B, the admin, removes C on the main path
+    state = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in sorted(db._storage["team_log"], key=lambda r: r["seq"])])
+    remove = teamlog.sign_record(teamlog.next_body(state, "member.remove", IDS["B"], {"user_id": IDS["C"]}),
+                                 h.current("B").sk)
+    T.REFUSALS.clear()
+    assert T.append(db, [remove], IDS["B"]), T.REFUSALS
+    assert next(u for u in db._storage["users"] if u["id"] == IDS["C"])["status"] == "revoked"
+
+
+@pytest.mark.parametrize("rows", [
+    {"B": ("active", 1), "C": ("active", 1)},   # two admins: no moment of a log
+    {"B": ("active", 0), "C": ("active", 1)},   # B still a member: the forgery removes it
+    {"B": ("revoked", 0), "C": ("active", 0)},  # C the admin by the forgery only
+], ids=["b_and_c_admin", "b_left_a_member", "c_not_admin_by_row"])
+def test_a_stale_row_does_not_vouch_for_a_forged_end(rows):
+    """Run 1001's way back is not run 907's hole: C forges A's records making
+    itself the admin and removing B and A. Where C's row says admin while
+    another row disagrees with that end, the rows are no moment the forged log
+    ends at: refused."""
+    h, prefix, storage = _prefix_kept_with_newer_rows()
+    for user in storage["users"]:
+        name = T.NAME_OF[user["id"]]
+        if name in rows:
+            user["status"], user["is_admin"] = rows[name]
+    forged = _signed_by_a(h, prefix, [
+        ("member.role", {"user_id": IDS["C"], "role": "admin"}), ("member.remove", {"user_id": IDS["B"]}),
+        ("member.remove", {"user_id": IDS["A"]})])
+    db = T._db(storage)
+    T.REFUSED.clear()
+    assert not T.restore(db, forged, IDS["C"]), _admins(db)
+    assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+    assert _admins(db) == ["A"]
 
 
 @pytest.mark.parametrize("stale", [("C",), ("B", "C")], ids=["c_alone", "b_and_c"])
@@ -127,12 +162,16 @@ def test_a_stale_admin_row_does_not_let_a_revoked_admins_key_make_a_member_admin
         ("member.role", {"user_id": IDS["C"], "role": "admin"}), ("member.remove", {"user_id": IDS["B"]}),
         ("member.remove", {"user_id": IDS["A"]})])
     held = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in sorted(storage["team_log"], key=lambda r: r["seq"])])
+    restored = teamlog.replay(forged, held)
+    rows = {uid: next(((u["status"], u["is_admin"]) for u in storage["users"] if u["id"] == uid), None)
+            for uid in restored.members}
     from server.app import team_log
-    assert team_log.revoked_author_refusal(("active", 1), held, IDS["C"], [IDS["A"]]) == IDS["A"]
+    assert team_log.revoked_author_refusal(("active", 1), held, restored, rows, IDS["C"], [IDS["A"]]) == IDS["A"]
     db = T._db(storage)
     T.REFUSED.clear()
     assert not T.restore(db, forged, IDS["C"]), _admins(db)
     assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
     assert _admins(db) == ["A"]
     # the same row with no log held: the row decides (INV-1, no log names anyone)
-    assert team_log.revoked_author_refusal(("active", 1), teamlog.TeamState(), IDS["C"], [IDS["A"]]) is None
+    assert team_log.revoked_author_refusal(("active", 1), teamlog.TeamState(), restored, rows, IDS["C"],
+                                           [IDS["A"]]) is None

@@ -376,7 +376,8 @@ async def prepare_restore(cur, records: list, user_id: str) -> Prepared:
     refused restore never holds the lock."""
     prepared = await _prepare(cur, records, user_id, restore=True)
     uploader = await _user_row(cur, user_id, lock=False)
-    await _refuse_revoked_authors(cur, prepared.bodies, prepared.before, uploader, user_id, lock=False)
+    await _refuse_revoked_authors(cur, prepared.bodies, prepared.before, prepared.current, uploader, user_id,
+                                  lock=False)
     await _refuse_restored_founder(cur, prepared.bodies, prepared.before, prepared.current, uploader, user_id,
                                    lock=False)
     await _refuse_restored_keys(
@@ -788,29 +789,36 @@ async def _refuse_restored_keys(
         })
 
 
-def revoked_author_refusal(uploader, before: TeamState, user_id: str, revoked: list[str]) -> Optional[str]:
+def revoked_author_refusal(uploader, before: TeamState, current: TeamState, rows: dict, user_id: str,
+                           revoked: list[str]) -> Optional[str]:
     """The core's answer (core/src/server.rs revoked_author_refusal): the
     revoked author whose records the restore refuses, or None. ``revoked``:
-    the upload's authors whose users row is revoked here."""
+    the upload's authors whose users row is revoked here; ``rows``: the users
+    row of each member ``current`` names, or None."""
     sides = {}
-    if before is not None:
-        ((name, value),) = core.core_argument(before).items()
-        sides["before" + name.removeprefix("team")] = value
+    for side, state in (("before", before), ("current", current)):
+        if state is not None:
+            ((name, value),) = core.core_argument(state).items()
+            sides[side + name.removeprefix("team")] = value
     return core_rule(
         "server_revoked_author_refusal", user_id=user_id, revoked_authors=revoked,
         uploader=None if uploader is None else {"active": uploader[0] == "active", "cached_admin": bool(uploader[1])},
+        rows={uid: None if row is None else {"status": row[0], "cached_admin": bool(row[1])}
+              for uid, row in rows.items()},
         **sides,
     )
 
 
-async def _refuse_revoked_authors(cur, bodies: list[dict], before: TeamState, uploader, user_id: str,
-                                  *, lock: bool) -> None:
+async def _refuse_revoked_authors(cur, bodies: list[dict], before: TeamState, current: TeamState, uploader,
+                                  user_id: str, *, lock: bool) -> None:
     """INV-2 (R12 seed 79, capability run 895): records signed by an account
     this server holds as revoked come back only from the admin here. The main
     path refuses them, as their author cannot sign in; on a kept prefix no
     genesis is uploaded, so a member holding a revoked admin's identity key
     made itself the admin. Capability run 907: who the admin here is, the
-    log this server holds says (INV-1), not a users row older than it."""
+    log this server holds says (INV-1), not a users row older than it.
+    Capability run 1001: or the rows, when the restored log ends where they
+    all are (the log lost from a handover on, the rows kept)."""
     revoked = []
     for author in sorted({b["author"] for b in bodies}):
         row = await _user_row(cur, author, lock=lock)
@@ -818,7 +826,8 @@ async def _refuse_revoked_authors(cur, bodies: list[dict], before: TeamState, up
             revoked.append(author)
     if not revoked:
         return
-    refused = revoked_author_refusal(uploader, before, user_id, revoked)
+    rows = {uid: await _user_row(cur, uid, lock=lock) for uid in sorted(current.members)}
+    refused = revoked_author_refusal(uploader, before, current, rows, user_id, revoked)
     if refused is None:
         return
     # Review 12: an answer that names no revoked author is a refusal too.
@@ -909,7 +918,7 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
     bodies, current, steps = prepared.bodies, prepared.current, prepared.steps
     uploader = await _user_row(cur, user_id)
     uploader_team_admin = _uploader_team_admin(uploader, prepared.before, current, user_id)
-    await _refuse_revoked_authors(cur, bodies, prepared.before, uploader, user_id, lock=True)
+    await _refuse_revoked_authors(cur, bodies, prepared.before, current, uploader, user_id, lock=True)
     await _refuse_restored_founder(cur, bodies, prepared.before, current, uploader, user_id, lock=True)
     await _refuse_superseded_recovery(cur, bodies, restored=current, uploader=user_id, before=prepared.before)
     now_ms = int(time.time() * 1000)

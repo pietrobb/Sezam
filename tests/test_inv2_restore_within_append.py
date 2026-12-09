@@ -507,14 +507,17 @@ RESTORE_EXCEPTIONS = {
         "there and the team freezes)"
     ),
     # server/app/team_log.py restore takes any author's records (R12 seed 79,
-    # stateful-deep 47685226648, red on b9fabba; capability runs 892, 895, 907).
-    # Rule: core/src/server.rs revoked_author_refusal (_refuse_revoked_authors).
+    # stateful-deep 47685226648, red on b9fabba; capability runs 892, 895, 907,
+    # 1001). Rule: core/src/server.rs revoked_author_refusal (_refuse_revoked_authors).
     # Attacking test: tests/test_r12_inv2_revoked_author_restore.py (log lost,
-    # prefix kept, a users row older than the log naming a member the admin).
+    # prefix kept, a users row older than the log naming a member the admin,
+    # the log lost from a handover on with the rows kept).
     "E8 records of an account revoked since": (
         "records signed with the key the log holds for an account whose row the "
         "server holds as revoked, uploaded by the server's admin (by the log it "
-        "holds; by the users row only when no log names anyone, INV-1), where the "
+        "holds; by the users row only when no log names anyone, INV-1; or the "
+        "admin by its row and the restored log, which ends where every row of its "
+        "members is: run 1001), where the "
         "upload removes that account too. The append refuses them only because "
         "a revoked account cannot sign in; a restore cannot apply that, because "
         "honest records of later-revoked authors look the same. The restored log "
@@ -567,6 +570,7 @@ class NormalPath:
         self.admin_here = row is not None and row["status"] == "active" and (
             member is not None and member.active and member.role == "admin" if held.members
             else bool(row.get("is_admin")))
+        self.rows = {u["id"]: (u["status"], bool(u.get("is_admin"))) for u in server["users"]}
         # accounts whose appends the uploader can make (a stolen identity key
         # signs in as its account: review c78fd19 #2)
         self.own = {IDS[me]} | ({IDS[stolen]} if stolen else set())
@@ -617,13 +621,26 @@ class NormalPath:
         the uploader is the server's admin and the upload removes ``author``
         from this batch on."""
         row = next((u for u in self.db._storage["users"] if u["id"] == author), None)
-        if row is None or row["status"] != "revoked" or not self.admin_here:
+        if row is None or row["status"] != "revoked" or not (self.admin_here or self._where_the_rows_are()):
             return None
         for record in self.upload[self.batch[0][0]:]:
             body = teamlog.parse_body(record["body"])
             if body["type"] == "member.remove" and body["data"].get("user_id") == author:
                 return row
         return None
+
+    def _where_the_rows_are(self) -> bool:
+        """E8, run 1001: the uploader is the admin by its row and by the
+        restored log, and the server's rows (as before the restore) say of
+        every member the restored log names what that log ends with."""
+        end = teamlog.replay(self.kept + self.upload)
+        me = IDS[self.me]
+        if self.rows.get(me) != ("active", True) or not (me in end.members and end.members[me].active
+                                                          and end.members[me].role == "admin"):
+            return False
+        return all(uid in self.rows and (self.rows[uid][0] != "revoked") == m.active
+                   and self.rows[uid][1] == (m.active and m.role == "admin")
+                   for uid, m in end.members.items())
 
     def _send_lost_rotations(self) -> None:
         """An account of the uploader's whose rotation the server lost (it
