@@ -166,11 +166,14 @@ def _revoked_author(a: dict):
     u = a["uploader"]
     row = None if u is None else ("active" if u["active"] else "disabled", u["cached_admin"])
     before = teamlog.TeamState.from_core(a["before"]) if a["before"] is not None else None
-    return team_log.revoked_author_refusal(row, before, a["user_id"], a["revoked_authors"])
+    rows = {uid: None if r is None else (r["status"], r["cached_admin"]) for uid, r in a["rows"].items()}
+    return team_log.revoked_author_refusal(row, before, teamlog.TeamState.from_core(a["current"]), rows,
+                                           a["user_id"], a["revoked_authors"])
 
 
 def _revoked_author_input(case: dict) -> dict:
-    return {**_without(case), "before": SERVER["teams"][case["before"]] if case["before"] is not None else None}
+    return {**_without(case), "before": SERVER["teams"][case["before"]] if case["before"] is not None else None,
+            "current": SERVER["teams"][case["current"]]}
 
 
 def _tree_owner(a: dict):

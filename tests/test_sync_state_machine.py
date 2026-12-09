@@ -7336,6 +7336,48 @@ def test_sync_state_machine_member_envelope_comes_back_with_its_key(loopback_ser
         machine.teardown()
 
 
+def test_sync_state_machine_the_admin_puts_back_a_handover_and_removal_the_server_lost(loopback_server, monkeypatch):
+    """Capability run 1001 (R12-INV2): A hands the admin role to a member, who
+    removes A; the server then loses the log from the handover on and keeps
+    its rows (as SM26a/R19). The log it holds names the revoked A the admin.
+    The new admin's next sync puts the lost records back (A's handover among
+    them) and the team has its admin again: it revokes a member."""
+    from sezam.vault.team_migration import hand_over_admin
+
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    SecondAdminMachine.server = loopback_server
+    machine = SecondAdminMachine()
+    try:
+        admin = machine.members[machine._second_admins()[0]]
+        other = next(u for u in machine._active_members() if u != admin.user_id)
+        first = machine._admin_user_id()
+        machine.track_member_keys()
+        machine._settle(lambda _obj: "server")
+        kept = len(machine._server_log())
+        dev = machine._command("A")
+        hand_over_admin(dev.vault, dev.client, admin.user_id, lambda _fp: True)
+        machine._member_sync(admin.user_id)
+        revocation.revoke_member(admin.vault, machine._new_client(admin.vault), first)
+        assert machine._member_status(first) == "revoked", machine._trace()
+        machine.db._storage["team_log"] = sorted(
+            machine.db._storage["team_log"], key=lambda r: r["seq"])[:kept]
+        machine.log.append("server: lost the team log records from the handover on")
+        assert teamlog.is_admin(teamlog.replay(machine._server_log()), first)
+        machine._member_sync(admin.user_id)  # puts the lost records back
+        state = teamlog.replay(machine._server_log())
+        assert teamlog.is_admin(state, admin.user_id) and not state.members[first].active, machine._trace()
+        revocation.revoke_member(admin.vault, machine._new_client(admin.vault), other)
+        assert machine._member_status(other) == "revoked", machine._trace()
+    finally:
+        # A's devices belong to a removed account; the machine's settle and
+        # attacks, made for A as the admin, end here.
+        for dev in machine.devices.values():
+            with contextlib.suppress(Exception):
+                dev.vault.close()
+        machine.devices.clear()
+        machine.teardown()
+
+
 def test_sync_state_machine_team_grant_not_sent_before_the_keys_are_taken_over(loopback_server, monkeypatch):
     """R16-Z SM26b (gate 23 on 6858912, team_log): B rotates the account's
     identity; A, not yet aware, shares a folder with a member. The grant is

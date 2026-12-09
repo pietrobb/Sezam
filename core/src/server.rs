@@ -174,16 +174,31 @@ pub fn uploader_team_admin(
     active && (by_held || is_admin(current, user_id))
 }
 
-/// INV-2 (R12 seed 79, capability runs 895 and 907; team_log.py
+/// A users row as a restore reads it: (status, is_admin).
+pub type UserRow = (String, bool);
+
+/// INV-2 (R12 seed 79, capability runs 895, 907 and 1001; team_log.py
 /// _refuse_revoked_authors): records of an account this server holds as
 /// revoked come back in a restore only from the admin here. INV-1: the log
 /// this server holds says who that is; the users row only when no log names
-/// anyone (a row can be older than the log: run 453). Never the restored log,
-/// whose admin such records may name. The first revoked author refused, or none.
+/// anyone (a row can be older than the log: run 453). Never the restored log
+/// alone, whose admin such records may name.
+///
+/// Run 1001: the server lost the log from a handover on and kept its rows
+/// (SM26a/R19), so the held log names the revoked ex-admin. The users table
+/// took every record in the transaction that appended it, so its rows are one
+/// moment of the log. The upload is the admin's too when that moment is where
+/// the restored log ends: the uploader active and the admin by its row and by
+/// the restored log, every member the restored log names with a row that says
+/// the same (removed: revoked; the admin: is_admin), each revoked author
+/// removed. A single stale row (run 907) disagrees with the other rows.
+/// The first revoked author refused, or none.
 pub fn revoked_author_refusal<'a>(
     uploader: Option<(bool, bool)>,
     user_id: &str,
     before: Option<&State>,
+    current: &State,
+    rows: &BTreeMap<String, Option<UserRow>>,
     revoked_authors: &'a [String],
 ) -> Option<&'a str> {
     let admin_here = uploader.is_some_and(|(active, cached_admin)| {
@@ -193,7 +208,23 @@ pub fn revoked_author_refusal<'a>(
                 None => cached_admin,
             }
     });
-    if admin_here {
+    let rows_agree = || {
+        current.members.iter().all(|(id, m)| {
+            rows.get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|(status, admin)| {
+                    (status != "revoked") == m.active && *admin == (m.active && m.role == "admin")
+                })
+        })
+    };
+    let restored_where_the_rows_are = uploader
+        .is_some_and(|(active, cached_admin)| active && cached_admin)
+        && is_admin(current, user_id)
+        && revoked_authors
+            .iter()
+            .all(|a| current.members.get(a).is_some_and(|m| !m.active))
+        && rows_agree();
+    if admin_here || restored_where_the_rows_are {
         return None;
     }
     revoked_authors.iter().min().map(String::as_str)
@@ -382,8 +413,22 @@ struct RevokedAuthorsIn {
     before: Option<State>,
     #[serde(default)]
     before_handle: Option<u64>,
+    /// The log after the restore.
+    #[serde(default)]
+    current: Option<State>,
+    #[serde(default)]
+    current_handle: Option<u64>,
+    /// The users row of each member the restored log names (null: none).
+    rows: BTreeMap<String, Option<RowIn>>,
     /// The upload's authors whose users row is revoked here.
     revoked_authors: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowIn {
+    status: String,
+    cached_admin: bool,
 }
 
 #[derive(Deserialize)]
@@ -433,10 +478,19 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
         "server_revoked_author_refusal" => (|| {
             let i: RevokedAuthorsIn = serde_json::from_str(input).map_err(bad)?;
             let before = crate::authority::team_of(i.before, i.before_handle)?;
+            let current = crate::authority::team_of(i.current, i.current_handle)?
+                .ok_or("current or current_handle needed")?;
+            let rows = i
+                .rows
+                .into_iter()
+                .map(|(id, r)| (id, r.map(|r| (r.status, r.cached_admin))))
+                .collect();
             Ok(json!(revoked_author_refusal(
                 i.uploader.map(|u| (u.active, u.cached_admin)),
                 &i.user_id,
                 before.as_deref(),
+                &current,
+                &rows,
                 &i.revoked_authors,
             )))
         })(),

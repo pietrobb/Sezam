@@ -103,13 +103,38 @@ def _uploader_admin(uploader, user_id, before, current) -> bool:
     return active and (by_held or _is_admin(current, user_id))
 
 
-def _revoked_author(uploader, user_id, before, revoked_authors) -> Optional[str]:
+def _revoked_author(uploader, user_id, before, current, rows, revoked_authors) -> Optional[str]:
     # R12-INV2 (capability runs 895, 907): the admin here by the held log
     # (INV-1), by the users row only when no log names anyone.
     held = before if before is not None and before["members"] else None
     admin_here = uploader is not None and uploader["active"] and (
         _is_admin(held, user_id) if held is not None else uploader["cached_admin"])
-    return None if admin_here or not revoked_authors else min(revoked_authors)
+    # Run 1001: or the restored log ends where every row of its members is.
+    agree = all(rows.get(uid) is not None
+                and (rows[uid]["status"] != "revoked") == m["active"]
+                and rows[uid]["cached_admin"] == (m["active"] and m["role"] == "admin")
+                for uid, m in current["members"].items())
+    where_the_rows_are = (uploader is not None and uploader["active"] and uploader["cached_admin"]
+                          and _is_admin(current, user_id) and agree
+                          and all(a in current["members"] and not current["members"][a]["active"]
+                                  for a in revoked_authors))
+    return None if admin_here or where_the_rows_are or not revoked_authors else min(revoked_authors)
+
+
+def _rows(current: dict, user_id: str, variant: str) -> dict:
+    """The users rows of ``current``'s members: as the log ends ("agree"), one
+    missing, or another member's admin flag or status older than the rest."""
+    rows = {uid: {"status": "active" if m["active"] else "revoked",
+                  "cached_admin": m["active"] and m["role"] == "admin"}
+            for uid, m in sorted(current["members"].items())}
+    other = next((uid for uid in rows if uid != user_id), user_id)
+    if variant == "missing":
+        rows[other] = None
+    elif variant == "stale_admin":
+        rows[other]["cached_admin"] = not rows[other]["cached_admin"]
+    elif variant == "stale_status":
+        rows[other]["status"] = "active" if rows[other]["status"] == "revoked" else "revoked"
+    return rows
 
 
 def _tree_owner(node_id, nodes, ever_admin):
@@ -266,18 +291,34 @@ def _revoked_author_cases(teams: dict[str, dict]) -> list[dict]:
         "revoked_cached_member": {"active": False, "cached_admin": False},
     }
     for before in (None, "empty", "genesis", "member_added", "founder_removed", "relinked_rotated"):
-        for user in (F, B, X):
-            for up_name, up in uploaders.items():
-                for revoked_name, revoked in (("none", []), ("one", [F]), ("two", [X, B])):
-                    case = {"name": f"{before}__{user[-1]}__{up_name}__revoked_{revoked_name}", "uploader": up,
-                            "user_id": user, "before": before, "revoked_authors": revoked}
-                    case["expect"] = _revoked_author(up, user, teams[before] if before is not None else None,
-                                                     revoked)
-                    cases.append(case)
+        for current in ("founder_removed", "relinked_rotated"):
+            for user in (F, B, X):
+                for up_name, up in uploaders.items():
+                    for revoked_name, revoked in (("none", []), ("one", [F]), ("two", [X, B])):
+                        for variant in ("agree", "missing", "stale_admin", "stale_status"):
+                            case = {"name": f"{before}__{current}__{user[-1]}__{up_name}__revoked_{revoked_name}"
+                                            f"__rows_{variant}",
+                                    "uploader": up, "user_id": user, "before": before, "current": current,
+                                    "rows": _rows(teams[current], user, variant), "revoked_authors": revoked}
+                            case["expect"] = _revoked_author(
+                                up, user, teams[before] if before is not None else None, teams[current],
+                                case["rows"], revoked)
+                            cases.append(case)
     # The held log names F a member (relinked_rotated) or X nobody (genesis).
     stale = [c for c in cases if (c["before"], c["user_id"]) in (("relinked_rotated", F), ("genesis", X))
              and c["uploader"] == uploaders["active_cached_admin"] and c["revoked_authors"]]
-    assert len(stale) == 4 and all(c["expect"] is not None for c in stale), "a stale admin row is refused"
+    assert len(stale) == 32 and all(c["expect"] is not None for c in stale), "a stale admin row is refused"
+    # Run 1001: the held log names the revoked F; the restored log ends with F
+    # removed and B the admin, as every row says: B's upload is taken; with any
+    # row disagreeing, or from anyone else, refused.
+    lost_tail = [c for c in cases if c["before"] == "genesis" and c["current"] == "founder_removed"
+                 and c["revoked_authors"] == [F] and c["uploader"] == uploaders["active_cached_admin"]]
+    assert {(c["user_id"], c["name"].rsplit("__", 1)[1], c["expect"]) for c in lost_tail} == {
+        (B, "rows_agree", None), (B, "rows_missing", F), (B, "rows_stale_admin", F), (B, "rows_stale_status", F),
+        (F, "rows_agree", None), (F, "rows_missing", None), (F, "rows_stale_admin", None),
+        (F, "rows_stale_status", None),  # F is the admin the held log names
+        (X, "rows_agree", F), (X, "rows_missing", F), (X, "rows_stale_admin", F), (X, "rows_stale_status", F),
+    }, "the admin by the rows puts back the lost tail only where every row agrees"
     assert {c["expect"] for c in cases} == {None, F, B}
     return cases
 
