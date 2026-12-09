@@ -150,11 +150,13 @@ def test_a_stale_row_does_not_vouch_for_a_forged_end(rows):
     assert _admins(db) == ["A"]
 
 
-@pytest.mark.parametrize("stale", [("C",), ("B", "C")], ids=["c_alone", "b_and_c"])
+@pytest.mark.parametrize("stale", [("B", "C")], ids=["b_and_c"])
 def test_a_stale_admin_row_does_not_let_a_revoked_admins_key_make_a_member_admin(stale):
     """Capability run 907: C's users row says admin (older than the log this
     server holds, run 453), the held log names A. C forges A's records making
-    itself the admin: refused, as the core's INV-1 rule answers."""
+    itself the admin: refused, as the core's INV-1 rule answers. Rows naming
+    C alone the admin are no stale row but a moment where C was the admin
+    (run 1016): test_rows_naming_c_the_admin_are_run_1001_with_b_and_c_swapped."""
     h, prefix, storage = _prefix_kept_with_newer_rows()
     for user in storage["users"]:
         user["is_admin"] = int(T.NAME_OF[user["id"]] in stale)
@@ -175,3 +177,49 @@ def test_a_stale_admin_row_does_not_let_a_revoked_admins_key_make_a_member_admin
     # the same row with no log held: the row decides (INV-1, no log names anyone)
     assert team_log.revoked_author_refusal(("active", 1), teamlog.TeamState(), restored, rows, IDS["C"],
                                            [IDS["A"]]) is None
+
+
+def test_rows_naming_c_the_admin_are_run_1001_with_b_and_c_swapped():
+    """Capability run 1016: the held log names A (B and C two members A added
+    alike); the rows say A revoked, B a member, C the admin. The server writes
+    is_admin and status only with the log record that sets them
+    (_apply_to_users in an append; a registration before any log; a rejoin
+    from the held log), so these rows are a moment of the team's log where C
+    was the admin and A removed: run 1001's rows with B and C swapped. The
+    restored tail that ends there is taken from C, as B's is in run 1001,
+    whoever signed A's records: the server holds nothing else that tells them
+    apart, and it gives C no more than the rows already say. From B, or onto
+    run 1001's rows: refused."""
+    from server.app import team_log
+    h, prefix, storage = _prefix_kept_with_newer_rows()
+    for user in storage["users"]:
+        user["is_admin"] = int(T.NAME_OF[user["id"]] == "C")
+    held = teamlog.replay([{"body": r["body"], "sig": r["sig"]}
+                           for r in sorted(storage["team_log"], key=lambda r: r["seq"])])
+    # A hands over to C and steps down, C removes A (an honest history) ...
+    handed = _signed_by_a(h, prefix, [("member.role", {"user_id": IDS["C"], "role": "admin"}),
+                                      ("member.role", {"user_id": IDS["A"], "role": "member"})])
+    state = teamlog.replay(handed, held)
+    honest = handed + [teamlog.sign_record(
+        teamlog.next_body(state, "member.remove", IDS["C"], {"user_id": IDS["A"]}), h.current("C").sk)]
+    # ... and run 1016's forgery, A's key alone, ends at the same members
+    forged = _signed_by_a(h, prefix, [("member.role", {"user_id": IDS["C"], "role": "admin"}),
+                                      ("member.remove", {"user_id": IDS["A"]})])
+    for upload in (honest, forged):
+        restored = teamlog.replay(upload, held)
+        rows = {uid: next(((u["status"], u["is_admin"]) for u in storage["users"] if u["id"] == uid), None)
+                for uid in restored.members}
+        assert team_log.revoked_author_refusal(("active", 1), held, restored, rows, IDS["C"], [IDS["A"]]) is None
+        assert team_log.revoked_author_refusal(("active", 0), held, restored, rows, IDS["B"],
+                                               [IDS["A"]]) == IDS["A"]
+        db = T._db(copy.deepcopy(storage))
+        T.REFUSED.clear()
+        assert T.restore(db, upload, IDS["C"]), T.REFUSED
+        assert _admins(db) == ["C"]  # the admin every row already names
+    # run 1001's own rows (B the admin): the same upload from C is refused
+    _, _, theirs = _prefix_kept_with_newer_rows()
+    db = T._db(theirs)
+    T.REFUSED.clear()
+    assert not T.restore(db, forged, IDS["C"])
+    assert REVOKED_AUTHOR in T.REFUSED[0]["message"], T.REFUSED
+    assert _admins(db) == ["A"]
