@@ -308,7 +308,13 @@ def reseal_envelopes_for_rotation(
     ):
         if env["id"] in new_ids:
             continue
-        if team is not None and env["dek_id"] in team.dek_index:
+        # R12 seed 120504 (TL-h on fd932f1): a grant still waiting for its log
+        # records is no recipient of the log yet, so the reissue above skips
+        # it; dropped here as a log key's envelope, its access.set later went
+        # out with no envelope and the member lost the folder. Re-sealed below
+        # it stays a grant (SM26b).
+        grant_waits = outbox.body(db, outbox.TEAM_GRANT, env["id"]) is not None
+        if team is not None and env["dek_id"] in team.dek_index and not grant_waits:
             tombstones.append({
                 "id": env["id"], "dek_id": env["dek_id"], "user_id": env["user_id"],
                 "access_level": env["access_level"],

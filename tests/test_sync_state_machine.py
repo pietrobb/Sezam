@@ -1293,6 +1293,12 @@ class SyncMachine(RuleBasedStateMachine):
     def _active_members(self) -> list[str]:
         return [u for u in sorted(self.members) if self._member_status(u) == "active"]
 
+    def _note_removals_that_landed(self) -> None:
+        """R12 seed 120504 (TL-f on fd932f1): a removal the revoke could not
+        send ('Removal stays queued', RekeyPending) goes with a later push and
+        the server revokes the account then, after the revoke rule looked."""
+        self.revoked |= {u for u in self.members if self._member_status(u) == "revoked"}
+
     @precondition(lambda self: len(self.members) < MAX_MEMBERS)
     @rule(data=st.data())
     def invite_member(self, data):
@@ -1895,8 +1901,11 @@ class SyncMachine(RuleBasedStateMachine):
             # R19 (manual stateful-phone 46984167524 on 6b17502): an admin
             # device that pins the lost log without a copy of it invites
             # nobody either; it waits for a device holding the log (INV-8).
+            # R12 seed 120504 (TL-h on fd932f1): a device behind a sibling's
+            # identity rotation the log names invites nobody until it takes it.
             if ("no team log" not in str(error) and "Admin required" not in str(error)
-                    and not self._waits_for_lost_log(device, error)):
+                    and not self._waits_for_lost_log(device, error)
+                    and not self._waits_for_sibling_rotation(device, error)):
                 raise
             token = os.urandom(16).hex()
             now_ms = int(time.time() * 1000)
@@ -3791,6 +3800,7 @@ class SyncMachine(RuleBasedStateMachine):
     def _check_members(self) -> None:
         """A revoked member holds no key to anything live; an active one opens
         every envelope of theirs and still has every folder shared with them."""
+        self._note_removals_that_landed()
         reference = self.devices[sorted(self.devices)[0]].vault
         objects = self.db._storage.get("vault_objects", [])
         live = [o for o in objects if not o.get("is_deleted")]
@@ -4661,6 +4671,7 @@ class TeamLogMachine(SyncMachine):
         device = data.draw(st.sampled_from(holders), label="reseeder")
         if self.devices[device].password != password:
             return
+        self._note_removals_that_landed()
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
         self._note_envelopes_lost(self.db._storage, {})

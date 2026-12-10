@@ -350,6 +350,13 @@ class SyncClient(
         ROOT_CAUSE_PLAN S6 (INV-1): no member joins an organisation without a
         team log, so an admin alone on the server founds it first."""
         self.require_trusted_team_log()
+        if pending_states.key_change_pending(self._db):
+            # R12 seed 120504 (TL-g on fd932f1): with this device's identity
+            # rotation not yet taken, the server signs it in on the old key
+            # for one thing only - sending that rotation (key_rotation scope)
+            # - and refused the invitation with a bare 'Scoped JWT'. The push
+            # the message would have asked for goes first.
+            self.push()
         if not self._token:
             self.authenticate()
         if self.team_state() is None:
