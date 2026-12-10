@@ -11,6 +11,7 @@ from typing import Optional
 
 from .. import key_vouchers
 from ..models import new_ulid, ulid_to_bytes
+from .. import teamlog
 from . import oplock, outbox, pending_states
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
@@ -617,8 +618,6 @@ class PushMixin:
         return head is not None
 
     def _send_with_team_records(self, body: dict, team_extra: list) -> dict:
-        from .. import teamlog
-
         sends = []
 
         def send(records):
@@ -951,7 +950,7 @@ class PushMixin:
                     )
                     raise _RekeyRebasedOnCollected() from exc
                 if pending_rekey and not password_rewrap_pending:
-                    raise _RekeyBatchConflict() from exc
+                    raise _RekeyBatchConflict(refused) from exc
             raise
         finally:
             if "key_rotation" in body:
@@ -1173,21 +1172,30 @@ class PushMixin:
             if (obj := sent.get(c.get("id"))) and obj["object_type"] == "envelope"
             and c.get("error") == "unknown target user"
         ]
-        team = None
+        team = projected = None
         if refused:
             try:
                 team = self.team_state()
             except TeamLogMismatch:  # no log to judge by: it waits, as with none
                 team = None
+            if team is not None:
+                projected = projected_team_state(self._db, self._user_id) or team
         for conflict in refused:
             obj = sent[conflict["id"]]
-            row = self._db.fetchone("SELECT user_id FROM access_envelopes WHERE id = ?", (obj["id"],))
+            row = self._db.fetchone("SELECT user_id, dek_id FROM access_envelopes WHERE id = ?", (obj["id"],))
             member = team.members.get(row["user_id"]) if team is not None and row else None
             unknown.add(obj["id"])
-            if team is None or (member is not None and member.active):
+            # SA2@75 on the R12-TL1 fix: an envelope for a key the log (with
+            # this device's queued changes) does not give the member, such as
+            # one of a re-key the log dropped when this device followed a
+            # fork, can never land; it waited for a rejoin forever.
+            if team is None or (
+                member is not None and member.active
+                and teamlog.may_hold_key(projected, row["user_id"], row["dek_id"])
+            ):
                 waiting[obj["id"]] = row["user_id"] if row else ""
             else:
-                logger.warning("Envelope %s is for an account the team log does not name: kept local", obj["id"])
+                logger.warning("Envelope %s is for an account or key the team log does not give: kept local", obj["id"])
                 outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
                 waiting.pop(obj["id"], None)
         waiting = {i: u for i, u in waiting.items() if outbox.is_pending(self._db, outbox.ENVELOPE, i)}

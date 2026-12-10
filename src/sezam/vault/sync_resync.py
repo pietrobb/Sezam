@@ -260,6 +260,39 @@ class ResyncMixin:
         logger.warning("Full resync: the server lost %d folder key(s) the team log names; kept", len(named))
         return named, envelopes
 
+    def _own_unsent_envelopes_the_log_gives(self, kept_dek_ids: set[str], served_envelope_ids: list[str]) -> list[str]:
+        """This account's envelopes not sent yet of a folder's current key
+        that the team log lets their member hold.
+
+        R12-TL1 (stateful-deep 47685226648, TeamLogMachine@76): the reseed's
+        re-key of a folder the former admin held sealed the new key to that
+        member, who had not rejoined yet; the envelope waited here for the
+        rejoin. The server lost its data again first, another device
+        reseeded it with the folder on that key, and this device's full
+        resync pruned the envelope: no device held one, and the member lost
+        the folder for good. It is not the server's state to win over: it
+        never reached a server, and the log gives the member the key."""
+        from .. import teamlog
+
+        team = self.team_state()
+        if team is None:
+            return []
+        served = set(served_envelope_ids)
+        kept = []
+        for row in self._db.fetchall(
+            "SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ? AND user_id != ?",
+            (self._user_id, self._user_id),
+        ):
+            found = team.dek_index.get(row["dek_id"])
+            if (
+                row["id"] not in served and row["dek_id"] in kept_dek_ids and found is not None
+                and outbox.is_pending(self._db, outbox.ENVELOPE, row["id"])
+                and teamlog.current_key(team, found[0]) == row["dek_id"]
+                and teamlog.may_hold_key(team, row["user_id"], row["dek_id"])
+            ):
+                kept.append(row["id"])
+        return kept
+
     def _restore_own_dek_wraps(
         self, own_wraps: dict[str, tuple[bytes, int]], objects: list[dict]
     ) -> None:
@@ -433,6 +466,8 @@ class ResyncMixin:
         }
         log_named, log_named_envelopes = self._own_keys_the_log_names(
             own_wraps, ids_by_type["dek"], ids_by_type["envelope"])
+        log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
+            set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
 
         self._db.begin()
         try:
