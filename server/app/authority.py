@@ -269,10 +269,12 @@ ROUTES: dict[str, Route] = {
     "GET /api/ai-policy": Route("", SESSION, ("dependencies:require_full_jwt",), ("tests/test_ai_s1e_remote_policy.py",)),
     "PUT /api/ai-anchor": Route(
         "raises one of the caller's vault anchors (never lowers, never another account's)",
-        SESSION + ", signed by the account key", ("dependencies:require_full_jwt",),
-        ("tests/test_review13_ai_switch_anchor.py", "tests/test_review14_ai_anchor_fail_closed.py"),
+        ROTATION + ", signed by the account key (the team log's for the retired key's session)",
+        ("dependencies:get_rotation_user",),
+        ("tests/test_review13_ai_switch_anchor.py", "tests/test_review14_ai_anchor_fail_closed.py",
+         "tests/test_r12_seed120504_ai_off_after_a_reseed.py"),
     ),
-    "GET /api/ai-anchor/{anchor}": Route("", SESSION, ("dependencies:require_full_jwt",),
+    "GET /api/ai-anchor/{anchor}": Route("", ROTATION, ("dependencies:get_rotation_user",),
                                          ("tests/test_review13_ai_switch_anchor.py",)),
     # ── Pages ───────────────────────────────────────────────────────────────
     "GET /health": Route("", PUBLIC, (), ("tests/test_server_spec.py",)),

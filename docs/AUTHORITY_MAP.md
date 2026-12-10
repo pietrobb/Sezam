@@ -69,8 +69,8 @@ Server: 57 routes, 35 of them change something.
 | `POST /api/org-recovery/keypair` | consumes the challenge and an attempt | anyone holding the proof the checks verify (no session): the reconstructed recovery key over the challenge | `routers.recovery:_consume_keypair_attempt`<br>`routers.recovery:_recovery_keys` | test_server_spec.py<br>test_review11_org_recovery_current.py |
 | `PUT /api/ai-policy` | the caller's AI kill switch (higher epoch only) | a signed-in account (full session), signed by the account key | `dependencies:require_full_jwt` | test_ai_s1e_remote_policy.py |
 | `GET /api/ai-policy` | — | a signed-in account (full session) | `dependencies:require_full_jwt` | test_ai_s1e_remote_policy.py |
-| `PUT /api/ai-anchor` | raises one of the caller's vault anchors (never lowers, never another account's) | a signed-in account (full session), signed by the account key | `dependencies:require_full_jwt` | test_review13_ai_switch_anchor.py<br>test_review14_ai_anchor_fail_closed.py |
-| `GET /api/ai-anchor/{anchor}` | — | a signed-in account (full session) | `dependencies:require_full_jwt` | test_review13_ai_switch_anchor.py |
+| `PUT /api/ai-anchor` | raises one of the caller's vault anchors (never lowers, never another account's) | a signed-in account, or a retired key's session that proved the log's current key, signed by the account key (the team log's for the retired key's session) | `dependencies:get_rotation_user` | test_review13_ai_switch_anchor.py<br>test_review14_ai_anchor_fail_closed.py<br>test_r12_seed120504_ai_off_after_a_reseed.py |
+| `GET /api/ai-anchor/{anchor}` | — | a signed-in account, or a retired key's session that proved the log's current key | `dependencies:get_rotation_user` | test_review13_ai_switch_anchor.py |
 | `GET /health` | — | anyone | — | test_server_spec.py |
 | `GET /` | — | anyone | — | test_server_spec.py |
 | `GET /sw.js` | — | anyone | — | test_r11_p2_6j_web_service_worker_scope.py |

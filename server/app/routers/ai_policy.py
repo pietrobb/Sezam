@@ -25,7 +25,8 @@ from nacl.signing import VerifyKey
 
 from ..auth import _core_message
 from ..database import Database, run_transaction
-from ..dependencies import get_db, require_full_jwt
+from .. import team_log
+from ..dependencies import KEY_ROTATION_SCOPE, get_db, get_rotation_user, require_full_jwt
 from ..models.schemas import (
     HEX_KEY,
     AIAnchor,
@@ -125,7 +126,7 @@ def anchor_message(user_id: str, anchor: str, epoch: int, mac: str) -> bytes:
 async def put_ai_anchor(
     req: AIAnchorPut,
     db: Database = Depends(get_db),
-    user: dict = Depends(require_full_jwt),
+    user: dict = Depends(get_rotation_user),
 ):
     """Raise a vault's anchor. Never lowered: a lower epoch is 409.
 
@@ -133,7 +134,15 @@ async def put_ai_anchor(
     anchors: create new ones until the account's oldest (the real one) was
     deleted, or store a higher epoch with a MAC no broker accepts, after which
     the real 'off' could not be anchored again. A write now needs the
-    account's current signing key."""
+    account's current signing key.
+
+    R12 seed 120504 (TeamLogMachine): a server reseeded by a device that
+    missed this account's identity rotation holds the retired key in the
+    users row; the rotated device's session proved the log's current key
+    (key_rotation scope) but its 'sezam ai off' was refused until a sync
+    re-sent the rotation. The log's key is the account's key (INV-1): such a
+    session writes, signed by that key (a key-reset grant's session without
+    it cannot sign)."""
     user_id = user["sub"]
     anchor = req.anchor.lower()
     now_ms = int(time.time() * 1000)
@@ -144,8 +153,15 @@ async def put_ai_anchor(
             row = await cur.fetchone()
             if not row:
                 raise HTTPException(status_code=401, detail="User not found")
+            key = bytes(row[0])
+            if user.get("scope") == KEY_ROTATION_SCOPE:
+                state = await team_log.load_state(cur)
+                member = state.members.get(user_id) if state is not None else None
+                if member is None:
+                    raise HTTPException(status_code=403, detail="Scoped JWT (key_rotation) not allowed on this endpoint")
+                key = bytes.fromhex(member.signing_pk)
             try:
-                VerifyKey(bytes(row[0])).verify(
+                VerifyKey(key).verify(
                     anchor_message(user_id, anchor, req.epoch, req.mac.lower()),
                     bytes.fromhex(req.signature),
                 )
@@ -189,7 +205,7 @@ async def put_ai_anchor(
 async def get_ai_anchor(
     anchor: str = Path(pattern=HEX_KEY),
     db: Database = Depends(get_db),
-    user: dict = Depends(require_full_jwt),
+    user: dict = Depends(get_rotation_user),
 ):
     anchor = anchor.lower()
     async with db.acquire() as conn:
