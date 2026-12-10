@@ -275,18 +275,27 @@ def _server_copies_win(client: SyncClient, pulled: dict) -> dict:
     every push. As the phone's rejoin (fullResync) and rule (b): the server's
     state wins only through the full resync, which first saves this device's
     copy to a file; the copies replaced are reported. A resync that would
-    lose key material (its blocker) keeps the held copies, reported."""
+    lose key material (its blocker) keeps the held copies, reported.
+
+    R12 reviewer seed 120504 (SecondAdminMachine@78): so does a copy held
+    at a version above the server's that the rejoin did not send (the
+    member's re-key of a folder, lost with the server; the reseeder held
+    the version before it). Kept, the member's next re-key as admin built
+    on that version and was refused on every push."""
     equivocations = list(pulled.get("equivocations") or [])
-    if not equivocations:
+    older = list(pulled.get("served_older") or [])
+    if not equivocations and not older:
         return {}
+    report = {"equivocations": equivocations, "served_older": older}
     blocker = client.full_resync_blocker()
     if blocker:
-        logger.warning("Rejoin: %d copies differ from the server's; kept: %s", len(equivocations), blocker)
-        return {"equivocations": equivocations, "kept_held": blocker}
+        logger.warning("Rejoin: %d copies differ from the server's; kept: %s",
+                       len(equivocations) + len(older), blocker)
+        return {**report, "kept_held": blocker}
     resynced = client.full_resync(confirmed=True)
     logger.warning("Rejoin: %d copies the server holds otherwise replaced; this device's copy saved to %s",
-                   len(equivocations), resynced["saved_to"])
-    return {"equivocations": equivocations, "saved_to": resynced["saved_to"]}
+                   len(equivocations) + len(older), resynced["saved_to"])
+    return {**report, "saved_to": resynced["saved_to"]}
 
 
 def _drop_audit_the_server_lost(db, served: set) -> None:

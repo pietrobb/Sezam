@@ -120,6 +120,7 @@ class SyncClient(
         self._push_cache: dict[str, dict] = {}  # id -> serialized sync object
         self._dek_mgr: Optional[DEKManager] = None
         self._equivocations: list[dict] = []
+        self._served_older: list[dict] = []  # copies older than held, no write queued
         # The server's tombstone GC floor as of the pull being applied.
         self._gc_floor = 0
         self._tofu_checked_user_ids: set[str] = set()

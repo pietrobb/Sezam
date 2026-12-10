@@ -922,6 +922,9 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
     click.echo(f"Account back on the server: {result['pushed']} objects pushed.")
     for item in result.get("equivocations") or []:
         click.echo(f"  The server holds another copy of {item['type']} {item['id']} version {item['version']}.")
+    for item in result.get("served_older") or []:
+        click.echo(f"  The server holds {item['type']} {item['id']} at version {item['version']}, "
+                   f"older than this device's {item['held_version']}.")
     if result.get("saved_to"):
         click.echo(f"The server's copies replaced these; this device's copy is saved to {result['saved_to']} "
                    "('sezam restore PATH' opens it).")

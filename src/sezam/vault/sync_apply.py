@@ -151,6 +151,13 @@ class ApplyMixin:
                 "id": obj_id, "type": kind, "version": version,
                 "local_hash": local_hash[:16], "server_hash": payload_hash[:16],
             })
+        if decision == "keep_held" and version < existing["version"] and not existing["queued"]:
+            # R12 reviewer seed 120504 (SecondAdminMachine@78): only a rejoin
+            # acts on it (reseed._server_copies_win); a delta pull of an older
+            # copy is a rollback and the copy held stays.
+            self._served_older.append({
+                "id": obj_id, "type": kind, "version": version, "held_version": existing["version"],
+            })
         if decision in ("keep_held", "equivocation"):
             # The copy held stays: what the pulled one's signer signed is not
             # held here, so no voucher names it.
