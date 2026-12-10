@@ -11,7 +11,9 @@ from .auth import token_revocation_key, verify_jwt
 from .config import JWTKeyManager, ServerConfig
 from .database import Database
 from . import authority, team_log
-from .errors import IDENTITY_KEY_RETIRED, TEAM_LOG_REQUIRED, TOKEN_INVALID, TOKEN_REVOKED, ApiError
+from .errors import (
+    IDENTITY_KEY_RETIRED, KEY_ROTATION_REQUIRED, TEAM_LOG_REQUIRED, TOKEN_INVALID, TOKEN_REVOKED, ApiError,
+)
 
 # The session of an account whose key the team log retired (capability run 294).
 KEY_ROTATION_SCOPE = "key_rotation"
@@ -147,6 +149,13 @@ async def get_current_user(
         # #513 (stateful-deep 46519984300): 'sezam push' asks for the users
         # first; a bare 'Scoped JWT (key_retired)' gave neither cause nor way out.
         raise _key_retired()
+    if user.get("scope") == KEY_ROTATION_SCOPE:
+        # R12 TL-g: the client sends its waiting rotation on this code only.
+        raise ApiError(
+            403, KEY_ROTATION_REQUIRED,
+            f"Scoped JWT ({KEY_ROTATION_SCOPE}) not allowed on this endpoint: send the identity "
+            "rotation first ('sezam push').",
+        )
     if user.get("scope"):
         raise HTTPException(
             status_code=403,

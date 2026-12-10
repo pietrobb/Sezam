@@ -48,6 +48,7 @@ from .sync_common import (
     FULL_RESYNC_HINT,
     IDENTITY_KEY_ROTATED,
     KDF_REPORTED_META_KEY,
+    KEY_ROTATION_REQUIRED,
     key_ring,
     key_rotation_message,
     KeyEpochStale,
@@ -358,10 +359,9 @@ class SyncClient(
         try:
             response = self._request("POST", "/api/users/invite", auth=True)
         except ServerError as exc:
-            # R18-L9: a server that lost the log takes nobody as admin (INV-1); this device puts
-            # back what it holds (INV-7) and asks again (a refused log: R11-P1-9, 409 team_log_required).
-            # R12 TL-g: a 403 while a key change waits: that session may only send it.
-            if server_error(exc, 403) and pending_states.key_change_pending(self._db):
+            # R12 TL-g: the session may only send the waiting rotation. R18-L9 / R11-P1-9: a log the
+            # server lost (409 team_log_required): this device puts back what it holds (INV-7).
+            if server_error(exc, 403, KEY_ROTATION_REQUIRED) and pending_states.key_change_pending(self._db):
                 self.push()
             elif server_error(exc, 409, TEAM_LOG_REQUIRED):
                 self._refresh_team_log()
