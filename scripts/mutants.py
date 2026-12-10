@@ -835,6 +835,15 @@ MUTANTS = (
         ("tests/test_r12_former_admin_queues_no_revocation.py",),
         "R12 seed 120506 @73: a former admin queues no withdrawal it cannot run",
     ),
+    # R12 seed 120504 SA-a: the oracle counts what a full resync replaced as
+    # exported; it relies on the copy the resync saves first.
+    Mutant(
+        "SA77", "open", "src/sezam/vault/sync_resync.py",
+        "        self._db.backup(exported)\n",
+        "",
+        ("tests/test_r12_seed120504_resync_exports_a_move_back.py",),
+        "RC1 #528 rule (b): a full resync takes the server's state without saving this device's copy",
+    ),
     # Review 12 of d70aba5, process: three holes of commit discipline and
     # recommendation 2.
     Mutant(

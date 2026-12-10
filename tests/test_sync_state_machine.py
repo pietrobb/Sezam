@@ -2210,7 +2210,7 @@ class SyncMachine(RuleBasedStateMachine):
     def _exported_by_full_resync(self, device: str) -> None:
         """RC1 #528 rule (b): a full resync takes the server's state; what only
         this device had went to the export file, not to the server."""
-        exported = self._only_the_page_had(set(), device)
+        exported = self._only_the_page_had(set(), device, resynced=True)
         if exported:
             coverage_event("a full resync exports what only the device had")
             self.log.append(f"{device}: full resync exported {sorted(exported)}")
@@ -2218,17 +2218,27 @@ class SyncMachine(RuleBasedStateMachine):
         self.knowledge[device] -= exported
         self.unsent -= exported
 
-    def _only_the_page_had(self, unsent: set, device: str = WEB) -> set[int]:
-        """What the page (or ``device``) knew that neither the server nor a device holds."""
+    def _only_the_page_had(self, unsent: set, device: str = WEB, resynced: bool = False) -> set[int]:
+        """What the page (or ``device``) knew that neither the server nor a device holds.
+
+        ``resynced``: ``device`` just took the server's state (full resync),
+        so its copy is the server's, and so is every other holder's copy of
+        what only ``device`` wrote. R12 reviewer seed 120504
+        (SecondAdminMachine SA-a): A's unsent move away and back equalled the
+        server copy (A's own and m7's) by state, not by history; counted as
+        held, it was not exported, and B's later delete of that copy looked
+        like a loss of A's first move (as _kept_server_copy, nightly run on
+        c78fd19)."""
         # Per object (SM89): a later write of the page that reached the
         # server carries this one in its history, not its content.
         held = [snapshot(dev.vault) for dev in self.devices.values()] + [
             self._member_snap(m) for m in self.members.values() if m.vault is not None]
+        holds = self._kept_server_copy if resynced else self._closure
 
         def kept(event_id: int) -> bool:
             obj = self.events[event_id].obj
             return event_id in self.server_known.get(obj, ()) or any(
-                event_id in self._closure(obj, snap.get(obj)) for snap in held)
+                event_id in holds(obj, snap.get(obj)) for snap in held)
 
         return {e for e in self.knowledge[device]
                 if self.events[e].kind != "genesis" and self.events[e].obj not in unsent and not kept(e)}
