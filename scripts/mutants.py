@@ -844,6 +844,17 @@ MUTANTS = (
         ("tests/test_r12_seed120504_resync_exports_a_move_back.py",),
         "RC1 #528 rule (b): a full resync takes the server's state without saving this device's copy",
     ),
+    # R12 seed 120504 TL2: the 'ai off' oracle takes a refusal as retired
+    # while a sibling holds the rotation; it relies on the wait ending.
+    Mutant(
+        "TL2", "open", "src/sezam/vault/sync_client.py",
+        "                        raise KeyEpochStale() from exc\n"
+        "                    if refused and pending_states.last_pushed_key_epoch(self._db) > 0:\n",
+        "                        raise\n"
+        "                    if refused and pending_states.last_pushed_key_epoch(self._db) > 0:\n",
+        ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
+        "a device whose key a sibling's rotation retired is not told to take the keys over",
+    ),
     # Review 12 of d70aba5, process: three holes of commit discipline and
     # recommendation 2.
     Mutant(

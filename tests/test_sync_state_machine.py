@@ -3638,6 +3638,15 @@ class SyncMachine(RuleBasedStateMachine):
                 assert result.unanchored and "stale" in result.unanchored, (
                     f"{where}: off on a device with stale keys not reported: {result.unanchored}\n"
                     + self._trace())
+            elif (result.unanchored and "identity_key_retired" in result.unanchored
+                  and self._rotation_the_log_waits_for(skip=device) is not None):
+                # R12 seed 120504 (TeamLogMachine, rerun on e2019e4): this
+                # device holds the key the log retired and reseeded the lost
+                # server, so it still signs in on that key; it waits for the
+                # sibling's rotation as its sync does (_waits_for_sibling_rotation).
+                # The 'off' stays here, refused with the cause; the brake
+                # anchors once the rotation goes out and this device takes it over.
+                coverage_event("an 'off' waits for a sibling's rotation the log names")
             else:
                 assert result.unanchored is None, f"{where}: off not anchored: {result.unanchored}\n" + self._trace()
         coverage_event(f"ai off, lock {'held' if held else 'free'}, server {'down' if down else 'up'}"
