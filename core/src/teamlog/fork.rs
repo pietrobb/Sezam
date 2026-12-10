@@ -149,6 +149,33 @@ pub fn fork_refusal(
         .filter(|r| !was.contains(r.key.as_str()) && field(&r.body, "type") == "member.remove")
         .map(|r| data_field(&r.body, "user_id"))
         .collect();
+    // R12-TL3 (stateful-deep 47685226648, TeamLogMachine@78): two devices of
+    // the admin made the re-key a hand-over owed, each on the same key; the
+    // server lost one with its database and a reseed put back the other. The
+    // folder moved off that key by the same author on the server's side too:
+    // another account's device follows (it makes no key change again).
+    let moved_there = |body: &Map<String, Value>| {
+        field(body, "type") == "folder.key"
+            && theirs.iter().any(|r| {
+                field(&r.body, "type") == "folder.key"
+                    && field(&r.body, "author") == field(body, "author")
+                    && data_field(&r.body, "folder") == data_field(body, "folder")
+                    && data_field(&r.body, "prev_dek_id") == data_field(body, "prev_dek_id")
+            })
+    };
+    // R12 SA2@75: the lost re-key carried that admin's org recovery in its
+    // append. Its device follows the fork too and sends the recovery again
+    // (resolve_change: its re-key is made already); until then this device
+    // goes on without it.
+    let rekeyed_there: BTreeSet<&str> = lost
+        .iter()
+        .filter(|r| !mine(&r.body) && !made.contains(r.key.as_str()) && moved_there(&r.body))
+        .map(|r| field(&r.body, "author"))
+        .collect();
+    let recovery_of_rekeyed = |body: &Map<String, Value>| {
+        matches!(field(body, "type"), "org.recovery" | "org.recovery.wrap")
+            && rekeyed_there.contains(field(body, "author"))
+    };
     let mut missing = Vec::new();
     for rec in &lost {
         if made.contains(rec.key.as_str()) || (on_held && own_rotation(&rec.body)) {
@@ -161,6 +188,9 @@ pub fn fork_refusal(
             continue;
         }
         if !mine(&rec.body) {
+            if moved_there(&rec.body) || recovery_of_rekeyed(&rec.body) {
+                continue;
+            }
             return refuse(format!(
                 "record {} this device saw is not on the server's side (it follows once its author makes that change again)",
                 seq_of(&rec.body)

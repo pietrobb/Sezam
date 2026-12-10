@@ -30,6 +30,7 @@ byte. Never regenerate it to make a client pass.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -191,6 +192,30 @@ def build_cases() -> list[dict]:
          _from(_other(_base()).key(F1, 0, K[1], None).access(F1, B, "write")), user=B, held=B)
     case("member_sees_another_accounts_role_change", own,
          _from(_handover(_base().key(F1, 0, K[1], None).access(F1, B, "write"), to=C)), user=B, held=B)
+    # R12-TL3 (stateful-deep 47685226648, TeamLogMachine@78): two devices of
+    # the admin each made the re-key a hand-over owed, on the same key; the
+    # server lost one and a reseed put back the other. A member that saw the
+    # lost one follows: by the same author, the folder moved off that key on
+    # the server's side too. Off another key, or another folder: refused.
+    rekeyed = _base().key(F1, 0, K[1], None)
+    case("member_folder_moved_off_the_same_key_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[3], K[1])), user=B, held=B)
+    case("member_folder_moved_off_another_key_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
+         _from(_base().key(F1, 0, K[3], None).key(F1, 1, K[4], K[3])), user=B, held=B,
+         refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_other_folder_moved_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
+         _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B,
+         refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # R12 SA2@75: the lost re-key carried the admin's org recovery in its
+    # append; that admin's device sends it again (its re-key is made there).
+    # A lost recovery with no re-key of its admin there: refused.
+    case("member_recovery_lost_with_a_rekey_made_there",
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1]).recovery(A, R1).wrap(A, W1)),
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[3], K[1])), user=B, held=B)
+    case("member_recovery_lost_without_a_rekey_there",
+         _from(copy.deepcopy(rekeyed).recovery(A, R1).wrap(A, W1)),
+         _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B,
+         refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
     case("no_account", own, _from(_other(_base())), user=None, held=None,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     return cases

@@ -256,13 +256,37 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
             "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u}),
         }
     client._served_from_zero = None
-    client.pull()
+    pulled = client.pull()
     if state.startswith("rejoin ") and client._served_from_zero is not None:
         _drop_audit_the_server_lost(db, client._served_from_zero)
+    replaced = _server_copies_win(client, pulled) if state.startswith("rejoin ") else {}
     pending_states.clear_reseed_state(db)
-    _finish_handover_rekeys(vault, client)
+    _finish_handover_rekeys(vault, client, reseeded=state.startswith("bootstrap "))
     return {"pushed": len(result.get("accepted", [])), "conflicts": [], "resumed": resumed,
-            "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u})}
+            "waiting_for_rejoin": sorted(set(waiting.values()) | {u for u in below_held.values() if u}),
+            **replaced}
+
+
+def _server_copies_win(client: SyncClient, pulled: dict) -> dict:
+    """R12-TL2, capability run 1039: the rejoin's closing pull met another
+    copy of a version this device holds (the core's 'equivocation'): the
+    server was reseeded from a device that held its own copy. Kept, the next
+    re-key here builds on a copy the server never held and is refused on
+    every push. As the phone's rejoin (fullResync) and rule (b): the server's
+    state wins only through the full resync, which first saves this device's
+    copy to a file; the copies replaced are reported. A resync that would
+    lose key material (its blocker) keeps the held copies, reported."""
+    equivocations = list(pulled.get("equivocations") or [])
+    if not equivocations:
+        return {}
+    blocker = client.full_resync_blocker()
+    if blocker:
+        logger.warning("Rejoin: %d copies differ from the server's; kept: %s", len(equivocations), blocker)
+        return {"equivocations": equivocations, "kept_held": blocker}
+    resynced = client.full_resync(confirmed=True)
+    logger.warning("Rejoin: %d copies the server holds otherwise replaced; this device's copy saved to %s",
+                   len(equivocations), resynced["saved_to"])
+    return {"equivocations": equivocations, "saved_to": resynced["saved_to"]}
 
 
 def _drop_audit_the_server_lost(db, served: set) -> None:
@@ -300,7 +324,7 @@ def _drop_audit_the_server_lost(db, served: set) -> None:
     logger.warning("Rejoin: dropped %d audit record(s) the server lost", len(lost))
 
 
-def _finish_handover_rekeys(vault: Vault, client: SyncClient) -> None:
+def _finish_handover_rekeys(vault: Vault, client: SyncClient, reseeded: bool) -> None:
     """The admin's re-keys a handover still owes, right after the reseed.
 
     Manual stateful-deep 46855934415 on 7ec9040 (R19): the former admin
@@ -317,8 +341,63 @@ def _finish_handover_rekeys(vault: Vault, client: SyncClient) -> None:
 
     try:
         finish_handover_rekeys(vault, client)
+        return
     except (RuntimeError, OSError) as exc:
-        logger.warning("The re-key a handover owes did not land with the reseed: %s", exc)
+        failure = exc
+    # R12-TL1 (stateful-deep 47685226648, TeamLogMachine@76): the re-key
+    # sealed the new key to a member not rejoined yet, the server refused the
+    # whole batch ('unknown target user') and the folder stayed under the
+    # former admin's key, missing on the server for good. Only on the
+    # emptied server of a reseed (a rejoin's server may hold envelopes to
+    # withdraw), and only for that refusal: any other (another device
+    # re-keyed first) keeps the batch whole. The server names the first
+    # envelope it refused, so every other account's envelope leaves the unit.
+    refused = getattr(failure.__cause__, "refused", None) or []
+    changed = False
+    if reseeded and refused and all(c.get("error") == "unknown target user" for c in refused):
+        with vault.db.transaction():
+            changed = _rekey_envelopes_wait_for_rejoins(vault.db, client._user_id)
+    if changed:
+        try:
+            client.push()
+            return
+        except (RuntimeError, OSError) as exc:
+            failure = exc
+    logger.warning("The re-key a handover owes did not land with the reseed: %s", failure)
+
+
+def _rekey_envelopes_wait_for_rejoins(db, user_id: str) -> bool:
+    """Take other accounts' envelopes out of the pending re-key's atomic unit.
+
+    The reseed sends the re-key before any member's rejoin, and the server
+    refuses each envelope for an account it does not know yet ('unknown
+    target user'), with it the whole batch. An empty server holds no other
+    account's envelope to withdraw (a rejoin sends none; this account's own
+    withdrawals stay, they open its old keys): those withdrawals are done.
+    The new key's envelopes for
+    other accounts stay queued, as every envelope of the reseed: each goes
+    with the first push after its member's rejoin (R18-M7). Returns whether
+    the batch changed."""
+    batch = pending_states.rekey_batch(db)
+    ids = batch.get("object_ids") or []
+    if batch.get("identity_rotation") or not ids:
+        return False
+    withdrawn = {t["id"] for t in batch.get("envelope_tombstones") or [] if t.get("user_id") != user_id}
+    marks = ",".join("?" * len(ids))
+    moot = withdrawn | {row["id"] for row in db.fetchall(
+        f"SELECT id FROM access_envelopes WHERE id IN ({marks}) AND user_id != ?", (*ids, user_id))}
+    if not moot:
+        return False
+    for envelope_id in withdrawn:
+        # SA2@75 on the TL1 fix: kept queued, the withdrawal waited for a
+        # rejoin and was refused ('unknown target user') ever after.
+        outbox.sent(db, outbox.ENVELOPE, envelope_id)
+    pending_states.set_rekey_batch(db, {
+        **batch,
+        "envelope_tombstones": [t for t in batch.get("envelope_tombstones") or [] if t["id"] not in moot],
+        "object_ids": [i for i in ids if i not in moot],
+    })
+    return True
 
 
 def _unchanged_copies_the_server_holds_newer(db, conflicts: list[dict]) -> set[str]:

@@ -920,6 +920,13 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
             "run 'sezam server rejoin' again to retry them."
         )
     click.echo(f"Account back on the server: {result['pushed']} objects pushed.")
+    for item in result.get("equivocations") or []:
+        click.echo(f"  The server holds another copy of {item['type']} {item['id']} version {item['version']}.")
+    if result.get("saved_to"):
+        click.echo(f"The server's copies replaced these; this device's copy is saved to {result['saved_to']} "
+                   "('sezam restore PATH' opens it).")
+    elif result.get("kept_held"):
+        click.echo(f"This device keeps its copies: {result['kept_held']}")
 
 
 def generate_keypair_info(vault_path: Path, password: str) -> str:

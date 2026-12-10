@@ -504,6 +504,10 @@ class KeyEpochStale(RuntimeError):
 class _RekeyBatchConflict(RuntimeError):
     """The server refused a pending member re-key: another device got there first."""
 
+    def __init__(self, refused: Optional[list[dict]] = None):
+        super().__init__()
+        self.refused = refused or []  # the server's conflicts, when it named them
+
 
 class _AuditLostByRestore(RuntimeError):
     """A push that cannot wait for a full resync met a server restored from a backup."""
