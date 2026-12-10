@@ -823,8 +823,16 @@ class RekeyMixin:
             for obj_id, obj in (self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}).items()
         }
 
+        # R12 seed 120504 (SA-d on fd932f1): a sent write the server's list
+        # from 0 left out (R12-N1, kept as it is and named) is no write the
+        # server holds. A member's desktop, interim admin once, missed the
+        # folder's delete (its tombstones aged out), sealed its old re-key
+        # copies again on the folder's current key and sent them on every
+        # push, refused ('team log gives no write access here') for good.
+        not_served = set(self._db.get_meta_json(pending_states.NOT_SERVED_META) or [])
+
         def waits_or_due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
-            if not row["queued"] and held_newer.get(row["id"], 0) > row["version"]:
+            if not row["queued"] and (held_newer.get(row["id"], 0) > row["version"] or row["id"] in not_served):
                 return None
             try:
                 return due(row, blob, folder_id)

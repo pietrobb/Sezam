@@ -11071,5 +11071,357 @@
     "draws": []
    }
   ]
+ },
+ "SecondAdminMachine-r12-seed120504-d": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R12 reviewer seed 120504 (300 examples) on fd932f1, SA-d: m7's desktop, interim admin once, missed the folder's delete (tombstones aged out, 410), sealed its old re-key copies again on the current key and sent them on every push, refused for good (blob AXiclY49D0BgDISvDHZG..., recorded on fd932f1)",
+  "steps": [
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "next admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "A",
+       "B"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      0
+     ],
+     [
+      "A op",
+      "index",
+      1
+     ],
+     [
+      "B op",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "web_move",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "object",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ]
+ },
+ "SecondAdminMachine-r12-seed120504-e": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R12 reviewer seed 120504 (300 examples) on fd932f1, SA-e: after the same stale re-key copies went out, a reload of the web tab showed another vault (blob AXiclY6xDoNADEOdVogd..., recorded on fd932f1)",
+  "steps": [
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "next admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "B",
+       "A"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      5
+     ],
+     [
+      "B op",
+      "index",
+      1
+     ],
+     [
+      "A op",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "web_move",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "object",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ]
  }
 }
