@@ -293,6 +293,40 @@ class ResyncMixin:
                 kept.append(row["id"])
         return kept
 
+    def _own_unsent_grants(
+        self, kept_dek_ids: set[str], served_envelope_ids: list[str], live_folders: set[str]
+    ) -> dict[str, list]:
+        """This account's grants not sent yet (the envelope waits with its
+        access.set), of a folder the server holds, for a member the log holds
+        active: envelope id -> its queued log records.
+
+        R12 seed 120504 (SA-c on fd932f1): B shared a folder while A's password
+        change had made its key epoch stale; the grant was reported as going
+        with the next push, the push needed the full resync, and the resync
+        dropped the grant into its saved file - the member never got the
+        folder. A grant is the admin's decision, not a copy to win over: it
+        stays and goes with the next push (_grant_again_on_successors moves it
+        onto the folder's current key)."""
+        team = self.team_state()
+        if team is None:
+            return {}
+        served = set(served_envelope_ids)
+        kept: dict[str, list] = {}
+        for row in self._db.fetchall(
+            "SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ? AND user_id != ?",
+            (self._user_id, self._user_id),
+        ):
+            grant = outbox.body(self._db, outbox.TEAM_GRANT, row["id"])
+            member = team.members.get(row["user_id"])
+            if (
+                grant and row["id"] not in served and row["dek_id"] in kept_dek_ids
+                and outbox.is_pending(self._db, outbox.ENVELOPE, row["id"])
+                and member is not None and member.active
+                and all(data["folder"] in live_folders for kind, data in grant if kind == "access.set")
+            ):
+                kept[row["id"]] = grant
+        return kept
+
     def _restore_own_dek_wraps(
         self, own_wraps: dict[str, tuple[bytes, int]], objects: list[dict]
     ) -> None:
@@ -468,6 +502,10 @@ class ResyncMixin:
             own_wraps, ids_by_type["dek"], ids_by_type["envelope"])
         log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
+        unsent_grants = self._own_unsent_grants(
+            set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"],
+            {obj["id"] for obj in objects if obj["object_type"] == "node" and not obj.get("is_deleted")})
+        log_named_envelopes += [i for i in unsent_grants if i not in log_named_envelopes]
 
         self._db.begin()
         try:
@@ -557,6 +595,8 @@ class ResyncMixin:
             prune("access_envelopes", ids_by_type["envelope"] + log_named_envelopes)
             for envelope_id in log_named_envelopes:
                 outbox.requeue(self._db, outbox.ENVELOPE, envelope_id)
+            for envelope_id, grant in unsent_grants.items():
+                outbox.put(self._db, outbox.TEAM_GRANT, grant, envelope_id)
             prune("dek_archive", ids_by_type["dek_archive"])
             prune("entries", [i for i in ids_by_type["entry"] if i not in unauthorized] + held_ids
                   + list(kept_sent["entries"]))
