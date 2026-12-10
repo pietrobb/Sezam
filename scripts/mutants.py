@@ -855,6 +855,15 @@ MUTANTS = (
         ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
         "a device whose key a sibling's rotation retired is not told to take the keys over",
     ),
+    # R12 seed 120504 TL-f: the oracle excuses a refused rejoin only for a
+    # member the signed log removed; it relies on the server refusing those.
+    Mutant(
+        "TL3", "open", "server/app/routers/auth.py",
+        "        member is not None and member.active\n",
+        "        member is not None\n",
+        ("tests/test_r12_seed120504_rejoin_after_a_queued_removal.py",),
+        "a member the signed log removed rejoins the reseeded server",
+    ),
     # Review 12 of d70aba5, process: three holes of commit discipline and
     # recommendation 2.
     Mutant(

@@ -1296,8 +1296,17 @@ class SyncMachine(RuleBasedStateMachine):
     def _note_removals_that_landed(self) -> None:
         """R12 seed 120504 (TL-f on fd932f1): a removal the revoke could not
         send ('Removal stays queued', RekeyPending) goes with a later push and
-        the server revokes the account then, after the revoke rule looked."""
-        self.revoked |= {u for u in self.members if self._member_status(u) == "revoked"}
+        the server revokes the account then, after the revoke rule looked.
+        Capability run 1060: the removal counts once the server's log holds its
+        signed member.remove; the server's own 'revoked' status alone is none."""
+        rows = sorted(self.db._storage.get("team_log", []), key=lambda r: r["seq"])
+        if not rows:
+            return
+        try:
+            state = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in rows])
+        except teamlog.TeamLogError:
+            return
+        self.revoked |= {u for u in self.members if u in state.members and not state.members[u].active}
 
     @precondition(lambda self: len(self.members) < MAX_MEMBERS)
     @rule(data=st.data())
