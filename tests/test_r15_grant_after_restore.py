@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from sezam.models import new_ulid
 from sezam.vault import outbox, revocation
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -35,8 +37,11 @@ def test_a_grant_refused_as_a_rollback_is_dropped_whole_by_the_resync(team):  # 
     _restore(db, backup)
     _forget_server_cache()
 
-    envelope = revocation.grant_member(admin, admin_client, bob_id, ops, "read")
-    assert envelope in admin_client.pending_team_grants()  # nothing landed: still the grant's
+    # R12 seed 120504 SA-c: the grant's pull marks the rollback, so it seals
+    # nothing and says so (it was reported done and dropped by the resync).
+    with pytest.raises(RuntimeError, match="nothing was shared"):
+        revocation.grant_member(admin, admin_client, bob_id, ops, "read")
+    assert admin_client.pending_team_grants() == {}
 
     assert sees_rollback(admin_client)
     admin_client.full_resync(confirmed=True)

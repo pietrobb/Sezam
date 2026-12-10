@@ -12,7 +12,8 @@ from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
 from .sync_common import (
-    ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, TEAM_LOG_REQUIRED, ServerError, queued_for_removal, server_error,
+    ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, ServerError,
+    queued_for_removal, server_error,
 )
 from .team_log_local import (
     TeamLogMismatch,
@@ -94,6 +95,15 @@ def grant_member(
         client.pull()
     except (RuntimeError, OSError) as exc:
         logger.warning("Grant to %s decided without a pull: %s", user_id, exc)
+    if vault.db.get_meta(SERVER_ROLLBACK_META) is not None:
+        # R12 seed 120504: the server went back. No push sends anything until
+        # the full resync, which takes the server's state (rule (b)) and puts
+        # a grant sealed now only in its saved file: reported done, the member
+        # never got the folder.
+        raise RuntimeError(
+            "The server went back (restored from a backup), so nothing was shared: "
+            "run 'sezam pull --full-resync' first, then share the folder again."
+        )
     team = local_team_state(vault.db)
     if team is not None:
         return _grant_in_team_log(
