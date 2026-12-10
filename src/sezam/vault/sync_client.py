@@ -350,13 +350,6 @@ class SyncClient(
         ROOT_CAUSE_PLAN S6 (INV-1): no member joins an organisation without a
         team log, so an admin alone on the server founds it first."""
         self.require_trusted_team_log()
-        if pending_states.key_change_pending(self._db):
-            # R12 seed 120504 (TL-g on fd932f1): with this device's identity
-            # rotation not yet taken, the server signs it in on the old key
-            # for one thing only - sending that rotation (key_rotation scope)
-            # - and refused the invitation with a bare 'Scoped JWT'. The push
-            # the message would have asked for goes first.
-            self.push()
         if not self._token:
             self.authenticate()
         if self.team_state() is None:
@@ -365,13 +358,15 @@ class SyncClient(
         try:
             response = self._request("POST", "/api/users/invite", auth=True)
         except ServerError as exc:
-            # R18-L9: a server that lost the log takes nobody as the admin
-            # (INV-1). This device puts back what it holds, as a pull does
-            # (INV-7), and asks once more; a log it refuses raises its
-            # mismatch with the way out (R11-P1-9: 409 team_log_required).
-            if not server_error(exc, 409, TEAM_LOG_REQUIRED):
+            # R18-L9: a server that lost the log takes nobody as admin (INV-1); this device puts
+            # back what it holds (INV-7) and asks again (a refused log: R11-P1-9, 409 team_log_required).
+            # R12 TL-g: a 403 while a key change waits: that session may only send it.
+            if server_error(exc, 403) and pending_states.key_change_pending(self._db):
+                self.push()
+            elif server_error(exc, 409, TEAM_LOG_REQUIRED):
+                self._refresh_team_log()
+            else:
                 raise
-            self._refresh_team_log()
             response = self._request("POST", "/api/users/invite", auth=True)
         return {**response, "genesis_hash": state.genesis_hash}
 
