@@ -295,7 +295,8 @@ def queue_revoked_holders(vault: Vault, client: SyncClient) -> None:
     # while a folder here is still on that key.
     former = pending_states.withdrawn_holder_keys(vault.db)
     holders |= {u for users in former.values() for u in users}
-    if not holders and not lost:
+    stale_removed = _stale_removed_members(vault)
+    if not holders and not lost and not stale_removed:
         return
     # The member list is the admin's: first the server's team log, which says
     # who that is (INV-1). One that is not this device's raises its mismatch
@@ -350,8 +351,29 @@ def queue_revoked_holders(vault: Vault, client: SyncClient) -> None:
     if [u for u in new if u not in revived] and team_logged:
         team = local_team_state(vault.db)
         new = [u for u in new if u in revived or _rekey_due(vault, team, me, u)]
+    # Review 13 (06c2adf): after a reseed the server lost the re-key, and
+    # this device the member's envelopes and its queue (full resync,
+    # abandon-rekey): the log kept the folder waiting for the re-key, so
+    # every write there was refused ('folder waits for a re-key') for good.
+    new = sorted(set(new) | (_stale_removed_members(vault) - set(queue) - {pending}))
     if new:
         pending_states.set_revocation_queue(vault.db, queue + new)
+
+
+def _stale_removed_members(vault: Vault) -> set[str]:
+    """Members removed in the log who leave a folder waiting for its re-key,
+    where this device holds the folder's current key (it can make the re-key)."""
+    team = local_team_state(vault.db)
+    if team is None or not teamlog.is_admin(team, vault.db.get_meta("user_id")):
+        return set()
+    found = set()
+    for folder, users in team.stale.items():
+        removed = {u for u in users if (m := team.members.get(u)) is None or not m.active}
+        if removed and vault.db.fetchone(
+            "SELECT 1 FROM deks WHERE id = ?", (teamlog.current_key(team, folder),)
+        ):
+            found |= removed
+    return found
 
 
 def _rekey_due(vault: Vault, team, me: str, user_id: str) -> bool:
