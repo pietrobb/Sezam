@@ -47,7 +47,8 @@ FULL_RESYNC_HINT = (
     "2) every other member runs 'sezam server rejoin'; "
     "3) every device runs 'sezam pull --full-resync'. The server's state wins: "
     "what this device has not sent is saved to a file first ('sezam restore PATH' opens it); "
-    "4) the admin shares again what the server lost ('sezam grant-access')."
+    "4) the admin shares again what the server lost: the admin's full resync lists each grant "
+    "with its 'sezam grant-access' command."
 )
 
 

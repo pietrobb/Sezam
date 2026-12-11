@@ -299,7 +299,7 @@ def _server_copies_win(client: SyncClient, pulled: dict) -> dict:
     resynced = client.full_resync(confirmed=True)
     logger.warning("Rejoin: %d copies the server holds otherwise replaced; this device's copy saved to %s",
                    len(equivocations) + len(older), resynced["saved_to"])
-    return {**report, "saved_to": resynced["saved_to"]}
+    return {**report, "saved_to": resynced["saved_to"], "lost_grants": resynced["lost_grants"]}
 
 
 def _note_copies_held_back_at_rejoin(db) -> None:

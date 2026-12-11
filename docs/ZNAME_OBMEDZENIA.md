@@ -54,7 +54,13 @@ používateľ nespraví tento postup:
    záloha v aplikácii). Web aj mobil ju vedia ručne vrátiť v Nastaveniach
    (Import neodoslaných zmien).
 4. Admin znova zdieľa priečinky, ktorých zdieľanie server stratil
-   (`sezam grant-access`), keď sa členovia znova pripojili. Zmeny kľúčov (heslo,
+   (`sezam grant-access`), keď sa členovia znova pripojili. Full resync adminovho
+   desktopu (`sezam pull --full-resync`, aj ten v `sezam server rejoin`) ich
+   vypíše: každý grant tohto účtu, ktorý zariadenie držalo a ktorého člen
+   (stále v tíme, nie vo fronte na odobratie) teraz nemá obálku aktuálneho kľúča
+   priečinka, s hotovým príkazom `sezam grant-access USER_ID FOLDER_ID [--write]`
+   (review 13, odporúčanie 6). Grant, ktorý držalo len iné zariadenie účtu,
+   vypíše full resync toho zariadenia. Zmeny kľúčov (heslo,
    rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
 
 Scenáre: `server_restored_from_backup`, `own_write_only_the_client_had`

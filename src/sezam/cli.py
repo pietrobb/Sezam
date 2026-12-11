@@ -915,6 +915,7 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
         if not url:
             raise ReseedError("No server URL: pass SERVER_URL.")
         result = rejoin_server(vault, url, password, username)
+        lost_grants = _lost_grant_lines(vault, result.get("lost_grants"))
     except ReseedError as exc:
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:
@@ -937,8 +938,26 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
     if result.get("saved_to"):
         click.echo(f"The server's copies replaced these; this device's copy is saved to {result['saved_to']} "
                    "('sezam restore PATH' opens it).")
+        for line in lost_grants:
+            click.echo(line)
     elif result.get("kept_held"):
         click.echo(f"This device keeps its copies: {result['kept_held']}")
+
+
+def _lost_grant_lines(vault: Vault, lost: Optional[list[dict]]) -> list[str]:
+    """Review 13 recommendation 6: the grants a full resync found the server
+    lost, each with its command. Run while the vault is unlocked (the names)."""
+    if not lost:
+        return []
+    from .vault.trash import _node_name
+
+    lines = [f"The server no longer holds {len(lost)} grant(s) this account made; share each again:"]
+    for grant in lost:
+        row = vault.db.fetchone("SELECT id, encrypted_meta, version FROM nodes WHERE id = ?", (grant["folder"],))
+        name = _node_name(vault, row) if row is not None else "?"
+        write = " --write" if grant["access_level"] == "write" else ""
+        lines.append(f"  sezam grant-access {grant['user_id']} {grant['folder']}{write}   (folder '{name}')")
+    return lines
 
 
 def generate_keypair_info(vault_path: Path, password: str) -> str:
@@ -3391,6 +3410,8 @@ def pull(
                 f"This device's copy from before the resync was saved to {result['saved_to']} "
                 "('sezam restore PATH' opens it); the server's state now applies."
             )
+            for line in _lost_grant_lines(vault, result.get("lost_grants")):
+                click.echo(line)
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)
         vault.lock()

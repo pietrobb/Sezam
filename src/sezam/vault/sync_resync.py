@@ -327,6 +327,62 @@ class ResyncMixin:
                 kept[row["id"]] = grant
         return kept
 
+    def _own_grants(self) -> dict[tuple[str, str], str]:
+        """(folder, member) -> access level of this account's grants on each
+        folder's current key, as this device holds them."""
+        grants: dict[tuple[str, str], str] = {}
+        for row in self._db.fetchall(
+            "SELECT n.id AS folder, e.user_id, e.access_level FROM access_envelopes e "
+            "JOIN nodes n ON n.dek_id = e.dek_id AND n.is_deleted = 0 "
+            "WHERE e.created_by = ? AND e.user_id != ?",
+            (self._user_id, self._user_id),
+        ):
+            key = (row["folder"], row["user_id"])
+            if grants.get(key) != "write":
+                grants[key] = row["access_level"]
+        return grants
+
+    def _grants_the_server_lost(self, before: dict[tuple[str, str], str]) -> list[dict]:
+        """Review 13 (06c2adf) recommendation 6: after a server restore the
+        full resync takes the server's state, and a grant this account sent
+        after the backup is gone (rule (b)). Nothing said which; the admin had
+        to find each member's folder again. A grant this device held whose
+        folder is still here and whose member, still in the team and not queued
+        for removal, has no envelope of the folder's current key is listed, for
+        'sezam grant-access'. A folder below one listed for the same member is
+        left out: the grant of the folder above covers it."""
+        team = self.team_state()
+        queued = set(pending_states.revocation_queue(self._db))
+        lost: dict[tuple[str, str], str] = {}
+        for (folder, user_id), level in sorted(before.items()):
+            member = team.members.get(user_id) if team is not None else None
+            if user_id in queued or (team is not None and (member is None or not member.active)):
+                continue
+            row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
+            if row is None or self._db.fetchone(
+                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (row["dek_id"], user_id)
+            ):
+                continue
+            lost[(folder, user_id)] = level
+
+        def covered(folder: str, user_id: str) -> bool:
+            seen = {folder}
+            parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))
+            while parent is not None and parent["parent_id"] and parent["parent_id"] not in seen:
+                if (parent["parent_id"], user_id) in lost:
+                    return True
+                seen.add(parent["parent_id"])
+                parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (parent["parent_id"],))
+            return False
+
+        found = [
+            {"folder": folder, "user_id": user_id, "access_level": level}
+            for (folder, user_id), level in sorted(lost.items()) if not covered(folder, user_id)
+        ]
+        if found:
+            logger.warning("Full resync: the server lost %d grant(s) this account made", len(found))
+        return found
+
     def _restore_own_dek_wraps(
         self, own_wraps: dict[str, tuple[bytes, int]], objects: list[dict]
     ) -> None:
@@ -507,6 +563,7 @@ class ResyncMixin:
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"],
             {obj["id"] for obj in objects if obj["object_type"] == "node" and not obj.get("is_deleted")})
         log_named_envelopes += [i for i in unsent_grants if i not in log_named_envelopes]
+        grants_held = self._own_grants()
 
         self._db.begin()
         try:
@@ -725,6 +782,7 @@ class ResyncMixin:
         self._reseal_under_successors()
         self._grant_again_on_successors()
         return {
+            "lost_grants": self._grants_the_server_lost(grants_held),
             "pulled": len(objects),
             "skipped": 0,
             "max_commit_seq": max_seq,
