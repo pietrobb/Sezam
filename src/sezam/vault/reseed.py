@@ -333,6 +333,14 @@ def _note_copies_held_back_at_rejoin(db) -> None:
             if row is not None and not row["queued"] and obj.get("version") == row["version"]:
                 held_back.add(obj_id)
     db.set_meta_json(pending_states.REJOIN_HELD_META, sorted(held_back))
+    if held_back:
+        # Capability run 1096: these copies may be the only ones left of what
+        # the lost server took; saved as rule (b)'s full resync saves them.
+        from .snapshots import unsent_copy_path
+
+        saved = unsent_copy_path(db)
+        db.backup(saved)
+        db.set_meta(pending_states.REJOIN_HELD_SAVED_META, str(saved))
 
 
 def _drop_audit_the_server_lost(db, served: set) -> None:

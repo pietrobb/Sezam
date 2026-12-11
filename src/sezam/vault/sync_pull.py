@@ -278,6 +278,7 @@ class PullMixin:
         # Clear per-pull security trackers before applying objects
         self._equivocations = []
         self._served_older = []
+        self._replaced_at_rejoin = []
         gc_floor = resp.get("gc_floor_seq")
         self._gc_floor = gc_floor if isinstance(gc_floor, int) else 0
         self._tofu_checked_user_ids.clear()
@@ -418,6 +419,8 @@ class PullMixin:
             result["equivocations"] = list(self._equivocations)
         if self._served_older:
             result["served_older"] = list(self._served_older)
+        if self._replaced_at_rejoin and rollback_warning is None:
+            result["replaced_at_rejoin"] = list(self._replaced_at_rejoin)
         if self._tofu_warnings:
             result["tofu_warnings"] = list(self._tofu_warnings)
         if key_changes and rollback_warning is None:

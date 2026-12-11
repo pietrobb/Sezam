@@ -403,6 +403,7 @@ class ResyncMixin:
         logger.warning("Starting explicitly confirmed full resync")
         self._tofu_checked_user_ids.clear()
         self._tofu_warnings = []
+        self._replaced_at_rejoin = []  # what it replaces is in the copy saved above
         self._signing_key_rings.clear()
         self._reset_vouchers()
         if not self._token:

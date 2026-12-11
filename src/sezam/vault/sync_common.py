@@ -442,6 +442,13 @@ def pull_warnings(result: dict) -> list[str]:
         )
     if result.get("equivocations"):
         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
+    for saved_to in sorted({str(r["saved_to"]) for r in result.get("replaced_at_rejoin", [])}):
+        ids = [r["id"] for r in result["replaced_at_rejoin"] if str(r["saved_to"]) == saved_to]
+        warnings.append(
+            f"After the server rejoin, the server's copy replaced this device's copy of {len(ids)} "
+            f"item(s) or folder(s) ({', '.join(ids)}); this device's copy is saved to {saved_to} "
+            "('sezam restore PATH' opens it)."
+        )
     if result.get("conflicts"):
         warnings.append(
             f"SYNC CONFLICT: {len(result['conflicts'])} item(s) were changed both here "

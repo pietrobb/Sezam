@@ -147,9 +147,14 @@ class ApplyMixin:
             self._db.set_meta_json(pending_states.REJOIN_HELD_META, [i for i in rejoin_held if i != obj_id])
             if decision == "equivocation" and not existing["queued"]:
                 # R13 x1 (reseed._note_copies_held_back_at_rejoin): the rejoin's
-                # server state wins for what its closing pull held back.
-                logger.warning("Rejoin: the server's copy of %s %s replaces the one held (version %d)",
-                               kind, obj_id, version)
+                # server state wins for what its closing pull held back. As rule
+                # (b), the copy replaced is in the file the rejoin saved, and
+                # reported (capability run 1096).
+                saved_to = self._db.get_meta(pending_states.REJOIN_HELD_SAVED_META)
+                logger.warning("Rejoin: the server's copy of %s %s replaces the one held (version %d); "
+                               "this device's copy is saved to %s", kind, obj_id, version, saved_to)
+                self._replaced_at_rejoin.append(
+                    {"id": obj_id, "type": kind, "version": version, "saved_to": saved_to})
                 return False
         if decision == "equivocation":
             logger.warning(

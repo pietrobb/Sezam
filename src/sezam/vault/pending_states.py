@@ -509,6 +509,9 @@ RETIRED_KEY_HELD_META = "held_for_retired_key"
 # R13 x1: ids a rejoin's closing pull held back at the version this device
 # holds unchanged; another copy of that version pulled later wins (rule (b)).
 REJOIN_HELD_META = "held_back_at_rejoin"
+# The copy of the vault the rejoin saved before naming them (outside the
+# pruned snapshots): what such a pull replaces stays there.
+REJOIN_HELD_SAVED_META = "held_back_at_rejoin_saved_to"
 
 
 def discard_work_in_unopened_folders(db) -> int:
