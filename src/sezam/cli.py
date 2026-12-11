@@ -1954,7 +1954,13 @@ def unlock_recovery(user_id: str):
     is_flag=True,
     help="Explicitly approve writing plaintext secrets (required without a TTY).",
 )
-def export(dest: str, fmt: str, confirm_plaintext: bool):
+@click.option(
+    "--allow-incomplete",
+    is_flag=True,
+    help="Write the csv/bitwarden export even if some folders or entries cannot be "
+    "decrypted on this device (they are left out and listed).",
+)
+def export(dest: str, fmt: str, confirm_plaintext: bool, allow_incomplete: bool = False):
     """Export vault data in various formats."""
     if fmt in {"csv", "bitwarden"}:
         click.echo(f"WARNING: This will export ALL entries as PLAINTEXT {fmt.upper()}.", err=True)
@@ -1976,19 +1982,18 @@ def export(dest: str, fmt: str, confirm_plaintext: bool):
         vault._db.close()
         click.echo(f"Encrypted backup saved to {dest}")
 
-    elif fmt == "csv":
+    else:
+        exporter, done = {
+            "csv": (_export_csv, f"Plaintext CSV exported to {dest}"),
+            "bitwarden": (_export_bitwarden, f"Bitwarden JSON exported to {dest}"),
+        }[fmt]
         vault = _open_vault()
         _unlock_vault_fresh(vault)
-        skipped = _export_csv(vault, dest)
-        vault.lock()
-        _report_export(f"Plaintext CSV exported to {dest}", dest, skipped)
-
-    elif fmt == "bitwarden":
-        vault = _open_vault()
-        _unlock_vault_fresh(vault)
-        skipped = _export_bitwarden(vault, dest)
-        vault.lock()
-        _report_export(f"Bitwarden JSON exported to {dest}", dest, skipped)
+        try:
+            skipped = exporter(vault, dest, allow_incomplete)
+        finally:
+            vault.lock()
+        _report_export(done, dest, skipped)
 
 
 def export_incomplete_message(dest: str, skipped: dict) -> Optional[str]:
@@ -1998,16 +2003,40 @@ def export_incomplete_message(dest: str, skipped: dict) -> Optional[str]:
     return (
         f"{dest} is INCOMPLETE: {skipped['folders']} folder(s) (with everything in them) "
         f"and {skipped['entries']} entr(y/ies) could not be decrypted on this device "
-        "and are not in it. Do not rely on it as a full export; 'sezam pull' may "
-        "bring the missing keys, then export again."
+        "and are not in it (a folder inside a shared one that was not shared with "
+        "this account, a key this device has not pulled, or damaged data). Do not "
+        "rely on it as a full export; 'sezam pull' may bring the missing keys, then "
+        "export again."
     )
+
+
+class ExportIncomplete(click.ClickException):
+    """Review 13 of 06c2adf (5): an export that would leave data out writes
+    nothing unless the user accepts that (``allow_incomplete``)."""
+
+    def __init__(self, dest: str, skipped: dict):
+        self.skipped = skipped
+        super().__init__(
+            "Nothing was written: "
+            + export_incomplete_message(dest, skipped)
+            + " To write what this device can read anyway, add --allow-incomplete."
+        )
+
+
+def _exportable_entries(vault: Vault, dest: str, allow_incomplete: bool) -> tuple[list[dict], dict]:
+    skipped = {"folders": 0, "entries": 0}
+    entries = _collect_all_entries(vault, skipped=skipped)
+    if not allow_incomplete and export_incomplete_message(dest, skipped):
+        raise ExportIncomplete(dest, skipped)
+    return entries, skipped
 
 
 def _report_export(done: str, dest: str, skipped: dict) -> None:
     """An export that left data out must not report success (review 526419e N2)."""
     incomplete = export_incomplete_message(dest, skipped)
     if incomplete:
-        raise click.ClickException(incomplete)
+        click.echo(f"WARNING: {incomplete}", err=True)
+        return
     click.echo(done)
 
 
@@ -2218,7 +2247,12 @@ def _collect_all_entries(
     live = vault.db.fetchone(
         "SELECT COUNT(*) FROM nodes WHERE parent_id = ? AND is_deleted = 0", (node_id,)
     )[0]
-    skipped["folders"] += live - len(children)
+    # Review 13 of 06c2adf (5): the root also lists the personal roots and
+    # the folders shared with this account, which sit elsewhere in the tree;
+    # counted as children, they no longer hide a folder left out (the count
+    # went negative and a member's export said nothing).
+    borrowed = sum(1 for child in children if child["parent_id"] != node_id)
+    skipped["folders"] += live - (len(children) - borrowed)
     for child in children:
         child_path = f"{folder_path}/{child['name']}" if folder_path else child["name"]
         child_tier = folder_tier
@@ -2232,7 +2266,7 @@ def _collect_all_entries(
     return results
 
 
-def _export_csv(vault: Vault, dest: str) -> dict:
+def _export_csv(vault: Vault, dest: str, allow_incomplete: bool = False) -> dict:
     """Export all decrypted entries to CSV.
 
     Columns: folder,name,field_key,field_value,sensitive,tier,entry,field_type.
@@ -2244,8 +2278,7 @@ def _export_csv(vault: Vault, dest: str) -> dict:
     """
     from .importers.csv_import import join_folder_path
 
-    skipped = {"folders": 0, "entries": 0}
-    all_entries = _collect_all_entries(vault, skipped=skipped)
+    all_entries, skipped = _exportable_entries(vault, dest, allow_incomplete)
 
     with private_output(dest, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -2298,7 +2331,7 @@ def _bitwarden_slots(fields: list[dict]) -> dict[int, str]:
     return taken
 
 
-def _export_bitwarden(vault: Vault, dest: str) -> dict:
+def _export_bitwarden(vault: Vault, dest: str, allow_incomplete: bool = False) -> dict:
     """Export all decrypted entries to Bitwarden JSON format.
 
     Format: {encrypted: false, folders: [...], items: [...]}
@@ -2309,8 +2342,7 @@ def _export_bitwarden(vault: Vault, dest: str) -> dict:
     """
     from .importers.csv_import import join_folder_path
 
-    skipped = {"folders": 0, "entries": 0}
-    all_entries = _collect_all_entries(vault, skipped=skipped)
+    all_entries, skipped = _exportable_entries(vault, dest, allow_incomplete)
     for entry in all_entries:
         entry["_folder_path"] = join_folder_path(entry.get("_folder_parts", ()))
 
