@@ -22,6 +22,7 @@ import 'database_service.dart';
 import 'sync_checkpoint.dart';
 import 'sync_core.dart';
 import 'sync_limits.dart';
+import 'sync_service.dart' show SyncService;
 import 'team_log.dart';
 import 'team_log_client.dart';
 import 'unsent_changes.dart';
@@ -1913,11 +1914,35 @@ class VaultService {
   /// the same export can be imported again. All of it stays dirty for the
   /// next push. Keys created in the export (e.g. a new personal folder's
   /// DEK) are only used to read it.
+  ///
+  /// Review 13 of 06c2adf (4): a file saved before the account rotated its
+  /// identity is signed by an earlier key. Such a key counts when the trusted
+  /// team log names it for this account, or [accountKeyRing] does (the
+  /// rotation chain [SyncService.ownSigningKeyRing] verified). What comes
+  /// back is written again here, so it is signed with today's key.
   Future<UnsentReapplyResult> reapplyUnsentChanges(
     List<Map<String, dynamic>> objects, {
     Map<String, String> keys = const {},
+    List<Uint8List> accountKeyRing = const [],
   }) async {
     _ensureUnlocked();
+    final logTrusted =
+        teamLog != null &&
+        teamLogRefusal == null &&
+        localTeamLogTrusted(
+          teamLog,
+          await readConfirmedTeamGenesis(_userId!),
+          _userId!,
+          _signingPublicKey == null ? null : bytesToHex(_signingPublicKey!),
+          _encryptionPublicKey == null
+              ? null
+              : bytesToHex(_encryptionPublicKey!),
+        );
+    final accountKeys = [
+      ?_signingPublicKey,
+      if (logTrusted) ...SyncService.logMemberSigningKeys(teamLog!, _userId!),
+      ...accountKeyRing,
+    ];
     final readDeks = Map<String, Uint8List>.of(_deks);
     // R11-P0-3: the keys the file carries ([keysForExport]), under the KEK.
     // A team key the verified log lets this account hold is held again (the
@@ -2016,7 +2041,7 @@ class VaultService {
         for (final e in _entries.values)
           if (!e.isDeleted && rows[e.id] != null) rows[e.id]!,
       ]),
-      signed: _signedByThisAccount,
+      signed: (object) => _signedByThisAccount(object, accountKeys),
     );
     final newIds = <String, String>{};
     String parentFor(String? exported) {
@@ -2178,23 +2203,25 @@ class VaultService {
     );
   }
 
-  /// R11-P1-3 (review 11 of de4a8891): an exported row this account's
-  /// current key signed over the fields the core's signed message covers
-  /// (parent_ref among them), its payload matching the signed hash. An
+  /// R11-P1-3 (review 11 of de4a8891): an exported row one of this account's
+  /// keys [accountKeys] signed over the fields the core's signed message
+  /// covers (parent_ref among them), its payload matching the signed hash. An
   /// edited file moved an item to another folder, sealed again under that
   /// folder's key.
   ///
   /// A row of the wrong shape is not one; base64 or hex that does not decode
   /// fails the import with a [FormatException] before anything is written.
-  bool _signedByThisAccount(Map<String, dynamic> object) {
-    final pk = _signingPublicKey;
+  bool _signedByThisAccount(
+    Map<String, dynamic> object,
+    List<Uint8List> accountKeys,
+  ) {
     final signature = object['client_signature'];
     final payload = object['payload'];
     final hash = object['payload_hash'];
     final parentRef = object['parent_ref'];
     final target = object['target_user_id'];
     final deleted = object['is_deleted'] ?? 0;
-    if (pk == null ||
+    if (accountKeys.isEmpty ||
         signature is! String ||
         signature.length != 128 ||
         payload is! String ||
@@ -2207,18 +2234,22 @@ class VaultService {
     if (_crypto.sha256Hex(base64Decode(payload)) != hash.toLowerCase()) {
       return false;
     }
-    return _crypto.verifyDetached(
-      signature: hexToBytes(signature),
-      message: _crypto.buildSyncSignatureData(
-        id: object['id'] as String,
-        objectType: object['object_type'] as String,
-        parentRef: parentRef,
-        targetUserId: target,
-        isDeleted: deleted,
-        version: object['version'] as int,
-        payloadHashHex: hash,
+    final message = _crypto.buildSyncSignatureData(
+      id: object['id'] as String,
+      objectType: object['object_type'] as String,
+      parentRef: parentRef,
+      targetUserId: target,
+      isDeleted: deleted,
+      version: object['version'] as int,
+      payloadHashHex: hash,
+    );
+    final sig = hexToBytes(signature);
+    return accountKeys.any(
+      (pk) => _crypto.verifyDetached(
+        signature: sig,
+        message: message,
+        publicKey: pk,
       ),
-      publicKey: pk,
     );
   }
 

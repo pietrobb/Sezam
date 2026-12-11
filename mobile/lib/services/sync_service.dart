@@ -138,18 +138,20 @@ Set<String> notServedRows(
   Set<String> served,
 ) => {
   ...(syncCore('not_served', {
-    'held': [
-      for (final row in rows)
-        {
-          'id': row['id'],
-          'object_type': row['object_type'],
-          'queued': row['queued'] == 1,
-          'is_deleted': row['is_deleted'] == 1,
-          'confirmed': row['commit_seq'] != null,
-        },
-    ],
-    'served': served.toList(),
-  }) as List).cast<String>(),
+            'held': [
+              for (final row in rows)
+                {
+                  'id': row['id'],
+                  'object_type': row['object_type'],
+                  'queued': row['queued'] == 1,
+                  'is_deleted': row['is_deleted'] == 1,
+                  'confirmed': row['commit_seq'] != null,
+                },
+            ],
+            'served': served.toList(),
+          })
+          as List)
+      .cast<String>(),
 };
 
 /// Of the [held] rows, the copies [own] says this account signed that the
@@ -160,27 +162,30 @@ List<Map<String, Object?>> lostByServerRows(
   List<Map<String, dynamic>> held,
   List<Map<String, dynamic>> served,
   bool Function(Map<String, dynamic> row) own,
-) => (syncCore('lost_by_server', {
-  'held': [
-    for (final row in held)
-      {
-        'id': row['id'],
-        'version': row['version'],
-        'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
-        'own': own(row),
-        'hash': row['payload_hash'] ?? '',
-      },
-  ],
-  'served': [
-    for (final row in served)
-      if (isServerConfirmedRow(row))
-        {
-          'id': row['id'],
-          'version': row['version'],
-          'hash': row['payload_hash'] ?? '',
-        },
-  ],
-}) as List<Object?>).cast<Map<String, Object?>>();
+) =>
+    (syncCore('lost_by_server', {
+              'held': [
+                for (final row in held)
+                  {
+                    'id': row['id'],
+                    'version': row['version'],
+                    'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
+                    'own': own(row),
+                    'hash': row['payload_hash'] ?? '',
+                  },
+              ],
+              'served': [
+                for (final row in served)
+                  if (isServerConfirmedRow(row))
+                    {
+                      'id': row['id'],
+                      'version': row['version'],
+                      'hash': row['payload_hash'] ?? '',
+                    },
+              ],
+            })
+            as List<Object?>)
+        .cast<Map<String, Object?>>();
 
 /// May a pull [reply] be applied: the core decides (core/src/gate.rs), as on
 /// the desktop and the web (tests/vectors/rollback_gate.json). [gone]: the
@@ -195,16 +200,16 @@ Object? pullGate(
 }) {
   final head = reply['head_commit_seq'];
   return (syncCore('gate', {
-            'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
-            'reply': {
-              'gone': gone,
-              'head_commit_seq': head is int ? head : null,
-              'check_token': reply['check_token'],
-            },
-            'rollback_pending': rollbackPending,
-            'recheck': recheck,
-          })
-          as Map<String, Object?>)['gate'];
+        'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
+        'reply': {
+          'gone': gone,
+          'head_commit_seq': head is int ? head : null,
+          'check_token': reply['check_token'],
+        },
+        'rollback_pending': rollbackPending,
+        'recheck': recheck,
+      })
+      as Map<String, Object?>)['gate'];
 }
 
 /// Where deltas resume after an applied pull: the core's next_cursor (from
@@ -607,6 +612,43 @@ class SyncService {
   }
 
   static const keyVoucherMaxPages = 64;
+
+  /// Review 13 of 06c2adf (4): this account's signing keys, the current one
+  /// first, then each earlier one the rotation chain in the server's archive
+  /// vouches for (core/src/keyring.rs). Empty when the server cannot be
+  /// reached (an offline import still has the team log's keys); a server
+  /// whose current key is not this phone's is refused (TOFU), as on pull.
+  Future<List<Uint8List>> ownSigningKeyRing() async {
+    final userId = _vault.userId;
+    final signingPk = _vault.signingPublicKey;
+    if (!isConfigured ||
+        !isAuthenticated ||
+        userId == null ||
+        signingPk == null) {
+      return const [];
+    }
+    var unavailable = false;
+    try {
+      return await resolveAuthorSigningKeys(
+        ownerId: userId,
+        currentUserId: userId,
+        currentUserSigningPk: signingPk,
+        loadKnownKey: _db.getKnownKey,
+        fetchPublicKeys: (id) async {
+          try {
+            return await _fetchPublicKeys(id);
+          } catch (_) {
+            unavailable = true;
+            rethrow;
+          }
+        },
+        saveKnownKey: _db.upsertKnownKey,
+      );
+    } on SyncIntegrityException {
+      if (unavailable) return const [];
+      rethrow;
+    }
+  }
 
   Future<Map<String, dynamic>> _fetchPublicKeys(String userId) async {
     final response = await _http.get(
