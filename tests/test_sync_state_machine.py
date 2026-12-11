@@ -567,6 +567,12 @@ class SyncMachine(RuleBasedStateMachine):
         dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
         return dek_id in state.dek_index and not teamlog.may_hold_key(state, account, dek_id)
 
+    def _behind_a_key_change(self, dev) -> bool:
+        """The server holds a later key epoch of the device's account."""
+        user_id = dev.vault.db.get_meta("user_id")
+        server = [int(r.get("key_epoch") or 0) for r in self.db._storage["sync_state"] if r.get("user_id") == user_id]
+        return bool(server) and server[0] > int(dev.vault.db.get_meta("key_epoch") or "0")
+
     def _learn(self, device: str, snap: dict) -> dict:
         known = self.knowledge[device]
         dev = self.devices.get(device)
@@ -612,6 +618,13 @@ class SyncMachine(RuleBasedStateMachine):
                 # settle's views must still agree, so it reads it once it has
                 # the log.
                 coverage_event("device without a log refuses another admin's key while the server lost it")
+                continue
+            if state[1].startswith("<unreadable") and dev is not None and self._behind_a_key_change(dev):
+                # Review 13 (06c2adf, replay 0): C connected before A changed
+                # the password; the folder keys wrapped again under the new KEK
+                # open once C takes the change over (its sync refuses until
+                # then, KeyEpochStale; the settle takes it over and pulls).
+                coverage_event("device behind the account's key change reads after taking it over")
                 continue
             assert not state[1].startswith("<unreadable"), (
                 f"{device}: {obj} cannot be decrypted ({state[1]})\n" + self._trace()
@@ -903,13 +916,17 @@ class SyncMachine(RuleBasedStateMachine):
         self.salt_password[dev.vault.db.get_meta("argon2_salt")] = password
         self.log.append(f"{device}: {'abandoned own change, ' if abandon else ''}"
                         f"took the account keys over ({password})")
-        if not abandon and bytes(dev.vault.keypair.encryption_pk) != held_pk:
+        if not abandon:
             # Review 10 follow-up (SecondAdminMachine, p503_sa2.log): a folder key
             # another admin made reaches this account only by an envelope, sealed
             # to the identity this device just left. The rotating device sealed it
             # again to the new one; the takeover pulls it next, as the desktop
-            # dialog does (server_connect_dialog: adopt, then pull).
-            coverage_event("a takeover of a rotated identity pulls the envelopes sealed again")
+            # dialog does (server_connect_dialog: adopt, then pull). Review 13
+            # (06c2adf, replay 0): a password change too, whose folder keys the
+            # changing device wrapped again under the new KEK.
+            rotated = bytes(dev.vault.keypair.encryption_pk) != held_pk
+            coverage_event("a takeover of a rotated identity pulls the envelopes sealed again" if rotated
+                           else "a takeover of a password change pulls the keys wrapped again")
             self.takeover_unpulled.add(device)
             self._pull(device)
 
@@ -3435,9 +3452,11 @@ class SyncMachine(RuleBasedStateMachine):
             return
         coverage_event("server withholds re-key archives from a new device")
         # An archive names only the successor, so the honest new device's
-        # binding is the reference (run 158).
+        # binding is the reference (run 158). Review 13 (06c2adf, replay 1):
+        # not for a folder deleted on the server, which no live key names:
+        # each new device makes a local key of its own for its tombstone.
         stale = [(row["id"], row["dek_id"], self.fresh_bindings[row["id"]])
-                 for row in vault.db.fetchall("SELECT id, dek_id FROM nodes")
+                 for row in vault.db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")
                  if row["id"] in self.fresh_bindings and row["dek_id"] != self.fresh_bindings[row["id"]]]
         self.log.append(f"server: withholds re-key archives {archives} from new device {name}")
         vault.lock()
@@ -4045,7 +4064,7 @@ class SyncMachine(RuleBasedStateMachine):
         vault = self._new_vault(self.tmp / "fresh")
         try:
             self.fresh_bindings = {row["id"]: row["dek_id"]
-                                   for row in vault.db.fetchall("SELECT id, dek_id FROM nodes")}
+                                   for row in vault.db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")}
             got = _live(snapshot(vault))
             assert got == expected, (
                 "a new device sees a different vault\n"
@@ -6746,8 +6765,9 @@ def test_sync_state_machine_team_write_before_the_pinned_log_is_pulled(loopback_
     machine = TeamLogMachine()
     try:
         folder = machine._folders("A")[0]
-        machine._take_over_account_keys("B", abandon=False)
         vault = machine.devices["B"].vault
+        # The client's takeover alone: the model's pulls after it (review 13).
+        machine.devices["B"].client.adopt_rotated_key_material(vault, machine._account_password())
         assert local_team_state(vault.db) is None
         vault.db.set_meta(CONFIRMED_GENESIS_META, local_team_state(machine.devices["A"].vault.db).genesis_hash)
         entry = vault.db.fetchone("SELECT id FROM entries WHERE node_id = ? AND is_deleted = 0", (folder,))["id"]
