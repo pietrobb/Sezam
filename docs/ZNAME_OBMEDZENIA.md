@@ -123,6 +123,28 @@ odmietal pri každom pushi. Nová pečať teraz ide nad verziu servera
 (`sync_rekey._reseal_under_successors`). Test:
 `tests/test_r13_tl_reseal_new_version.py`.
 
+Opravené v R13 (ďalšie body review 13 na `06c2adf`):
+
+- Web po reseede odmietal zápisy do priečinka („folder waits for a re-key“).
+  Server stratil re-key odobratého člena a desktop admina po full resync
+  alebo `abandon-rekey` nemal ani obálky člena, ani frontu odobratí, z ktorých
+  re-key zaraďoval. Push admina teraz zaradí každého odobratého člena, pri
+  ktorom log nechá priečinok čakať na re-key a zariadenie má jeho aktuálny
+  kľúč (`tests/test_r13_web_after_reseed_stale_folder.py`).
+- Import neodoslaných zmien po rotácii identity overuje podpis aj staršími
+  kľúčmi účtu z tímového logu (web, telefón; desktop podpisuje až pri pushi
+  a jeho neodoslaná kópia je súbor trezora, podpis neoveruje).
+- Export člena zahrnie zdieľané priečinky, inak odmietne; obnova servera
+  vypíše stratené granty; limit hĺbky platí pre celý presúvaný podstrom.
+- Odmietnutá schéma: GUI ju odlíši od zlého hesla, telefón má vlastnú
+  obrazovku, web neradí mazať dáta stránky; server aj trezor rozpracovaný
+  pádom pri vytváraní schémy sa dokončí. Upgrade postup je v
+  `docs/EMERGENCY_KIT.md`; staršia záloha a trezor sa načítajú.
+- Stavový test (bod 8): kontrola dešifrovania vynechá zariadenie za zmenou
+  hesla účtu, kým ju neprevezme; kontrola zadržaných archívov vynechá
+  priečinky zmazané na serveri. Replay recenzenta:
+  `tests/property_programs.json` `*-r13-review-zz11-*`.
+
 Ručný beh 48687804982 na `5daefb7`: stateful-deep 2 zlyhania (riadky sa
 a tl), 321 prešlo; stateful-phone zelený; mutants 120 zo 121. SA73 prežil:
 od R12-TL2 (`1f368f8`) rejoin člena m7 prevezme stav servera a m7 už nedrží
