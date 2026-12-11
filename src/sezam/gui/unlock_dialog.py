@@ -18,8 +18,20 @@ from PySide6.QtWidgets import (
 )
 
 from ..vault.crud import Vault
+from ..vault.db import VaultSchemaRefused
 
 logger = logging.getLogger(__name__)
+
+
+def schema_refused_text(exc: VaultSchemaRefused) -> str:
+    text = f"{exc}\n\nThis is not a wrong master password, and nothing was changed."
+    if "older Sezam" in str(exc):
+        text += (
+            " The data you sent to the sync server is not affected. Follow 'Upgrading "
+            "Sezam' in docs/PRIRUCKA_POUZIVATELA.md: changes this vault never sent can "
+            "be sent only by the Sezam version that made it."
+        )
+    return text
 
 
 class UnlockWorker(QThread):
@@ -127,7 +139,14 @@ class UnlockDialog(QDialog):
             if self._worker is not None and self._worker.notice:
                 QMessageBox.information(self, "Org Recovery", self._worker.notice)
             self.accept()
-        else:
+        elif isinstance(result, VaultSchemaRefused):
+            # Review 13 (06c2adf) item 2: a vault of another Sezam version was
+            # reported as a wrong password; retyping it can never help.
+            self._error_label.setText("This vault cannot be opened by this Sezam version")
+            QMessageBox.warning(self, "Vault from another Sezam version", schema_refused_text(result))
+        elif isinstance(result, ValueError) and str(result) == "Wrong master password":
             self._error_label.setText("Wrong master password")
             self._password_input.selectAll()
             self._password_input.setFocus()
+        else:
+            self._error_label.setText(f"The vault could not be opened: {result}")
