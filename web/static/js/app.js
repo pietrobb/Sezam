@@ -2788,6 +2788,21 @@ async function formerKeksForUnsentFile(backup, _sodium) {
     return keks;
 }
 
+// Review 13 of 06c2adf (4): a file saved before an identity rotation holds
+// what this account signed with its earlier key, and the import skipped all of
+// it ("queued 0"). An earlier key counts when the trusted team log or the
+// account's verified key ring (getUserSigningPks) names it for this account;
+// such an object is signed again with today's key before it is queued.
+async function unsentSignedByAccount(object, _sodium) {
+    if (!state.keypair?.signingPk || !state.userId) return null;
+    if (verifyObjectSignature(object, state.keypair.signingPk, _sodium)) return 'current';
+    const earlier = [
+        ...(webLogMemberSigningPks(webTeamLogTrusted(_sodium) ? state.teamLog : null, state.userId) || []),
+        ...((await getUserSigningPks(state.userId)) || []),
+    ];
+    return earlier.some(pk => verifyObjectSignature(object, pk, _sodium)) ? 'earlier' : null;
+}
+
 async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     const backup = parseWebUnsentFile(text);
     const outbox = { ...state.outbox }, conflicts = { ...state.syncConflicts };
@@ -2801,7 +2816,7 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
         if (object?.object_type !== 'dek' || typeof object.payload !== 'string' || object.is_deleted) continue;
         if (kekOpensKey(object, state.kek, _sodium)) continue;
         const former = formerKeks.find(kek => kekOpensKey(object, kek, _sodium));
-        if (!former || !state.keypair?.signingPk || !verifyObjectSignature(object, state.keypair.signingPk, _sodium)) {
+        if (!former || !(await unsentSignedByAccount(object, _sodium))) {
             keysLeft.add(object.id);
             if (object.parent_ref) keyFolders.add(object.parent_ref);
             continue;
@@ -2816,7 +2831,7 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     }
     for (const raw of backup.objects) {
         const filed = unsentSignedFields(raw);
-        const object = filed && (keys[filed.id] || filed);
+        let object = filed && (keys[filed.id] || filed);
         const held = object && state.syncObjects?.[object.id];
         if (!object || !['node', 'entry', 'dek'].includes(object.object_type) || object.is_deleted ||
                 keysLeft.has(object.id) || keyFolders.has(object.id) ||
@@ -2824,10 +2839,17 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
                 (object.object_type === 'dek' && !webKekOpensKey(object, _sodium)) ||
                 typeof object.payload !== 'string' || outbox[object.id] || conflicts[object.id] ||
                 held?.payload_hash === filed.payload_hash || held?.payload_hash === object.payload_hash ||
-                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash ||
-                !state.keypair?.signingPk || !verifyObjectSignature(filed, state.keypair.signingPk, _sodium)) {
+                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash) {
             skipped++;
             continue;
+        }
+        const signer = await unsentSignedByAccount(filed, _sodium);
+        if (!signer) {
+            skipped++;
+            continue;
+        }
+        if (signer === 'earlier' && object === filed) {
+            object = unsentSignedFields(await buildSignedSyncObject(_sodium, filed, base64ToBytes(filed.payload)));
         }
         const base = held && !held.is_deleted ? { version: Number(held.version), payload_hash: held.payload_hash } : null;
         // Review 12 of d70aba5: base_* are not signed. A copy whose signed
