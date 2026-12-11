@@ -28,8 +28,9 @@ def schema_refused_text(exc: VaultSchemaRefused) -> str:
     if "older Sezam" in str(exc):
         text += (
             " The data you sent to the sync server is not affected. Follow 'Upgrading "
-            "Sezam' in docs/PRIRUCKA_POUZIVATELA.md: changes this vault never sent can "
-            "be sent only by the Sezam version that made it."
+            "Sezam' in docs/PRIRUCKA_POUZIVATELA.md: send the changes this vault never "
+            "sent with the Sezam version that made it, or copy them over later with "
+            "'sezam import --format older-sezam'."
         )
     return text
 

@@ -2388,11 +2388,28 @@ def _export_bitwarden(vault: Vault, dest: str) -> dict:
 @click.argument("source", type=click.Path(exists=True))
 @click.option(
     "--format", "fmt",
-    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext"]),
+    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext", "older-sezam"]),
     required=True,
 )
-def import_data(source: str, fmt: str):
-    """Import entries from CSV, KeePass, Bitwarden, 1Password, or plaintext."""
+@click.option(
+    "--everything", is_flag=True,
+    help="older-sezam: import every folder and entry, not only the changes it never sent.",
+)
+def import_data(source: str, fmt: str, everything: bool):
+    """Import entries from CSV, KeePass, Bitwarden, 1Password, plaintext, or
+    a vault / backup file an older Sezam made (older-sezam)."""
+    older = None
+    if fmt == "older-sezam":
+        from .vault.older_vault import OlderVaultError, read_older_vault
+
+        _check_rate_limit()
+        try:
+            older = read_older_vault(source, _get_password("Master password of the older vault: "))
+        except OlderVaultError as exc:
+            if "Wrong master password" in str(exc):
+                _record_failed_attempt()
+            raise click.ClickException(str(exc)) from exc
+        _clear_failed_attempts()
     vault = _open_vault()
     _unlock_vault(vault)
 
@@ -2417,6 +2434,13 @@ def import_data(source: str, fmt: str):
         count = _import_1password(vault, source)
     elif fmt == "plaintext":
         count = _import_plaintext(vault, source)
+    elif fmt == "older-sezam":
+        from .vault.older_vault import import_older_vault
+
+        report = import_older_vault(vault, older, everything=everything)
+        vault.lock()
+        _report_older_import(source, older.schema_version, report)
+        return
     else:
         click.echo(f"Unknown format: {fmt}", err=True)
         vault.lock()
@@ -2424,6 +2448,27 @@ def import_data(source: str, fmt: str):
 
     vault.lock()
     click.echo(f"Imported {count} entries.")
+
+
+def _report_older_import(source: str, schema_version: int, report: dict) -> None:
+    labels = {
+        "created_folders": "Folders created", "renamed_folders": "Folders renamed",
+        "created_entries": "Entries created", "updated_entries": "Entries updated",
+    }
+    click.echo(f"Read {source} (schema version {schema_version}).")
+    for key, label in labels.items():
+        if report[key]:
+            click.echo(f"{label}: {', '.join(report[key])}")
+    if not any(report[key] for key in labels):
+        click.echo("Nothing to import: today's vault already holds all of it.")
+    for line in report["not_applied"]:
+        click.echo(f"Not applied: {line}", err=True)
+    if report["unreadable"]:
+        click.echo(
+            f"NOT IMPORTED: {len(report['unreadable'])} item(s) under a team folder's key, which "
+            f"its password alone does not open: {', '.join(report['unreadable'])}.", err=True,
+        )
+    click.echo("The changes are sent on the next 'sezam push'.")
 
 
 def _import_1password(
