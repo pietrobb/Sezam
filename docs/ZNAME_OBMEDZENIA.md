@@ -82,6 +82,29 @@ Známe pády hĺbkového testu v tejto oblasti:
 | review 11, TeamLogMachine seed 777001 (a SyncMachine 515151) | To isté: „off“ sa neukotví na serveri, kým zariadenie neprevezme kľúče rotované inde. Lokálne „off“ platí hneď (R11-P0-5). Blob 515151 sa lokálne neprejaví ani na de4a889. |
 | review 12, SyncMachine seed 7070707: „po prevzatí kľúčov odoslanie skončí 403“ | Neprejavilo sa. Na d70aba5: seed 7070707 pri 300 príkladoch (CI stateful-deep) bez 403; cielené hľadanie 128 kombinácií (rotácia/zmena hesla × strata odpovede × obnova servera × člen v denníku) so sondou na každú odpoveď 401/403: žiadny 403 na POST po úspešnom prevzatí kľúčov. Jediný 403 pri odosielaní: server obnovený zo zálohy stratil zmenu hesla aj rotáciu → push dostane 403 `wrong_current_password` (správne, server má staré heslo) a následné `sezam abandon-pending-change` zlyhalo („missing this device's authenticated anchor“), zariadenie už nič neposlalo. Opravené v R12-N7d (fa54781, `test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_it`). |
 
+## Známe otvorené po R12 (review 13)
+
+Stop-pravidlo R12: rozhodujúci beh seedu 120504 a ručný beh 48687804982
+na `5daefb7` (stateful-deep, stateful-phone, mutants). Štyri protipríklady
+R12 neopravilo. Každý zlyhá rovnako už na `d70aba5` (review 12), R12 ich
+teda nespôsobilo. Replay: `tests/known_open_programs.json`, test
+`tests/test_r12_known_open.py` (strict xfail: keď oprava jeden z nich
+zazelená, test zčervená a program sa presunie do
+`tests/property_programs.json`).
+
+| Program | Kde | Čo sa stane |
+|---|---|---|
+| `SecondAdminMachine-r12-seed120504-x1` | seed 120504 (bisect: d70aba5 aj každý R12 commit) | B reseeduje prázdny server, narazí na konflikty a push zlyhá. A potom nevie dešifrovať položku: „DEK not found“, chýba DEK nástupcu. |
+| `SecondAdminMachine-r12-seed120504-x2` | seed 120504 (bisect ako x1) | Sync sa neustáli v 6 kolách. B drží 1 neodoslanú zmenu a 1 zadržanú, lebo nesie kľúč, ktorý team log vyradil (`held_for_retired_key`). A je čistý. |
+| `SecondAdminMachine-r12-run48687804982-sa` | ručný beh 48687804982, stateful-deep | m6 má obálku aktuálneho kľúča priečinka, ku ktorému mu log nedáva prístup. |
+| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Sync m6 skončí „Atomic re-key batch conflict“ (re-key ostane čakať, `sezam abandon-rekey`). |
+
+Ručný beh 48687804982 na `5daefb7`: stateful-deep 2 zlyhania (riadky sa
+a tl), 321 prešlo; stateful-phone zelený; mutants 120 zo 121. SA73 prežil:
+od R12-TL2 (`1f368f8`) rejoin člena m7 prevezme stav servera a m7 už nedrží
+obálky m6, cez ktoré ho test zabíjal. Druhý test v
+`tests/test_r12_former_admin_queues_no_revocation.py` ich vráti a SA73 zabije.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

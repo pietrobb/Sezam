@@ -1,0 +1,43 @@
+"""R12 known open (stop rule, #553): counterexamples R12 did not fix, each
+present already on d70aba5 (review 12), so R12 did not cause them.
+docs/ZNAME_OBMEDZENIA.md lists them for review 13.
+
+Seed 120504, the deciding run (bisect for capability finding 1063: the same
+failure on d70aba5 and on every R12 commit):
+  x1  B reseeds an empty server, meets conflicts and its push fails; A then
+      cannot decrypt an item ("DEK not found", the successor's DEK is missing).
+  x2  sync does not settle in 6 rounds; B keeps one unpushed change and one
+      held because it carries a key the team log retired (held_for_retired_key).
+
+Manual stateful-deep run 48687804982 on 5daefb7 (the same failure replayed
+on d70aba5):
+  sa  m6 holds an envelope of a folder's current key the log gives it no
+      access to (SecondAdminMachine).
+  tl  m6's sync raises 'Atomic re-key batch conflict' (TeamLogMachine).
+
+The programs live in known_open_programs.json, not property_programs.json,
+whose programs must pass. Strict xfail: once a fix makes one pass, this
+fails, and the program moves to property_programs.json.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from tests import property_seeds
+from tests.test_sync_state_machine import SecondAdminMachine, TeamLogMachine, loopback_server  # noqa: F401  (fixture)
+
+PROGRAMS = json.loads(Path(__file__).with_name("known_open_programs.json").read_text(encoding="utf-8"))
+MACHINES = {m.__name__: m for m in (SecondAdminMachine, TeamLogMachine)}
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="R12 known open, present on d70aba5; docs/ZNAME_OBMEDZENIA.md")
+@pytest.mark.parametrize("name", sorted(PROGRAMS))
+def test_r12_known_open(loopback_server, name):  # noqa: F811
+    machine = MACHINES[PROGRAMS[name]["target"]]
+    machine.server = loopback_server
+    property_seeds.replay_program(machine, dict(PROGRAMS[name], name=name))
