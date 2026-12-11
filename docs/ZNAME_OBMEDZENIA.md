@@ -94,10 +94,19 @@ zazelená, test zčervená a program sa presunie do
 
 | Program | Kde | Čo sa stane |
 |---|---|---|
-| `SecondAdminMachine-r12-seed120504-x1` | seed 120504 (bisect: d70aba5 aj každý R12 commit) | B reseeduje prázdny server, narazí na konflikty a push zlyhá. A potom nevie dešifrovať položku: „DEK not found“, chýba DEK nástupcu. |
 | `SecondAdminMachine-r12-seed120504-x2` | seed 120504 (bisect ako x1) | Sync sa neustáli v 6 kolách. B drží 1 neodoslanú zmenu a 1 zadržanú, lebo nesie kľúč, ktorý team log vyradil (`held_for_retired_key`). A je čistý. |
 | `SecondAdminMachine-r12-run48687804982-sa` | ručný beh 48687804982, stateful-deep | m6 má obálku aktuálneho kľúča priečinka, ku ktorému mu log nedáva prístup. |
 | `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Sync m6 skončí „Atomic re-key batch conflict“ (re-key ostane čakať, `sezam abandon-rekey`). |
+
+Opravené v R13: `x1` (seed 120504, reseed → „DEK not found“). Príčiny boli
+dve: (a) obálku na kľúč priečinka, ktorý vyrobil iný účet a ktorý reseed
+neposiela, prázdny server odmietol („envelope references unknown DEK“) a
+konflikt zastavil reseed pred záverečným pullom a handover re-key; teraz
+obálka ostane vo fronte. (b) Kópiu, ktorú záverečný pull rejoinu zadržal,
+neskorší pull nechal ako equivocation a člen ju znova zapečatil na nový
+kľúč; teraz vyhrá kópia servera ako pri rejoine. Replay:
+`tests/property_programs.json` `SecondAdminMachine-r13-x1-reseed`. Zvyšné
+tri programy rovnaká oprava nezazelenala.
 
 Ručný beh 48687804982 na `5daefb7`: stateful-deep 2 zlyhania (riadky sa
 a tl), 321 prešlo; stateful-phone zelený; mutants 120 zo 121. SA73 prežil:

@@ -142,6 +142,15 @@ class ApplyMixin:
                 "pulled": {"version": version, "hash": payload_hash or ""},
             }],
         )[0]
+        rejoin_held = self._db.get_meta_json(pending_states.REJOIN_HELD_META) or []
+        if obj_id in rejoin_held:
+            self._db.set_meta_json(pending_states.REJOIN_HELD_META, [i for i in rejoin_held if i != obj_id])
+            if decision == "equivocation" and not existing["queued"]:
+                # R13 x1 (reseed._note_copies_held_back_at_rejoin): the rejoin's
+                # server state wins for what its closing pull held back.
+                logger.warning("Rejoin: the server's copy of %s %s replaces the one held (version %d)",
+                               kind, obj_id, version)
+                return False
         if decision == "equivocation":
             logger.warning(
                 "EQUIVOCATION DETECTED on %s %s at version %d: local hash %s != server hash %s",

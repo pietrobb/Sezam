@@ -506,6 +506,9 @@ KEY_CHANGE_HELD_META = "held_for_key_change"
 # #513 capability run 792: {id: object} a pull held back, signed by a key the
 # team log retired (a device of that account behind its own key change).
 RETIRED_KEY_HELD_META = "held_for_retired_key"
+# R13 x1: ids a rejoin's closing pull held back at the version this device
+# holds unchanged; another copy of that version pulled later wins (rule (b)).
+REJOIN_HELD_META = "held_back_at_rejoin"
 
 
 def discard_work_in_unopened_folders(db) -> int:

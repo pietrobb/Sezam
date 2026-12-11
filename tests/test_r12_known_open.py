@@ -4,8 +4,7 @@ docs/ZNAME_OBMEDZENIA.md lists them for review 13.
 
 Seed 120504, the deciding run (bisect for capability finding 1063: the same
 failure on d70aba5 and on every R12 commit):
-  x1  B reseeds an empty server, meets conflicts and its push fails; A then
-      cannot decrypt an item ("DEK not found", the successor's DEK is missing).
+  x1  fixed in R13; property_programs.json SecondAdminMachine-r13-x1-reseed.
   x2  sync does not settle in 6 rounds; B keeps one unpushed change and one
       held because it carries a key the team log retired (held_for_retired_key).
 
