@@ -346,8 +346,42 @@ class WritersMixin:
             "refused": sorted(ignored),
             "personal_dek_signers": dek_signers,
             "personal_trees": personal,
+            "levels_below": self._levels_below_moved_folders(judged, previous),
         }
         return context
+
+    def _levels_below_moved_folders(self, judged: list[dict], previous: list[dict]) -> dict[str, int]:
+        """Review 13 (06c2adf) recommendation 7: the levels of folders and
+        items this device holds below each folder the batch moves. The core
+        judged the moved folder alone; with a subtree below it the move landed
+        here past the depth limit, while every device that pulls from 0 shows
+        that subtree cut off at the limit."""
+        from .crud import MAX_FOLDERS_ABOVE
+
+        moved_from = {p["id"]: p["parent_ref"] for p in previous if p["object_type"] == "node"}
+        levels: dict[str, int] = {}
+        for obj in judged:
+            node_id = obj["id"]
+            if (
+                obj.get("object_type") != "node" or obj.get("is_deleted") or node_id not in moved_from
+                or (obj.get("parent_ref") or None) == (moved_from[node_id] or None)
+            ):
+                continue
+            depth, layer, seen = 0, [node_id], {node_id}
+            while layer and depth < MAX_FOLDERS_ABOVE:
+                marks = ",".join("?" * len(layer))
+                below = [row["id"] for row in self._db.fetchall(
+                    f"SELECT id FROM nodes WHERE is_deleted = 0 AND parent_id IN ({marks})", tuple(layer))]
+                if not below and not self._db.fetchone(
+                    f"SELECT 1 FROM entries WHERE is_deleted = 0 AND node_id IN ({marks}) LIMIT 1", tuple(layer)
+                ):
+                    break
+                depth += 1
+                layer = [i for i in below if i not in seen]
+                seen.update(layer)
+            if depth:
+                levels[node_id] = depth
+        return levels
 
     def _audit_applied_writes(self) -> int:
         """Remove what an older client applied before this check (capability

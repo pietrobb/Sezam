@@ -129,6 +129,14 @@ pub struct Context {
     /// with the batch. Web and phone send none and hold nothing.
     #[serde(default)]
     pub vouched: Option<BTreeSet<String>>,
+    /// Review 13 (06c2adf) recommendation 7 (the desktop): the levels of
+    /// folders and items this device holds below a folder the batch moves.
+    /// The move is refused when its deepest one would end beyond the limit;
+    /// judged alone the moved folder passed and the device kept a subtree
+    /// deeper than every other device shows. Web and phone send their whole
+    /// state, where each of those is judged itself.
+    #[serde(default)]
+    pub levels_below: HashMap<String, usize>,
 }
 
 /// Objects by id in their first order, the last copy of an id winning;
@@ -172,19 +180,19 @@ impl<'a> Snapshot<'a> {
         }
     }
 
-    /// R11-P1-1: the folders above `rec` end within MAX_DEPTH (no cycle).
-    /// Then every walk up from it reaches the top, and judging a folder's
-    /// parent first decides the tree from the top down, whatever the order
-    /// the server or the database gave.
-    fn ends_within_limit(&self, rec: &Obj) -> bool {
+    /// How many folders are above `rec`; None: MAX_DEPTH or more, or a cycle.
+    /// R11-P1-1: only within MAX_DEPTH does every walk up from it reach the
+    /// top, and judging a folder's parent first decides the tree from the top
+    /// down, whatever the order the server or the database gave.
+    fn folders_above(&self, rec: &Obj) -> Option<usize> {
         let mut current = rec.parent();
-        for _ in 0..MAX_DEPTH {
+        for above in 0..MAX_DEPTH {
             let Some(parent) = current.and_then(|id| self.node(id)) else {
-                return true;
+                return Some(above);
             };
             current = parent.parent();
         }
-        false
+        None
     }
 
     /// The team folder at or above node `node_id`, or None.
@@ -231,6 +239,7 @@ struct Ctx<'a> {
     admins: BTreeSet<Signer>,
     personal_dek_signers: HashMap<&'a str, Signer>,
     refused: &'a BTreeSet<String>,
+    levels_below: &'a HashMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -439,7 +448,12 @@ impl<'a> Ctx<'a> {
         // R11-P1-1: the walks up stop at MAX_DEPTH; past it a folder went
         // unjudged and the write passed. A deeper tree or a cycle is refused
         // (by the log first, when the log refuses it).
-        let too_deep = !self.snap.ends_within_limit(rec);
+        // Review 13 recommendation 7: with what this device holds below it.
+        let below = self.levels_below.get(&rec.id).copied().unwrap_or(0);
+        let too_deep = self
+            .snap
+            .folders_above(rec)
+            .is_none_or(|above| rec.object_type == "node" && above + below >= MAX_DEPTH);
         let parent = rec.parent().and_then(|p| self.snap.node(p));
         let decided = self.team.and_then(|t| self.team_refusal(t, rec));
         let author = &rec.signer;
@@ -631,6 +645,7 @@ pub fn unauthorized_writes(
         admins,
         personal_dek_signers,
         refused: &context.refused,
+        levels_below: &context.levels_below,
     };
     let mut judged = Judged {
         personal_trees: context
