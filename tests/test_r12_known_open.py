@@ -12,7 +12,10 @@ Manual stateful-deep run 48687804982 on 5daefb7 (the same failure replayed
 on d70aba5):
   sa  m6 holds an envelope of a folder's current key the log gives it no
       access to (SecondAdminMachine).
-  tl  m6's sync raises 'Atomic re-key batch conflict' (TeamLogMachine).
+  tl  m6's sync raised 'Atomic re-key batch conflict' (TeamLogMachine);
+      fixed in R13 (test_r13_tl_reseal_new_version.py). It now fails later:
+      the admin's page cannot open folders below a folder deleted elsewhere,
+      whose server copies are deleted under a key the hand-over retired.
 
 The programs live in known_open_programs.json, not property_programs.json,
 whose programs must pass. Strict xfail: once a fix makes one pass, this

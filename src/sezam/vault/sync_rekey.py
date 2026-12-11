@@ -854,19 +854,29 @@ class RekeyMixin:
             "EXISTS (SELECT 1 FROM nodes p JOIN object_sent_version s ON s.object_id = p.id "
             "AND s.version = p.version WHERE p.id = {parent} AND p.is_deleted = 1) AS folder_deleted_here"
         )
+        def new_version(row) -> int:
+            # Review 13 (06c2adf), the 'tl' program: a write queued at the
+            # version the server holds (a re-key queued a folder whose key
+            # changed while its name stayed sealed with its parent's) got a
+            # new seal at that same version: refused on every push ('Atomic
+            # re-key batch conflict'). A new seal goes above the server copy.
+            ahead = row["queued"] and row["version"] > (row["base_version"] or 0)
+            return row["version"] + (0 if ahead else 1)
+
         resealed: list[str] = []
         self._db.begin()
         try:
             # One read of the log for every key this unlocks (review 8bc70f7 M8).
             with log_read_once(self._db):
                 nodes = self._db.fetchall(
-                    f"SELECT id, parent_id, encrypted_meta, version, {outbox.queued('nodes')} AS queued, "
+                    f"SELECT id, parent_id, encrypted_meta, version, base_version, "
+                    f"{outbox.queued('nodes')} AS queued, "
                     "EXISTS (SELECT 1 FROM nodes p WHERE p.id = nodes.parent_id AND p.is_deleted = 1) "
                     "AS folder_deleted, " + deleted_here.format(parent="nodes.parent_id") + ", "
                     + mine.format(t="nodes") + " FROM nodes WHERE is_deleted = 0"
                 )
                 entries = self._db.fetchall(
-                    "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version, "
+                    "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version, base_version, "
                     f"{outbox.queued('entries')} AS queued, "
                     "EXISTS (SELECT 1 FROM nodes p WHERE p.id = entries.node_id AND p.is_deleted = 1) "
                     "AS folder_deleted, " + deleted_here.format(parent="entries.node_id") + ", "
@@ -885,7 +895,7 @@ class RekeyMixin:
                     if found is None:
                         continue
                     old_id, new_id, new = found
-                    version = row["version"] + (0 if row["queued"] else 1)
+                    version = new_version(row)
                     trash = trashed(row)
                     outbox.queue_write(self._db, row["id"])
                     self._db.execute(
@@ -901,7 +911,7 @@ class RekeyMixin:
                     if found is None:
                         continue
                     old_id, new_id, new = found
-                    version = row["version"] + (0 if row["queued"] else 1)
+                    version = new_version(row)
                     trash = trashed(row)
                     outbox.queue_write(self._db, row["id"])
                     self._db.execute(

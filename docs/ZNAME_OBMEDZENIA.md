@@ -102,7 +102,7 @@ zazelená, test zčervená a program sa presunie do
 |---|---|---|
 | `SecondAdminMachine-r12-seed120504-x2` | seed 120504 (bisect ako x1) | Sync sa neustáli v 6 kolách. B drží 1 neodoslanú zmenu a 1 zadržanú, lebo nesie kľúč, ktorý team log vyradil (`held_for_retired_key`). A je čistý. |
 | `SecondAdminMachine-r12-run48687804982-sa` | ručný beh 48687804982, stateful-deep | m6 má obálku aktuálneho kľúča priečinka, ku ktorému mu log nedáva prístup. |
-| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Sync m6 skončí „Atomic re-key batch conflict“ (re-key ostane čakať, `sezam abandon-rekey`). |
+| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Konflikt re-key opravený v R13 (nižšie). Program ďalej zlyhá neskôr: webová stránka admina ukáže ako nečitateľné priečinky pod priečinkom zmazaným inde; ich kópie na serveri sú zmazané a zapečatené kľúčom, ktorý log po handover re-key vyradil. |
 
 Opravené v R13: `x1` (seed 120504, reseed → „DEK not found“). Príčiny boli
 dve: (a) obálku na kľúč priečinka, ktorý vyrobil iný účet a ktorý reseed
@@ -113,6 +113,15 @@ neskorší pull nechal ako equivocation a člen ju znova zapečatil na nový
 kľúč; teraz vyhrá kópia servera ako pri rejoine. Replay:
 `tests/property_programs.json` `SecondAdminMachine-r13-x1-reseed`. Zvyšné
 tri programy rovnaká oprava nezazelenala.
+
+Opravené v R13: `tl` „Atomic re-key batch conflict“ (bez `sezam
+abandon-rekey`). Handover re-key zaradil do fronty priečinok, ktorému sa
+zmenil vlastný kľúč, ale meno ostalo zapečatené kľúčom rodiča (rodič zmazaný
+inde), vo verzii, ktorú má server. Pred pushom dostal kľúč rodiča v logu
+nástupcu a meno sa zapečatilo znova v tej istej verzii; server dávku
+odmietal pri každom pushi. Nová pečať teraz ide nad verziu servera
+(`sync_rekey._reseal_under_successors`). Test:
+`tests/test_r13_tl_reseal_new_version.py`.
 
 Ručný beh 48687804982 na `5daefb7`: stateful-deep 2 zlyhania (riadky sa
 a tl), 321 prešlo; stateful-phone zelený; mutants 120 zo 121. SA73 prežil:
