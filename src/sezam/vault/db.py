@@ -28,6 +28,66 @@ class VaultSchemaRefused(RuntimeError):
     (R11 part 3: one schema, nothing upgrades)."""
 
 
+class VaultUnfinished(VaultSchemaRefused):
+    """'sezam init' stopped before the vault was finished (review 13 of
+    06c2adf, recommendation 3): before, it was refused as an older Sezam's
+    and init answered "Vault already exists"."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This vault was never finished: creating it was interrupted. It holds no "
+            "data; create the vault again ('sezam init' or the setup wizard), which "
+            "sets this file aside."
+        )
+
+
+def _unfinished(conn: sqlite3.Connection) -> bool:
+    """Vault.create writes root_node_id last; without it and with no entry and
+    no folder but the root, creating the vault stopped half way."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "vault_meta" in tables and conn.execute(
+        "SELECT 1 FROM vault_meta WHERE key = 'root_node_id'"
+    ).fetchone():
+        return False
+    if "entries" in tables and conn.execute("SELECT 1 FROM entries LIMIT 1").fetchone():
+        return False
+    return "nodes" not in tables or conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] <= 1
+
+
+def unfinished_vault(path: str | Path) -> bool:
+    """True for a sezam.db an interrupted vault creation left behind."""
+    path = Path(path)
+    if not path.exists():
+        return False
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return False
+    try:
+        return _unfinished(conn)
+    except sqlite3.DatabaseError:
+        return False  # not a vault this decides on; nothing is set aside
+    finally:
+        conn.close()
+
+
+def set_aside_unfinished(path: str | Path) -> Optional[Path]:
+    """Rename an unfinished sezam.db (and its -wal/-shm) aside, never delete
+    it; the name it got, or None when there was none."""
+    path = Path(path)
+    if not unfinished_vault(path):
+        return None
+    import time
+
+    aside = path.with_name(f"{path.name}.unfinished-{time.strftime('%Y%m%dT%H%M%S')}")
+    for suffix in ("-wal", "-shm"):
+        part = Path(f"{path}{suffix}")
+        if part.exists():
+            part.replace(Path(f"{aside}{suffix}"))
+    path.replace(aside)
+    return aside
+
+
 class VaultChangedElsewhere(RuntimeError):
     """Another process changed the vault's keys or account after this one opened it."""
 
@@ -200,6 +260,8 @@ class VaultDB:
             ).fetchone()
         except sqlite3.OperationalError:
             return
+        if row is None and _unfinished(self._conn):
+            raise VaultUnfinished()
         check_vault_schema(row[0] if row else None)
 
     def close(self) -> None:

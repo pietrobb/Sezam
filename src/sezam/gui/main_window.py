@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 from ..vault.crud import Vault
 from .ai_switch import AIAccessSwitch
 from .unlock_dialog import UnlockDialog
+from ..vault.db import unfinished_vault
 from .wizard_dialog import WizardDialog
 from .background import busy as background_busy
 from .background import run_in_background
@@ -302,7 +303,8 @@ class MainWindow(QMainWindow):
 
     def check_or_create_vault(self):
         db_path = self._vault_path / "sezam.db"
-        if not db_path.exists():
+        # An interrupted creation's file: the wizard's Vault.create sets it aside.
+        if not db_path.exists() or unfinished_vault(db_path):
             wizard = WizardDialog(self._vault_path, self)
             accepted = wizard.exec()
             vault = wizard.vault

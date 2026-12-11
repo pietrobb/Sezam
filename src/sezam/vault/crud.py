@@ -30,7 +30,13 @@ from ..models import (
 )
 from . import oplock, outbox, pending_states, sync_core
 from .audit import AuditLog
-from .db import IdentityChangedElsewhere, VaultDB
+from .db import (
+    IdentityChangedElsewhere,
+    VaultDB,
+    VaultUnfinished,
+    set_aside_unfinished,
+    unfinished_vault,
+)
 from .dek import DEKManager
 from .key_rotation import (
     ORG_RECOVERY_VERSIONS,
@@ -656,6 +662,7 @@ class Vault:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
         vault = cls(path)
+        set_aside_unfinished(vault._db.path)
         vault._db.open()
         vault._db.create_schema()
 
@@ -719,12 +726,13 @@ class Vault:
             "VALUES (?, NULL, ?, ?, 1, 0)",
             (root_node_id, encrypted_meta, root_dek_id),
         )
-        vault._db.set_meta("root_node_id", root_node_id)
         # Nothing an older client applied: no check of the local tables.
         vault._db.set_meta(WRITES_AUDITED_META, "1")
         from .ai_access import seal_new_vault
 
         seal_new_vault(vault._db, kek)
+        # Last: a vault without it is an unfinished one (db.unfinished_vault).
+        vault._db.set_meta("root_node_id", root_node_id)
         vault._db.conn.commit()
 
         # Same state as after unlock(): actions in this session are audited.
@@ -748,6 +756,8 @@ class Vault:
         """
         if not self._db.exists():
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
+        if unfinished_vault(self._db.path):
+            raise VaultUnfinished()
 
         self._db.open()
 
@@ -774,6 +784,8 @@ class Vault:
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
         if len(kek) != 32:
             raise ValueError("Wrong master password")
+        if unfinished_vault(self._db.path):
+            raise VaultUnfinished()
         self._db.open()
         self._unlock_kek(bytearray(kek), settle=settle)
 

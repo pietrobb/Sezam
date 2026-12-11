@@ -29,7 +29,7 @@ from .securefile import csv_escape, private_output
 from .usernames import normalize_username
 from .vault import ai_access, oplock
 from .vault.crud import Vault, require_usable_password
-from .vault.db import VaultSchemaRefused
+from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
 
 logger = logging.getLogger(__name__)
 
@@ -727,6 +727,14 @@ def _org_recovery_after_connect(vault: Vault, password: str) -> None:
         click.echo(message, err=message.startswith("Warning"))
 
 
+def _set_aside_unfinished(vault_path: Path) -> None:
+    aside = set_aside_unfinished(vault_path / "sezam.db")
+    if aside is not None:
+        click.echo(
+            f"An interrupted vault creation left an unfinished vault; it was set aside as {aside}."
+        )
+
+
 @main.command()
 @click.option("--path", type=click.Path(), help="Vault path (default: ~/.sezam)")
 @click.option("--server", "-s", help="Server URL (e.g. https://sezam.example.com)")
@@ -734,9 +742,10 @@ def init(path: Optional[str], server: Optional[str]):
     """Create a new vault (first run wizard)."""
     vault_path = Path(path) if path else _get_vault_path()
 
-    if (vault_path / "sezam.db").exists():
+    if (vault_path / "sezam.db").exists() and not unfinished_vault(vault_path / "sezam.db"):
         click.echo(f"Vault already exists at {vault_path}")
         sys.exit(1)
+    _set_aside_unfinished(vault_path)
 
     # If server is provided, ask for username first
     username = None
@@ -1409,9 +1418,10 @@ def import_key(source: str, path: Optional[str]):
     """
     vault_path = Path(path) if path else _get_vault_path()
 
-    if (vault_path / "sezam.db").exists():
+    if (vault_path / "sezam.db").exists() and not unfinished_vault(vault_path / "sezam.db"):
         click.echo(f"Vault already exists at {vault_path}. Cannot import into existing vault.", err=True)
         sys.exit(1)
+    _set_aside_unfinished(vault_path)
 
     click.echo("Import .sezam-key backup file.")
     click.echo("Enter the master password that was used when the key was exported.")
@@ -1502,13 +1512,14 @@ def import_key(source: str, path: Optional[str]):
         "VALUES (?, NULL, ?, ?, 1, 0)",
         (root_node_id, encrypted_meta, root_dek_id),
     )
-    vault._db.set_meta("root_node_id", root_node_id)
     from .vault.sync_writers import WRITES_AUDITED_META
 
     vault._db.set_meta(WRITES_AUDITED_META, "1")
     from .vault.ai_access import seal_new_vault
 
     seal_new_vault(vault._db, new_kek)
+    # Last, as in Vault.create: without it the vault is an unfinished one.
+    vault._db.set_meta("root_node_id", root_node_id)
     vault._db.conn.commit()
 
     vault.lock()
