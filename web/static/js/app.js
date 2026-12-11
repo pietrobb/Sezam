@@ -2917,8 +2917,8 @@ async function handleImportUnsentFile(event) {
  * controls the server can show an older state to undo a change made since
  * (a removed member, a new key); the account password confirms it.
  */
-async function confirmWebServerTakeover(detail) {
-    if (!window.confirm(t('sync.rollback_confirm', { detail }))) return false;
+async function confirmWebServerTakeover(detail, messageKey = 'sync.rollback_confirm') {
+    if (!window.confirm(t(messageKey, { detail }))) return false;
     const password = await askWebPassword(t('sync.rollback_password'));
     if (password === null) return false;
     if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);
@@ -3564,12 +3564,13 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // later sign-in in this browser failed here, with no way out. As
         // with 'sezam pull --full-resync', the user may accept the server's
         // state as it is now; the full pull below is verified as usual.
-        if (!/^(ROLLBACK DETECTED|STATE MISMATCH)/.test(err.message || '')) throw err;
+        if (!/^(ROLLBACK DETECTED|STATE MISMATCH|OLDER CHECKPOINT)/.test(err.message || '')) throw err;
+        const older = err.message.startsWith('OLDER CHECKPOINT');
         // R12 (review 12 of d70aba5): max_commit_seq is unsigned. One reply
         // with a low one passed the gate (its head was right) and asked here
         // at once; as at the gate, only a second reply showing it asks.
-        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);
-        if (!(await confirmWebServerTakeover(err.message))) {
+        if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);
+        if (!(await confirmWebServerTakeover(err.message, older ? 'sync.older_checkpoint_confirm' : 'sync.rollback_confirm'))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
         setAsideWebCopiesForServerState();
@@ -8245,7 +8246,9 @@ function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     const { responseSeq, stateHash, liveStateHash } = pulled;
     if (checkpoint.state_v !== 3) {
         // R11 part 3: no formula from before R17-N1.
-        throw new Error('This browser\'s sync checkpoint is from an older Sezam. Clear the site data and sign in again.');
+        // Review 13 (06c2adf): the advice was to clear the site data, which
+        // drops the queue of unsent changes; the pull offers the takeover.
+        throw new Error('OLDER CHECKPOINT: this browser\'s sync checkpoint is from an older Sezam');
     }
     const verdict = globalThis.SezamSyncCore.call('check_state', {
         stored: {
