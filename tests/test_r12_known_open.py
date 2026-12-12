@@ -22,9 +22,12 @@ fails the same way on 06c2adf, review 13, so R13 did not cause them):
   sa2   m6 lost a shared folder after two reseeds (SecondAdminMachine); fixed
         (capability run 1106), property_programs.json
         SecondAdminMachine-r13-sa2-reseed-subfolder-key.
-  tl-a  after a server restore from before A's identity rotation, A's push
-        gets 403 key_rotation_required (TeamLogMachine).
-  tl-b, tl-c  the same start; A's pull / push raises AccountLostOnServer.
+  tl-a  fixed (capability finding 1116): B's full resync with a key change
+        pending pruned the folder key it made at the hand-over, which the
+        server lost and the log names; property_programs.json
+        TeamLogMachine-r13-tl-a-resync-keeps-log-named-key-during-key-change.
+  tl-b, tl-c  fixed (capability finding 1114), property_programs.json
+        TeamLogMachine-r13-tl-b/tl-c-restore-rotation-rekey-lock.
 
 Manual stateful-deep run 48915015061 on e4c47a2 (R13's second final check;
 each fails the same way on 06c2adf):
@@ -36,6 +39,24 @@ each fails the same way on 06c2adf):
         with the admin's real key; B's honest handover to m6 on the same log
         tip signs the same bytes (a record is deterministic), so the oracle
         counts an honest record as forged. The server refused the forgery.
+
+Manual stateful-deep run 48930588678 on f4b58dd (R13's third final check;
+each fails the same way on 06c2adf and on e4c47a2):
+  sa4   C connected while the server had lost the team log; after a reseed,
+        C's full resync leaves it a second top-level folder 'Root' (its own
+        root from before it connected) no device wrote (SecondAdminMachine).
+  tl5   restoring the page's set-aside changes failed with '[object Object]'
+        (TeamLogMachine); fixed: the page keeps an edit the server refused
+        in an atomic batch (409) queued as a conflict. property_programs.json
+        TeamLogMachine-r13-tl5-restored-set-aside-atomic-conflict.
+
+Local default run with the phone on f4b58dd (fails the same way with the
+phone off, on 06c2adf and on e4c47a2):
+  ph5   A deletes and restores a folder and rotates its identity; B and C
+        take the account keys over; after the settle A lacks an entry B and
+        C hold ('sync did not settle') (TeamLogMachine). Not a lost folder
+        key (finding 1116 probe: no device dropped a key; A holds E5
+        deleted at version 4, B and C live at version 3).
 
 The programs live in known_open_programs.json, not property_programs.json,
 whose programs must pass. Strict xfail: once a fix makes one pass, this

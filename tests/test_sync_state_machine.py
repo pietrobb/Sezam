@@ -1233,7 +1233,8 @@ class SyncMachine(RuleBasedStateMachine):
         # lines the full resync printed (TeamLogMachine shares them again).
         self.listed_lost_grants = getattr(self, "listed_lost_grants", {})
         for grant in (result or {}).get("lost_grants") or []:
-            self.listed_lost_grants[(device, grant["folder"], grant["user_id"])] = grant["access_level"]
+            self.listed_lost_grants[(device, grant["folder"], grant["user_id"])] = (
+                grant["access_level"], getattr(self, "reseeding", False))
         self._exported_by_full_resync(device)
         self.resync_due.discard(device)
         self.takeover_unpulled.discard(device)
@@ -2247,7 +2248,7 @@ class SyncMachine(RuleBasedStateMachine):
         self.traced |= lost
         self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost)})")
 
-    def _exported_by_full_resync(self, device: str) -> None:
+    def _exported_by_full_resync(self, device: str) -> set[int]:
         """RC1 #528 rule (b): a full resync takes the server's state; what only
         this device had went to the export file, not to the server."""
         exported = self._only_the_page_had(set(), device, resynced=True)
@@ -2257,6 +2258,24 @@ class SyncMachine(RuleBasedStateMachine):
         self.traced |= exported
         self.knowledge[device] -= exported
         self.unsent -= exported
+        return exported
+
+    def _phone_exports(self) -> dict[Path, set[str]]:
+        """The phone's unsent-changes export files and the objects each holds."""
+        return {path: {obj["id"] for obj in json.loads(path.read_text(encoding="utf-8"))["objects"]}
+                for path in (self.tmp / "phone").rglob("sezam_unsent_*.json")}
+
+    def _check_phone_export(self, before: dict, exported: set[int]) -> None:
+        """Stateful-phone run 48930588678 (f4b58dd): what only the phone had
+        is in the file its full resync wrote, not just counted as exported.
+        A copy it sent before the account's identity rotation (taken over
+        here) was left out, and the reseeded server never had it."""
+        written = set().union(*(objs for path, objs in self._phone_exports().items() if path not in before))
+        own = {self.events[e].obj for e in exported
+               if self.events[e].device == PHONE_DEVICE and self.events[e].state[0]}
+        assert own <= written, (
+            f"P: the full resync's export lacks {sorted(own - written)}, which only the phone held\n"
+            + self._trace())
 
     def _only_the_page_had(self, unsent: set, device: str = WEB, resynced: bool = False) -> set[int]:
         """What the page (or ``device``) knew that neither the server nor a device holds.
@@ -2658,7 +2677,11 @@ class SyncMachine(RuleBasedStateMachine):
             f"P: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace())
         self.phone_signed_in_once = True
         self.phone_password = password
-        self._phone_pulled(result, pulled=True)
+        # Stateful-phone run 48930588678 (f4b58dd): only the first connect
+        # pulls before it answers; an unlock starts a sync in the background
+        # whose errors it drops (a pull that stopped at a reseeded server's
+        # rollback). What the phone holds then is not the server's.
+        self._phone_pulled(result, pulled=first)
 
     def _phone_ready(self) -> None:
         if not (self.phone_view.get("unlocked") and self.phone_view.get("session")):
@@ -2718,10 +2741,11 @@ class SyncMachine(RuleBasedStateMachine):
             if "FullResyncRequiredException" in result["error"]:
                 # The app's dialog: export, full resync to the server's state.
                 coverage_event("the phone asks for a full resync")
+                files = self._phone_exports()
                 resynced = self._phone_do("full_resync", "full resync")
                 if resynced["error"] is None:
                     self._phone_pulled(resynced, pulled=True)
-                    self._exported_by_full_resync(PHONE_DEVICE)
+                    self._check_phone_export(files, self._exported_by_full_resync(PHONE_DEVICE))
                     return
             # Refused (keys changed elsewhere, the session ended): the user
             # signs in again, as the app's lock screen asks.
@@ -4161,6 +4185,15 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{self.members[user_id].name}: waits for the founder's key in the log")
                 self.waiting.add(user_id)
                 return
+        member = self.members[user_id]
+        if (member.vault is not None and self._member_status(user_id) == "active"
+                and (pending_store.reseed_state(member.vault.db) or "").startswith("rejoin ")):
+            # The way out its pending state names: the rejoin is run again.
+            rejoined = self._rejoin(user_id)
+            if rejoined is None:
+                return
+            coverage_event("member resumes a rejoin")
+            self.log.append(f"{member.name}: server rejoin resumed -> {rejoined['pushed']} pushed")
         try:
             # #513 capability run 792: what a key the log retired signed (an
             # admin device behind its sibling's rotation) is held back; the
@@ -4795,15 +4828,27 @@ class TeamLogMachine(SyncMachine):
         keys to the members its log named, and A's full resync took the
         server's state. The oracle's own step 4 knew only the envelopes the
         server lost, not the new keys, and the list left out a folder below a
-        listed one although it had a key of its own: m6 lost it."""
+        listed one although it had a key of its own: m6 lost it.
+
+        PR #36 python on f4b58dd (test_r12_restore_loses_a_grant_shared_again,
+        capability run 871): only what the loss explains is shared again. A
+        lost database (reseed) took every envelope, so all a full resync during
+        the reseed lists; otherwise only a folder whose envelope on its current
+        key the restore took. An envelope lost any other way stays missing for
+        the oracle to report."""
         listed = getattr(self, "listed_lost_grants", {})
         if getattr(self, "reseeding", False):
             listed = {}  # after the members' rejoins: the reseed's last step runs them
         else:
             self.listed_lost_grants = {}
+        lost = getattr(self, "envelopes_lost_by_restore", set())
         active = set(self._active_members())
-        for (device, folder, user_id), level in sorted(listed.items()):
-            if device in self.devices and user_id in active and user_id not in self.revoked:
+        for (device, folder, user_id), (level, in_reseed) in sorted(listed.items()):
+            if device not in self.devices or user_id not in active or user_id in self.revoked:
+                continue
+            row = self.devices[device].vault.db.fetchone(
+                "SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
+            if in_reseed or (row is not None and (user_id, row["dek_id"]) in lost):
                 coverage_event("the admin shares again what the full resync listed")
                 self._grant(device, user_id, folder, level)
 
@@ -4815,10 +4860,24 @@ class TeamLogMachine(SyncMachine):
         the key the put-back log retired until B sends its rotation again.
         The rejoin's closing pull holds A's objects back and finishes."""
         from sezam.vault.reseed import rejoin_server
+        from sezam.vault.team_log_local import TeamLogMismatch
 
         member = self.members[user_id]
         mine = set(self._member_snap(member))
-        rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+        try:
+            rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+        except TeamLogMismatch as exc:
+            # R13 finding 1114 (rec_f1): the reseeder's log lacks a record the
+            # member saw (another admin device's grant); the account is back,
+            # the rest of the rejoin waits until that author makes it again.
+            # The pending state names the way out: the rejoin resumes
+            # (_member_sync below, as 'sezam server rejoin' run again).
+            if "once its author makes that change again" not in str(exc):
+                raise
+            coverage_event("member rejoin waits for the lost team log records")
+            self.log.append(f"{member.name}: server rejoin waits, {exc}")
+            self.waiting.add(user_id)
+            return None
         assert not rejoined["conflicts"], (
             f"{member.name}: the rejoin met conflicts {rejoined['conflicts']}\n" + self._trace())
         snap = self._learn(member.name, self._member_snap(member))

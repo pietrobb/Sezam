@@ -350,6 +350,23 @@ class OwnKeysMixin:
             if added:
                 pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids + added})
 
+    def _team_state_with_queue(self):
+        """The log as the rotation's request leaves it: queued team changes
+        the session could not send first (a server that lost the rotation
+        signs the account in for it alone) go in the same request, before
+        member.keys (R13 finding 1114, rec_f0: a queued access change made a
+        folder wait for a re-key the rotation's reissue was then refused for)."""
+        team = self.team_state()
+        pending = self.pending_team_changes()
+        if team is None or not pending or not pending_states.key_change_journal(self._db).get("identity"):
+            return team
+        from .. import teamlog
+
+        try:
+            return teamlog.replay(self.team_log_records(pending), team)
+        except teamlog.TeamLogError:
+            return team  # the send refuses it the same way; nothing more held back
+
     def rotation_holds_back_stale(self, team) -> None:
         """Keep this account's own reissue for a folder waiting for a re-key here.
 

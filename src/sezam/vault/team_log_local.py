@@ -23,8 +23,10 @@ from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log
 from ..models import new_ulid
 from .sync_common import (
     ATOMIC_BATCH_CONFLICT,
+    KEY_ROTATION_REQUIRED,
     TEAM_LOG_HEAD_MOVED,
     TEAM_LOG_REFUSED,
+    _batch_conflicts,
     _RevokedEnvelopesRefused,
     server_error,
 )
@@ -941,6 +943,8 @@ class TeamLogMixin:
                     or str(exc) == "Atomic re-key batch was not fully accepted"
                 ):
                     raise  # not sent: it stays queued for the next push
+                if self._grant_waits_for_rejoin(exc, row, team):
+                    continue
                 logger.error("The server refused the grant %s: %s", envelope_id, exc)
                 with self._db.transaction():
                     if row["unsent"]:
@@ -953,6 +957,26 @@ class TeamLogMixin:
                 continue
             self.drop_team_grant(envelope_id)
         return refused
+
+    def _grant_waits_for_rejoin(self, exc: Exception, row, team) -> bool:
+        """R13 (default TeamLogMachine on the tl5 fix): a grant refused only
+        because the server has no account for its member ('unknown target
+        user': the server lost its database and the member has not rejoined).
+        Withdrawn as refused, the member lost the folder, and on the reseed
+        the refusal stopped it before its closing pull. A member the log names
+        keeps the grant queued; it goes with the first push after the rejoin
+        and 'status' names whom it waits for, as an envelope (R18-M7)."""
+        conflicts = _batch_conflicts(exc) or _batch_conflicts(exc.__cause__)
+        member = team.members.get(row["user_id"]) if team is not None else None
+        if not conflicts or not all(c.get("error") == "unknown target user" for c in conflicts):
+            return False
+        if member is None or not member.active or not row["unsent"]:
+            return False
+        waiting = self._db.get_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META) or {}
+        self._db.set_meta_json(
+            pending_states.ENVELOPES_WAITING_FOR_REJOIN_META, {**waiting, row["id"]: row["user_id"]})
+        self._push_cache.pop(row["id"], None)
+        return True
 
     def send_handover(self, envelope_ids: list[str], changes: list) -> None:
         """An admin handover: the new admin's envelopes and the member.role
@@ -1095,6 +1119,11 @@ class TeamLogMixin:
             except teamlog.TeamLogError:
                 continue  # the log moved on (pulled on 409): what it no longer takes goes aside
             except RuntimeError as exc:
+                if server_error(exc, 403, KEY_ROTATION_REQUIRED) and pending_states.key_change_pending(self._db):
+                    # R13 finding 1114 (rec_f0): the server lost this account's
+                    # identity rotation and signs it in for that alone; the
+                    # push sends the rotation, the queue goes after it lands.
+                    return
                 if self._drop_refused_org_recovery(exc):
                     continue
                 pending = self.pending_team_changes()

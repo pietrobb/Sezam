@@ -847,911 +847,6 @@
   "target": "TeamLogMachine",
   "file": "test_sync_state_machine.py"
  },
- "TeamLogMachine-r13-run48905873841-tl-a": {
-  "target": "TeamLogMachine",
-  "file": "test_sync_state_machine.py",
-  "steps": [
-   {
-    "rule": "server_makes_up_a_member",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ],
-     [
-      "eve_writes",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies",
-    "args": {
-     "lie": "replay"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_backup",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "server_swaps_a_member_key",
-    "args": {
-     "access": "read"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_into_full_resync",
-    "args": {
-     "old_wraps": false,
-     "trigger": "check_token"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "setup_org_recovery",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "rotate_identity",
-    "args": {
-     "failure": null
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "restore_from_trash",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "concurrent_change",
-    "args": {
-     "push_first": true
-    },
-    "draws": [
-     [
-      "devices",
-      "value",
-      [
-       "B",
-       "A"
-      ]
-     ],
-     [
-      "object",
-      "index",
-      0
-     ],
-     [
-      "B op",
-      "index",
-      0
-     ],
-     [
-      "A op",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": true,
-     "held": true
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "resolve_conflicts",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_about_the_log",
-    "args": {
-     "kind": "grant self",
-     "lie": "truncate"
-    },
-    "draws": [
-     [
-      "target",
-      "value",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "push",
-    "args": {
-     "failure": null
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "full_resync",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "gc_tombstones",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "revoke",
-    "args": {
-     "failure": "before"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "yield_the_admin_role_and_take_it_back",
-    "args": {
-     "chain": false,
-     "unsent": false
-    },
-    "draws": [
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "server_restore",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": true,
-     "held": true
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "ai_on",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "appoint_admin",
-    "args": {},
-    "draws": [
-     [
-      "member",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "operator_loses_the_log",
-    "args": {
-     "path": "append",
-     "race": "made-up founder"
-    },
-    "draws": [
-     [
-      "forger",
-      "index",
-      0
-     ]
-    ]
-   }
-  ]
- },
- "TeamLogMachine-r13-run48905873841-tl-b": {
-  "target": "TeamLogMachine",
-  "file": "test_sync_state_machine.py",
-  "steps": [
-   {
-    "rule": "server_makes_up_a_member",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ],
-     [
-      "eve_writes",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies",
-    "args": {
-     "lie": "replay"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_backup",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "server_swaps_a_member_key",
-    "args": {
-     "access": "read"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_into_full_resync",
-    "args": {
-     "old_wraps": false,
-     "trigger": "check_token"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "setup_org_recovery",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "rotate_identity",
-    "args": {
-     "failure": null
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "gc_tombstones",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "restore_from_trash",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "concurrent_change",
-    "args": {
-     "push_first": true
-    },
-    "draws": [
-     [
-      "devices",
-      "value",
-      [
-       "B",
-       "A"
-      ]
-     ],
-     [
-      "object",
-      "index",
-      0
-     ],
-     [
-      "B op",
-      "index",
-      2
-     ],
-     [
-      "A op",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": true,
-     "held": true
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "resolve_conflicts",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_about_the_log",
-    "args": {
-     "kind": "appoint self",
-     "lie": "truncate"
-    },
-    "draws": [
-     [
-      "target",
-      "value",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "push",
-    "args": {
-     "failure": "after"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "open_web_tab",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "full_resync",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "gc_tombstones",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "revoke",
-    "args": {
-     "failure": "before"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "gc_tombstones",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "server_restore",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": true,
-     "held": true
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "web_reload",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "ai_on",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "appoint_admin",
-    "args": {},
-    "draws": [
-     [
-      "member",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "operator_loses_the_log",
-    "args": {
-     "path": "append",
-     "race": "made-up founder"
-    },
-    "draws": [
-     [
-      "forger",
-      "index",
-      0
-     ]
-    ]
-   }
-  ]
- },
- "TeamLogMachine-r13-run48905873841-tl-c": {
-  "target": "TeamLogMachine",
-  "file": "test_sync_state_machine.py",
-  "steps": [
-   {
-    "rule": "server_makes_up_a_member",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ],
-     [
-      "eve_writes",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies",
-    "args": {
-     "lie": "replay"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_backup",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "server_swaps_a_member_key",
-    "args": {
-     "access": "read"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_into_full_resync",
-    "args": {
-     "old_wraps": false,
-     "trigger": "check_token"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "setup_org_recovery",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "rotate_identity",
-    "args": {
-     "failure": null
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": false,
-     "held": false
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "create_folder",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ],
-     [
-      "parent",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_about_org_recovery",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "open_second_process",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_restore",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "server_swaps_a_member_key",
-    "args": {
-     "access": "write"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_withholds",
-    "args": {
-     "kind": "dek"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "operator_loses_the_log",
-    "args": {
-     "path": "restore",
-     "race": "stolen admin key, second admin on the way"
-    },
-    "draws": [
-     [
-      "forger",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "rotate_identity",
-    "args": {
-     "failure": null
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": true,
-     "held": false
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "restore_from_trash",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "create_entry",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ],
-     [
-      "folder",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_into_full_resync",
-    "args": {
-     "old_wraps": true,
-     "trigger": "gone"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_about_users",
-    "args": {
-     "lie": "member_admin"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   }
-  ]
- },
  "SecondAdminMachine-r13-run48915015061-sa3": {
   "steps": [
    {
@@ -2295,5 +1390,645 @@
   ],
   "target": "TeamLogMachine",
   "file": "test_sync_state_machine.py"
+ },
+ "SecondAdminMachine-r13-run48930588678-sa4": {
+  "target": "SecondAdminMachine",
+  "file": "test_sync_state_machine.py",
+  "steps": [
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "grant self"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "dek"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": false
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-r13-local-ph5": {
+  "target": "TeamLogMachine",
+  "file": "test_sync_state_machine.py",
+  "steps": [
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "restore_from_trash",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "trash item",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "appoint_admin",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "with_a_leaked_retired_key_the_server_forges",
+    "args": {
+     "how": "new_device"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rename_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "dek"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "with_a_leaked_retired_key_the_server_forges",
+    "args": {
+     "how": "full_resync"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      2
+     ],
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

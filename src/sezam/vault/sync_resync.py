@@ -180,16 +180,18 @@ class ResyncMixin:
                 return {"id": dek_id}
         return None
 
-    def _own_dek_wraps(self) -> dict[str, tuple[bytes, int]]:
+    def _own_dek_wraps(self, with_key_change: bool = False) -> dict[str, tuple[bytes, int]]:
         """The DEK wraps this device's KEK opens, before a full resync resets them.
 
         Review 7c10379 H1: with every DEK at version 0 any server copy replaced
         the local wrap, and a server that kept the wraps from before a password
         change (old KEK, old version, validly signed back then) locked the
         vault for good. A pending key change re-wraps the server's copies
-        itself and stops the resync when it cannot (SM40).
+        itself and stops the resync when it cannot (SM40). with_key_change:
+        the wraps even then, for keys the server holds no copy of
+        (_own_keys_the_log_names).
         """
-        if self._dek_mgr is None or self.has_pending_key_change():
+        if self._dek_mgr is None or (self.has_pending_key_change() and not with_key_change):
             return {}
         return {
             row["id"]: (bytes(row["encrypted_dek"]), row["version"])
@@ -566,8 +568,14 @@ class ResyncMixin:
                 "ON s.object_id = t.id AND s.version = t.version"
             )
         }
+        # R13 tl-a (finding 1116): B took the account keys over after the
+        # restore, so a key change waited; own_wraps was empty and the folder
+        # key B made at the hand-over, which the server lost and the log
+        # names, was pruned. No device held it, and every re-key waited.
+        # The server holds no copy of such a key: the local wrap is all.
+        named_wraps = own_wraps or self._own_dek_wraps(with_key_change=True)
         log_named, log_named_envelopes = self._own_keys_the_log_names(
-            own_wraps, ids_by_type["dek"], ids_by_type["envelope"])
+            named_wraps, ids_by_type["dek"], ids_by_type["envelope"])
         log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
         unsent_grants = self._own_unsent_grants(
@@ -722,7 +730,7 @@ class ResyncMixin:
                             obj_id, server_copy.get("version", 1), server_copy["payload_hash"],
                             parent=server_copy.get("parent_ref") or "",
                         )
-            self._restore_own_dek_wraps(own_wraps, objects)
+            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)
             self._validate_audit_dag()
             if self.has_pending_key_change() and self._dek_mgr is not None:
                 # SM40: allowed with a change that re-wraps the server's DEKs,

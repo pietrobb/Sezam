@@ -1905,6 +1905,33 @@ class VaultService {
     return true;
   }
 
+  /// This account's signing keys: today's, each the trusted team log names
+  /// for it, and [accountKeyRing] (the rotation chain
+  /// [SyncService.ownSigningKeyRing] verified). Review 13 of 06c2adf (4).
+  Future<List<Uint8List>> accountSigningKeys({
+    List<Uint8List> accountKeyRing = const [],
+  }) async {
+    final userId = _userId;
+    final logTrusted =
+        userId != null &&
+        teamLog != null &&
+        teamLogRefusal == null &&
+        localTeamLogTrusted(
+          teamLog,
+          await readConfirmedTeamGenesis(userId),
+          userId,
+          _signingPublicKey == null ? null : bytesToHex(_signingPublicKey!),
+          _encryptionPublicKey == null
+              ? null
+              : bytesToHex(_encryptionPublicKey!),
+        );
+    return [
+      ?_signingPublicKey,
+      if (logTrusted) ...SyncService.logMemberSigningKeys(teamLog!, userId),
+      ...accountKeyRing,
+    ];
+  }
+
   /// Re-apply exported unsent changes on top of the current vault (lockout
   /// review M4): new folders and entries are created again, edited entries
   /// get the exported content as a new version on the server version it was
@@ -1926,23 +1953,9 @@ class VaultService {
     List<Uint8List> accountKeyRing = const [],
   }) async {
     _ensureUnlocked();
-    final logTrusted =
-        teamLog != null &&
-        teamLogRefusal == null &&
-        localTeamLogTrusted(
-          teamLog,
-          await readConfirmedTeamGenesis(_userId!),
-          _userId!,
-          _signingPublicKey == null ? null : bytesToHex(_signingPublicKey!),
-          _encryptionPublicKey == null
-              ? null
-              : bytesToHex(_encryptionPublicKey!),
-        );
-    final accountKeys = [
-      ?_signingPublicKey,
-      if (logTrusted) ...SyncService.logMemberSigningKeys(teamLog!, _userId!),
-      ...accountKeyRing,
-    ];
+    final accountKeys = await accountSigningKeys(
+      accountKeyRing: accountKeyRing,
+    );
     final readDeks = Map<String, Uint8List>.of(_deks);
     // R11-P0-3: the keys the file carries ([keysForExport]), under the KEK.
     // A team key the verified log lets this account hold is held again (the

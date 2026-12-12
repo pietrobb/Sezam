@@ -1705,6 +1705,24 @@ class SyncService {
     }
   }
 
+  /// Stateful-phone run 48930588678 (f4b58dd): a copy this phone sent before
+  /// the account's identity rotation, taken over here before a full resync,
+  /// carries the earlier key's signature. Today's key alone left it out of
+  /// the export, and the pull of a reseeded server without it lost it. A
+  /// server refused as for [ownSigningKeyRing] leaves the log's keys.
+  Future<List<Uint8List>> _accountSigningKeys() async {
+    var ring = const <Uint8List>[];
+    try {
+      ring = await ownSigningKeyRing();
+    } on SyncIntegrityException {
+      // the trusted log's keys and today's still count
+    }
+    return _vault.accountSigningKeys(accountKeyRing: ring);
+  }
+
+  bool _signedByAccount(Map<String, dynamic> row, List<Uint8List> keys) =>
+      keys.any((pk) => _signedByMe(row, pk));
+
   Future<int> getDirtyObjectCount() async =>
       (await _db.getDirtyObjects()).length;
 
@@ -1825,13 +1843,13 @@ class SyncService {
     List<Map<String, dynamic>> held,
     Set<String> listed,
   ) async {
-    final signingPk = _vault.signingPublicKey;
-    if (held.isEmpty || signingPk == null) return const [];
+    if (held.isEmpty || _vault.signingPublicKey == null) return const [];
+    final accountKeys = await _accountSigningKeys();
     final served = await _db.getAllObjects();
     final lost = lostByServerRows(
       held,
       served,
-      (row) => _signedByMe(row, signingPk),
+      (row) => _signedByAccount(row, accountKeys),
     );
     final byId = {for (final row in held) row['id'] as String: row};
     return [
@@ -1884,12 +1902,13 @@ class SyncService {
     // loses nothing), then also what the restored server lost.
     // R12-N7 (review 12 of d70aba5): those copies were only in memory from
     // the pull to the second write; the file holds them from before the pull.
-    final signingPk = _vault.signingPublicKey;
+    final accountKeys = _vault.signingPublicKey == null
+        ? const <Uint8List>[]
+        : await _accountSigningKeys();
     final held = [
       for (final row in await _db.getAllObjects())
         if (const {'node', 'entry', 'dek'}.contains(row['object_type']) &&
-            signingPk != null &&
-            _signedByMe(row, signingPk))
+            _signedByAccount(row, accountKeys))
           row,
     ];
     final keys = _vault.isUnlocked

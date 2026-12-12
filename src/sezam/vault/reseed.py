@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 UNKNOWN_DEK = "envelope references unknown DEK"  # server/app/routers/sync.py
+WAITS_FOR_REKEY = "folder waits for a re-key"  # server/app/team_log.py
 
 
 class ReseedError(RuntimeError):
@@ -243,6 +244,8 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     waiting = pending_states.envelopes_waiting_for_rejoin(db)
     below_held = _below_a_folder_another_account_sends(db, conflicts)
     below_held.update(_envelopes_under_a_key_another_account_made(db, conflicts))
+    if state.startswith("bootstrap "):
+        below_held.update(_in_a_folder_the_reseed_rekeys(db, conflicts))
     behind = _unchanged_copies_the_server_holds_newer(db, conflicts)
     if behind:
         with db.transaction():
@@ -503,6 +506,58 @@ def _envelopes_under_a_key_another_account_made(db, conflicts: list[dict]) -> di
         row = db.fetchone("SELECT dek_id FROM access_envelopes WHERE id = ?", (c.get("id"),))
         if row is not None and row["dek_id"] in foreign:
             waiting[c["id"]] = ""
+    return waiting
+
+
+def _in_a_folder_the_reseed_rekeys(db, conflicts: list[dict]) -> dict[str, str]:
+    """The copies the emptied server refused because their team folder waits
+    for a re-key that this admin's device makes, each with ''.
+
+    R13 (default TeamLogMachine on the tl5 fix): the admin lowered a member
+    from write to read, which leaves the folder waiting for a re-key, and the
+    server's database was lost before the push that makes it. The reseed sent
+    the folder's items under the old key and the server, whose log came back
+    with the lowering, refused each ('folder waits for a re-key'). As conflicts
+    they stopped the reseed before its closing pull and before
+    _finish_handover_rekeys, the re-key that sends them under the new key.
+    They stay queued and go with that re-key; so does an item refused only
+    because such a folder above it is missing ('parent folder is deleted or
+    missing'). A folder with a key of its own is sealed under its parent's
+    key, so it waits for the re-key of the folder above it too."""
+    team = local_team_state(db)
+    if team is None or not teamlog.is_admin(team, db.get_meta("user_id")):
+        return {}
+
+    def parent(obj_id: str) -> str | None:
+        row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (obj_id,)) or db.fetchone(
+            "SELECT node_id AS parent_id FROM entries WHERE id = ?", (obj_id,))
+        return row["parent_id"] if row else None
+
+    def stale(node: str | None) -> bool:
+        folder = team_folder_at_or_above(db, team, node) if node else None
+        return folder is not None and teamlog.is_stale(team, folder)
+
+    waiting = {}
+    for c in conflicts:
+        if c.get("error") != WAITS_FOR_REKEY:
+            continue
+        envelope = db.fetchone("SELECT dek_id FROM access_envelopes WHERE id = ?", (c.get("id"),))
+        if envelope is not None:
+            found = team.dek_index.get(envelope["dek_id"])
+            held = found is not None and teamlog.is_stale(team, found[0])
+        else:
+            node = c["id"] if db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (c.get("id"),)) else parent(c["id"])
+            held = stale(node) or stale(parent(node) if node else None)
+        if held:
+            waiting[c["id"]] = ""
+    below = {c["id"]: parent(c["id"]) for c in conflicts if c.get("code") == PARENT_DELETED}
+    grown = True
+    while grown:
+        grown = False
+        for obj_id, folder in below.items():
+            if obj_id not in waiting and folder in waiting:
+                waiting[obj_id] = ""
+                grown = True
     return waiting
 
 

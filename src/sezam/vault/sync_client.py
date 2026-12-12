@@ -662,6 +662,18 @@ class SyncClient(
                 # its retired keypair over left the device out of the team. The rotation goes
                 # out again from the server's keys (R16-N12: the log's keys sign member.keys).
                 held_kdf, proof = vault.held_kdf(), None  # SM23b: the lost rotation's own KEK
+                pending_rekey = pending_states.rekey_batch(self._db)
+                if pending_rekey and not pending_rekey.get("identity_rotation"):
+                    # R13 known-open tl-b/tl-c (finding 1114): a member re-key
+                    # built after the rotation, which the server lost with
+                    # it. It refused the rotation's re-send ('push first'),
+                    # the push needed the rotation, and 'abandon-rekey' asked
+                    # the server, which knew only the old keys: the device
+                    # was locked. Dropped here, the member is queued for a
+                    # fresh re-key after the rotation lands.
+                    from .rekey_abandon import abandon_pending_rekey
+
+                    abandon_pending_rekey(self, server_lost_it=True)
                 try:
                     vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch)
                     proof = vault.change_password(

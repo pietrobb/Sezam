@@ -392,7 +392,7 @@ class PushMixin:
         self._reseal_team_rekey(self.team_state())
         self._rotation_envelopes_on_successors()
         self._rotation_seals_pulled_foreign_keys()
-        self.rotation_holds_back_stale(self.team_state())
+        self.rotation_holds_back_stale(self._team_state_with_queue())
         pending_rekey = pending_states.rekey_batch(self._db)
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)

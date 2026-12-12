@@ -156,8 +156,7 @@ obálky m6, cez ktoré ho test zabíjal. Druhý test v
 Ručný beh 48905873841 na `cac9fbf` (záverečné overenie R13, rovnaký
 produktový kód ako koniec vetvy): stateful-deep našiel 4 protipríklady.
 Každý zlyhá rovnako už na `06c2adf` (review 13), R13 ich teda nespôsobilo.
-Tri ostávajú otvorené, replay rovnako ako vyššie
-(`tests/known_open_programs.json`, `tests/test_r12_known_open.py`).
+Všetky štyri sú opravené (sa2, tl-a, tl-b, tl-c, nižšie).
 
 Štvrtý, sa2, je opravený (capability run 1106): m6 po dvoch reseedoch stratil
 zdieľaný priečinok. Príčina nie je x1 (obálka na cudzom kľúči čakajúca vo
@@ -172,11 +171,29 @@ plný resync vypíše (`tests/test_r13_lost_grants_listed.py`, program
 `SecondAdminMachine-r13-sa2-reseed-subfolder-key` v
 `tests/property_programs.json`).
 
-| Program | Čo sa stane |
-|---|---|
-| `TeamLogMachine-r13-run48905873841-tl-a` | Záloha servera, potom rotácia identity admina A, potom obnova servera zo zálohy (a stratený log). Push admina A dostane 403 `key_rotation_required` („send the identity rotation first“), hoci ide práve o push. |
-| `TeamLogMachine-r13-run48905873841-tl-b` | Rovnaký začiatok (záloha, rotácia A, obnova). Pull admina A skončí `AccountLostOnServer`: server nepozná účet, ktorý log menuje kľúčmi tohto zariadenia. |
-| `TeamLogMachine-r13-run48905873841-tl-c` | Rovnaký začiatok; to isté pri pushi admina A. |
+tl-a je opravený (capability nález 1116; trieda x1, strata kľúča
+priečinka), program
+`TeamLogMachine-r13-tl-a-resync-keeps-log-named-key-during-key-change` v
+`tests/property_programs.json`. Po odovzdaní roly admina m6 a späť vyrobilo B
+(druhé zariadenie účtu A) nový kľúč priečinka; server sa vrátil na zálohu a
+neskôr stratil tímový log. B prevzalo kľúče účtu (rotácia identity ide
+znova, čaká zmena kľúča) a jeho plný resync zahodil kľúč priečinka, ktorý
+server stratil: počas čakajúcej zmeny kľúča nepočítal žiaden kľúč B za
+vlastný, takže kľúč menovaný logom neponechal. Vrátený log ten kľúč menoval,
+nemalo ho žiadne zariadenie a re-key m6 na A aj B čakal navždy. Plný resync
+teraz kľúč menovaný logom, ktorého kópiu server nemá, ponechá aj počas
+čakajúcej zmeny kľúča (`sync_resync.py`). Sonda: kľúč bol v `deks` na B od
+odovzdania roly a zmizol pri plnom resyncu B po prevzatí kľúčov.
+
+tl-b a tl-c sú opravené (capability nález 1114), programy
+`TeamLogMachine-r13-tl-b/tl-c-restore-rotation-rekey-lock` v
+`tests/property_programs.json`. Rotácia identity A dorazila, A potom odobral
+m6 a jeho re-key ostal neodoslaný; server sa vrátil na zálohu spred rotácie.
+Prevzatie kľúčov účtu (rotácia ide znova) odmietlo, kým čakal re-key („push
+first“), push potreboval prevzatie (`AccountLostOnServer`) a `abandon-rekey`
+sa pýtal servera, ktorý poznal len staré kľúče: A bolo zamknuté. Prevzatie
+teraz taký re-key zahodí (server ho mať nemôže, vznikol po rotácii, ktorú
+server stratil) a m6 sa re-keyuje znova, keď rotácia dorazí.
 
 Ručný beh 48915015061 na `e4c47a2` (druhé záverečné overenie R13) našiel
 ďalšie 2 protipríklady. Oba zlyhajú rovnako už na `06c2adf`; ani jeden nie je
@@ -186,6 +203,32 @@ strata kľúča priečinka (trieda x1).
 |---|---|
 | `SecondAdminMachine-r13-run48915015061-sa3` | Dve rotácie identity, odobratie člena, potom strata servera a reseed. Desktop člena m6 ostane čakať: zmeny podpísané kľúčom, ktorý log vyradil, sú zadržané (`held_for_retired_key`) aj po ustálení. Príčina nie je rozobratá. |
 | `TeamLogMachine-r13-run48915015061-tl4` | „A holds a forged log record“. Ide o chybu orákula, nie produktu: falšovanie „stolen admin key“ podpíše ukradnutým skutočným kľúčom admina záznam „admin menuje m6 adminom“. Server falšovanie odmietne. Neskôr B poctivo odovzdá rolu m6 na tom istom vrchole logu a podpíše tie isté bajty (záznam je deterministický, overené: rovnaké telo a kľúč dajú rovnaký hash). Orákulum potom počíta poctivý záznam za falšovaný. Oprava orákula (vyňať záznam podpísaný kľúčom admina z falšovaných) je zúženie orákula a patrí do R14 s mutantom a útočným testom. |
+
+Ručný beh 48930588678 na `f4b58dd` (tretie záverečné overenie R13) našiel
+v stateful-deep ďalšie 2 protipríklady (sa4, tl5). Oba zlyhali rovnako už na
+`06c2adf` aj na `e4c47a2`; ani jeden nie je strata kľúča priečinka (trieda x1).
+Otvorený zostáva sa4; tl5 aj telefónny protipríklad toho istého behu sú
+opravené (nižšie).
+
+| Program | Čo sa stane |
+|---|---|
+| `SecondAdminMachine-r13-run48930588678-sa4` | C sa pripojí, keď server stratil tímový log; po strate servera a reseede mu plný resync nechá druhý priečinok najvyššej úrovne „Root“ (vlastný koreň C spred pripojenia), ktorý nenapísalo žiadne zariadenie. Príčina nie je rozobratá. |
+| `TeamLogMachine-r13-local-ph5` | Lokálny predvolený beh s telefónom (na `f4b58dd`, zlyhá aj bez telefónu a rovnako na `06c2adf` a `e4c47a2`): A zmaže a obnoví priečinok, rotuje identitu, B a C prevezmú kľúče účtu; po ustálení A chýba položka E5, ktorú B a C majú („sync did not settle“). Nie je to strata kľúča (trieda x1): sonda (nález 1116) ukázala, že žiadne zariadenie počas behu nestratilo kľúč priečinka; E5 je na A zmazaná vo verzii 4, na B a C živá vo verzii 3, nič nečaká vo fronte. Pridaný v R13. Príčina rozdielu verzií nie je rozobratá. |
+
+## Opravené z ručného behu 48930588678 (R13, stateful-phone a stateful-deep)
+
+- „X written on P is gone everywhere“ (TeamLogMachine s telefónom, ph1/ph2):
+  po zmene hesla na telefóne a rollbacku servera plný resync telefónu
+  vynechal z exportu vlastné zmeny podpísané kľúčom účtu spred rotácie,
+  takže sa stratili. Export aj import teraz berú všetky vlastné kľúče účtu
+  (`vault_service.accountSigningKeys`); zlyhávalo rovnako na `06c2adf`
+  (program `TeamLogMachine-r13-ph1-phone-export-before-rotation`).
+- tl5 (TeamLogMachine, web): obnova zmien, ktoré web odložil po zmene hesla,
+  zlyhala s „[object Object]“. Odložená úprava išla s novým kľúčom ako jedna
+  atomická dávka; server ju odmietol pre konflikt verzie (409
+  `atomic_batch_conflict`) a stránka odpoveď vyhodila surovo. Teraz takú úpravu
+  nechá vo fronte ako konflikt (ponúkne „Použiť verziu servera“); zlyhávalo
+  rovnako na `06c2adf` (program `TeamLogMachine-r13-tl5-restored-set-aside-atomic-conflict`).
 
 ## Opravené z hĺbkového testu v RC1
 

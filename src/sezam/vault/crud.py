@@ -2803,7 +2803,12 @@ class Vault:
             user_id = self._db.get_meta("user_id")
             identity = None
             if rotate_identity:
-                identity = self._seal_identity_rotation(user_id, old_keypair, new_keypair)
+                # R13 (finding 1114): a rotation the server lost is one already
+                # under way; a folder that came to wait for a re-key since is
+                # held back at push like a full resync's rebuild, else the
+                # take-over refused and the device was locked after a reseed.
+                identity = self._seal_identity_rotation(
+                    user_id, old_keypair, new_keypair, rebuild=rotation_from is not None)
             encrypted_kp = encrypt_keypair_wrap(
                 keypair_data=new_keypair.serialize_private(),
                 kek=new_kek,
@@ -2871,7 +2876,7 @@ class Vault:
         return auth_proof
 
     def _seal_identity_rotation(
-        self, user_id: str, old_keypair: KeyPair, new_keypair: KeyPair
+        self, user_id: str, old_keypair: KeyPair, new_keypair: KeyPair, rebuild: bool = False,
     ) -> dict:
         """Sign the rotation certificate and re-seal this user's envelopes.
 
@@ -2901,7 +2906,7 @@ class Vault:
             "rotation_signature": identity["rotation_signature"],
             "authorization_signature": identity["authorization_signature"],
         }])
-        reseal_envelopes_for_rotation(self._db, self.dek_mgr, user_id, new_keypair)
+        reseal_envelopes_for_rotation(self._db, self.dek_mgr, user_id, new_keypair, rebuild=rebuild)
         return identity
 
     # ── Org recovery (Shamir, spec 9.4) ──

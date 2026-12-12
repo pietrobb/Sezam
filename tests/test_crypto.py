@@ -2036,7 +2036,9 @@ class TestWebPushConflictHandling:
         # The response body is now captured (was a bare `await apiFetch(...)`);
         # R11-P0-2: a folder key goes with its folder in one atomic batch.
         push = src.split("async function pushEncryptedVaultObjectLocked(", 1)[1].split("\nasync function ", 1)[0]
-        assert "const resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
+        assert "resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
+        # R13 tl5: a refused atomic batch stays queued as a conflict.
+        assert "err.code === 'atomic_batch_conflict'" in push
         # Conflicts are inspected and surfaced as a distinguishable error.
         assert "resp.conflicts" in src
         assert "isSyncConflict" in src

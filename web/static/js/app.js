@@ -7471,9 +7471,13 @@ async function apiFetch(path, options = {}) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
         const code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
         // R11-P1-9: the admin without a team log is told how to start it.
-        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (err.detail || `HTTP ${resp.status}`));
+        // R13 tl5 (stateful-deep 48930588678): an atomic batch conflict's
+        // detail is an object ({message, conflicts}); its text was "[object Object]".
+        const detail = err.detail && typeof err.detail === 'object' ? err.detail.message : err.detail;
+        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (detail || `HTTP ${resp.status}`));
         error.status = resp.status;
         error.code = code;
+        error.detail = err.detail;
         throw error;
     }
 
@@ -7778,25 +7782,40 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
     const bundle = webSendsWith(vaultObj);
     bundle.forEach(assertTeamLogAllowsWrite);
     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    const resp = bundle.length > 1
-        ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
-        : await apiFetch('/api/sync', {
-            method: 'POST',
-            body: {
-                objects: [vaultObj],
-                atomic_batch: false,
-                key_epoch: state.keyEpoch,
-            },
-        });
+    let resp;
+    try {
+        resp = bundle.length > 1
+            ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
+            : await apiFetch('/api/sync', {
+                method: 'POST',
+                body: {
+                    objects: [vaultObj],
+                    atomic_batch: false,
+                    key_epoch: state.keyEpoch,
+                },
+            });
+    } catch (err) {
+        // R13 tl5 (stateful-deep 48930588678): a set-aside edit restored with
+        // the new key it needs went out as one atomic batch; the server
+        // refused the batch for the edit's version conflict (409), which the
+        // page threw raw instead of keeping it queued as a conflict.
+        const refused = err && err.status === 409 && err.code === 'atomic_batch_conflict'
+            ? err.detail?.conflicts : null;
+        if (!Array.isArray(refused) || !refused.length
+                || !refused.every(c => c.error === 'conflict' && !c.code)) throw err;
+        resp = { conflicts: refused, accepted: [] };
+    }
     const conflicts = (resp && resp.conflicts) || [];
     const conflict = conflicts.find((c) => c.id === vaultObj.id) ||
         (conflicts.length ? conflicts[0] : null);
     if (conflict) {
         const serverVer = conflict.server_version != null ? conflict.server_version : '?';
-        state.syncConflicts[vaultObj.id] = {
-            local_object: vaultObj,
+        // An atomic batch names the object of the bundle the server refused.
+        const refusedObj = bundle.find(obj => obj.id === conflict.id) || vaultObj;
+        state.syncConflicts[refusedObj.id] = {
+            local_object: refusedObj,
             server_object: {
-                id: vaultObj.id,
+                id: refusedObj.id,
                 version: conflict.server_version,
                 payload_hash: conflict.server_payload_hash,
             },
@@ -7807,9 +7826,9 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
         // R16-Z SM22: another device moved the new parent into this folder
         // first; sent again it is refused again ('Use the server's version').
         const err = new Error(conflict.code === 'folder_move_cycle'
-            ? `Sync conflict: "${vaultObj.id}" cannot move: the new parent is inside this folder ` +
+            ? `Sync conflict: "${refusedObj.id}" cannot move: the new parent is inside this folder ` +
               "(moved there on another device). Use the server's version to keep the folder where it is."
-            : `Sync conflict: "${vaultObj.id}" was modified on the server (server version ${serverVer}). ` +
+            : `Sync conflict: "${refusedObj.id}" was modified on the server (server version ${serverVer}). ` +
               'Your encrypted local change remains queued for export or retry.'
         );
         err.isSyncConflict = true;
