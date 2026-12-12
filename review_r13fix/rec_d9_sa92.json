@@ -1,0 +1,408 @@
+{
+ "all_steps": [
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "settle",
+   "args": {},
+   "draws": [
+    [
+     "keep (n-th conflict)",
+     "value",
+     [
+      "server",
+      "local",
+      "server",
+      "server",
+      "server",
+      "local",
+      "server",
+      "server"
+     ]
+    ]
+   ]
+  },
+  {
+   "rule": "server_makes_up_a_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ],
+    [
+     "eve_writes",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": false,
+    "unsent": true
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     1
+    ],
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": true,
+    "unsent": true
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     1
+    ],
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ],
+    [
+     "next admin",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "revoke",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "revoke",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "grant",
+   "args": {
+    "access": "write"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ],
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "zero_trust_in_a_held_version_a_leaked_key_signs_again",
+   "args": {
+    "change": "deleted",
+    "how": "full_resync"
+   },
+   "draws": [
+    [
+     "leaked key",
+     "index",
+     0
+    ],
+    [
+     "object",
+     "index",
+     1
+    ],
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "server_backup",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "ai_off",
+   "args": {
+    "down": false,
+    "held": true
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "delete_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "entry",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "full_resync",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "access_up"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_about_users",
+   "args": {
+    "lie": "member_admin"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "zero_trust_in_a_held_version_a_leaked_key_signs_again",
+   "args": {
+    "change": "parent",
+    "how": "full_resync"
+   },
+   "draws": [
+    [
+     "leaked key",
+     "index",
+     0
+    ],
+    [
+     "object",
+     "index",
+     2
+    ],
+    [
+     "folder",
+     "index",
+     5
+    ],
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "edit_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ],
+    [
+     "entry",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_into_full_resync",
+   "args": {
+    "old_wraps": true,
+    "trigger": "check_token"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "open_second_process",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ],
+    [
+     "entry",
+     "index",
+     0
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  }
+ ]
+}
