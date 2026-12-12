@@ -185,8 +185,8 @@ def test_rotation_without_the_old_keys_authorization_changes_nothing(
     before = dict(_user(db, admin_id))
     real_seal = Vault._seal_identity_rotation
 
-    def forged(self, user_id, old_keypair, new_keypair):
-        identity = real_seal(self, user_id, old_keypair, new_keypair)
+    def forged(self, user_id, old_keypair, new_keypair, **kwargs):
+        identity = real_seal(self, user_id, old_keypair, new_keypair, **kwargs)
         identity["authorization_signature"] = new_keypair.to_nacl_signing_key().sign(
             b"not the rotation message"
         ).signature.hex()

@@ -1012,6 +1012,19 @@ class RekeyMixin:
                 for kind, data in outbox.body(self._db, outbox.TEAM_GRANT, env["id"]) or []
             )
 
+        # Deep run 48956113530 (R13 sa1): the same holds once the grant's
+        # access.set landed. B's grant went out on the key A's untagged re-key
+        # (built unaware of it) had just replaced; the signed log names the
+        # member's access to the folder, yet the time rule took the grant as
+        # withdrawn and the member lost the folder for good.
+        def log_grants(env) -> bool:
+            if state is None:
+                return False
+            member = state.members.get(env["user_id"])
+            folder = state.dek_index.get(env["dek_id"], (None, -1))[0]
+            return (member is not None and member.active and folder is not None
+                    and env["user_id"] in state.access.get(folder, {}))
+
         def holds_current(env, current: str) -> bool:
             return self._db.fetchone(
                 "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
@@ -1029,7 +1042,7 @@ class RekeyMixin:
         ):
             current, withdrawn = current_key(
                 env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds,
-                not records_wait(env),
+                not (records_wait(env) or log_grants(env)),
             )
             if current is None:
                 continue

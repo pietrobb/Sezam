@@ -917,7 +917,7 @@ MUTANTS = (
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
-        "            self._restore_own_dek_wraps(own_wraps, objects)\n",
+        "            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)\n",
         "            pass\n",
         ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
         "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",

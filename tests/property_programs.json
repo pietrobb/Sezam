@@ -16343,5 +16343,658 @@
     ]
    }
   ]
+ },
+ "SecondAdminMachine-r13-sa1-grant-after-untagged-rekey": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R13 capability finding 1121 (stateful-deep 48956113530 on 8100f92, also red on 06c2adf): B, A's second device, shared F1 with m6 offline; A, unaware of it, re-keyed F1 after the team log was lost. B's grant went out on the replaced key and its access.set landed after A's folder.key, yet the time rule took the grant as withdrawn by A's untagged re-key: m6 lost the folder for good. A grant the signed log still names for an active member now goes on the current key.",
+  "steps": [
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": false
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": false,
+     "held": false
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "grant self"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "made-up founder"
+    },
+    "draws": []
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": false,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": null
+    },
+    "draws": []
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": false
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "add made-up admin"
+    },
+    "draws": []
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": false,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": false,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": false,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-r13-tl0-full-resync-audit-dag-missing-parents": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 capability finding 1121 (stateful-deep 48956113530 on 8100f92, also red on 06c2adf): after a server restore, a lost team log and A's identity rotation, C's pull asked for a full resync (audit DAG record references missing parents) and the full resync raised the same ValueError: C was locked out after the restore.",
+  "steps": [
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "settle",
+    "args": {},
+    "draws": [
+     [
+      "keep (n-th conflict)",
+      "value",
+      [
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local"
+      ]
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "setup_org_recovery",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "zero_trust_in_a_held_version_a_leaked_key_signs_again",
+    "args": {
+     "change": "deleted",
+     "how": "pull"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "with_a_leaked_retired_key_the_server_forges",
+    "args": {
+     "how": "full_resync"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      2
+     ],
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "C",
+       "A"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      4
+     ],
+     [
+      "C op",
+      "index",
+      0
+     ],
+     [
+      "A op",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "with_a_leaked_retired_key_the_server_forges",
+    "args": {
+     "how": "full_resync"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      2
+     ],
+     [
+      "device",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "add made-up admin"
+    },
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ]
  }
 }

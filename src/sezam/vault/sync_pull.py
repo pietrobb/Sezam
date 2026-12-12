@@ -36,6 +36,10 @@ from .sync_common import (
 )
 
 
+class _ServerLostAudit(RuntimeError):
+    """A pull's audit DAG misses parents: the server lost records it had."""
+
+
 def _seq(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -362,7 +366,7 @@ class PullMixin:
                 except ValueError as exc:
                     # The usual cause: the server lost records this device
                     # already had and reused their sequence numbers.
-                    raise RuntimeError(f"{exc}. {FULL_RESYNC_HINT}") from exc
+                    raise _ServerLostAudit(f"{exc}. {FULL_RESYNC_HINT}") from exc
 
             if pulled > 0 or max_seq > last_seq:
                 state_hash = self._compute_state_hash()
@@ -394,8 +398,16 @@ class PullMixin:
                 "checkpoint: %s",
                 warning,
             )
-        except BaseException:
+        except BaseException as exc:
             self._db.rollback()
+            if isinstance(exc, _ServerLostAudit):
+                # R13 deep tl0 (48956113530): an anchor without a token (a
+                # lying server's commit) hid the restore from the pull, and the
+                # push after this one hung an unsent audit record on a parent
+                # the restore lost: the server took it and every device's full
+                # resync refused the audit DAG for good. As any rollback seen,
+                # nothing goes out until the full resync.
+                self._db.set_meta(SERVER_ROLLBACK_META, str(head or max_seq))
             raise
         if pulled and rollback_warning is None:
             # A pulled subfolder of a team folder can name a key of its own the

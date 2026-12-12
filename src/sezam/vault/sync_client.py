@@ -1231,35 +1231,6 @@ class SyncClient(
             return ring[0]
         return None
 
-    def _log_member_key_ring(self, user_id: str) -> tuple[bytes, ...]:
-        """The signing keys the trusted team log named for member ``user_id``,
-        the current one first; empty without a trusted log naming it.
-
-        Manual stateful-deep 46855934415 on 7ec9040 (R19): after a reseed the
-        emptied server has no account for a member until its own 'sezam
-        server rejoin'. Another member's rejoin pulled the audit record of a
-        re-key that member made while it was the admin; with no key pinned and
-        none served the record was 'Invalid audit signature' and the rejoin,
-        and every sync after it, failed. The log is where the server's keys are
-        checked against anyway (_pin_log_member_keys); its key records link
-        each key to the one before it, as the archived keys' certificates do."""
-        try:
-            state = self.team_state()
-            trusted = state is not None and self.team_log_trusted(state)
-        except (TeamLogMismatch, teamlog.TeamLogError):
-            return ()
-        member = state.members.get(user_id) if trusted else None
-        if member is None:
-            return ()
-        named = [member.signing_pk]
-        for row in self._db.fetchall("SELECT body FROM team_log ORDER BY seq DESC"):
-            body = teamlog.parse_body(row["body"])
-            data = body.get("data") or {}
-            if (body.get("type") in ("member.add", "member.keys") and data.get("user_id") == user_id
-                    and isinstance(data.get("signing_pk"), str) and data["signing_pk"] not in named):
-                named.append(data["signing_pk"])
-        return tuple(bytes.fromhex(pk) for pk in named)
-
     # ── HTTP helpers ──
 
     def _request(

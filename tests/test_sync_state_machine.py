@@ -2975,10 +2975,12 @@ class SyncMachine(RuleBasedStateMachine):
             self._local(other, f"create folder {name} under ROOT"
                         + (f" with entries {entries} (tiers 1, 2)" if entries else ""),
                         lambda v: holder.setdefault("id", make(v)))
-            maker = self.devices[other].vault
-            made = (holder["id"], maker.db.fetchone(
-                "SELECT dek_id FROM nodes WHERE id = ?", (holder["id"],))["dek_id"])
-            self._push(other)
+            # R13 deep 48956113530: a refused create (_local logs it) makes no folder.
+            if "id" in holder:
+                maker = self.devices[other].vault
+                made = (holder["id"], maker.db.fetchone(
+                    "SELECT dek_id FROM nodes WHERE id = ?", (holder["id"],))["dek_id"])
+                self._push(other)
         dev = self._command(device)
         meta = dev.vault.db
         keys = lambda: (meta.get_meta("kek_dek_id"), meta.get_meta("argon2_salt"),  # noqa: E731
