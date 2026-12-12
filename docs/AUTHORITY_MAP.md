@@ -318,6 +318,10 @@ Keyed `module:function` under `sezam.vault`.
 | `crud:recover_with_password` | replaces this device's keys with the account's (password recovery) | whoever knows the account password | `POST /api/auth/recover` | test_legacy_account_kdf_review_n2.py |
 | `crud:require_usable_password` | — | — | — | run by `sezam.cli:change_password` |
 | `crud:server_account_kdf` | — | — | — | test_review6_kdf_floor.py |
+| `db:set_aside_unfinished` | moves a vault a crash left unfinished aside (kept, not deleted) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:_set_aside_unfinished` |
+| `db:unfinished_vault` | — | — | — | test_r13_unfinished_vault.py |
+| `older_vault:import_older_vault` | an older vault's items as local changes | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_r13_older_vault_import.py |
+| `older_vault:read_older_vault` | — | — | — | test_r13_older_vault_import.py |
 | `onboarding:bootstrap_upload_pending` | — | — | — | test_pending_states_blocks.py |
 | `onboarding:finish_bootstrap_upload` | the new account's key material, uploaded once | the signed-in account, for itself | `PUT /api/me/keypair` | run by `sezam.cli:connect` |
 | `onboarding:keypair_upload_body` | — | — | — | test_password_nfc_review_m8.py |
@@ -378,6 +382,7 @@ Keyed `module:function` under `sezam.vault`.
 | `team_migration:hand_over_admin` | the log's member.role: the admin role to another member | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_single_admin.py |
 | `team_migration:plan_lines` | — | — | — | run by `sezam.cli_team_log:team_log_init` |
 | `team_migration:readmit_member` | the log's member.remove + member.add with new keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_readmit.py |
+| `trash:_node_name` | — | — | — | run by `sezam.cli:_lost_grant_lines` |
 | `trash:list_history` | — | — | — | test_trash_history_review_m2.py |
 | `trash:list_trash` | — | — | — | test_trash_history_review_m2.py |
 | `trash:read_history` | — | — | — | test_trash_history_review_m2.py |
