@@ -2340,7 +2340,14 @@ class SyncMachine(RuleBasedStateMachine):
             # push rule, core.item_refusal) and sends nothing; the write is the
             # user's to make again once the re-key is out.
             coverage_event("the page refuses a write into a folder that waits for a re-key")
-            assert not [i for call in result["calls"] for i in call.get("objects") or []], (
+            sent = [i for call in result["calls"] for i in call.get("objects") or []]
+            if action == "restore_set_aside":
+                # Default run on 7cb606e (the same on 321b276): the restore put
+                # back two changes, one in a folder that waits and one outside
+                # every team folder. The page held the first back and sent the
+                # second, as it must; what it sends is in no folder that waits.
+                sent = [i for i in sent if self._web_write_waits_for_a_rekey({"id": i})]
+            assert not sent, (
                 f"W: {label} sent objects into a folder that waits for a re-key\n" + self._trace())
         elif error and not any(ok in error for ok in self.WEB_ERRORS):
             raise AssertionError(f"W: {label} failed: {error}\n" + self._trace())

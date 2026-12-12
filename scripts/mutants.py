@@ -1045,6 +1045,13 @@ MUTANTS = (
         "        if (false) {\n",
         ("tests/test_r13_web_item_in_queued_folder.py",),
         "R13 sa2: the page's write rule does not know the folders it queued offline",
+    ),
+    Mutant(
+        "WR1", "open", "web/static/js/app.js",
+        "    if (refusal) throw teamLogRefusedError(refusal);\n",
+        "    if (refusal && refusal !== 'folder waits for a re-key') throw teamLogRefusedError(refusal);\n",
+        ("tests/test_r13_restore_sends_what_does_not_wait.py",),
+        "R16-N26: the page sends a write into a team folder that waits for a re-key",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

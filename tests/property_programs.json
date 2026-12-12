@@ -18360,5 +18360,272 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-d9-restore-sends-what-does-not-wait": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "Default (derandomized) run on 7cb606e, the same example on 321b276: the page restored two changes it had set aside, held back the one in a team folder that waits for a re-key and sent the one outside every team folder; the oracle took any object sent in that step for one sent into the waiting folder. An oracle fault: it now checks the folder of each object sent (tests/test_r13_restore_sends_what_does_not_wait.py holds what that relies on)",
+  "steps": [
+   {
+    "rule": "settle",
+    "args": {},
+    "draws": [
+     [
+      "keep (n-th conflict)",
+      "value",
+      [
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local"
+      ]
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "appoint_admin",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "access_up"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_edit_entry",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "entry",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "web_edit_entry",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "entry",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_resolve_conflicts",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "epoch_down"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "AIAnchor.epoch"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "PullResponse.next_cursor"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "edit"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_refresh",
+    "args": {
+     "failure": null
+    },
+    "draws": []
+   }
+  ]
  }
 }

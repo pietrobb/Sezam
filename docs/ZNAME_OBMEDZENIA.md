@@ -273,6 +273,16 @@ Beh našiel 6 protipríkladov (sa0–sa3, tl0, tl1). Každý zlyhal rovnako už 
   zmena urobená bez znalosti jej vytvorenia (program
   `SecondAdminMachine-r13-d8-sa3-refused-handover-pulled`).
 
+Predvolený (derandomizovaný) beh stavového stroja sa po týchto opravách dostal
+k ďalšiemu príkladu (TeamLogMachine, zlyhá rovnako na `321b276`): „W: restore
+set-aside changes sent objects into a folder that waits for a re-key“. Chyba
+orákula, nie produktu: stránka obnovila dve odložené zmeny, tú v tímovom
+priečinku čakajúcom na re-key podržala a tú mimo tímových priečinkov odoslala.
+Orákulum bralo každý odoslaný objekt za odoslaný do čakajúceho priečinka; teraz
+kontroluje priečinok každého odoslaného objektu (program
+`TeamLogMachine-r13-d9-restore-sends-what-does-not-wait`,
+`tests/test_r13_restore_sends_what_does_not_wait.py`, mutant WR1).
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom
