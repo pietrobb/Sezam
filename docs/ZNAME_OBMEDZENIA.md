@@ -178,6 +178,15 @@ plný resync vypíše (`tests/test_r13_lost_grants_listed.py`, program
 | `TeamLogMachine-r13-run48905873841-tl-b` | Rovnaký začiatok (záloha, rotácia A, obnova). Pull admina A skončí `AccountLostOnServer`: server nepozná účet, ktorý log menuje kľúčmi tohto zariadenia. |
 | `TeamLogMachine-r13-run48905873841-tl-c` | Rovnaký začiatok; to isté pri pushi admina A. |
 
+Ručný beh 48915015061 na `e4c47a2` (druhé záverečné overenie R13) našiel
+ďalšie 2 protipríklady. Oba zlyhajú rovnako už na `06c2adf`; ani jeden nie je
+strata kľúča priečinka (trieda x1).
+
+| Program | Čo sa stane |
+|---|---|
+| `SecondAdminMachine-r13-run48915015061-sa3` | Dve rotácie identity, odobratie člena, potom strata servera a reseed. Desktop člena m6 ostane čakať: zmeny podpísané kľúčom, ktorý log vyradil, sú zadržané (`held_for_retired_key`) aj po ustálení. Príčina nie je rozobratá. |
+| `TeamLogMachine-r13-run48915015061-tl4` | „A holds a forged log record“. Ide o chybu orákula, nie produktu: falšovanie „stolen admin key“ podpíše ukradnutým skutočným kľúčom admina záznam „admin menuje m6 adminom“. Server falšovanie odmietne. Neskôr B poctivo odovzdá rolu m6 na tom istom vrchole logu a podpíše tie isté bajty (záznam je deterministický, overené: rovnaké telo a kľúč dajú rovnaký hash). Orákulum potom počíta poctivý záznam za falšovaný. Oprava orákula (vyňať záznam podpísaný kľúčom admina z falšovaných) je zúženie orákula a patrí do R14 s mutantom a útočným testom. |
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

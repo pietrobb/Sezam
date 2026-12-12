@@ -26,6 +26,17 @@ fails the same way on 06c2adf, review 13, so R13 did not cause them):
         gets 403 key_rotation_required (TeamLogMachine).
   tl-b, tl-c  the same start; A's pull / push raises AccountLostOnServer.
 
+Manual stateful-deep run 48915015061 on e4c47a2 (R13's second final check;
+each fails the same way on 06c2adf):
+  sa3   after two identity rotations, a revocation and a reseed, m6's
+        desktop keeps waiting: changes signed by a key the log retired are
+        held back (held_for_retired_key) (SecondAdminMachine).
+  tl4   'A holds a forged log record' (TeamLogMachine). The record is the
+        admin's appointment of m6 that the 'stolen admin key' forgery signed
+        with the admin's real key; B's honest handover to m6 on the same log
+        tip signs the same bytes (a record is deterministic), so the oracle
+        counts an honest record as forged. The server refused the forgery.
+
 The programs live in known_open_programs.json, not property_programs.json,
 whose programs must pass. Strict xfail: once a fix makes one pass, this
 fails, and the program moves to property_programs.json.

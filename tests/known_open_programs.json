@@ -1751,5 +1751,549 @@
     ]
    }
   ]
+ },
+ "SecondAdminMachine-r13-run48915015061-sa3": {
+  "steps": [
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "create_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_forges_a_log_record",
+    "args": {},
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      1
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      1
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "next admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ],
+  "target": "SecondAdminMachine",
+  "file": "test_sync_state_machine.py"
+ },
+ "TeamLogMachine-r13-run48915015061-tl4": {
+  "steps": [
+   {
+    "rule": "settle",
+    "args": {},
+    "draws": [
+     [
+      "keep (n-th conflict)",
+      "value",
+      [
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local",
+       "local"
+      ]
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "setup_org_recovery",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": "drop a record"
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": "reorder"
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "genesis under the admin's id"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "genesis under the admin's id"
+    },
+    "draws": []
+   },
+   {
+    "rule": "member_forges_a_restore_of_the_lost_log",
+    "args": {
+     "kind": "stolen admin key, second admin on the way",
+     "path": "append"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "entry"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   }
+  ],
+  "target": "TeamLogMachine",
+  "file": "test_sync_state_machine.py"
  }
 }
