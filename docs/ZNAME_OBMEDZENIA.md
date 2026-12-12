@@ -151,6 +151,21 @@ od R12-TL2 (`1f368f8`) rejoin člena m7 prevezme stav servera a m7 už nedrží
 obálky m6, cez ktoré ho test zabíjal. Druhý test v
 `tests/test_r12_former_admin_queues_no_revocation.py` ich vráti a SA73 zabije.
 
+## Známe otvorené po R13 (review 14)
+
+Ručný beh 48905873841 na `cac9fbf` (záverečné overenie R13, rovnaký
+produktový kód ako koniec vetvy): stateful-deep našiel 4 protipríklady.
+Každý zlyhá rovnako už na `06c2adf` (review 13), R13 ich teda nespôsobilo.
+Replay rovnako ako vyššie (`tests/known_open_programs.json`,
+`tests/test_r12_known_open.py`).
+
+| Program | Čo sa stane |
+|---|---|
+| `SecondAdminMachine-r13-run48905873841-sa2` | Server dvakrát stratený a znova založený reseedom (zmena hesla, druhý admin odoberá člena, granty). Na konci m6 stratí zdieľaný priečinok: nemá živú obálku jeho aktuálneho kľúča, len obálku súrodeneckého kľúča; jeho push dostane konflikt „invalid personal DEK metadata“. Tá istá kontrola ako pri R10 #377 a R11-3, iná cesta. |
+| `TeamLogMachine-r13-run48905873841-tl-a` | Záloha servera, potom rotácia identity admina A, potom obnova servera zo zálohy (a stratený log). Push admina A dostane 403 `key_rotation_required` („send the identity rotation first“), hoci ide práve o push. |
+| `TeamLogMachine-r13-run48905873841-tl-b` | Rovnaký začiatok (záloha, rotácia A, obnova). Pull admina A skončí `AccountLostOnServer`: server nepozná účet, ktorý log menuje kľúčmi tohto zariadenia. |
+| `TeamLogMachine-r13-run48905873841-tl-c` | Rovnaký začiatok; to isté pri pushi admina A. |
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

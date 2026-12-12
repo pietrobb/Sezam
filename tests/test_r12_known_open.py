@@ -17,6 +17,13 @@ on d70aba5):
       the admin's page cannot open folders below a folder deleted elsewhere,
       whose server copies are deleted under a key the hand-over retired.
 
+Manual stateful-deep run 48905873841 on cac9fbf (R13's final check; each
+fails the same way on 06c2adf, review 13, so R13 did not cause them):
+  sa2   m6 loses a shared folder after two reseeds (SecondAdminMachine).
+  tl-a  after a server restore from before A's identity rotation, A's push
+        gets 403 key_rotation_required (TeamLogMachine).
+  tl-b, tl-c  the same start; A's pull / push raises AccountLostOnServer.
+
 The programs live in known_open_programs.json, not property_programs.json,
 whose programs must pass. Strict xfail: once a fix makes one pass, this
 fails, and the program moves to property_programs.json.
@@ -37,7 +44,7 @@ MACHINES = {m.__name__: m for m in (SecondAdminMachine, TeamLogMachine)}
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="R12 known open, present on d70aba5; docs/ZNAME_OBMEDZENIA.md")
+                   reason="known open, present before the fix round; docs/ZNAME_OBMEDZENIA.md")
 @pytest.mark.parametrize("name", sorted(PROGRAMS))
 def test_r12_known_open(loopback_server, name):  # noqa: F811
     machine = MACHINES[PROGRAMS[name]["target"]]
