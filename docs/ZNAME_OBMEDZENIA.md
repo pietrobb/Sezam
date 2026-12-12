@@ -230,6 +230,49 @@ opravené (nižšie).
   nechá vo fronte ako konflikt (ponúkne „Použiť verziu servera“); zlyhávalo
   rovnako na `06c2adf` (program `TeamLogMachine-r13-tl5-restored-set-aside-atomic-conflict`).
 
+## Opravené z ručného behu 48956113530 (R13, stateful-deep na `8100f92`)
+
+Beh našiel 6 protipríkladov (sa0–sa3, tl0, tl1). Každý zlyhal rovnako už na
+`06c2adf`. sa1 a tl0 opravil `321b276`; tl1 bola chyba testu (stavový stroj
+čítal priečinok, ktorý odmietnuté vytvorenie nevyrobilo). Zvyšné tri:
+
+- sa0 („sync did not settle“, SecondAdminMachine): zariadenie A presunulo
+  priečinok pod tímový priečinok s vlastným kľúčom a prebalilo, čo v ňom
+  držalo. Zariadenie B toho istého účtu presun stiahlo, ale priečinok si
+  nechalo na pôvodnom kľúči. Položka, ktorú B v priečinku vytvorilo pred
+  stiahnutím presunu, aj každá ďalšia ostali pod starým kľúčom a ostatné
+  zariadenia ich odmietali („sealed with another folder's team key“): A ani
+  nové zariadenie ich nikdy neukázali. Stiahnutý presun teraz dá podstromu
+  kľúče cieľa rovnako ako na zariadení, ktoré presúvalo, a vlastné zápisy
+  zariadenia, ktoré presúvajúci nemohol prebaliť, idú o verziu vyššie pod
+  novým kľúčom (`personal_root.follow_pulled_move`,
+  `tests/test_r13_pulled_move_takes_target_key.py`, program
+  `SecondAdminMachine-r13-d8-sa0-pulled-move-takes-target-key`). Prebaľuje len
+  zariadenie, ktoré položku zapísalo (dve zariadenia by si prebalením vyrobili
+  konflikt verzií), a len ak mu tímový log v cieli dáva právo zápisu.
+  Ostáva obmedzenie (známe otvorené): prebaľuje len desktop. Položku, ktorú
+  v presúvanom priečinku zapísal web alebo telefón, kým bol presun na ceste,
+  neprebalí nikto: zariadenia, ktoré ju stihli prevziať pred presunom, ju
+  ukazujú ďalej, nové zariadenie a zariadenie po plnom resyncu nie (sonda
+  s webom ako pisateľom: nové zariadenie položku neukázalo). To isté platí,
+  ak sa desktop, ktorý položku zapísal, stratí po jej odoslaní a pred
+  stiahnutím presunu. Položka ostáva na serveri pod starým kľúčom.
+- sa2 (web odmietol vlastnú položku): stránka vytvorila priečinok pod tímovým
+  priečinkom bez spojenia (ostal vo fronte). Položku v ňom potom odmietla pri
+  každom pokuse („sealed with another folder's team key“), lebo pravidlo
+  zápisu hľadalo tímový priečinok nad položkou len medzi priečinkami zo
+  servera. Teraz ide aj cez priečinky čakajúce vo fronte
+  (`app.js webTeamFolderAbove`, `webWriteState`,
+  `tests/test_r13_web_item_in_queued_folder.py`, program
+  `SecondAdminMachine-r13-d8-sa2-web-item-in-queued-folder`). Uloženie položky
+  pošle len ju samu, takže ostane vo fronte s priečinkom, kým používateľ
+  nestlačí „Skúsiť znova“.
+- sa3 („lost without a conflict“): chyba testu, nie produktu. Odovzdanie roly
+  admina pred odmietnutím stiahne a odošle zmeny; stavový stroj si to
+  nezapísal, takže presun položky, ktorú zariadenie práve stiahlo, vyzeral ako
+  zmena urobená bez znalosti jej vytvorenia (program
+  `SecondAdminMachine-r13-d8-sa3-refused-handover-pulled`).
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

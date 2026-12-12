@@ -1038,6 +1038,13 @@ MUTANTS = (
         "",
         ("tests/test_r13_pulled_move_takes_target_key.py",),
         "R13 sa0: a folder another device moved stays on its former key here",
+    ),
+    Mutant(
+        "PM1w", "revert", "web/static/js/app.js",
+        "        if (rec.object_type === 'node' && !rec.is_deleted && rec.id !== id && !objects[rec.id]) {\n",
+        "        if (false) {\n",
+        ("tests/test_r13_web_item_in_queued_folder.py",),
+        "R13 sa2: the page's write rule does not know the folders it queued offline",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

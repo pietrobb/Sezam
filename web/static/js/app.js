@@ -9599,6 +9599,18 @@ function webWriteState(objects, id, dekId) {
     if (dekId && !objects[dekId] && state.deks?.[dekId]) {
         out.push({ id: dekId, object_type: 'dek', parent_ref: null, signer: state.userId });
     }
+    // Deep run 48956113530 (sa2): and the folders queued here, made by this
+    // account. The rule did not know the queued folder an item was made in
+    // and refused the item on every try ("sealed with another folder's team
+    // key": its key is the team folder's above, the item in no folder).
+    for (const rec of Object.values(state.outbox || {})) {
+        if (rec.object_type === 'node' && !rec.is_deleted && rec.id !== id && !objects[rec.id]) {
+            out.push({
+                id: rec.id, object_type: 'node', parent_ref: rec.parent_ref || null,
+                is_deleted: false, signer: state.userId, dek_id: null,
+            });
+        }
+    }
     return out;
 }
 
@@ -9620,6 +9632,16 @@ function webTeamFolderAbove(objects, team, nodeId) {
     const parents = {};
     for (const rec of Object.values(objects || {})) {
         if (rec.object_type === 'node') parents[rec.id] = rec.parent_ref || null;
+    }
+    // Deep run 48956113530 (sa2): a folder made here that the server has not
+    // got yet (queued while offline) is above what is made in it. Without it
+    // the walk from an item in such a folder ended at once: below a team
+    // folder the item counted as in no folder, and a folder made in it took
+    // a key of its own the log does not know.
+    for (const rec of Object.values((typeof state === 'undefined' ? null : state.outbox) || {})) {
+        if (rec.object_type === 'node' && !rec.is_deleted && !Object.hasOwn(parents, rec.id)) {
+            parents[rec.id] = rec.parent_ref || null;
+        }
     }
     return globalThis.SezamSyncCore.call('authority_team_folder_above', {
         node_id: nodeId, parents, ...globalThis.SezamTeamLog.teamArgument(team),
