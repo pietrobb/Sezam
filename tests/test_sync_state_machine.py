@@ -4943,6 +4943,11 @@ class TeamLogMachine(SyncMachine):
             self.log.append(f"{device}: hand the admin role to {name} refused: {exc}")
             assert not teamlog.is_admin(teamlog.replay(self._server_log()), user_id), (
                 f"a refused handover to {name} landed\n" + self._trace())
+            # Deep run 48956113530 (sa3): a handover pulls and pushes before it
+            # is refused. What the device took and sent there is known to it
+            # and to the server; unrecorded, its next move of an entry that
+            # pull brought looked like one made without knowing the entry.
+            self._note_pushed(device, dirty_before)
             return
         self.log.append(f"{device}: hands the admin role to {name}")
         # R16-Z SM24b: the handover pushes this device's writes first; the
