@@ -136,6 +136,7 @@ class SyncClient(
         self._rotation_authorizer: Optional[bytes] = None
         self._signs_in_rotated = False
         self._pulled_dek_ids: list[str] = []
+        self._pulled_moves: list[str] = []  # folders a pull moved (sync_apply)
         self._pulled_archive_successors: set[str] = set()
         self._new_unbound_dek_ids: set[str] = set()
 

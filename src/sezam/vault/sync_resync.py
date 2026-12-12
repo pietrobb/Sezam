@@ -615,7 +615,7 @@ class ResyncMixin:
             self._db.execute("UPDATE dek_archive SET version = 0")
             self._db.execute("DELETE FROM audit_dag_edges")
 
-            self._pulled_dek_ids = []
+            self._pulled_dek_ids, self._pulled_moves = [], []
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             unauthorized = self._unauthorized_writes(objects, full=True)
@@ -798,6 +798,7 @@ class ResyncMixin:
         self._push_cache.clear()
         # R16-N21: a folder key the server never got folded away first, as in a push.
         self.fold_unlogged_folder_keys()
+        self._follow_pulled_moves()
         self._reseal_under_successors()
         self._grant_again_on_successors()
         return {

@@ -1029,6 +1029,15 @@ MUTANTS = (
         "if (m.active) posters.push([id, m.signingPk]);\n",
         ("tests/test_r11_p2_1a_trust_in_core.py", "tests/test_key_vouchers_web.py"),
         "the page counts any active member's voucher list beside the core's posters",
+    ),
+    # R13 deep run 48956113530 (sa0, sa2).
+    Mutant(
+        "PM1", "revert", "src/sezam/vault/sync_apply.py",
+        "            if not is_deleted and existing[\"parent\"] != parent_ref:\n"
+        "                self._pulled_moves.append(obj_id)\n",
+        "",
+        ("tests/test_r13_pulled_move_takes_target_key.py",),
+        "R13 sa0: a folder another device moved stays on its former key here",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

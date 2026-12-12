@@ -313,7 +313,7 @@ class PullMixin:
             # A delta page may carry a DEK before its folder or a subfolder
             # before its parent; FK checks run once the batch is complete.
             self._db.execute("PRAGMA defer_foreign_keys = ON")
-            self._pulled_dek_ids = []
+            self._pulled_dek_ids, self._pulled_moves = [], []
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             objects = self._with_held_back_writes(objects)
@@ -413,6 +413,7 @@ class PullMixin:
             # A pulled subfolder of a team folder can name a key of its own the
             # log does not know; it is folded before items go onto it (R16-N21).
             self.fold_unlogged_folder_keys()
+            self._follow_pulled_moves()
             self._reseal_under_successors()
             self._grant_again_on_successors()
         if rollback_warning is None:

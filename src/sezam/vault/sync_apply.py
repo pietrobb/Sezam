@@ -209,6 +209,23 @@ class ApplyMixin:
             f"{payload_hash or ''}|{pulled.get('parent_ref') or ''}|{int(bool(pulled.get('is_deleted')))}",
         )
 
+    def _follow_pulled_moves(self) -> None:
+        """The folders this pull moved take their target's keys here too
+        (personal_root.follow_pulled_move); what it sealed again goes out
+        with the next push."""
+        from .personal_root import follow_pulled_move
+        from .team_log_local import local_team_state
+
+        moved, self._pulled_moves = self._pulled_moves, []
+        if not moved or self._dek_mgr is None:
+            return
+        team = local_team_state(self._db)
+        for node_id in moved:
+            with self._db.transaction(immediate=True):
+                resealed = follow_pulled_move(self._db, self._dek_mgr, node_id, team)
+            for object_id in resealed:
+                self._push_cache.pop(object_id, None)
+
     def _apply_node(
         self, obj_id: str, parent_ref: Optional[str],
         payload: bytes, version: int, is_deleted: int,
@@ -286,6 +303,8 @@ class ApplyMixin:
                 "is_deleted = ? WHERE id = ?",
                 (parent_ref, payload, dek_id, version, is_deleted, obj_id),
             )
+            if not is_deleted and existing["parent"] != parent_ref:
+                self._pulled_moves.append(obj_id)
         else:
             self._db.execute(
                 "INSERT INTO nodes (id, parent_id, encrypted_meta, dek_id, version, is_deleted) "
