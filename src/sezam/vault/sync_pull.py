@@ -36,6 +36,10 @@ from .sync_common import (
 )
 
 
+class _ServerLostAudit(RuntimeError):
+    """A pull's audit DAG misses parents: the server lost records it had."""
+
+
 def _seq(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -278,6 +282,7 @@ class PullMixin:
         # Clear per-pull security trackers before applying objects
         self._equivocations = []
         self._served_older = []
+        self._replaced_at_rejoin = []
         gc_floor = resp.get("gc_floor_seq")
         self._gc_floor = gc_floor if isinstance(gc_floor, int) else 0
         self._tofu_checked_user_ids.clear()
@@ -308,7 +313,7 @@ class PullMixin:
             # A delta page may carry a DEK before its folder or a subfolder
             # before its parent; FK checks run once the batch is complete.
             self._db.execute("PRAGMA defer_foreign_keys = ON")
-            self._pulled_dek_ids = []
+            self._pulled_dek_ids, self._pulled_moves = [], []
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             objects = self._with_held_back_writes(objects)
@@ -361,7 +366,7 @@ class PullMixin:
                 except ValueError as exc:
                     # The usual cause: the server lost records this device
                     # already had and reused their sequence numbers.
-                    raise RuntimeError(f"{exc}. {FULL_RESYNC_HINT}") from exc
+                    raise _ServerLostAudit(f"{exc}. {FULL_RESYNC_HINT}") from exc
 
             if pulled > 0 or max_seq > last_seq:
                 state_hash = self._compute_state_hash()
@@ -393,13 +398,22 @@ class PullMixin:
                 "checkpoint: %s",
                 warning,
             )
-        except BaseException:
+        except BaseException as exc:
             self._db.rollback()
+            if isinstance(exc, _ServerLostAudit):
+                # R13 deep tl0 (48956113530): an anchor without a token (a
+                # lying server's commit) hid the restore from the pull, and the
+                # push after this one hung an unsent audit record on a parent
+                # the restore lost: the server took it and every device's full
+                # resync refused the audit DAG for good. As any rollback seen,
+                # nothing goes out until the full resync.
+                self._db.set_meta(SERVER_ROLLBACK_META, str(head or max_seq))
             raise
         if pulled and rollback_warning is None:
             # A pulled subfolder of a team folder can name a key of its own the
             # log does not know; it is folded before items go onto it (R16-N21).
             self.fold_unlogged_folder_keys()
+            self._follow_pulled_moves()
             self._reseal_under_successors()
             self._grant_again_on_successors()
         if rollback_warning is None:
@@ -418,6 +432,8 @@ class PullMixin:
             result["equivocations"] = list(self._equivocations)
         if self._served_older:
             result["served_older"] = list(self._served_older)
+        if self._replaced_at_rejoin and rollback_warning is None:
+            result["replaced_at_rejoin"] = list(self._replaced_at_rejoin)
         if self._tofu_warnings:
             result["tofu_warnings"] = list(self._tofu_warnings)
         if key_changes and rollback_warning is None:

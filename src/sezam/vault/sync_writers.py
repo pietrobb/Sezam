@@ -206,6 +206,8 @@ class WritersMixin:
 
         team = self.team_state()
         previous = self._authority_previous(judged)
+        if not full:
+            self._audit_when_a_move_goes_too_deep(judged, previous)
         # Review 1141a20 H6: with a team log only the accounts it made admin
         # are admins, and no unsigned access_level grants write.
         with_team = {} if team is None else {
@@ -348,6 +350,50 @@ class WritersMixin:
             "personal_trees": personal,
         }
         return context
+
+    def _audit_when_a_move_goes_too_deep(self, judged: list[dict], previous: list[dict]) -> None:
+        """Review 13 (06c2adf) recommendation 7, capability run 1100: a folder
+        the batch moves takes along the subtree this device holds, which the
+        batch does not carry. When the deepest of it ends with 64 folders or
+        more above it, a device pulling from 0 refuses that deep part and
+        keeps the move; here the move lands and the held rows past the limit
+        would stay. The audit after this pull judges the server's whole state
+        as a pull from 0 does and removes them (_audit_applied_writes)."""
+        from .crud import MAX_FOLDERS_ABOVE
+
+        moved_from = {p["id"]: p["parent_ref"] for p in previous if p["object_type"] == "node"}
+        batch_parents = {obj["id"]: obj.get("parent_ref") for obj in judged if obj.get("object_type") == "node"}
+        for obj in judged:
+            node_id = obj["id"]
+            if (
+                obj.get("object_type") != "node" or obj.get("is_deleted") or node_id not in moved_from
+                or (obj.get("parent_ref") or None) == (moved_from[node_id] or None)
+            ):
+                continue
+            above, current, walked = 0, obj.get("parent_ref"), set()
+            while current and current not in walked and above < MAX_FOLDERS_ABOVE:
+                walked.add(current)
+                above += 1
+                if current in batch_parents:
+                    current = batch_parents[current]
+                else:
+                    row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
+                    current = row["parent_id"] if row else None
+            depth, layer, seen = 0, [node_id], {node_id}
+            while layer and depth < MAX_FOLDERS_ABOVE:
+                marks = ",".join("?" * len(layer))
+                below = [row["id"] for row in self._db.fetchall(
+                    f"SELECT id FROM nodes WHERE is_deleted = 0 AND parent_id IN ({marks})", tuple(layer))]
+                if not below and not self._db.fetchone(
+                    f"SELECT 1 FROM entries WHERE is_deleted = 0 AND node_id IN ({marks}) LIMIT 1", tuple(layer)
+                ):
+                    break
+                depth += 1
+                layer = [i for i in below if i not in seen]
+                seen.update(layer)
+            if depth and above + depth >= MAX_FOLDERS_ABOVE:
+                self._db.execute("DELETE FROM vault_meta WHERE key = ?", (WRITES_AUDITED_META,))
+                return
 
     def _audit_applied_writes(self) -> int:
         """Remove what an older client applied before this check (capability

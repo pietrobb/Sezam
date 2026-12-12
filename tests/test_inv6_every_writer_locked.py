@@ -403,6 +403,12 @@ RAW_CONNECTIONS = {
     ("sezam/vault/db.py", "VaultDB.fetchall", "self.conn.execute"): "a read",
     ("sezam/vault/db.py", "VaultDB.backup", "sqlite3.connect"): "a copy, not the vault",
     ("sezam/vault/ai_access.py", "off_in_copy", "conn.execute"): "a copy (snapshot, backup), not the vault",
+    # Review 13 (06c2adf) recommendation 1: reads of the open file's schema check.
+    ("sezam/vault/db.py", "_unfinished", "conn.execute"): "reads",
+    ("sezam/vault/db.py", "unfinished_vault", "sqlite3.connect"): "read-only (mode=ro)",
+    # Review 13 recommendation 2: an older vault read from a read-only in-memory
+    # copy; what it imports goes through Vault (VaultDB).
+    ("sezam/vault/older_vault.py", "?", "?"): "a read-only in-memory copy of another file",
     ("sezam/vault/search.py", "?", "?"): "the in-memory search index",
     ("sezam/vault/snapshots.py", "?", "?"): "copies; a restore holds the vault exclusively (InUseLock)",
 }

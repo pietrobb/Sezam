@@ -615,7 +615,7 @@ MUTANTS = (
     ),
     Mutant(
         "W12a", "revert", "web/static/js/app.js",
-        "        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);\n",
+        "        if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);\n",
         "",
         ("tests/test_r12_web_low_max_seq_one_reply.py",),
         "R12 web: one reply with a low max_commit_seq asks to take the server's state",
@@ -917,7 +917,7 @@ MUTANTS = (
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
-        "            self._restore_own_dek_wraps(own_wraps, objects)\n",
+        "            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)\n",
         "            pass\n",
         ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
         "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
@@ -1029,6 +1029,29 @@ MUTANTS = (
         "if (m.active) posters.push([id, m.signingPk]);\n",
         ("tests/test_r11_p2_1a_trust_in_core.py", "tests/test_key_vouchers_web.py"),
         "the page counts any active member's voucher list beside the core's posters",
+    ),
+    # R13 deep run 48956113530 (sa0, sa2).
+    Mutant(
+        "PM1", "revert", "src/sezam/vault/sync_apply.py",
+        "            if not is_deleted and existing[\"parent\"] != parent_ref:\n"
+        "                self._pulled_moves.append(obj_id)\n",
+        "",
+        ("tests/test_r13_pulled_move_takes_target_key.py",),
+        "R13 sa0: a folder another device moved stays on its former key here",
+    ),
+    Mutant(
+        "PM1w", "revert", "web/static/js/app.js",
+        "        if (rec.object_type === 'node' && !rec.is_deleted && rec.id !== id && !objects[rec.id]) {\n",
+        "        if (false) {\n",
+        ("tests/test_r13_web_item_in_queued_folder.py",),
+        "R13 sa2: the page's write rule does not know the folders it queued offline",
+    ),
+    Mutant(
+        "WR1", "open", "web/static/js/app.js",
+        "    if (refusal) throw teamLogRefusedError(refusal);\n",
+        "    if (refusal && refusal !== 'folder waits for a re-key') throw teamLogRefusedError(refusal);\n",
+        ("tests/test_r13_restore_sends_what_does_not_wait.py",),
+        "R16-N26: the page sends a write into a team folder that waits for a re-key",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

@@ -180,16 +180,18 @@ class ResyncMixin:
                 return {"id": dek_id}
         return None
 
-    def _own_dek_wraps(self) -> dict[str, tuple[bytes, int]]:
+    def _own_dek_wraps(self, with_key_change: bool = False) -> dict[str, tuple[bytes, int]]:
         """The DEK wraps this device's KEK opens, before a full resync resets them.
 
         Review 7c10379 H1: with every DEK at version 0 any server copy replaced
         the local wrap, and a server that kept the wraps from before a password
         change (old KEK, old version, validly signed back then) locked the
         vault for good. A pending key change re-wraps the server's copies
-        itself and stops the resync when it cannot (SM40).
+        itself and stops the resync when it cannot (SM40). with_key_change:
+        the wraps even then, for keys the server holds no copy of
+        (_own_keys_the_log_names).
         """
-        if self._dek_mgr is None or self.has_pending_key_change():
+        if self._dek_mgr is None or (self.has_pending_key_change() and not with_key_change):
             return {}
         return {
             row["id"]: (bytes(row["encrypted_dek"]), row["version"])
@@ -327,6 +329,73 @@ class ResyncMixin:
                 kept[row["id"]] = grant
         return kept
 
+    def _own_grants(self) -> dict[tuple[str, str], str]:
+        """(folder, member) -> access level of this account's grants on each
+        folder's current key, as this device holds them."""
+        grants: dict[tuple[str, str], str] = {}
+        for row in self._db.fetchall(
+            "SELECT n.id AS folder, e.user_id, e.access_level FROM access_envelopes e "
+            "JOIN nodes n ON n.dek_id = e.dek_id AND n.is_deleted = 0 "
+            "WHERE e.created_by = ? AND e.user_id != ?",
+            (self._user_id, self._user_id),
+        ):
+            key = (row["folder"], row["user_id"])
+            if grants.get(key) != "write":
+                grants[key] = row["access_level"]
+        return grants
+
+    def _grants_the_server_lost(self, before: dict[tuple[str, str], str]) -> list[dict]:
+        """Review 13 (06c2adf) recommendation 6: after a server restore the
+        full resync takes the server's state, and a grant this account sent
+        after the backup is gone (rule (b)). Nothing said which; the admin had
+        to find each member's folder again. A grant this device held whose
+        folder is still here and whose member, still in the team and not queued
+        for removal, has no envelope of the folder's current key is listed, for
+        'sezam grant-access'. A folder below one listed for the same member is
+        left out when it has no key of its own: the grant of the folder above
+        covers it.
+
+        Capability run 1106 (sa2, manual stateful-deep 48905873841): one with a
+        key of its own was left out too, yet 'sezam grant-access' seals only
+        the folder's own key. After a reseed by a device whose log lacked the
+        grants, the member got the folder above again and lost the one below."""
+        team = self.team_state()
+        queued = set(pending_states.revocation_queue(self._db))
+        lost: dict[tuple[str, str], str] = {}
+        for (folder, user_id), level in sorted(before.items()):
+            member = team.members.get(user_id) if team is not None else None
+            if user_id in queued or (team is not None and (member is None or not member.active)):
+                continue
+            row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
+            if row is None or self._db.fetchone(
+                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (row["dek_id"], user_id)
+            ):
+                continue
+            lost[(folder, user_id)] = level
+
+        def covered(folder: str, user_id: str) -> bool:
+            if self._db.fetchone(
+                "SELECT 1 FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ? AND d.node_id = n.id",
+                (folder,),
+            ):
+                return False  # a key of its own: its own grant
+            seen = {folder}
+            parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))
+            while parent is not None and parent["parent_id"] and parent["parent_id"] not in seen:
+                if (parent["parent_id"], user_id) in lost:
+                    return True
+                seen.add(parent["parent_id"])
+                parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (parent["parent_id"],))
+            return False
+
+        found = [
+            {"folder": folder, "user_id": user_id, "access_level": level}
+            for (folder, user_id), level in sorted(lost.items()) if not covered(folder, user_id)
+        ]
+        if found:
+            logger.warning("Full resync: the server lost %d grant(s) this account made", len(found))
+        return found
+
     def _restore_own_dek_wraps(
         self, own_wraps: dict[str, tuple[bytes, int]], objects: list[dict]
     ) -> None:
@@ -403,6 +472,7 @@ class ResyncMixin:
         logger.warning("Starting explicitly confirmed full resync")
         self._tofu_checked_user_ids.clear()
         self._tofu_warnings = []
+        self._replaced_at_rejoin = []  # what it replaces is in the copy saved above
         self._signing_key_rings.clear()
         self._reset_vouchers()
         if not self._token:
@@ -498,14 +568,21 @@ class ResyncMixin:
                 "ON s.object_id = t.id AND s.version = t.version"
             )
         }
+        # R13 tl-a (finding 1116): B took the account keys over after the
+        # restore, so a key change waited; own_wraps was empty and the folder
+        # key B made at the hand-over, which the server lost and the log
+        # names, was pruned. No device held it, and every re-key waited.
+        # The server holds no copy of such a key: the local wrap is all.
+        named_wraps = own_wraps or self._own_dek_wraps(with_key_change=True)
         log_named, log_named_envelopes = self._own_keys_the_log_names(
-            own_wraps, ids_by_type["dek"], ids_by_type["envelope"])
+            named_wraps, ids_by_type["dek"], ids_by_type["envelope"])
         log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
         unsent_grants = self._own_unsent_grants(
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"],
             {obj["id"] for obj in objects if obj["object_type"] == "node" and not obj.get("is_deleted")})
         log_named_envelopes += [i for i in unsent_grants if i not in log_named_envelopes]
+        grants_held = self._own_grants()
 
         self._db.begin()
         try:
@@ -538,7 +615,7 @@ class ResyncMixin:
             self._db.execute("UPDATE dek_archive SET version = 0")
             self._db.execute("DELETE FROM audit_dag_edges")
 
-            self._pulled_dek_ids = []
+            self._pulled_dek_ids, self._pulled_moves = [], []
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
             unauthorized = self._unauthorized_writes(objects, full=True)
@@ -653,7 +730,7 @@ class ResyncMixin:
                             obj_id, server_copy.get("version", 1), server_copy["payload_hash"],
                             parent=server_copy.get("parent_ref") or "",
                         )
-            self._restore_own_dek_wraps(own_wraps, objects)
+            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)
             self._validate_audit_dag()
             if self.has_pending_key_change() and self._dek_mgr is not None:
                 # SM40: allowed with a change that re-wraps the server's DEKs,
@@ -721,9 +798,11 @@ class ResyncMixin:
         self._push_cache.clear()
         # R16-N21: a folder key the server never got folded away first, as in a push.
         self.fold_unlogged_folder_keys()
+        self._follow_pulled_moves()
         self._reseal_under_successors()
         self._grant_again_on_successors()
         return {
+            "lost_grants": self._grants_the_server_lost(grants_held),
             "pulled": len(objects),
             "skipped": 0,
             "max_commit_seq": max_seq,

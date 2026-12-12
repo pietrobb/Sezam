@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/sezam_theme.dart';
 import '../services/auth_service.dart';
 import '../widgets/password_prompt.dart';
+import 'vault_schema_refused_screen.dart';
 
 class UnlockScreen extends StatefulWidget {
   final bool vaultExists;
@@ -119,6 +120,7 @@ class _UnlockScreenState extends State<UnlockScreen>
     final result = await _auth.unlockOffline(
       password: _passwordController.text,
     );
+    if (_schemaRefused(result)) return;
     if (!result.success &&
         (result.error == 'Wrong password' || result.teamLog != null) &&
         _storedUsername != null &&
@@ -190,6 +192,7 @@ class _UnlockScreenState extends State<UnlockScreen>
         previousPassword: previous,
       );
     }
+    if (_schemaRefused(result)) return;
 
     if (result.success && mounted) {
       Navigator.pushReplacementNamed(context, '/vault');
@@ -271,6 +274,7 @@ class _UnlockScreenState extends State<UnlockScreen>
     HapticFeedback.mediumImpact();
 
     final result = await _auth.unlockWithBiometrics();
+    if (_schemaRefused(result)) return;
 
     if (result.success && mounted) {
       Navigator.pushReplacementNamed(context, '/vault');
@@ -281,6 +285,24 @@ class _UnlockScreenState extends State<UnlockScreen>
         _errorMessage = result.error ?? 'Biometric auth failed';
       });
     }
+  }
+
+  /// Review 13 item 2: a vault of another Sezam version gets its own page,
+  /// not "Wrong password" under the field.
+  bool _schemaRefused(AuthResult result) {
+    if (!result.schemaRefused) return false;
+    if (mounted) {
+      setState(() {
+        _isUnlocking = false;
+        _showError = false;
+      });
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => VaultSchemaRefusedScreen(refusal: result.error ?? ''),
+        ),
+      );
+    }
+    return true;
   }
 
   void _navigateToServerConnect() {

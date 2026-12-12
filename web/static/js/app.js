@@ -2788,6 +2788,21 @@ async function formerKeksForUnsentFile(backup, _sodium) {
     return keks;
 }
 
+// Review 13 of 06c2adf (4): a file saved before an identity rotation holds
+// what this account signed with its earlier key, and the import skipped all of
+// it ("queued 0"). An earlier key counts when the trusted team log or the
+// account's verified key ring (getUserSigningPks) names it for this account;
+// such an object is signed again with today's key before it is queued.
+async function unsentSignedByAccount(object, _sodium) {
+    if (!state.keypair?.signingPk || !state.userId) return null;
+    if (verifyObjectSignature(object, state.keypair.signingPk, _sodium)) return 'current';
+    const earlier = [
+        ...(webLogMemberSigningPks(webTeamLogTrusted(_sodium) ? state.teamLog : null, state.userId) || []),
+        ...((await getUserSigningPks(state.userId)) || []),
+    ];
+    return earlier.some(pk => verifyObjectSignature(object, pk, _sodium)) ? 'earlier' : null;
+}
+
 async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     const backup = parseWebUnsentFile(text);
     const outbox = { ...state.outbox }, conflicts = { ...state.syncConflicts };
@@ -2801,7 +2816,7 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
         if (object?.object_type !== 'dek' || typeof object.payload !== 'string' || object.is_deleted) continue;
         if (kekOpensKey(object, state.kek, _sodium)) continue;
         const former = formerKeks.find(kek => kekOpensKey(object, kek, _sodium));
-        if (!former || !state.keypair?.signingPk || !verifyObjectSignature(object, state.keypair.signingPk, _sodium)) {
+        if (!former || !(await unsentSignedByAccount(object, _sodium))) {
             keysLeft.add(object.id);
             if (object.parent_ref) keyFolders.add(object.parent_ref);
             continue;
@@ -2816,7 +2831,7 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
     }
     for (const raw of backup.objects) {
         const filed = unsentSignedFields(raw);
-        const object = filed && (keys[filed.id] || filed);
+        let object = filed && (keys[filed.id] || filed);
         const held = object && state.syncObjects?.[object.id];
         if (!object || !['node', 'entry', 'dek'].includes(object.object_type) || object.is_deleted ||
                 keysLeft.has(object.id) || keyFolders.has(object.id) ||
@@ -2824,10 +2839,17 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
                 (object.object_type === 'dek' && !webKekOpensKey(object, _sodium)) ||
                 typeof object.payload !== 'string' || outbox[object.id] || conflicts[object.id] ||
                 held?.payload_hash === filed.payload_hash || held?.payload_hash === object.payload_hash ||
-                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash ||
-                !state.keypair?.signingPk || !verifyObjectSignature(filed, state.keypair.signingPk, _sodium)) {
+                await sha256hexBytes(base64ToBytes(filed.payload)) !== filed.payload_hash) {
             skipped++;
             continue;
+        }
+        const signer = await unsentSignedByAccount(filed, _sodium);
+        if (!signer) {
+            skipped++;
+            continue;
+        }
+        if (signer === 'earlier' && object === filed) {
+            object = unsentSignedFields(await buildSignedSyncObject(_sodium, filed, base64ToBytes(filed.payload)));
         }
         const base = held && !held.is_deleted ? { version: Number(held.version), payload_hash: held.payload_hash } : null;
         // Review 12 of d70aba5: base_* are not signed. A copy whose signed
@@ -2917,8 +2939,8 @@ async function handleImportUnsentFile(event) {
  * controls the server can show an older state to undo a change made since
  * (a removed member, a new key); the account password confirms it.
  */
-async function confirmWebServerTakeover(detail) {
-    if (!window.confirm(t('sync.rollback_confirm', { detail }))) return false;
+async function confirmWebServerTakeover(detail, messageKey = 'sync.rollback_confirm') {
+    if (!window.confirm(t(messageKey, { detail }))) return false;
     const password = await askWebPassword(t('sync.rollback_password'));
     if (password === null) return false;
     if (!(await currentPasswordProof(password))) throw new Error(`${detail}. ${t('sync.rollback_wrong_password')}`);
@@ -3564,12 +3586,13 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // later sign-in in this browser failed here, with no way out. As
         // with 'sezam pull --full-resync', the user may accept the server's
         // state as it is now; the full pull below is verified as usual.
-        if (!/^(ROLLBACK DETECTED|STATE MISMATCH)/.test(err.message || '')) throw err;
+        if (!/^(ROLLBACK DETECTED|STATE MISMATCH|OLDER CHECKPOINT)/.test(err.message || '')) throw err;
+        const older = err.message.startsWith('OLDER CHECKPOINT');
         // R12 (review 12 of d70aba5): max_commit_seq is unsigned. One reply
         // with a low one passed the gate (its head was right) and asked here
         // at once; as at the gate, only a second reply showing it asks.
-        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);
-        if (!(await confirmWebServerTakeover(err.message))) {
+        if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);
+        if (!(await confirmWebServerTakeover(err.message, older ? 'sync.older_checkpoint_confirm' : 'sync.rollback_confirm'))) {
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
         setAsideWebCopiesForServerState();
@@ -7448,9 +7471,13 @@ async function apiFetch(path, options = {}) {
         const err = await resp.json().catch(() => ({ detail: resp.statusText }));
         const code = typeof err.code === 'string' ? err.code : null;  // server/app/errors.py
         // R11-P1-9: the admin without a team log is told how to start it.
-        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (err.detail || `HTTP ${resp.status}`));
+        // R13 tl5 (stateful-deep 48930588678): an atomic batch conflict's
+        // detail is an object ({message, conflicts}); its text was "[object Object]".
+        const detail = err.detail && typeof err.detail === 'object' ? err.detail.message : err.detail;
+        const error = new Error(code === 'team_log_required' ? t('team.log_required') : (detail || `HTTP ${resp.status}`));
         error.status = resp.status;
         error.code = code;
+        error.detail = err.detail;
         throw error;
     }
 
@@ -7755,25 +7782,40 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
     const bundle = webSendsWith(vaultObj);
     bundle.forEach(assertTeamLogAllowsWrite);
     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
-    const resp = bundle.length > 1
-        ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
-        : await apiFetch('/api/sync', {
-            method: 'POST',
-            body: {
-                objects: [vaultObj],
-                atomic_batch: false,
-                key_epoch: state.keyEpoch,
-            },
-        });
+    let resp;
+    try {
+        resp = bundle.length > 1
+            ? await postAtomicSyncBatch(bundle, { key_epoch: state.keyEpoch })
+            : await apiFetch('/api/sync', {
+                method: 'POST',
+                body: {
+                    objects: [vaultObj],
+                    atomic_batch: false,
+                    key_epoch: state.keyEpoch,
+                },
+            });
+    } catch (err) {
+        // R13 tl5 (stateful-deep 48930588678): a set-aside edit restored with
+        // the new key it needs went out as one atomic batch; the server
+        // refused the batch for the edit's version conflict (409), which the
+        // page threw raw instead of keeping it queued as a conflict.
+        const refused = err && err.status === 409 && err.code === 'atomic_batch_conflict'
+            ? err.detail?.conflicts : null;
+        if (!Array.isArray(refused) || !refused.length
+                || !refused.every(c => c.error === 'conflict' && !c.code)) throw err;
+        resp = { conflicts: refused, accepted: [] };
+    }
     const conflicts = (resp && resp.conflicts) || [];
     const conflict = conflicts.find((c) => c.id === vaultObj.id) ||
         (conflicts.length ? conflicts[0] : null);
     if (conflict) {
         const serverVer = conflict.server_version != null ? conflict.server_version : '?';
-        state.syncConflicts[vaultObj.id] = {
-            local_object: vaultObj,
+        // An atomic batch names the object of the bundle the server refused.
+        const refusedObj = bundle.find(obj => obj.id === conflict.id) || vaultObj;
+        state.syncConflicts[refusedObj.id] = {
+            local_object: refusedObj,
             server_object: {
-                id: vaultObj.id,
+                id: refusedObj.id,
                 version: conflict.server_version,
                 payload_hash: conflict.server_payload_hash,
             },
@@ -7784,9 +7826,9 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
         // R16-Z SM22: another device moved the new parent into this folder
         // first; sent again it is refused again ('Use the server's version').
         const err = new Error(conflict.code === 'folder_move_cycle'
-            ? `Sync conflict: "${vaultObj.id}" cannot move: the new parent is inside this folder ` +
+            ? `Sync conflict: "${refusedObj.id}" cannot move: the new parent is inside this folder ` +
               "(moved there on another device). Use the server's version to keep the folder where it is."
-            : `Sync conflict: "${vaultObj.id}" was modified on the server (server version ${serverVer}). ` +
+            : `Sync conflict: "${refusedObj.id}" was modified on the server (server version ${serverVer}). ` +
               'Your encrypted local change remains queued for export or retry.'
         );
         err.isSyncConflict = true;
@@ -8245,7 +8287,9 @@ function checkPulledStateAgainstCheckpoint(checkpoint, pulled) {
     const { responseSeq, stateHash, liveStateHash } = pulled;
     if (checkpoint.state_v !== 3) {
         // R11 part 3: no formula from before R17-N1.
-        throw new Error('This browser\'s sync checkpoint is from an older Sezam. Clear the site data and sign in again.');
+        // Review 13 (06c2adf): the advice was to clear the site data, which
+        // drops the queue of unsent changes; the pull offers the takeover.
+        throw new Error('OLDER CHECKPOINT: this browser\'s sync checkpoint is from an older Sezam');
     }
     const verdict = globalThis.SezamSyncCore.call('check_state', {
         stored: {
@@ -9555,6 +9599,18 @@ function webWriteState(objects, id, dekId) {
     if (dekId && !objects[dekId] && state.deks?.[dekId]) {
         out.push({ id: dekId, object_type: 'dek', parent_ref: null, signer: state.userId });
     }
+    // Deep run 48956113530 (sa2): and the folders queued here, made by this
+    // account. The rule did not know the queued folder an item was made in
+    // and refused the item on every try ("sealed with another folder's team
+    // key": its key is the team folder's above, the item in no folder).
+    for (const rec of Object.values(state.outbox || {})) {
+        if (rec.object_type === 'node' && !rec.is_deleted && rec.id !== id && !objects[rec.id]) {
+            out.push({
+                id: rec.id, object_type: 'node', parent_ref: rec.parent_ref || null,
+                is_deleted: false, signer: state.userId, dek_id: null,
+            });
+        }
+    }
     return out;
 }
 
@@ -9576,6 +9632,16 @@ function webTeamFolderAbove(objects, team, nodeId) {
     const parents = {};
     for (const rec of Object.values(objects || {})) {
         if (rec.object_type === 'node') parents[rec.id] = rec.parent_ref || null;
+    }
+    // Deep run 48956113530 (sa2): a folder made here that the server has not
+    // got yet (queued while offline) is above what is made in it. Without it
+    // the walk from an item in such a folder ended at once: below a team
+    // folder the item counted as in no folder, and a folder made in it took
+    // a key of its own the log does not know.
+    for (const rec of Object.values((typeof state === 'undefined' ? null : state.outbox) || {})) {
+        if (rec.object_type === 'node' && !rec.is_deleted && !Object.hasOwn(parents, rec.id)) {
+            parents[rec.id] = rec.parent_ref || null;
+        }
     }
     return globalThis.SezamSyncCore.call('authority_team_folder_above', {
         node_id: nodeId, parents, ...globalThis.SezamTeamLog.teamArgument(team),

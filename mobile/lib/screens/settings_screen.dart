@@ -676,6 +676,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final result = await _vault.reapplyUnsentChanges(
         parseUnsentExport(bytes),
         keys: parseUnsentExportKeys(bytes),
+        accountKeyRing: await _sync.ownSigningKeyRing(),
       );
       if (!mounted) return;
       await showDialog<void>(

@@ -186,6 +186,21 @@ Niektoré programy (clipboard managers) ukladajú históriu schránky. Skopírov
 
 ---
 
+## Upgrading Sezam (prechod na novú verziu)
+
+Nová verzia Sezamu staršie dáta neprerába. Trezor, zálohu ani snapshot staršej verzie neotvorí a server neštartuje na databáze staršej verzie, ak sa ich formát zmenil. Nič sa pri tom nezmení ani nezmaže, ale zmeny, ktoré zariadenie ešte neodoslalo, musíte preniesť sami. Postupujte v tomto poradí:
+
+1. **Ešte so starou verziou** na každom zariadení odošlite zmeny (`sezam push`; v aplikácii synchronizácia bez čakajúcich zmien, `sezam status` nesmie nič vypísať). Starý klient novému serveru nič neodošle.
+2. **Zálohujte** trezor starou verziou: `sezam export <súbor> --format backup`. Webová stránka a telefón: stiahnite neodoslané zmeny do súboru (Nastavenia).
+3. **Server** (správca): spustite novú verziu. Ak databázu odmietne („created by an older Sezam server“), spustite ju na novej prázdnej databáze a tím vráťte zo zariadení: admin `sezam server reseed`, ostatní `sezam server rejoin`. Starú databázu si nechajte, kým nie je všetko späť.
+4. **Zariadenia**: nainštalujte novú verziu. Ak trezor odmietne („This vault was made by an older Sezam“, v aplikácii hláška, že nejde o zlé heslo), presuňte priečinok trezoru bokom (napr. `~/.sezam` na `~/.sezam-stary`) a spustite `sezam init --server <URL>` s rovnakým menom a heslom: účet aj dáta prídu zo servera.
+5. **Neodoslané zmeny** zo starého trezoru alebo zálohy: `sezam import --format older-sezam <súbor>` (pýta heslo starého trezoru, potom dnešného). Prenesie zmeny, ktoré starý trezor neodoslal; `--everything` prenesie všetko (napr. trezor, ktorý nikdy nebol na serveri). Ďalší `sezam push` ich odošle. Zmazania a presuny len vypíše, neprenesie ich. Lokálna história záznamov, audit a položky tímových priečinkov, ktoré heslo samo neotvorí, sa neprenesú; vypíšu sa.
+6. **Novou verziou vytvorte novú zálohu** a starú si nechajte, kým ju nepotrebujete.
+
+Ak inštalácia spadla počas prvého vytvárania trezoru, `sezam init` (alebo sprievodca v aplikácii) nedokončený trezor odloží ako `sezam.db.unfinished-<čas>` a vytvorí nový. Server, ktorý spadol počas prvého vytvárania databázy, ju pri ďalšom štarte dokončí.
+
+---
+
 ## Často kladené otázky
 
 ### Moje dáta sú naozaj bezpečné?

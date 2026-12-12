@@ -172,19 +172,19 @@ impl<'a> Snapshot<'a> {
         }
     }
 
-    /// R11-P1-1: the folders above `rec` end within MAX_DEPTH (no cycle).
-    /// Then every walk up from it reaches the top, and judging a folder's
-    /// parent first decides the tree from the top down, whatever the order
-    /// the server or the database gave.
-    fn ends_within_limit(&self, rec: &Obj) -> bool {
+    /// How many folders are above `rec`; None: MAX_DEPTH or more, or a cycle.
+    /// R11-P1-1: only within MAX_DEPTH does every walk up from it reach the
+    /// top, and judging a folder's parent first decides the tree from the top
+    /// down, whatever the order the server or the database gave.
+    fn folders_above(&self, rec: &Obj) -> Option<usize> {
         let mut current = rec.parent();
-        for _ in 0..MAX_DEPTH {
+        for above in 0..MAX_DEPTH {
             let Some(parent) = current.and_then(|id| self.node(id)) else {
-                return true;
+                return Some(above);
             };
             current = parent.parent();
         }
-        false
+        None
     }
 
     /// The team folder at or above node `node_id`, or None.
@@ -439,7 +439,11 @@ impl<'a> Ctx<'a> {
         // R11-P1-1: the walks up stop at MAX_DEPTH; past it a folder went
         // unjudged and the write passed. A deeper tree or a cycle is refused
         // (by the log first, when the log refuses it).
-        let too_deep = !self.snap.ends_within_limit(rec);
+        // Review 13 recommendation 7 (capability run 1100): each folder and
+        // item by what is above it, whatever the context, so a device that
+        // pulls from 0 and one that held the tree decide alike; a desktop
+        // whose batch moves a held subtree past the limit audits from 0.
+        let too_deep = self.snap.folders_above(rec).is_none();
         let parent = rec.parent().and_then(|p| self.snap.node(p));
         let decided = self.team.and_then(|t| self.team_refusal(t, rec));
         let author = &rec.signer;

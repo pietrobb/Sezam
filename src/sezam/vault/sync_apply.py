@@ -142,6 +142,20 @@ class ApplyMixin:
                 "pulled": {"version": version, "hash": payload_hash or ""},
             }],
         )[0]
+        rejoin_held = self._db.get_meta_json(pending_states.REJOIN_HELD_META) or []
+        if obj_id in rejoin_held:
+            self._db.set_meta_json(pending_states.REJOIN_HELD_META, [i for i in rejoin_held if i != obj_id])
+            if decision == "equivocation" and not existing["queued"]:
+                # R13 x1 (reseed._note_copies_held_back_at_rejoin): the rejoin's
+                # server state wins for what its closing pull held back. As rule
+                # (b), the copy replaced is in the file the rejoin saved, and
+                # reported (capability run 1096).
+                saved_to = self._db.get_meta(pending_states.REJOIN_HELD_SAVED_META)
+                logger.warning("Rejoin: the server's copy of %s %s replaces the one held (version %d); "
+                               "this device's copy is saved to %s", kind, obj_id, version, saved_to)
+                self._replaced_at_rejoin.append(
+                    {"id": obj_id, "type": kind, "version": version, "saved_to": saved_to})
+                return False
         if decision == "equivocation":
             logger.warning(
                 "EQUIVOCATION DETECTED on %s %s at version %d: local hash %s != server hash %s",
@@ -194,6 +208,23 @@ class ApplyMixin:
             f"{local_hash}|{existing['parent'] or ''}|{int(bool(existing['is_deleted']))}",
             f"{payload_hash or ''}|{pulled.get('parent_ref') or ''}|{int(bool(pulled.get('is_deleted')))}",
         )
+
+    def _follow_pulled_moves(self) -> None:
+        """The folders this pull moved take their target's keys here too
+        (personal_root.follow_pulled_move); what it sealed again goes out
+        with the next push."""
+        from .personal_root import follow_pulled_move
+        from .team_log_local import local_team_state
+
+        moved, self._pulled_moves = self._pulled_moves, []
+        if not moved or self._dek_mgr is None:
+            return
+        team = local_team_state(self._db)
+        for node_id in moved:
+            with self._db.transaction(immediate=True):
+                resealed = follow_pulled_move(self._db, self._dek_mgr, node_id, team)
+            for object_id in resealed:
+                self._push_cache.pop(object_id, None)
 
     def _apply_node(
         self, obj_id: str, parent_ref: Optional[str],
@@ -272,6 +303,8 @@ class ApplyMixin:
                 "is_deleted = ? WHERE id = ?",
                 (parent_ref, payload, dek_id, version, is_deleted, obj_id),
             )
+            if not is_deleted and existing["parent"] != parent_ref:
+                self._pulled_moves.append(obj_id)
         else:
             self._db.execute(
                 "INSERT INTO nodes (id, parent_id, encrypted_meta, dek_id, version, is_deleted) "

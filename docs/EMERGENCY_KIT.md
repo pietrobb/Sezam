@@ -22,6 +22,7 @@ Notes:
 - Shares are shown **only once**. Copy them by hand or print them on an offline computer; do not photograph them with a phone and do not send them by e-mail.
 - `sezam export --format csv|bitwarden` writes passwords as **plain text**. It does not belong in the emergency kit. If you really need it for a migration, keep it only on an encrypted medium and delete it right after use.
 - None of the items in this table is on the server. The server is only sync, not a backup.
+- **A backup opens only in the Sezam version that made it.** A newer Sezam refuses a backup (and a vault, and a snapshot) made by an older one, and the other way round; it does not convert it. A newer Sezam can still read the older backup's folders and entries: `sezam import --format older-sezam <file>` copies the changes it never sent into today's vault (`--everything`: all of it). After every upgrade create a new backup with the new version (section 3, "…you upgrade Sezam").
 
 ## 2. What Sezam does on its own
 
@@ -41,6 +42,9 @@ on the new device run `sezam init --server <URL>` with the same user name and ma
 
 **…you lost both the laptop and the server** (or never had a server):
 copy the backup as `sezam.db` into an empty directory, set `SEZAM_VAULT=<directory>` and unlock it with the password valid at the time of the backup (`sezam unlock`, `sezam list`).
+
+**…you upgrade Sezam:**
+follow "Upgrading Sezam" in [PRIRUCKA_POUZIVATELA.md](PRIRUCKA_POUZIVATELA.md) (Slovak). In short: first, with the old version, run `sezam push` on every device and make a backup (an old client sends nothing to a new server). If the new server refuses its database, start it on a new, empty one and bring the team back: `sezam server reseed` from the admin's device, `sezam server rejoin` from the others. If the new Sezam refuses your vault, move the vault directory aside and run `sezam init --server <URL>` with the same user name and master password: the account and the data come from the server. Changes a device did not send before the upgrade: `sezam import --format older-sezam <old backup>`. Then create a new backup with the new version.
 
 **…the server lost its database, but you have the vault (or a backup):**
 on an empty server run `sezam server reseed [URL]`. The server gets back the same account (same `user_id`, keys and key epoch) and all your objects. The account's other devices then report a possible server rollback. Once you have checked that the reseed was yours, sync them with `sezam pull --full-resync`. Other team members join again with an invitation. Details are in [TECHNICKA_DOKUMENTACIA.md §16.6](TECHNICKA_DOKUMENTACIA.md) (Slovak).

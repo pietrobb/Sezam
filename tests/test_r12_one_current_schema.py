@@ -69,8 +69,9 @@ def _changed(columns, table, column, **fields) -> list[dict]:
 
 
 class _Cursor:
-    def __init__(self, columns, indexes):
+    def __init__(self, columns, indexes, instance_rows=1):
         self.columns, self.indexes, self.result, self.sql = columns, indexes, [], []
+        self.instance_rows = instance_rows
 
     async def execute(self, sql, args=()):
         self.sql.append(sql)
@@ -84,6 +85,8 @@ class _Cursor:
             self.result = [(1,)]
         elif sql.startswith("SHOW COLLATION"):
             self.result = [(UCA,)]
+        elif sql.startswith("SELECT COUNT(*) FROM server_instance"):
+            self.result = [(self.instance_rows,)]
         elif sql.startswith("SELECT instance_id"):
             self.result = [(b"\x01" * 32,)]
         else:
@@ -181,6 +184,50 @@ def test_a_column_of_another_type_length_or_nullability_is_refused(table, column
     with pytest.raises(RuntimeError, match=re.escape(named)):
         asyncio.run(_db(cursor).create_schema())
     assert _altered(cursor) == []
+    assert not any("CREATE TABLE" in s for s in cursor.sql)
+
+
+def _without_tables(tables, columns, indexes):
+    return ([c for c in columns if c["TABLE_NAME"] not in tables],
+            [i for i in indexes if i[0] not in tables])
+
+
+@pytest.mark.parametrize("tables, instance_rows", [
+    # Stopped before server_instance was created.
+    (("server_instance", "team_log"), 0),
+    # Stopped after its table, before its row and the last table.
+    (("team_log",), 0),
+])
+def test_a_schema_a_stopped_server_left_unfinished_is_completed(tables, instance_rows):
+    """Review 13 of 06c2adf, recommendation 3: the server killed during the
+    first schema creation was then refused for good as an older version's
+    database; the operator had to drop it."""
+    cursor = _Cursor(*_without_tables(tables, *_current()), instance_rows=instance_rows)
+    db = _db(cursor)
+    asyncio.run(db.create_schema())
+    assert sum("CREATE TABLE IF NOT EXISTS" in s for s in cursor.sql) == database.SCHEMA_SQL.count("CREATE TABLE")
+    assert any(s.startswith("INSERT IGNORE INTO server_instance") for s in cursor.sql)
+    assert db.instance_id == b"\x01" * 32
+    assert _altered(cursor) == []
+
+
+def test_a_finished_database_lacking_a_whole_table_is_still_refused():
+    """The marker is there: a table missing now is one an older version had
+    no such table for, not an interrupted creation."""
+    cursor = _Cursor(*_without_tables(("team_log",), *_current()), instance_rows=1)
+    with pytest.raises(RuntimeError, match="table team_log"):
+        asyncio.run(_db(cursor).create_schema())
+    assert not any("CREATE TABLE" in s for s in cursor.sql)
+
+
+def test_an_unfinished_schema_with_a_changed_column_is_refused():
+    """Without the marker, a missing table alone is completed; a column of
+    another shape was not made by this version and is not patched."""
+    columns, indexes = _without_tables(("team_log",), *_current())
+    columns = [c for c in columns if (c["TABLE_NAME"], c["COLUMN_NAME"]) != ("users", "token_epoch")]
+    cursor = _Cursor(columns, indexes, instance_rows=0)
+    with pytest.raises(RuntimeError, match="users.token_epoch"):
+        asyncio.run(_db(cursor).create_schema())
     assert not any("CREATE TABLE" in s for s in cursor.sql)
 
 

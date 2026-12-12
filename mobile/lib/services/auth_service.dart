@@ -717,6 +717,8 @@ class AuthService {
       return AuthResult.success(userId: userId);
     } on TeamLogMismatch catch (e) {
       return AuthResult.teamLogRefused(e);
+    } on VaultSchemaRefused catch (e) {
+      return AuthResult.schemaRefused(e);
     } catch (e) {
       return AuthResult.failure(e.toString());
     } finally {
@@ -856,6 +858,8 @@ class AuthService {
       return AuthResult.success(userId: offlineUserId);
     } on TeamLogMismatch catch (e) {
       return AuthResult.teamLogRefused(e);
+    } on VaultSchemaRefused catch (e) {
+      return AuthResult.schemaRefused(e);
     } catch (e) {
       return AuthResult.failure(e.toString());
     }
@@ -979,6 +983,8 @@ class AuthService {
       return AuthResult.success(userId: userId);
     } on TeamLogMismatch catch (e) {
       return AuthResult.teamLogRefused(e);
+    } on VaultSchemaRefused catch (e) {
+      return AuthResult.schemaRefused(e);
     } catch (e) {
       return AuthResult.failure(e.toString());
     }
@@ -3925,6 +3931,10 @@ class AuthResult {
   /// on to the server sign-in, which fetches the log under its pins.
   final TeamLogMismatch? teamLog;
 
+  /// The vault database is of another Sezam version (review 13 item 2): not
+  /// a wrong password; the lock screen shows its own page for it.
+  final bool schemaRefused;
+
   const AuthResult._({
     required this.success,
     this.userId,
@@ -3933,7 +3943,11 @@ class AuthResult {
     this.recoveryLimited = false,
     this.usernameTaken = false,
     this.teamLog,
+    this.schemaRefused = false,
   });
+
+  factory AuthResult.schemaRefused(VaultSchemaRefused refusal) =>
+      AuthResult._(success: false, error: refusal.message, schemaRefused: true);
 
   factory AuthResult.success({String? userId}) =>
       AuthResult._(success: true, userId: userId);

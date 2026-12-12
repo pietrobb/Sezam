@@ -506,6 +506,12 @@ KEY_CHANGE_HELD_META = "held_for_key_change"
 # #513 capability run 792: {id: object} a pull held back, signed by a key the
 # team log retired (a device of that account behind its own key change).
 RETIRED_KEY_HELD_META = "held_for_retired_key"
+# R13 x1: ids a rejoin's closing pull held back at the version this device
+# holds unchanged; another copy of that version pulled later wins (rule (b)).
+REJOIN_HELD_META = "held_back_at_rejoin"
+# The copy of the vault the rejoin saved before naming them (outside the
+# pruned snapshots): what such a pull replaces stays there.
+REJOIN_HELD_SAVED_META = "held_back_at_rejoin_saved_to"
 
 
 def discard_work_in_unopened_folders(db) -> int:
@@ -770,11 +776,14 @@ def pending_states(vault: "Vault") -> list[PendingState]:
 
     reseed = reseed_state(db)
     if reseed:
-        url = reseed.split(" ", 1)[-1]
+        kind, url = reseed.split(" ", 1) if " " in reseed else ("", reseed)
+        # R13 finding 1114: a member's rejoin is resumed by the rejoin; 'server
+        # reseed' refuses a server that is not empty.
+        command = "rejoin" if kind == "rejoin" else "reseed"
         states.append(PendingState(
             "server_reseed",
-            f"The reseed of {url} has not finished.",
-            f"'sezam server reseed {url}' resumes it.",
+            f"The {command} of {url} has not finished.",
+            f"'sezam server {command} {url}' resumes it.",
             None,
         ))
     elif connected and bootstrap_upload_flag(db):

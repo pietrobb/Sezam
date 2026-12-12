@@ -173,8 +173,12 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
 
 
 @oplock.held
-def abandon_pending_rekey(client: "SyncClient") -> dict:
+def abandon_pending_rekey(client: "SyncClient", server_lost_it: bool = False) -> dict:
     """Undo this device's pending member re-key (see the module docstring).
+
+    ``server_lost_it``: the server went back to before this account's identity
+    rotation, which the batch was built after, so it cannot hold the batch
+    (sync_client.adopt_rotated_key_material); it is not asked.
 
     Returns ``{"member": user_id, "conflicts": n, "requeued": bool}``.
     """
@@ -189,7 +193,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
     # while the server and the other admin kept the new one, which this
     # device deleted. The re-key is done; it is closed as sent (the member
     # stays removed) instead. Only the server can say whether it landed.
-    if client.close_rekey_if_landed():
+    if not server_lost_it and client.close_rekey_if_landed():
         held = pending.get("held_edits") or {}
         return {"member": pending.get("revoked_user_id"), "conflicts": len(held), "requeued": False}
     dek_map: dict[str, str] = dict(pending.get("dek_map") or {})

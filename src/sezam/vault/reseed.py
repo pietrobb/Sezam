@@ -40,6 +40,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+UNKNOWN_DEK = "envelope references unknown DEK"  # server/app/routers/sync.py
+WAITS_FOR_REKEY = "folder waits for a re-key"  # server/app/team_log.py
 
 
 class ReseedError(RuntimeError):
@@ -241,6 +243,9 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     # rejoin'; the push keeps them queued and out of its conflicts (R18-M7).
     waiting = pending_states.envelopes_waiting_for_rejoin(db)
     below_held = _below_a_folder_another_account_sends(db, conflicts)
+    below_held.update(_envelopes_under_a_key_another_account_made(db, conflicts))
+    if state.startswith("bootstrap "):
+        below_held.update(_in_a_folder_the_reseed_rekeys(db, conflicts))
     behind = _unchanged_copies_the_server_holds_newer(db, conflicts)
     if behind:
         with db.transaction():
@@ -259,6 +264,8 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     pulled = client.pull()
     if state.startswith("rejoin ") and client._served_from_zero is not None:
         _drop_audit_the_server_lost(db, client._served_from_zero)
+    if state.startswith("rejoin "):
+        _note_copies_held_back_at_rejoin(db)
     replaced = _server_copies_win(client, pulled) if state.startswith("rejoin ") else {}
     pending_states.clear_reseed_state(db)
     _finish_handover_rekeys(vault, client, reseeded=state.startswith("bootstrap "))
@@ -295,7 +302,48 @@ def _server_copies_win(client: SyncClient, pulled: dict) -> dict:
     resynced = client.full_resync(confirmed=True)
     logger.warning("Rejoin: %d copies the server holds otherwise replaced; this device's copy saved to %s",
                    len(equivocations) + len(older), resynced["saved_to"])
-    return {**report, "saved_to": resynced["saved_to"]}
+    return {**report, "saved_to": resynced["saved_to"], "lost_grants": resynced["lost_grants"]}
+
+
+def _note_copies_held_back_at_rejoin(db) -> None:
+    """Name the folders and items the rejoin's closing pull held back (their
+    folder, key, write access or signer's key change not judged yet) at the
+    version this device holds unchanged (pending_states.REJOIN_HELD_META).
+
+    R13 x1 (seed 120504): the admin's device deleted an item while a member,
+    admin for a while, re-keyed its folder; both copies were version 2, the
+    delete never landed before the server's database was lost. The reseed
+    put the delete back; the member's rejoin pulled it but held it back for
+    the admin's identity rotation (not verified yet, so no equivocation the
+    rejoin could act on). The pull that later took it kept the member's copy
+    as an equivocation, and the member sealed that stale copy again on the
+    folder's new key: refused on every push ('team log gives no write access
+    here'). Named here, that pull lets the server's copy win as the rejoin
+    would have (rule (b)); its signature and author are judged as any."""
+    from .sync_writers import (
+        BELOW_REFUSED_WRITES_META, DEFERRED_WRITES_META, LOG_REFUSED_WRITES_META, UNKNOWN_KEY_WRITES_META,
+    )
+
+    held_back = set()
+    for key in (DEFERRED_WRITES_META, UNKNOWN_KEY_WRITES_META, BELOW_REFUSED_WRITES_META, LOG_REFUSED_WRITES_META,
+                pending_states.KEY_CHANGE_HELD_META, pending_states.RETIRED_KEY_HELD_META):
+        for obj_id, obj in (db.get_meta_json(key) or {}).items():
+            kind = obj.get("object_type")
+            if kind not in ("node", "entry"):
+                continue
+            table = "nodes" if kind == "node" else "entries"
+            row = db.fetchone(f"SELECT version, {outbox.queued(table)} AS queued FROM {table} WHERE id = ?", (obj_id,))
+            if row is not None and not row["queued"] and obj.get("version") == row["version"]:
+                held_back.add(obj_id)
+    db.set_meta_json(pending_states.REJOIN_HELD_META, sorted(held_back))
+    if held_back:
+        # Capability run 1096: these copies may be the only ones left of what
+        # the lost server took; saved as rule (b)'s full resync saves them.
+        from .snapshots import unsent_copy_path
+
+        saved = unsent_copy_path(db)
+        db.backup(saved)
+        db.set_meta(pending_states.REJOIN_HELD_SAVED_META, str(saved))
 
 
 def _drop_audit_the_server_lost(db, served: set) -> None:
@@ -435,6 +483,82 @@ def _unchanged_copies_the_server_holds_newer(db, conflicts: list[dict]) -> set[s
                 and row["base_hash"] == row_payload_hash(row["encrypted_meta"], row["encrypted_data"])):
             behind.add(c["id"])
     return behind
+
+
+def _envelopes_under_a_key_another_account_made(db, conflicts: list[dict]) -> dict[str, str]:
+    """This account's envelopes the emptied server refused for a folder key
+    another account made, each with '' (as _below_a_folder_another_account_sends).
+
+    R13 x1 (seed 120504): a member re-keyed the admin's folder while it was
+    the admin and handed the role back; the admin's device then rotated its
+    identity and re-sealed its own envelope of that key, unsent. The reseed
+    does not send a folder under a foreign key, so the server knows no such
+    key and refused the envelope ('envelope references unknown DEK'). As a
+    conflict it stopped the reseed before its closing pull and before the
+    handover re-key that puts the folder back under this account's key. The
+    envelope stays queued: it goes once the folder's key is on the server,
+    or the re-key withdraws it."""
+    foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+    waiting = {}
+    for c in conflicts:
+        if c.get("error") != UNKNOWN_DEK:
+            continue
+        row = db.fetchone("SELECT dek_id FROM access_envelopes WHERE id = ?", (c.get("id"),))
+        if row is not None and row["dek_id"] in foreign:
+            waiting[c["id"]] = ""
+    return waiting
+
+
+def _in_a_folder_the_reseed_rekeys(db, conflicts: list[dict]) -> dict[str, str]:
+    """The copies the emptied server refused because their team folder waits
+    for a re-key that this admin's device makes, each with ''.
+
+    R13 (default TeamLogMachine on the tl5 fix): the admin lowered a member
+    from write to read, which leaves the folder waiting for a re-key, and the
+    server's database was lost before the push that makes it. The reseed sent
+    the folder's items under the old key and the server, whose log came back
+    with the lowering, refused each ('folder waits for a re-key'). As conflicts
+    they stopped the reseed before its closing pull and before
+    _finish_handover_rekeys, the re-key that sends them under the new key.
+    They stay queued and go with that re-key; so does an item refused only
+    because such a folder above it is missing ('parent folder is deleted or
+    missing'). A folder with a key of its own is sealed under its parent's
+    key, so it waits for the re-key of the folder above it too."""
+    team = local_team_state(db)
+    if team is None or not teamlog.is_admin(team, db.get_meta("user_id")):
+        return {}
+
+    def parent(obj_id: str) -> str | None:
+        row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (obj_id,)) or db.fetchone(
+            "SELECT node_id AS parent_id FROM entries WHERE id = ?", (obj_id,))
+        return row["parent_id"] if row else None
+
+    def stale(node: str | None) -> bool:
+        folder = team_folder_at_or_above(db, team, node) if node else None
+        return folder is not None and teamlog.is_stale(team, folder)
+
+    waiting = {}
+    for c in conflicts:
+        if c.get("error") != WAITS_FOR_REKEY:
+            continue
+        envelope = db.fetchone("SELECT dek_id FROM access_envelopes WHERE id = ?", (c.get("id"),))
+        if envelope is not None:
+            found = team.dek_index.get(envelope["dek_id"])
+            held = found is not None and teamlog.is_stale(team, found[0])
+        else:
+            node = c["id"] if db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (c.get("id"),)) else parent(c["id"])
+            held = stale(node) or stale(parent(node) if node else None)
+        if held:
+            waiting[c["id"]] = ""
+    below = {c["id"]: parent(c["id"]) for c in conflicts if c.get("code") == PARENT_DELETED}
+    grown = True
+    while grown:
+        grown = False
+        for obj_id, folder in below.items():
+            if obj_id not in waiting and folder in waiting:
+                waiting[obj_id] = ""
+                grown = True
+    return waiting
 
 
 def _below_a_folder_another_account_sends(db, conflicts: list[dict]) -> dict[str, str]:
