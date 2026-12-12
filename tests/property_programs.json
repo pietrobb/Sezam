@@ -13138,5 +13138,387 @@
   "file": "test_sync_state_machine.py",
   "target": "TeamLogMachine",
   "why": "Review 13 (06c2adf, test_zz11_replay[1]): the withheld-archive check compared a folder deleted on the server (tombstone), for which each new device makes a random local key of its own; it now compares live folders only."
+ },
+ "SecondAdminMachine-r13-sa2-reseed-subfolder-key": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R13 final check (manual stateful-deep 48905873841, known open sa2), fixed by capability run 1106: B, whose team log lacked A's grants, reseeded; its handover re-key sealed the new folder keys only to the members its log named, and A's full resync took the server's state. The full resync's list of grants to share again left out a folder with a key of its own below a listed folder, so m6 lost it.",
+  "steps": [
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "PushResponse.accepted"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "delete_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": false
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "A",
+       "B"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      1
+     ],
+     [
+      "A op",
+      "index",
+      2
+     ],
+     [
+      "B op",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": false
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "B",
+       "A"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      0
+     ],
+     [
+      "B op",
+      "index",
+      4
+     ],
+     [
+      "A op",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "web_move",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "object",
+      "index",
+      1
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_reload",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "create_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "parent",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": "drop a record"
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "web_edit_entry",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "entry",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "web_create_folder",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "parent",
+      "index",
+      3
+     ]
+    ]
+   },
+   {
+    "rule": "web_move",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "object",
+      "index",
+      5
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

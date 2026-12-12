@@ -19,7 +19,9 @@ on d70aba5):
 
 Manual stateful-deep run 48905873841 on cac9fbf (R13's final check; each
 fails the same way on 06c2adf, review 13, so R13 did not cause them):
-  sa2   m6 loses a shared folder after two reseeds (SecondAdminMachine).
+  sa2   m6 lost a shared folder after two reseeds (SecondAdminMachine); fixed
+        (capability run 1106), property_programs.json
+        SecondAdminMachine-r13-sa2-reseed-subfolder-key.
   tl-a  after a server restore from before A's identity rotation, A's push
         gets 403 key_rotation_required (TeamLogMachine).
   tl-b, tl-c  the same start; A's pull / push raises AccountLostOnServer.

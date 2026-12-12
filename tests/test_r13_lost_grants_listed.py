@@ -90,6 +90,38 @@ def test_a_grant_the_backup_kept_is_not_listed(loopback_server, resyncs):  # noq
             machine.teardown()
 
 
+def test_a_folder_below_with_a_key_of_its_own_is_listed(loopback_server):  # noqa: F811
+    """Capability run 1106 (sa2, manual stateful-deep 48905873841): a folder
+    below a listed one was left out as covered by it, also with a key of its
+    own, which 'sezam grant-access' on the folder above does not seal: the
+    admin followed the list and the member still lost the folder below."""
+    machine, member, folder = _team(loopback_server)
+    try:
+        # Made before the folder above is shared: a key of its own (since R15
+        # one made in a team folder takes the folder's key), which the grant
+        # above puts into the log with it.
+        name, before = machine._token("F"), set(machine._folders("A"))
+        machine._local("A", f"create folder {name} under {folder}", lambda v: v.create_node(name, folder))
+        (below,) = set(machine._folders("A")) - before
+        client = machine.devices["A"].client
+        assert client._db.fetchone(
+            "SELECT 1 FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ? AND d.node_id = n.id", (below,))
+        machine._settle(lambda _obj: "server")
+        machine._grant("A", member, folder, "write")
+        machine._grant("A", member, below, "write")
+        machine._settle(lambda _obj: "server")
+        grants = client._own_grants()
+        assert grants.get((below, member)) == "write", machine._trace()
+        with client._db.transaction():
+            client._db.execute(
+                "DELETE FROM access_envelopes WHERE user_id = ? AND created_by = ?", (member, client._user_id))
+        listed = {(g["folder"], g["user_id"], g["access_level"]) for g in client._grants_the_server_lost(grants)}
+        assert listed == {(folder, member, "write"), (below, member, "write")}, machine._trace()
+    finally:
+        with contextlib.suppress(AssertionError):
+            machine.teardown()
+
+
 def test_a_grant_to_a_member_queued_for_removal_is_not_listed(loopback_server, resyncs):  # noqa: F811
     machine, member, folder = _team(loopback_server)
     try:

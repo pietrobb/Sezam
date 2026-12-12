@@ -1211,7 +1211,7 @@ class SyncMachine(RuleBasedStateMachine):
             return
         undo = _tamper_once(client, "GET", "/api/sync", lie, every=True) if lie else None
         try:
-            self._call(device, "full_resync", confirmed=True)
+            result = self._call(device, "full_resync", confirmed=True)
         except REFUSALS as exc:
             if lie is None and (self._waits_for_sibling_rotation(device, exc) or self._waits_for_lost_log(device, exc)):
                 return None
@@ -1229,6 +1229,11 @@ class SyncMachine(RuleBasedStateMachine):
             if undo:
                 undo()
         self.log.append(f"{device}: full resync")
+        # Step 4 of the recovery as the admin reads it: the 'sezam grant-access'
+        # lines the full resync printed (TeamLogMachine shares them again).
+        self.listed_lost_grants = getattr(self, "listed_lost_grants", {})
+        for grant in (result or {}).get("lost_grants") or []:
+            self.listed_lost_grants[(device, grant["folder"], grant["user_id"])] = grant["access_level"]
         self._exported_by_full_resync(device)
         self.resync_due.discard(device)
         self.takeover_unpulled.discard(device)
@@ -4721,6 +4726,9 @@ class TeamLogMachine(SyncMachine):
         # The admin's other devices first: the reseeder's log may lack records
         # they hold (a member's admission), and the server takes a rejoin only
         # for the keys its log names.
+        # Step 4 (sharing again) waits for step 2 (the members' rejoins): the
+        # emptied server knows no member before (a failed step ends the example).
+        self.reseeding = True
         for other in sorted(set(self.devices) - {device}):
             self._full_resync(other)
         for user_id, member in sorted(self.members.items()):
@@ -4737,6 +4745,7 @@ class TeamLogMachine(SyncMachine):
             if rejoined is not None:
                 coverage_event("member rejoins a reseeded server")
                 self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
+        self.reseeding = False
         self._share_again_what_the_server_lost(device)
 
     def _full_resync(self, device: str, lie=None) -> bool | None:
@@ -4750,6 +4759,8 @@ class TeamLogMachine(SyncMachine):
         if (done and getattr(self, "envelopes_lost_by_restore", None)
                 and team is not None and teamlog.is_admin(team, client._user_id)):
             self._share_again_what_the_server_lost(device)
+        if done and team is not None and teamlog.is_admin(team, client._user_id):
+            self._share_again_what_the_resync_listed()
         return done
 
     def _share_again_what_the_server_lost(self, device: str) -> None:
@@ -4773,6 +4784,28 @@ class TeamLogMachine(SyncMachine):
                     coverage_event("the admin shares again what the server lost")
                     access = "write" if folder in self.write_granted[user_id] else "read"
                     self._grant(device, user_id, folder, access)
+        self._share_again_what_the_resync_listed()
+
+    def _share_again_what_the_resync_listed(self) -> None:
+        """Step 4 as the admin reads it: each 'sezam grant-access' line a full
+        resync printed (lost_grants), run on the device that printed it.
+
+        Capability run 1106 (sa2, manual stateful-deep 48905873841): B, whose
+        log lacked A's grants, reseeded; its handover re-key sealed the new
+        keys to the members its log named, and A's full resync took the
+        server's state. The oracle's own step 4 knew only the envelopes the
+        server lost, not the new keys, and the list left out a folder below a
+        listed one although it had a key of its own: m6 lost it."""
+        listed = getattr(self, "listed_lost_grants", {})
+        if getattr(self, "reseeding", False):
+            listed = {}  # after the members' rejoins: the reseed's last step runs them
+        else:
+            self.listed_lost_grants = {}
+        active = set(self._active_members())
+        for (device, folder, user_id), level in sorted(listed.items()):
+            if device in self.devices and user_id in active and user_id not in self.revoked:
+                coverage_event("the admin shares again what the full resync listed")
+                self._grant(device, user_id, folder, level)
 
     def _rejoin(self, user_id: str) -> dict | None:
         """'sezam server rejoin' on a member desktop.

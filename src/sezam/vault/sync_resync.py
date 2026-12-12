@@ -350,7 +350,13 @@ class ResyncMixin:
         folder is still here and whose member, still in the team and not queued
         for removal, has no envelope of the folder's current key is listed, for
         'sezam grant-access'. A folder below one listed for the same member is
-        left out: the grant of the folder above covers it."""
+        left out when it has no key of its own: the grant of the folder above
+        covers it.
+
+        Capability run 1106 (sa2, manual stateful-deep 48905873841): one with a
+        key of its own was left out too, yet 'sezam grant-access' seals only
+        the folder's own key. After a reseed by a device whose log lacked the
+        grants, the member got the folder above again and lost the one below."""
         team = self.team_state()
         queued = set(pending_states.revocation_queue(self._db))
         lost: dict[tuple[str, str], str] = {}
@@ -366,6 +372,11 @@ class ResyncMixin:
             lost[(folder, user_id)] = level
 
         def covered(folder: str, user_id: str) -> bool:
+            if self._db.fetchone(
+                "SELECT 1 FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ? AND d.node_id = n.id",
+                (folder,),
+            ):
+                return False  # a key of its own: its own grant
             seen = {folder}
             parent = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))
             while parent is not None and parent["parent_id"] and parent["parent_id"] not in seen:

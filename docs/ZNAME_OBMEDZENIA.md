@@ -156,12 +156,24 @@ obálky m6, cez ktoré ho test zabíjal. Druhý test v
 Ručný beh 48905873841 na `cac9fbf` (záverečné overenie R13, rovnaký
 produktový kód ako koniec vetvy): stateful-deep našiel 4 protipríklady.
 Každý zlyhá rovnako už na `06c2adf` (review 13), R13 ich teda nespôsobilo.
-Replay rovnako ako vyššie (`tests/known_open_programs.json`,
-`tests/test_r12_known_open.py`).
+Tri ostávajú otvorené, replay rovnako ako vyššie
+(`tests/known_open_programs.json`, `tests/test_r12_known_open.py`).
+
+Štvrtý, sa2, je opravený (capability run 1106): m6 po dvoch reseedoch stratil
+zdieľaný priečinok. Príčina nie je x1 (obálka na cudzom kľúči čakajúca vo
+fronte), ale krok 4 obnovy: reseedovalo zariadenie B, ktorého log nemal
+granty zariadenia A pre m6. Handover re-key dal nové kľúče priečinkov len
+členom, ktorých menoval log na B, a plný resync na A prevzal stav servera.
+Zoznam grantov na znovuzdieľanie (`lost_grants`, odporúčanie 6) vynechal
+podpriečinok s vlastným kľúčom pod uvedeným priečinkom, hoci `sezam
+grant-access` na priečinku nad ním zapečatí len jeho vlastný kľúč. Teraz je
+taký podpriečinok v zozname a stavový test vykoná krok 4 podľa zoznamu, ktorý
+plný resync vypíše (`tests/test_r13_lost_grants_listed.py`, program
+`SecondAdminMachine-r13-sa2-reseed-subfolder-key` v
+`tests/property_programs.json`).
 
 | Program | Čo sa stane |
 |---|---|
-| `SecondAdminMachine-r13-run48905873841-sa2` | Server dvakrát stratený a znova založený reseedom (zmena hesla, druhý admin odoberá člena, granty). Na konci m6 stratí zdieľaný priečinok: nemá živú obálku jeho aktuálneho kľúča, len obálku súrodeneckého kľúča; jeho push dostane konflikt „invalid personal DEK metadata“. Tá istá kontrola ako pri R10 #377 a R11-3, iná cesta. |
 | `TeamLogMachine-r13-run48905873841-tl-a` | Záloha servera, potom rotácia identity admina A, potom obnova servera zo zálohy (a stratený log). Push admina A dostane 403 `key_rotation_required` („send the identity rotation first“), hoci ide práve o push. |
 | `TeamLogMachine-r13-run48905873841-tl-b` | Rovnaký začiatok (záloha, rotácia A, obnova). Pull admina A skončí `AccountLostOnServer`: server nepozná účet, ktorý log menuje kľúčmi tohto zariadenia. |
 | `TeamLogMachine-r13-run48905873841-tl-c` | Rovnaký začiatok; to isté pri pushi admina A. |
