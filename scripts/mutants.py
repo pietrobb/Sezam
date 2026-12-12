@@ -615,7 +615,7 @@ MUTANTS = (
     ),
     Mutant(
         "W12a", "revert", "web/static/js/app.js",
-        "        if (!restoredDetail && !stateRechecked) return pullAndBuildTreeLocked(session, true);\n",
+        "        if (!restoredDetail && !stateRechecked && !older) return pullAndBuildTreeLocked(session, true);\n",
         "",
         ("tests/test_r12_web_low_max_seq_one_reply.py",),
         "R12 web: one reply with a low max_commit_seq asks to take the server's state",
