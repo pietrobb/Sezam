@@ -206,6 +206,8 @@ class WritersMixin:
 
         team = self.team_state()
         previous = self._authority_previous(judged)
+        if not full:
+            self._audit_when_a_move_goes_too_deep(judged, previous)
         # Review 1141a20 H6: with a team log only the accounts it made admin
         # are admins, and no unsigned access_level grants write.
         with_team = {} if team is None else {
@@ -346,20 +348,21 @@ class WritersMixin:
             "refused": sorted(ignored),
             "personal_dek_signers": dek_signers,
             "personal_trees": personal,
-            "levels_below": self._levels_below_moved_folders(judged, previous),
         }
         return context
 
-    def _levels_below_moved_folders(self, judged: list[dict], previous: list[dict]) -> dict[str, int]:
-        """Review 13 (06c2adf) recommendation 7: the levels of folders and
-        items this device holds below each folder the batch moves. The core
-        judged the moved folder alone; with a subtree below it the move landed
-        here past the depth limit, while every device that pulls from 0 shows
-        that subtree cut off at the limit."""
+    def _audit_when_a_move_goes_too_deep(self, judged: list[dict], previous: list[dict]) -> None:
+        """Review 13 (06c2adf) recommendation 7, capability run 1100: a folder
+        the batch moves takes along the subtree this device holds, which the
+        batch does not carry. When the deepest of it ends with 64 folders or
+        more above it, a device pulling from 0 refuses that deep part and
+        keeps the move; here the move lands and the held rows past the limit
+        would stay. The audit after this pull judges the server's whole state
+        as a pull from 0 does and removes them (_audit_applied_writes)."""
         from .crud import MAX_FOLDERS_ABOVE
 
         moved_from = {p["id"]: p["parent_ref"] for p in previous if p["object_type"] == "node"}
-        levels: dict[str, int] = {}
+        batch_parents = {obj["id"]: obj.get("parent_ref") for obj in judged if obj.get("object_type") == "node"}
         for obj in judged:
             node_id = obj["id"]
             if (
@@ -367,6 +370,15 @@ class WritersMixin:
                 or (obj.get("parent_ref") or None) == (moved_from[node_id] or None)
             ):
                 continue
+            above, current, walked = 0, obj.get("parent_ref"), set()
+            while current and current not in walked and above < MAX_FOLDERS_ABOVE:
+                walked.add(current)
+                above += 1
+                if current in batch_parents:
+                    current = batch_parents[current]
+                else:
+                    row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
+                    current = row["parent_id"] if row else None
             depth, layer, seen = 0, [node_id], {node_id}
             while layer and depth < MAX_FOLDERS_ABOVE:
                 marks = ",".join("?" * len(layer))
@@ -379,9 +391,9 @@ class WritersMixin:
                 depth += 1
                 layer = [i for i in below if i not in seen]
                 seen.update(layer)
-            if depth:
-                levels[node_id] = depth
-        return levels
+            if depth and above + depth >= MAX_FOLDERS_ABOVE:
+                self._db.execute("DELETE FROM vault_meta WHERE key = ?", (WRITES_AUDITED_META,))
+                return
 
     def _audit_applied_writes(self) -> int:
         """Remove what an older client applied before this check (capability

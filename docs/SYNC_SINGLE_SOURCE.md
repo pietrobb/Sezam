@@ -158,9 +158,12 @@ A folder or item with 64 folders or more above it, or a folder move that
 puts the deepest folder or item it holds there, is refused with code
 `too_deep` (review 13 of 06c2adf, recommendation 7). Every client refuses
 such a write before it sends it; the server's refusal stops an older or
-forged one. A desktop pulling such a move from an older server judges it
-with what it holds below the moved folder (core `levels_below`); the page
-and the phone judge their whole state, each folder and item itself.
+forged one. Pulled, each folder and item is judged by what is above it,
+whatever the client holds (capability run 1100): the move lands and the
+part with 64 folders or more above it is refused. A desktop whose delta
+batch moves a folder it holds a subtree below, ending there, then audits
+the server's whole state as a pull from 0 does (`sync_writers.py`), so it
+shows the tree the page, the phone and a fresh device show.
 
 ### 3. Outbox
 

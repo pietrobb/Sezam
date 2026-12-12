@@ -129,14 +129,6 @@ pub struct Context {
     /// with the batch. Web and phone send none and hold nothing.
     #[serde(default)]
     pub vouched: Option<BTreeSet<String>>,
-    /// Review 13 (06c2adf) recommendation 7 (the desktop): the levels of
-    /// folders and items this device holds below a folder the batch moves.
-    /// The move is refused when its deepest one would end beyond the limit;
-    /// judged alone the moved folder passed and the device kept a subtree
-    /// deeper than every other device shows. Web and phone send their whole
-    /// state, where each of those is judged itself.
-    #[serde(default)]
-    pub levels_below: HashMap<String, usize>,
 }
 
 /// Objects by id in their first order, the last copy of an id winning;
@@ -239,7 +231,6 @@ struct Ctx<'a> {
     admins: BTreeSet<Signer>,
     personal_dek_signers: HashMap<&'a str, Signer>,
     refused: &'a BTreeSet<String>,
-    levels_below: &'a HashMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -448,12 +439,11 @@ impl<'a> Ctx<'a> {
         // R11-P1-1: the walks up stop at MAX_DEPTH; past it a folder went
         // unjudged and the write passed. A deeper tree or a cycle is refused
         // (by the log first, when the log refuses it).
-        // Review 13 recommendation 7: with what this device holds below it.
-        let below = self.levels_below.get(&rec.id).copied().unwrap_or(0);
-        let too_deep = self
-            .snap
-            .folders_above(rec)
-            .is_none_or(|above| rec.object_type == "node" && above + below >= MAX_DEPTH);
+        // Review 13 recommendation 7 (capability run 1100): each folder and
+        // item by what is above it, whatever the context, so a device that
+        // pulls from 0 and one that held the tree decide alike; a desktop
+        // whose batch moves a held subtree past the limit audits from 0.
+        let too_deep = self.snap.folders_above(rec).is_none();
         let parent = rec.parent().and_then(|p| self.snap.node(p));
         let decided = self.team.and_then(|t| self.team_refusal(t, rec));
         let author = &rec.signer;
@@ -645,7 +635,6 @@ pub fn unauthorized_writes(
         admins,
         personal_dek_signers,
         refused: &context.refused,
-        levels_below: &context.levels_below,
     };
     let mut judged = Judged {
         personal_trees: context

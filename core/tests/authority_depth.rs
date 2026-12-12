@@ -1,7 +1,9 @@
 //! Review 13 (06c2adf) recommendation 7: the depth limit holds for the whole
-//! subtree a folder move takes along. The desktop judges a pull's batch with
-//! its held folders as context; judged alone, a moved folder passed and the
-//! device kept a subtree past the limit that a device pulling from 0 cuts off.
+//! subtree a folder move takes along. Capability run 1100: the verdict is the
+//! same whatever the context, the batch alone (a desktop's delta pull) or the
+//! whole state (a pull from 0, the page, the phone): each folder by what is
+//! above it. A desktop whose batch moves a held subtree past the limit then
+//! audits from 0 (sync_writers.py), so it cuts what a pull from 0 cuts.
 
 use serde_json::{json, Value};
 
@@ -32,41 +34,40 @@ fn chain() -> Vec<Value> {
         .collect()
 }
 
+/// F0 below A59, F1..F9 each below the one before.
+fn moved_subtree() -> Vec<Value> {
+    let mut out = vec![node("F0", Some("A59"))];
+    out.extend((1..10).map(|k| node(&format!("F{k}"), Some(&format!("F{}", k - 1)))));
+    out
+}
+
 #[test]
-fn a_move_whose_held_subtree_ends_past_the_limit_is_refused() {
-    // F0 below A59: 60 folders above it; 9 levels below it end at 69.
-    let out = writes(
-        vec![node("F0", Some("A59"))],
-        json!({"known_nodes": chain(), "levels_below": {"F0": 9}}),
-    );
-    assert_eq!(out["blocked"], json!(["F0"]));
+fn the_moved_folder_alone_lands() {
+    // A desktop's delta pull: the batch has the move only, the chain is held.
+    let out = writes(vec![node("F0", Some("A59"))], json!({"known_nodes": chain()}));
+    assert_eq!(out["blocked"], json!([]));
+}
+
+#[test]
+fn the_whole_state_cuts_the_subtree_at_the_limit_and_keeps_the_move() {
+    // A pull from 0: F0 has 60 folders above it, F4 the 64th.
+    let mut objects = chain();
+    objects.extend(moved_subtree());
+    let out = writes(objects, json!({}));
+    let blocked: Vec<String> = serde_json::from_value(out["blocked"].clone()).unwrap();
+    assert_eq!(blocked, ["F4", "F5", "F6", "F7", "F8", "F9"]);
     assert_eq!(
-        out["refusals"]["F0"],
+        out["refusals"]["F4"],
         json!("more than 64 folders above it, or a cycle")
     );
 }
 
 #[test]
-fn a_move_whose_held_subtree_ends_within_the_limit_lands() {
-    // 3 levels below F0 end at 63 folders above the deepest one.
-    let out = writes(
-        vec![node("F0", Some("A59"))],
-        json!({"known_nodes": chain(), "levels_below": {"F0": 3}}),
-    );
-    assert_eq!(out["blocked"], json!([]));
-    let out = writes(
-        vec![node("F0", Some("A59"))],
-        json!({"known_nodes": chain(), "levels_below": {"F0": 4}}),
-    );
-    assert_eq!(out["blocked"], json!(["F0"]));
-}
-
-#[test]
-fn without_levels_below_the_moved_folder_is_judged_alone() {
-    // Web and phone send their whole state: each folder below is judged itself.
-    let out = writes(
-        vec![node("F0", Some("A59"))],
-        json!({"known_nodes": chain()}),
-    );
-    assert_eq!(out["blocked"], json!([]));
+fn a_held_tree_and_the_whole_state_decide_the_moved_folder_alike() {
+    let alone = writes(vec![node("F0", Some("A59"))], json!({"known_nodes": chain()}));
+    let mut objects = chain();
+    objects.extend(moved_subtree());
+    let whole = writes(objects, json!({}));
+    let blocked = |out: &Value| out["blocked"].as_array().unwrap().contains(&json!("F0"));
+    assert_eq!(blocked(&alone), blocked(&whole));
 }
