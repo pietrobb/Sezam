@@ -44,7 +44,10 @@ fn moved_subtree() -> Vec<Value> {
 #[test]
 fn the_moved_folder_alone_lands() {
     // A desktop's delta pull: the batch has the move only, the chain is held.
-    let out = writes(vec![node("F0", Some("A59"))], json!({"known_nodes": chain()}));
+    let out = writes(
+        vec![node("F0", Some("A59"))],
+        json!({"known_nodes": chain()}),
+    );
     assert_eq!(out["blocked"], json!([]));
 }
 
@@ -64,7 +67,10 @@ fn the_whole_state_cuts_the_subtree_at_the_limit_and_keeps_the_move() {
 
 #[test]
 fn a_held_tree_and_the_whole_state_decide_the_moved_folder_alike() {
-    let alone = writes(vec![node("F0", Some("A59"))], json!({"known_nodes": chain()}));
+    let alone = writes(
+        vec![node("F0", Some("A59"))],
+        json!({"known_nodes": chain()}),
+    );
     let mut objects = chain();
     objects.extend(moved_subtree());
     let whole = writes(objects, json!({}));
