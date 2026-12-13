@@ -623,6 +623,55 @@ znova hneď a odmietnuté odložia; front medzi synchronizáciami nedržia.
   nepomenuje (v sa93 priečinok medzitým prekľúčovalo samo B), ostane na
   serveri živá; nič aktuálne pod tým kľúčom zapečatené nie je.
 
+## Opravené z náhodného hĺbkového behu d12 (R13, na `894d183`): jedna zlá odpoveď na push nie je rollback
+
+d12-tl1 (TeamLogMachine): „The server went back (seen at commit_seq 17; this
+device's checkpoint is 16)“ z `create_invitation`. Server zaklamal v jedinom
+nepodpísanom poli jednej odpovede na push (`PushObjectResult.commit_seq`,
+o 1000 viac). Desktop si po každom pushi zapamätá kotvu pre odhalenie
+rollbacku: najvyššie `commit_seq` z odpovede a jej `commit_token`. Zariadenie B
+si tak zapísalo kotvu (1017, skutočný token commitu 17), ktorú žiadny server
+nedrží. Obe poctivé odpovede na pull v tom istom kroku preto vyzerali ako
+server, ktorý sa vrátil späť („reissued“; druhá otázka z R11-P0-4 sa pýta na
+tú istú kotvu), B si nastavilo príznak rollbacku a každý ďalší poctivý pull aj
+push stál až do `sezam pull --full-resync`, ktorý neodoslanú prácu odloží do
+súboru. To isté spraví zlý `commit_token` v odpovedi na push.
+
+Kotva z odpovede na push si teraz drží pri sebe kotvu, ktorú nahradila,
+a podpisy objektov, ktoré zariadenie odvtedy odoslalo, kým ju nepotvrdí pull.
+Keď pull (dvakrát) takú kotvu vyhodnotí ako rollback, opýta sa servera na
+kotvu spred pushu. Ak server ten commit stále drží tak, ako ho zariadenie
+videlo, a v zozname posiela každý odvtedy odoslaný objekt presne tak, ako ho
+zariadenie podpísalo, nestratil nič, čo zariadenie videlo alebo poslalo: zlá
+bola odpoveď, pull pokračuje a jeho vlastná kotva nahradí tú z pushu
+(`sync_state._anchor_push`, `_settle_push_anchor`). Všetko ostatné je rollback
+ako doteraz: server, ktorý stratil push, jeho objekty neposiela, a server
+vrátený pred posledný pull nedrží kotvu spred pushu, ani keď mu objekty niekto
+vrátil (`tests/test_r13_push_answer_is_no_rollback.py`, program
+`TeamLogMachine-r13-d12-tl1-wrong-push-answer-is-no-rollback`, mutanty PA1 až
+PA1d).
+
+Stavový stroj navyše nepoznal odmietnutie, ktoré je správne: zariadenie
+s príznakom rollbacku, ktoré ešte nedrží tímový log, nikoho nepozve, kým
+neurobí plný resync (založenie logu najprv pulluje). Pravidlo
+`server_makes_up_a_member` to teraz berie ako stav „čaká na plný resync“
+(`_waits_for_full_resync`; ustálenie plný resync spustí a padne, kým je
+dlžný). Mutant PA2.
+
+Ostáva:
+- Push, ktorý niesol aj záznamy tímového logu alebo zmenu kľúčov (heslo,
+  rotácia identity), sa takto nepreveruje: žiadny zoznam z pullu neukáže, či
+  ich server drží. Zlá odpoveď na taký push si stále vypýta plný resync.
+  Rovnako ak iné zariadenie medzitým prepísalo niektorý z odoslaných objektov
+  novšou verziou (server ho už neposiela tak, ako bol podpísaný).
+- Tá istá trieda na strane pullu ostáva otvorená: jedna odpoveď na pull so
+  zlým `max_token` (kotva) alebo vyšším `max_commit_seq` (kurzor), ktorá
+  priniesla niečo nové, zamkne zariadenie do plného resyncu rovnako
+  (overené sondou na `894d183`). Kotva z pullu nemá čo krížovo overiť bez
+  toho, aby si zariadenie pamätalo všetko, čo pull priniesol; register
+  nepodpísaných polí to pri `PullResponse.max_token` uvádza ako prijaté.
+- Týka sa len desktopu: web aj telefón berú kotvu iba z odpovede na pull.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

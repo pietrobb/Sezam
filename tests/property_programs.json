@@ -21213,5 +21213,90 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-d12-tl1-wrong-push-answer-is-no-rollback": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 random deep run on 894d183 (d12-tl1): the server lied in PushObjectResult.commit_seq (+1000) of one push answer to B. B anchored the push on (commit_seq 1017, the real commit token); the server holds no commit 1017, so both honest pull replies of the same step read as a server that went back ('reissued'), B set its rollback flag (server_rollback_head 17) and every later honest pull and push stopped until a full resync. B, holding no team log yet, then could not found it to invite (server_makes_up_a_member: create_invitation -> pull raised 'The server went back'), a refusal the rule did not know. Fixed: a push answer's anchor keeps the anchor before it and what was sent since; a pull that reads it as a rollback asks about the anchor before, and with that held and every sent object served as signed the answer was wrong, not the server (sync_state._anchor_push, _settle_push_anchor). The rule now lets a device that holds the rollback flag refuse until its full resync (_waits_for_full_resync). The recorded run stopped in server_makes_up_a_member; its last draw (eve_writes: none) was added",
+  "steps": [
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "PushObjectResult.commit_seq"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

@@ -1260,6 +1260,48 @@ MUTANTS = (
         "            pass\n",
         ("tests/test_r13_full_resync_drops_the_unsent_root.py",),
         "R13 sa4: the shared choice of a served root takes one this device's keys do not open",
+    ),
+    Mutant(
+        "PA1", "revert", "src/sezam/vault/sync_state.py",
+        "        if verdict != \"reissued\" or not before or not sent or (last_seq and not before.get(\"token\")):\n",
+        "        if True:\n",
+        ("tests/test_r13_push_answer_is_no_rollback.py",),
+        "R13 d12-tl1: one push answer with a wrong commit_seq or token reads as a server that went back, for good",
+    ),
+    Mutant(
+        "PA1a", "open", "src/sezam/vault/sync_state.py",
+        "            served.get(obj_id) != signature for obj_id, signature in sent.items()\n",
+        "            False for obj_id, signature in sent.items()\n",
+        ("tests/test_r13_push_answer_is_no_rollback.py",),
+        "INV-4: a server that lost a push is taken for one whose answer was wrong: what the push sent is not asked for",
+    ),
+    Mutant(
+        "PA1b", "open", "src/sezam/vault/sync_state.py",
+        "        if pull_gate(last_seq, before.get(\"token\"), again, rollback_pending=False, recheck=True) != \"apply\" or any(\n",
+        "        if any(\n",
+        ("tests/test_r13_push_answer_is_no_rollback.py",),
+        "INV-4: a server that went back behind this device's last pull passes by serving what the push sent",
+    ),
+    Mutant(
+        "PA1c", "open", "src/sezam/vault/sync_state.py",
+        "        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):\n",
+        "        if sent is None or len(signed) != len(accepted) or not all(signed.values()):\n",
+        ("tests/test_r13_push_answer_is_no_rollback.py",),
+        "INV-5: a push that carried a key change is vouched for by the objects a pull list serves",
+    ),
+    Mutant(
+        "PA1d", "revert", "src/sezam/vault/sync_state.py",
+        "        if reset or named or self._push_answer_was_wrong or seq > int(held.get(\"seq\") or 0):\n",
+        "        if reset or self._push_answer_was_wrong or seq > int(held.get(\"seq\") or 0):\n",
+        ("tests/test_r13_push_answer_is_no_rollback.py",),
+        "R13 d12-tl1: a push answer's anchor a pull confirmed stays unconfirmed: objects the cursor has passed are asked for",
+    ),
+    Mutant(
+        "PA2", "open", "src/sezam/vault/sync_client.py",
+        "        from ..models import new_ulid\n\n        self.pull()\n",
+        "        from ..models import new_ulid\n\n",
+        ("tests/test_r13_push_answer_is_no_rollback.py",),
+        "INV-8: a device that saw the server go back founds the team log there and invites (the state machine lets it refuse)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

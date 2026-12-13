@@ -233,6 +233,7 @@ class PullMixin:
             # make the server one that went back; the head is asked again.
             resp = fetch()
             verdict = gate_of(resp, True)
+        resp, verdict = self._settle_push_anchor(resp, verdict, since, last_seq)  # a wrong push answer?
         head = resp.get("head_commit_seq")
         if verdict == "apply" and rollback_head is not None:
             # The server still holds the commit this device saw at its anchor.

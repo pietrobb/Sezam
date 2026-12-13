@@ -1083,6 +1083,17 @@ class SyncMachine(RuleBasedStateMachine):
         """Only a machine with a team log has one the server can lose."""
         return False
 
+    def _waits_for_full_resync(self, device: str, exc: Exception) -> bool:
+        """R13 deep d12-tl1: a device that holds the rollback flag does nothing
+        that needs a pull first; the refusal names the full resync, as its
+        pull's does (_pull). The settle runs it and fails while it is due."""
+        if "--full-resync" not in str(exc) or self.devices[device].vault.db.get_meta(SERVER_ROLLBACK_META) is None:
+            return False
+        coverage_event("a device that saw the server go back is refused until its full resync")
+        self.log.append(f"{device}: refused until its full resync: {exc}")
+        self.resync_due.add(device)
+        return True
+
     def _lie_refused(self, exc: Exception) -> bool:
         """While the server lies in a field (server_lies_in_a_field), refusing
         is the right answer.
@@ -1935,9 +1946,12 @@ class SyncMachine(RuleBasedStateMachine):
             # nobody either; it waits for a device holding the log (INV-8).
             # R12 seed 120504 (TL-h on fd932f1): a device behind a sibling's
             # identity rotation the log names invites nobody until it takes it.
+            # R13 deep d12-tl1: nor does one that saw the server go back and
+            # holds no log yet (founding it pulls first), until its full resync.
             if ("no team log" not in str(error) and "Admin required" not in str(error)
                     and not self._waits_for_lost_log(device, error)
-                    and not self._waits_for_sibling_rotation(device, error)):
+                    and not self._waits_for_sibling_rotation(device, error)
+                    and not self._waits_for_full_resync(device, error)):
                 raise
             token = os.urandom(16).hex()
             now_ms = int(time.time() * 1000)
@@ -5847,7 +5861,10 @@ def test_sync_state_machine_refused_fingerprint_pinned_by_the_grants_pull(loopba
 def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch, key):
     """Review e443cbc #428 (INV-3): each hint of the register without a rule
     of its own, lied about once in every way while A logs in, pushes an edit
-    and pulls; the honest settle after converges."""
+    and pulls; the honest settle after converges.
+
+    R13 deep d12-tl1: a lie in a push answer alone (the pull after it is
+    honest) leaves no rollback flag behind: A needs no full resync."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -5861,6 +5878,9 @@ def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch,
         for how in range(3):
             machine.create_entry(_Scripted(device="A", folder=folder))
             machine.server_lies_in_a_field(_Scripted(device="A"), key, how)
+            if key.startswith(("PushResponse.", "PushObjectResult.")):
+                assert machine.devices["A"].vault.db.get_meta(SERVER_ROLLBACK_META) is None, (
+                    f"a lie in {key} ({how}) of a push answer reads as a server that went back\n" + machine._trace())
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()

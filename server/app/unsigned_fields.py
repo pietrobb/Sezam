@@ -169,9 +169,17 @@ FIELDS: dict[str, Field] = {
     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
     "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased on this device's own or the collected version, or stops; the server could drop the write anyway (withholding)"),
     "PushResponse.token": Field(HINT, _TOKEN),
-    "PushResponse.commit_token": Field(HINT, "rollback anchor: a made-up one only makes a later pull see a rollback and ask for a full resync", (), ("server_lies_into_full_resync:check_token",)),
+    "PushResponse.commit_token": Field(
+        HINT, "rollback anchor of the push, with the highest PushObjectResult.commit_seq. A wrong one makes the "
+        "next pull ask about the anchor from before the push: with that commit held and every object sent since "
+        "served as signed, the answer was wrong and the pull goes on (R13 d12-tl1, _settle_push_anchor); else, "
+        "and for a push with team log records or a key change, it reads as a rollback and asks for a full resync",
+        (), ("server_lies_into_full_resync:check_token",)),
     "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
-    "PushObjectResult.commit_seq": Field(HINT, "the held copy's seq; against_held lets it pick only between copies of one version (core/src/pull.rs), and a full resync between a conflict and a push of the newer copy"),
+    "PushObjectResult.commit_seq": Field(
+        HINT, "the held copy's seq; against_held lets it pick only between copies of one version "
+        "(core/src/pull.rs), and a full resync between a conflict and a push of the newer copy. The highest one "
+        "is the seq of the push's rollback anchor: a wrong one is settled as a wrong PushResponse.commit_token is"),
     "PushObjectResult.error": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
     "PushObjectResult.code": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
     "PushObjectResult.server_version": Field(HINT, _CONFLICT_COPY),

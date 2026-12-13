@@ -961,8 +961,7 @@ class PushMixin:
         # The rotation bumped token_epoch: every older token, ours included, is dead.
         if resp.get("token"):
             self._token = resp["token"]
-        accepted_seqs = [acc.get("commit_seq") or 0 for acc in resp.get("accepted", [])]
-        self._advance_commit_anchor(max(accepted_seqs, default=0), resp.get("commit_token"))
+        self._anchor_push(resp, objects, not team_extra and "key_rotation" not in body)
         accepted_ids = {acc["id"] for acc in resp.get("accepted", [])}
         if atomic_batch and (
             resp.get("conflicts") or not required_ids.issubset(accepted_ids)
