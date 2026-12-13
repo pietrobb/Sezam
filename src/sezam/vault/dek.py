@@ -85,6 +85,31 @@ class TeamKeyRefused(CryptoError, RuntimeError):
     """A stored key no longer has authority in the trusted team log."""
 
 
+class KeyUnavailable(KeyError):
+    """Plan WP6 (d11-saq1): nothing on this device opens ``key`` - no row of
+    it, no envelope or archive that opens it, nothing kept in key_store - and
+    it is still a key some device holds: a named wait, not a crash.
+
+    ``holders`` comes from the confirmed team log (key_wait.holders_of): who
+    may hold the key by the log, not who received it - its author first
+    while active, then the active members the log lets hold it; empty when
+    the log does not name the key. Where the key opens only through its
+    successor's archive (a superseded team key), ``key`` is the successor
+    this device lacks, which is the key it waits for. A KeyError, so every
+    caller that took a missing key before still does."""
+
+    def __init__(self, key: str, team=None):
+        super().__init__(f"DEK not found: {key}")
+        self.key = key
+        self._team = team
+
+    @property
+    def holders(self) -> tuple[str, ...]:
+        from .key_wait import holders_of
+
+        return holders_of(self._team, self.key)
+
+
 class DEKManager:
     """Manages the KEK/DEK hierarchy."""
 
@@ -369,7 +394,7 @@ class DEKManager:
             "SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,)
         )
         if row is None:
-            return self._kept(dek_id, team, KeyError(f"DEK not found: {dek_id}"))
+            return self._kept(dek_id, team, KeyUnavailable(dek_id, team))
 
         version = row["version"] if row["version"] else 1
         source = "kek"

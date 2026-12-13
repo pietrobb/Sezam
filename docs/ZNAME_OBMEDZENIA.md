@@ -1061,3 +1061,62 @@ Ostáva:
   všetky objekty podpísané starým kľúčom (jedno volanie jadra na objekt,
   overenie podpisu pri tých, ktoré zoznamy nového kľúča nemenujú).
   Oba body serveru treba najprv zmerať na veľkom účte.
+
+## Opravené: kľúč, ktorý drží iné zariadenie, je pomenované čakanie (plán WP6; d11-saq1)
+
+d11-saq1 („B: push raised KeyError('DEK not found: <id>')“, SecondAdminMachine;
+trieda x1: zariadenie nič neposlalo, kým používateľ iného zariadenia ručne
+nespustil plný resync). Druhý admin m6 priečinky prekľúčoval, A ho odobral a
+prekľúčoval ich na kľúče admina, server sa vrátil do zálohy a denník dostal
+oba záznamy späť (INV-7); nové kľúče ostali len na A. B na starom denníku
+spravil re-key po odovzdaní roly, denník ho odmietol (`folder_key_moved`) a
+rebase dávky otváral jej staré kľúče, m6-ove: jeho obálky už neplatia a
+archív, ktorý ich otvára, leží pod kľúčom, ktorý drží len A. Od plánu WP2
+drží B m6-ove kľúče v `key_store`, takže samotný program už nepadal; zariadenie
+bez kópie (trezor zo starej verzie) padalo ďalej. Teraz `unlock_dek`, keď
+kľúč neotvorí nič (riadok, obálka, archív, `key_store`), vyhodí
+`dek.KeyUnavailable(key, holders)` (podtrieda `KeyError`; pri staršej
+generácii je `key` nástupca, ktorý chýba). Držiteľov určí potvrdený denník:
+autor kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník
+dovoľuje držať. Je to „smie držať“, nie „drží“: člen, ktorého stav menuje,
+kľúč nemusel nikdy dostať; odobraného člena nemenuje nikdy. Rebase dávky
+ho mapuje na čakanie a dávku nechá tak, ako bola; neodoslaná zmena tohto
+zariadenia pod takým kľúčom počká (nejde von pod kľúčom, ktorý tu nič
+neotvorí). Obe čakania a čakanie R16-Z SM26c (`rekey_waiting_for_log_key`)
+sú jedno rozhodnutie (`src/sezam/vault/key_wait.py`) a jeden stav
+`waits_for_key_held_elsewhere` v `sezam status` s cestou von („synchronizuj
+druhé zariadenie tohto účtu, ktoré ho drží“ / „člen X synchronizuje“). Push
+to povie hneď, aj keď dávku vyrobil re-key po odovzdaní roly v tom istom
+pushi, a čo je mimo čakajúcich priečinkov, odíde (`rekey_log_wait`, zo
+súrodenca saq1). Stavový stroj v ustálení robí to, čo stav menuje: zariadenie
+účtu, ktoré kľúč drží, synchronizuje (jeho plný resync pošle kľúč, ktorý
+server stratil); kľúč, ktorý nedrží žiadne zariadenie účtu ani desktop
+aktívneho člena (karanténna kópia sa nepočíta), je chyba x1. Test
+`tests/test_rekey_rebase_waits_for_missing_key.py`, program
+`SecondAdminMachine-r13-d11-saq1-rekey-waits-for-a-key-the-log-names`,
+mutanty MK1 až MK16.
+
+Otvorené (iné balíky):
+
+- **Web v okne pred opätovným odoslaním kľúča** (balík web). Bez kroku
+  ustálenia, ktorý hneď synchronizuje držiteľa, sa celý zaznamenaný program
+  d11-saq1 zastaví na „W: … cannot be decrypted in the page“: stránka po
+  obnovení denníka prestane ukazovať kópie pod kľúčom, ktorý denník nahradil,
+  kým A nepošle svoj re-key znova. Sonda súrodenca (TeamLogMachine aj
+  SecondAdminMachine, bez d11) padá rovnako aj na tomto strome.
+- **C3: stratený kľúč sa posiela znova len plným resyncom držiteľa** (balík
+  resend). Po obnove servera A pošle kľúč, ktorý server stratil, len vo
+  svojom plnom resyncu a len aktuálny kľúč priečinka, ktorý vyrobil tento
+  účet (`_own_keys_the_log_names`); archívy pod ním ani medzigenerácie nie.
+  Zariadenie, ktoré starý kľúč nikdy neotvorilo (nový desktop účtu, člen),
+  históriu pod ním (napr. zmazanie zapečatené m6-ovým kľúčom) neotvorí.
+- **Chyba kryptografie zo zrkadla** (obálka alebo archív kľúč neotvorí a
+  `key_store` ho nemá) ostáva `CryptoError`, nie `KeyUnavailable`: odpovedá
+  na ňu ~27 obslúh, ktoré by inak zmenili cestu. V rebase dávky by to bol
+  pád ako predtým; na tomto strome ho nevie vyvolať žiadny test (R1 kľúč
+  drží).
+- `sezam abandon-rekey` počas čakania vráti priečinky pod starý kľúč; kde ho
+  vyrobil odobratý admin, zariadenie bez kópie ich neotvorí, kým držiteľ
+  nesynchronizuje (stav to hovorí).
+- Len desktop: web a telefón `KeyUnavailable` ani tento stav nemajú (WP8,
+  WP10).

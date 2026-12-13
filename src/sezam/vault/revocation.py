@@ -580,6 +580,18 @@ def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
     if refused:
         result["queue_refused"] = refused
     result["handover_rekeyed"] = finish_handover_rekeys(vault, client)
+    batch = pending_states.rekey_batch(vault.db)
+    if batch and not result.get("rekey_waits") and not result.get("rollback_warning"):
+        # Deep run d11 (saq1), plan WP6: a re-key made above (after the
+        # handover, or by the queue) is sent by a push of its own, whose
+        # result is not this one; a wait it met is told now, not by a later
+        # push.
+        from .key_wait import rekey_wait
+        from .reseal_plan import confirmed_team
+
+        waits = rekey_wait(vault.db, confirmed_team(vault.db), batch, client._user_id)
+        if waits is not None:
+            result["rekey_waits"] = waits
     result["rekeyed"] = rekeyed
     result["blocked"] = blocked
     result["too_large"] = too_large

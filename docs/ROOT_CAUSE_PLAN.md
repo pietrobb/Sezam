@@ -193,6 +193,10 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   `no_device_loses_key_material`. Jediná výnimka z „nič sa nepovyšuje“
   (R11 časť 3): schéma 3 → 4 pridá len túto tabuľku a jej spúšťače, pod
   výhradným zámkom používania.
+- **Kľúč, ktorý drží iné zariadenie (plán WP6):** `unlock_dek` vyhodí
+  `KeyUnavailable(key, holders)` (držitelia z potvrdeného denníka); každý
+  volajúci v synchronizácii to ukáže ako jeden stav
+  `waits_for_key_held_elsewhere` s cestou von, nie ako pád.
 
 ### Prednosť INV-5 a INV-7 (review e443cbc, R15-P4)
 

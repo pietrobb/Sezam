@@ -692,7 +692,22 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             ))
 
     batch = rekey_batch(db)
-    if batch and not batch.get("identity_rotation"):
+    # Plan WP6 (d11 saq1): one state for every wait for a key held elsewhere
+    # (the pending re-key's, this device's unsent changes'), with its way out.
+    from .key_wait import STATE as KEY_HELD_ELSEWHERE, waiting as keys_held_elsewhere
+
+    key_waits = keys_held_elsewhere(db, read[0], batch)
+    for wait in key_waits:
+        states.append(PendingState(
+            KEY_HELD_ELSEWHERE,
+            wait["message"],
+            "The device or member named above syncs; the next 'sezam push' here goes on with the key. "
+            "Changes outside the folders that wait go out meanwhile.",
+            "'sezam abandon-rekey' drops a waiting re-key now; a folder whose earlier key an admin "
+            "since removed made then stays closed here until the key's holder has synced."
+            if wait["source"] == "rekey" else None,
+        ))
+    if batch and not batch.get("identity_rotation") and not any(w["source"] == "rekey" for w in key_waits):
         held = len(batch.get("held_edits") or {})
         states.append(PendingState(
             "rekey",

@@ -4157,6 +4157,7 @@ class SyncMachine(RuleBasedStateMachine):
             for device in sorted(self.devices):
                 self._delete_what_was_deleted_elsewhere(device)
                 self._push(device)
+                self._sync_the_key_holders(device)
                 self._pull(device)
                 if device in self.resync_due:
                     self._full_resync(device)
@@ -4216,6 +4217,31 @@ class SyncMachine(RuleBasedStateMachine):
         self._check_nothing_lost()
         self._check_devices_unlock()
         self._check_org_recovery_told()
+
+    def _sync_the_key_holders(self, device: str) -> None:
+        """Plan WP6 (d11 saq1): the user follows the way out a wait for a key
+        held elsewhere names ('waits_for_key_held_elsewhere'): the device of
+        this account that holds the key syncs (its full resync when it asks
+        for one, which sends a key the server lost). A key no device and no
+        active member's desktop holds is lost for good (x1); a removed
+        member's desktop or a quarantined copy does not count (review 1 N3)."""
+        def holds(vault, key: str) -> bool:
+            return bool(vault.db.fetchone("SELECT 1 FROM deks WHERE id = ?", (key,))
+                        or vault.db.fetchone("SELECT 1 FROM key_store WHERE id = ? AND state = 'held'", (key,)))
+
+        states = [s for s in pending_states(self.devices[device].vault) if s.key == "waits_for_key_held_elsewhere"]
+        for key in sorted({k for s in states for k in re.findall(r"\bkey ([0-9A-Z]{26})\b", s.summary)}):
+            own = [name for name, other in sorted(self.devices.items()) if name != device and holds(other.vault, key)]
+            members = [self.members[u].name for u in self._active_members()
+                       if self.members[u].vault is not None and holds(self.members[u].vault, key)]
+            assert own or members, f"{device}: waits for key {key}, which no device holds\n" + self._trace()
+            if own:
+                coverage_event("the settle syncs the device that holds a key another waits for")
+            for name in own:
+                self.log.append(f"{device}: waits for key {key}; {name} syncs")
+                self._push(name)
+                if name in self.resync_due:
+                    self._full_resync(name)
 
     def _check_the_abandon_dropped_no_access(self) -> None:
         """Plan WP0 (b): a re-key batch the settle dropped ('sezam abandon-rekey',

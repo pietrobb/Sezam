@@ -161,18 +161,27 @@ def open_held(dek_mgr: "DEKManager", dek_id: str, team) -> Optional[bytearray]:
     Called by unlock_dek after its authority check passed (``team``: the log
     names the key and lets this account hold it; None: it does not name it)
     and the mirror did not open it. Not cached: each use is decided again."""
-    db = dek_mgr._db
-    if not has_store(db):
-        return None
-    rows = _rows(db, dek_id)
-    if not rows:
-        return None
-    named = _named(dek_mgr, dek_id, team)
-    user = _user(dek_mgr)
-    usable = [row for row in rows if held_key_use(_entry(row), named, user)["use"] == "open"]
+    usable = _usable(dek_mgr._db, dek_id, _named(dek_mgr, dek_id, team), _user(dek_mgr))
     if len(usable) != 1:
         return None
     return _open_row(dek_mgr._kek, usable[0])
+
+
+def _usable(db: "VaultDB", dek_id: str, named: Optional[dict], user: str) -> list:
+    """The rows of ``dek_id`` the core lets this account use now (open_held
+    opens one when there is exactly one)."""
+    if not has_store(db):
+        return []
+    rows = _rows(db, dek_id)
+    usable = [row for row in rows if held_key_use(_entry(row), named, user)["use"] == "open"]
+    return usable
+
+
+def may_open_held(db: "VaultDB", dek_id: str, team, user: str) -> bool:
+    """open_held would open ``dek_id`` (exactly one usable row), without the
+    KEK: plan WP6's 'the key is here' (key_wait), review 1 N2: a quarantined
+    or inert row opens nothing and does not count."""
+    return len(_usable(db, dek_id, _named(None, dek_id, team), user)) == 1
 
 
 # ---- keeping ----

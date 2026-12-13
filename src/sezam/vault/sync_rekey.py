@@ -12,11 +12,13 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
-from . import oplock, outbox, pending_states, sync_core
+from . import key_wait, oplock, outbox, pending_states, sync_core
+from .dek import KeyUnavailable
 from .rekey_abandon import (
     abandon_pending_rekey,
     superseded_rekey,
 )
+from .rekey_log_wait import push_outside_waiting_rekey
 from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, retired_pair, tombstone_opens
 from .schema import row_payload_hash
 from .sealed import open_sealed
@@ -30,7 +32,7 @@ from .sync_common import (
 )
 from .sync_writers import REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
 from .team_log_local import local_team_state, projected_team_state
-from .team_log_state import log_read_once, rekey_waiting_for_log_key
+from .team_log_state import log_read_once
 
 # Last team-log seq whose member.keys records this device sealed keys for.
 ROTATION_SEALED_META = "team_rotation_sealed_seq"
@@ -140,15 +142,16 @@ class RekeyMixin:
         logger.warning("The pending re-key had reached the server; closed as sent")
 
     def _rekey_batch_conflict(self, exc: Exception) -> dict:
-        """R16-Z SM26c: wait for a folder key the log moved on to, or raise."""
-        waits = rekey_waiting_for_log_key(self._db, self.team_state(), pending_states.rekey_batch(self._db))
+        """R16-Z SM26c, plan WP6: wait for a key held elsewhere, or raise."""
+        waits = key_wait.rekey_wait(self._db, self.team_state(), pending_states.rekey_batch(self._db), self._user_id)
         if waits is None:
             raise RuntimeError(
                 "Atomic re-key batch conflict; it stays pending for the next sync "
                 "(if it keeps failing: 'sezam abandon-rekey')"
             ) from exc
         logger.warning(waits["message"])
-        return {"accepted": [], "conflicts": [], "rekey_waits": waits}
+        # d11 saq1: it holds back its own folders only (rekey_log_wait).
+        return {**push_outside_waiting_rekey(self), "rekey_waits": waits}
 
     def _rebase_pending_rekey(self) -> None:
         """Carry a refused member re-key over what the server holds now.
@@ -570,7 +573,19 @@ class RekeyMixin:
                 "rekeyed_versions": rekeyed_versions,
                 "held_edits": held,
             })
+            key_wait.note(self._db, "rekey", {})
             self._db.commit()
+        except KeyUnavailable as missing:
+            # Plan WP6 (d11 saq1): an old key of the batch held only through
+            # the envelope of an admin since removed opens only below the key
+            # the log moved its folder on to, which another device holds
+            # (KeyError 'DEK not found' on every push). The batch waits as it
+            # was; _rekey_batch_conflict names the key and its holders.
+            self._db.rollback()
+            with self._db.transaction():
+                key_wait.note(self._db, "rekey", key_wait.for_batch(missing, pending))
+            logger.warning(key_wait.wait_of(missing, self._user_id, "The pending re-key")["message"])
+            return
         except BaseException:
             self._db.rollback()
             raise
@@ -767,6 +782,7 @@ class RekeyMixin:
         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
 
         replaced: dict[str, bool] = {}
+        key_waits: dict[str, dict] = {}
 
         def due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
             # Review C13: who seals again (reseal_plan.may_reseal). R15 #441
@@ -790,6 +806,12 @@ class RekeyMixin:
                 if tomb:
                     return None  # R18-H3: it stays on its key; nothing waits for it
                 raise
+            except KeyUnavailable as missing:
+                if tomb or not row["queued"]:
+                    return None  # nothing of this device's goes out under it
+                # Plan WP6: this device's unsent item, under a key held elsewhere.
+                key_wait.add(key_waits, missing, row["id"])
+                raise FolderKeyNotHeld(key_wait.wait_of(missing, self._user_id, "This change")["message"]) from None
             except (CryptoError, KeyError, ValueError):
                 # Another account's key this device does not open; review
                 # c78fd19 (R13-8): a new admin's handover re-key moves a folder
@@ -932,6 +954,7 @@ class RekeyMixin:
                     # elsewhere was refused ('parent folder is deleted') on every
                     # push; the pull had revived such folders before this ran.
                     self._revive_folders_of_unsent()
+                key_wait.note(self._db, "reseal", key_waits)
                 self._db.commit()
         except BaseException:
             self._db.rollback()
