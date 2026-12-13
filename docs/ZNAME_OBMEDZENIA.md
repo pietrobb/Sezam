@@ -312,6 +312,39 @@ kontroluje priečinok každého odoslaného objektu (program
 `TeamLogMachine-r13-d9-restore-sends-what-does-not-wait`,
 `tests/test_r13_restore_sends_what_does_not_wait.py`, mutant WR1).
 
+## Opravené z hĺbkového behu d9 (R13, na `959a2a1`): „The queued team changes were refused again and again“
+
+sa91 (SecondAdminMachine; trieda x1: zariadenie sa po reseede servera už nikdy
+nezosynchronizovalo). Každý push zariadenia C skončil hláškou „The queued team
+changes were refused again and again; see 'sezam team-log queue'“ a za frontou
+tímových zmien čakala rotácia identity aj každý zápis používateľa.
+
+Server pritom nič neodmietol. Rotácia identity zariadenia C a jeho re-key dvoch
+tímových priečinkov pristáli, potom server stratil databázu. Zariadenie A
+(log bez týchto záznamov, starý kľúč účtu) server naplnilo znova a priečinky
+re-keyovalo samo. C prevzalo log servera od miesta rozvetvenia, svoje dva
+stratené záznamy `folder.key` zaradilo do fronty znova a rotáciu posiela znova
+(log dovtedy menuje starý kľúč účtu). Tieto dve zmeny log už nikdy neprijme
+(`folder_key_moved`: priečinok je na kľúči z re-key zariadenia A) a C ich
+kľúče po plnom resyncu ani nedrží. Zostavenie záznamov ich na C odmietlo pri
+každom pokuse, no nikto ich neodložil: kým log menuje iný kľúč účtu, než
+zariadenie drží, front sa neposudzoval vôbec (R15, cieľ #429: podpísané novým
+kľúčom by všetko padlo ako `bad_signature`). C však kľúč, ktorý log menuje,
+drží (starý kľúč svojej čakajúcej rotácie) a záznamy ním aj podpisuje. Front sa
+teraz posudzuje tým istým kľúčom, ktorým sa záznamy zostavujú
+(`team_log_local._refused_team_changes`); čakať ostáva len vtedy, keď
+zariadenie kľúč z logu nedrží (prevzatá rotácia, log ešte nestiahnutý). Zmeny
+sa odložia („team-log queue“ ich ukáže, `sezam team-log retry` ich zahodí ako
+nesplniteľné), push pokračuje, rotácia pristane a zápisy odídu
+(`tests/test_r13_stale_team_change_while_rotation_waits.py`, program
+`SecondAdminMachine-r13-d9-sa91-stale-requeued-rekey-while-rotation-waits`,
+mutant TQ1). Netreba na to stratený server: stačí člen, ktorého zariadenie
+s čakajúcou rotáciou zaradilo do logu bez spojenia a ktorého medzitým iné
+zariadenie pridalo a odobralo (tak to robí test).
+
+Týka sa len desktopu: web a telefón stratené zmeny po rozvetvení logu robia
+znova hneď a odmietnuté odložia; front medzi synchronizáciami nedržia.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

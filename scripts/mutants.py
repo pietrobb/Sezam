@@ -1070,6 +1070,14 @@ MUTANTS = (
         "            return records + [teamlog.sign_record(body, key)]\n",
         ("tests/test_r13_handover_signs_the_record_a_forger_signed.py",),
         "INV-2 oracle: what a forger signs counts as signed by a device (no forged history is forged)",
+    ),
+    # R13 deep run d9 (sa91): "The queued team changes were refused again and again".
+    Mutant(
+        "TQ1", "revert", "src/sezam/vault/team_log_local.py",
+        "        if own is not None and own.signing_pk != signing_key.verify_key.encode().hex():\n",
+        "        if self._log_names_another_own_key(state):\n",
+        ("tests/test_r13_stale_team_change_while_rotation_waits.py",),
+        "R13 sa91: the queue is judged by nobody while this device's own identity rotation waits",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

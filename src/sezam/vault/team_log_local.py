@@ -723,13 +723,22 @@ class TeamLogMixin:
     def _refused_team_changes(self, changes) -> dict[int, str]:
         """Index -> reason of each change the rules refuse on the local head."""
         state = self.team_state() or teamlog.TeamState()
-        if self._log_names_another_own_key(state):
-            # Review e443cbc R15 (goal #429): signed with the current key every
-            # change failed as bad_signature and was set aside for good, though
-            # the rules refuse none of them. They wait (flush_team_log pulls
-            # the log first).
+        # R13 (d9-sa91): judged with the key the records are built with
+        # (_log_signing_key). While this device's own identity rotation waits,
+        # the log names the old key, which the device holds; judged by nobody,
+        # a change the log can never take (a re-key the server's log replaced
+        # after a reseed, made again by a fork follow) stopped every push:
+        # the builder refused it, nothing set it aside.
+        signing_key = self._log_signing_key(state)
+        own = state.members.get(self._user_id)
+        if own is not None and own.signing_pk != signing_key.verify_key.encode().hex():
+            # Review e443cbc R15 (goal #429): the log names a key of this
+            # account the device does not hold (a rotation taken over, the
+            # log not past it yet). Signed with the current key every change
+            # failed as bad_signature and was set aside for good, though the
+            # rules refuse none of them. They wait (flush_team_log pulls the
+            # log first).
             return {}
-        signing_key = self._keypair.to_nacl_signing_key()
         refused = {}
         lost_founding = None
         for index, (kind, data) in enumerate(changes):
