@@ -1464,6 +1464,16 @@ MUTANTS = (
         ("tests/test_r13_saved_copy_restores_in_one_step.py",),
         "R13 d13-sae1 (verifier): every saved copy marked as from before a rollback; restored, lost_by_server "
         "sends again what another device deleted and the server's GC collected (a silent undelete)",
+    ),
+    Mutant(
+        "SC3", "open", "web/static/js/app.js",
+        "    if (objects.length) exportWebDirtyObjects(objects);\n"
+        "    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);\n",
+        "    if (objects.length) exportWebDirtyObjects(objects.filter(obj => obj.object_type !== 'entry'));\n"
+        "    if (queued.length || conflicts.length) await saveWebDirtyState({}, {}, _sodium);\n",
+        ("tests/test_r11_web_restore_export.py", "tests/test_r13_d13_sae1_saved_copy_holds_it.py"),
+        "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
+        "its entries out; the state machine counts them exported (_check_web_takeover_download)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

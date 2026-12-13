@@ -2403,6 +2403,7 @@ class SyncMachine(RuleBasedStateMachine):
         if not any("rollback_confirm" in c for c in result.get("confirms") or []):
             return
         lost = self._only_the_page_had(set(result["view"]["dirty"]) | set(result["view"]["conflicts"]))
+        self._check_web_takeover_download(result, lost - self.traced)
         self.traced |= lost
         self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost)})")
 
@@ -2413,10 +2414,51 @@ class SyncMachine(RuleBasedStateMachine):
         if exported:
             coverage_event("a full resync exports what only the device had")
             self.log.append(f"{device}: full resync exported {sorted(exported)}")
+            if device != PHONE_DEVICE:  # the phone's file: _check_phone_export
+                # What an earlier full resync exported is in that one's copy.
+                self._check_saved_copy(device, exported - self.traced)
         self.traced |= exported
         self.knowledge[device] -= exported
         self.unsent -= exported
         return exported
+
+    def _check_saved_copy(self, device: str, exported: set[int]) -> None:
+        """R13 d13-sae1: what a desktop's full resync counts as exported, that
+        device's own live write, is a row of the copy it saved
+        (``*-unsent-before-full-resync.db``, the newest), not just counted."""
+        vault = self.devices[device].vault if device in self.devices else next(
+            m.vault for m in self.members.values() if m.name == device)
+        copies = sorted(vault.db.path.parent.glob("*-unsent-before-full-resync.db"))
+        own = {self.events[e].obj for e in exported
+               if self.events[e].device == device and self.events[e].state[0]}
+        if not own:
+            return
+        assert copies, f"{device}: the full resync saved no copy, yet exported {sorted(own)}\n" + self._trace()
+        with contextlib.closing(sqlite3.connect(f"file:{copies[-1]}?mode=ro", uri=True)) as conn:
+            rows = {r[0] for t in ("nodes", "entries") for r in conn.execute(f"SELECT id FROM {t}")}
+        assert own <= rows, (
+            f"{device}: the copy its full resync saved ({copies[-1].name}) lacks {sorted(own - rows)}, "
+            "which only that device held\n" + self._trace())
+
+    def _check_web_takeover_download(self, result: dict, lost: set[int]) -> None:
+        """R13 d13-sae1: what the page counts as lost when the user accepted
+        the restored server, its own live write, is in the file that step
+        downloaded (saveWebServerTakeover), not just counted (as
+        _check_phone_export). A write the page sent meanwhile (a retry)
+        and the server holds is in the server state the page took: its view
+        after the step shows it, so it is not in the file."""
+        own = {e for e in lost if self.events[e].device == WEB and self.events[e].state[0]}
+        after = self._web_snap(result["view"]) if own else {}
+        own = {self.events[e].obj for e in own
+               if e not in self._closure(self.events[e].obj, after.get(self.events[e].obj))}
+        if not own:
+            return
+        written = set()
+        for text in result.get("downloads") or []:
+            written |= {obj.get("id") for obj in json.loads(text).get("objects") or []}
+        assert own <= written, (
+            f"W: the restored server was accepted without {sorted(own - written)} in the downloaded "
+            "file, which only the page held\n" + self._trace())
 
     def _phone_exports(self) -> dict[Path, set[str]]:
         """The phone's unsent-changes export files and the objects each holds."""
@@ -2445,17 +2487,30 @@ class SyncMachine(RuleBasedStateMachine):
         server copy (A's own and m7's) by state, not by history; counted as
         held, it was not exported, and B's later delete of that copy looked
         like a loss of A's first move (as _kept_server_copy, nightly run on
-        c78fd19)."""
+        c78fd19).
+
+        R13 d13-sae1: a member desktop's copy counts only for what that
+        member wrote. _check_nothing_lost checks a write on its writer's
+        desktop for a member and on the admins' copy for everyone else, and
+        a member's copy of another device's write never goes back to the
+        admins (a rejoin sends what its account owns, a pull takes the
+        server's state); after a reseed only m6, removed, still held C's
+        entry, which then counted as kept, not exported to the saved copy.
+        What a full resync or the page counts as exported this way is
+        checked in the file (_check_saved_copy) and the download
+        (_check_web_takeover_download)."""
         # Per object (SM89): a later write of the page that reached the
         # server carries this one in its history, not its content.
-        held = [snapshot(dev.vault) for dev in self.devices.values()] + [
-            self._member_snap(m) for m in self.members.values() if m.vault is not None]
+        held = [snapshot(dev.vault) for dev in self.devices.values()]
+        members = {m.name: self._member_snap(m) for m in self.members.values() if m.vault is not None}
         holds = self._kept_server_copy if resynced else self._closure
 
         def kept(event_id: int) -> bool:
-            obj = self.events[event_id].obj
+            event = self.events[event_id]
+            obj = event.obj
+            own = [members[event.device]] if event.device in members else []
             return event_id in self.server_known.get(obj, ()) or any(
-                event_id in holds(obj, snap.get(obj)) for snap in held)
+                event_id in holds(obj, snap.get(obj)) for snap in held + own)
 
         return {e for e in self.knowledge[device]
                 if self.events[e].kind != "genesis" and self.events[e].obj not in unsent and not kept(e)}
@@ -5589,10 +5644,11 @@ class TeamLogMachine(SyncMachine):
 
     def _removed_by_the_log(self, records: list[dict]) -> set[str]:
         """Member accounts the server's log names as removed and the server
-        no longer signs in (revoked)."""
+        no longer signs in (revoked, or, R13 d13-sae1, unknown to a reseeded
+        server: its rejoin is refused, the log removes it)."""
         state = teamlog.replay(records) if records else None
         return {u for u in self.members if state is not None and u in state.members
-                and not state.members[u].active and self._member_status(u) == "revoked"}
+                and not state.members[u].active and self._member_status(u) in ("revoked", None)}
 
     def _removed_member_holds_its_fork(self, name: str, vault, local: list[str], server: list[str],
                                        fork: int) -> None:

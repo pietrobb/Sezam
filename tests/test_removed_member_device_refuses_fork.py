@@ -32,27 +32,34 @@ from sezam import teamlog
 from sezam.vault import pending_states as pending_store
 from sezam.vault.sync_common import AccountLostOnServer
 from tests import property_seeds
-from tests.test_sync_state_machine import TeamLogMachine, loopback_server  # noqa: F401  (fixture)
+from tests.test_sync_state_machine import (  # noqa: F401  (fixture)
+    SecondAdminMachine,
+    TeamLogMachine,
+    loopback_server,
+)
 
 PROGRAM = "TeamLogMachine-r13-tldk1-removed-member-keeps-its-older-log"
+# R13 d13-sae1: the same after a reseed by the admin whose log removed m6;
+# the reseeded server has no account for it at all (status None).
+RESEEDED = "SecondAdminMachine-r13-d13-sae1-min-full-resync-exports-what-only-a-removed-member-held"
 
 
 def _copy(vault) -> list[dict]:
     return [{"body": r["body"], "sig": r["sig"]} for r in vault.db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")]
 
 
-def _replay(look) -> dict:
+def _replay(look, machine=TeamLogMachine, name: str = PROGRAM, member: str = "m10") -> dict:
     seen: dict = {}
 
-    class Watched(TeamLogMachine):
+    class Watched(machine):
         def _check_new_device_matches(self):
             # Before the settled check of the logs: the machine as the user leaves it.
-            removed = [u for u, m in self.members.items() if m.name == "m10"]
+            removed = [u for u, m in self.members.items() if m.name == member]
             if removed and "end" not in seen:
                 seen["end"] = look(self, removed[0])
             super()._check_new_device_matches()
 
-    program = next(p for p in property_seeds.load_programs("test_sync_state_machine.py") if p["name"] == PROGRAM)
+    program = next(p for p in property_seeds.load_programs("test_sync_state_machine.py") if p["name"] == name)
 
     @settings(max_examples=1, database=None, deadline=None, phases=[Phase.generate],
               suppress_health_check=list(HealthCheck))
@@ -149,3 +156,34 @@ def test_the_message_of_a_refused_sign_in_names_the_removal_first():
     text = str(AccountLostOnServer())
     assert "removed from the team" in text and "export your own items" in text and "sezam export" in text
     assert text.index("removed from the team") < text.index("sezam server rejoin")
+
+
+def test_after_a_reseed_the_removed_members_desktop_keeps_its_older_copy(loopback_server):  # noqa: F811
+    """R13 d13-sae1: B reseeded the server from its log, which removes m6; m6
+    has no account on that server (no 'revoked' row: status None). Its copy
+    forks where A's grant, made on the server reseeded before from A's older
+    log, was lost. The state machine leaves its fork out of the log-equality
+    check as for a revoked account (_removed_by_the_log) and checks the rest
+    (_removed_member_holds_its_fork); this checks the same with its own eyes,
+    and that the server refuses m6's sign-in."""
+    SecondAdminMachine.server = loopback_server
+    end = _replay(_as_it_is, SecondAdminMachine, RESEEDED, "m6")
+    server, copy, user_id = end["server"], end["copy"], end["user_id"]
+    state = teamlog.replay(server)
+    removal = [teamlog.parse_body(r["body"]) for r in server]
+    removal = [(i, b) for i, b in enumerate(removal) if b["type"] == "member.remove" and b["data"]["user_id"] == user_id]
+    assert removal, "the server's log does not remove m6"
+    seq, body = removal[-1]
+    assert teamlog.is_admin(teamlog.replay(server[:seq]), body["author"])
+    assert not state.members[user_id].active and end["status"] is None, end["status"]
+    hashes, own = [teamlog.record_hash(r) for r in server], [teamlog.record_hash(r) for r in copy]
+    fork = next((i for i in range(min(len(own), len(hashes))) if own[i] != hashes[i]), None)
+    assert fork is not None, "the program no longer leaves m6 on a fork"
+    assert own[:fork] == hashes[:fork]
+    assert set(own[fork:]) <= end["lost"] and not set(own[fork:]) & set(hashes[fork:]), (own, hashes)
+    teamlog.replay(copy)
+    assert end["sync"] is not None, "the removed member's sync was not refused"
+    assert "removed from the team" in end["sync"] and "export your own items" in end["sync"], end["sync"]
+    assert end["copy_after_sync"] == copy
+    assert not (end["reseed"] or "").startswith("rejoin"), end["reseed"]
+    assert not [r for r in end["offered"] if "rejoin" in r or "forget-pin" in r], end["offered"]
