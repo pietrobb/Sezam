@@ -807,6 +807,68 @@ Ostáva:
   review 7c10379); kontrola `created_at` dáva stroju to isté správanie pre
   znova založené účty.
 
+### Reseed zo zariadenia, ktoré je pozadu (d13-sae1)
+
+d13-sae1 (SecondAdminMachine; triáž a jej overenie, „mimo rozsahu, pre
+operátora“): adminovo zariadenie B odobralo člena m6 (odobratie server prijal)
+a m7 (odobratie prijal, re-key čakal). Server stratil databázu a adminovo
+zariadenie A, ktoré odobratia nikdy nestiahlo, ho znova naplnilo zo svojho
+staršieho denníka. Krok 3 postupu (`sezam pull --full-resync`) na B zariadenie
+odmietlo pre čakajúci re-key ešte pred prvou požiadavkou na server, takže B
+záznamy, ktoré server stratil, nevrátilo. m6 a m7 sa vrátili ako členovia
+(`sezam server rejoin`), A (poctivo, zo starého denníka) dalo m6 zápis do
+priečinka a m6 prečítal, čo C do neho zapísalo po odobratí. Nejde o falšovanie
+ani obídenie pravidla, ale o odobratie, ktoré strata servera vrátila.
+
+Vrátenie stratených záznamov denníka je pravidlo INV-7 už dnes
+(`_put_back_lost_team_log`: pull a push, keď stretnú server, ktorý sa vrátil,
+a full resync); len na server, ktorého denník je prefixom kópie zariadenia
+(rovnaký genesis, rovnaký hash na hlave servera), a server ich berie tými
+istými pravidlami ako každý restore. Opravené: odmietnutý full resync
+(`sezam pull --full-resync` aj `SyncClient.full_resync`) stratené záznamy
+najprv vráti a až potom ohlási, prečo je odmietnutý
+(`src/sezam/vault/log_put_back.py`). Rejoin odobratých členov server potom
+odmietne a člen, ktorý sa vrátil skôr, je pri vrátení odobratia znova
+odvolaný (stav `revoked`, nový `token_epoch`, jeho relácie končia). Test
+`tests/test_r13_stale_reseeder_keeps_removals.py`, mutanty PB1 až PB3.
+Zariadenie, ktoré odobratie drží, členovi nič nezapečatí: jeho stav ho menuje
+odobratým, a po prevzatí rozvetveného denníka (nižšie) ide jeho odobratie
+znova von s re-key skôr, než by mu niečo zapečatilo (test overuje, že počas
+celej cesty von nevznikne nová obálka).
+
+Ostáva (rozhodnutie operátora; produkt to sám uzavrieť nevie, server ani
+reseedujúce zariadenie o odobratí, ktoré drží len iné zariadenie, nevedia):
+
+- **Okno 1.** Od reseedu zo zariadenia, ktorého potvrdený denník nemá
+  odobratie, ktoré drží iné adminovo zariadenie X, až po prvý kontakt X so
+  serverom (pull, push alebo aj odmietnutý `sezam pull --full-resync`).
+  V tom okne sa odobratý člen môže vrátiť (`sezam server rejoin`), prihlásiť
+  sa a stiahnuť všetko, k čomu mu starý denník dáva prístup, vrátane toho, čo
+  sa v okne zapíše pod kľúčmi, ktoré drží; admin so starým denníkom mu môže
+  dať ďalší prístup (nové obálky). Čo si stiahol, si ponechá (D3).
+- **Okno 2.** Ak v okne 1 admin so starým denníkom zmenil tím na obnovenom
+  serveri (pridelenie, nový člen, re-key), denník servera sa od kópie X
+  rozvetví. Pull a push X potom len hlásia „The server went back…“ a nič
+  nevrátia (vrátenie ide len na prefix; pravidlo D1 nič automaticky
+  neposiela). Odobratie sa vráti až plným resyncom X (pri čakajúcom re-key
+  najprv `sezam abandon-rekey`, ktorý odmietnutie menuje), ktorý prevezme
+  denník servera a stratené odobratia zaradí znova, a nasledujúcim
+  `sezam push`, ktorý ich pošle s re-key priečinkov (člen je odvolaný,
+  obálka stiahnutá, nové zápisy pod novým kľúčom). Okno trvá do toho pushu.
+- Operátor: reseed len zo zariadenia s najnovším denníkom; pred
+  sprístupnením obnoveného servera pripojiť každé ďalšie adminovo
+  zariadenie a spustiť na ňom krok 3 (aj keď ho odmietne); do vtedy
+  nemeniť tím. Odobratý člen (útočník) na poradie nečaká, takže poradie
+  krokov 2 a 3 v hláške chráni len poctivých členov.
+- Na rozhodnutie operátora: (a) „karanténa reseedu“ – obnovený server
+  odmietne rejoin a zmeny tímu, kým admin nepotvrdí, že sa pripojili všetky
+  jeho zariadenia; (b) automatické prevzatie rozvetveného denníka a znovu
+  odoslanie vlastných odobratí už pri pulle (zmierňuje okno 2, ale je to
+  automatické konanie po rollbacku, ktoré D1 vylučuje).
+- Oprava je na desktope (adminove zariadenie s čakajúcim re-key je desktop
+  v stavovom stroji). Či web a mobil pri potvrdení obnoveného servera vrátia
+  denník aj vtedy, keď niečo čaká, tento balík neoveroval.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

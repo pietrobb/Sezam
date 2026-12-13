@@ -1347,6 +1347,11 @@ class SyncMachine(RuleBasedStateMachine):
         """``lie`` changes every page the server answers the resync with."""
         client = self._command(device).client
         blocker = client.full_resync_blocker()
+        if blocker:
+            # As 'sezam pull --full-resync': the refusal first puts back the
+            # team log the server lost (R13 reseed-authority, log_put_back).
+            with pytest.raises(RuntimeError):  # the blocker (or a KEK not current)
+                client.full_resync(confirmed=True)
         if blocker and device in self.resync_due and "abandon-rekey" in blocker:
             # The pending re-key cannot go out (its rebase needs the pull that
             # wants the full resync): the way out the message names.

@@ -320,6 +320,7 @@ Keyed `module:function` under `sezam.vault`.
 | `crud:server_account_kdf` | — | — | — | test_review6_kdf_floor.py |
 | `db:set_aside_unfinished` | moves a vault a crash left unfinished aside (kept, not deleted) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:_set_aside_unfinished` |
 | `db:unfinished_vault` | — | — | — | test_r13_unfinished_vault.py |
+| `log_put_back:full_resync_refusal` | puts back the team log records the server lost before a full resync is refused (R13 reseed-authority) | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log/restore` | test_r13_stale_reseeder_keeps_removals.py |
 | `older_vault:import_older_vault` | an older vault's items as local changes | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_r13_older_vault_import.py |
 | `older_vault:read_older_vault` | — | — | — | test_r13_older_vault_import.py |
 | `onboarding:bootstrap_upload_pending` | — | — | — | test_pending_states_blocks.py |

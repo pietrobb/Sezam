@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import key_store, oplock, outbox, pending_states, saved_copy, sync_reask
+from . import key_store, log_put_back, oplock, outbox, pending_states, saved_copy, sync_reask
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
@@ -482,7 +482,7 @@ class ResyncMixin:
         manual procedure (docs/TECHNICKA_DOKUMENTACIA.md, SERVER_LOST_DATA_STEPS).
         """
         self._require_current_kek()
-        blocker = self.full_resync_blocker()
+        blocker = log_put_back.full_resync_refusal(self)  # puts back the lost log first
         if blocker:
             raise RuntimeError(blocker)
         dirty_objects = self._collect_dirty_objects()

@@ -3348,7 +3348,9 @@ def pull(
                 raise click.UsageError("--drop-held and --full-resync are separate ways out")
             click.echo(f"Dropped {client.drop_retired_key_holds()} held-back change(s).")
         if full_resync:
-            blocker = client.full_resync_blocker()
+            from .vault.log_put_back import full_resync_refusal
+
+            blocker = full_resync_refusal(client)  # puts back the team log the server lost first
             if blocker:
                 raise RuntimeError(blocker)
             dirty_count = client.dirty_object_count()

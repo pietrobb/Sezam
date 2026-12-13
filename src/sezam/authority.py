@@ -284,6 +284,10 @@ FUNCTIONS: dict[str, Op] = {
     "older_vault:import_older_vault": pushed("an older vault's items as local changes",
                                              "tests/test_r13_older_vault_import.py"),
     "older_vault:read_older_vault": read("tests/test_r13_older_vault_import.py"),
+    "log_put_back:full_resync_refusal": Op("puts back the team log records the server lost before a full resync is "
+                                           "refused (R13 reseed-authority)", LOG_ADMIN, (RESTORE,),
+                                           ("/api/team-log",),
+                                           ("tests/test_r13_stale_reseeder_keeps_removals.py",)),
     "onboarding:bootstrap_upload_pending": read("tests/test_pending_states_blocks.py"),
     "onboarding:finish_bootstrap_upload": Op("the new account's key material, uploaded once", ACCOUNT,
                                              ("PUT /api/me/keypair",), part_of=("sezam.cli:connect",)),

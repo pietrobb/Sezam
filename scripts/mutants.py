@@ -1489,6 +1489,28 @@ MUTANTS = (
         "        return int(payload.get(\"iat\") or 0) < int(created_at) // 1000\n",
         ("tests/test_r13_token_issue_time.py",),
         "R13 reseed-authority: the check by the second lets a token issued in the row's second before it",
+    ),
+    Mutant(
+        "PB1", "revert", "src/sezam/vault/log_put_back.py",
+        "    if blocker:\n        put_back_lost_team_log(client)\n",
+        "    if blocker:\n        pass\n",
+        ("tests/test_r13_stale_reseeder_keeps_removals.py",),
+        "R13 reseed-authority (d13-sae1): a refused full resync never asks the server; the removal the stale "
+        "reseed lost stays lost and the removed members rejoin",
+    ),
+    Mutant(
+        "PB2", "branch", "src/sezam/cli.py",
+        "            blocker = full_resync_refusal(client)  # puts back the team log the server lost first\n",
+        "            blocker = client.full_resync_blocker()\n",
+        ("tests/test_r13_stale_reseeder_keeps_removals.py",),
+        "R13 reseed-authority: 'sezam pull --full-resync' refused before it puts back the log",
+    ),
+    Mutant(
+        "PB3", "branch", "src/sezam/vault/sync_resync.py",
+        "        blocker = log_put_back.full_resync_refusal(self)  # puts back the lost log first\n",
+        "        blocker = self.full_resync_blocker()\n",
+        ("tests/test_r13_stale_reseeder_keeps_removals.py",),
+        "R13 reseed-authority: SyncClient.full_resync refused before it puts back the log",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
