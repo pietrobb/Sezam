@@ -4,7 +4,9 @@ zz11-0 (SecondAdminMachine): C, connected before A changed the password,
 cannot open the folder keys A wrapped again under the new KEK. The decryption
 check leaves C out while the server holds a later key epoch of its account;
 this test checks that C's sync refuses then (KeyEpochStale) and that, once C
-takes the change over, it reads every item.
+takes the change over, it reads every item. Since the key store (R1) such a
+device still reads with the keys it opened before the change, so the test
+finds the devices behind it itself, not only through the decryption check.
 
 zz11-1 (TeamLogMachine): the withheld-archive check compares live folders
 only; this test checks the program deletes a folder on the server (its
@@ -63,7 +65,11 @@ def test_a_device_behind_the_password_change_refuses_to_sync_and_reads_after_tak
             return behind
 
     def check(machine):
-        assert left_out, "the program no longer leaves a device behind a key change out"
+        # R1 (5f0e667): a device behind the change keeps the folder keys it
+        # opened before it (key_store, D3), so it reads and the decryption
+        # check may never ask; record the devices behind it directly too.
+        left_out.update(name for name, dev in machine.devices.items() if machine._behind_a_key_change(dev))
+        assert left_out, "the program no longer leaves a device behind a key change"
         for name in sorted(left_out):
             dev = machine.devices[name]
             if machine._behind_a_key_change(dev):
