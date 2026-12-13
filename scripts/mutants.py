@@ -1610,6 +1610,43 @@ MUTANTS = (
         ("tests/test_reseal_ownership_rules.py",),
         "Review C13: a member whose interim-admin key the log names current seals the admin's item again "
         "(refused on every push, a read grant included)",
+    ),
+    # Plan WP3, review 1 B3 (sibling lone-admin): a folder key an interim
+    # admin made, lost by a server restore.
+    Mutant(
+        "LK1", "revert", "src/sezam/vault/crud.py",
+        "                    if made_by_them and dek_id in (lost or {}):\n",
+        "                    if False:\n",
+        ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
+        "R13 d12-sa1: a folder whose current key the restore took is never re-keyed (no one can write there)",
+    ),
+    Mutant(
+        "LK2", "open", "src/sezam/vault/lost_log_key.py",
+        "            lost.pop(obj.get(\"id\"), None)\n",
+        "            pass\n",
+        ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
+        "a key the server holds counts as lost: the admin re-keys from an earlier key before the envelope arrives",
+    ),
+    Mutant(
+        "LK3", "revert", "src/sezam/vault/team_log_state.py",
+        "    log_prev = batch.get(\"log_prev\") or {}\n",
+        "    log_prev = {}\n",
+        ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
+        "R13 d12-sa1: the re-key over a lost key names the earlier key as replaced; the log refuses it for good",
+    ),
+    Mutant(
+        "LK4", "revert", "src/sezam/vault/sync_collect.py",
+        "        superseded = forget_superseded_own_keys(self)\n",
+        "        superseded = set()\n",
+        ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
+        "R13 d12-sa1: the interim admin's device sends its refused key and envelopes on every push for good",
+    ),
+    Mutant(
+        "LK5", "open", "src/sezam/vault/lost_log_key.py",
+        "        and teamlog.key_generation(team, folder, dek_id)[0] == \"old\"\n",
+        "",
+        ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
+        "a refused key the log still names current is dropped by the only device that holds it",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

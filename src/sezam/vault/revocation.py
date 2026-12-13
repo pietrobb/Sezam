@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 from .. import teamlog
 from . import oplock, outbox, pending_states, sync_core
 from .crud import RekeyBlockedByConflicts
+from .lost_log_key import lost_with_a_former_admin
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
@@ -547,7 +548,9 @@ def finish_handover_rekeys(vault: Vault, client: SyncClient) -> dict[str, int]:
         if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
             break  # one batch at a time; after a password change lands
         try:
-            count = vault.rekey_after_handover(former)
+            # R13 d12-sa1 (review): a current key they made that the server
+            # lost and this device never held is re-keyed from the one before.
+            count = vault.rekey_after_handover(former, lost_with_a_former_admin(vault, client, team, former))
         except (RekeyBlockedByConflicts, SyncUnitTooLarge) as exc:
             logger.warning("Re-key after the handover of %s waits: %s", former, exc)
             continue

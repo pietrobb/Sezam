@@ -960,6 +960,29 @@ zmazanie sa zapečatí znova aktuálnym kľúčom. Mutant R15 prežil už na
 `held_own_envelopes`; obálky, ktoré podržala staršia verzia, sa uvoľnia ako
 doteraz.
 
+Z revízie 1 (prenesené zo súrodenca lone-admin, trieda x1): kľúč priečinka,
+ktorý vyrobil dočasný admin a obnova servera ho vzala. Rola admina išla
+členovi a späť; člen ako admin priečinok prekľúčoval a denník menuje jeho
+kľúč ako aktuálny. Server sa vrátil do zálohy spred odovzdania a zariadenia
+vrátili denník. Zariadenie člena si kľúč ponechalo, ale člen neposiela kľúč
+priečinka ani obálku: server oboje odmietal pri každom pushi navždy
+(„invalid personal DEK metadata“, „target_user_id is admin only“). Admin ten
+kľúč nikdy nedržal. Do priečinka potom nikto nič nový nezapísal: adminov
+zápis server odmietol („sealed with an old key generation“), členov („sealed
+with a key this push may not add“), a žiadny čakajúci stav nemenoval
+východisko. Teraz push admina (`push_with_queued_revocations`, ako `sezam
+push` a GUI) zistí, že kľúč je stratený (nedrží ho a server nedrží žiadny
+objekt toho kľúča: `/api/objects/held`), a ďalší kľúč priečinka vyrobí
+z generácie, ktorú drží, teda z tej, ktorou sú zapečatené kópie servera
+(`src/sezam/vault/lost_log_key.py`, re-key po odovzdaní roly; záznam
+`folder.key` menuje ako nahradený aktuálny kľúč denníka, ako pravidlá denníka
+žiadajú: `log_prev` v dávke). Je to bežná atomická dávka postavená na
+kópiách, ktoré admin drží; server, ktorý drží novšie, ju odmietne ako každú
+inú. Zariadenie dočasného admina prestane posielať odmietnutý kľúč a jeho
+obálky, až keď ho denník menuje ako staršiu generáciu (samotný riadok kľúča
+zahodí, len ak naň tu nič neodkazuje; materiál ostáva v `key_store`). Testy
+`tests/test_r13_folder_key_lost_with_a_former_admin.py`, mutanty LK1 až LK5.
+
 Ostáva:
 - Rodokmeň kľúčov mimo denníka (review C12): osobné kľúče, zložené kľúče a
   kľúč osobného koreňa sa za nahradené stále uznajú len podľa archívu
@@ -990,9 +1013,17 @@ Ostáva:
   aké kedy našiel, a hlási, keď sa neskôr pre ten istý starý kľúč nenájde
   (alebo `_is_key` nenájde archív, kde predtým bol); spustí sa nad
   pripnutými programami a zaznamenanými protipríkladmi.
-- Kľúč priečinka, ktorý vyrobil dočasný admin a obnova servera ho vzala
-  (súrodenec lone-admin, `lost_log_key`): trieda x1, rieši ho nasledujúci
-  commit tohto balíka.
+- Záloha z času medzi re-key dočasného admina a vrátením roly (súrodenec
+  lone-admin, `v2_between`): server drží objekt jeho kľúča aj položky pod
+  ním, ale obálku toho kľúča pre admina (išla s vrátením roly) stratil.
+  Kľúč tu nie je „stratený“ (server ho drží), admin ho neotvorí a člen
+  obálku poslať nesmie: priečinok čaká. Východisko rukou: `sezam team-log
+  hand-over` tomu členovi a späť (jeho odovzdanie zapečatí kľúč adminovi
+  znova). Automaticky to opravené nie je a čakajúci stav to nepomenuje.
+- Po plnom resyncu člena ostáva vo fronte zápis kľúča jeho osobného koreňa
+  (`own_root_queued` v `sync_resync.py`, verziu server už má), ktorý sa
+  nikdy nepošle ani nezmaže; „unpushed“ preto členovi ostáva. Je to aj na
+  základe (`3d157e3`), prístup ani kľúč to neberie.
 - Len desktop. Web (`app.js`, `reseal_targets` s nástupcami z archívov) a
   telefón pečatia znova po starom (plán WP8, WP10); rozhodnutie „kto pečatí“
   nie je v jadre (`send_decision`, plán WP7).
