@@ -1924,6 +1924,62 @@ MUTANTS = (
         "R13 removed-holds-key (review 1 B1): the full resync notes the key of an envelope another account "
         "sealed; the removal's re-key takes it as sealed here, past the filter of keys this account cannot "
         "open, and every push may raise while the member stays queued (Review 7c10379, INV-7)",
+    ),
+    Mutant(
+        "KR5", "branch", "web/static/js/app.js",
+        "    const fromStore = await webKeysFromStore(trustedTeam ? teamLog.team : null, _sodium);\n",
+        "    const fromStore = isFullPull ? {} : await webKeysFromStore(trustedTeam ? teamLog.team : null, _sodium);\n",
+        ("tests/test_r13_web_key_store.py",),
+        "Plan WP8 (KS5): the page's full pull (a sign-in, a reload) does not read the keys it kept, so a key "
+        "the server no longer serves is lost with its mirror",
+    ),
+    Mutant(
+        "WB1", "revert", "web/static/js/app.js",
+        "                // here; re-signed as it was, the server refused it for good.\n                const resealed = await resealUnderFolderSuccessor(object, object.version, context);\n",
+        "                // here; re-signed as it was, the server refused it for good.\n                const resealed = null;\n",
+        ("tests/test_r13_web_key_store.py",),
+        "Plan WP8 (R13 sadk2): the restore of set-aside changes re-signs a blob sealed under a replaced key "
+        "unchanged instead of sealing it again under the folder's current key",
+    ),
+    Mutant(
+        "WB2", "revert", "web/static/js/app.js",
+        "            const named = refused.map(c => [c, webRefusalState(c)]).filter(([, name]) => name);\n",
+        "            const named = [];\n",
+        ("tests/test_r13_web_refused_write_named.py",),
+        "Plan WP8 (R13 d11-saq3, tldk3): a 409 conflicts[] code/error is not mapped to a named pending "
+        "state; the page shows 'Atomic batch conflict'",
+    ),
+    Mutant(
+        "WB3", "open", "web/static/js/app.js",
+        "    return Boolean(refused) && refused.payload === obj.payload &&\n",
+        "    return false && refused.payload === obj.payload &&\n",
+        ("tests/test_r13_web_refused_write_named.py",),
+        "Plan WP8 (R3, R13 d11-saq3): a ciphertext the server refused is sent again unchanged against the "
+        "same log (every Retry did)",
+    ),
+    Mutant(
+        "WB4", "open", "web/static/js/app.js",
+        "    if ((await listSetAsideRecords()).changes.length) return 0;\n",
+        "    return 0;\n",
+        ("tests/test_r13_web_key_store.py",),
+        "Review C10 / D2: keys kept under the KEK a password change elsewhere replaced stay when no "
+        "set-aside restore asks for the old password (the old password opens them)",
+    ),
+    Mutant(
+        "WB5", "open", "web/static/js/app.js",
+        "        if (verdict.use !== 'open') continue;\n",
+        "",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Plan WP8 (R1, review C5): a kept key opens whatever the confirmed log says (held_key_use ignored): "
+        "a key a fork's record named opens under the honest log",
+    ),
+    Mutant(
+        "WB6", "open", "web/static/js/app.js",
+        "        'sezam-web-key-store-v1', record.user_id, record.dek_id, record.kek_id, record.source,\n        record.genesis, record.folder, record.author, record.state,\n",
+        "        'sezam-web-key-store-v1', record.user_id, record.dek_id, record.kek_id,\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Plan WP8 (R1, review C5b): a kept key's provenance is outside the AEAD's associated data, so an "
+        "edited binding in IndexedDB opens under the honest log",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

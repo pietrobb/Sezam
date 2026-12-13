@@ -91,7 +91,9 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   Rotácia nesie zoznamy novým kľúčom. Pre rotácie spred #443 a neaktívne účty
   (capability review run 480) každý desktop aj mobil (run 482) pošle zoznam verzií,
   ktoré drží, pri prvom sync s #443 a po každej rotácii, ktorú uvidí. Web medzi
-  reláciami nič overené nedrží, preto nič neposiela. Zvyšok: člen, ktorý takú
+  reláciami nič overené nedrží, preto nič neposiela. (Plán WP8: od R1 web drží
+  medzi reláciami kľúčový materiál, ktorý otvoril, nie však dôveru: každé použitie
+  sa rozhodne znova podľa denníka daného pullu, `held_key_use`.) Zvyšok: člen, ktorý takú
   verziu nikdy nedržal a ktorého účet ani žiadny admin ju nedrží, ju nedostane, kým
   sa nesynchronizuje podpisovateľ, admin alebo desktop či mobil jeho účtu, ktorý ju
   drží. Otvorené pre operátora: člen len s webom, ktorého podpisovateľ je jediný
@@ -197,6 +199,26 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   `KeyUnavailable(key, holders)` (držitelia z potvrdeného denníka); každý
   volajúci v synchronizácii to ukáže ako jeden stav
   `waits_for_key_held_elsewhere` s cestou von, nie ako pád.
+- **R1 na webe (plán WP8, review C10):** stránka drží každý kľúč, ktorý pull
+  otvoril pod autoritou denníka, v IndexedDB (`key_store:<účet>:<id KEK>:<id
+  kľúča>`), zapečatený kľúčom odvodeným z KEK, s pôvodom (zdroj; genesis,
+  priečinok a autor záznamu `folder.key`) v AAD. Reload, plný pull ani
+  odhlásenie ho nezmažú. Každé použitie rozhoduje jadro (`held_key_use`) podľa
+  denníka toho pullu; kľúč, ktorý denník menuje a nedovolí držať, ide len na
+  prebalenie (`supersededDeks`). Iné bajty pod tým istým id sa uložia vedľa
+  v karanténe a nepoužijú sa. D2 („staré heslo neotvorí nič“): záznamy pod KEK,
+  ktorý zmena hesla inde nahradila, sa prebalia pod nový KEK len vtedy, keď
+  používateľ zadá staré heslo (obnova odložených zmien sa naň pýta); keď už
+  nie je čo obnoviť, zmažú sa. Je to vedomé rozhodnutie operátora R1 proti
+  R11-P1-7: web nemá transakciu zmeny hesla, v ktorej by ich prebalil.
+- **R3/R4 na webe (plán WP8):** zápis, ktorý server odmietol pre denník
+  (`conflicts[].code`/`error` 409 aj odpovede 200), je pomenovaný čakajúci stav
+  (`waits_for_team_log`, `sealed_with_old_generation`, `waits_for_rekey`,
+  `refused_by_team_log`, `refused_by_server`), nikdy „[object Object]“ ani
+  „Atomic batch conflict“. Rovnaký odmietnutý šifrový text sa proti tomu istému
+  denníku znova nepošle: uloženie aj Retry najprv stiahnu denník servera
+  a zápis zapečatia znova kľúčom, ktorý určí jadro (`reseal_target`); tak isto
+  obnova odložených zmien.
 
 ### Prednosť INV-5 a INV-7 (review e443cbc, R15-P4)
 

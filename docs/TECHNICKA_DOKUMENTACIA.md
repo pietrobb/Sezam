@@ -565,6 +565,29 @@ preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_S
   zámkom používania; prvé odomknutie potom doplní kľúče z toho, čo trezor otvára, a z uložených
   kópií (len čítanie cez dočasnú kópiu, rovnaké kontroly).
 
+**Web (plán WP8).** Stránka drží kľúče, ktoré pull otvoril, v IndexedDB v store
+`keys` pod id `key_store:<účet>:<id KEK>:<id kľúča>` (iné bajty pod tým istým id:
+`…#<hash>`, stav `quarantined`). Záznam je XChaCha20-Poly1305 pod
+`BLAKE2b(KEK, "sezam/web-key-store/wrap/v1")`; AAD je JSON
+`["sezam-web-key-store-v1", účet, id kľúča, id KEK, zdroj, genesis, priečinok, autor,
+stav]`, id KEK je `BLAKE2b-128(KEK, "sezam/web-key-store/kek-id/v1")`. Väzba (genesis,
+priečinok, autor) je záznam `folder.key`, ktorý kľúč menoval pri uložení; vlastný kľúč
+(zdroj `kek`) sa viaže len na záznam, ktorý podpísal tento účet (C5a). Nezviazaný záznam
+dostane väzbu raz. Ukladá `keepWebKeys` na konci každého pullu pred checkpointom,
+číta `webKeysFromStore` v každom pulle (aj plnom) po krokoch 1 až 1d: na každý záznam
+sa pýta `held_key_use` s denníkom toho pullu (`may_use` = `mayHoldKey` alebo
+`may_open_superseded`); dva záznamy, ktoré by otvorili, neotvoria nič. Čo server
+posiela, má prednosť. Kľúč, ktorý denník menuje a nedovolí držať, ide do
+`supersededDeks` (len na prebalenie). Obnova odložených zmien so starým heslom prebalí
+záznamy starého KEK (`rewrapWebKeysOfOldKek`) a vezme ich do relácie
+(`adoptWebKeysFromStore`); `forgetWebKeysOfOldKek` zmaže záznamy iných KEK, keď už nie je
+čo obnoviť (pri prihlásení, po obnove, po zahodení). Pečatenie sa nemení: tímový
+priečinok pečatí aktuálny kľúč z denníka. Zápis, ktorý server odmietol pre denník,
+nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šifrový text
+sa proti tej istej hlave denníka znova nepošle (`state.webRefusedSends`,
+`webSendsRefusedAgain`); `pushVaultObject` a Retry najprv stiahnu denník a zapečatia
+zápis znova (`resealUnderFolderSuccessor` → jadro `reseal_targets`).
+
 ### 4.5 Generácia trezoru medzi procesmi (review a159e97 H10)
 
 GUI alebo `mcp-serve` ostávajú odomknuté s tým, čo načítali pri odomknutí: KEK, keypair, `user_id`,

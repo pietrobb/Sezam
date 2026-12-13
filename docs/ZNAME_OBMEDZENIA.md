@@ -751,10 +751,10 @@ Testy `tests/test_key_store_*.py`,
 `no_device_loses_key_material`, mutanty KR1 až KR10.
 
 Ostáva:
-- Web a telefón kľúče stále skladajú len zo zrkadla (plán WP8, WP10): x1
-  trieda „kľúč zmazaný s riadkom zrkadla“ je zavretá len na desktope.
-  Operácia jadra `held_key_use` a vektory `tests/vectors/key_store.json` sú
-  pripravené pre oba.
+- Telefón kľúče stále skladá len zo zrkadla (plán WP10): x1 trieda „kľúč
+  zmazaný s riadkom zrkadla“ je zavretá na desktope a na webe (plán WP8,
+  nižšie). Operácia jadra `held_key_use` a vektory
+  `tests/vectors/key_store.json` sú pripravené.
 - Po forget-pin alebo novom založení tímu po `left_earlier_log` sú uložené
   tímové kľúče viazané na starý genesis a nič neotvoria (rozhodnutie D4:
   núdzová akcia INV-8, nová väzba sa nerobí automaticky).
@@ -1179,6 +1179,66 @@ Ostáva:
       okno nedosiahne (review 1, N1: oracle rozšírený na každého člena so
       stavom None, ktorého log servera nepozná, v 48 programoch reseed,
       resync, rejoin a d13 nič nenašiel).
+
+## Opravené: web drží kľúče, ktoré otvoril, a odmietnutý zápis pomenuje (plán WP8; sadk2, d11-saq3, tldk3)
+
+sadk2 (SecondAdminMachine): „W: restore set-aside changes … sealed with an old
+key generation“. Stránka skladala kľúče pri každom prihlásení a plnom pulle
+len z kópií servera. Reseed poslal priečinok bez kľúča jeho druhej generácie,
+ktorý stránka predtým otvorila; zmenu odloženú zmenou hesla (prevzatím
+kľúčov účtu) obnova len znova podpísala pod tým kľúčom a server ju odmietal
+navždy.
+
+d11-saq3 (SecondAdminMachine): „W: create folder … failed: [object Object]“.
+Stránka sa prihlásila, keď server stratil tímový denník, a kľúč priečinka
+vybrala bez denníka (prvú generáciu). Denník sa medzitým vrátil s dvoma
+re-key; server dávku odmietol (409, „sealed with an old key generation“).
+Odpoveď po obnovenom tokene sa čítala surová („[object Object]“) a každé Retry
+poslalo ten istý šifrový text znova.
+
+Teraz:
+- **Úložisko kľúčov (R1):** každý kľúč, ktorý pull otvorí pod autoritou
+  denníka, sa drží v IndexedDB (`key_store:<účet>:<id KEK>:<id kľúča>`),
+  zapečatený kľúčom odvodeným z KEK, s pôvodom v AAD (zdroj; genesis,
+  priečinok a autor záznamu `folder.key`). Každý pull, aj plný po reloade,
+  z neho doplní, čo server už neposiela; či záznam smie otvoriť, rozhoduje
+  jadro (`held_key_use`) podľa denníka toho pullu. Kľúč, ktorý denník menuje
+  a nedovolí držať, ide len na prebalenie. Iné bajty pod tým istým id sa
+  uložia vedľa v karanténe (review C7).
+- **Staré heslo neotvorí nič (D2, review C10):** záznamy pod KEK, ktorý zmena
+  hesla inde nahradila, sa prebalia pod nový KEK, len keď používateľ pri
+  obnove odložených zmien zadá staré heslo. Keď už nie je čo obnoviť (alebo
+  ich zahodí), záznamy pod starým KEK sa zmažú.
+- **Obnova a Retry pečatia znova (R3):** obnova odložených zmien zapečatí
+  zmenu pod vyradeným kľúčom znova kľúčom, ktorý určí jadro (`reseal_target`
+  s denníkom), z kľúča z úložiska; aj keď server objekt toho kľúča už nemá.
+  Šifrový text, ktorý server odmietol pre denník, sa proti tomu istému
+  denníku znova nepošle: uloženie stiahne denník servera, zapečatí zápis
+  znova a pošle ho raz znova; Retry tak isto.
+- **Pomenované stavy (R4):** `conflicts[].code`/`error` z 409 aj z odpovede 200
+  sú stavy `waits_for_team_log` (server stratil denník, tldk3),
+  `sealed_with_old_generation`, `waits_for_rekey`, `refused_by_team_log`
+  a `refused_by_server`, s textom v lište Retry; nikdy „[object Object]“ ani
+  „Atomic batch conflict“.
+
+Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
+`tests/test_r13_web_refused_write_named.py`; mutanty KR5, WB1 až WB6; programy
+`SecondAdminMachine-r13-sadk2-…` a `SecondAdminMachine-r13-d11-saq3-…`
+v `tests/property_programs.json`.
+
+Ostáva:
+- `TeamLogMachine-r12-run48687804982-tl` nie je trieda úložiska kľúčov
+  (náhrobky zapečatené vyradeným kľúčom); opravil ho plán WP3 (vyššie).
+- Web nemá transakciu zmeny hesla: kľúče pod starým KEK prebalí až obnova
+  odložených zmien so starým heslom. Ak nebolo čo odložiť, zmažú sa pri
+  ďalšom prihlásení (D2 má prednosť pred R1). Kľúč, ktorý server ešte
+  posiela, sa pri tom istom prihlásení uloží znova pod novým KEK.
+- Pomenované stavy a pamäť odmietnutého šifrového textu sú len v pamäti
+  relácie. Po reloade plný pull a pečatenie v Retry rozhodnú znova; ten istý
+  odmietnutý text môže ísť raz za reláciu.
+- Bez potvrdeného denníka (server ho stratil) stránka tímové kľúče z úložiska
+  neotvorí (viazaný záznam je neaktívny) a tímový zápis čaká
+  (`waits_for_team_log`), kým ho niektoré zariadenie nevráti (review C10).
 
 ## Opravené z hĺbkového testu v RC1
 

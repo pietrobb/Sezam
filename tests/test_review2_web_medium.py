@@ -201,6 +201,7 @@ def _login_script(journal_salt: str) -> str:
       finishSetAsideWebRevocations = async () => [];
       setAsideRecordsOfOldKek = async () => false;  // review 8595ec1 #5: every login
       renderSetAsideWebChanges = async () => {};
+      forgetWebKeysOfOldKek = async () => 0;  // plan WP8 (D2): no key store records here
       renderUserInfoWithFingerprint = async () => {};
       await handleLogin({ preventDefault() {} });
       return { events, error: elements['login-error'].textContent };

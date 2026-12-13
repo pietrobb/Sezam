@@ -2674,8 +2674,9 @@ class SyncMachine(RuleBasedStateMachine):
 
     # Plan WP0 (d): the page's text for 409 team_log_required, of the whole
     # request (t('team.log_required'), its i18n key here) or of each object of
-    # an atomic batch (the reply's message).
-    WEB_LOG_REQUIRED = ("team.log_required", "Atomic batch conflict")
+    # an atomic batch: plan WP8 (R4) names it as the write's pending state
+    # (the raw "Atomic batch conflict" is no longer what the page says).
+    WEB_LOG_REQUIRED = ("team.log_required", "sync.pending.waits_for_team_log")
 
     @staticmethod
     def _web_refusals(result: dict) -> list[dict]:
