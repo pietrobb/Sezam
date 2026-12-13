@@ -1474,6 +1474,21 @@ MUTANTS = (
         ("tests/test_r11_web_restore_export.py", "tests/test_r13_d13_sae1_saved_copy_holds_it.py"),
         "R13 d13-sae1 (oracle F1): the page accepts the restored server and its takeover download leaves "
         "its entries out; the state machine counts them exported (_check_web_takeover_download)",
+    ),
+    Mutant(
+        "TE1", "revert", "server/app/dependencies.py",
+        "    if issued_before_account(payload, current_user[6]):\n",
+        "    if False:\n",
+        ("tests/test_r13_token_from_before_the_account.py",),
+        "R13 reseed-authority (d13-tle1): a reseed or rejoin makes the account row again and a token revoked "
+        "before the loss matches its epoch again",
+    ),
+    Mutant(
+        "TE2", "branch", "server/app/dependencies.py",
+        "        return issued_ms < int(created_at)\n",
+        "        return int(payload.get(\"iat\") or 0) < int(created_at) // 1000\n",
+        ("tests/test_r13_token_issue_time.py",),
+        "R13 reseed-authority: the check by the second lets a token issued in the row's second before it",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

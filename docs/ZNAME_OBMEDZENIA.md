@@ -777,6 +777,36 @@ Ostáva:
   kľúče aj z uložených kópií (`*-unsent-before-full-resync.db`, snímky), ktoré
   číta len cez dočasnú kópiu.
 
+## Reseed a rejoin nevrátia odobratú autoritu (R13 reseed-authority)
+
+### Odvolaný token (d13-tle1)
+
+d13-tle1 (TeamLogMachine): „W: edit entry … failed: Stale key epoch“. Zmena
+kľúča odvolala token stránky (`users.token_epoch` sa zvýšil). Server stratil
+databázu, zariadenie ho znova naplnilo (`sezam server reseed`) a riadok účtu
+vznikol s `token_epoch` 0; prehraný denník ho zvýšil len raz, takže odvolaný
+token stránky znova sedel na epochu a server ho prijal (čítanie šifrovaných
+dát účtu; zápis potrebuje podpisový kľúč účtu). Rovnako rejoin člena po obnove
+zo zálohy a token odhlásený pred stratou (`revoked_tokens` zmizli s databázou).
+
+Server teraz odmietne token vydaný pred vznikom riadku účtu (`iatm` <
+`users.created_at`, 401 `token_revoked`); nové prihlásenie funguje. Test
+`tests/test_r13_token_from_before_the_account.py`, mutanty TE1, TE2; programy
+`TeamLogMachine-r13-d13-tle1-*` (stránka teraz končí reláciu menom, 401).
+
+Ostáva:
+- Obnova zo zálohy riadky, ktoré záloha má, nezakladá znova: token odvolaný
+  po zálohe (zmena kľúča, odhlásenie) platí do svojej expirácie, najviac 1 h
+  (kľúč JWT je viazaný na id databázy, ktoré záloha zachová; review 7c10379).
+  Obnovenie predĺžiť nevie (refresh žiada podpis kľúčom účtu).
+- Stránka na 409 `stale_key_epoch` pri pushi stále ukáže surový text servera
+  a Retry ho opakuje (triáž d13-tle1, oprava webu je samostatný balík); po
+  tejto oprave ju reseed ani rejoin nevyvolajú, obnova zo zálohy áno.
+- Stavový stroj pri strate databázy kľúč JWT neviaže na novú databázu (server
+  v produkcii pri štarte áno: všetky staré tokeny po reseede neplatia už od
+  review 7c10379); kontrola `created_at` dáva stroju to isté správanie pre
+  znova založené účty.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

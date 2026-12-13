@@ -78,7 +78,7 @@ async def _authenticate_user(
             if await cur.fetchone():
                 raise ApiError(401, TOKEN_REVOKED, "Token revoked")
             await cur.execute(
-                "SELECT username, is_admin, status, token_epoch, signing_pk, key_reset_until "
+                "SELECT username, is_admin, status, token_epoch, signing_pk, key_reset_until, created_at "
                 "FROM users WHERE id = %s",
                 (payload.get("sub"),),
             )
@@ -118,6 +118,8 @@ async def _authenticate_user(
         raise HTTPException(status_code=401, detail="User is not active")
     if int(payload.get("tep") or 0) != int(current_user[3] or 0):
         raise ApiError(401, TOKEN_REVOKED, "Token revoked")
+    if issued_before_account(payload, current_user[6]):
+        raise ApiError(401, TOKEN_REVOKED, "Token revoked: issued before this account was set up again")
     if current_user[2] != "active" and payload.get("scope") != "keypair_upload":
         raise HTTPException(status_code=401, detail="User is not active")
 
@@ -127,6 +129,26 @@ async def _authenticate_user(
     payload["founder"] = founder
 
     return payload
+
+
+def issued_before_account(payload: dict, created_at) -> bool:
+    """Whether the token was issued before the account's row was made.
+
+    R13 reseed-authority (triage d13-tle1): a reseed or a rejoin makes the
+    row again with token_epoch 0, and the replayed log bumps it only a few
+    times; a token revoked before the server lost its data (a key change, a
+    logout: revoked_tokens went with the database) matched the epoch again
+    and read the account's ciphertext. No token of the account issued
+    before its row was made is the row's. ``iatm`` (milliseconds) decides;
+    a token without it (issued before this check) by its ``iat`` second,
+    so the onboarding token minted in the row's second still passes.
+    """
+    if created_at is None:
+        return False
+    issued_ms = payload.get("iatm")
+    if isinstance(issued_ms, int) and not isinstance(issued_ms, bool):
+        return issued_ms < int(created_at)
+    return int(payload.get("iat") or 0) < int(created_at) // 1000
 
 
 def _key_retired() -> ApiError:
