@@ -73,6 +73,8 @@ SERVER_TL = (
     "tests/test_review14_team_log_restore_forged_genesis.py", "tests/test_review9_team_log_restore.py",
 )
 
+SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
     Mutant(
@@ -1803,6 +1805,55 @@ MUTANTS = (
         "            or member is None or teamlog.current_key(team, found[0]) != row[\"dek_id\"]\n",
         ("tests/test_restore_resends_no_envelope_to_a_removed_member.py",),
         "C3 security: the restore re-queue sends again an envelope for a member the confirmed log removed",
+    ),
+    # R13 set-aside-check (d13-tle1 on 3fd372c): a write the page holds set
+    # aside when the user accepts the restored server is exempt from the
+    # download check only when its record holds it, and is followed after.
+    Mutant(
+        "SA1", "open", "tests/test_sync_state_machine.py",
+        "        aside = {e: opened[self.events[e].obj] for e in own if self.events[e].obj in opened}\n",
+        "        aside = {e: self.web_password for e in own}\n",
+        (SAT + "::test_a_record_that_does_not_give_the_edit_back_still_needs_the_download",),
+        "R13 set-aside-check: the oracle trusts the view's set-aside flag and exempts from the takeover "
+        "download a write the record does not hold",
+    ),
+    Mutant(
+        "SA2", "open", "tests/test_sync_state_machine.py",
+        "        gone = sorted(e for e in self.web_set_aside_held if self.events[e].obj not in held)\n",
+        "        gone = []\n",
+        (SAT + "::test_an_edit_held_set_aside_that_the_restore_drops_is_caught",),
+        "R13 set-aside-check: a write exempted as set aside is not followed; its loss shows only at the end, "
+        "if at all",
+    ),
+    Mutant(
+        "SA3", "open", "web/static/js/app.js",
+        "            return { oldKek, objects: JSON.parse(new TextDecoder().decode(plaintext)).objects || {} };\n",
+        "            return { oldKek, objects: Object.fromEntries(Object.entries(JSON.parse(new TextDecoder()"
+        ".decode(plaintext)).objects || {}).filter(([, o]) => o.object_type !== 'entry')) };\n",
+        (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
+        "R13 set-aside-check: the page's set-aside record drops the edit it set aside (the restore cannot "
+        "give it back)",
+    ),
+    Mutant(
+        "SA4", "revert", "web/static/js/app.js",
+        "    await withWebSyncLock(async () => {\n        const outbox = { ...restored, ...state.outbox };\n",
+        "    await withWebSyncLock(async () => {\n        const outbox = { ...state.outbox };\n",
+        (SAT + "::test_the_edit_set_aside_at_the_accept_is_posted_by_the_restore",),
+        "R13 set-aside-check: restoring the set-aside changes discards the record without queueing them",
+    ),
+    Mutant(
+        "SA5", "open", "tests/test_sync_state_machine.py",
+        "        if self.web_set_aside_held and self.web_view[\"set_aside\"] and not self.web_ended:\n",
+        "        if False:\n",
+        (SAT + "::test_the_settle_restores_what_the_user_left_set_aside",),
+        "R13 set-aside-check: the settle does not take the way out the set-aside banner names",
+    ),
+    Mutant(
+        "SA6", "open", "tests/test_sync_state_machine.py",
+        "    def web_set_aside_writes_not_gone(self):\n        self._check_web_set_aside_held()\n",
+        "    def web_set_aside_writes_not_gone(self):\n        pass\n",
+        (SAT + "::test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step",),
+        "R13 set-aside-check: a write exempted as set aside is followed only at the settle, not after each step",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

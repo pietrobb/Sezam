@@ -528,6 +528,12 @@ class SyncMachine(RuleBasedStateMachine):
         self.web_view: dict = {}
         self.web_ended = False
         self.web_password: str | None = None  # what the tab last signed in with
+        # W's writes a restore the user accepted found in the page's
+        # set-aside record, not in its queue (_web_accepted_restore): event
+        # -> the password that opened the record. Each must reach the server
+        # or the queue again, or still be in that record
+        # (_check_web_set_aside_held).
+        self.web_set_aside_held: dict[int, str] = {}
         # The phone: its app (or None), what it shows, whether it ever signed
         # in (a vault on the phone), and what it last wrote per object.
         self.phone: PhoneDevice | None = None
@@ -2408,9 +2414,88 @@ class SyncMachine(RuleBasedStateMachine):
         if not any("rollback_confirm" in c for c in result.get("confirms") or []):
             return
         lost = self._only_the_page_had(set(result["view"]["dirty"]) | set(result["view"]["conflicts"]))
-        self._check_web_takeover_download(result, lost - self.traced)
-        self.traced |= lost
-        self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost)})")
+        aside = self._web_held_set_aside(result, lost - self.traced)
+        self._check_web_takeover_download(result, lost - self.traced - set(aside))
+        self.traced |= lost - set(aside)
+        self.web_set_aside_held.update(aside)
+        self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost - set(aside))})"
+                        + (f"; set aside, not lost: {sorted(aside)}" if aside else ""))
+
+    def _web_read_set_aside(self, passwords: list[str]) -> dict | None:
+        """The page's set-aside change records, each opened with the first of
+        ``passwords`` that opens it ({id: {password, objects}}); None while the
+        page is signed out (it names its records by its user)."""
+        data = self.web.do("read_set_aside", passwords=passwords).get("data") or {}
+        return data["records"] if data.get("readable") else None
+
+    def _web_held_set_aside(self, result: dict, lost: set[int]) -> dict[int, str]:
+        """Oracle narrowed (INV-7, R13 d13-tle1 on 3fd372c): of the own live
+        writes the page counts as lost when the user accepted the restored
+        server, those its set-aside record holds (event -> the password that
+        opens it). A password change elsewhere ended the session (the server
+        refused the token, error.session_ended) before the queue went out; the
+        sign-in with the new password then sets the queue aside, sealed under
+        the old KEK (D2), so the takeover download cannot hold it and the
+        named way out, restore_set_aside with the previous password, posts it.
+        Read from the record itself, never from the view's flag: a write that
+        is not in it is still wanted in the download; one that is, is followed
+        until it is on the server or queued again (_check_web_set_aside_held).
+        A write whose object the download holds is not exempted: it is
+        exported, as before this narrowing (an older record of the same object
+        must not take it out of traced)."""
+        downloaded = {obj.get("id") for text in result.get("downloads") or []
+                      for obj in json.loads(text).get("objects") or []}
+        own = {e for e in lost if self.events[e].device == WEB and self.events[e].state[0]
+               and self.events[e].obj not in downloaded}
+        if not own or not result["view"].get("set_aside"):
+            return {}
+        records = self._web_read_set_aside(self._web_passwords()) or {}
+        opened = {obj: record["password"] for record in records.values() if record["password"]
+                  for obj in record["objects"]}
+        aside = {e: opened[self.events[e].obj] for e in own if self.events[e].obj in opened}
+        if aside:
+            coverage_event("a write the page holds set aside under the old password is not lost")
+        return aside
+
+    def _web_passwords(self) -> list[str]:
+        """Every password the machine knows, the tab's last sign-in first."""
+        known = [self.web_password, *self.salt_password.values(), PASSWORD]
+        return list(dict.fromkeys(p for p in known if p))
+
+    def _check_web_set_aside_held(self) -> None:
+        """Each write _web_held_set_aside found set aside is on the server or
+        in the page's queue again (the normal checks follow it from there), or
+        still in the set-aside record: never silently gone. Signed out, the
+        page lists no record; it is checked at its next sign-in. Runs after
+        every step (web_set_aside_writes_not_gone) and at the end of the
+        settle. Once queued again (by object id) the write is the queue's: the
+        normal checks own it from there, a user's "use the server" choice
+        included, and _check_nothing_lost still wants it at the end, since an
+        exempted write is never traced."""
+        if not self.web_set_aside_held or self.web is None:
+            return
+        for e in [e for e in self.web_set_aside_held if e in self.server_known.get(self.events[e].obj, ())]:
+            del self.web_set_aside_held[e]
+        if self.web_ended or not self.web_view.get("unlocked"):
+            return
+        queued = set(self.web_view.get("dirty") or []) | set(self.web_view.get("conflicts") or [])
+        for e in [e for e in self.web_set_aside_held if self.events[e].obj in queued]:
+            del self.web_set_aside_held[e]
+        if not self.web_set_aside_held:
+            return
+        records = self._web_read_set_aside(sorted(set(self.web_set_aside_held.values())))
+        if records is None:
+            return
+        held = {obj for record in records.values() if record["password"] for obj in record["objects"]}
+        gone = sorted(e for e in self.web_set_aside_held if self.events[e].obj not in held)
+        assert not gone, (
+            f"W: {[self.events[e].obj for e in gone]} (events {gone}), held set aside when the restored server "
+            "was accepted, is gone: not on the server, not queued in the page, not in its set-aside record\n"
+            + self._trace())
+
+    @invariant()
+    def web_set_aside_writes_not_gone(self):
+        self._check_web_set_aside_held()
 
     def _exported_by_full_resync(self, device: str) -> set[int]:
         """RC1 #528 rule (b): a full resync takes the server's state; what only
@@ -2888,6 +2973,15 @@ class SyncMachine(RuleBasedStateMachine):
     def _web_settle(self) -> None:
         if self.web_ended:
             self._web_reload()
+        if self.web_set_aside_held and self.web_view["set_aside"] and not self.web_ended:
+            # The way out the set-aside banner names: the password the record
+            # opens with, then Restore (_check_web_set_aside_held); the newest
+            # password first, as the page restores its records (a newer copy
+            # in the queue wins over an older one).
+            newest = list(dict.fromkeys(reversed([PASSWORD, *self.salt_password.values()])))
+            for password in sorted(set(self.web_set_aside_held.values()), key=newest.index):
+                self._web_pulled(self._web_do(
+                    "restore_set_aside", f"restore set-aside changes ({password})", password=password, confirm=True))
         self._web_pulled(self._web_do("retry", "retry", confirm=True))
         if self.web_view["conflicts"] and not self.web_ended:
             self._web_use_server()
@@ -4211,6 +4305,7 @@ class SyncMachine(RuleBasedStateMachine):
                 + _diff_views(views) + "\n" + self._trace()
             )
         self.rekey_refused_in_settle = None
+        self._check_web_set_aside_held()
         self._check_the_abandon_dropped_no_access()
         self._check_members()
         self._check_member_desktops()

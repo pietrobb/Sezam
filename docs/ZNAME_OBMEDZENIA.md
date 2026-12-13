@@ -794,6 +794,26 @@ Server teraz odmietne token vydaný pred vznikom riadku účtu (`iatm` <
 `tests/test_r13_token_from_before_the_account.py`, mutanty TE1, TE2; programy
 `TeamLogMachine-r13-d13-tle1-*` (stránka teraz končí reláciu menom, 401).
 
+Stavový stroj (R13 set-aside-check): po tom 401 stránka pri prihlásení novým
+heslom odloží svoju frontu zapečatenú starým KEK (D2, záznam `stale_kek:`).
+Keď sa pri tom istom prihlásení opýta na obnovený server a používateľ to
+prijme, editácia nie je vo fronte ani v stiahnutom súbore (ten záznam pod
+iným KEK obsahovať nevie), ale v odloženom zázname; cesta von je obnova
+odložených zmien predchádzajúcim heslom (banner, `restore_set_aside`), ktorá
+ju odošle. Orákulum ju z kontroly stiahnutého súboru vynechá, len keď ju
+odložený záznam naozaj drží (záznam otvorí, príznak nestačí;
+`_web_held_set_aside`), a sleduje ju ďalej: na serveri, znova vo fronte alebo
+stále v zázname, inak chyba (`_check_web_set_aside_held`, po každom kroku aj
+v settle, ktorý obnovu vykoná). Zápis, ktorého objekt stiahnutý súbor drží,
+sa nevynechá (je exportovaný ako predtým). Keď je zápis znova vo fronte
+(podľa id objektu), sleduje ho ďalej bežná kontrola fronty a na konci
+`_check_nothing_lost`. Test `tests/test_r13_web_set_aside_held_not_lost.py`
+(aj cesta, kde sa prijatie a obnova stanú v kroku programu `web_reload`, nie
+v settle: stratu nahlási kontrola po kroku), mutanty SA1–SA6. Desktop
+(`_check_saved_copy`) ani telefón (`_check_phone_export`) takú odloženú
+kópiu zmien objektov nemajú (desktop pri zmene hesla prebalí kľúče v tej istej
+transakcii, telefón odkladá len tímové zmeny), takže ich kontrola sa nemení.
+
 Ostáva:
 - Obnova zo zálohy riadky, ktoré záloha má, nezakladá znova: token odvolaný
   po zálohe (zmena kľúča, odhlásenie) platí do svojej expirácie, najviac 1 h
