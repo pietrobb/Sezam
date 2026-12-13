@@ -16,7 +16,9 @@ from nacl.exceptions import BadSignatureError, CryptoError
 from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
-from .personal_root import is_personal_root, make_prejoin_root_personal, new_pristine_root
+from .personal_root import (
+    drop_unsent_root, is_personal_root, make_prejoin_root_personal, new_pristine_root, served_root_to_adopt,
+)
 from . import oplock, outbox, pending_states, sync_core, sync_reask
 from .sealed import open_sealed
 from .sync_writers import WRITES_AUDITED_META
@@ -1188,16 +1190,6 @@ class PullMixin:
                  or (row["node_synced"] and row["id"] not in refused))
         }
 
-    def _opens_node(self, node_id: str) -> bool:
-        row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
-        if row is None or self._dek_mgr is None:
-            return False
-        try:
-            self._dek_mgr.unlock_dek(row["dek_id"])
-        except (CryptoError, KeyError, ValueError):
-            return False
-        return True
-
     def _adopt_server_root(self) -> None:
         """Make the account's root this vault's root on a newly joined device.
 
@@ -1216,22 +1208,8 @@ class PullMixin:
         )
         if not candidates:
             return
-        # With several admins the server holds several roots, and an admin
-        # envelope opens the others' too. The account's own root is the one
-        # under its KEK; a root reachable only by envelope (a member's
-        # adopted org root) is the fallback.
+        server_root = served_root_to_adopt(self._db, self._dek_mgr, candidates)
         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
-        candidates = sorted(candidates, key=lambda row: row["dek_id"] in foreign)
-        server_root = None
-        for row in candidates:
-            if is_personal_root(self._db, self._dek_mgr, row["id"]):
-                continue  # TL7: the account's personal root is never its root.
-            try:
-                self._dek_mgr.unlock_dek(row["dek_id"])
-            except (CryptoError, KeyError, ValueError):
-                continue  # Not our tree (e.g. a member without an envelope yet).
-            server_root = row
-            break
         pristine = local_root and self._db.fetchone(
             f"SELECT dek_id FROM nodes WHERE id = ? AND {outbox.queued('nodes')} AND version = 1 "
             "AND NOT EXISTS (SELECT 1 FROM nodes WHERE parent_id = ?) "
@@ -1261,12 +1239,7 @@ class PullMixin:
                 )
                 return
             else:
-                self._db.execute("DELETE FROM nodes WHERE id = ?", (local_root,))
-                pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-                if pristine["dek_id"] not in pushed and not self._db.fetchone(
-                    "SELECT 1 FROM nodes WHERE dek_id = ?", (pristine["dek_id"],)
-                ):
-                    self._db.execute("DELETE FROM deks WHERE id = ?", (pristine["dek_id"],))
+                drop_unsent_root(self._db, self._dek_mgr, local_root, pristine["dek_id"])
         self._db.execute(
             # A new key's role came from the meta pulled with it: the root
             # node may come only with a later page (SM82).

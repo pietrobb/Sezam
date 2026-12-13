@@ -10,7 +10,7 @@ from typing import Optional
 
 from . import oplock, outbox, pending_states, sync_reask
 from .sync_pull import cursor_after
-from .personal_root import is_personal_root
+from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
 
 from .sync_common import (
@@ -793,7 +793,7 @@ class ResyncMixin:
                     ):
                         raise RuntimeError(pending_states.KEY_CHANGE_BLOCKS_RESYNC)
 
-            root_nodes = [
+            served_roots = [
                 obj["id"]
                 for obj in objects
                 if obj["object_type"] == "node"
@@ -801,20 +801,42 @@ class ResyncMixin:
                 and not obj.get("is_deleted", 0)
                 and not is_personal_root(self._db, self._dek_mgr, obj["id"])  # TL7
             ]
-            # Stateful test SM81: a team member's own root never goes up (idea
-            # #24); it stays when it holds something, the server has no root
-            # this device opens, or it is one of the server's.
+            # R13 sa4 (review): which served root this device takes is the
+            # pull's rule (one its keys open, the account's own first). The
+            # first one served took the mark before: with a member's top-level
+            # folder ahead of the account's root, a folder this device cannot
+            # open, and the whole tree was hidden on it for good.
+            top_rows = {row["id"]: row for row in self._db.fetchall(
+                "SELECT id, dek_id FROM nodes WHERE parent_id IS NULL AND is_deleted = 0")}
+            served_rows = [top_rows[i] for i in served_roots if i in top_rows]
+            adopted = served_root_to_adopt(self._db, self._dek_mgr, served_rows)
+            # Stateful test SM81: the vault's root stays when it holds
+            # something, the server has no root this device opens (a team
+            # member: the organisation's root has no key to share), or it is
+            # one of the server's.
             local_root = self._db.get_meta("root_node_id")
             if local_root and self._db.fetchone(
                 "SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0 AND parent_id IS NULL", (local_root,)
             ) and (
-                local_root in root_nodes or not any(map(self._opens_node, root_nodes)) or self._db.fetchone(
+                local_root in served_roots or adopted is None or self._db.fetchone(
                     "SELECT 1 FROM nodes WHERE parent_id = ? UNION ALL SELECT 1 FROM entries WHERE node_id = ?",
                     (local_root, local_root),
                 )
             ):
-                root_nodes.insert(0, local_root)
-            self._db.set_meta("root_node_id", root_nodes[0] if root_nodes else "")
+                adopted = None  # the root stays
+            else:
+                # With none that opens and no root of this vault's own, no
+                # mark: one on a folder this device cannot open stayed for
+                # good; an empty one the next pull sets (_adopt_server_root).
+                self._db.set_meta("root_node_id", adopted["id"] if adopted else "")
+            if adopted is not None and own_root is not None and not own_root_sent:
+                # R13 sa4: a served root this device opens took the mark (a
+                # device whose connect pull was refused resyncs first). The
+                # root this vault made for itself is then no structure: empty,
+                # never on the server. As in a pull's adoption it goes; kept
+                # and queued, it went up as a second top-level folder 'Root'
+                # on every device of the account.
+                drop_unsent_root(self._db, self._dek_mgr, own_root["id"], own_root["dek_id"], ids_by_type["dek"])
             self._reattach_orphans()
             if rotation:
                 from .crud import reseal_envelopes_for_rotation

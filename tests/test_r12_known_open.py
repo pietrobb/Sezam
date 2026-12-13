@@ -55,8 +55,12 @@ each fails the same way on 06c2adf):
 Manual stateful-deep run 48930588678 on f4b58dd (R13's third final check;
 each fails the same way on 06c2adf and on e4c47a2):
   sa4   C connected while the server had lost the team log; after a reseed,
-        C's full resync leaves it a second top-level folder 'Root' (its own
-        root from before it connected) no device wrote (SecondAdminMachine).
+        C's full resync left it a second top-level folder 'Root' (its own
+        root from before it connected) no device wrote (SecondAdminMachine);
+        fixed: a full resync adopts the served root this device opens, as
+        a pull does, and drops the own root the server never held.
+        property_programs.json
+        SecondAdminMachine-r13-sa4-full-resync-drops-unsent-root.
   tl5   restoring the page's set-aside changes failed with '[object Object]'
         (TeamLogMachine); fixed: the page keeps an edit the server refused
         in an atomic batch (409) queued as a conflict. property_programs.json

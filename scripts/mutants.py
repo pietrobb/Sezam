@@ -1238,6 +1238,28 @@ MUTANTS = (
         "",
         ("tests/test_r13_refused_grant_of_a_removed_member.py",),
         "r12 sa: a removal made where the grant's envelope was refused re-keys nothing itself",
+    ),
+    # R13 deep run 48930588678 (sa4).
+    Mutant(
+        "UR1", "revert", "src/sezam/vault/sync_resync.py",
+        "            if adopted is not None and own_root is not None and not own_root_sent:\n",
+        "            if False:\n",
+        ("tests/test_r13_full_resync_drops_the_unsent_root.py",),
+        "R13 sa4: a full resync that adopts the account's root keeps the device's own unsent root, queued",
+    ),
+    Mutant(
+        "UR2", "revert", "src/sezam/vault/sync_resync.py",
+        "            adopted = served_root_to_adopt(self._db, self._dek_mgr, served_rows)\n",
+        "            adopted = served_rows[0] if served_rows else None\n",
+        ("tests/test_r13_full_resync_drops_the_unsent_root.py",),
+        "R13 sa4: a full resync gives the root mark to the first top-level node served, not one this device opens",
+    ),
+    Mutant(
+        "UR3", "open", "src/sezam/vault/personal_root.py",
+        "            continue  # Not our tree (e.g. a member without an envelope yet).\n",
+        "            pass\n",
+        ("tests/test_r13_full_resync_drops_the_unsent_root.py",),
+        "R13 sa4: the shared choice of a served root takes one this device's keys do not open",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

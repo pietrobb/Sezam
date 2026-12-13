@@ -190,6 +190,56 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
     return True
 
 
+def served_root_to_adopt(db, dek_mgr, rows):
+    """The top-level node a device takes as its root among those the server
+    serves: one its keys open, never a personal root (TL7).
+
+    With several admins the server holds several roots, and an admin envelope
+    opens the others' too. The account's own root is the one under its KEK; a
+    root reachable only by envelope (a member's adopted org root) is the
+    fallback; the lower id wins among equals. A member's own top-level folder
+    is served too and opens for nobody else: it is never a candidate.
+
+    ``rows`` are local rows (``id``, ``dek_id``) of served top-level nodes.
+    Returns the row, or None when none of them opens here. One rule for a
+    pull's adoption and for a full resync (INV-2).
+    """
+    foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+    for row in sorted(rows, key=lambda row: (row["dek_id"] in foreign, row["id"])):
+        if is_personal_root(db, dek_mgr, row["id"]):
+            continue  # TL7: the account's personal root is never its root.
+        try:
+            dek_mgr.unlock_dek(row["dek_id"])
+        except (CryptoError, KeyError, ValueError):
+            continue  # Not our tree (e.g. a member without an envelope yet).
+        return row
+    return None
+
+
+def drop_unsent_root(db, dek_mgr, root_id: str, key_id: str, served_keys=()) -> None:
+    """Remove the root this vault made for itself once a served root this
+    device opens took its place (a pull's adoption, a full resync): the server
+    never held it and nothing is below it. Kept as a second top-level folder
+    it went up with the next push, and every device of the account got a
+    folder 'Root' nobody made.
+
+    Its key goes with it, unless the server holds it (``served_keys``, or it
+    was pushed) or something here is still sealed with it. Inside the caller's
+    transaction.
+    """
+    db.execute("UPDATE deks SET node_id = NULL WHERE node_id = ?", (root_id,))
+    db.execute("DELETE FROM nodes WHERE id = ?", (root_id,))
+    if key_id in served_keys or key_id in (db.get_meta_json("pushed_dek_versions") or {}) or db.fetchone(
+        "SELECT 1 FROM nodes WHERE dek_id = ? UNION ALL SELECT 1 FROM entries WHERE dek_id = ? "
+        "UNION ALL SELECT 1 FROM entry_history WHERE dek_id = ? "
+        "UNION ALL SELECT 1 FROM access_envelopes WHERE dek_id = ? "
+        "UNION ALL SELECT 1 FROM dek_archive WHERE replaced_by = ?", (key_id,) * 5
+    ):
+        return
+    db.execute("DELETE FROM deks WHERE id = ?", (key_id,))
+    dek_mgr._forget_cached(key_id)  # as the key's row: not kept until the vault locks
+
+
 def new_pristine_root(db, dek_mgr) -> str:
     """A new, empty root, as ``Vault.create`` makes one: a member who joined
     with a vault that held nothing has this; inside the caller's transaction."""

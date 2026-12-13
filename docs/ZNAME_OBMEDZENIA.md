@@ -376,14 +376,9 @@ nedostane. Tento prípad je samostatný a ostáva otvorený.
 Ručný beh 48930588678 na `f4b58dd` (tretie záverečné overenie R13) našiel
 v stateful-deep ďalšie 2 protipríklady (sa4, tl5). Oba zlyhali rovnako už na
 `06c2adf` aj na `e4c47a2`; ani jeden nie je strata kľúča priečinka (trieda x1).
-Otvorený zostáva sa4; tl5 aj telefónny protipríklad toho istého behu sú
-opravené (nižšie). Lokálny predvolený beh s telefónom na `f4b58dd` našiel ešte
-ph5 (zlyhal aj bez telefónu a rovnako na `06c2adf` a `e4c47a2`); aj ten je
-opravený (nižšie).
-
-| Program | Čo sa stane |
-|---|---|
-| `SecondAdminMachine-r13-run48930588678-sa4` | C sa pripojí, keď server stratil tímový log; po strate servera a reseede mu plný resync nechá druhý priečinok najvyššej úrovne „Root“ (vlastný koreň C spred pripojenia), ktorý nenapísalo žiadne zariadenie. Príčina nie je rozobratá. |
+sa4, tl5 aj telefónny protipríklad toho istého behu sú opravené (nižšie).
+Lokálny predvolený beh s telefónom na `f4b58dd` našiel ešte ph5 (zlyhal aj bez
+telefónu a rovnako na `06c2adf` a `e4c47a2`); aj ten je opravený (nižšie).
 
 ## Opravené z ručného behu 48915015061 (R13, stateful-deep): tl4
 
@@ -428,6 +423,32 @@ počíta podpisy falšovateľa za podpisy zariadenia).
   `atomic_batch_conflict`) a stránka odpoveď vyhodila surovo. Teraz takú úpravu
   nechá vo fronte ako konflikt (ponúkne „Použiť verziu servera“); zlyhávalo
   rovnako na `06c2adf` (program `TeamLogMachine-r13-tl5-restored-set-aside-atomic-conflict`).
+- sa4 (SecondAdminMachine, „C: ... holds (True, 'Root', None), which no device
+  ever wrote“): nové zariadenie C sa pripojilo, keď server stratil tímový log,
+  ktorý kľúče účtu pripínajú. Pull pri pripojení bol odmietnutý, takže C ostal
+  vlastný koreň z `Vault.create` (prázdny, nikdy neodoslaný). Po strate servera
+  a reseede bol prvou synchronizáciou C plný resync. Ten dal značku koreňa
+  koreňu účtu, ale vlastný koreň C nechal ako riadok aj s čakajúcim zápisom
+  (pravidlo pre vlastný koreň člena tímu, SM81) a ukončil stav „pripojené, ešte
+  nestiahnuté“. Ďalší push ho odoslal: server aj každé zariadenie účtu potom
+  držali druhý priečinok najvyššej úrovne „Root“, ktorý nikto nevytvoril. Pod
+  ním nikdy nič nebolo (značka sa presunie, len keď je vlastný koreň prázdny).
+  Horší následok ukázala sonda: ak trezor C vznikol skôr než trezor účtu (jeho
+  koreň má nižšie id), nové zariadenie si za koreň vzalo ten prázdny a strom
+  účtu neukázalo vôbec. Plný resync teraz vlastný koreň, ktorý server nikdy
+  nedržal, zahodí, keď značku dostane koreň zo servera, ktorý toto zariadenie
+  otvorí, rovnako ako prevzatie koreňa pri pulle
+  (`personal_root.drop_unsent_root`). Revízia opravy našla na tej istej ceste
+  druhú chybu: plný resync dával značku prvému priečinku najvyššej úrovne,
+  ktorý server poslal, nie tomu, ktorý zariadenie otvorí. Keď bol pred koreňom
+  účtu na serveri vlastný priečinok člena tímu, značka padla naň, zariadenie
+  neukázalo nič a neopravil to ani ďalší pull. Koreň teraz vyberá pull aj plný
+  resync jedným pravidlom (`personal_root.served_root_to_adopt`: len koreň,
+  ktorý kľúče zariadenia otvoria; najprv ten pod vlastným kľúčom účtu, potom
+  ten cez obálku). Testy: `tests/test_r13_full_resync_drops_the_unsent_root.py`,
+  program `SecondAdminMachine-r13-sa4-full-resync-drops-unsent-root`; zlyhávalo
+  rovnako na `06c2adf`. Ostáva: účet, ktorému druhý „Root“ na server už odišiel
+  (pred touto opravou), ho má ďalej; oprava ho neupratuje.
 
 ## Opravené: ph5, plný resync so zadržanou kópiou (R13)
 
