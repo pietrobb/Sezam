@@ -455,6 +455,11 @@ class SyncMachine(RuleBasedStateMachine):
         self._invite_member("A")
 
     def teardown(self):
+        # Hypothesis calls this in a finally after a failing step: the step's
+        # failure is the case's (plan WP0, tldk3), the settle's is attached.
+        property_seeds.keep_step_failure(self._wind_down)
+
+    def _wind_down(self):
         try:
             if self.devices:
                 self._settle(lambda _obj: "server")
@@ -4404,7 +4409,7 @@ class TeamLogMachine(SyncMachine):
                     f"member {member.name}'s desktop holds no envelope of key {dek_id}, which the log gives "
                     f"them and the server holds an envelope of\n" + self._trace())
 
-    def teardown(self):
+    def _wind_down(self):
         # Every example ends under attack, whatever its steps drew (capability
         # run 430 probe on cd6d473: no example of the derandomized run reached
         # a forgery only not_admin refuses).
@@ -4413,7 +4418,7 @@ class TeamLogMachine(SyncMachine):
                 self._attack_the_log()
         finally:
             try:
-                super().teardown()
+                super()._wind_down()
             finally:
                 teamlog.sign_record = _FORGER_SIGNS
 
