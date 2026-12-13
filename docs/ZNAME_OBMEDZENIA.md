@@ -882,6 +882,42 @@ reseedujúce zariadenie o odobratí, ktoré drží len iné zariadenie, nevedia)
   samostatný balík. Web vracia denník pri každej synchronizácii denníka
   (`syncWebTeamLog`); jeho poradie voči otázke rollbacku tento balík
   nesledoval.
+- **Obnova zo zálohy staršej ako odobratie.** Okná 1 a 2 platia rovnako, keď
+  operátor obnoví server zo zálohy staršej ako odobratie, ktoré drží len
+  zariadenie X: obnovený server má účet odobratého člena znova aktívny a jeho
+  odobratie nemá. Obnova (na rozdiel od kroku 3 reseedu) žiadny kontakt
+  zariadení nevynúti, takže okno 1 trvá do prvého pullu alebo pushu X.
+  Pôvodné programy d13-sae1 stavový stroj po tejto oprave už nedosiahne
+  (odmietnutý full resync B odobratia vráti), preto sú pripnuté znova ako
+  `SecondAdminMachine-r13-d13-sae1-…-v2` (`tests/property_programs.json`):
+  B odobral m6, server bol obnovený zo zálohy staršej ako odobratie, A (bez
+  odobratia) dalo m6 zápis do F1, B sa s obnoveným serverom nespojil, server
+  stratil databázu a B ho naplnil zo svojho denníka. Kópia, ktorú uložil full
+  resync C, drží zápis, ktorý inak drží už len m6 (bez účtu na novom serveri,
+  jeho denník sa rozvetvil), a jej obnova ho vráti jedným krokom
+  (`tests/test_r13_d13_sae1_saved_copy_holds_it.py`).
+- **Otvorený nález (bezpečnosť; neopravený, čaká na rozhodnutie operátora):
+  člen, ktorého log servera odobral, drží aktuálny kľúč priečinka.** V
+  programoch `…-v2` drží m6 na konci aktuálny kľúč F1 z pridelenia zápisu
+  od A, hoci ho log servera odobral (účet na serveri nie je, stav None,
+  žiadna živá obálka na serveri). Poradie: B odobralo m6 v kroku 2, keď m6
+  ešte nemal žiadny priečinok, takže to odobratie nič nepre-kľúčovalo
+  („re-keyed 0“); operátor potom obnovil server zo zálohy staršej ako
+  odobratie a A tam dalo m6 zápis do F1; server stratil databázu a B ho
+  naplnilo zo svojho denníka, ktorý odobratie má, pridelenie nie. F1 po
+  pridelení nikto nepre-kľúčoval; full resync A stratené pridelenie len
+  vypíše. Živé objekty F1 (v kratšom programe 3: F2, E3, E4; v dlhšom 4) aj
+  každý ďalší zápis do F1 sú pod kľúčom, ktorý m6 drží. Je to stav, ktorý
+  stavový stroj pre odvolaného člena odmieta („revoked member … holds the key
+  of live objects“); `_check_members` ho tu nevidí len preto, že túto
+  kontrolu spúšťa iba pre stav `revoked`, nie pre stav None. Pôvodné
+  programy d13-sae1 (na `551928c`) taký stav nemali: m6 ani m7 na konci
+  nedržali kľúč žiadneho živého objektu. Sleduje ho
+  `test_no_member_the_log_removed_holds_the_key_of_a_live_object`
+  (`xfail(strict=True)`) v `tests/test_r13_d13_sae1_saved_copy_holds_it.py`;
+  oprava (napr. re-key priečinka, ku ktorému dalo kľúč odobratému členovi
+  pridelenie, ktoré server stratil, a kontrola v `_check_members` aj pre stav
+  None) je samostatný balík po rozhodnutí operátora.
 
 ## Opravené z hĺbkového testu v RC1
 

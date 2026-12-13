@@ -40,8 +40,9 @@ from tests.test_sync_state_machine import (  # noqa: F401  (fixture)
 
 PROGRAM = "TeamLogMachine-r13-tldk1-removed-member-keeps-its-older-log"
 # R13 d13-sae1: the same after a reseed by the admin whose log removed m6;
-# the reseeded server has no account for it at all (status None).
-RESEEDED = "SecondAdminMachine-r13-d13-sae1-min-full-resync-exports-what-only-a-removed-member-held"
+# the reseeded server has no account for it at all (status None). The -v2
+# recording: B's removal was undone by a backup restore B never synced with.
+RESEEDED = "SecondAdminMachine-r13-d13-sae1-min-full-resync-exports-what-only-a-removed-member-held-v2"
 
 
 def _copy(vault) -> list[dict]:
@@ -161,8 +162,9 @@ def test_the_message_of_a_refused_sign_in_names_the_removal_first():
 def test_after_a_reseed_the_removed_members_desktop_keeps_its_older_copy(loopback_server):  # noqa: F811
     """R13 d13-sae1: B reseeded the server from its log, which removes m6; m6
     has no account on that server (no 'revoked' row: status None). Its copy
-    forks where A's grant, made on the server reseeded before from A's older
-    log, was lost. The state machine leaves its fork out of the log-equality
+    forks where A's grant, made on the server restored from a backup older
+    than B's removal (B did not reach it before the database was lost), was
+    lost. The state machine leaves its fork out of the log-equality
     check as for a revoked account (_removed_by_the_log) and checks the rest
     (_removed_member_holds_its_fork); this checks the same with its own eyes,
     and that the server refuses m6's sign-in."""

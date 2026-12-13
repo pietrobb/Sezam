@@ -22748,70 +22748,15 @@
    }
   ]
  },
- "SecondAdminMachine-r13-d13-sae1-full-resync-exports-what-only-a-removed-member-held": {
+ "SecondAdminMachine-r13-d13-sae1-full-resync-exports-what-only-a-removed-member-held-v2": {
   "file": "test_sync_state_machine.py",
   "target": "SecondAdminMachine",
-  "why": "R13 random deep run (d13-sae1): after B's reseed C's full resync took the server's state (rule b) and saved C's entry, sent and lost with the server, to its copy; only m6, removed by B's log and unknown to the reseeded server, still held it, and the oracle counted that copy as kept (as the page's edit, which the page's takeover download holds). The copy restores in one step (saved_copy).",
+  "why": "R13 d13-sae1, re-recorded after reseed-authority (a refused full resync puts back the lost log, so B's removals no longer stay off a reseeded server and the first recording no longer fits): B removed m6, the operator restored the server from a backup older than that removal, and A, which never pulled it, granted m6 write on F1 there; B did not reach the restored server before the database was lost and B reseeded it from its log, which removes m6 (no account on the reseeded server, its copy forks where A's grant was lost). C's full resync took the server's state (rule b) and saved C's entries, sent and lost with the server, to its copy, and the page's edit, sent and lost, went to its takeover download; only m6 still held them, and the oracle counted that copy as kept. The copy restores in one step (saved_copy).",
   "steps": [
    {
-    "rule": "server_swaps_a_member_key",
-    "args": {
-     "access": "read"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies_about_the_log",
-    "args": {
-     "kind": "grant self",
-     "lie": "truncate"
-    },
-    "draws": [
-     [
-      "target",
-      "value",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "grant",
-    "args": {
-     "access": "read"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
    },
    {
     "rule": "revoke",
@@ -22832,150 +22777,9 @@
     ]
    },
    {
-    "rule": "revoke",
-    "args": {
-     "failure": "before"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      1
-     ],
-     [
-      "member",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "gc_tombstones",
+    "rule": "server_restore",
     "args": {},
     "draws": []
-   },
-   {
-    "rule": "operator_loses_the_server_and_a_device_reseeds",
-    "args": {},
-    "draws": [
-     [
-      "reseeder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "server_backup",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "member_forges_a_log_record",
-    "args": {},
-    "draws": [
-     [
-      "forger",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "ai_off",
-    "args": {
-     "down": true,
-     "held": false
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "connect_another_device",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "edit_entry",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      2
-     ],
-     [
-      "entry",
-      "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "open_second_process",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "open_second_process",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "open_web_tab",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "create_entry",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      2
-     ],
-     [
-      "folder",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
-    "rule": "web_new_browser",
-    "args": {},
-    "draws": []
-   },
-   {
-    "rule": "server_lies_about_users",
-    "args": {
-     "lie": "revoked_active"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      2
-     ]
-    ]
    },
    {
     "rule": "grant",
@@ -23001,9 +22805,64 @@
     ]
    },
    {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
     "rule": "web_edit_entry",
     "args": {
-     "failure": "after"
+     "failure": null
     },
     "draws": [
      [
@@ -23036,49 +22895,30 @@
     ]
    },
    {
-    "rule": "ai_on",
-    "args": {},
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ]
-    ]
-   },
-   {
     "rule": "web_create_folder",
     "args": {
-     "failure": "after"
+     "failure": null
     },
     "draws": [
      [
       "parent",
       "index",
-      1
-     ]
-    ]
-   },
-   {
-    "rule": "server_lies",
-    "args": {
-     "lie": "access_up"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      1
+      0
      ]
     ]
    }
   ]
  },
- "SecondAdminMachine-r13-d13-sae1-min-full-resync-exports-what-only-a-removed-member-held": {
+ "SecondAdminMachine-r13-d13-sae1-min-full-resync-exports-what-only-a-removed-member-held-v2": {
   "file": "test_sync_state_machine.py",
   "target": "SecondAdminMachine",
-  "why": "R13 d13-sae1, the 9-step reduction (desktop path only): C's entry, sent and lost with the server, is held only by m6 (removed by the reseeder's log, no account on the reseeded server) when C runs its full resync.",
+  "why": "R13 d13-sae1, the 9-step program re-recorded after reseed-authority (desktop path only): B's removal of m6 is undone by a backup restore B never syncs with, A grants m6 F1 there, and B reseeds the lost server from its log; C's entry, sent and lost with the server, is held only by m6 (removed by the reseeder's log, no account on the reseeded server, its copy forked) when C runs its full resync.",
   "steps": [
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
    {
     "rule": "revoke",
     "args": {
@@ -23098,29 +22938,28 @@
     ]
    },
    {
-    "rule": "revoke",
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "grant",
     "args": {
-     "failure": "before"
+     "access": "write"
     },
     "draws": [
      [
       "device",
       "index",
-      1
+      0
      ],
      [
       "member",
       "index",
       0
-     ]
-    ]
-   },
-   {
-    "rule": "operator_loses_the_server_and_a_device_reseeds",
-    "args": {},
-    "draws": [
+     ],
      [
-      "reseeder",
+      "folder",
       "index",
       0
      ]
@@ -23157,29 +22996,6 @@
       "device",
       "index",
       2
-     ]
-    ]
-   },
-   {
-    "rule": "grant",
-    "args": {
-     "access": "write"
-    },
-    "draws": [
-     [
-      "device",
-      "index",
-      0
-     ],
-     [
-      "member",
-      "index",
-      0
-     ],
-     [
-      "folder",
-      "index",
-      0
      ]
     ]
    },
