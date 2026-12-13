@@ -410,10 +410,10 @@ CORE_UNIFICATION = [
                                               " c.opened ? state.nodes : null).map(s => [...s].sort())"),
         core_input=_folder_input),
     # R12-N1: what a list from 0 left out, kept and named (never deleted).
-    # R1 (plan WP2): whether a kept key may open what it sealed. The page and
-    # the phone ask it with WP8/WP10.
+    # R1 (plan WP2): whether a kept key may open what it sealed. The page
+    # asks it with WP8; the phone (WP10, review C11) in key_store.dart.
     Row("held_key_use", [_without(c) for c in KEY_STORE["cases"]] + [_without(c) for c in KEY_STORE["refused"]],
-        desktop=lambda a: key_store.held_key_use(a["entry"], a["named"], a["user"])),
+        desktop=lambda a: key_store.held_key_use(a["entry"], a["named"], a["user"]), phone=True),
     Row("not_served", [_without(c) for c in NOT_SERVED["cases"]],
         desktop=lambda a: sync_orphans.not_served(_desktop_rows(a["held"]), set(a["served"])),
         phone=True),

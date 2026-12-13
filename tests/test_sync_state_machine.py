@@ -4149,6 +4149,22 @@ class SyncMachine(RuleBasedStateMachine):
         waiting = self.__dict__.setdefault("_opened_unkept", {})
         holders = [(name, dev.vault) for name, dev in sorted(self.devices.items())] + [
             (f"member {m.name}", m.vault) for m in self.members.values() if m.vault is not None]
+        # R1 on the phone (plan WP10, review C11): its key store only grows,
+        # a kept key's bytes change only with its wrap (a new KEK: the row's
+        # kek_id names it) and a quarantine is never lifted. The phone has no
+        # unlock_dek hook: part (b) is the desktops' alone.
+        phone_db = None if self.phone is None else self.phone.work / "app" / "vault" / "sezam_vault.db"
+        if phone_db is not None and phone_db.exists():
+            kept = _kept_keys(str(phone_db))
+            for slot, (dek_id, kek_id, binding, mac, state) in before_all.get(str(phone_db), {}).items():
+                now = kept.get(slot)
+                assert now is not None and now[0] == dek_id, (
+                    f"P: kept key {dek_id} is gone from its key store\n" + self._trace())
+                assert now[3] == mac or now[1] != kek_id or now[2] != binding, (
+                    f"P: kept key {dek_id} changed its bytes under the same KEK\n" + self._trace())
+                assert state != "quarantined" or now[4] == "quarantined", (
+                    f"P: the quarantine of kept key {dek_id} was lifted\n" + self._trace())
+            before_all[str(phone_db)] = kept
         for name, vault in holders:
             path = str(vault.db.path)
             kept = _kept_keys(path)

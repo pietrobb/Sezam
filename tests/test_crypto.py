@@ -2710,7 +2710,7 @@ class TestMobileConflictPreservation:
 
     def test_atomic_pull_preserves_dirty_rows_and_stores_server_shadow(self):
         src = self._source("services", "database_service.dart")
-        assert "version: 10" in src
+        assert "version: 11" in src
         assert "CREATE TABLE IF NOT EXISTS sync_conflicts" in src
         apply_pull = src.split("applyPullAndCommitCheckpoint", 1)[1].split(
             "// ── Settings", 1
@@ -3339,7 +3339,7 @@ if (!canEditObject(entry)) throw new Error('admin denied edit');
 
         assert "existingEntry && !canEditObject(existingEntry)" in web
         assert "if (!canEditObject(entry))" in web
-        assert "version: 10" in mobile_db
+        assert "version: 11" in mobile_db
         assert "access_level TEXT," in mobile_db
         assert "'access_level': accessLevel" in mobile_db
         assert "'access_level': pullObj.accessLevel" in mobile_sync

@@ -601,6 +601,28 @@ nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šif
 nepošle (`state.webRefusedSends`,
 `webSendsRefusedAgain`); `pushVaultObject` a Retry najprv stiahnu denník a zapečatia
 zápis znova (`resealUnderFolderSuccessor` → jadro `reseal_targets`).
+### 4.4b Uložené kľúče na telefóne (`key_store`, R1, plán WP10, review C11)
+
+Telefón (`mobile/lib/services/key_store.dart`, databáza verzie 11) drží rovnakú tabuľku
+s rovnakým formátom riadku (podkľúče `sezam/key-store/wrap/v1` a `sezam/key-store/mac/v1`, AAD
+po bajtoch ako `key_store._binding` desktopu) a rovnakými pravidlami:
+
+- spúšťače `key_store_insert_once`, `key_store_no_delete`, `key_store_fixed`; väzba sa po zápise
+  nemení vôbec (telefón ju nedopĺňa neskôr); obal, `kek_id` a `key_mac` mení len
+  `rewrapKeyStore`, ktorý v svojej transakcii vloží a zmaže povolenku v tabuľke `key_store_rewrap`
+  (sqflite nemá funkciu len pre jedno spojenie ako desktop);
+- `VaultService._openMirrorKeys` otvorí zo zrkadla to, čo predtým `_loadDEKs` (riadky `dek`
+  pod KEK, obálky, vlastné archívy, kľúče pre neodoslané riadky), do vlastnej mapy aj so zdrojom
+  (`kek`, `envelope`, `archive`, `import`); `_loadDEKs` ju prevezme a potom `_openFromKeyStore`
+  doplní z úložiska, čo chýba: jadro `held_key_use` s `named` = záznam dôveryhodného denníka
+  (`may_use` = `TeamLog.mayHoldKey`), presne jeden riadok `open`, inak nič;
+- `keepAllOpenable` (zapisovacie cesty: koniec `_pull`, začiatok `_fullResync`, `rekeyLocalVault`
+  pred `_rekeyLocalVault`, pred `leaveTeamLog`) načíta denník nanovo, otvorí zrkadlo a uloží
+  všetko v jednej transakcii; vlastný kľúč (zdroj `kek`) sa viaže len na záznam tohto účtu (C5a);
+- druhý kľúč pod tým istým id: nový riadok s `conflict_of`, v karanténe, ak riadok uložený
+  predtým zodpovedá denníku; ak nezodpovedá ani jeden, id sa zapíše do nastavenia
+  `key_store_conflicts` (C7);
+- `_rekeyLocalVault` prebalí úložisko v transakcii `applyLocalRekey` (D2).
 
 ### 4.5 Generácia trezoru medzi procesmi (review a159e97 H10)
 

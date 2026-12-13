@@ -17,6 +17,7 @@ import 'package:sezam_mobile/services/database_service.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
 import 'package:sezam_mobile/services/unsent_changes.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'support/real_server_phone.dart';
 
@@ -105,6 +106,16 @@ void main() {
         // The file stands alone: a phone that kept no key for it (a reinstall
         // of the same account) reads it with the keys it carries.
         await DatabaseService().deleteSetting(VaultService.unsentKeysSetting);
+        // Nor any key in its key store (R1, review C11): a reinstall starts
+        // with an empty one, as a phone that came to version 11 after it.
+        await DatabaseService().close();
+        final file = await databaseFactory.openDatabase(
+          await DatabaseService.vaultDbPath(),
+        );
+        await file.execute('DROP TABLE IF EXISTS key_store');
+        await file.execute('DROP TABLE IF EXISTS key_store_rewrap');
+        await file.setVersion(10);
+        await file.close();
         // R12-KX2: the file in the app's folder needs no former KEK; only
         // the copy saved elsewhere, which a password change cannot re-wrap.
         if (cfg['saved_elsewhere'] != true) {

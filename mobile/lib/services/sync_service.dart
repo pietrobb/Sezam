@@ -24,6 +24,7 @@ import '../models/vault_models.dart';
 import 'auth_service.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
+import 'key_store.dart';
 import 'key_rotation.dart';
 import 'key_vouchers.dart';
 import 'sync_checkpoint.dart';
@@ -1295,6 +1296,9 @@ class SyncService {
     Map<String, String> settings = const {},
   }) => _exclusive(
     () => _vault.whileKekFixed(() async {
+      // R1 (review C11): before the KEK or the identity changes (an envelope
+      // to the identity it replaces opens nothing afterwards).
+      await _vault.keepAllOpenable();
       await _rekeyLocalVault(
         oldKek: oldKek,
         newKek: newKek,
@@ -1536,7 +1540,15 @@ class SyncService {
         moved = {...moved, VaultService.formerKeksSetting: jsonEncode(former)};
       }
     }
-    if (changed.isEmpty && encryptedCheckpoint == null && moved == settings) {
+    final keysKept = (await (await _db.database).query(
+      'key_store',
+      columns: ['slot'],
+      limit: 1,
+    )).isNotEmpty;
+    if (changed.isEmpty &&
+        encryptedCheckpoint == null &&
+        moved == settings &&
+        !keysKept) {
       return;
     }
     await _db.applyLocalRekey(
@@ -1544,6 +1556,10 @@ class SyncService {
       checkpointKey: checkpointKey,
       encryptedCheckpoint: encryptedCheckpoint,
       settings: moved,
+      // D2 (R1, review C11): the kept keys go under the new KEK in the same
+      // transaction; the old password opens none of them.
+      alsoInTransaction: (txn) =>
+          rewrapKeyStore(txn, crypto: _crypto, oldKek: oldKek, newKek: newKek),
     );
   }
 
@@ -1896,6 +1912,9 @@ class SyncService {
     final dirty = await _db.getDirtyObjects();
     final dirtyCount = dirty.length;
     if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
+    // R1 (review C11): what the mirror opens is kept before the server's
+    // rows replace it.
+    await _vault.keepAllOpenable();
     // R11-P0-3: what this phone holds, before the server's state replaces
     // it, and every key it is sealed under (a key held only for it is gone
     // after the next sync). The file first holds the queue (a failed pull
@@ -2814,6 +2833,9 @@ class SyncService {
     // INV-7: the copy fetched again ends the refusal; the team keys open now.
     if (_vault.teamLogRefusal != null && _vault.isUnlocked)
       await _vault.reloadData();
+    // R1 (review C11): every key this pull's rows open is kept now; a later
+    // pull or full resync may take the row that opens it.
+    await _vault.keepAllOpenable();
     // After the commit: a revived copy lost to a crash here is judged again.
     if (noWriteAccess.isEmpty) {
       await _db.deleteSetting(teamLogNoWriteAccessSetting);
@@ -3357,6 +3379,9 @@ class SyncService {
     final checkpoint = await _loadSyncCheckpoint();
     // Left first: a crash below never takes it back from the account bundle.
     await forgetConfirmedTeamGenesis(userId, pins);
+    // R1 (review C11): kept before the log goes (its keys open nothing
+    // without it, D4, and nothing kept is dropped).
+    await _vault.keepAllOpenable();
     await _db.leaveTeamLog(
       recordsSetting: teamLogRecordsSetting,
       checkpointKey: _checkpointKey(),

@@ -80,6 +80,7 @@
     "phone decide_pulled": 1,
     "phone equivocation_warning": 1,
     "phone gate": 2,
+    "phone held_key_use": 1,
     "phone key_rotation_message": 1,
     "phone key_voucher_posters": 1,
     "phone key_voucher_signed_message": 1,

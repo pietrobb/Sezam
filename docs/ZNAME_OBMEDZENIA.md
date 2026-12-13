@@ -755,6 +755,9 @@ Ostáva:
   zmazaný s riadkom zrkadla“ je zavretá na desktope a na webe (plán WP8,
   nižšie). Operácia jadra `held_key_use` a vektory
   `tests/vectors/key_store.json` sú pripravené.
+- Web kľúče stále skladá len zo zrkadla (plán WP8). Telefón má vlastné
+  úložisko od WP10 (nižšie). Operácia jadra `held_key_use` a vektory
+  `tests/vectors/key_store.json` sú pripravené aj pre web.
 - Po forget-pin alebo novom založení tímu po `left_earlier_log` sú uložené
   tímové kľúče viazané na starý genesis a nič neotvoria (rozhodnutie D4:
   núdzová akcia INV-8, nová väzba sa nerobí automaticky).
@@ -1310,6 +1313,60 @@ Ostáva:
 - Bez potvrdeného denníka (server ho stratil) stránka tímové kľúče z úložiska
   neotvorí (viazaný záznam je neaktívny) a tímový zápis čaká
   (`waits_for_team_log`), kým ho niektoré zariadenie nevráti (review C10).
+
+## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
+
+Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:
+riadky `dek`, archívy, obálky) a plný resync
+(`DatabaseService.replaceSnapshotAndCommitCheckpoint`) zmazal všetky jeho
+riadky. Keď server stratil obálku (obnova, reseed bez nej) a denník členovi
+priečinok stále dával, po plnom resyncu telefón priečinok neprečítal už
+nikdy (x1).
+
+Telefón má teraz append-only tabuľku `key_store` (schéma databázy 11,
+`mobile/lib/services/key_store.dart`) s pravidlami desktopu:
+- riadok má rovnaký formát ako na desktope (XChaCha20-Poly1305 pod
+  podkľúčom KEK, AAD viaže id, `kek_id`, zdroj a väzbu na záznam
+  `folder.key`, `key_mac`); spúšťače odmietnu DELETE, INSERT OR REPLACE,
+  druhý prvý riadok pod tým istým id a každú zmenu okrem obalu, a obal
+  zmení len prebalenie (povolenka v tabuľke `key_store_rewrap` existuje
+  len vnútri jeho transakcie);
+- plní sa len na zapisovacích cestách (`VaultService.keepAllOpenable`): na
+  konci každého pullu, pred plným resyncom, pred zmenou KEK alebo identity
+  (`rekeyLocalVault`: prevzatie zmeny hesla, rotácie, adopcie) a pred
+  forget-pin; nikdy pri odomknutí ani čítaní; ukladá to, čo zrkadlo otvorí
+  pod tými istými kontrolami ako `_loadDEKs`;
+- `_loadDEKs` po zrkadle otvorí z úložiska kľúč, ktorý zrkadlo už neotvorí;
+  či smie, rozhodne pri každom načítaní jadro (`held_key_use`, INV-9) podľa
+  dôveryhodného denníka (`may_use` = denník dovoľuje účtu kľúč držať) a väzby;
+  kľúč odmietnutého denníka ani sporný kľúč (dve rôzne kópie) sa
+  z úložiska neotvorí;
+- zmena hesla ho prebalí v tej istej transakcii ako riadky `dek` (D2,
+  `applyLocalRekey`); staré heslo neotvorí nič;
+- pečatí sa stále len aktuálnym kľúčom priečinka z denníka
+  (`resolveWriteDekId`); člen, ktorému admin prístup odobral, kľúč na
+  telefóne ponechá (D3), ale ten nič neotvorí ani nezapečatí.
+Povýšenie 10 → 11 pridá len tabuľku a spúšťače (v transakcii otvorenia);
+iné verzie sa odmietajú ako doteraz. Testy:
+`tests/test_r13_phone_key_store.py` (skutočný server; aj telefón, ktorý
+prišiel na túto verziu po pulle, keď je úložisko prázdne) a
+`mobile/test/key_store_test.dart`, mutanty KP1 až KP10.
+
+Ostáva (telefón):
+- Na telefóne nie je zdroj `created`: nový kľúč sa uloží ako `kek` na konci
+  najbližšieho pullu alebo pred plným resyncom (riadok `dek` je v zrkadle
+  hneď). Väzba sa zapíše len pri uložení (telefón nerobí „bind once“):
+  vlastný kľúč uložený pred tým, ako ho denník menoval, otvára jadro podľa
+  pravidla vlastného autora (C5a).
+- Uloženie pred zmenou hesla alebo identity prebehne len pri odomknutom
+  trezore (prevzatie pri odomykaní novým heslom ho nemá); pri úplnom
+  úložisku je bez účinku. Pri pripojení cez QR (`.before-join`) ide
+  úložisko so starým súborom bokom ako doteraz.
+- Konflikt dvoch kľúčov sa len zapíše (`key_store_conflicts`); telefón ho
+  zatiaľ neukazuje ako stav s cestou von.
+- Stavový stroj kontroluje na telefóne len to, že úložisko rastie (riadky
+  a ich MAC pod tým istým KEK sa nemenia); kontrolu „každý otvorený kľúč je
+  uložený“ (háčik `unlock_dek` desktopu) telefón nemá.
 
 ## Opravené z hĺbkového testu v RC1
 

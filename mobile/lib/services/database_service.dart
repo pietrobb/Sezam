@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'key_store.dart';
 import 'sync_core.dart';
 
 /// The vault database is of another schema version than this app's
@@ -317,14 +318,22 @@ class DatabaseService {
 
     return openDatabase(
       path,
-      version: 10,
+      version: 11,
       // R11 part 3: one schema. A database of another version is left as it
       // is (the open's transaction rolls back) and the vault is made again.
-      onUpgrade: (db, oldVersion, newVersion) => throw VaultSchemaRefused(
-        'This vault was made by an older Sezam (database version $oldVersion; '
-        'this app opens only $newVersion). Create the vault again; '
-        'nothing was changed.',
-      ),
+      // R1 (plan 3.7, review C11): version 10 only gains the append-only key
+      // store (key_store.dart), in the open's transaction; nothing else
+      // changes, so the vault keeps its rows.
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion != 10 || newVersion != 11) {
+          throw VaultSchemaRefused(
+            'This vault was made by an older Sezam (database version '
+            '$oldVersion; this app opens only $newVersion). Create the vault '
+            'again; nothing was changed.',
+          );
+        }
+        await createKeyStore(db);
+      },
       onDowngrade: (db, oldVersion, newVersion) => throw VaultSchemaRefused(
         'This vault has database version $oldVersion, this app knows up to '
         '$newVersion. Update Sezam to open it; nothing was changed.',
@@ -373,6 +382,7 @@ class DatabaseService {
         await _createSyncConflictsTable(db);
         await _createOutboxTable(db);
         await _createKnownKeysTable(db);
+        await createKeyStore(db);
 
         // settings — app settings
         await db.execute('''
@@ -1044,6 +1054,8 @@ class DatabaseService {
   /// Atomically replace the complete local ciphertext snapshot after a verified
   /// explicit full resync. Dirty rows and conflict shadows are removed only in
   /// the same transaction that stores the new checkpoint and sequence.
+  /// R1 (review C11): the mirror only; the kept keys (key_store) stay, and
+  /// SyncService kept what the mirror opened before this runs.
   Future<void> replaceSnapshotAndCommitCheckpoint({
     required List<Map<String, Object?>> objects,
     required int seq,
@@ -1082,15 +1094,19 @@ class DatabaseService {
 
   /// Atomically store DEK wraps moved to a new KEK and the checkpoint
   /// re-encrypted under it (taking over a password change), plus [settings]
-  /// that must land together with them.
+  /// that must land together with them, and what [alsoInTransaction] writes
+  /// (the key store's re-wrap, D2).
   Future<void> applyLocalRekey({
     required List<Map<String, dynamic>> rows,
     String? checkpointKey,
     String? encryptedCheckpoint,
     Map<String, String> settings = const {},
+    Future<void> Function(Transaction txn)? alsoInTransaction,
   }) async {
     final db = await database;
     await db.transaction((txn) async {
+      // D2: the kept keys move with the DEK rows, in this transaction.
+      if (alsoInTransaction != null) await alsoInTransaction(txn);
       for (final row in rows) {
         await txn.update(
           'vault_objects',

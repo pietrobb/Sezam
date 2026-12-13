@@ -74,6 +74,10 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+# R1 on the phone (review C11): the real server case and the store's rules.
+PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
+                   "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
+PHONE_KEY_STORE_RULES = "tests/test_r13_phone_key_store.py::test_the_phone_key_store_rules"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -458,7 +462,7 @@ MUTANTS = (
     ),
     Mutant(
         "KX3", "revert", "mobile/lib/services/vault_service.dart",
-        "      await _openKeptKeys(team, contested);\n",
+        "      await _openKeptKeys(team, contested, load);\n",
         "",
         ("tests/test_r11_phone_export_keys.py",),
         "R11-P0-3: a key the restored server lost, brought back by an import, is gone at the next load",
@@ -2215,6 +2219,83 @@ MUTANTS = (
         ("tests/test_r13_web_refused_write_named.py",),
         "Review B3-1 of WP8 (B2): every parent counts as queued at a refusal, so the same refused ciphertext of "
         "an item whose folder is on the server is sent again at every Retry (R3 off)",
+    ),
+    # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
+    Mutant(
+        "KP1", "revert", "mobile/lib/services/sync_service.dart",
+        "    // R1 (review C11): every key this pull's rows open is kept now; a later\n"
+        "    // pull or full resync may take the row that opens it.\n    await _vault.keepAllOpenable();\n",
+        "",
+        (PHONE_KEY_STORE,),
+        "C11: a pull keeps nothing it opens; the next full resync without the row loses the key (x1)",
+    ),
+    Mutant(
+        "KP2", "revert", "mobile/lib/services/sync_service.dart",
+        "    // R1 (review C11): what the mirror opens is kept before the server's\n"
+        "    // rows replace it.\n    await _vault.keepAllOpenable();\n",
+        "",
+        (PHONE_KEY_STORE,),
+        "C11: a phone whose store is not complete yet (just upgraded) loses at its full resync what the "
+        "server no longer serves",
+    ),
+    Mutant(
+        "KP3", "revert", "mobile/lib/services/sync_service.dart",
+        "      alsoInTransaction: (txn) =>\n"
+        "          rewrapKeyStore(txn, crypto: _crypto, oldKek: oldKek, newKek: newKek),\n",
+        "",
+        (PHONE_KEY_STORE,),
+        "D2: a password change leaves the kept keys under the old KEK: the old password opens them, the new "
+        "one does not",
+    ),
+    Mutant(
+        "KP4", "revert", "mobile/lib/services/vault_service.dart",
+        "    await _openFromKeyStore(load);\n",
+        "",
+        (PHONE_KEY_STORE, PHONE_KEY_STORE_RULES),
+        "C11: the key map never falls back to the store; a full resync still loses the key (x1)",
+    ),
+    Mutant(
+        "KP5", "open", "mobile/lib/services/vault_service.dart",
+        "              'may_use':\n"
+        "                  load.trusted && TeamLog.mayHoldKey(team!, _userId!, dekId),\n",
+        "              'may_use': true,\n",
+        (PHONE_KEY_STORE,),
+        "D3: a kept key opens after the log stopped letting this account hold it (access withdrawn, removed)",
+    ),
+    Mutant(
+        "KP6", "open", "mobile/lib/services/key_store.dart",
+        "  CREATE TRIGGER IF NOT EXISTS key_store_no_delete BEFORE DELETE ON key_store\n    BEGIN",
+        "  CREATE TRIGGER IF NOT EXISTS key_store_no_delete BEFORE DELETE ON key_store\n    WHEN 0 BEGIN",
+        (PHONE_KEY_STORE_RULES,),
+        "Append-only: a kept key can be deleted",
+    ),
+    Mutant(
+        "KP7", "open", "mobile/lib/services/key_store.dart",
+        "      OR (NEW.conflict_of IS NULL\n          AND EXISTS (SELECT 1 FROM key_store WHERE id = NEW.id))\n",
+        "",
+        (PHONE_KEY_STORE_RULES,),
+        "Review C4: a second first row under a held id (INSERT OR REPLACE with another MAC) is taken",
+    ),
+    Mutant(
+        "KP8", "revert", "mobile/lib/services/key_store.dart",
+        "    'state': oldMatches ? 'quarantined' : 'held',\n",
+        "    'state': 'held',\n",
+        (PHONE_KEY_STORE_RULES,),
+        "Review C7: a second key under an id whose kept row matches the log is held, not quarantined",
+    ),
+    Mutant(
+        "KP9", "open", "mobile/lib/services/key_store.dart",
+        "      if (heldKeyUse(keptEntry(row), named, user)['use'] == 'open') row,\n",
+        "      if (heldKeyUse(keptEntry(row), named, user)['use'] != 'quarantined') row,\n",
+        (PHONE_KEY_STORE_RULES,),
+        "INV-9: an inert row (a fork's binding, a key the log no longer gives) opens",
+    ),
+    Mutant(
+        "KP10", "open", "mobile/lib/services/key_store.dart",
+        "          AND NOT EXISTS (SELECT 1 FROM key_store_rewrap))\n",
+        "          AND 0)\n",
+        (PHONE_KEY_STORE_RULES,),
+        "Append-only: a kept key's wrap changes outside a re-wrap",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
