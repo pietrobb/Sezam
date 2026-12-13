@@ -222,3 +222,53 @@ def test_back_after_the_recovery_its_refused_cli_full_resync_ends_the_rejoined_m
             offline["B"] = True
 
     _run(STEPS[:3], check, settle=False)
+
+
+def test_the_cli_refusal_puts_back_the_log_under_the_sync_lock(loopback_server, monkeypatch):  # noqa: F811
+    """INV-6 (R16-M3, R17-L): 'sezam pull --full-resync' calls the put-back
+    outside SyncClient.full_resync's hold. Its restore (and the local writes
+    after it) must still run under the vault's sync lock, or a push of
+    another process (its own put-back, a rotation reading the identity
+    continuation, a queued team change) races it (review 1 of the package,
+    B1)."""
+    from click.testing import CliRunner
+
+    from sezam import cli
+    from sezam.vault import log_put_back, oplock
+    from sezam.vault.sync_client import SyncClient
+
+    SecondAdminMachine.server = loopback_server
+    original = log_put_back.put_back_lost_team_log
+    offline = {"B": True}
+    monkeypatch.setattr(log_put_back, "put_back_lost_team_log",
+                        lambda client: None if offline["B"] else original(client))
+    seen = []
+    request = SyncClient._request
+
+    def spy(self, method, path, *args, **kwargs):
+        if path.startswith("/api/team-log"):
+            seen.append((method, path, oplock.holds_sync(self._db.path)))
+        return request(self, method, path, *args, **kwargs)
+
+    def check(machine):
+        offline["B"] = False
+        try:
+            b = machine.devices["B"]
+            with monkeypatch.context() as patch:
+                patch.setattr(SyncClient, "_request", spy)
+                patch.setattr(cli, "_open_vault", lambda: b.vault)
+                patch.setattr(cli, "_unlock_vault", lambda vault: None)
+                patch.setattr(b.vault, "lock", lambda: None)
+                result = CliRunner().invoke(cli.main, ["pull", "--full-resync"], input="y\n")
+            assert result.exit_code == 1 and "abandon-rekey" in result.output, result.output
+            assert not oplock.holds_sync(b.vault.db.path), "the refusal left the sync lock held"
+            removed = _removed(machine)
+            state = _server_state(machine)
+            assert all(not state.members[u].active for u in removed), "the refusal put nothing back (the premise)"
+        finally:
+            offline["B"] = True
+
+    _run(STEPS[:3], check, settle=False)
+    restores = [s for s in seen if s[0] == "POST"]
+    assert restores, f"the refusal posted no restore (the premise): {seen}"
+    assert all(held for _m, _p, held in seen), f"a team-log request of the refusal without the sync lock: {seen}"

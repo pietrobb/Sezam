@@ -23,7 +23,10 @@ does it too, before it names the way out.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from typing import Optional
+
+from . import oplock
 
 logger = logging.getLogger(__name__)
 
@@ -33,12 +36,22 @@ def put_back_lost_team_log(client) -> None:
 
     A server that is unreachable or refuses is logged and left: the caller
     goes on to its refusal, which is what the user has to act on.
+
+    INV-6 (R16-M3, R17-L): a team-log restore holds the vault's sync lock
+    for its whole duration, from any caller - the head it reads, the
+    restore it posts and the local writes after it (the accepted own log,
+    the dropped identity continuation). 'sezam pull --full-resync' calls
+    this outside SyncClient's own hold; in SyncClient.full_resync the hold
+    is re-entered. A vault busy in another process is a RuntimeError
+    (oplock.VaultBusy): logged, and the refusal is reported as before.
     """
     if client.team_state() is None:
         return
+    path = getattr(client._db, "path", None)
     try:
-        head = client._request("GET", f"/api/team-log?since={client._local_head_seq()}", auth=True).get("head")
-        client._put_back_lost_team_log(head)
+        with oplock.exclusive(path) if path is not None else nullcontext():
+            head = client._request("GET", f"/api/team-log?since={client._local_head_seq()}", auth=True).get("head")
+            client._put_back_lost_team_log(head)
     except (RuntimeError, OSError) as exc:
         logger.warning("Could not put back the team log the server lost before refusing the full resync: %s", exc)
 

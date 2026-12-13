@@ -866,8 +866,22 @@ reseedujúce zariadenie o odobratí, ktoré drží len iné zariadenie, nevedia)
   odoslanie vlastných odobratí už pri pulle (zmierňuje okno 2, ale je to
   automatické konanie po rollbacku, ktoré D1 vylučuje).
 - Oprava je na desktope (adminove zariadenie s čakajúcim re-key je desktop
-  v stavovom stroji). Či web a mobil pri potvrdení obnoveného servera vrátia
-  denník aj vtedy, keď niečo čaká, tento balík neoveroval.
+  v stavovom stroji). Vrátenie stratených záznamov drží sync zámok trezoru po
+  celý čas (INV-6, R16-M3/R17-L), aj keď ho volá `sezam pull --full-resync`
+  mimo `SyncClient.full_resync` (review 1 balíka, B1; test
+  `test_the_cli_refusal_puts_back_the_log_under_the_sync_lock`, mutant PB4).
+  Trezor, ktorý práve synchronizuje iný proces, vrátenie odloží (zapíše sa
+  do logu) a odmietnutie sa ohlási ako predtým.
+- **Mobil drží okno 1 dlhšie.** Pull telefónu skončí na otázke rollbacku
+  (`FullResyncRequiredException`, `sync_service.dart` `_pull`) skôr, než
+  synchronizuje tímový denník, a push pri zapamätanom rollbacku ide cez ten
+  istý pull. Telefón, ktorý drží adminom podpísané odobratie v potvrdenom
+  denníku (sám ho napísať nevie, vrátiť ho áno), preto okno 1 uzavrie až
+  svojím plným resyncom (`SyncService.fullResync`), nie prvým kontaktom so
+  serverom. Bolo to tak aj pred týmto balíkom; parita s desktopom je
+  samostatný balík. Web vracia denník pri každej synchronizácii denníka
+  (`syncWebTeamLog`); jeho poradie voči otázke rollbacku tento balík
+  nesledoval.
 
 ## Opravené z hĺbkového testu v RC1
 

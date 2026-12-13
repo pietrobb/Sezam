@@ -345,6 +345,10 @@ LOCK_SITES = {
     ("sezam/vault/crud.py", "Vault._under_sync_lock", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._ordered", "oplock.exclusive"),
     ("sezam/vault/db.py", "VaultDB._settle_transaction", "oplock.exclusive"),
+    # R13 reseed-authority (review 1, B1): the put-back of a refused full
+    # resync, which 'sezam pull --full-resync' calls outside SyncClient's
+    # hold; test_r13_stale_reseeder_keeps_removals.py.
+    ("sezam/vault/log_put_back.py", "put_back_lost_team_log", "oplock.exclusive"),
     ("sezam/vault/org_recovery_server.py", "setup_and_register", "oplock.exclusive"),
     ("sezam/vault/org_recovery_server.py", "withhold_superseded_setup", "oplock.exclusive"),
     ("sezam/vault/outbox.py", "_write", "oplock.require"),

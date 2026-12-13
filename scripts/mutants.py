@@ -1511,6 +1511,14 @@ MUTANTS = (
         "        blocker = self.full_resync_blocker()\n",
         ("tests/test_r13_stale_reseeder_keeps_removals.py",),
         "R13 reseed-authority: SyncClient.full_resync refused before it puts back the log",
+    ),
+    Mutant(
+        "PB4", "revert", "src/sezam/vault/log_put_back.py",
+        "        with oplock.exclusive(path) if path is not None else nullcontext():\n",
+        "        with nullcontext():\n",
+        ("tests/test_r13_stale_reseeder_keeps_removals.py",),
+        "R13 reseed-authority (review 1, B1; INV-6 R16-M3/R17-L): 'sezam pull --full-resync' puts the team "
+        "log back without the vault's sync lock, racing another process's push",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
