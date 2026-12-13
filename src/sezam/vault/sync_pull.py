@@ -418,6 +418,7 @@ class PullMixin:
             self._grant_again_on_successors()
         if rollback_warning is None:
             self._seal_to_rotated_members()
+            self._seal_again_what_the_log_keys_do_not_open()
 
         result: dict = {
             "pulled": pulled,

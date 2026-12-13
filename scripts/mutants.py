@@ -1078,6 +1078,29 @@ MUTANTS = (
         "        if self._log_names_another_own_key(state):\n",
         ("tests/test_r13_stale_team_change_while_rotation_waits.py",),
         "R13 sa91: the queue is judged by nobody while this device's own identity rotation waits",
+    ),
+    # R13 deep run d9 (sa93): an identity rotation after the server lost its team log.
+    Mutant(
+        "RU1", "revert", "src/sezam/vault/sync_push.py",
+        "        self._rotation_keeps_out_unlogged_keys(rotation_team)\n",
+        "",
+        ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
+        "R13 sa93: the rotation sends an envelope on a key the team log does not know",
+    ),
+    Mutant(
+        "RU2", "revert", "src/sezam/vault/sync_pull.py",
+        "            self._seal_again_what_the_log_keys_do_not_open()\n",
+        "",
+        ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
+        "R13 sa93: an envelope sealed under a retired identity is never sealed again for its reader",
+    ),
+    Mutant(
+        "RU3", "branch", "src/sezam/vault/sync_own_keys.py",
+        "                for item in [t for t in tombstones\n"
+        "                             if (t[\"dek_id\"], t[\"user_id\"]) == (row[\"dek_id\"], row[\"user_id\"])]:\n",
+        "                for item in []:\n",
+        ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
+        "R13 sa93: the rotation withdraws the member's envelope on a key the log may name again",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

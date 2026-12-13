@@ -345,6 +345,45 @@ zariadenie pridalo a odobralo (tak to robí test).
 Týka sa len desktopu: web a telefón stratené zmeny po rozvetvení logu robia
 znova hneď a odmietnuté odložia; front medzi synchronizáciami nedržia.
 
+## Opravené z behu d9 (R13, stateful-deep na `959a2a1`): sa93
+
+- sa93 („B: push raised ServerError 409 … envelope for a key the team log does
+  not know“, SecondAdminMachine; trieda x1: zariadenie po strate tímového logu
+  už nič neodoslalo). Server stratil tímový log. Zariadenie B admina, ktorého
+  kópia logu bola kratšia, ju vrátilo na server. Čo menovali len stratené
+  záznamy, na serveri ostalo: kľúč priečinka z re-key, ktorý urobilo A,
+  a obálka člena na ňom. B oboje stiahlo, rotovalo identitu účtu a obálku pri
+  tom zapečatilo znova. Server neprijme obálku na kľúči, ktorý jeho log
+  nepozná, a odmietol celú atomickú dávku rotácie pri každom pushi
+  (`team_log_envelope`; ak vrátený log nepozná ani priečinok, hláška znie
+  „another account gets a key only with an access.set“). Netreba na to
+  odovzdanie roly ani klamúci server: stačí zdieľanie alebo odobratie člena
+  na jednom zariadení, strata logu a rotácia identity na druhom, ktoré má
+  kratší log (`tests/test_r13_rotation_meets_a_key_the_log_lost.py`).
+  Rotácia teraz takú obálku z dávky vynechá a nechá ju tak, ako ju drží
+  server (`sync_own_keys._rotation_keeps_out_unlogged_keys`, pred každým
+  odoslaním): log pre taký kľúč nemenuje žiadneho príjemcu. Stiahnuť ju
+  nesmie; keď zariadenie so stratenými záznamami ich urobí znova, člen by
+  o priečinok prišiel.
+  S tým ide druhá oprava. Obálku zapečatenú pod identitou spred rotácie člen
+  neotvorí („No authorized team envelope opens this key“), ak sa k nemu
+  dostane až po rotácii: kľúč začne log menovať až potom (prípad vyššie),
+  alebo zdieľanie vzniklo na zariadení bez spojenia, kým iné zariadenie účtu
+  rotovalo identitu (zlyhávalo aj bez straty logu, rovnako na `959a2a1`).
+  Desktop admina teraz pri pulle zapečatí aktuálny kľúč priečinka znova pre
+  príjemcu z logu, pre ktorého má účet na tom kľúči len obálky, ktoré kľúče
+  z logu neotvoria (`_seal_again_what_the_log_keys_do_not_open`). Program
+  `SecondAdminMachine-r13-d9-sa93-rotation-after-lost-log-unlogged-key`,
+  mutanty RU1 až RU3.
+  Ostáva: (a) znova pečatí len desktop. Ak má admin len web alebo telefón,
+  člen čaká na desktop admina alebo na ďalší re-key priečinka. (b) Ak stratený
+  re-key prebalil položky, rotácia na zariadení s kratším logom si najprv
+  vypýta plný resync (`key_vouchers_incomplete`: položku pod kľúčom, ktorý log
+  nepozná, zariadenie neprevzalo a nevie sa za ňu zaručiť); po
+  `sezam pull --full-resync` prejde. (c) Obálka na kľúči, ktorý log už nikdy
+  nepomenuje (v sa93 priečinok medzitým prekľúčovalo samo B), ostane na
+  serveri živá; nič aktuálne pod tým kľúčom zapečatené nie je.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom
