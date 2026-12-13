@@ -2742,7 +2742,10 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _web_login(self) -> None:
         password = self._account_password()
-        result = self.web.do("login", username="admin", password=password, confirm=True)
+        # Review C10 / D2: after a password change elsewhere the sign-in asks
+        # once for the previous password (the keys the page kept under it).
+        previous = {"old_password": self.web_password} if self.web_password not in (None, password) else {}
+        result = self.web.do("login", username="admin", password=password, confirm=True, **previous)
         self.web_view = result["view"]
         self._web_accepted_restore(result)
         self.log.append(f"W: sign in ({password})" + (f" -> {result['error']}" if result["error"] else ""))

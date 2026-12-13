@@ -1804,6 +1804,14 @@ async function handleLogin(e) {
         // The password just opened the keypair and signed in: it authorizes
         // leaving the pinned team log before the pull that would refuse it.
         if (forgetTyped) await forgetTeamLogPinAtLogin(forgetTyped, password, loginSession, _sodium);
+        // D2 (review C10): keys kept under a KEK a password change elsewhere
+        // replaced: the previous password seals them again, before the pull
+        // that reads them; declined, they go. Never fails the sign-in.
+        try {
+            await offerWebKeysOfOldKek(_sodium);
+        } catch (keyStoreErr) {
+            console.warn('Keys kept under the previous password not offered:', keyStoreErr.message || keyStoreErr);
+        }
         // 8. Pull vault and build tree
         await pullAndBuildTree();
         await settleUnfinishedKekRotation(unfinishedRotation, meta);
@@ -1823,9 +1831,6 @@ async function handleLogin(e) {
                 alert(t('sync.set_aside_revocation_unfinished', { users: unfinished.join(', ') }));
             }
             await renderSetAsideWebChanges();
-            // D2 (review C10): keys kept under a KEK a password change elsewhere
-            // replaced wait only for a set-aside restore's old password.
-            await forgetWebKeysOfOldKek(_sodium);
         } catch (setAsideErr) {
             alert(setAsideErr.message || setAsideErr);
         }
@@ -3799,17 +3804,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // but no longer lets this account hold is kept apart, only to seal again
     // what was queued under it (resealUnderFolderSuccessor).
     const fromStore = await webKeysFromStore(trustedTeam ? teamLog.team : null, _sodium);
-    for (const [id, raw] of Object.entries(fromStore)) {
-        if (candidateDeks[id] || candidateSuperseded[id]) {
-            _sodium.memzero(raw);
-        } else if (!refusedTeamKeys.has(id)) {
-            candidateDeks[id] = raw;
-        } else if (supersededOk(id)) {
-            candidateSuperseded[id] = raw;
-        } else {
-            _sodium.memzero(raw);
-        }
-    }
+    takeKeptWebKeys(fromStore, refusedTeamKeys, supersededOk, candidateDeks, candidateSuperseded, _sodium);
 
     // A log-only regrant can open a cached envelope; its ciphertext need not
     // appear in the delta again. Keep dirty local versions selected above.
@@ -6969,9 +6964,9 @@ function openWebKeyStoreRecord(record, kek, _sodium) {
     }
 }
 
-/** This account's key store records ({id: record}), all KEKs, or under `kekId` only. */
-async function webKeyStoreRecords(kekId = null) {
-    const prefix = `key_store:${state.userId}:${kekId ? `${kekId}:` : ''}`;
+/** This account's (`userId`) key store records ({id: record}), all KEKs, or under `kekId` only. */
+async function webKeyStoreRecords(kekId = null, userId = state.userId) {
+    const prefix = `key_store:${userId}:${kekId ? `${kekId}:` : ''}`;
     const ids = ((await idbKeysRequest('readonly', store => store.getAllKeys())) || [])
         .filter(id => typeof id === 'string' && id.startsWith(prefix));
     const records = await Promise.all(ids.map(id => idbKeysRequest('readonly', store => store.get(id))));
@@ -7078,11 +7073,17 @@ async function webKeysFromStore(team, _sodium) {
     return opened;
 }
 
-/** D2: the records the old KEK sealed, sealed again under the current one (the user gave the old password). */
-async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
+/**
+ * D2: the records `oldKek` sealed, sealed again under `newKek` ({put: records
+ * to write, from: their ids under the old KEK}). Append only (review C7): an
+ * id already kept under the new KEK keeps its record; other bytes go beside
+ * it, quarantined.
+ */
+async function webKeysSealedAgain(oldKek, newKek, _sodium) {
     const oldId = webKeyStoreKekId(oldKek, _sodium);
-    if (oldId === webKeyStoreKekId(state.kek, _sodium)) return 0;
-    let moved = 0;
+    const put = [];
+    const from = [];
+    if (oldId === webKeyStoreKekId(newKek, _sodium)) return { put, from };
     for (const [id, record] of Object.entries(await webKeyStoreRecords(oldId))) {
         const raw = openWebKeyStoreRecord(record, oldKek, _sodium);
         if (!raw) continue;
@@ -7093,37 +7094,139 @@ async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
                 genesis: record.genesis ?? null, folder: record.folder ?? null, author: record.author ?? null,
                 state: record.state, why: record.why ?? null, conflict,
             };
-            const sealed = sealWebKeyStoreRecord(fields, raw, state.kek, _sodium);
+            const sealed = sealWebKeyStoreRecord(fields, raw, newKek, _sodium);
             const there = await idbKeysRequest('readonly', store => store.get(sealed.id));
-            const held = there ? openWebKeyStoreRecord(there, state.kek, _sodium) : null;
+            const held = there ? openWebKeyStoreRecord(there, newKek, _sodium) : null;
             const same = held && held.length === raw.length && _sodium.memcmp(held, raw);
             if (held) _sodium.memzero(held);
-            await idbKeysRequest('readwrite', store => {
-                if (!there) {
-                    store.put(sealed);
-                } else if (!same && record.state === 'held') {
-                    // Other bytes under the id kept now: beside it, quarantined (review C7).
-                    const beside = `#${bytesToHex(_sodium.crypto_generichash(8, raw))}`;
-                    store.put(sealWebKeyStoreRecord({ ...fields, state: 'quarantined',
-                        why: 'two keys under one id', conflict: beside }, raw, state.kek, _sodium));
-                }
-                return store.delete(id);
-            });
-            moved += 1;
+            if (!there) {
+                put.push(sealed);
+            } else if (!same && record.state === 'held') {
+                const beside = `#${bytesToHex(_sodium.crypto_generichash(8, raw))}`;
+                put.push(sealWebKeyStoreRecord({ ...fields, state: 'quarantined',
+                    why: 'two keys under one id', conflict: beside }, raw, newKek, _sodium));
+            }
+            from.push(id);
         } finally {
             _sodium.memzero(raw);
         }
     }
-    return moved;
+    return { put, from };
+}
+
+/** D2: the records the old KEK sealed, sealed again under the current one (the user gave the old password), in one transaction. */
+async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
+    const { put, from } = await webKeysSealedAgain(oldKek, state.kek, _sodium);
+    if (from.length) {
+        await idbKeysRequest('readwrite', store => {
+            put.forEach(record => store.put(record));
+            from.forEach(id => store.delete(id));
+            return null;
+        });
+    }
+    return from.length;
+}
+
+/** The KEK ids this account's kept keys are under, but the current KEK's and a password change of this browser still in flight (its journal's new KEK). */
+async function webKeyStoreOtherKekIds(_sodium) {
+    const keep = new Set([webKeyStoreKekId(state.kek, _sodium)]);
+    const journal = state.username ? await loadKekRotationJournal(state.username) : null;
+    if (journal?.key_store_to) keep.add(journal.key_store_to);
+    const other = new Set();
+    for (const record of Object.values(await webKeyStoreRecords())) {
+        if (!keep.has(record.kek_id)) other.add(record.kek_id);
+    }
+    return other;
 }
 
 /** D2: with no set-aside change left to restore (whose prompt asks for the old password), records under another KEK go. */
 async function forgetWebKeysOfOldKek(_sodium) {
     if ((await listSetAsideRecords()).changes.length) return 0;
-    const current = `key_store:${state.userId}:${webKeyStoreKekId(state.kek, _sodium)}:`;
-    const old = Object.keys(await webKeyStoreRecords()).filter(id => !id.startsWith(current));
+    const other = await webKeyStoreOtherKekIds(_sodium);
+    const old = Object.values(await webKeyStoreRecords()).filter(r => other.has(r.kek_id)).map(r => r.id);
     if (old.length) await idbKeysRequest('readwrite', store => { old.forEach(id => store.delete(id)); return null; });
     return old.length;
+}
+
+/**
+ * Review C10 / D2: keys this browser kept under a KEK a password change
+ * elsewhere replaced. The sign-in asks once for the previous password (the
+ * password dialog): given, they are sealed again under the current KEK
+ * (derived with a password state this browser remembers, kdf_states);
+ * declined, they go. A password that opens none of them leaves them for the
+ * next sign-in to ask again. A set-aside restore asks for the same password
+ * (restoreSetAsideWebChanges), so with set-aside changes this waits for it.
+ */
+async function offerWebKeysOfOldKek(_sodium) {
+    if ((await listSetAsideRecords()).changes.length) return 0;
+    const other = await webKeyStoreOtherKekIds(_sodium);
+    if (!other.size) return 0;
+    const stored = await idbKeysRequest('readonly', store => store.get(`kdf_states:${state.userId}`));
+    let states = [];
+    try {
+        states = stored && typeof stored.states === 'string' ? parsePreAnchor(hexToBytes(stored.states)) : [];
+    } catch {
+        states = [];
+    }
+    const current = preAnchorCheck(state.kek, _sodium);
+    states = states.filter(e => !_sodium.memcmp(e.check, current) &&
+        globalThis.SezamSyncCore.call('account_kdf_refusal', {
+            time_cost: e.time_cost, memory_cost: e.memory_cost, parallelism: e.parallelism, hash_len: 64,
+        }) === null);
+    // No password state this browser saw can open them: nothing to ask for.
+    if (!states.length) return forgetWebKeysOfOldKek(_sodium);
+    const session = state.sessionSerial;
+    const password = await askWebPassword(t('key_store.old_password'));
+    // A lock while the dialog was open answers it, but declines nothing.
+    if (session !== state.sessionSerial || !state.kek) return 0;
+    if (password === null) return forgetWebKeysOfOldKek(_sodium);  // declined: they go
+    let moved = 0;
+    for (const e of states) {
+        const params = { time_cost: e.time_cost, memory_cost: e.memory_cost, parallelism: e.parallelism, hash_len: 64 };
+        for (const form of passwordForms(password)) {
+            const derived = await deriveKEK(form, e.salt, params, { exact: true });
+            const oldKek = derived.slice(0, 32);
+            _sodium.memzero(derived);
+            try {
+                if (!_sodium.memcmp(preAnchorCheck(oldKek, _sodium), e.check)) continue;
+                const oldId = webKeyStoreKekId(oldKek, _sodium);
+                if (other.has(oldId)) {
+                    moved += await rewrapWebKeysOfOldKek(oldKek, _sodium);
+                    other.delete(oldId);
+                }
+            } finally {
+                _sodium.memzero(oldKek);
+            }
+        }
+    }
+    if (!moved) {
+        alert(t('key_store.old_password_wrong'));
+        return 0;
+    }
+    // The user gave the password once: what an even older one sealed goes.
+    await forgetWebKeysOfOldKek(_sodium);
+    return moved;
+}
+
+/**
+ * R1: the kept keys `fromStore` gave into the key ring `deks`, or apart into
+ * `superseded` (only to seal again what was queued under it), by the log:
+ * a key in `refused` (the log names it but lets this account not hold it,
+ * or the log is not the confirmed one) never goes into `deks`. A key the
+ * ring holds already, from the server's copies, wins.
+ */
+function takeKeptWebKeys(fromStore, refused, supersededOk, deks, superseded, _sodium) {
+    for (const [id, raw] of Object.entries(fromStore)) {
+        if (deks[id] || superseded[id]) {
+            _sodium.memzero(raw);
+        } else if (!refused.has(id)) {
+            deks[id] = raw;
+        } else if (supersededOk(id)) {
+            superseded[id] = raw;
+        } else {
+            _sodium.memzero(raw);
+        }
+    }
 }
 
 /** The kept keys the core lets this session open, into its keys (a set-aside restore's, after rewrapWebKeysOfOldKek). */
@@ -7132,27 +7235,34 @@ async function adoptWebKeysFromStore(_sodium) {
     const logTeam = state.teamLog?.team || null;
     const team = logTeam && webTeamLogTrusted(_sodium) ? logTeam : null;
     const coreTeam = team ? syncCoreTeam(team, state.userId) : null;
+    // As a pull's refusedTeamKeys: a key the log names but lets this account
+    // not hold, every key it names while it is not the confirmed one.
+    const refused = new Set(Object.keys(logTeam?.dekIndex || {}).filter(id =>
+        !team || !globalThis.SezamTeamLog.mayHoldKey(team, state.userId, id)));
     state.supersededDeks ??= {};
-    for (const [id, raw] of Object.entries(await webKeysFromStore(team, _sodium))) {
-        // As a pull's refusedTeamKeys: a key the log names but lets this account not hold.
-        const refused = !!logTeam && Object.hasOwn(logTeam.dekIndex || {}, id) &&
-            (!team || !globalThis.SezamTeamLog.mayHoldKey(team, state.userId, id));
-        if (state.deks[id] || state.supersededDeks[id]) {
-            _sodium.memzero(raw);
-        } else if (!refused) {
-            state.deks[id] = raw;
-        } else if (coreTeam && globalThis.SezamSyncCore.call('may_open_superseded', { team: coreTeam, key: id })) {
-            state.supersededDeks[id] = raw;
-        } else {
-            _sodium.memzero(raw);
-        }
-    }
+    takeKeptWebKeys(await webKeysFromStore(team, _sodium), refused,
+        id => !!coreTeam && globalThis.SezamSyncCore.call('may_open_superseded', { team: coreTeam, key: id }),
+        state.deks, state.supersededDeks, _sodium);
 }
 
-async function saveKekRotationJournal(journal) {
-    await idbKeysRequest('readwrite', store => store.put({
-        id: kekRotationRecordId(journal.username), journal,
-    }));
+// D2 (review 1 of WP8, B2): a password change made on this page seals the
+// keys this browser kept again under the new KEK in the transaction that
+// saves its journal (`keyRecords`, webKeysSealedAgain), and the records under
+// the old KEK go in the one that clears it once the server took the change
+// (journal.key_store_from); a change the server refused takes the new copies
+// with it (journal.key_store_to). The old password opens nothing kept here.
+async function saveKekRotationJournal(journal, keyRecords = []) {
+    await idbKeysRequest('readwrite', store => {
+        keyRecords.forEach(record => store.put(record));
+        return store.put({ id: kekRotationRecordId(journal.username), journal });
+    });
+}
+
+/** Seal this browser's kept keys under `newKek` into `journal` (its key_store_* ids); the records to save with it. */
+async function journalWebKeyStore(journal, oldKek, newKek, _sodium) {
+    journal.key_store_from = webKeyStoreKekId(oldKek, _sodium);
+    journal.key_store_to = webKeyStoreKekId(newKek, _sodium);
+    return (await webKeysSealedAgain(oldKek, newKek, _sodium)).put;
 }
 
 async function loadKekRotationJournal(username) {
@@ -7160,8 +7270,15 @@ async function loadKekRotationJournal(username) {
     return record && record.journal ? record.journal : null;
 }
 
-async function clearKekRotationJournal(username) {
-    await idbKeysRequest('readwrite', store => store.delete(kekRotationRecordId(username)));
+// `drop`: the journal's key_store_from (the server took the change) or
+// key_store_to (it refused it): those kept keys go with the journal.
+async function clearKekRotationJournal(username, journal = null, drop = null) {
+    const kekId = journal && drop ? journal[drop] : null;
+    const ids = kekId ? Object.keys(await webKeyStoreRecords(kekId, journal.user_id)) : [];
+    await idbKeysRequest('readwrite', store => {
+        ids.forEach(id => store.delete(id));
+        return store.delete(kekRotationRecordId(username));
+    });
 }
 
 // Idempotent replay (review 2052248 #1): ONE push carries the re-wrapped DEKs,
@@ -7218,14 +7335,14 @@ async function applyKekRotationJournal(
         // this rotation lost for good. Resending it would fail forever, so
         // drop it; the account password is now the other device's.
         if (String(err && err.message).startsWith('Stale key epoch')) {
-            await clearKekRotationJournal(journal.username);
+            await clearKekRotationJournal(journal.username, journal, 'key_store_to');
             throw new KeyEpochChangedError();
         }
         // Review e4cd15a (low): every other 409 refuses this exact journal for
         // good (a data key added or changed elsewhere since it was written).
         // It used to be resent at every login, forever; drop it and say so.
         if (err && err.status === 409) {
-            await clearKekRotationJournal(journal.username);
+            await clearKekRotationJournal(journal.username, journal, 'key_store_to');
             throw new KekRotationRefusedError();
         }
         throw err;
@@ -7258,7 +7375,7 @@ async function applyKekRotationJournal(
             console.warn('The server did not re-store the org recovery blob:', err.message || err);
         }
     }
-    await clearKekRotationJournal(journal.username);
+    await clearKekRotationJournal(journal.username, journal, 'key_store_from');
     return stored; // the org recovery blob now stored, for the team log
 }
 
@@ -7362,7 +7479,8 @@ async function settleUnfinishedKekRotation(journal, meta) {
                 method: 'POST', body: journalRecoveryStore(journal, keyEpoch),
             });
         }
-        await clearKekRotationJournal(journal.username);
+        // The server serves this journal's key material: the change landed.
+        await clearKekRotationJournal(journal.username, journal, 'key_store_from');
         return true;
     } catch (err) {
         console.warn('Could not finish the recovery part of a password change:', err.message || err);
@@ -8288,8 +8406,11 @@ function noteWebRefusedWrite(obj, conflict, name) {
     state.webPendingWrites[obj.id] = { state: name, reason: conflict.error || conflict.code || '' };
     // What the team log refused is decided by the log, which only a pull
     // brings; another refusal (a deleted parent, ...) a pull's own repair may
-    // settle without a new ciphertext.
-    if (name !== 'refused_by_server') {
+    // settle without a new ciphertext. A write the server held back for the
+    // log it lost (team_log_required) was not refused for its ciphertext: a
+    // device puts the same log back (the same head) and the same ciphertext
+    // lands, so Retry sends it again (review 1 of WP8, B1).
+    if (name !== 'refused_by_server' && name !== 'waits_for_team_log') {
         state.webRefusedSends[obj.id] = { payload: obj.payload, head: state.teamLog?.team?.headHash ?? null };
     }
 }
@@ -8336,7 +8457,7 @@ async function pushVaultObject(obj) {
         // now decides: pulled, the queued save is sealed again under the key
         // the shared core names (reseal_target) and sent once more. A log the
         // server lost (team_log_required) is waited for, named.
-        if (!err.pendingState || err.pendingState === 'waits_for_team_log') throw err;
+        if (!err.pendingState || ['waits_for_team_log', 'refused_by_server'].includes(err.pendingState)) throw err;
         await pullAndBuildTree();
         const queued = state.outbox[obj.id];
         if (!queued) return;  // the pull found it landed
@@ -9158,7 +9279,7 @@ async function publishWebTeamAnchorLocked(password, newPassword, session, _sodiu
             current_proof: sealJournalSecret(currentProof, journalCurrentProofAad(userId), newKek, _sodium),
         };
         assertSyncUnitFits(deks);
-        await saveKekRotationJournal(journal);
+        await saveKekRotationJournal(journal, await journalWebKeyStore(journal, state.kek, newKek, _sodium));
         await applyKekRotationJournal(journal, authProof, state.keypair.signingSk, _sodium, null, currentProof);
         if (ended()) return;
         for (const obj of deks) {
@@ -12392,7 +12513,8 @@ async function handleOrgRecovery(threshold, totalShares) {
                 )),
             },
         };
-        await saveKekRotationJournal(rotationJournal);
+        await saveKekRotationJournal(rotationJournal,
+            await journalWebKeyStore(rotationJournal, recoveredKek, newKek, _sodium));
         try {
             await applyKekRotationJournal(
                 rotationJournal, authProof, signingSk, _sodium, recoverySigningKeypair.privateKey

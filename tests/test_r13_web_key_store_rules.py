@@ -8,7 +8,14 @@ The kept keys of tests/test_r13_web_key_store.py add material, never power:
   edited in IndexedDB opens nothing - mutant WB6;
 - other bytes under a kept id are kept beside it quarantined, never used, and
   the record kept first does not change (review C7);
-- a record under another KEK opens nothing until the old KEK seals it again.
+- a record under another KEK opens nothing until the old KEK seals it again;
+- review 1 of WP8 (B4): an own key (source kek) is never bound to a record
+  another account signed (review C5a) - mutant WB12; two records that would
+  both open open none (fail closed) - mutant WB13; a kept key the log names
+  but lets this account not hold, or any key a log names that is not the
+  confirmed one, never goes into the key ring: not at a pull
+  (takeKeptWebKeys) - mutant WB10, not at a set-aside restore
+  (adoptWebKeysFromStore) - mutant WB11.
 """
 
 from __future__ import annotations
@@ -18,7 +25,7 @@ from tests.test_web_old_kek_records import FAKE_IDB
 
 FUNCTIONS = [
     "syncCoreTeam", "idbKeysRequest", "listSetAsideRecords", "keepWebKeys", "webKeysFromStore",
-    "rewrapWebKeysOfOldKek", "webKeyStoreKekId",
+    "rewrapWebKeysOfOldKek", "webKeyStoreKekId", "takeKeptWebKeys", "adoptWebKeysFromStore",
 ]
 
 SETUP = FAKE_IDB + """
@@ -86,3 +93,76 @@ def test_a_record_under_another_kek_opens_only_once_the_old_kek_seals_it_again()
     assert result["before"] is None
     assert result["moved"] == 1 and result["underNew"] and result["count"] == 1
     assert result["after"] == result["want"]
+
+
+def test_an_own_key_is_not_bound_to_a_record_another_account_signed():
+    """Review C5a: a key this account's KEK opened ('kek') is bound only to a
+    folder.key record this account signed; under another author's record it
+    is kept unbound, and the core then keeps it inert under that log."""
+    result = _go("""
+      await keepWebKeys([['K', key, 'kek']], log('B'), sodium);
+      const [row] = [...records.values()].filter(r => r.id.startsWith('key_store:'));
+      return { author: row.author, genesis: row.genesis, open: await opens(log('B')),
+               own: await opens(log('ME')) };
+    """)
+    assert result["author"] is None and result["genesis"] is None, result
+    assert result["open"] is None, "an own key opened as the key another author's record names"
+    # The same unbound own key under a record this account signed opens (the control).
+    assert result["own"] is not None
+
+
+def test_two_records_that_would_both_open_open_none():
+    """Fail closed: two held records for one key id (one edited in beside the
+    other) open nothing."""
+    result = _go("""
+      await keepWebKeys([['K', key, 'envelope']], log('A'), sodium);
+      const fields = { user_id: 'ME', dek_id: 'K', source: 'envelope', genesis: 'G', folder: 'F', author: 'A',
+                       state: 'held', why: null, conflict: '#beside' };
+      const twin = sealWebKeyStoreRecord(fields, other, state.kek, sodium);
+      records.set(twin.id, twin);
+      return { open: await opens(log('A')) };
+    """)
+    assert result == {"open": None}
+
+
+def test_a_kept_key_the_log_refuses_never_goes_into_the_key_ring():
+    """A pull's kept keys (takeKeptWebKeys): one the log refuses (it names it
+    but lets this account not hold it, or the log is not the confirmed one,
+    when an unbound record opens with no log) goes apart only if the core
+    lets it open as a replaced key, never into the key ring."""
+    result = _go("""
+      const run = (refused, supersededOk) => {
+        const deks = {}, superseded = {};
+        const raw = new Uint8Array(key);
+        takeKeptWebKeys({ K: raw }, new Set(refused), () => supersededOk, deks, superseded, sodium);
+        return { ring: !!deks.K, apart: !!superseded.K, wiped: raw.every(b => b === 0) };
+      };
+      const ring = {};
+      const served = new Uint8Array(other);
+      const fromStore = new Uint8Array(key);
+      ring.K = served;
+      takeKeptWebKeys({ K: fromStore }, new Set(), () => false, ring, {}, sodium);
+      return { allowed: run([], false), refused: run(['K'], false), replaced: run(['K'], true),
+               servedWins: hex(ring.K) === hex(other) && fromStore.every(b => b === 0) };
+    """)
+    assert result["allowed"] == {"ring": True, "apart": False, "wiped": False}
+    assert result["refused"] == {"ring": False, "apart": False, "wiped": True}, "a refused kept key opened"
+    assert result["replaced"] == {"ring": False, "apart": True, "wiped": False}
+    assert result["servedWins"]
+
+
+def test_a_restore_adopts_no_kept_key_a_log_that_is_not_the_confirmed_one_names():
+    """adoptWebKeysFromStore (a set-aside restore): with a log the page does
+    not trust, an unbound kept key (kept while the page had no log) opens
+    under no log, but the log names it: it stays out of the key ring, as the
+    server's own copies of it do. A key the log does not name is adopted."""
+    result = _go("""
+      await keepWebKeys([['K', key, 'envelope'], ['P', other, 'kek']], null, sodium);
+      globalThis.webTeamLogTrusted = () => false;
+      state.teamLog = { team: log('A'), records: [{}] };
+      state.teamLogRefusal = null;
+      state.deks = {}; state.supersededDeks = {};
+      await adoptWebKeysFromStore(sodium);
+      return { ring: Object.keys(state.deks).sort(), apart: Object.keys(state.supersededDeks) };
+    """)
+    assert result == {"ring": ["P"], "apart": []}, result

@@ -13,7 +13,8 @@ log's `error`), never a raw object; the save pulls the log the server serves
 and seals the write again under the key the shared core names
 (reseal_target), then sends it once more; and a ciphertext the server
 refused is not sent again against the same log. A server that lost its log
-(team_log_required) is a named wait (tldk3).
+(team_log_required) is a named wait (tldk3); its write was not refused for
+its ciphertext, so Retry sends it again (review 1 of WP8, B1).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from sezam.vault import revocation
 from tests import test_review_web as web
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 from tests.test_review_web import _function, pytestmark  # noqa: F401
+from tests.test_team_log_desktop import _forget_server_cache, _found_with_bob, team  # noqa: F401  (fixture)
 from tests.test_web_push_limits import _run
 from tests.test_web_queued_change_after_rekey_sm70 import _member
 from tests.test_web_recover_errors import _api_fetch_source
@@ -160,3 +162,56 @@ def test_a_save_under_an_old_key_generation_is_sealed_again_and_lands(server, tm
     desk.pull()
     assert [n["name"] for n in laptop.list_nodes(team)] == ["Sub"]
     laptop.lock()
+
+
+def test_a_write_held_back_for_a_lost_team_log_is_sent_again_by_retry():
+    """Review 1 of WP8 (B1): a write the server held back because it lost its
+    team log (team_log_required) was not refused for its ciphertext; it is
+    sent again as it is (a device puts the same log back, the same head);
+    mutant WB7."""
+    result = _run(PUSH, STUBS + """
+        refusal = { error: 'conflict', code: 'team_log_required' };
+        const first = await attempt(() => pushEncryptedVaultObject(obj('F1', 'c2VhbGVk')));
+        refusal = null;  // the log is back, at the same head
+        const again = await attempt(() => pushEncryptedVaultObject(obj('F1', 'c2VhbGVk')));
+        return { first: first && first.pending, again, posts, queued: Object.keys(state.outbox) };
+    """)
+    assert result["first"] == "waits_for_team_log"
+    assert result["again"] is None, result["again"]
+    assert result["posts"] == [["c2VhbGVk"], ["c2VhbGVk"]], "the held-back write was never sent again"
+    assert result["queued"] == []
+
+
+def test_the_page_retries_a_held_back_team_write_once_the_log_is_back(team, server, tmp_path):  # noqa: F811
+    """B1 through the page and the real server, in one session: the server
+    loses its team log, a team write waits (named), a device puts the log
+    back and the first Retry lands the write (the parent landed it; the
+    first version of WP8 answered every Retry with the wait, POSTing
+    nothing)."""
+    url, db = server
+    _, _admin, client, bob, _ = team
+    _found_with_bob(client, bob)
+    client.pull()
+    tab = WebTab(url, tmp_path / "tab.log")
+    try:
+        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        saved_log = list(db._storage["team_log"])
+        db._storage["team_log"] = []
+        _forget_server_cache()
+        saved = tab.do("save_object", mode="folder", name="NewF", parent="ROOT")
+        assert saved["error"] == "sync.pending.waits_for_team_log", saved["error"]
+        assert saved["view"]["dirty"], saved["view"]
+        # A device puts the log back: the same records, the same head.
+        client.pull()
+        client.push()
+        if not db._storage["team_log"]:
+            db._storage["team_log"] = saved_log
+            _forget_server_cache()
+        assert len(db._storage["team_log"]) == len(saved_log)
+        retried = tab.do("retry")
+        posts = [c for c in retried["calls"] if c["method"] == "POST" and c.get("path") == "/api/sync"]
+        assert retried["error"] is None, retried["error"]
+        assert posts and all(c["status"] == 200 for c in posts), posts
+        assert not retried["view"]["dirty"], retried["view"]
+    finally:
+        tab.kill()

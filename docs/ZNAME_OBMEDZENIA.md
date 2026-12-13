@@ -1206,9 +1206,13 @@ Teraz:
   a nedovolí držať, ide len na prebalenie. Iné bajty pod tým istým id sa
   uložia vedľa v karanténe (review C7).
 - **Staré heslo neotvorí nič (D2, review C10):** záznamy pod KEK, ktorý zmena
-  hesla inde nahradila, sa prebalia pod nový KEK, len keď používateľ pri
-  obnove odložených zmien zadá staré heslo. Keď už nie je čo obnoviť (alebo
-  ich zahodí), záznamy pod starým KEK sa zmažú.
+  hesla inde nahradila, sa prebalia pod nový KEK, len keď používateľ zadá
+  staré heslo: pri obnove odložených zmien, a keď nie je nič odložené, raz
+  pri prihlásení (dialóg hesla). Keď ho odmietne (alebo odložené zmeny
+  zahodí), záznamy pod starým KEK sa zmažú; nesprávne heslo ich nechá a ďalšie
+  prihlásenie sa opýta znova. Zmena hesla na samotnej stránke (org recovery,
+  zverejnenie kotvy s novým heslom) ich prebalí sama, v transakcii so svojím
+  žurnálom; staré záznamy zmaže, keď zmenu prijme server (review 1 WP8, B2, B3).
 - **Obnova a Retry pečatia znova (R3):** obnova odložených zmien zapečatí
   zmenu pod vyradeným kľúčom znova kľúčom, ktorý určí jadro (`reseal_target`
   s denníkom), z kľúča z úložiska; aj keď server objekt toho kľúča už nemá.
@@ -1222,17 +1226,27 @@ Teraz:
   „Atomic batch conflict“.
 
 Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
-`tests/test_r13_web_refused_write_named.py`; mutanty KR5, WB1 až WB6; programy
+`tests/test_r13_web_refused_write_named.py`,
+`tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB13
+(WB8b, WB8c); programy
 `SecondAdminMachine-r13-sadk2-…` a `SecondAdminMachine-r13-d11-saq3-…`
 v `tests/property_programs.json`.
 
 Ostáva:
 - `TeamLogMachine-r12-run48687804982-tl` nie je trieda úložiska kľúčov
   (náhrobky zapečatené vyradeným kľúčom); opravil ho plán WP3 (vyššie).
-- Web nemá transakciu zmeny hesla: kľúče pod starým KEK prebalí až obnova
-  odložených zmien so starým heslom. Ak nebolo čo odložiť, zmažú sa pri
-  ďalšom prihlásení (D2 má prednosť pred R1). Kľúč, ktorý server ešte
-  posiela, sa pri tom istom prihlásení uloží znova pod novým KEK.
+- Po zmene hesla na inom zariadení web nemá transakciu, v ktorej by kľúče
+  prebalil: zostávajú pod starým KEK, kým sa prihlásenie (alebo obnova
+  odložených zmien) neopýta na staré heslo. Kto ho nepozná (napr. po org
+  recovery na inom zariadení), dialóg zruší a kľúče sa zmažú (D2 má prednosť
+  pred R1); kľúč, ktorý server ešte posiela, sa pri tom istom prihlásení
+  uloží znova pod novým KEK. Staré heslo sa dá odvodiť len so stavom hesla,
+  ktorý si prehliadač pamätá (`kdf_states`, najviac 8).
+- Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
+  do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
+  zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je
+  urobená). Zápis pod starou generáciou server odmietne a stránka ho zapečatí
+  znova (R3).
 - Pomenované stavy a pamäť odmietnutého šifrového textu sú len v pamäti
   relácie. Po reloade plný pull a pečatenie v Retry rozhodnú znova; ten istý
   odmietnutý text môže ísť raz za reláciu.

@@ -13,8 +13,9 @@ each use is the shared core's held_key_use decision against the log. A
 restore of set-aside changes seals a change under a replaced key again under
 the folder's current key (reseal_target). Review C10 / D2: after a password
 change elsewhere, the kept keys are sealed again under the new KEK only when
-the user gives the old password (the set-aside restore asks for it); with no
-set-aside change left they are dropped, so the old password opens nothing.
+the user gives the old password (the set-aside restore asks for it, and with
+nothing set aside the sign-in asks once); declined, they are dropped, so the
+old password opens nothing.
 
 Driven through the page (tests/web_tab.py) against the real server; the key
 store is read from the browser profile's IndexedDB only.
@@ -163,37 +164,87 @@ def test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore(
     laptop.lock()
 
 
-def test_after_a_password_change_elsewhere_the_old_password_opens_no_kept_key(server, tmp_path):  # noqa: F811
-    """Review C10 / D2: with nothing set aside to restore, nobody is asked for
-    the old password, and what the browser kept under it is dropped; the keys
-    the new sign-in opens are kept under the new KEK. Mutant WB4."""
-    url, _db = server
+def _changed_elsewhere(url, db, tmp_path, prune: bool):
+    """The page kept the keys of e1's folder; then the password is changed on
+    the desktop (nothing unsent here: nothing set aside), and with `prune`
+    the server loses e1's key (a reseed without it). Returns (profile, old KEK ids, e1's key)."""
     laptop = _vault(tmp_path / "laptop", "admin")
     folder = laptop.create_node("Mine")
     laptop.create_entry(folder, "e1", [{"key": "password", "value": "e1-secret", "sensitive": True}])
     cli._server_connect_flow(url, laptop, PASSWORD)
-
     tab = WebTab(url, tmp_path / "tab.log")
     try:
         assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
     finally:
         idb = tab.close()
     before = _kept(idb)
-    old_keks = set().union(*before.values())
-
+    assert before, "the page keeps no key it opened"
+    key = _entry_key(db)
     proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
     proof[:] = b"\x00" * len(proof)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     laptop.lock()
+    if prune:
+        db._storage["vault_objects"] = [o for o in db._storage["vault_objects"] if o["id"] != key]
+    return idb, set().union(*before.values()), key
 
+
+def test_after_a_password_change_elsewhere_a_declined_old_password_drops_the_kept_keys(server, tmp_path):  # noqa: F811
+    """Review C10 / D2: the sign-in asks once for the previous password; the
+    user declines (cancels the dialog), so what the browser kept under it is
+    dropped; the keys the new sign-in opens are kept under the new KEK.
+    Mutant WB4."""
+    url, db = server
+    idb, old_keks, _key = _changed_elsewhere(url, db, tmp_path, prune=False)
     tab = WebTab(url, tmp_path / "tab2.log", idb)
     try:
-        login = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True)
+        login = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True, cancel_password=True)
         assert login["error"] is None and not login["view"]["set_aside"], login
         assert [(e["name"], e["password"]) for e in login["view"]["entries"]] == [("e1", "e1-secret")]
+        assert login["alerts"] == [], login["alerts"]
     finally:
         idb = tab.close()
     after = _kept(idb)
-    assert before and set(after) >= set(before), "the keys the sign-ins opened are not kept"
+    assert after, "the keys the sign-in opened are not kept"
     assert all(not old_keks & keks for keks in after.values()), "a key is still kept under the old password"
+
+
+def test_after_a_password_change_elsewhere_the_old_password_seals_the_kept_keys_again(server, tmp_path):  # noqa: F811
+    """Review 1 of WP8 (B3), C10 / D2: with nothing set aside, the sign-in
+    asks once for the previous password. A wrong one leaves the kept keys for
+    the next sign-in to ask again; the right one seals them under the new
+    KEK, and a key the server no longer serves still opens what it sealed.
+    The first version dropped them at the sign-in without asking: the entry
+    showed as encrypted for good (an x1). Mutant WB9."""
+    url, db = server
+    idb, old_keks, key = _changed_elsewhere(url, db, tmp_path, prune=True)
+    tab = WebTab(url, tmp_path / "tab2.log", idb)
+    try:
+        wrong = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True,
+                       old_password="Not-The-Previous-2026!")
+        assert wrong["error"] is None, wrong
+        assert wrong["alerts"] == ["key_store.old_password_wrong"], wrong["alerts"]
+        assert [(e["name"], e["undecryptable"]) for e in wrong["view"]["entries"]] == [("tree.encrypted_entry", True)]
+    finally:
+        idb = tab.close()
+    assert old_keks & _kept(idb).get(key, set()), "a wrong password dropped the kept key"
+    tab = WebTab(url, tmp_path / "tab3.log", idb)
+    try:
+        login = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True, old_password=PASSWORD)
+        assert login["error"] is None and login["alerts"] == [], login
+        assert [(e["name"], e["undecryptable"], e["password"]) for e in login["view"]["entries"]] == [
+            ("e1", False, "e1-secret")], login["view"]["entries"]
+    finally:
+        idb = tab.close()
+    kept = _kept(idb)
+    assert kept.get(key), "the key the server lost is no longer kept"
+    assert all(not old_keks & keks for keks in kept.values()), "a key is still kept under the old password"
+    tab = WebTab(url, tmp_path / "tab4.log", idb)
+    try:
+        again = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True)
+        # Nothing is left under the old KEK: nothing is asked again.
+        assert again["error"] is None and again["alerts"] == [], again
+        assert [(e["name"], e["password"]) for e in again["view"]["entries"]] == [("e1", "e1-secret")]
+    finally:
+        tab.kill()

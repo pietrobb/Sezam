@@ -579,12 +579,22 @@ sa pýta `held_key_use` s denníkom toho pullu (`may_use` = `mayHoldKey` alebo
 `may_open_superseded`); dva záznamy, ktoré by otvorili, neotvoria nič. Čo server
 posiela, má prednosť. Kľúč, ktorý denník menuje a nedovolí držať, ide do
 `supersededDeks` (len na prebalenie). Obnova odložených zmien so starým heslom prebalí
-záznamy starého KEK (`rewrapWebKeysOfOldKek`) a vezme ich do relácie
-(`adoptWebKeysFromStore`); `forgetWebKeysOfOldKek` zmaže záznamy iných KEK, keď už nie je
-čo obnoviť (pri prihlásení, po obnove, po zahodení). Pečatenie sa nemení: tímový
+záznamy starého KEK (`rewrapWebKeysOfOldKek`, jedna transakcia: nové záznamy a zmazanie
+starých) a vezme ich do relácie (`adoptWebKeysFromStore`). Bez odložených zmien sa
+prihlásenie pred pullom raz opýta na predchádzajúce heslo (`offerWebKeysOfOldKek`, dialóg
+hesla): KEK odvodí so stavmi hesla, ktoré si prehliadač pamätá (`kdf_states:<účet>`),
+a záznamy toho KEK prebalí; zrušený dialóg ich zmaže (`forgetWebKeysOfOldKek`), nesprávne
+heslo ich nechá na ďalšie prihlásenie. Vlastná zmena hesla stránky (`handleOrgRecovery`,
+`publishWebTeamAnchorLocked`) prebalí záznamy pod nový KEK v transakcii, ktorá ukladá
+žurnál (`journalWebKeyStore`, `saveKekRotationJournal`; žurnál nesie `key_store_from`
+a `key_store_to`); po prijatí serverom (aj v `resumeKekRotation`
+a `settleUnfinishedKekRotation`) `clearKekRotationJournal` zmaže záznamy starého KEK,
+po odmietnutí (409, stará epocha) kópie pod novým. Záznamy pod novým KEK žurnálu, ktorý
+ešte čaká, sa neponúkajú ani nemažú. Pečatenie sa nemení: tímový
 priečinok pečatí aktuálny kľúč z denníka. Zápis, ktorý server odmietol pre denník,
 nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šifrový text
-sa proti tej istej hlave denníka znova nepošle (`state.webRefusedSends`,
+(okrem `waits_for_team_log` a `refused_by_server`) sa proti tej istej hlave denníka znova
+nepošle (`state.webRefusedSends`,
 `webSendsRefusedAgain`); `pushVaultObject` a Retry najprv stiahnu denník a zapečatia
 zápis znova (`resealUnderFolderSuccessor` → jadro `reseal_targets`).
 

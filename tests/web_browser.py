@@ -121,11 +121,16 @@ const confirms = [];
 // What the user types into the password dialog; null cancels it, and
 // LOCK_IN_DIALOG locks the vault while the dialog is open (review 12).
 let passwordAnswer = null;
+// What the user types when the sign-in asks for the previous password (the
+// keys kept under it, review C10); null answers it as passwordAnswer.
+let oldPasswordAnswer = null;
 const LOCK_IN_DIALOG = Symbol('lock in dialog');
 function answerPasswordDialog() {
-  if (passwordAnswer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
-  if (passwordAnswer === null) { elements['password-confirm-cancel'].onclick(); return; }
-  elements['password-confirm-input'].value = passwordAnswer;
+  const asksOld = elements['password-confirm-message']?.textContent === 'key_store.old_password';
+  const answer = asksOld && oldPasswordAnswer !== null ? oldPasswordAnswer : passwordAnswer;
+  if (answer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
+  if (answer === null) { elements['password-confirm-cancel'].onclick(); return; }
+  elements['password-confirm-input'].value = answer;
   elements['password-confirm-form'].onsubmit({ preventDefault() {} });
 }
 const context = {

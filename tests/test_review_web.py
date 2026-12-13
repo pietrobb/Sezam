@@ -84,6 +84,8 @@ HELPERS = [
     "webKeyStoreKekId", "webKeyStoreAAD", "sealWebKeyStoreRecord", "openWebKeyStoreRecord", "webKeyStoreRecords",
     "webKeyRecord", "keepWebKeys", "webKeysFromStore", "rewrapWebKeysOfOldKek", "forgetWebKeysOfOldKek",
     "adoptWebKeysFromStore",
+    # Review 1 of WP8: D2 on the page's own password changes (B2), the old password asked once (B3).
+    "webKeysSealedAgain", "webKeyStoreOtherKekIds", "offerWebKeysOfOldKek", "takeKeptWebKeys", "journalWebKeyStore",
 ]
 
 

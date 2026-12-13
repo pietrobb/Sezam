@@ -208,9 +208,11 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   prebalenie (`supersededDeks`). Iné bajty pod tým istým id sa uložia vedľa
   v karanténe a nepoužijú sa. D2 („staré heslo neotvorí nič“): záznamy pod KEK,
   ktorý zmena hesla inde nahradila, sa prebalia pod nový KEK len vtedy, keď
-  používateľ zadá staré heslo (obnova odložených zmien sa naň pýta); keď už
-  nie je čo obnoviť, zmažú sa. Je to vedomé rozhodnutie operátora R1 proti
-  R11-P1-7: web nemá transakciu zmeny hesla, v ktorej by ich prebalil.
+  používateľ zadá staré heslo (pýta sa naň obnova odložených zmien, a keď nie
+  je nič odložené, raz prihlásenie); keď ho odmietne, zmažú sa. Zmena hesla na
+  samotnej stránke (org recovery, zverejnenie kotvy s novým heslom) prebalí
+  záznamy v transakcii IndexedDB, ktorá ukladá jej žurnál, a záznamy starého
+  KEK zmaže v tej, ktorá ho maže po prijatí serverom (review 1 WP8, B2).
 - **R3/R4 na webe (plán WP8):** zápis, ktorý server odmietol pre denník
   (`conflicts[].code`/`error` 409 aj odpovede 200), je pomenovaný čakajúci stav
   (`waits_for_team_log`, `sealed_with_old_generation`, `waits_for_rekey`,
@@ -218,7 +220,9 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   „Atomic batch conflict“. Rovnaký odmietnutý šifrový text sa proti tomu istému
   denníku znova nepošle: uloženie aj Retry najprv stiahnu denník servera
   a zápis zapečatia znova kľúčom, ktorý určí jadro (`reseal_target`); tak isto
-  obnova odložených zmien.
+  obnova odložených zmien. Zápis, ktorý server zadržal pre stratený denník
+  (`team_log_required`), nebol odmietnutý pre svoj šifrový text: Retry ho
+  pošle znova, keď denník niektoré zariadenie vráti (review 1 WP8, B1).
 
 ### Prednosť INV-5 a INV-7 (review e443cbc, R15-P4)
 

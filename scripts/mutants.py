@@ -1959,11 +1959,11 @@ MUTANTS = (
     ),
     Mutant(
         "WB4", "open", "web/static/js/app.js",
-        "    if ((await listSetAsideRecords()).changes.length) return 0;\n",
-        "    return 0;\n",
+        "    if (old.length) await idbKeysRequest('readwrite', store => { old.forEach(id => store.delete(id)); return null; });\n",
+        "",
         ("tests/test_r13_web_key_store.py",),
-        "Review C10 / D2: keys kept under the KEK a password change elsewhere replaced stay when no "
-        "set-aside restore asks for the old password (the old password opens them)",
+        "Review C10 / D2: keys kept under the KEK a password change elsewhere replaced stay when the user "
+        "declines the old password (the old password opens them)",
     ),
     Mutant(
         "WB5", "open", "web/static/js/app.js",
@@ -1980,6 +1980,76 @@ MUTANTS = (
         ("tests/test_r13_web_key_store_rules.py",),
         "Plan WP8 (R1, review C5b): a kept key's provenance is outside the AEAD's associated data, so an "
         "edited binding in IndexedDB opens under the honest log",
+    ),
+    Mutant(
+        "WB7", "revert", "web/static/js/app.js",
+        "    if (name !== 'refused_by_server' && name !== 'waits_for_team_log') {\n",
+        "    if (name !== 'refused_by_server') {\n",
+        ("tests/test_r13_web_refused_write_named.py",),
+        "Review 1 of WP8 (B1): a write the server held back for the team log it lost is remembered as a "
+        "refused ciphertext; once a device puts the same log back, Retry never sends it again",
+    ),
+    Mutant(
+        "WB8", "open", "web/static/js/app.js",
+        "            await journalWebKeyStore(rotationJournal, recoveredKek, newKek, _sodium));\n",
+        "            []);\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 1 of WP8 (B2), D2: an org recovery with a new password seals the kept keys under the new "
+        "KEK nowhere; they stay under the old password, or are lost with it",
+    ),
+    Mutant(
+        "WB8b", "open", "web/static/js/app.js",
+        "        await saveKekRotationJournal(journal, await journalWebKeyStore(journal, state.kek, newKek, _sodium));\n",
+        "        await saveKekRotationJournal(journal);\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 1 of WP8 (B2), D2: the anchor's publication with a new password seals the kept keys under "
+        "the new KEK nowhere",
+    ),
+    Mutant(
+        "WB8c", "open", "web/static/js/app.js",
+        "    await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n    return stored;",
+        "    await clearKekRotationJournal(journal.username);\n    return stored;",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 1 of WP8 (B2), D2: a password change the server took leaves the kept keys under the old "
+        "KEK too (the old password opens them)",
+    ),
+    Mutant(
+        "WB9", "open", "web/static/js/app.js",
+        "    const password = await askWebPassword(t('key_store.old_password'));\n",
+        "    const password = null;\n",
+        ("tests/test_r13_web_key_store.py",),
+        "Review 1 of WP8 (B3), C10: after a password change elsewhere the sign-in drops the kept keys "
+        "without asking for the old password; a key the server no longer serves is lost (x1)",
+    ),
+    Mutant(
+        "WB10", "open", "web/static/js/app.js",
+        "        } else if (!refused.has(id)) {\n            deks[id] = raw;\n",
+        "        } else if (true) {\n            deks[id] = raw;\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review 1 of WP8 (B4 C): a kept key the log refuses (or any key a log that is not the confirmed "
+        "one names, an unbound record opening with no log) goes into the pull's key ring",
+    ),
+    Mutant(
+        "WB11", "open", "web/static/js/app.js",
+        "        !team || !globalThis.SezamTeamLog.mayHoldKey(team, state.userId, id)));\n    state.supersededDeks ??= {};\n",
+        "        false));\n    state.supersededDeks ??= {};\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review 1 of WP8 (B4 G): a set-aside restore adopts a kept key the log refuses into the key ring",
+    ),
+    Mutant(
+        "WB12", "open", "web/static/js/app.js",
+        "        const binding = named && (source !== 'kek' || named.author === state.userId) ? named : null;\n",
+        "        const binding = named;\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review 1 of WP8 (B4 A), C5a: an own key (source kek) is bound to a folder.key record another "
+        "account signed, and then opens as the key that record names",
+    ),
+    Mutant(
+        "WB13", "open", "web/static/js/app.js",
+        "        if (opened[dekId]) {\n            twice.add(dekId);\n",
+        "        if (false) {\n            twice.add(dekId);\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review 1 of WP8 (B4 B): of two kept records that would both open, the first opens (not fail closed)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

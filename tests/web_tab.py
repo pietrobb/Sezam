@@ -362,6 +362,7 @@ async function runCommand(step) {
   // cancel_password: confirmed, then the password dialog cancelled.
   passwordAnswer = !step.confirm || step.cancel_password ? null
     : step.lock_in_dialog ? LOCK_IN_DIALOG : step.takeover_password ?? sessionPassword;
+  oldPasswordAnswer = step.old_password ?? null;
   let error;
   let timer;
   try {
@@ -379,6 +380,7 @@ async function runCommand(step) {
   failNext = null;
   confirmAnswer = false;
   passwordAnswer = null;
+  oldPasswordAnswer = null;
   const view = pageView();
   view.set_aside = await setAside();
   reply({
