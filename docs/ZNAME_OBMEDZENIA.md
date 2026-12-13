@@ -52,7 +52,15 @@ používateľ nespraví tento postup:
    (desktop: šifrovaná kópia trezoru vedľa trezoru, `--export-dirty PATH`
    vyberie miesto, `sezam restore PATH` ju otvorí; web: stiahnutý JSON; mobil:
    záloha v aplikácii). Web aj mobil ju vedia ručne vrátiť v Nastaveniach
-   (Import neodoslaných zmien).
+   (Import neodoslaných zmien). Desktopová kópia drží celý trezor zariadenia,
+   aj to, čo odoslalo a server stratil. `sezam restore PATH` je cesta von na
+   jeden krok (R13 d13-sae1): keď odpoveď full resyncu ukáže, že server išiel
+   späť (rovnaká brána ako pri pulle, aj keď pred full resyncom nebežal pull),
+   kópia nesie príznak rollbacku; obnovená sa synchronizuje od nuly a najprv
+   znova zaradí, čo zariadenie odoslalo a server stratil. Kópia uložená proti
+   serveru, ktorý späť nešiel, príznak nemá: čo iné zariadenie medzitým zmazalo
+   a GC servera zozbieral, sa po jej obnove znova neodošle
+   (`tests/test_r13_saved_copy_restores_in_one_step.py`).
 4. Admin znova zdieľa priečinky, ktorých zdieľanie server stratil
    (`sezam grant-access`), keď sa členovia znova pripojili. Full resync adminovho
    desktopu (`sezam pull --full-resync`, aj ten v `sezam server rejoin`) ich

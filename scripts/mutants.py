@@ -1446,6 +1446,24 @@ MUTANTS = (
         "    elif verb in (\"COMMIT\", \"END\"):\n        frames.clear()\n",
         ("tests/test_key_store_oracle_hook.py",),
         "Review 1 B1: no_device_loses_key_material leaves out every key opened in a transaction that committed",
+    ),
+    # R13 d13-sae1 (saved copy): the copy a full resync saves restores in one
+    # step when the server went back, and only then.
+    Mutant(
+        "SC1", "revert", "src/sezam/vault/sync_resync.py",
+        "            saved_copy.mark_from_before_rollback([exported, snapshot], went_back_to)\n",
+        "            pass\n",
+        ("tests/test_r13_saved_copy_restores_in_one_step.py",),
+        "R13 d13-sae1: a full resync without a pull first saves a copy without the rollback flag; restored, it "
+        "does not send again what it sent and the server lost (a second resync and restore were needed)",
+    ),
+    Mutant(
+        "SC2", "open", "src/sezam/vault/saved_copy.py",
+        "    if verdict not in ROLLBACK_SHOWN:\n        return resp, None\n",
+        "",
+        ("tests/test_r13_saved_copy_restores_in_one_step.py",),
+        "R13 d13-sae1 (verifier): every saved copy marked as from before a rollback; restored, lost_by_server "
+        "sends again what another device deleted and the server's GC collected (a silent undelete)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

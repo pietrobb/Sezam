@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import key_store, oplock, outbox, pending_states, sync_reask
+from . import key_store, oplock, outbox, pending_states, saved_copy, sync_reask
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
@@ -495,7 +495,7 @@ class ResyncMixin:
 
         from .snapshots import take_snapshot, unsent_copy_path
 
-        take_snapshot(self._db, "full-resync")
+        snapshot = take_snapshot(self._db, "full-resync")
         # Always: a restored server may have lost what this device did send.
         exported = Path(dirty_export_path) if dirty_export_path is not None else unsent_copy_path(self._db)
         self._db.backup(exported)
@@ -511,7 +511,11 @@ class ResyncMixin:
             self.authenticate()
 
         anchor = self._commit_anchor()
-        resp = self._fetch_pull_pages(0, full_resync=True, check=anchor)
+        # R13 d13-sae1: a copy from before a server that went back restores
+        # in one step (saved_copy); judged as a pull judges the reply.
+        resp, went_back_to = saved_copy.fetch_and_judge(self, anchor)
+        if went_back_to is not None:
+            saved_copy.mark_from_before_rollback([exported, snapshot], went_back_to)
 
         objects = resp.get("objects")
         max_seq = resp.get("max_commit_seq")
