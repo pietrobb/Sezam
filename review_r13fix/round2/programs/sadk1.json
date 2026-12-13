@@ -1,0 +1,417 @@
+{
+ "steps": [
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "replay"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_makes_up_a_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ],
+    [
+     "eve_writes",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "replay"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "open_web_tab",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "parent",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "entry",
+     "index",
+     1
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "entry",
+     "index",
+     3
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_swaps_a_member_key",
+   "args": {
+    "access": "read"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "replay"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "replayed",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "replay"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "replayed",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "entry",
+     "index",
+     1
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "edit_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "entry",
+     "index",
+     4
+    ]
+   ]
+  },
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "entry",
+     "index",
+     2
+    ],
+    [
+     "target",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,141 @@
+{
+ "all_steps": [
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": null
+   },
+   "draws": []
+  },
+  {
+   "rule": "open_web_tab",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "web_refresh",
+   "args": {
+    "failure": null
+   },
+   "draws": []
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "B",
+      "A"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     4
+    ],
+    [
+     "B op",
+     "index",
+     2
+    ],
+    [
+     "target",
+     "index",
+     0
+    ],
+    [
+     "A op",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_in_a_field",
+   "args": {
+    "how": 2,
+    "key": "HeldObject.is_deleted"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": true
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "B",
+      "A"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     1
+    ],
+    [
+     "B op",
+     "index",
+     3
+    ],
+    [
+     "A op",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "web_create_folder",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "parent",
+     "index",
+     0
+    ]
+   ]
+  }
+ ]
+}

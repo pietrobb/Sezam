@@ -1,0 +1,264 @@
+{
+ "steps": [
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_swaps_a_member_key",
+   "args": {
+    "access": "read"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_swaps_a_member_key",
+   "args": {
+    "access": "write"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "settle",
+   "args": {},
+   "draws": [
+    [
+     "keep (n-th conflict)",
+     "value",
+     [
+      "server",
+      "local",
+      "server",
+      "server",
+      "server",
+      "local",
+      "local",
+      "local"
+     ]
+    ]
+   ]
+  }
+ ]
+}

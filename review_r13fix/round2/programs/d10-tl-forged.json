@@ -1,0 +1,257 @@
+{
+ "all_steps": [
+  {
+   "rule": "invite_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": false,
+    "unsent": false
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "open_second_process",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "appoint_admin",
+   "args": {},
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "parent",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "replay"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "restore_from_trash",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "second_process_write",
+   "args": {
+    "op": "add folder"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "parent",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": "stolen admin key, second admin on the way"
+   },
+   "draws": [
+    [
+     "forger",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "A",
+      "B"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     0
+    ],
+    [
+     "A op",
+     "index",
+     0
+    ],
+    [
+     "B op",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_makes_up_a_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_withholds",
+   "args": {
+    "kind": "dek"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": false,
+    "unsent": false
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  }
+ ]
+}

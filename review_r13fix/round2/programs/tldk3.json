@@ -1,0 +1,208 @@
+{
+ "steps": [
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "entry",
+     "index",
+     0
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": true,
+    "unsent": true
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "setup_org_recovery",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_about_users",
+   "args": {
+    "lie": "revoked_active"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "open_second_process",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": true
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "B",
+      "A"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     4
+    ],
+    [
+     "B op",
+     "index",
+     2
+    ],
+    [
+     "target",
+     "index",
+     0
+    ],
+    [
+     "A op",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "org_recovery",
+   "args": {
+    "failure": null
+   },
+   "draws": []
+  },
+  {
+   "rule": "invite_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_in_a_field",
+   "args": {
+    "how": 0,
+    "key": "OrgRecoveryBlobResponse.wrapped_kek"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "append",
+    "race": "stolen admin key, second admin on the way"
+   },
+   "draws": [
+    [
+     "forger",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "appoint_admin",
+   "args": {},
+   "draws": [
+    [
+     "member",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "open_web_tab",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "web_create_folder",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "parent",
+     "index",
+     2
+    ]
+   ]
+  }
+ ]
+}

@@ -1,0 +1,336 @@
+{
+ "all_steps": [
+  {
+   "rule": "gc_tombstones",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "open_second_process",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "member_write",
+   "args": {
+    "op": "edit"
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "A",
+      "B"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     0
+    ],
+    [
+     "A op",
+     "index",
+     1
+    ],
+    [
+     "B op",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "second_process_write",
+   "args": {
+    "op": "edit"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "C",
+      "A"
+     ]
+    ]
+   ]
+  },
+  {
+   "rule": "delete_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ],
+    [
+     "entry",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_into_full_resync",
+   "args": {
+    "old_wraps": false,
+    "trigger": "check_token"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "user_forgets_the_pin",
+   "args": {
+    "lie": "truncate"
+   },
+   "draws": [
+    [
+     "target",
+     "value",
+     3
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "access_up"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "delete_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_server_and_a_device_reseeds",
+   "args": {},
+   "draws": [
+    [
+     "reseeder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_makes_up_a_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_into_full_resync",
+   "args": {
+    "old_wraps": false,
+    "trigger": "gone"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "edit_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_swaps_a_member_key",
+   "args": {
+    "access": "write"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_about_the_log",
+   "args": {
+    "kind": "take the admin's key",
+    "lie": "old head"
+   },
+   "draws": [
+    [
+     "target",
+     "value",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "setup_org_recovery",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  }
+ ]
+}

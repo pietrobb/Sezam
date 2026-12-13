@@ -1,0 +1,273 @@
+{
+ "all_steps": [
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": null
+   },
+   "draws": []
+  },
+  {
+   "rule": "server_backup",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "replay"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "replayed",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "open_web_tab",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "member_forges_a_log_record",
+   "args": {},
+   "draws": [
+    [
+     "forger",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_withholds",
+   "args": {
+    "kind": "node"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "gc_tombstones",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "member_forges_a_log_record",
+   "args": {},
+   "draws": [
+    [
+     "forger",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_backup",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "restore_from_trash",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "revoke",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "gc_tombstones",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "server_restore",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "gc_tombstones",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "restore_from_trash",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": "sign as the admin"
+   },
+   "draws": [
+    [
+     "forger",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "parent",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "delete_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ]
+   ]
+  }
+ ]
+}

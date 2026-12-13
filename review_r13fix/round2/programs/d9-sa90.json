@@ -1,0 +1,357 @@
+{
+ "all_steps": [
+  {
+   "rule": "open_second_process",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "A",
+      "B"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     4
+    ],
+    [
+     "A op",
+     "index",
+     0
+    ],
+    [
+     "B op",
+     "index",
+     2
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "ai_off",
+   "args": {
+    "down": true,
+    "held": true
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_in_a_field",
+   "args": {
+    "how": 2,
+    "key": "PushObjectResult.id"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_in_a_field",
+   "args": {
+    "how": 0,
+    "key": "PushObjectResult.server_payload_hash"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "settle",
+   "args": {},
+   "draws": [
+    [
+     "keep (n-th conflict)",
+     "value",
+     [
+      "server",
+      "local",
+      "server",
+      "local",
+      "server",
+      "local",
+      "local",
+      "server"
+     ]
+    ]
+   ]
+  },
+  {
+   "rule": "ai_off",
+   "args": {
+    "down": false,
+    "held": true
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "full_resync",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "restore_from_trash",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "grant",
+   "args": {
+    "access": "write"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "full_resync",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ],
+    [
+     "parent",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "user_forgets_the_pin",
+   "args": {
+    "lie": "drop a record"
+   },
+   "draws": [
+    [
+     "target",
+     "value",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "revoke",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_off",
+   "args": {
+    "down": true,
+    "held": false
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "appoint_admin",
+   "args": {},
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "parent",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "pull",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": "stolen admin key, second admin on the way"
+   },
+   "draws": [
+    [
+     "forger",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "open_web_tab",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "user_forgets_the_pin",
+   "args": {
+    "lie": "truncate"
+   },
+   "draws": []
+  }
+ ]
+}

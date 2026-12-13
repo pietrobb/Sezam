@@ -1,0 +1,147 @@
+{
+ "all_steps": [
+  {
+   "rule": "second_admin_revokes",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "admin",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": null
+   },
+   "draws": []
+  },
+  {
+   "rule": "server_lies_about_users",
+   "args": {
+    "lie": "revoked_active"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "parent",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "parent",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "member_sync",
+   "args": {},
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "delete_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "parent",
+     "index",
+     3
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "before"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_server_and_a_device_reseeds",
+   "args": {},
+   "draws": [
+    [
+     "reseeder",
+     "index",
+     0
+    ]
+   ]
+  }
+ ]
+}

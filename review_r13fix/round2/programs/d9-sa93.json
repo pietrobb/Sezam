@@ -1,0 +1,164 @@
+{
+ "all_steps": [
+  {
+   "rule": "open_second_process",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "A",
+      "B"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     0
+    ],
+    [
+     "A op",
+     "index",
+     0
+    ],
+    [
+     "B op",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "restore_from_trash",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "trash item",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_server_and_a_device_reseeds",
+   "args": {},
+   "draws": [
+    [
+     "reseeder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": false,
+    "unsent": false
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "operator_loses_the_log",
+   "args": {
+    "path": "restore",
+    "race": "own genesis"
+   },
+   "draws": [
+    [
+     "forger",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rename_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_folder",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "parent",
+     "index",
+     2
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_about_users",
+   "args": {
+    "lie": "revoked_active"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "rotate_identity",
+   "args": {
+    "failure": "after"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  }
+ ]
+}
