@@ -21709,5 +21709,216 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-tldk3-web-write-refused-for-the-lost-log-stays-queued": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 random deep run (tldk3), reported as 'W: ... holds (True, F11, ROOT), which no device ever wrote' (the settle of the teardown). The first failure was the step: with the server's team log lost, the page's create of folder F11 under ROOT was refused as one atomic batch (409 atomic_batch_conflict, the folder's new key refused with code team_log_required); the page kept the folder and its key queued and its retry in the settle landed them, signed by the admin. Not a product fault (plan WP0, probe test_tldk3_safety). The state machine now knows that refusal (WEB_LOG_REQUIRED, _web_refused_while_the_log_is_lost: the page must keep what it posted queued) and records a refused write the page keeps queued as W's (_web_note_queued_write); the harness reports the step's failure before the teardown's (property_seeds.keep_step_failure)",
+  "steps": [
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "setup_org_recovery",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_about_users",
+    "args": {
+     "lie": "revoked_active"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "B",
+       "A"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      4
+     ],
+     [
+      "B op",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ],
+     [
+      "A op",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "org_recovery",
+    "args": {
+     "failure": null
+    },
+    "draws": []
+   },
+   {
+    "rule": "invite_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "OrgRecoveryBlobResponse.wrapped_kek"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "stolen admin key, second admin on the way"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "appoint_admin",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "web_create_folder",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "parent",
+      "index",
+      2
+     ]
+    ]
+   }
+  ]
  }
 }

@@ -2399,11 +2399,47 @@ class SyncMachine(RuleBasedStateMachine):
                 sent = [i for i in sent if self._web_write_waits_for_a_rekey({"id": i})]
             assert not sent, (
                 f"W: {label} sent objects into a folder that waits for a re-key\n" + self._trace())
+        elif error in self.WEB_LOG_REQUIRED and self._web_refused_while_the_log_is_lost(result):
+            # Plan WP0 (d), R13 deep tldk3: the server lost its team log and
+            # refuses an admin object of an account that founded no log there
+            # (409 team_log_required, server/app/routers/sync.py), so the page's
+            # atomic batch is refused whole. A device holding the log puts it
+            # back (INV-7); the page keeps what it posted queued, and the
+            # settle proves its retry lands it.
+            coverage_event("the server refuses a web write while it lost the team log")
+            refused = {i for call in self._web_refusals(result) for i in call.get("objects") or []}
+            dropped = sorted(refused - set(self.web_view["dirty"]))
+            assert not dropped, (
+                f"W: {label}: the page dropped {dropped}, which the server refused for the team log it lost\n"
+                + self._trace())
         elif error and not any(ok in error for ok in self.WEB_ERRORS):
+            self.web_refused_result = result  # _web_write: what the page kept queued is still W's write
             raise AssertionError(f"W: {label} failed: {error}\n" + self._trace())
         if not (self.web_view["token"] and self.web_view["unlocked"]):
             self.web_ended = True
         return result
+
+    # Plan WP0 (d): the page's text for 409 team_log_required, of the whole
+    # request (t('team.log_required'), its i18n key here) or of each object of
+    # an atomic batch (the reply's message).
+    WEB_LOG_REQUIRED = ("team.log_required", "Atomic batch conflict")
+
+    @staticmethod
+    def _web_refusals(result: dict) -> list[dict]:
+        return [c for c in result["calls"] if c["method"] == "POST" and c.get("path") == "/api/sync"
+                and c.get("status") not in (200, 304)]
+
+    def _web_refused_while_the_log_is_lost(self, result: dict) -> bool:
+        """Every push of the step the server refused, it refused with
+        team_log_required (the whole request, or each object of an atomic
+        batch: tests/web_browser.py records the reply's codes), while the
+        server holds no team log."""
+        refusals = self._web_refusals(result)
+        return bool(refusals) and hasattr(self, "_server_log") and not self._server_log() and all(
+            call.get("code") == "team_log_required" or (
+                call.get("code") == "atomic_batch_conflict" and call.get("refused")
+                and all(r.get("code") == "team_log_required" for r in call["refused"]))
+            for call in refusals)
 
     def _web_restored_writes_wait_for_a_rekey(self, error: str) -> bool:
         """Each change the restore put back and the page then held back (named
@@ -2492,11 +2528,19 @@ class SyncMachine(RuleBasedStateMachine):
             self._web_reload()
         before = self._web_snap(self.web_view)
         fail = {"method": "POST", "path": "/api/sync", "mode": failure} if failure else None
-        result = self._web_do(action, label, **step, **({"fail": fail} if fail else {}))
+        self.web_refused_result = None
+        try:
+            result = self._web_do(action, label, **step, **({"fail": fail} if fail else {}))
+        except AssertionError:
+            refused, self.web_refused_result = self.web_refused_result, None
+            if refused is not None:
+                # Plan WP0 (c), tldk3: the page kept the write it posted queued
+                # and its retry may land it; it is W's write before the step's
+                # failure goes on (else the settle calls it a phantom).
+                self._web_note_queued_write(obj, state, before, refused)
+            raise
         posted = [i for call in result["calls"] for i in call.get("objects") or []]
-        if obj is None:  # a new object: the one the page sent (a new folder's key goes first, RC1 #530)
-            known = set(before) | {i for call in result["calls"] for i in call.get("keys") or []}
-            obj = next((i for i in posted if i not in known and i not in self.events_objs()), None)
+        obj = self._web_written(obj, before, result)
         if obj is not None and obj in posted and before.get(obj) != state:
             self._event(WEB, obj, state, "write")
             reply = (result.get("failure") or {}).get("reply") or {}
@@ -2505,6 +2549,24 @@ class SyncMachine(RuleBasedStateMachine):
                 self._sent(WEB, obj)
                 self.server_known[obj] = self._closure(obj, state, sent_only=True)
         self._web_pulled(result, skip=obj)
+
+    def _web_written(self, obj: str | None, before: dict, result: dict) -> str | None:
+        """``obj``, or for a new object the one the page sent (a new folder's
+        key goes first, RC1 #530)."""
+        if obj is not None:
+            return obj
+        posted = [i for call in result["calls"] for i in call.get("objects") or []]
+        known = set(before) | {i for call in result["calls"] for i in call.get("keys") or []}
+        return next((i for i in posted if i not in known and i not in self.events_objs()), None)
+
+    def _web_note_queued_write(self, obj: str | None, state: tuple, before: dict, result: dict) -> None:
+        """A write the server refused that the page posted in this step and
+        still holds queued is W's (made with what W knew before)."""
+        obj = self._web_written(obj, before, result)
+        posted = {i for call in result["calls"] for i in call.get("objects") or []}
+        if obj is not None and obj in posted and obj in result["view"]["dirty"] and before.get(obj) != state:
+            coverage_event("a refused web write the page keeps queued is W's")
+            self._event(WEB, obj, state, "write")
 
     def events_objs(self) -> set[str]:
         return {event.obj for event in self.events.values()}

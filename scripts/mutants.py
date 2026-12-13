@@ -1311,6 +1311,18 @@ MUTANTS = (
         "                \"(if it keeps failing, see 'sezam status')\"\n",
         ("tests/test_settle_takes_the_named_way_out.py",),
         "INV-7 oracle: the refused re-key batch names no way out; the settle must not drop it on its own",
+    ),
+    # Plan WP0 (c), R13 deep tldk3: a refused web write the page keeps queued
+    # is the writer's; one the user never made is not.
+    Mutant(
+        "OW1", "open", "web/static/js/app.js",
+        "        try {\n            await saveModalObject(mode, entryId, name, parentRef);\n",
+        "        try {\n            if (mode === 'folder' && !entryId) await saveModalObject(mode, entryId, `${name}'`, parentRef)"
+        ".catch(() => {});\n            await saveModalObject(mode, entryId, name, parentRef);\n",
+        ("tests/test_web_phantom_refused.py::test_the_refused_write_the_page_keeps_queued_is_the_users_own",
+         "tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
+         "[TeamLogMachine-r13-tldk3-web-write-refused-for-the-lost-log-stays-queued]"),
+        "INV-7 oracle: the page queues a folder the user never made beside the one refused for the lost log",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

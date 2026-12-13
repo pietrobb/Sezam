@@ -194,6 +194,16 @@ const context = {
       throw new Error(`fetch ${url} failed: ${err.cause ? err.cause.message || err.cause.code : err.message}`);
     }
     call.status = resp.status;
+    if (call.method === 'POST' && call.path === '/api/sync' && !resp.ok) {
+      // What the server refused and why (the codes of server/app/errors.py):
+      // the state machine tells a refusal it knows from one it does not.
+      try {
+        const body = await resp.clone().json();
+        call.code = typeof body.code === 'string' ? body.code : null;
+        const conflicts = body.detail && Array.isArray(body.detail.conflicts) ? body.detail.conflicts : [];
+        call.refused = conflicts.map(c => ({ id: c.id, error: c.error ?? null, code: c.code ?? null }));
+      } catch (_) { /* not JSON */ }
+    }
     calls.push(call);
     return resp;
   },
