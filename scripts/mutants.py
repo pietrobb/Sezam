@@ -1302,6 +1302,15 @@ MUTANTS = (
         "        from ..models import new_ulid\n\n",
         ("tests/test_r13_push_answer_is_no_rollback.py",),
         "INV-8: a device that saw the server go back founds the team log there and invites (the state machine lets it refuse)",
+    ),
+    # Plan WP0 (b), R13 deep d9-sa92: the settle takes the way out a refused
+    # re-key batch names, and only that one.
+    Mutant(
+        "AB1", "open", "src/sezam/vault/sync_rekey.py",
+        "                \"(if it keeps failing: 'sezam abandon-rekey')\"\n",
+        "                \"(if it keeps failing, see 'sezam status')\"\n",
+        ("tests/test_settle_takes_the_named_way_out.py",),
+        "INV-7 oracle: the refused re-key batch names no way out; the settle must not drop it on its own",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

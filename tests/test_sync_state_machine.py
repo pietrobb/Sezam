@@ -996,6 +996,29 @@ class SyncMachine(RuleBasedStateMachine):
                     self.log.append(f"{device}: push wants a full resync: {exc}")
                     self.resync_due.add(device)
                     return
+                refused = getattr(self, "rekey_refused_in_settle", None)
+                if refused is not None and "sezam abandon-rekey" in str(exc):
+                    # Plan WP0 (b), R13 deep d9-sa92: the settle is the user who
+                    # follows the way out a refusal names, as for the full
+                    # resync's blocker (_full_resync). The batch "stays pending
+                    # for the next sync": the first refusal waits for the next
+                    # round; refused again, the user drops the re-key ('sezam
+                    # abandon-rekey') and pushes. The settle still fails unless
+                    # every view agrees with nothing pending and nothing lost.
+                    if device not in refused:
+                        refused.add(device)
+                        self.log.append(f"{device}: push refused the re-key, it stays pending: {exc}")
+                        return self._note_pushed(device, before)
+                    coverage_event("the settle drops a re-key its push keeps refusing")
+                    self.log.append(f"{device}: push refused the re-key again: {exc}")
+                    # What the abandon drops the log must still give (checked
+                    # once the settle converged: _check_the_abandon_dropped_no_access).
+                    self.abandoned_access += [change for kind, change in rekey_batch(dev.vault.db).get(
+                        "team_changes") or [] if kind == "access.set" and change.get("level") in ("read", "write")]
+                    self.log.append(f"{device}: abandon re-key -> {abandon_pending_rekey(dev.client)}")
+                    refused.discard(device)
+                    self._observe(device)
+                    return self._push(device)
                 if self._recovery_lost_by_restore(device, exc):
                     # The documented way out (pending_states): another admin's
                     # 'sezam allow-key-reset', then the push goes through.
@@ -2163,11 +2186,19 @@ class SyncMachine(RuleBasedStateMachine):
         try:
             for step in ("push", "pull"):
                 try:
-                    self._call(device, step)
+                    result = self._call(device, step)
                     outcomes.append(f"{step} ok")
+                    if isinstance(result, dict) and result.get("rollback_warning"):
+                        # Plan WP0 (a): as after _push and _pull, a server seen
+                        # going back is the full resync's to settle.
+                        outcomes.append(f"{step} saw the server go back")
+                        self.resync_due.add(device)
                 except Exception as exc:
                     if self._lie_refused(exc):
                         outcomes.append(f"{step} refused: {exc}")
+                        # Plan WP0 (a): a refusal that names the full resync on a
+                        # device holding the rollback flag notes it as due.
+                        self._waits_for_full_resync(device, exc)
                         continue
                     self.log.append(f"server: lies in {key} to {device}: {step} crashed: {exc!r}")
                     raise AssertionError(f"{device}: a lie in {key} crashed its {step}: {exc!r}\n"
@@ -3835,6 +3866,10 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _settle(self, choose) -> None:
         self.log.append("-- settle --")
+        # The devices whose push refused their pending re-key in this settle,
+        # and the access its abandon dropped (_push).
+        self.rekey_refused_in_settle: set[str] | None = set()
+        self.abandoned_access: list[dict] = []
         for _ in range(SETTLE_ROUNDS):
             for user_id in self._member_desktops():
                 self._member_sync(user_id)
@@ -3893,11 +3928,30 @@ class SyncMachine(RuleBasedStateMachine):
                 f"sync did not settle in {SETTLE_ROUNDS} rounds: {details}\n"
                 + _diff_views(views) + "\n" + self._trace()
             )
+        self.rekey_refused_in_settle = None
+        self._check_the_abandon_dropped_no_access()
         self._check_members()
         self._check_member_desktops()
         self._check_nothing_lost()
         self._check_devices_unlock()
         self._check_org_recovery_told()
+
+    def _check_the_abandon_dropped_no_access(self) -> None:
+        """Plan WP0 (b): a re-key batch the settle dropped ('sezam abandon-rekey',
+        _push) may carry a grant (R13 deep d9-sa92: an access.set waiting with
+        its envelope). The log still gives the member that folder at that
+        level, unless it no longer names the member as active or the folder.
+        Dropped silently, a grant of a folder the member never had fails
+        _check_members; a level that the dropped one changed fails here."""
+        dropped, self.abandoned_access = self.abandoned_access, []
+        state = teamlog.replay(self._server_log()) if dropped and self._server_log() else None
+        for change in dropped:
+            member = state.members.get(change["user_id"]) if state is not None else None
+            if member is not None and member.active and change["folder"] in state.folders:
+                held = state.access.get(change["folder"], {}).get(change["user_id"])
+                assert held == change["level"], (
+                    f"the 'sezam abandon-rekey' the settle took dropped {change['user_id']}'s "
+                    f"{change['level']} access to {change['folder']} (the log gives {held!r})\n" + self._trace())
 
     def _check_members(self) -> None:
         """A revoked member holds no key to anything live; an active one opens
