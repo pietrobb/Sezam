@@ -1,0 +1,328 @@
+{
+ "all_steps": [
+  {
+   "rule": "full_resync",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "revoke",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_backup",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "connect_another_device",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "gc_tombstones",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "resolve_conflicts",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": false,
+    "unsent": true
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "move_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "entry",
+     "index",
+     0
+    ],
+    [
+     "target",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "member_write",
+   "args": {
+    "op": "add folder"
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_restore",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "server_restore",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "create_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": true,
+    "unsent": true
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "edit_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "entry",
+     "index",
+     4
+    ]
+   ]
+  },
+  {
+   "rule": "member_write",
+   "args": {
+    "op": "edit"
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "entry",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies",
+   "args": {
+    "lie": "weak_kdf"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "resolve_conflicts",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "concurrent_change",
+   "args": {
+    "push_first": false
+   },
+   "draws": [
+    [
+     "devices",
+     "value",
+     [
+      "A",
+      "B"
+     ]
+    ],
+    [
+     "object",
+     "index",
+     0
+    ],
+    [
+     "A op",
+     "index",
+     1
+    ],
+    [
+     "B op",
+     "index",
+     3
+    ]
+   ]
+  },
+  {
+   "rule": "edit_entry",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "resolve_conflicts",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_restore",
+   "args": {},
+   "draws": []
+  },
+  {
+   "rule": "gc_tombstones",
+   "args": {},
+   "draws": []
+  }
+ ]
+}

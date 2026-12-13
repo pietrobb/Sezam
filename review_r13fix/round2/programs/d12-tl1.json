@@ -1,0 +1,77 @@
+{
+ "all_steps": [
+  {
+   "rule": "ai_on",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "server_lies_in_a_field",
+   "args": {
+    "how": 0,
+    "key": "PushObjectResult.commit_seq"
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ]
+   ]
+  },
+  {
+   "rule": "push",
+   "args": {
+    "failure": null
+   },
+   "draws": [
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "yield_the_admin_role_and_take_it_back",
+   "args": {
+    "chain": false,
+    "unsent": false
+   },
+   "draws": [
+    [
+     "member",
+     "index",
+     0
+    ],
+    [
+     "device",
+     "index",
+     0
+    ]
+   ]
+  },
+  {
+   "rule": "server_makes_up_a_member",
+   "args": {},
+   "draws": [
+    [
+     "device",
+     "index",
+     1
+    ],
+    [
+     "folder",
+     "index",
+     0
+    ]
+   ]
+  }
+ ]
+}
