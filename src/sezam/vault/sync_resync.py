@@ -99,7 +99,17 @@ class ResyncMixin:
             row["object_id"]: (row["version"], row["payload_hash"])
             for row in self._db.fetchall("SELECT object_id, version, payload_hash FROM object_sent_version")
         }
-        held = {row["id"] for row in self._db.fetchall("SELECT id FROM deks")}
+        # Plan WP3: what this device opens now (key_store included), not the
+        # mirror's rows a full resync prunes.
+        from .reseal_plan import held_now
+
+        wanted = set()
+        for obj in objects:
+            key = _sealing_dek_id(obj) if obj["id"] in refused else None
+            if key in team.dek_index:
+                wanted |= {key, teamlog.current_key(team, team.dek_index[key][0])} - {None}
+        held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {
+            row["id"] for row in self._db.fetchall("SELECT id FROM deks")}
         taken = set()
         for obj in objects:
             if (

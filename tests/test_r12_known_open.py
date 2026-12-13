@@ -18,9 +18,12 @@ on d70aba5):
       log): property_programs.json
       SecondAdminMachine-r13-r12sa-remade-grant-waits-in-the-queue.
   tl  m6's sync raised 'Atomic re-key batch conflict' (TeamLogMachine);
-      fixed in R13 (test_r13_tl_reseal_new_version.py). It now fails later:
-      the admin's page cannot open folders below a folder deleted elsewhere,
-      whose server copies are deleted under a key the hand-over retired.
+      fixed in R13 (test_r13_tl_reseal_new_version.py). It then failed
+      later (the admin's page could not open folders below a folder deleted
+      elsewhere, whose server copies were deleted under a key the hand-over
+      retired); fixed by plan WP3 (an unsent delete goes out on the folder's
+      current key): property_programs.json
+      TeamLogMachine-r12-run48687804982-tl.
 
 Manual stateful-deep run 48905873841 on cac9fbf (R13's final check; each
 fails the same way on 06c2adf, review 13, so R13 did not cause them):

@@ -23396,5 +23396,596 @@
     ]
    }
   ]
+ },
+ "SecondAdminMachine-r13-d12-sa1-restore-before-handover-rekeys-owner-reseals": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R13 random deep run d12-sa1 (x1-like, plan WP3): 'sync did not settle in 6 rounds', A showing a folder and three entries of a team folder that B and C never showed (lone_admin_without_recovery in the message is advisory and stands from the first step). The server went back to a backup taken before the admin role was handed to a member and back (two re-keys of every team folder); the devices put the team log back, so the log names the re-keys while the server's copies are sealed with the first key. The owner's reseal took its candidates from the mirror and asked the re-key's archive for proof, both pruned by the full resync: nothing was sealed again. Now the candidates are the items whose header key the confirmed log names an earlier generation of their folder, and the target is the core's reseal_targets answer with the log (vault/reseal_plan.py; tests/test_reseal_after_archive_pruned.py).",
+  "steps": [
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "resolve_conflicts",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      4
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "edit"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "weak_kdf"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "resolve_conflicts",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": false
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "A",
+       "B"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      0
+     ],
+     [
+      "A op",
+      "index",
+      1
+     ],
+     [
+      "B op",
+      "index",
+      3
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "resolve_conflicts",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ]
+ },
+ "SecondAdminMachine-r13-d12-sa1-min-backup-handover-restore": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "The three steps of d12-sa1 that matter (reduced by hand, sibling lone-admin xe.json): a server backup, the admin role handed to a member and back (each side re-keys every team folder), the server restored from the backup. After the settle every device shows the team folder's items again, sealed with the key the log names current (vault/reseal_plan.py; tests/test_reseal_after_archive_pruned.py).",
+  "steps": [
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   }
+  ]
+ },
+ "TeamLogMachine-r12-run48687804982-tl": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R12 known open (manual stateful-deep 48687804982), fixed in R13 by plan WP3: after the hand-over re-key, m6's unsent deletes of folders below a folder deleted elsewhere went out sealed with the key the log had retired, and the admin's page could not open them. An unsent delete is now sealed again on the folder's current key before it goes out (vault/reseal_plan.py may_reseal; tests/test_reseal_ownership_rules.py).",
+  "steps": [
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": true,
+     "trigger": "check_token"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_create_folder",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "VerifyResponse.username"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_to_the_web_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "TeamLogRecord.body"
+    },
+    "draws": []
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ],
+     [
+      "eve_writes",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_to_the_web_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "AuditEntry.action"
+    },
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "web_create_folder",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": false
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "A",
+       "B"
+      ]
+     ]
+    ]
+   },
+   {
+    "rule": "web_create_folder",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   }
+  ]
  }
 }

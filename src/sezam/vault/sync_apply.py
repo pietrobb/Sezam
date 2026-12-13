@@ -15,6 +15,7 @@ from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import key_store, outbox, pending_states, sync_core
+from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
 from .key_rotation import (
     open_old_kek,
@@ -98,9 +99,14 @@ class ApplyMixin:
                     pending_states.rekey_batch(self._db).get("object_ids") or []
                 ):
                     outbox.drop_write(self._db, obj_id)
-                if decision == "conflict":
+                # R13 d12-sa1 (plan WP3): another device of the folder's owner
+                # sealed the same server copy again first; this device's own
+                # seal of it gives way and the copy is applied below.
+                gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)
+                if decision == "conflict" and not gives_way:
                     self._record_pull_conflict(obj, payload, local_row["version"])
-                return
+                if not gives_way:
+                    return
 
         if object_type == "node":
             self._apply_node(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
@@ -576,9 +582,10 @@ class ApplyMixin:
                 "SELECT 1 FROM nodes WHERE dek_id = ? AND is_deleted = 0", (held["dek_id"],)
             ):
                 pending_states.note_withdrawn_holder(self._db, held["dek_id"], held["user_id"])
-            if self.hold_own_envelope(obj_id):
-                outbox.sent(self._db, outbox.WITHDRAWAL, obj_id)
-                return
+            # This account's own envelope goes even while own items here are
+            # sealed with its key: key_store keeps the key (R1, kept just
+            # below), which is what hold_own_envelope (R17 #501, R18 #518,
+            # p503_sa3) did; plan WP3 review 1 B2 removed that duplicate.
             mine = self._db.fetchone(
                 "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (obj_id, self._user_id))
             if mine is not None and self._dek_mgr is not None:

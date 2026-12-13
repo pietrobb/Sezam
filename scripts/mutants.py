@@ -168,16 +168,9 @@ MUTANTS = (
         ("tests/test_r17_n1_voucher_binds_signed_fields.py",),
         "R17-N1: against_held compares the held copy's whole signed message, not its payload",
     ),
-    Mutant(
-        "R15", "revert", "src/sezam/vault/sync_apply.py",
-        "            if self.hold_own_envelope(obj_id):\n",
-        "            if False:\n",
-        ("tests/test_review10_stateful_seeds.py::"
-         "test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it",
-         "tests/test_sync_state_machine.py::"
-         "test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key"),
-        "R17 #501: a pulled withdrawal keeps the account's key while its own unsent items need it",
-    ),
+    # R15 (R17 #501, hold_own_envelope) removed with its mechanism in plan
+    # WP3 review 1 B2: key_store keeps the withdrawn key (R1, sync_apply
+    # keep_opened at receipt), so the hold no longer changed any outcome.
     Mutant(
         "R16", "revert", "src/sezam/vault/sync_client.py",
         "            if (log_keys is not None or self._server_lost_own_rotation(server_keypair, vault.keypair)\n",
@@ -1519,6 +1512,104 @@ MUTANTS = (
         ("tests/test_r13_stale_reseeder_keeps_removals.py",),
         "R13 reseed-authority (review 1, B1; INV-6 R16-M3/R17-L): 'sezam pull --full-resync' puts the team "
         "log back without the vault's sync lock, racing another process's push",
+    ),
+    # R13 d12-sa1 (plan WP3): reseal and successor from the log, candidates from headers.
+    Mutant(
+        "RL1", "revert", "src/sezam/vault/sync_rekey.py",
+        "            if row[\"mine\"] or cand.logged(found[0]):\n",
+        "            if row[\"mine\"]:\n",
+        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+        "R13 d12-sa1: another writer's item counts as replaced only by the re-key's archive (dek_archive), "
+        "which a full resync prunes",
+    ),
+    Mutant(
+        "RL2", "revert", "src/sezam/vault/reseal_plan.py",
+        "        named = self.logged(bytes_to_ulid(dek_id), tomb)\n",
+        "        named = None\n",
+        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+        "R13 d12-sa1: the reseal's candidates come from the mirror again (deks rows bound to no folder)",
+    ),
+    Mutant(
+        "RL3", "open", "src/sezam/vault/reseal_plan.py",
+        "    if not owner:\n        return False\n",
+        "",
+        ("tests/test_reseal_ownership_rules.py",),
+        "Review C13: another writer's item is sealed into another account's folder",
+    ),
+    Mutant(
+        "RL4", "open", "src/sezam/vault/reseal_plan.py",
+        "    return trashed or not folder_deleted\n",
+        "    return True\n",
+        ("tests/test_reseal_ownership_rules.py",),
+        "R15 #441 / review C13: another writer's item below a folder deleted elsewhere is sealed again as live",
+    ),
+    Mutant(
+        "RL5", "open", "src/sezam/vault/reseal_plan.py",
+        "        return current_held and mine and unsent\n",
+        "        return current_held and (mine or owner)\n",
+        ("tests/test_reseal_ownership_rules.py",),
+        "A delete the server holds is written again (it raced a revival of its folder: TeamLogMachine@66)",
+    ),
+    Mutant(
+        "RL9", "revert", "src/sezam/vault/reseal_plan.py",
+        "        return current_held and mine and unsent\n",
+        "        return False\n",
+        ("tests/test_reseal_ownership_rules.py",),
+        "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
+    ),
+    Mutant(
+        "RL10", "branch", "src/sezam/vault/sync_rekey.py",
+        "            if tomb and not tombstone_opens(self._dek_mgr, row, found[0]):\n"
+        "                return None  # a tombstone it cannot open stays on its key (R18-H3)\n",
+        "",
+        ("tests/test_reseal_ownership_rules.py",),
+        "A tombstone this device cannot open fails the whole reseal, and with it every pull and push",
+    ),
+    Mutant(
+        "RL6", "branch", "src/sezam/vault/sync_rekey.py",
+        "                if tomb:\n                    return None  # R18-H3: it stays on its key; nothing waits for it\n",
+        "",
+        ("tests/test_reseal_ownership_rules.py",),
+        "R18-H3: a tombstone whose folder's current key is not held here waits (and holds the push back)",
+    ),
+    Mutant(
+        "RL7", "open", "src/sezam/vault/reseal_plan.py",
+        "set() if tomb else self.batch_old",
+        "self.batch_old",
+        ("tests/test_rekey_tombstone_over_refused_copy_sm18.py",),
+        "A tombstone is sealed again on the word of this device's unsent re-key batch, which left it out",
+    ),
+    Mutant(
+        "RL8", "revert", "src/sezam/vault/sync_resync.py",
+        "        held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {\n",
+        "        held = {row[\"id\"] for row in self._db.fetchall(\"SELECT id FROM deks\")} if True else {\n",
+        ("tests/test_reseal_after_archive_pruned.py",),
+        "R13 d12-sa1: a full resync's 'held' comes from the mirror it prunes, not from what the device opens",
+    ),
+    Mutant(
+        "GW1", "revert", "src/sezam/vault/sync_apply.py",
+        "gives_way = decision == \"conflict\" and server_holds_this_reseal(self, obj, payload)\n",
+        "gives_way = False\n",
+        ("tests/test_reseal_after_archive_pruned.py", "tests/test_reseal_ownership_rules.py"),
+        "R13 d12-sa1: a second owner desktop's seal of the same server copy stays a conflict to settle by hand",
+    ),
+    Mutant(
+        "GW2", "open", "src/sezam/vault/reseal_plan.py",
+        "            if decrypt(held, dek, raw_id, row[\"version\"], expected_blob_kind=blob_kind) != decrypt(\n"
+        "                    pulled, dek, raw_id, obj.get(\"version\", 1), expected_blob_kind=blob_kind):\n"
+        "                return False\n",
+        "",
+        ("tests/test_reseal_after_archive_pruned.py",),
+        "a queued change of the user's gives way to a server copy with other content (their edit is dropped)",
+    ),
+    # Plan WP3, review 1 B1: the owner of a team folder is the log's admin.
+    Mutant(
+        "RL11", "open", "src/sezam/vault/reseal_plan.py",
+        "        return self._admin\n",
+        "        return True\n",
+        ("tests/test_reseal_ownership_rules.py",),
+        "Review C13: a member whose interim-admin key the log names current seals the admin's item again "
+        "(refused on every push, a read grant included)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

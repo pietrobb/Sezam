@@ -9,8 +9,9 @@ name was sealed again (sync_rekey._reseal_under_successors) at that same
 version: the server refused the batch on every push. A new seal now goes
 above the server's copy.
 
-The program goes on past m6's sync and still fails later (tests/
-test_r12_known_open.py keeps it); this test holds only the conflict.
+The program went on past m6's sync and failed later; plan WP3 fixed that
+too (an unsent delete goes out on the folder's current key), and the
+program moved to property_programs.json. This test holds only the conflict.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from pathlib import Path
 from tests import property_seeds
 from tests.test_sync_state_machine import TeamLogMachine, loopback_server  # noqa: F401  (fixture)
 
-PROGRAMS = json.loads(Path(__file__).with_name("known_open_programs.json").read_text(encoding="utf-8"))
+PROGRAMS = json.loads(Path(__file__).with_name("property_programs.json").read_text(encoding="utf-8"))
 NAME = "TeamLogMachine-r12-run48687804982-tl"
 
 

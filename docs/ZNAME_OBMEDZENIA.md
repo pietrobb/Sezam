@@ -108,7 +108,7 @@ zazelená, test zčervená a program sa presunie do
 
 | Program | Kde | Čo sa stane |
 |---|---|---|
-| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Konflikt re-key opravený v R13 (nižšie). Program ďalej zlyhá neskôr: webová stránka admina ukáže ako nečitateľné priečinky pod priečinkom zmazaným inde; ich kópie na serveri sú zmazané a zapečatené kľúčom, ktorý log po handover re-key vyradil. |
+| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Opravené. Konflikt re-key opravený v R13 (nižšie). Neskoršie zlyhanie (webová stránka admina ukázala ako nečitateľné priečinky pod priečinkom zmazaným inde; ich kópie na serveri boli zmazané a zapečatené kľúčom, ktorý log po handover re-key vyradil) opravil plán WP3: neodoslané zmazanie sa pred odoslaním zapečatí znova aktuálnym kľúčom priečinka. Program je v `tests/property_programs.json`; `tests/known_open_programs.json` je prázdny. |
 
 Opravené v R13: `x1` (seed 120504, reseed → „DEK not found“). Príčiny boli
 dve: (a) obálku na kľúč priečinka, ktorý vyrobil iný účet a ktorý reseed
@@ -918,6 +918,84 @@ reseedujúce zariadenie o odobratí, ktoré drží len iné zariadenie, nevedia)
   oprava (napr. re-key priečinka, ku ktorému dalo kľúč odobratému členovi
   pridelenie, ktoré server stratil, a kontrola v `_check_members` aj pre stav
   None) je samostatný balík po rozhodnutí operátora.
+## Opravené: čo obnovený server drží pod nahradeným kľúčom, sa zapečatí znova (plán WP3; d12-sa1)
+
+d12-sa1 („sync did not settle in 6 rounds“, SecondAdminMachine; trieda x1:
+obsah tímového priečinka po obnove servera neviditeľný na každom zariadení
+okrem jedného). Stav `lone_admin_without_recovery` v hláške je len
+upozornenie a platí od prvého kroku. Server sa vrátil do zálohy spred
+odovzdania roly admina členovi a späť (každá strana prekľúčuje každý tímový
+priečinok). Zariadenia vrátili denník, ktorý re-key ďalej menuje, no kópie na
+serveri sú zapečatené prvým kľúčom a každý klient ich odmietne ako starú
+generáciu. Desktop vlastníka ich v plnom resyncu prevzal, aby ich zapečatil
+znova, ale kandidátov bral zo zrkadla a dôkaz o re-key z archívu
+(`dek_archive`); oboje plný resync zahodil, takže sa nezapečatilo nič.
+Kandidátom je teraz položka, ktorej hlavičkový kľúč potvrdený denník menuje
+ako staršiu generáciu priečinka; cieľ určí jadro (`reseal_targets`) s
+denníkom (`src/sezam/vault/reseal_plan.py`). Pravidlá, kto pečatí znova,
+ostali (review C13); vlastníkom tímového priečinka, ktorý dokončí aj cudziu
+živú položku, je admin podľa denníka. Člen, ktorého kľúč z času, keď bol
+dočasným adminom, denník menuje ako aktuálny, vlastníkom nie je, hoci ten
+kľúč obaľuje jeho KEK: adminovu položku znova nezapečatí (server by ju
+odmietal pri každom pushi, pri práve na čítanie vôbec nesmie zapisovať;
+revízia 1 B1, mutant RL11). Z náhrobkov sa znova zapečatí len vlastné neodoslané
+zmazanie tohto zariadenia a len s aktuálnym kľúčom priečinka (inak by
+odišlo pod kľúčom, ktorý má odobratý člen; tým sa opravil aj známy otvorený
+program `TeamLogMachine-r12-run48687804982-tl`). Zmazanie, ktoré server už
+drží, ostáva pod svojím kľúčom (R18-H3; `key_store` ho drží): znova
+zapečatené by bolo novým zápisom, ktorý v ustálení prebil obnovenie
+priečinka na inom zariadení (pripnutý `TeamLogMachine@66`). Druhé zariadenie, ktoré tú
+istú kópiu zapečatilo rovnako, jej ustúpi (bez konfliktu na ručné
+riešenie); úprava navrchu ostáva konfliktom. Testy
+`tests/test_reseal_after_archive_pruned.py`,
+`tests/test_reseal_ownership_rules.py`, programy
+`SecondAdminMachine-r13-d12-sa1-restore-before-handover-rekeys-owner-reseals`
+a `SecondAdminMachine-r13-d12-sa1-min-backup-handover-restore`, mutanty RL1
+až RL11, GW1, GW2. Držanie vlastnej obálky, ktorú stiahnutý náhrobok
+odoberá, kým sú ňou zapečatené vlastné položky (`hold_own_envelope`, R17
+#501), sa odstránilo aj s mutantom R15 (revízia 1 B2): kľúč drží `key_store`
+(R1, uloží ho pri prijatí náhrobku, skôr než obálka zmizne) a neodoslané
+zmazanie sa zapečatí znova aktuálnym kľúčom. Mutant R15 prežil už na
+`3d157e3` všetky testy okrem priameho tvrdenia o metadátach
+`held_own_envelopes`; obálky, ktoré podržala staršia verzia, sa uvoľnia ako
+doteraz.
+
+Ostáva:
+- Rodokmeň kľúčov mimo denníka (review C12): osobné kľúče, zložené kľúče a
+  kľúč osobného koreňa sa za nahradené stále uznajú len podľa archívu
+  (`successor_of`, `_is_key`), ktorý plný resync zahodí; append-only tabuľka
+  `key_lineage(old_id, new_id, proof)` plnená pri každom otvorení archívu
+  zatiaľ nie je. Sonda nad všetkými pripnutými programami a uloženými
+  protipríkladmi stavového stroja (152 behov) a nad 28 zaznamenanými
+  programami (pamätá si každé prepojenie archívu, ktoré zariadenie kedy
+  našlo, a hlási, keď sa neskôr nenašlo) nenašla žiadny prípad pre kľúč
+  mimo denníka; 14 hlásení sa týka tímových kľúčov v `_is_key` (dva
+  programy, oba prejdú), o ktorých rozhoduje denník a `key_store`. Je to
+  pokračovanie (schéma, obnova kópie, web, telefón).
+- Opätovné pridelenie na nástupcu (`_grant_again_on_successors`,
+  `current_folder_key`) hľadá nástupcu aj tímového kľúča cez archív, lebo
+  značka odobratia člena je v ňom; po plnom resyncu bez archívu sa grant pod
+  vyradeným kľúčom znova nezapečatí. Nepatrí to k pečateniu položiek.
+- Člen, ktorý drží aktuálny kľúč len v `key_store` (server stratil jeho
+  obálku), má priečinok naviazaný na starý kľúč (review C19: kľúč na
+  pečatenie vyberá zrkadlo) a svoje kópie nezapečatí znova, kým mu admin
+  obálku nepošle znova; dokončí ich vlastník priečinka.
+- Zmazanie, ktoré server už drží, ostáva pod nahradeným kľúčom (pozri
+  vyššie, `TeamLogMachine@66`). Odobratý člen, ktorý ten kľúč má, preto zo
+  servera otvorí poslednú verziu zmazanej položky. Nič nové sa tým
+  neodhalí: tú verziu mohol čítať pred odobratím.
+- Sonda k C12 nie je v repozitári. Postaví sa ako obal okolo
+  `DEKManager.successor_of`, `DEKManager._successor_links` a `_is_key`, ktorý
+  si pre každý trezor pamätá každé prepojenie archívu (starý kľúč → nový),
+  aké kedy našiel, a hlási, keď sa neskôr pre ten istý starý kľúč nenájde
+  (alebo `_is_key` nenájde archív, kde predtým bol); spustí sa nad
+  pripnutými programami a zaznamenanými protipríkladmi.
+- Kľúč priečinka, ktorý vyrobil dočasný admin a obnova servera ho vzala
+  (súrodenec lone-admin, `lost_log_key`): trieda x1, rieši ho nasledujúci
+  commit tohto balíka.
+- Len desktop. Web (`app.js`, `reseal_targets` s nástupcami z archívov) a
+  telefón pečatia znova po starom (plán WP8, WP10); rozhodnutie „kto pečatí“
+  nie je v jadre (`send_decision`, plán WP7).
 
 ## Opravené z hĺbkového testu v RC1
 
