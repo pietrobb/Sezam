@@ -4382,10 +4382,16 @@ class SyncMachine(RuleBasedStateMachine):
                     f"the 'sezam abandon-rekey' the settle took dropped {change['user_id']}'s "
                     f"{change['level']} access to {change['folder']} (the log gives {held!r})\n" + self._trace())
 
+    def _removed_unknown_to_the_server(self) -> set[str]:
+        """Members removed by the authority whose accounts the server no longer
+        knows (status None); without a team log the server's status is all."""
+        return set()
+
     def _check_members(self) -> None:
         """A revoked member holds no key to anything live; an active one opens
         every envelope of theirs and still has every folder shared with them."""
         self._note_removals_that_landed()
+        unknown_removed = self._removed_unknown_to_the_server()
         reference = self.devices[sorted(self.devices)[0]].vault
         objects = self.db._storage.get("vault_objects", [])
         live = [o for o in objects if not o.get("is_deleted")]
@@ -4400,6 +4406,21 @@ class SyncMachine(RuleBasedStateMachine):
             envelopes = [o for o in live if o["object_type"] == "envelope"
                          and o.get("target_user_id") == user_id]
             status = self._member_status(user_id)
+            if status is None and user_id in unknown_removed:
+                # R13 removed-holds-key (pin-reconcile review 1, B1): a member
+                # the server's log removed and a reseeded server no longer
+                # knows is as removed as a revoked one: no live envelope, no
+                # key of a live object (a grant the server lost gave m6 F1's).
+                assert not envelopes, (
+                    f"removed member {member.name} (unknown to the server) still has live envelopes "
+                    f"{[o['id'] for o in envelopes]}\n" + self._trace()
+                )
+                exposed = sorted(o for o, dek in content_dek.items()
+                                 if dek in self.member_deks[user_id] and o not in self.forged_by_made_up)
+                assert not exposed, (
+                    f"removed member {member.name} (unknown to the server) holds the key of live objects "
+                    f"{exposed}\n" + self._trace()
+                )
             if user_id in self.revoked and status == "revoked":
                 assert not envelopes, (
                     f"revoked member {member.name} still has live envelopes "
@@ -5805,6 +5826,12 @@ class TeamLogMachine(SyncMachine):
             assert local[:n] == server[:n], (
                 f"{name}'s team log forks from the server's at record "
                 f"{next(i for i in range(n) if local[i] != server[i])}\n" + self._trace())
+
+    def _removed_unknown_to_the_server(self) -> set[str]:
+        """R13 removed-holds-key: the members the server's log removed that a
+        reseeded server does not know (their rejoin is refused)."""
+        removed = self._removed_by_the_log(self._server_log())
+        return {u for u in removed if self._member_status(u) is None}
 
     def _removed_by_the_log(self, records: list[dict]) -> set[str]:
         """Member accounts the server's log names as removed and the server

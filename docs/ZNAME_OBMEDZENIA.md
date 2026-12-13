@@ -1111,6 +1111,74 @@ Ostáva:
   heslo; stratu hlási SM69 a `sezam org-recovery-setup`.
 - Web a telefón stále skladajú kľúče zo zrkadla (WP8, WP10); objekt kľúča,
   ktorý teraz server znova má, im však stačí.
+- **Opravené (R13 removed-holds-key; bol to otvorený nález review 1 balíka
+  pin-reconcile, B1): člen, ktorého log servera odobral, držal aktuálny kľúč
+  priečinka.** V programoch `…-v2` držal m6 na konci aktuálny kľúč F1 z
+  pridelenia zápisu od A, hoci ho log servera odobral (účet na serveri nie
+  je, stav None, žiadna živá obálka). Poradie: B odobralo m6 v kroku 2, keď
+  m6 ešte nemal žiadny priečinok („re-keyed 0“); operátor obnovil server zo
+  zálohy staršej ako odobratie a A tam dalo m6 zápis do F1; m6 si kľúč
+  otvoril; server stratil databázu a B ho naplnilo zo svojho denníka, ktorý
+  odobratie má, pridelenie nie. Re-key odobratia hľadá priečinky člena podľa
+  jeho obálok a prístupu v logu; full resync A obálku, ktorú server stratil,
+  zahodil (pravidlo (b)) a log prístup nemal, takže F1 nikto nepre-kľúčoval.
+  - Oprava (`src/sezam/vault/lost_grant_keys.py`): full resync si pri každej
+    vlastnej obálke pre iného člena, ktorú server stratil (nie je medzi
+    tými, ktoré server drží, ani medzi tými, ktoré ide poslať znova), zapíše
+    kľúč, ktorý si člen mohol otvoriť (`withdrawn_holder_keys`, ako pri
+    obálke stiahnutej bez re-key, SM24a). Člena, ktorého log servera už
+    odobral a ktorého nijaká zmena čakajúca na zariadení nevracia, admin
+    zaradí do frontu re-key hneď; člena odobratého neskôr zaradí pull, ktorý
+    odobratie prinesie (`requeue_withdrawn_holders`). Re-key ide s ďalším
+    `sezam push` ako re-key odvolania (`push_with_queued_revocations`); po
+    rollbacku sa teda nič neposiela bez príkazu používateľa (D1) a front je
+    čakajúci stav, ktorý `sezam status` ukazuje s cestou von. Členovia, ktorí
+    priečinok majú podľa logu, dostanú obálku nového kľúča (žiadne x1).
+  - Keď obnova vezme len obálku a zariadenie vráti na server stratené záznamy
+    denníka (aj `access.set`), log členovi priečinok stále dáva a jeho
+    odobratie priečinok pre-kľúčuje podľa prístupu v logu ako predtým; kľúč
+    zahodenej obálky sa teraz zapíše aj tak. Rovnaký člen, ktorého log
+    zariadenia rozvetvené odobratie iného zariadenia nahradí (obnovený server
+    pokračoval odobratím z B), sa zaradí do frontu hneď pri full resync.
+  - Stavový stroj: `_check_members` kontroluje „odobratý člen nedrží kľúč
+    živého objektu ani živú obálku“ aj pre člena, ktorého log servera odobral
+    a server nepozná (stav None), nielen pre stav `revoked` (sprísnenie).
+    Testy: `test_no_member_the_log_removed_holds_the_key_of_a_live_object`
+    (už bez xfail), `test_the_oracle_names_a_removed_member_the_server_does_not_know_holding_a_key`,
+    `tests/test_r13_lost_grant_key_rekeyed.py`; mutanty LG1–LG8 (LG8: full
+    resync si nezapíše kľúč obálky, ktorú zapečatil iný účet — re-key
+    odvolania by ho bral ako zapečatený tu, aj keď ho tento účet otvoriť
+    nevie, a push by sa zasekol, INV-7).
+  - **Čo ostáva (presné okno).**
+    - Vie o tom len desktop, ktorý pridelenie urobil (jeho obálka je v jeho
+      databáze). Web ani mobil prístup k priečinku nedávajú (zdieľa vždy
+      desktop, `access.set` nepodpisujú), takže z nich takéto pridelenie
+      nevznikne; obálky, ktoré web pečatí pri re-key odvolania, dostávajú len
+      členovia, ktorým priečinok dáva log (re-key ich odobratia priečinok
+      nájde podľa prístupu v logu). Web ani mobil tento balík nemení. Ak sa zariadenie, ktoré pridelenie urobilo, už nikdy
+      nesynchronizuje (stratené, zmazané) alebo nikdy neurobí full resync,
+      nikto nevie, že odobratý člen kľúč pozná: drží ho, kým priečinok
+      nepre-kľúčuje niečo iné. Kým F1 nie je pre-kľúčovaný, odobratý člen bez
+      účtu nové zápisy zo servera nestiahne (prihlásenie mu server odmieta);
+      prečítať by ich vedel len z kópie databázy servera (záloha, únik).
+    - Medzi full resyncom tohto zariadenia a jeho ďalším `sezam push` (alebo
+      synchronizáciou v GUI) re-key čaká vo fronte; zápisy do F1 v tom čase
+      idú ešte pod starým kľúčom (ako pri každom odvolaní, ktorého re-key
+      čaká).
+    - Člen, ktorého log servera nepozná vôbec (napr. reseed z denníka, ktorý
+      nemá ani jeho `member.add`), sa za odobratého nepovažuje: jeho stratené
+      pridanie môže neskôr urobiť znova iné zariadenie alebo iný účet (to,
+      ktoré ho pridalo, pri sledovaní rozvetveného denníka) a re-key by mu
+      vzal priečinok, ktorý mu patrí. (Ak pridanie urobí znova toto
+      zariadenie, jeho čakajúca zmena ho ukazuje ako aktívneho a do frontu
+      nepríde ani tak.) Kľúč sa mu len zapíše. Log však nemôže odobrať člena,
+      ktorého nepozná (core odmietne `member.remove` s `not_active`): ak
+      zariadenie, ktoré ho pridalo, pridanie už nikdy neurobí znova, člen
+      zostane neznámy natrvalo a kľúč drží, kým priečinok nepre-kľúčuje niečo
+      iné — rovnaký dôsledok ako v prvom bode. Žiadny pripnutý program toto
+      okno nedosiahne (review 1, N1: oracle rozšírený na každého člena so
+      stavom None, ktorého log servera nepozná, v 48 programoch reseed,
+      resync, rejoin a d13 nič nenašiel).
 
 ## Opravené z hĺbkového testu v RC1
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import key_store, log_put_back, oplock, outbox, pending_states, saved_copy, sync_reask
+from . import key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, saved_copy, sync_reask
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
@@ -733,6 +733,11 @@ class ResyncMixin:
                 ):
                     if row["user_id"] in queued and row["id"] not in served:
                         pending_states.note_withdrawn_holder(self._db, row["dek_id"], row["user_id"])
+            # R13 removed-holds-key: so is every own envelope the server lost
+            # (its member could take the key); one the log removed is queued.
+            lost_grant_keys.note_dropped_envelopes(
+                self._db, self._user_id, set(ids_by_type["envelope"]) | set(log_named_envelopes))
+            lost_grant_keys.queue_removed_holders(self._db, self._user_id)
             prune("access_envelopes", ids_by_type["envelope"] + log_named_envelopes)
             for envelope_id in log_named_envelopes:
                 outbox.requeue(self._db, outbox.ENVELOPE, envelope_id)

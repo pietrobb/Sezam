@@ -1854,6 +1854,76 @@ MUTANTS = (
         "    def web_set_aside_writes_not_gone(self):\n        pass\n",
         (SAT + "::test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step",),
         "R13 set-aside-check: a write exempted as set aside is followed only at the settle, not after each step",
+    ),
+    # R13 removed-holds-key (pin-reconcile review 1, B1): the key of an
+    # envelope the server lost is noted by the full resync, and a member the
+    # log removed is queued for the re-key.
+    Mutant(
+        "LG1", "revert", "src/sezam/vault/sync_resync.py",
+        "            lost_grant_keys.note_dropped_envelopes(\n"
+        "                self._db, self._user_id, set(ids_by_type[\"envelope\"]) | set(log_named_envelopes))\n",
+        "",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::test_the_full_resync_notes_the_key_of_an_envelope_the_restore_took",
+         "tests/test_r13_d13_sae1_saved_copy_holds_it.py::test_no_member_the_log_removed_holds_the_key_of_a_live_object"),
+        "R13 removed-holds-key: the full resync drops an envelope the server lost without a trace; the member "
+        "removed then (or before) keeps the folder's current key, nothing re-keys it",
+    ),
+    Mutant(
+        "LG2", "open", "src/sezam/vault/lost_grant_keys.py",
+        "        if row[\"id\"] not in kept:\n",
+        "        if True:\n",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::test_a_grant_the_full_resync_sends_again_notes_no_key",),
+        "R13 removed-holds-key: an envelope the server serves or that goes out again is noted as lost too",
+    ),
+    Mutant(
+        "LG3", "revert", "src/sezam/vault/sync_resync.py",
+        "            lost_grant_keys.queue_removed_holders(self._db, self._user_id)\n",
+        "",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::test_a_member_the_followed_log_removed_is_queued_by_the_full_resync",),
+        "R13 removed-holds-key: a member the followed log already removed is not queued by the full resync; "
+        "the push after it re-keys nothing",
+    ),
+    Mutant(
+        "LG4", "open", "src/sezam/vault/lost_grant_keys.py",
+        "    if team is None or not teamlog.is_admin(team, user_id):\n",
+        "    if team is None:\n",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::test_who_the_full_resync_queues_for_the_rekey",),
+        "R13 removed-holds-key: a device that is not an admin's queues a re-key it may not make",
+    ),
+    Mutant(
+        "LG5", "open", "src/sezam/vault/lost_grant_keys.py",
+        "        return member is not None and not member.active and (after is None or not after.active)\n",
+        "        return member is not None and not member.active\n",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::test_who_the_full_resync_queues_for_the_rekey",),
+        "R13 removed-holds-key: a member a change waiting here adds back is queued for removal's re-key, which "
+        "withholds the folder from them (x1)",
+    ),
+    Mutant(
+        "LG6", "open", "src/sezam/vault/lost_grant_keys.py",
+        "        return member is not None and not member.active and (after is None or not after.active)\n",
+        "        return (member is None or not member.active) and (after is None or not after.active)\n",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::test_who_the_full_resync_queues_for_the_rekey",),
+        "R13 removed-holds-key: a member the log does not name is taken for removed; another device or account "
+        "may make their lost member.add again later and the re-key withholds the folder from them (x1)",
+    ),
+    Mutant(
+        "LG7", "open", "tests/test_sync_state_machine.py",
+        "        return {u for u in removed if self._member_status(u) is None}\n",
+        "        return set()\n",
+        ("tests/test_r13_d13_sae1_saved_copy_holds_it.py::"
+         "test_the_oracle_names_a_removed_member_the_server_does_not_know_holding_a_key",),
+        "R13 removed-holds-key: _check_members skips a member the log removed and the server does not know "
+        "(status None), which held F1's key in the d13-sae1 -v2 pins",
+    ),
+    Mutant(
+        "LG8", "open", "src/sezam/vault/lost_grant_keys.py",
+        "        \"SELECT id, dek_id, user_id FROM access_envelopes WHERE created_by = ? AND user_id != ?\",\n",
+        "        \"SELECT id, dek_id, user_id FROM access_envelopes WHERE ? IS NOT NULL AND user_id != ?\",\n",
+        ("tests/test_r13_lost_grant_key_rekeyed.py::"
+         "test_the_full_resync_notes_no_key_of_an_envelope_another_account_sealed",),
+        "R13 removed-holds-key (review 1 B1): the full resync notes the key of an envelope another account "
+        "sealed; the removal's re-key takes it as sealed here, past the filter of keys this account cannot "
+        "open, and every push may raise while the member stays queued (Review 7c10379, INV-7)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

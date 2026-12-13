@@ -34,15 +34,17 @@ narrowing relies on:
   version and the page showed it as a conflict; that outcome is no longer
   what this program reaches, and the stronger one is required instead.)
 
-Open finding of the -v2 programs (pin-reconcile review 1, B1; not fixed,
-awaiting an operator decision, docs/ZNAME_OBMEDZENIA.md): B removed m6 before
-m6 had any folder (that removal re-keyed nothing), A then granted m6 F1 on the
-server restored from the older backup, and B's reseed put back a log with the
-removal but without the grant. Nothing re-keys F1 after the grant, so m6,
-removed by the server's log (status None), ends holding the key of live F1
-objects. _check_members asserts "a revoked member holds no key to anything
-live" only for status 'revoked', so the pins pass; the strict xfail below
-tracks it and turns red (XPASS) once a fix closes it.
+Finding of the -v2 programs (pin-reconcile review 1, B1), closed by R13
+removed-holds-key: B removed m6 before m6 had any folder (that removal
+re-keyed nothing), A then granted m6 F1 on the server restored from the older
+backup, and B's reseed put back a log with the removal but without the grant.
+A's full resync dropped the lost envelope without a trace, so nothing re-keyed
+F1 and m6, removed by the server's log (status None), held the key of live F1
+objects. The full resync now notes the key of every envelope the server lost
+and queues a member the log removed for the re-key, which A's next push sends
+(src/sezam/vault/lost_grant_keys.py); _check_members asserts "a removed member
+holds no key to anything live" for status None too, and the test below that
+was a strict xfail passes.
 """
 
 from __future__ import annotations
@@ -238,9 +240,6 @@ def test_m6_ends_removed_by_the_servers_log_with_no_live_envelope(loopback_serve
     assert not removed["m6"]["envelopes"], removed
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "open (pin-reconcile review 1, B1): m6's removal re-keyed nothing (before A's grant), the reseeded "
-    "log never knew the grant, so m6 holds F1's current key; awaiting an operator decision"))
 @pytest.mark.parametrize("name", [DESKTOP, FULL], ids=["min", "full"])
 def test_no_member_the_log_removed_holds_the_key_of_a_live_object(loopback_server, name):  # noqa: F811
     SecondAdminMachine.server = loopback_server
@@ -248,3 +247,16 @@ def test_no_member_the_log_removed_holds_the_key_of_a_live_object(loopback_serve
     assert removed, "the program no longer ends with a member the server's log removed"
     exposed = {m: r["exposed"] for m, r in removed.items() if r["exposed"]}
     assert not exposed, f"a member the server's log removed holds the key of live objects: {exposed}"
+
+
+def test_the_oracle_names_a_removed_member_the_server_does_not_know_holding_a_key(loopback_server, monkeypatch):  # noqa: F811
+    """Attack on the oracle's strengthening (_check_members, status None):
+    with the full resync noting nothing for the envelopes the server lost,
+    the settle of the shorter pin fails on m6 holding F1's key."""
+    from sezam.vault import lost_grant_keys
+
+    monkeypatch.setattr(lost_grant_keys, "note_dropped_envelopes", lambda *_args: None)
+    monkeypatch.setattr(lost_grant_keys, "queue_removed_holders", lambda *_args: None)
+    SecondAdminMachine.server = loopback_server
+    with pytest.raises(AssertionError, match=r"removed member m6 \(unknown to the server\) holds the key of live"):
+        _replay(DESKTOP, lambda _machine: None)
