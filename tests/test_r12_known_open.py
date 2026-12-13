@@ -34,11 +34,15 @@ each fails the same way on 06c2adf):
   sa3   after two identity rotations, a revocation and a reseed, m6's
         desktop keeps waiting: changes signed by a key the log retired are
         held back (held_for_retired_key) (SecondAdminMachine).
-  tl4   'A holds a forged log record' (TeamLogMachine). The record is the
-        admin's appointment of m6 that the 'stolen admin key' forgery signed
-        with the admin's real key; B's honest handover to m6 on the same log
-        tip signs the same bytes (a record is deterministic), so the oracle
-        counts an honest record as forged. The server refused the forgery.
+  tl4   'A holds a forged log record' (TeamLogMachine); an oracle fault,
+        fixed. The record is the admin's appointment of m6 that the 'stolen
+        admin key' forgery signed with the admin's real key; B's honest
+        handover to m6 on the same log tip signs the same bytes (a record is
+        deterministic). The server refused the forgery. The oracle now calls
+        a record a forger signed forged unless a device signed it too and
+        its author is the admin by the records before it.
+        property_programs.json
+        TeamLogMachine-r13-tl4-handover-signs-the-record-a-forger-signed.
 
 Manual stateful-deep run 48930588678 on f4b58dd (R13's third final check;
 each fails the same way on 06c2adf and on e4c47a2):

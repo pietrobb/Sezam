@@ -1052,6 +1052,24 @@ MUTANTS = (
         "    if (refusal && refusal !== 'folder waits for a re-key') throw teamLogRefusedError(refusal);\n",
         ("tests/test_r13_restore_sends_what_does_not_wait.py",),
         "R16-N26: the page sends a write into a team folder that waits for a re-key",
+    ),
+    # R13 tl4: the oracle no longer calls forged the record a forger signed
+    # with the admin's stolen key once a device of the admin signed it too.
+    # A server that takes the forger's history, and an oracle that counts the
+    # forger's signatures as a device's, are still caught.
+    Mutant(
+        "FG1", "open", SERVER,
+        "            spans.append((index - 1, index - 1))\n            rotated, named = None, {}\n",
+        "            rotated, named = None, {}\n",
+        ("tests/test_r13_handover_signs_the_record_a_forger_signed.py",),
+        "INV-2: a restore takes a second admin on the way where the author changes (the stolen-key history)",
+    ),
+    Mutant(
+        "FG1o", "open", "tests/test_sync_state_machine.py",
+        "            return records + [_FORGER_SIGNS(body, key)]\n",
+        "            return records + [teamlog.sign_record(body, key)]\n",
+        ("tests/test_r13_handover_signs_the_record_a_forger_signed.py",),
+        "INV-2 oracle: what a forger signs counts as signed by a device (no forged history is forged)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

@@ -197,12 +197,12 @@ server stratil) a m6 sa re-keyuje znova, keď rotácia dorazí.
 
 Ručný beh 48915015061 na `e4c47a2` (druhé záverečné overenie R13) našiel
 ďalšie 2 protipríklady. Oba zlyhajú rovnako už na `06c2adf`; ani jeden nie je
-strata kľúča priečinka (trieda x1).
+strata kľúča priečinka (trieda x1). Otvorený zostáva sa3; tl4 bola chyba
+orákula a je opravená (nižšie).
 
 | Program | Čo sa stane |
 |---|---|
 | `SecondAdminMachine-r13-run48915015061-sa3` | Dve rotácie identity, odobratie člena, potom strata servera a reseed. Desktop člena m6 ostane čakať: zmeny podpísané kľúčom, ktorý log vyradil, sú zadržané (`held_for_retired_key`) aj po ustálení. Príčina nie je rozobratá. |
-| `TeamLogMachine-r13-run48915015061-tl4` | „A holds a forged log record“. Ide o chybu orákula, nie produktu: falšovanie „stolen admin key“ podpíše ukradnutým skutočným kľúčom admina záznam „admin menuje m6 adminom“. Server falšovanie odmietne. Neskôr B poctivo odovzdá rolu m6 na tom istom vrchole logu a podpíše tie isté bajty (záznam je deterministický, overené: rovnaké telo a kľúč dajú rovnaký hash). Orákulum potom počíta poctivý záznam za falšovaný. Oprava orákula (vyňať záznam podpísaný kľúčom admina z falšovaných) je zúženie orákula a patrí do R14 s mutantom a útočným testom. |
 
 Ručný beh 48930588678 na `f4b58dd` (tretie záverečné overenie R13) našiel
 v stateful-deep ďalšie 2 protipríklady (sa4, tl5). Oba zlyhali rovnako už na
@@ -214,6 +214,35 @@ opravené (nižšie).
 |---|---|
 | `SecondAdminMachine-r13-run48930588678-sa4` | C sa pripojí, keď server stratil tímový log; po strate servera a reseede mu plný resync nechá druhý priečinok najvyššej úrovne „Root“ (vlastný koreň C spred pripojenia), ktorý nenapísalo žiadne zariadenie. Príčina nie je rozobratá. |
 | `TeamLogMachine-r13-local-ph5` | Lokálny predvolený beh s telefónom (na `f4b58dd`, zlyhá aj bez telefónu a rovnako na `06c2adf` a `e4c47a2`): A zmaže a obnoví priečinok, rotuje identitu, B a C prevezmú kľúče účtu; po ustálení A chýba položka E5, ktorú B a C majú („sync did not settle“). Nie je to strata kľúča (trieda x1): sonda (nález 1116) ukázala, že žiadne zariadenie počas behu nestratilo kľúč priečinka; E5 je na A zmazaná vo verzii 4, na B a C živá vo verzii 3, nič nečaká vo fronte. Pridaný v R13. Príčina rozdielu verzií nie je rozobratá. |
+
+## Opravené z ručného behu 48915015061 (R13, stateful-deep): tl4
+
+„A holds a forged log record“ (TeamLogMachine). Chyba orákula, nie produktu.
+Falšovanie „stolen admin key, second admin on the way“ podpíše ukradnutým
+skutočným kľúčom admina záznam „admin menuje m6 adminom“ na vrchole logu
+a vlastným kľúčom člena záznam „m6 odoberá adminovi rolu“. Server celú históriu
+odmietne a nič z nej neuloží. Keď potom zariadenie admina poctivo odovzdá rolu
+m6 na tom istom vrchole logu, podpíše tie isté bajty: záznam menuje, na čo
+nadväzuje, a podpis Ed25519 je deterministický, takže ide o jeden záznam.
+Sonda na oboch programoch: záznam na serveri podpísal produkt
+(`team_log_local._indexed_team_log_records` pri `hand_over_admin`) kľúčom
+admina, s tým istým telom a hashom ako záznam falšovateľa; pred odovzdaním
+roly ho nedržal server ani žiadne zariadenie.
+
+Orákulum bralo každý záznam, ktorý podpísal falšovateľ, za falšovaný, nech ho
+držal ktokoľvek. Teraz stavový stroj sleduje, ktoré záznamy podpísal kód
+zariadenia (`signed_by_a_device`), a záznam falšovateľa nepočíta za falšovaný
+len vtedy, keď ho podpísalo aj zariadenie a jeho autor je podľa záznamov pred
+ním adminom (`_forged_in`). Všetko ostatné, čo falšovateľ podpísal, je
+falšované ďalej: druhý záznam tej istej histórie, aj prvý, kým ho nepodpíše
+zariadenie admina. Programy
+`TeamLogMachine-r13-tl4-handover-signs-the-record-a-forger-signed` (cesta
+append) a `TeamLogMachine-r13-d10-handover-signs-the-record-a-forger-signed`
+(cesta restore; k tomuto príkladu sa po opravách dostal predvolený
+derandomizovaný beh na `959a2a1`),
+`tests/test_r13_handover_signs_the_record_a_forger_signed.py`, mutanty FG1
+(server prijme históriu s druhým adminom na ceste) a FG1o (orákulum, ktoré
+počíta podpisy falšovateľa za podpisy zariadenia).
 
 ## Opravené z ručného behu 48930588678 (R13, stateful-phone a stateful-deep)
 

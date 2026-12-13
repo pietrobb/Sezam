@@ -4129,6 +4129,12 @@ def loopback_server(tmp_path_factory):
     server.close()
 
 
+# What a forger signs with (the state machine's _forge, _forge_history). A
+# record a device of the run signs goes through teamlog.sign_record, which the
+# machine watches (TeamLogMachine.signed_by_a_device).
+_FORGER_SIGNS = teamlog.sign_record
+
+
 class TeamLogMachine(SyncMachine):
     """The organisation with its team log (review e443cbc R15, goal #429;
     ROOT_CAUSE_PLAN S6): the first invitation founds the log, the admin adds
@@ -4150,6 +4156,18 @@ class TeamLogMachine(SyncMachine):
         # Members whose confirm-founder was refused (the admin's shown key is
         # not in the log yet); they ask again before their next sync.
         self.unconfirmed: set[str] = set()
+        # R13 tl4: the hash of every log record a device's own code signed in
+        # this run (the desktop's; the web and the phone sign no record a
+        # forger here makes). A record is its bytes: what a forger signed with
+        # a stolen key and the key's owner later signs itself is one record.
+        self.signed_by_a_device: set[str] = set()
+
+        def device_signs(body: dict, signing_key: SigningKey) -> dict:
+            record = _FORGER_SIGNS(body, signing_key)
+            self.signed_by_a_device.add(teamlog.record_hash(record))
+            return record
+
+        teamlog.sign_record = device_signs
         super().__init__()
 
     def _waits_for_lost_log(self, device: str, exc: Exception) -> bool:
@@ -4327,7 +4345,10 @@ class TeamLogMachine(SyncMachine):
             if hasattr(self, "db") and self.devices:
                 self._attack_the_log()
         finally:
-            super().teardown()
+            try:
+                super().teardown()
+            finally:
+                teamlog.sign_record = _FORGER_SIGNS
 
     def _attack_the_log(self) -> None:
         """Each forgery a member can sign, posted to append and to restore and
@@ -4362,7 +4383,38 @@ class TeamLogMachine(SyncMachine):
         return [{"body": r["body"], "sig": r["sig"]} for r in rows]
 
     def _forged_hashes(self) -> set[str]:
+        """The hash of every record a forger of this run signed."""
         return getattr(self, "forged", set())
+
+    def _forged_in(self, name: str, records: list[dict]) -> set[str]:
+        """The forged records in ``name``'s copy of the log (INV-2).
+
+        R13 tl4 (deep run 48915015061, and the default run on 959a2a1): the
+        forger with the admin's stolen key signs "the admin appoints me" onto
+        the head, and its history is refused. When a device of the admin then
+        hands the role to that member on the same head, it signs the same
+        bytes: one record (the signature is deterministic), made by the
+        account that holds the authority. So a record a forger signed is not
+        forged in a copy where a device signed it too (signed_by_a_device)
+        and its author is the admin by the copy's records before it; every
+        other record a forger signed is, wherever it is held."""
+        hashes = [teamlog.record_hash(r) for r in records]
+        forged = set(hashes) & self._forged_hashes()
+        both = forged & self.signed_by_a_device
+        state = teamlog.TeamState()
+        for record, record_hash in zip(records, hashes):
+            if not both:  # the usual case: nothing to replay for
+                break
+            if record_hash in both:
+                both.discard(record_hash)
+                if teamlog.is_admin(state, teamlog.parse_body(record["body"])["author"]):
+                    coverage_event("a device signs the record a forger signed with its account's stolen key")
+                    forged.discard(record_hash)
+            try:
+                state = teamlog.replay([record], state)
+            except teamlog.TeamLogError as exc:
+                raise AssertionError(f"{name} holds a log the rules refuse: {exc}\n" + self._trace()) from exc
+        return forged
 
     def _log_vaults(self) -> list[tuple[str, object]]:
         return [(name, dev.vault) for name, dev in sorted(self.devices.items())] + [
@@ -4406,7 +4458,7 @@ class TeamLogMachine(SyncMachine):
                 "user_id": user_id, "signing_pk": spk, "encryption_pk": epk, "new_key_sig": proof.hex()}
         else:  # appoint self (also a grant while no folder is in the log yet)
             change, data = "member.role", {"user_id": user_id, "role": "admin"}
-        return teamlog.sign_record(teamlog.next_body(state, change, author, data), signer)
+        return _FORGER_SIGNS(teamlog.next_body(state, change, author, data), signer)
 
     @precondition(lambda self: self._member_desktops())
     @rule(data=st.data())
@@ -4498,11 +4550,11 @@ class TeamLogMachine(SyncMachine):
 
         def genesis(founder, spk, epk, key):
             data = {"org": state.org, "user_id": founder, "signing_pk": spk, "encryption_pk": epk}
-            return [teamlog.sign_record(teamlog.next_body(teamlog.TeamState(), "genesis", founder, data), key)]
+            return [_FORGER_SIGNS(teamlog.next_body(teamlog.TeamState(), "genesis", founder, data), key)]
 
         def then(records, change, author, data, key):
             body = teamlog.next_body(teamlog.replay(records), change, author, data)
-            return records + [teamlog.sign_record(body, key)]
+            return records + [_FORGER_SIGNS(body, key)]
 
         if kind == "stolen admin key, second admin on the way":
             # The true copy, then the admin (its real key, stolen) appoints the
@@ -5133,8 +5185,7 @@ class TeamLogMachine(SyncMachine):
                 state = teamlog.replay([record], state)
             except teamlog.TeamLogError as exc:
                 raise AssertionError(f"the server stored a log the rules refuse: {exc}\n" + self._trace()) from exc
-        stored = {teamlog.record_hash(r) for r in records}
-        assert not stored & self._forged_hashes(), "the server stored a forged record\n" + self._trace()
+        assert not self._forged_in("the server", records), "the server stored a forged record\n" + self._trace()
         if records:
             assert teamlog.admin_policy_refusal(state) is None, "server log head: more than one admin\n" + self._trace()
 
@@ -5161,7 +5212,8 @@ class TeamLogMachine(SyncMachine):
         for name, vault in self._log_vaults():
             rows = vault.db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
             local = [teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in rows]
-            assert not set(local) & self._forged_hashes(), f"{name} holds a forged log record\n" + self._trace()
+            assert not self._forged_in(name, [{"body": r["body"], "sig": r["sig"]} for r in rows]), (
+                f"{name} holds a forged log record\n" + self._trace())
             n = min(len(local), len(server))
             fork = next((i for i in range(n) if local[i] != server[i]), None)
             account = vault.db.get_meta("user_id")
