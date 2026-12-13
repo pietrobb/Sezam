@@ -1339,10 +1339,22 @@ Telefón má teraz append-only tabuľku `key_store` (schéma databázy 11,
 - `_loadDEKs` po zrkadle otvorí z úložiska kľúč, ktorý zrkadlo už neotvorí;
   či smie, rozhodne pri každom načítaní jadro (`held_key_use`, INV-9) podľa
   dôveryhodného denníka (`may_use` = denník dovoľuje účtu kľúč držať) a väzby;
-  kľúč odmietnutého denníka ani sporný kľúč (dve rôzne kópie) sa
-  z úložiska neotvorí;
+  sporný kľúč (dve rôzne kópie) sa z úložiska neotvorí; kým je denník
+  odmietnutý (INV-7), úložisko nedá nič (bez denníka jadro otvorí každý
+  neviazaný riadok a ten môže byť tímový kľúč: vlastný kľúč uložený skôr, ako
+  ho denník menoval, alebo kópia cudzieho kľúča pod vlastným KEK, C5a;
+  zoznam kľúčov odmietnutého denníka sa skladá zo zrkadla a z kópie, ktorá
+  pri `local_damaged` nemusí ísť prečítať); osobné kľúče sa vtedy otvárajú
+  zo zrkadla a úložisko slúži znova po ceste von;
+- kľúč, ktorý otvorí riadok `dek` pod vlastným KEK aj obálka denníka, sa
+  uloží ako `envelope` viazaný na záznam denníka; kópia cudzieho kľúča len
+  pod vlastným KEK sa uloží neviazaná a pod denníkom, ktorý menuje iného
+  autora, je inertná (C5a);
 - zmena hesla ho prebalí v tej istej transakcii ako riadky `dek` (D2,
-  `applyLocalRekey`); staré heslo neotvorí nič;
+  `applyLocalRekey`); staré heslo neotvorí nič; prevzatie zmeny hesla
+  z iného zariadenia ho prebalí aj na telefóne bez vlastného riadku `dek`,
+  keď je predchádzajúce heslo alebo KEK po ruke
+  (`SyncService.keptKeysBehind`);
 - pečatí sa stále len aktuálnym kľúčom priečinka z denníka
   (`resolveWriteDekId`); člen, ktorému admin prístup odobral, kľúč na
   telefóne ponechá (D3), ale ten nič neotvorí ani nezapečatí.
@@ -1350,7 +1362,7 @@ Povýšenie 10 → 11 pridá len tabuľku a spúšťače (v transakcii otvorenia
 iné verzie sa odmietajú ako doteraz. Testy:
 `tests/test_r13_phone_key_store.py` (skutočný server; aj telefón, ktorý
 prišiel na túto verziu po pulle, keď je úložisko prázdne) a
-`mobile/test/key_store_test.dart`, mutanty KP1 až KP10.
+`mobile/test/key_store_test.dart`, mutanty KP1 až KP16.
 
 Ostáva (telefón):
 - Na telefóne nie je zdroj `created`: nový kľúč sa uloží ako `kek` na konci
@@ -1360,7 +1372,20 @@ Ostáva (telefón):
   pravidla vlastného autora (C5a).
 - Uloženie pred zmenou hesla alebo identity prebehne len pri odomknutom
   trezore (prevzatie pri odomykaní novým heslom ho nemá); pri úplnom
-  úložisku je bez účinku. Pri pripojení cez QR (`.before-join`) ide
+  úložisku je bez účinku (preto nemá vlastný mutant, ako XJ až XR na
+  desktope; ani podmienka `!keysKept` v `_rekeyLocalVault`, ktorú bez
+  kontrolného bodu a bez nastavení na presun nedosiahne žiadna testovaná
+  cesta).
+- Kým je denník odmietnutý, uložené kľúče sa nepoužijú vôbec, ani osobné:
+  osobný priečinok, ktorého riadok `dek` server stratil, telefón prečíta až
+  po ceste von (kópia denníka načítaná znova alebo forget-pin). Nič sa
+  pritom nezmaže.
+- Telefón pýta jadro s `may_use` = `mayHoldKey`; desktop pridáva aj
+  `may_open_superseded`. Zrkadlo telefónu nahradenú generáciu neotváralo
+  ani predtým, takže úložisko jej nepomôže (nie je to regresia).
+- Kópia cudzieho tímového kľúča pod vlastným KEK (C5a, neviazaná) sa bez
+  denníka (po forget-pin) otvorí ako osobný kľúč, rovnako ako jej riadok
+  `dek` v zrkadle; viazané tímové kľúče zostanú inertné (D4). Pri pripojení cez QR (`.before-join`) ide
   úložisko so starým súborom bokom ako doteraz.
 - Konflikt dvoch kľúčov sa len zapíše (`key_store_conflicts`); telefón ho
   zatiaľ neukazuje ako stav s cestou von.

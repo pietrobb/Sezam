@@ -1283,6 +1283,23 @@ class SyncService {
     }
   }
 
+  /// D2 (R1, review C11): the key store holds rows and none of them under
+  /// [kek] (a password change made elsewhere left them under the previous
+  /// KEK; the move takes them along with the key rows).
+  Future<bool> keptKeysBehind(Uint8List kek) async {
+    final kekDekId = await _db.getSetting('kek_dek_id');
+    if (kekDekId == null) return false;
+    final kekIds = [
+      for (final row in await (await _db.database).query(
+        'key_store',
+        columns: ['kek_id'],
+        distinct: true,
+      ))
+        row['kek_id'],
+    ];
+    return kekIds.isNotEmpty && !kekIds.contains(keyStoreKekId(kekDekId, kek));
+  }
+
   /// Move the local vault from [oldKek] to [newKek]: DEK wraps in place and
   /// the sync checkpoint, in one transaction. Throws
   /// [LocalDekRekeyException] (nothing changed) when [oldKek] is not the
@@ -3377,11 +3394,14 @@ class SyncService {
         o['id'] as String,
     ];
     final checkpoint = await _loadSyncCheckpoint();
+    // R1 (review C11): what the mirror opens now is kept before the pin goes.
+    // The log is refused here (only a lost one is forgotten), so that is only
+    // keys it does not name; its team keys were kept by the pulls while it
+    // was trusted, and nothing kept is dropped (D4: bound to the log, they
+    // open nothing without it).
+    await _vault.keepAllOpenable();
     // Left first: a crash below never takes it back from the account bundle.
     await forgetConfirmedTeamGenesis(userId, pins);
-    // R1 (review C11): kept before the log goes (its keys open nothing
-    // without it, D4, and nothing kept is dropped).
-    await _vault.keepAllOpenable();
     await _db.leaveTeamLog(
       recordsSetting: teamLogRecordsSetting,
       checkpointKey: _checkpointKey(),

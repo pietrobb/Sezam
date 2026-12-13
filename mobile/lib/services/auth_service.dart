@@ -579,7 +579,15 @@ class AuthService {
       // Password changed on another device: local DEKs are still under the
       // previous KEK. Move them over BEFORE the new salt/keypair replace the
       // local ones, otherwise neither password opens the vault any more.
-      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) {
+      // D2 (R1, review C11; review 1 of the phone package N1): the kept keys
+      // move too, also on a phone without an own key row. Asked for only
+      // with the previous password or KEK at hand, so a store under a KEK
+      // neither opens never asks for one.
+      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||
+          ((previousPassword != null ||
+                  (continuityKek != null &&
+                      !_bytesEqual(continuityKek, kek))) &&
+              await _sync.keptKeysBehind(kek))) {
         final oldKek = continuityKek != null
             ? Uint8List.fromList(continuityKek)
             : previousPassword == null

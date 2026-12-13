@@ -254,9 +254,11 @@ class _KeyLoad {
   final keptOnly = <String>{};
   final contested = <String>{};
   final unreadableOwn = <String>[];
-  Set<String> refusedKeys = const {};
   String? firstKek;
   bool trusted = false;
+
+  /// The log is refused (INV-7): its team keys open nothing.
+  bool refused = false;
 }
 
 /// Every client refuses a folder or item with this many folders above it, or
@@ -513,7 +515,7 @@ class VaultService {
   /// into a load of its own: [_loadDEKs] takes it as the phone's keys,
   /// [keepAllOpenable] keeps it.
   Future<_KeyLoad> _openMirrorKeys(LocalTeamLog? log, bool refused) async {
-    final load = _KeyLoad();
+    final load = _KeyLoad()..refused = refused;
     // No log (or a refused one, INV-7): no pin is read, an unreadable one is the refusal.
     load.trusted =
         log != null &&
@@ -531,9 +533,7 @@ class VaultService {
     final dekRows = await _db.getObjectsByType('dek');
     final kekOpened = <String>{};
     final contested = load.contested;
-    final refusedKeys = load.refusedKeys = !refused
-        ? const <String>{}
-        : await _teamKeyIds();
+    final refusedKeys = !refused ? const <String>{} : await _teamKeyIds();
     for (final row in dekRows) {
       final payload = row['payload'] as Uint8List;
       final dekId = row['id'] as String;
@@ -794,16 +794,23 @@ class VaultService {
   /// the mirror no longer opens (a full resync took the server's rows, the
   /// server lost an envelope or an archive). The core decides each use
   /// (held_key_use, INV-9): against the trusted log, whether it lets this
-  /// account hold the key now, and the record the key was kept under. A key
-  /// the mirror's own checks hold back (refused log, contested copies) is
-  /// not taken from the store either.
+  /// account hold the key now, and the record the key was kept under. A
+  /// contested key (two copies disagree, review 9 Q3) is not taken from the
+  /// store either.
   Future<void> _openFromKeyStore(_KeyLoad load) async {
+    // INV-7: while the log is refused the store gives nothing. Without the
+    // log the core opens every unbound row, and an unbound row may be a team
+    // key: an own key kept before the log named it, or an own-KEK copy of
+    // another author's key (review C5a). The mirror's list of a refused
+    // log's keys (_teamKeyIds) is built from rows the server may have lost
+    // and from a copy that may not parse (local_damaged), so it cannot tell
+    // them apart. Personal keys still open from the mirror; the store is used
+    // again once the refusal ends (the copy fetched again, or forget-pin).
+    if (load.refused) return;
     final db = await _db.database;
     final team = teamLog?.team;
     for (final dekId in await keptIds(db)) {
-      if (_deks.containsKey(dekId) ||
-          load.contested.contains(dekId) ||
-          load.refusedKeys.contains(dekId)) {
+      if (_deks.containsKey(dekId) || load.contested.contains(dekId)) {
         continue;
       }
       final record = _namedRecord(team, dekId);
@@ -867,7 +874,12 @@ class VaultService {
       for (final MapEntry(key: dekId, value: source) in load.openedBy.entries) {
         final raw = load.deks[dekId];
         if (raw == null) continue;
-        final record = load.trusted ? _namedRecord(team, dekId) : null;
+        // Only a trusted log's record: under an untrusted log [load] holds
+        // no key the log names (the key rows it names are skipped, the
+        // envelopes need the pinned genesis, which the core's trust rule
+        // takes as trust (core/src/trust.rs log_trusted), and the archive
+        // and import paths need a trusted log), so the record is null there.
+        final record = _namedRecord(team, dekId);
         // Review C5a: an own key (its KEK opened it) is bound only to a
         // record of this account.
         final binding =

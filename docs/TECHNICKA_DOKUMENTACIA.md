@@ -615,14 +615,22 @@ po bajtoch ako `key_store._binding` desktopu) a rovnakými pravidlami:
   pod KEK, obálky, vlastné archívy, kľúče pre neodoslané riadky), do vlastnej mapy aj so zdrojom
   (`kek`, `envelope`, `archive`, `import`); `_loadDEKs` ju prevezme a potom `_openFromKeyStore`
   doplní z úložiska, čo chýba: jadro `held_key_use` s `named` = záznam dôveryhodného denníka
-  (`may_use` = `TeamLog.mayHoldKey`), presne jeden riadok `open`, inak nič;
+  (`may_use` = `TeamLog.mayHoldKey`), presne jeden riadok `open`, inak nič; sporný kľúč nie;
+  pri odmietnutom denníku (INV-7) nič (neviazaný riadok môže byť tímový kľúč, ktorý zoznam
+  odmietnutého denníka nepomenuje);
 - `keepAllOpenable` (zapisovacie cesty: koniec `_pull`, začiatok `_fullResync`, `rekeyLocalVault`
   pred `_rekeyLocalVault`, pred `leaveTeamLog`) načíta denník nanovo, otvorí zrkadlo a uloží
   všetko v jednej transakcii; vlastný kľúč (zdroj `kek`) sa viaže len na záznam tohto účtu (C5a);
+  kľúč, ktorý otvorí riadok pod KEK aj obálka, má zdroj `envelope`; pod nedôveryhodným denníkom
+  mapa nemá kľúč, ktorý denník menuje (riadky `dek` preskočí, obálky žiadajú pripnutý genesis,
+  čo jadro berie ako dôveru, archív a import žiadajú dôveryhodný denník), takže väzba je vždy
+  z dôveryhodného denníka;
 - druhý kľúč pod tým istým id: nový riadok s `conflict_of`, v karanténe, ak riadok uložený
   predtým zodpovedá denníku; ak nezodpovedá ani jeden, id sa zapíše do nastavenia
   `key_store_conflicts` (C7);
-- `_rekeyLocalVault` prebalí úložisko v transakcii `applyLocalRekey` (D2).
+- `_rekeyLocalVault` prebalí úložisko v transakcii `applyLocalRekey` (D2); prevzatie zmeny hesla
+  pri odomykaní sa spustí aj vtedy, keď sú všetky riadky úložiska pod iným KEK ako novým
+  (`SyncService.keptKeysBehind`) a predchádzajúce heslo alebo KEK je po ruke.
 
 ### 4.5 Generácia trezoru medzi procesmi (review a159e97 H10)
 

@@ -78,6 +78,9 @@ SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
 PHONE_KEY_STORE_RULES = "tests/test_r13_phone_key_store.py::test_the_phone_key_store_rules"
+PHONE_KEY_STORE_GUARDS = "tests/test_r13_phone_key_store.py::test_the_phone_key_store_guards"
+PHONE_KEY_STORE_TAKEOVER = ("tests/test_r13_phone_key_store.py::"
+                            "test_the_phone_takes_over_a_password_changed_elsewhere_with_its_kept_keys")
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -2296,6 +2299,65 @@ MUTANTS = (
         "          AND 0)\n",
         (PHONE_KEY_STORE_RULES,),
         "Append-only: a kept key's wrap changes outside a re-wrap",
+    ),
+    # Review 1 of the phone package (B1): the guards of the store's use and keep.
+    Mutant(
+        "KP11", "revert", "mobile/lib/services/vault_service.dart",
+        "    if (load.refused) return;\n",
+        "",
+        (PHONE_KEY_STORE_GUARDS,),
+        "INV-7: under a refused log the store opens an unbound row of a team key (an own-KEK copy, review C5a) "
+        "the refused log's key list cannot name (its mirror rows lost, the copy damaged)",
+    ),
+    Mutant(
+        "KP12", "open", "mobile/lib/services/vault_service.dart",
+        "      if (_deks.containsKey(dekId) || load.contested.contains(dekId)) {\n",
+        "      if (_deks.containsKey(dekId)) {\n",
+        (PHONE_KEY_STORE_GUARDS,),
+        "Review 9 Q3: a contested key (an own-KEK row holds another key than the envelope) is taken from the store",
+    ),
+    Mutant(
+        "KP13", "open", "mobile/lib/services/vault_service.dart",
+        "        final binding =\n"
+        "            record != null &&\n"
+        "                (source == 'kek' || source == 'created') &&\n"
+        "                record.author != user\n"
+        "            ? null\n"
+        "            : record;\n",
+        "        final binding = record;\n",
+        (PHONE_KEY_STORE_GUARDS,),
+        "Review C5a: an own-KEK copy of another author's key is kept under that author's record and opens as theirs",
+    ),
+    Mutant(
+        "KP14", "revert", "mobile/lib/services/vault_service.dart",
+        "            } else {\n"
+        "              // The log's envelope gives the same key: kept bound to the\n"
+        "              // log's record, not as an own key of another author (C5a).\n"
+        "              load.openedBy[dekId] = 'envelope';\n"
+        "            }\n",
+        "            }\n",
+        (PHONE_KEY_STORE_GUARDS,),
+        "A key both an own-KEK row and the envelope open is kept as kek (unbound, inert for another author's key): "
+        "lost once the server loses both (x1)",
+    ),
+    Mutant(
+        "KP15", "revert", "mobile/lib/services/auth_service.dart",
+        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||\n"
+        "          ((previousPassword != null ||\n"
+        "                  (continuityKek != null &&\n"
+        "                      !_bytesEqual(continuityKek, kek))) &&\n"
+        "              await _sync.keptKeysBehind(kek))) {\n",
+        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) {\n",
+        (PHONE_KEY_STORE_TAKEOVER + "[locked]",),
+        "D2: a locked takeover of a password changed elsewhere, on a phone without an own key row, leaves the "
+        "kept keys under the old KEK",
+    ),
+    Mutant(
+        "KP16", "open", "mobile/lib/services/database_service.dart",
+        "        if (oldVersion != 10 || newVersion != 11) {\n",
+        "        if (newVersion != 11) {\n",
+        ("tests/test_r13_phone_schema_refused.py",),
+        "R11 part 3: a vault of any older version is upgraded to the key store's, not refused",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
