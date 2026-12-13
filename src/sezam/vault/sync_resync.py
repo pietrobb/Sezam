@@ -612,6 +612,14 @@ class ResyncMixin:
             # What a retired key signed that the server still serves; the rest
             # of the old hold the server no longer serves (the hold's way out).
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, retired_held)
+            # R13 sa3: so for what waited for a signer's key change. Every
+            # copy the server holds was judged above (a key change still to
+            # confirm refuses the resync there). A copy only a lost or
+            # restored server had served came back on the next pull: signed
+            # by a key since retired it waited for good, and with a signer
+            # the server no longer knows it refused that pull and every
+            # other (pending_states.held_for_their_signer).
+            self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, {})
             self._db.execute("UPDATE dek_archive SET version = 0")
             self._db.execute("DELETE FROM audit_dag_edges")
 

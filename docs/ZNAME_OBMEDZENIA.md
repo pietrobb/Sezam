@@ -197,12 +197,46 @@ server stratil) a m6 sa re-keyuje znova, keď rotácia dorazí.
 
 Ručný beh 48915015061 na `e4c47a2` (druhé záverečné overenie R13) našiel
 ďalšie 2 protipríklady. Oba zlyhajú rovnako už na `06c2adf`; ani jeden nie je
-strata kľúča priečinka (trieda x1). Otvorený zostáva sa3; tl4 bola chyba
-orákula a je opravená (nižšie).
+strata kľúča priečinka (trieda x1). Oba sú opravené (nižšie): sa3 bola chyba
+produktu, tl4 chyba orákula.
 
-| Program | Čo sa stane |
-|---|---|
-| `SecondAdminMachine-r13-run48915015061-sa3` | Dve rotácie identity, odobratie člena, potom strata servera a reseed. Desktop člena m6 ostane čakať: zmeny podpísané kľúčom, ktorý log vyradil, sú zadržané (`held_for_retired_key`) aj po ustálení. Príčina nie je rozobratá. |
+sa3 (opravené, program
+`SecondAdminMachine-r13-run48915015061-sa3-holds-of-a-lost-server-not-judged-again`):
+admin dvakrát rotoval identitu a člen m6 nové kľúče admina ešte nepotvrdil.
+Jeho desktop si preto všetko, čo admin podpísal, nechal bokom ako neoverené
+kópie (`held_for_key_change`), medzi nimi aj stiahnutia starých obálok, ktoré
+podpísal kľúč medzi oboma rotáciami. Server potom stratil databázu a admin ho
+obnovil reseedom. Obnovený server tie objekty vôbec nemá (reseed posiela len
+platné obálky) a nemá ani zoznamy, ktorými druhá rotácia ručila za podpisy
+vyradeného kľúča. Rejoin m6 si kópie strateného servera ponechal; keď m6
+nové kľúče admina potvrdil, kópie sa nedali overiť a ostali čakať navždy
+(`held_for_retired_key`) na niečo, čo už nikto nepošle. Sonda ukázala to isté
+v horšej podobe na zariadeniach admina: ak kópie podpísal člen, ktorého
+obnovený server ešte nepozná, záverečný pull reseedu aj každý ďalší pull
+skončil chybou „Pull rejected object“ a nepomohol ani plný resync.
+Kópie, ktoré desktop takto drží bokom, existujú len preto, že rozdielový pull
+ich už znova nepošle. Pull od kontrolného bodu 0 (po reseede, po rejoine, po
+obnove uloženej kópie trezoru) dostane všetko, čo server drží, takže staré
+kópie už znova neposudzuje; plný resync zahodí aj kópie čakajúce na zmenu
+kľúča (kópie čakajúce pre vyradený kľúč zahadzoval už predtým). Čo server
+drží, príde znova a posúdi sa nanovo; otázka na zmenený kľúč aj pripnuté kľúče
+ostávajú (`pending_states.held_for_their_signer`, `sync_resync.full_resync`,
+`tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py`). Web (pull od nuly)
+a telefón (plný resync, ktorým robí aj rejoin) držali po takom pulle len to,
+čo server ešte posiela, už predtým; menil sa len desktop.
+Ostáva obmedzenie, ktoré sonda našla popri tom: položku, ktorú člen zapísal
+do zdieľaného priečinka a zariadenie admina, ktoré robí reseed, ju ešte
+nestiahlo, rejoin člena znova nepošle. Ostane len na desktope člena, bez
+čakajúceho stavu, a ostatní ju nevidia. Oprava sa ho dotýka v jednom bode:
+kópiu takej položky, ktorú zariadenie admina držalo bokom ako neoverenú, pull
+od nuly teraz zahodí tiež. Predtým sa na zariadení admina (nie na serveri)
+mohla po rejoine člena a opakovanom reseede objaviť, ak ju podpísal aktuálny
+kľúč člena. Ak rejoin člena skončí plným resyncom (server ukáže rozpor pri
+kópiách, ktoré rotácia člena podpísala znova), položka nie je v žiadnom živom
+trezore, len v súbore, ktorý rejoin vypíše (`saved_to`). Po obnove toho súboru
+je na desktope člena čitateľná, no obnovená kópia hlási nedokončený reseed
+a jej push končí konfliktmi „admin only“; na server ani k ostatným sa položka
+nedostane. Tento prípad je samostatný a ostáva otvorený.
 
 Ručný beh 48930588678 na `f4b58dd` (tretie záverečné overenie R13) našiel
 v stateful-deep ďalšie 2 protipríklady (sa4, tl5). Oba zlyhali rovnako už na

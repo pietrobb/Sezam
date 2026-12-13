@@ -506,6 +506,35 @@ KEY_CHANGE_HELD_META = "held_for_key_change"
 # #513 capability run 792: {id: object} a pull held back, signed by a key the
 # team log retired (a device of that account behind its own key change).
 RETIRED_KEY_HELD_META = "held_for_retired_key"
+
+
+def held_for_their_signer(db) -> dict:
+    """{id: object}: the copies earlier pulls held back unverified for their
+    signer's key (KEY_CHANGE_HELD_META, RETIRED_KEY_HELD_META), which the next
+    pull judges again with its batch because a delta pull does not send them
+    again. None while this device's checkpoint is 0.
+
+    R13 sa3 (stateful-deep 48915015061, SecondAdminMachine): a pull from
+    checkpoint 0 is sent everything the server holds, so a copy held from
+    before is one only another server state had served: the database a reseed
+    or rejoin replaced, or the one a restored copy of the vault had seen. They
+    were judged again all the same and waited for what that server alone
+    held. A member behind two rotations of the admin kept the withdrawals of
+    its envelopes the key between them had signed and waited for good
+    (held_for_retired_key): the reseeded server holds neither them nor the
+    second rotation's voucher lists. On the reseeding device such a copy of a
+    member not rejoined yet refused the closing pull and every pull after it.
+    The web and the phone hold after a full pull only what the server still
+    serves, and so does the desktop's full resync. The pins and the question
+    about a changed key stay: what the server holds comes again and is judged
+    as served."""
+    if not int(db.get_meta("last_known_commit_seq") or "0"):
+        return {}
+    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}
+    held.update(db.get_meta_json(RETIRED_KEY_HELD_META) or {})
+    return held
+
+
 # R13 x1: ids a rejoin's closing pull held back at the version this device
 # holds unchanged; another copy of that version pulled later wins (rule (b)).
 REJOIN_HELD_META = "held_back_at_rejoin"

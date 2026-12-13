@@ -1101,6 +1101,23 @@ MUTANTS = (
         "                for item in []:\n",
         ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
         "R13 sa93: the rotation withdraws the member's envelope on a key the log may name again",
+    ),
+    # R13 deep run 48915015061 (sa3).
+    Mutant(
+        "LS1", "revert", "src/sezam/vault/pending_states.py",
+        "    if not int(db.get_meta(\"last_known_commit_seq\") or \"0\"):\n"
+        "        return {}\n"
+        "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
+        "    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}\n",
+        ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
+        "R13 sa3: a pull from checkpoint 0 judges again the unverified copies another server state had served",
+    ),
+    Mutant(
+        "LS1r", "revert", "src/sezam/vault/sync_resync.py",
+        "            self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, {})\n",
+        "",
+        ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
+        "R13 sa3: a full resync keeps what waited for a key change though the server no longer serves it",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

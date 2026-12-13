@@ -31,9 +31,12 @@ fails the same way on 06c2adf, review 13, so R13 did not cause them):
 
 Manual stateful-deep run 48915015061 on e4c47a2 (R13's second final check;
 each fails the same way on 06c2adf):
-  sa3   after two identity rotations, a revocation and a reseed, m6's
-        desktop keeps waiting: changes signed by a key the log retired are
-        held back (held_for_retired_key) (SecondAdminMachine).
+  sa3   fixed: after two identity rotations, a revocation and a reseed,
+        m6's desktop kept waiting (held_for_retired_key) for copies only the
+        lost server had served; a pull from checkpoint 0 no longer judges
+        them again (test_r13_sa3_rejoin_drops_lost_servers_holds.py).
+        property_programs.json
+        SecondAdminMachine-r13-run48915015061-sa3-holds-of-a-lost-server-not-judged-again.
   tl4   'A holds a forged log record' (TeamLogMachine); an oracle fault,
         fixed. The record is the admin's appointment of m6 that the 'stolen
         admin key' forgery signed with the admin's real key; B's honest

@@ -462,8 +462,7 @@ class PullMixin:
         while the server still calls it current (RETIRED_KEY_HELD_META): a
         device of that account behind its own key change. Any other object
         that does not verify still refuses the pull."""
-        held = self._db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {}
-        held.update(self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {})
+        held = pending_states.held_for_their_signer(self._db)
         in_batch = {obj.get("id") for obj in served}
         before = [obj for obj_id, obj in held.items() if obj_id not in in_batch]
         changed: dict[str, TofuKeyChangeError] = {}
