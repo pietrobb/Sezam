@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from .. import teamlog
 from ..usernames import normalize_username
-from . import ai_access, key_store, oplock, outbox, pending_states, sync_core, sync_reask
+from . import ai_access, key_resend, key_store, oplock, outbox, pending_states, sync_core, sync_reask
 from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
 from .schema import row_payload_hash
@@ -723,6 +723,11 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         db.execute("DELETE FROM sync_conflicts")
         db.set_meta_json("pushed_dek_versions", {})
         db.set_meta_json(RESEED_ARCHIVES_META, archive_ids)
+        if admin:
+            # Plan WP4: and what opens another account's keys that what it
+            # sends is still sealed with (the trash, R18-H3): their key
+            # objects as held and the archives of their re-keys.
+            key_resend.send_keys_of_queued_writes(db, vault.dek_mgr)
         # The new server starts at commit_seq 0 and at the local key epoch
         # (sent with the bootstrap): no rollback alarm, no pending rewrap.
         db.set_meta("last_known_commit_seq", "0")

@@ -1027,6 +1027,55 @@ Ostáva:
 - Len desktop. Web (`app.js`, `reseal_targets` s nástupcami z archívov) a
   telefón pečatia znova po starom (plán WP8, WP10); rozhodnutie „kto pečatí“
   nie je v jadre (`send_decision`, plán WP7).
+## Opravené: stratené kľúče sa posielajú znova na každej ceste (plán WP4, kritika C3; d11-saq2, sar2)
+
+Po R1 (vyššie) držali kľúč zariadenia, ktoré ho otvorili; server ho však
+nedostal späť. Reseed poslal kópie priečinkov účtu, ale nie kľúč iného účtu,
+ktorým sú niektoré ešte zapečatené (kôš: náhrobok ostáva na kľúči, ktorým bol
+zapečatený, R18-H3 – re-key druhého admina, ktorý potom nahradil re-key
+účtu), ani archívy pod ním. Obnovená kópia (`sezam restore` kópie spred
+plného resyncu, R11-P0-4) znova zaradila stratené priečinky a položky a
+vlastné objekty kľúčov (SM87), ale nie archívy svojich re-keyov ani obálky
+svojich zdieľaní. Nové zariadenie účtu, web a telefón tak kôš (alebo
+zdieľaný priečinok člena) neotvorili nikdy (x1).
+
+Teraz (`src/sezam/vault/key_resend.py`):
+- reseed pošle každý kľúč, ktorým je zapečatená kópia, ktorú posiela, a ktorý
+  by server inak nedostal (nahradený tímový kľúč iného účtu, alebo kľúč, ktorý
+  zariadenie drží už len v `key_store`): ako objekt kľúča účtu, zabalený pod
+  jeho KEK, o verziu vyššie, a s archívmi pod ním, ktoré dokazujú, ktorý kľúč
+  to je. Len kým potvrdený denník dovolí účtu kľúč otvoriť (`unlock_dek`,
+  inak `TeamKeyRefused`). Nič sa nepečatí znova a žiadna obálka sa nevyrába
+  (server obálku na nahradený kľúč neprijme a objekt kľúča podpísaný účtom
+  smie byť len pod jeho KEK: R7-G, kontrola zmeny hesla na serveri);
+- obnovená kópia znova pošle aj objekty kľúčov (spoločné jadro
+  `lost_by_server`, jedno pravidlo pre cestu obnovy aj pre push za obnovou,
+  SM87), archívy svojich re-keyov, svoje obálky, ktoré potvrdený denník ešte
+  dovoľuje (`envelope_valid`: nikdy členovi, ktorého denník odstránil), a
+  kľúče, ktorými je zapečatené to, čo posiela znova;
+- orákulum: po každom ustálení musí server ku každej kópii, ktorú podáva
+  (živej aj v koši), podávať jej kľúč ako objekt `dek`
+  (`_check_served_blobs_have_served_keys`), a nové zariadenie účtu musí
+  prečítať všetko, čo číta niektoré zariadenie účtu, aj kôš
+  (`_check_new_device_matches`). Prísnejšie ako „alebo dosiahnuteľný cez
+  archívy“ z plánu: desktop drží archív len vedľa objektu kľúča, ktorý menuje
+  (`dek_archive.replaced_by REFERENCES deks`).
+Testy `tests/test_reseed_sends_every_named_key.py`,
+`tests/test_restore_resends_lost_keys.py`, mutanty RD1 až RD4.
+
+Ostáva:
+- Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
+  len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).
+- Člen (`sezam server rejoin`) archívy ani kľúče iných účtov neposiela (server
+  ich berie len od admina).
+- Server obnovený zo zálohy stratil aj náhrobok obálky, ktorou re-key vzal
+  odstránenému členovi starý kľúč; živá obálka na nahradený kľúč ostane na
+  serveri, kým účet člena je zrušený (`revoked`). Nový kľúč ani nová obálka
+  sa mu neposielajú.
+- Obal org recovery na serveri sa znova neposiela automaticky: potrebuje
+  heslo; stratu hlási SM69 a `sezam org-recovery-setup`.
+- Web a telefón stále skladajú kľúče zo zrkadla (WP8, WP10); objekt kľúča,
+  ktorý teraz server znova má, im však stačí.
 
 ## Opravené z hĺbkového testu v RC1
 

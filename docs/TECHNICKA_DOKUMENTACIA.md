@@ -2454,6 +2454,7 @@ Dôkaz overuje, že žiadateľ drží súkromný kľúč identity, ktorú navrhu
    - všetky uzly a ich záznamy (okrem priečinkov zdieľaných iným používateľom, teda s cudzím DEK),
    - všetky vlastné DEK (`pushed_dek_versions` vynulované) a obálky k nim (`envelope_sync_state` vymazané),
    - archivované DEK (`reseed_archive_ids`; bežný push ich posiela len v re-key dávke),
+   - každý kľúč, ktorým je zapečatená kópia, ktorú posiela, a ktorý by server inak nedostal (nahradený tímový kľúč iného účtu, napríklad náhrobok v koši pod kľúčom druhého admina, alebo kľúč držaný už len v `key_store`): ako objekt kľúča účtu pod jeho KEK o verziu vyššie, s archívmi pod ním, a len ak ho potvrdený denník dovolí otvoriť (plán WP4, `key_resend.py`),
    - audit záznamy, ktorých podpis overí voči kľúčom nového servera (ostatné by zablokovali každý push, preto ostanú len lokálne),
    - `last_known_commit_seq = 0` a zmazaný sync checkpoint, inak by klient nový server bral ako rollback. `last_pushed_key_epoch = key_epoch`, lebo epochu už nastavil bootstrap.
 5. Pushne a stiahne (nový checkpoint). Až potom zmaže `pending_server_reseed`. Ak server niečo odmietne, záznam ostane a ďalšie `sezam server reseed` pošle zvyšok.

@@ -4217,6 +4217,33 @@ class SyncMachine(RuleBasedStateMachine):
         self._check_nothing_lost()
         self._check_devices_unlock()
         self._check_org_recovery_told()
+        self._check_served_blobs_have_served_keys()
+
+    def _check_served_blobs_have_served_keys(self) -> None:
+        """Plan WP4, critique C3: after every settle, every folder and item
+        the server serves (live or in the trash) is sealed with a key the
+        server serves as a ``dek`` object. A reseed or a restore that put a
+        copy back without its key left it readable only on the devices that
+        held the key (d11-saq2, sar2): a new device of the account, the web
+        and the phone never opened it. Stricter than the plan's "or reachable
+        through archives": a desktop holds an archive only beside the key
+        object it names (dek_archive.replaced_by REFERENCES deks), and reads
+        a key by its row."""
+        objects = self.db._storage["vault_objects"]
+        keys = {o["id"] for o in objects if o.get("object_type") == "dek" and not o.get("is_deleted")}
+        def sealed_with(obj: dict) -> str:
+            payload = bytes(obj["payload"])
+            meta = payload[4:4 + int.from_bytes(payload[:4], "big")] if obj["object_type"] == "entry" else payload
+            return bytes_to_ulid(parse_envelope(meta).dek_id)
+
+        missing = [
+            (obj["id"], obj["object_type"], bool(obj.get("is_deleted")), sealed_with(obj))
+            for obj in objects if obj.get("object_type") in ("node", "entry") and obj.get("payload")
+            and sealed_with(obj) not in keys
+        ]
+        assert not missing, (
+            f"the server serves copies sealed with keys it does not serve (id, type, deleted, key): "
+            f"{missing}\n" + self._trace())
 
     def _sync_the_key_holders(self, device: str) -> None:
         """Plan WP6 (d11 saq1): the user follows the way out a wait for a key
@@ -4500,11 +4527,22 @@ class SyncMachine(RuleBasedStateMachine):
         try:
             self.fresh_bindings = {row["id"]: row["dek_id"]
                                    for row in vault.db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")}
-            got = _live(snapshot(vault))
+            fresh = snapshot(vault)
+            got = _live(fresh)
             assert got == expected, (
                 "a new device sees a different vault\n"
                 + _diff_views({"settled": expected, "new device": got}) + "\n" + self._trace()
             )
+            # Plan WP4: and it reads everything the account reads, the trash
+            # included (d11-saq2: tombstones under a key only the reseeding
+            # device held).
+            reads = {name: snapshot(dev.vault) for name, dev in sorted(self.devices.items())}
+            unread = {
+                obj: state for obj, state in fresh.items() if state[1].startswith("<unreadable")
+                and any(obj in view and not view[obj][1].startswith("<unreadable") for view in reads.values())
+            }
+            assert not unread, (
+                f"a new device cannot read what a device of the account reads: {unread}\n" + self._trace())
         finally:
             vault.lock()
 

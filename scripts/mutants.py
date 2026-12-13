@@ -1761,6 +1761,48 @@ MUTANTS = (
         "if dek_id == key]\n",
         ("tests/test_rekey_rebase_waits_for_missing_key.py",),
         "WP6 review 1 N4: a removed author is named as a member who should sync",
+    ),
+    # Plan WP4, critique C3: lost keys are sent again on every path ---------
+    Mutant(
+        "RD1", "revert", "src/sezam/vault/key_resend.py",
+        "        if dek_id not in team.dek_index or _sent_as_key_object(db, dek_mgr, dek_id, foreign):\n",
+        "        if dek_id not in team.dek_index or dek_id in foreign or _sent_as_key_object(db, dek_mgr, dek_id, "
+        "foreign):\n",
+        ("tests/test_reseed_sends_every_named_key.py",),
+        "d11-saq2, sar2: the reseed skips another account's keys again; the trash sealed with one opens on no "
+        "new device of the account",
+    ),
+    Mutant(
+        "RD2", "revert", "src/sezam/vault/key_resend.py",
+        "    lost = own_keys_lost(db, served_objects)\n",
+        "    lost = []\n",
+        ("tests/test_restore_resends_lost_keys.py", "tests/test_review6_dek_lost_by_restore_resent_sm87.py"),
+        "C3/SM87: the restore re-queue skips the key objects the restored server lost",
+    ),
+    Mutant(
+        "RD3", "revert", "src/sezam/vault/key_resend.py",
+        "        archives = own_archives_lost(db, dek_mgr, served)\n",
+        "        archives = []\n",
+        ("tests/test_restore_resends_lost_keys.py",),
+        "C3: the restore re-queue skips the archives of this account's re-keys the restored server lost",
+    ),
+    Mutant(
+        "RD4", "revert", "src/sezam/vault/key_resend.py",
+        "    envelopes = own_envelopes_lost(db, user_id, served, keys_served)\n",
+        "    envelopes = []\n",
+        ("tests/test_restore_resends_lost_keys.py",),
+        "C3: the restore re-queue skips this account's envelopes the restored server lost (a member loses a "
+        "grant the log still gives)",
+    ),
+    Mutant(
+        "RD5", "open", "src/sezam/vault/key_resend.py",
+        "            or member is None or not member.active or teamlog.current_key(team, found[0]) != row[\"dek_id\"]\n"
+        "            or not teamlog.envelope_valid(team, user_id, row[\"user_id\"], row[\"dek_id\"], "
+        "row[\"access_level\"],\n"
+        "                                          member.encryption_pk)\n",
+        "            or member is None or teamlog.current_key(team, found[0]) != row[\"dek_id\"]\n",
+        ("tests/test_restore_resends_no_envelope_to_a_removed_member.py",),
+        "C3 security: the restore re-queue sends again an envelope for a member the confirmed log removed",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
