@@ -1332,11 +1332,125 @@ MUTANTS = (
         "        fork = len(copy)  # its own side of the fork stays, the server's records follow it\n",
         ("tests/test_removed_member_device_refuses_fork.py",),
         "INV-7 oracle: a desktop takes a forked log in part (its own side, then the server's records after it)",
+    ),
+    # R1 (plan WP2, review C4/C5/C7/C8): the append-only key store (the plan's
+    # KS1-KS4/KS6 as KR*, KS1-KS5 name older mutants here) ---------
+    Mutant(
+        "KR1", "revert", "src/sezam/vault/sync_pull.py",
+        "            key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what this pull lets it open\n",
+        "",
+        ("tests/test_removed_member_cannot_write_with_kept_key.py",),
+        "D3: a pull keeps nothing it lets the device open; a removal then leaves the member's device without it",
+    ),
+    Mutant(
+        "KR2", "revert", "src/sezam/vault/key_store.py",
+        "    There is no identity store to open such envelopes later.\"\"\"\n    return keep_all_openable(db, dek_mgr)\n",
+        "    There is no identity store to open such envelopes later.\"\"\"\n    return 0\n",
+        ("tests/test_key_store_survives_takeover.py",),
+        "Review C6: a takeover (rebind, account KEK) replaces the identity before what it opened is kept",
+    ),
+    Mutant(
+        "KR3", "open", "src/sezam/vault/key_store.py",
+        "    usable = [row for row in rows if held_key_use(_entry(row), named, user)[\"use\"] == \"open\"]\n",
+        "    usable = [row for row in rows if held_key_use(_entry(row), named, user)[\"use\"] != \"quarantined\"]\n",
+        ("tests/test_key_store_attacks.py",),
+        "T-KS3: a kept key opens whatever record the confirmed log has for it (a fork's bytes under the honest log)",
+    ),
+    Mutant(
+        "KR4", "open", "src/sezam/vault/key_store.py",
+        "    usable = [row for row in rows if held_key_use(_entry(row), named, user)[\"use\"] == \"open\"]\n",
+        "    usable = [row for row in rows if held_key_use({**_entry(row), \"state\": \"held\"}, named, user)"
+        "[\"use\"] == \"open\"]\n",
+        ("tests/test_key_store_attacks.py",),
+        "T-KS4: a quarantined key is used as a held one",
+    ),
+    Mutant(
+        "KR6", "revert", "src/sezam/vault/sync_resync.py",
+        "                \"OR dek_id NOT IN (SELECT id FROM deks UNION SELECT id FROM key_store)\"\n",
+        "                \"OR dek_id NOT IN (SELECT id FROM deks)\"\n",
+        ("tests/test_key_store_survives_full_resync.py",),
+        "R1: a full resync deletes the history sealed under a key it pruned from the mirror but kept",
+    ),
+    Mutant(
+        "KR7", "revert", "src/sezam/vault/schema.py",
+        "  BEGIN SELECT RAISE(ABORT, 'R1: key_store is append-only (a kept key is never replaced)'); END;\n",
+        "  BEGIN SELECT 1; END;\n",
+        ("tests/test_key_store_append_only.py",),
+        "Review C4: INSERT OR REPLACE and upserts replace a kept key (no DELETE trigger fires for them)",
+    ),
+    Mutant(
+        "KR8", "open", "src/sezam/vault/schema.py",
+        "    OR (OLD.team_genesis IS NOT NULL AND (NEW.team_genesis IS NOT OLD.team_genesis\n",
+        "    OR (0 AND (NEW.team_genesis IS NOT OLD.team_genesis\n",
+        ("tests/test_key_store_append_only.py",),
+        "Review C5: a kept key's binding (genesis, folder, author) is written again after it was written once",
+    ),
+    Mutant(
+        "KR9", "revert", "src/sezam/vault/key_store.py",
+        "    newcomer_held = not old_matches\n",
+        "    newcomer_held = not old_matches\n"
+        "    db.execute(\"UPDATE key_store SET state = 'quarantined', why = 'x' WHERE id = ? AND state = 'held'\","
+        " (dek_id,))\n",
+        ("tests/test_key_store_attacks.py",),
+        "Review C7: a second key under an id quarantines the one kept before (a fork locks the honest key out)",
+    ),
+    Mutant(
+        "KR10", "open", "src/sezam/vault/key_store.py",
+        "    if source in (\"created\", \"kek\") and named[\"author\"] != _user(dek_mgr):\n",
+        "    if False:\n",
+        ("tests/test_key_store_attacks.py",),
+        "Review C5a: this account's own key is bound to a record another author signed",
+    ),
+    Mutant(
+        "KR11", "revert", "src/sezam/vault/sync_resync.py",
+        "            key_store.keep_all_openable(self._db, self._dek_mgr)\n            # Rule (b): what was not sent",
+        "            # Rule (b): what was not sent",
+        ("tests/test_key_store_survives_full_resync.py",),
+        "Review C8: a full resync prunes the mirror before it keeps what this device opens (a device whose "
+        "pulls kept nothing, e.g. after an upgrade whose backfill failed, loses the key)",
+    ),
+    Mutant(
+        "KR12", "open", "src/sezam/vault/key_store.py",
+        "    genesis, folder, author = binding or (None, None, None)\n    return _WRAP_CONTEXT",
+        "    genesis, folder, author = (None, None, None)\n    return _WRAP_CONTEXT",
+        ("tests/test_key_store_attacks.py",),
+        "Review C5b: the binding (genesis, folder, author) is outside the AEAD AAD and the MAC, so an edited "
+        "binding column (raw file access, no triggers) makes a fork's row open under the honest log",
+    ),
+    Mutant(
+        "KR13", "open", "src/sezam/vault/db.py",
+        "                exclusive.acquire(exclusive=True, timeout=10.0)\n",
+        "                exclusive.acquire(exclusive=False, timeout=10.0)\n",
+        ("tests/test_key_store_append_only.py",),
+        "Review C9: the 3 -> 4 upgrade runs while another Sezam program (an older one) has the vault open",
+    ),
+    Mutant(
+        "KR14", "revert", "src/sezam/vault/key_store.py",
+        "    newcomer_held = not old_matches\n",
+        "    newcomer_held = new_matches and not old_matches\n",
+        ("tests/test_key_store_attacks.py",),
+        "Review C7 (review 1 note 3): neither row matching, the newcomer is quarantined for good and the next "
+        "log change can never choose it",
+    ),
+    Mutant(
+        "KR15", "revert", "src/sezam/vault/key_store.py",
+        "                        source = \"kek\" if how in (\"kek\", \"created\") else \"import\"\n",
+        "                        source = \"import\"\n",
+        ("tests/test_key_store_append_only.py",),
+        "Review C5a (review 1 note 2): an own key backfilled from a saved copy loses its provenance and is "
+        "inert once the log names it under this account",
+    ),
+    Mutant(
+        "KR16", "open", "tests/test_sync_state_machine.py",
+        "    elif verb in (\"COMMIT\", \"END\"):\n        _OPENED_KEYS[path].update(*(keys for _name, keys in frames))\n",
+        "    elif verb in (\"COMMIT\", \"END\"):\n        frames.clear()\n",
+        ("tests/test_key_store_oracle_hook.py",),
+        "Review 1 B1: no_device_loses_key_material leaves out every key opened in a transaction that committed",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
-PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1")
+PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
 # Review 11 R11-P2-4: and these after the python job's suite on every push.
 PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
 

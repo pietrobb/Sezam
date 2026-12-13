@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from .. import teamlog
 from ..usernames import normalize_username
-from . import ai_access, oplock, outbox, pending_states, sync_core, sync_reask
+from . import ai_access, key_store, oplock, outbox, pending_states, sync_core, sync_reask
 from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
 from .schema import row_payload_hash
@@ -711,6 +711,7 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
 
     db.begin()
     try:
+        key_store.keep_all_openable(db, vault.dek_mgr)  # R1, before the journal and the mirror move
         for node_id in node_ids:
             outbox.queue_write(db, node_id)
             outbox.queue_writes(db, "entries", "node_id = ?", (node_id,))

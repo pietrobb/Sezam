@@ -739,6 +739,23 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             None,
         ))
 
+    # R1 (review C7): two different keys were opened under one id and the
+    # confirmed log names the record of neither: possibly an attack (a
+    # forked or forged log). Both are kept; the one the log names is used.
+    from .key_store import conflicts as key_conflicts
+
+    clashing = key_conflicts(db)
+    if clashing:
+        states.append(PendingState(
+            "key_conflict",
+            f"{len(clashing)} key id(s) were opened here with two different keys, and the confirmed "
+            "team log names neither ({}): a forked or forged team log may be at work. Items under "
+            "them do not open; both keys are kept.".format(", ".join(sorted(clashing))),
+            "Nothing to do: each change of the team log judges them again, and the key whose "
+            "record the log names opens. Tell the team's admin if this stays.",
+            None,
+        ))
+
     # Review 8595ec1 #3: losing the lone admin froze the organisation unnoticed.
     from .. import teamlog
 

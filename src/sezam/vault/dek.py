@@ -101,6 +101,9 @@ class DEKManager:
         # Cache of unlocked DEKs: dek_id → bytearray
         self._dek_cache: dict[str, bytearray] = {}
         self._box_keys: set[str] = set()
+        # R1: how each key last opened ('kek', 'envelope', 'archive'; absent:
+        # the key_store opened it), what key_store.keep records as its source.
+        self._opened: dict[str, str] = {}
         # We use a synthetic "KEK dek_id" for AAD when wrapping DEKs with KEK.
         # This is stored in vault_meta as "kek_dek_id".
         self._kek_dek_id: Optional[str] = db.get_meta("kek_dek_id")
@@ -165,8 +168,14 @@ class DEKManager:
                 "VALUES (?, ?, ?, ?, 1)",
                 (dek_id, node_id, scope, encrypted_dek),
             )
+            # R1: a key made here is kept with its row (an abandoned re-key
+            # or a full resync prunes the row, never the key).
+            from . import key_store
+
+            key_store.keep(self, dek_id, raw_dek, "created")
 
         self._dek_cache[dek_id] = raw_dek
+        self._opened[dek_id] = "created"
         return dek_id, raw_dek
 
     def _team_key_state(self, dek_id: str):
@@ -360,9 +369,10 @@ class DEKManager:
             "SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,)
         )
         if row is None:
-            raise KeyError(f"DEK not found: {dek_id}")
+            return self._kept(dek_id, team, KeyError(f"DEK not found: {dek_id}"))
 
         version = row["version"] if row["version"] else 1
+        source = "kek"
         try:
             raw_dek = decrypt_dek_wrap(
                 envelope_blob=row["encrypted_dek"],
@@ -370,23 +380,49 @@ class DEKManager:
                 dek_archive_id=ulid_to_bytes(dek_id),
                 version=version,
             )
-        except CryptoError:
+        except CryptoError as exc:
             # Stateful test SM79: a DEK made by the process that changed the
             # password is under the new KEK; this one failed with a bare
             # "Decryption failed" instead of saying to unlock again.
             self._wrapping_kek_id()
             if team is None or self._identity is None:
-                raise
+                return self._kept(dek_id, team, exc)
             try:
                 raw_dek = self._open_team_envelope(dek_id, team)
             except CryptoError:
-                return self._open_through_archive(dek_id, team)
+                try:
+                    raw_dek = self._open_through_archive(dek_id, team)
+                except (KeyError, CryptoError) as missing:
+                    return self._kept(dek_id, team, missing)
+                self._opened[dek_id] = "archive"
+                return raw_dek
             self._box_keys.add(dek_id)
+            source = "envelope"
 
         self._dek_cache[dek_id] = raw_dek
+        self._opened[dek_id] = source
         return raw_dek
 
+    def _kept(self, dek_id: str, team, missing: Exception) -> bytearray:
+        """R1: the key from key_store, after the authority check above passed
+        and the mirror (its KEK row, an envelope, an archive) did not open it;
+        whether that row may be used is the core's held_key_use against the
+        confirmed log. Not cached: each use is decided again."""
+        from . import key_store
+
+        raw = key_store.open_held(self, dek_id, team)
+        if raw is None:
+            raise missing
+        self._opened.pop(dek_id, None)
+        return raw
+
+    def opened_by(self, dek_id: str) -> Optional[str]:
+        """How ``dek_id`` last opened here: 'kek', 'envelope', 'archive',
+        'created', or None (from key_store, or not opened)."""
+        return self._opened.get(dek_id)
+
     def _forget_cached(self, dek_id: str) -> None:
+        self._opened.pop(dek_id, None)
         raw = self._dek_cache.pop(dek_id, None)
         if raw is not None:
             raw[:] = bytes(len(raw))
@@ -823,6 +859,11 @@ class DEKManager:
             )
 
         self._db.set_meta_json("foreign_dek_ids", sorted(foreign_dek_ids))
+        # D2 (review C10): the kept keys go under the new KEK in the same
+        # transaction; the old password opens none of them.
+        from . import key_store
+
+        key_store.rewrap(self._db, self._kek, new_kek, self.kek_dek_id, new_kek_dek_id)
         from .ai_access import rewrap_macs
 
         rewrap_macs(self._db, self._kek, new_kek)
@@ -835,5 +876,6 @@ class DEKManager:
         for dek in self._dek_cache.values():
             dek[:] = b"\x00" * len(dek)
         self._dek_cache.clear()
+        self._opened.clear()
         if self._kek:
             self._kek[:] = b"\x00" * len(self._kek)

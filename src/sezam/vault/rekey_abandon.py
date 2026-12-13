@@ -27,7 +27,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
-from . import oplock, outbox, pending_states
+from . import key_store, oplock, outbox, pending_states
 from .sealed import open_sealed
 from .sync_common import queued_for_removal, reseal_key_row, vouched_access_level
 
@@ -299,6 +299,7 @@ def abandon_pending_rekey(client: "SyncClient", server_lost_it: bool = False) ->
     conflicts = 0
     db.begin()
     try:
+        key_store.keep_all_openable(db, dek_mgr)  # R1: the batch's keys stay kept
         marks = ",".join("?" * len(old_of))
         # Review d615826: a grant made while the batch waited sealed one of
         # its new keys and was deleted with them, without a word. Taken here,

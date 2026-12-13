@@ -14,6 +14,8 @@ from hmac import compare_digest
 from pathlib import Path
 from typing import Callable, Optional
 
+from nacl.exceptions import CryptoError
+
 from .. import teamlog
 from ..crypto.aead import HEADER_SIZE, TAG_SIZE, BlobKind, decrypt, encrypt, parse_envelope
 from ..crypto.padding import pad
@@ -28,7 +30,7 @@ from ..models import (
     new_ulid,
     ulid_to_bytes,
 )
-from . import oplock, outbox, pending_states, sync_core
+from . import key_store, oplock, outbox, pending_states, sync_core
 from .audit import AuditLog
 from .db import (
     IdentityChangedElsewhere,
@@ -923,6 +925,13 @@ class Vault:
             )
         except Exception:
             logger.warning("A personal folder stays on a key the server lacks", exc_info=True)
+        if self._db.get_meta(key_store.BACKFILL_DUE_META) == "1":
+            # Review C9: once after the 3 -> 4 upgrade (a migration, not a read).
+            try:
+                self._under_sync_lock(
+                    "kept keys", lambda: key_store.backfill_if_due(self._db, self._dek_mgr), wait=synced)
+            except (sqlite3.Error, CryptoError, OSError, ValueError, RuntimeError):
+                logger.warning("The keys this device opened are kept at the next sync", exc_info=True)
 
         # Build FTS index from decrypted metadata
         self._rebuild_search_index()
@@ -2300,6 +2309,9 @@ class Vault:
             # Review 7c10379: a process whose KEK the password moved past wrapped
             # the keypair under it with the new kek_dek_id; no password opened it.
             kek_dek_id = self.dek_mgr._wrapping_kek_id()
+            # R1 (review C6): what the identity held here opens is kept before
+            # another identity replaces it (an envelope to it opens nothing after).
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)
             if (server_user_id == self._user_id and self.keypair.confirmed_genesis is not None
                     and keypair.confirmed_genesis is None):
                 raise RuntimeError("The recovered account keypair is missing this device's authenticated anchor.")
@@ -2423,6 +2435,8 @@ class Vault:
             )
         self._db.begin()
         try:
+            # R1 (d11-saq2 C): first, what the KEK and identity held here open.
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)
             if left_history is not None:
                 self._db.set_meta(PRE_ANCHOR_HISTORY_META, left_history.hex())
             if key_epoch is not None:
@@ -2774,6 +2788,7 @@ class Vault:
             new_keypair = generate_keypair() if rotate_identity else old_keypair
         self._db.begin()
         try:
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)  # R1
             # Review 1141a20 H2: every epoch change publishes the genesis this
             # device trusts independently, so a new browser or phone inherits it.
             # Only a NEW password makes that hold against the server: under the
@@ -3175,6 +3190,7 @@ class Vault:
 
         self._db.begin()
         try:
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)  # R1
             # Re-wrap all DEKs with new KEK
             self.dek_mgr.rewrap_all_deks(new_kek)
 

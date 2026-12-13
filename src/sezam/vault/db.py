@@ -12,13 +12,15 @@ import sqlite3
 import threading
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from . import oplock
-from .inuse import InUseLock
+from .inuse import InUseLock, VaultInUse
 from .schema import (
+    KEY_STORE_SQL,
     SCHEMA_SQL,
     SCHEMA_VERSION,
+    UPGRADABLE_FROM,
     row_payload_hash,
 )
 
@@ -111,7 +113,9 @@ GENERATION_KEYS = frozenset({
 # write to these tables is now made by a thread holding the vault lock:
 # VaultDB takes it for each write statement and transaction, and TEMP
 # triggers refuse one made around VaultDB (its raw connection).
-_ORDERED_TABLES = ("outbox", "vault_meta")
+# R1 (plan WP2): key_store too. Review C8: each table's triggers are made when
+# it exists - one missing table (a copy not upgraded yet) left all without.
+_ORDERED_TABLES = ("outbox", "vault_meta", "key_store")
 # The AI kill switch (ai_access.disable) writes these without waiting for a
 # sync: stopping an agent must not wait for the network (VaultDB.brake).
 BRAKE_KEYS = frozenset({
@@ -130,9 +134,9 @@ def _busy_ms(ms: int) -> int:
     return int(oplock.capped(ms / 1000) * 1000)
 
 
-def _order_triggers_sql() -> str:
+def _order_triggers_sql(tables: Iterable[str] = _ORDERED_TABLES) -> str:
     triggers = []
-    for table in _ORDERED_TABLES:
+    for table in tables:
         for op, keys in (("INSERT", ("NEW",)), ("UPDATE", ("OLD", "NEW")), ("DELETE", ("OLD",))):
             allowed = " AND ".join(
                 f"sezam_write_ordered({row + '.key' if table == 'vault_meta' else 'NULL'})"
@@ -144,6 +148,18 @@ def _order_triggers_sql() -> str:
                 f"SELECT RAISE(ABORT, 'INV-6: {table} written without the vault lock'); END;"
             )
     return "\n".join(triggers)
+
+
+def _statements(script: str) -> list[str]:
+    """The statements of a DDL script, each complete (triggers included)."""
+    out, current = [], ""
+    for line in script.splitlines(keepends=True):
+        current += line
+        if sqlite3.complete_statement(current):
+            if current.strip():
+                out.append(current.strip())
+            current = ""
+    return out
 
 
 def check_vault_schema(value: Optional[str]) -> None:
@@ -162,7 +178,7 @@ def check_vault_schema(value: Optional[str]) -> None:
             f"This vault has schema version {value}, this Sezam knows up to "
             f"{SCHEMA_VERSION}. Update Sezam to open it; nothing was changed."
         )
-    if version < SCHEMA_VERSION:
+    if version < SCHEMA_VERSION and version != UPGRADABLE_FROM:
         raise VaultSchemaRefused(
             f"This vault was made by an older Sezam (schema version {version}; this "
             f"Sezam opens only {SCHEMA_VERSION}). Create the vault again; nothing was changed."
@@ -217,7 +233,11 @@ class VaultDB:
                 "sezam_payload_hash", 2, row_payload_hash, deterministic=True
             )
             self._conn.create_function("sezam_write_ordered", 1, self._write_ordered)
-            self._check_schema()
+            # Review C4: the one door to a kept key's wrap and binding, open
+            # only in this connection, in the thread of a re-wrap (key_store_rewrap).
+            self._conn.create_function("sezam_key_store_rewrap", 0, self._rewrapping_keys)
+            if self._check_schema() == UPGRADABLE_FROM:
+                self._upgrade_3_to_4()
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._restrict_permissions()
             self._conn.execute("PRAGMA foreign_keys=ON")
@@ -252,17 +272,75 @@ class VaultDB:
             if info.st_uid == os.getuid() and info.st_mode & 0o077:
                 path.chmod(0o600)
 
-    def _check_schema(self) -> None:
-        """Before anything is written (review 526419e N3); a new file has no table."""
+    def _check_schema(self) -> Optional[int]:
+        """Before anything is written (review 526419e N3); a new file has no
+        table. The version, when the vault has one."""
         try:
             row = self._conn.execute(
                 "SELECT value FROM vault_meta WHERE key = 'schema_version'"
             ).fetchone()
         except sqlite3.OperationalError:
-            return
+            return None
         if row is None and _unfinished(self._conn):
             raise VaultUnfinished()
         check_vault_schema(row[0] if row else None)
+        return int(row[0]) if row else 1
+
+    def _upgrade_3_to_4(self) -> None:
+        """The one upgrade (schema.py, R1): add key_store and its triggers.
+
+        Review C9: under the exclusive in-use lock, so no Sezam process that
+        opened the vault as version 3 (a background sync) goes on pruning
+        the mirror after it. DDL only, in one transaction; the keys are kept
+        at the next unlock (key_store.backfill_if_due), which needs the KEK."""
+        exclusive = None
+        if self._in_use is not None:
+            self._in_use.release()
+            exclusive = InUseLock(self.path)
+            try:
+                exclusive.acquire(exclusive=True, timeout=10.0)
+            except VaultInUse as exc:
+                raise VaultSchemaRefused(
+                    "This vault must be upgraded for this Sezam version, and another Sezam program "
+                    "has it open. Close it and try again; nothing was changed."
+                ) from exc
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            done = False
+            try:
+                if self._conn.execute(
+                    "SELECT value FROM vault_meta WHERE key = 'schema_version'"
+                ).fetchone()[0] == str(UPGRADABLE_FROM):
+                    for statement in _statements(KEY_STORE_SQL):
+                        self._conn.execute(statement)
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('schema_version', ?)",
+                        (str(SCHEMA_VERSION),),
+                    )
+                    self._conn.execute(
+                        "INSERT OR REPLACE INTO vault_meta (key, value) VALUES ('key_store_backfill_due', '1')"
+                    )
+                done = True
+            finally:
+                self._conn.execute("COMMIT" if done else "ROLLBACK")
+        finally:
+            if exclusive is not None:
+                exclusive.release()
+                self._in_use.acquire(exclusive=False, timeout=10.0)
+
+    def _rewrapping_keys(self) -> bool:
+        return getattr(self._local, "rewrap", 0) > 0
+
+    @contextmanager
+    def key_store_rewrap(self) -> Iterator[None]:
+        """Review C4: in this thread, a kept key's wrap, KEK and binding may be
+        written (key_store.rewrap, key_store._bind_once); nowhere else."""
+        depth = getattr(self._local, "rewrap", 0)
+        self._local.rewrap = depth + 1
+        try:
+            yield
+        finally:
+            self._local.rewrap = depth
 
     def close(self) -> None:
         """Close database connection."""
@@ -284,8 +362,9 @@ class VaultDB:
         """INV-6: the outbox and vault_meta refuse a write without the vault
         lock (this connection only; TEMP)."""
         tables = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        if set(_ORDERED_TABLES) <= tables:
-            self._conn.executescript(_order_triggers_sql())
+        present = [table for table in _ORDERED_TABLES if table in tables]
+        if present:
+            self._conn.executescript(_order_triggers_sql(present))
 
     def _write_ordered(self, key: Optional[str]) -> bool:
         return oplock.held_here(self.path) or (key in BRAKE_KEYS and self._braking())

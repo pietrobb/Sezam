@@ -21,7 +21,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from ..models import ulid_to_bytes
-from . import oplock, outbox, pending_states
+from . import key_store, oplock, outbox, pending_states
 from .sync_rekey import ROTATION_SEALED_META
 from .team_log_local import (
     ACCOUNT_ANCHOR_META, CONFIRMED_GENESIS_META, FORGOTTEN_GENESIS_META, GENESIS_META, held_genesis,
@@ -101,6 +101,8 @@ def _forget_held(vault: Vault, pins: set[str], client: SyncClient) -> set[str]:
 
     keypair = vault.keypair
     with db.transaction(immediate=True):
+        # R1: kept under the log forgotten now (D4: they stay inert under the next one).
+        key_store.keep_before_identity_change(db, getattr(vault, "dek_mgr", None))
         db.execute("DELETE FROM team_log")
         db.execute(
             "DELETE FROM vault_meta WHERE key IN (?, ?, ?, ?)",

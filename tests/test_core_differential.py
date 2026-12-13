@@ -36,7 +36,7 @@ from sezam import teamlog, usernames
 from sezam.crypto import kdf, padding
 from sezam.mcp import remote_policy
 from sezam.vault import (
-    key_rotation, reseed, sync_common, sync_core, sync_orphans, sync_pull, sync_push, sync_vouchers, team_log_state,
+    key_rotation, key_store, reseed, sync_common, sync_core, sync_orphans, sync_pull, sync_push, sync_vouchers, team_log_state,
 )
 from tests.node_support import requires_node
 from tests.test_core_ratchet import core_operations
@@ -67,6 +67,7 @@ SERVER = _vectors("server_rules.json")
 FOLDER_KEY = _vectors("folder_key.json")
 PASSWORDS = _vectors("password_forms.json")
 NOT_SERVED = _vectors("not_served.json")
+KEY_STORE = _vectors("key_store.json")
 LOST = _vectors("lost_by_server.json")
 GATE = _vectors("rollback_gate.json")
 CURSOR = _vectors("next_cursor.json")
@@ -409,6 +410,10 @@ CORE_UNIFICATION = [
                                               " c.opened ? state.nodes : null).map(s => [...s].sort())"),
         core_input=_folder_input),
     # R12-N1: what a list from 0 left out, kept and named (never deleted).
+    # R1 (plan WP2): whether a kept key may open what it sealed. The page and
+    # the phone ask it with WP8/WP10.
+    Row("held_key_use", [_without(c) for c in KEY_STORE["cases"]] + [_without(c) for c in KEY_STORE["refused"]],
+        desktop=lambda a: key_store.held_key_use(a["entry"], a["named"], a["user"])),
     Row("not_served", [_without(c) for c in NOT_SERVED["cases"]],
         desktop=lambda a: sync_orphans.not_served(_desktop_rows(a["held"]), set(a["served"])),
         phone=True),

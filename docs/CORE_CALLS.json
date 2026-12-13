@@ -20,6 +20,7 @@
     "desktop decide_pulled": 1,
     "desktop equivocation_warning": 1,
     "desktop gate": 1,
+    "desktop held_key_use": 1,
     "desktop key_ring": 1,
     "desktop key_ring_checks": 1,
     "desktop key_rotation_message": 1,

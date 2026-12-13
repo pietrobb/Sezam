@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -75,6 +76,7 @@ from sezam.vault import org_recovery_server, outbox, revocation, trash
 from sezam.crypto.shamir import reconstruct_secret
 from sezam.vault.crud import Vault
 from sezam.vault.db import VaultChangedElsewhere
+from sezam.vault.dek import DEKManager, TeamKeyRefused
 from sezam.vault.key_rotation import org_recovery_signing_key
 from sezam.vault.pending_states import pending_states, rekey_batch
 from sezam.vault.rekey_abandon import abandon_pending_rekey
@@ -348,6 +350,110 @@ def _injected(exc: BaseException) -> bool:
     return False
 
 
+# R1 (plan WP2 3.8): every key DEKManager.unlock_dek returned, per vault file,
+# since the last check of no_device_loses_key_material (the test hook). A key
+# returned inside a transaction counts once that transaction commits; one
+# rolled back (a pull refused as a rollback undoes the rows that opened it:
+# the device never held them) does not. VaultDB.execute is wrapped too: each
+# BEGIN / SAVEPOINT opens a frame of the keys opened in it, RELEASE hands its
+# keys to the frame around it (or, outermost, counts them), COMMIT counts
+# them all, ROLLBACK [TO] drops them. A transaction that ended unseen (a
+# direct conn.commit()) counts as committed: the stricter reading.
+_OPENED_KEYS: dict[str, set[str]] = defaultdict(set)
+_REAL_UNLOCK_DEK = None
+_REAL_EXECUTE = None
+
+
+def _txn_frames(db) -> list[tuple[str, set[str]]]:
+    frames = db.__dict__.setdefault("_sm_opened_frames", [])
+    conn = db.__dict__.get("_conn")
+    if frames and (conn is None or not conn.in_transaction):
+        _OPENED_KEYS[str(db.path)].update(*(keys for _name, keys in frames))
+        frames.clear()
+    return frames
+
+
+def _track_transaction(db, sql: str, failed: bool) -> None:
+    frames = db.__dict__.setdefault("_sm_opened_frames", [])
+    words = sql.split(None, 5)
+    verb = words[0].upper() if words else ""
+    conn = db.__dict__.get("_conn")
+    if failed:
+        if frames and (conn is None or not conn.in_transaction):
+            frames.clear()  # SQLite rolled the transaction back with the error
+        return
+    path = str(db.path)
+    if verb == "BEGIN":
+        frames.append(("", set()))
+    elif verb == "SAVEPOINT":
+        frames.append((words[-1].lower(), set()))
+    elif verb in ("COMMIT", "END"):
+        _OPENED_KEYS[path].update(*(keys for _name, keys in frames))
+        frames.clear()
+    elif verb == "ROLLBACK":
+        if "TO" in (w.upper() for w in words):
+            name = words[-1].lower()
+            at = max(i for i, (n, _k) in enumerate(frames) if n == name)
+            del frames[at + 1:]
+            frames[at][1].clear()
+        else:
+            frames.clear()
+    elif verb == "RELEASE":
+        name = words[-1].lower()
+        at = max(i for i, (n, _k) in enumerate(frames) if n == name)
+        merged = set().union(*(keys for _n, keys in frames[at:]))
+        del frames[at:]
+        (frames[-1][1] if frames else _OPENED_KEYS[path]).update(merged)
+    _txn_frames(db)
+
+
+def _record_opened_keys(on: bool) -> None:
+    from sezam.vault.db import VaultDB
+    from sezam.vault.dek import DEKManager
+
+    global _REAL_UNLOCK_DEK, _REAL_EXECUTE
+    if on and _REAL_UNLOCK_DEK is None:
+        _REAL_UNLOCK_DEK = real = DEKManager.unlock_dek
+        _REAL_EXECUTE = real_execute = VaultDB.execute
+
+        def unlock_dek(self, dek_id):
+            raw = real(self, dek_id)
+            frames = _txn_frames(self._db)
+            (frames[-1][1] if frames else _OPENED_KEYS[str(self._db.path)]).add(dek_id)
+            return raw
+
+        def execute(self, sql, params=()):
+            _txn_frames(self)
+            try:
+                cursor = real_execute(self, sql, params)
+            except BaseException:
+                _track_transaction(self, sql, failed=True)
+                raise
+            _track_transaction(self, sql, failed=False)
+            return cursor
+
+        DEKManager.unlock_dek = unlock_dek
+        VaultDB.execute = execute
+    elif not on and _REAL_UNLOCK_DEK is not None:
+        DEKManager.unlock_dek, _REAL_UNLOCK_DEK = _REAL_UNLOCK_DEK, None
+        VaultDB.execute, _REAL_EXECUTE = _REAL_EXECUTE, None
+        _OPENED_KEYS.clear()
+
+
+def _kept_keys(path: str) -> dict[int, tuple]:
+    """slot -> (id, kek_id, binding, key_mac, state) of a vault's key_store, read
+    from the file (a locked vault too)."""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return {
+            row[0]: (row[1], row[2], (row[3], row[4], row[5]), row[6], row[7])
+            for row in conn.execute(
+                "SELECT slot, id, kek_id, team_genesis, team_folder, team_author, key_mac, state FROM key_store")
+        }
+    finally:
+        conn.close()
+
+
 class SyncMachine(RuleBasedStateMachine):
     server: _Server  # set by the test
     # Pending states that warn but hold nothing back: a settle does not wait on
@@ -363,6 +469,7 @@ class SyncMachine(RuleBasedStateMachine):
 
     def __init__(self):
         super().__init__()
+        _record_opened_keys(True)
         self.tmp = Path(tempfile.mkdtemp(prefix="sezam_sm_"))
         self.db = self.server.reset()
         self.url = self.server.url
@@ -466,6 +573,7 @@ class SyncMachine(RuleBasedStateMachine):
                 self._check_new_device_matches()
                 self._withhold_archives_from_a_new_device()
         finally:
+            _record_opened_keys(False)
             if self.web is not None:
                 self.web.kill()
             if self.phone is not None:
@@ -3866,6 +3974,57 @@ class SyncMachine(RuleBasedStateMachine):
         except KeyEpochStale:
             return True
         return False
+
+    @invariant()
+    def no_device_loses_key_material(self):
+        """R1 (plan WP2 3.8, D3): no device loses key material it opened.
+        Per vault file: (a) its kept keys only grow, a kept key's bytes
+        change only with its wrap (a new KEK, its binding written once), and
+        a quarantine is never lifted; (b) every key unlock_dek returned since
+        the last check, outside a transaction or inside one that committed,
+        is kept, or still opens here (it is kept before anything prunes what
+        opens it). A key the log no longer lets the account open is refused,
+        not lost. No exemption: the machine never runs an explicit purge. A
+        key opened only inside a transaction that rolled back (a pull refused
+        as a rollback) is not counted: the device never held it."""
+        before_all = self.__dict__.setdefault("_kept_before", {})
+        waiting = self.__dict__.setdefault("_opened_unkept", {})
+        holders = [(name, dev.vault) for name, dev in sorted(self.devices.items())] + [
+            (f"member {m.name}", m.vault) for m in self.members.values() if m.vault is not None]
+        for name, vault in holders:
+            path = str(vault.db.path)
+            kept = _kept_keys(path)
+            for slot, (dek_id, kek_id, binding, mac, state) in before_all.get(path, {}).items():
+                now = kept.get(slot)
+                assert now is not None and now[0] == dek_id, (
+                    f"{name}: kept key {dek_id} is gone from its key store\n" + self._trace())
+                assert now[3] == mac or now[1] != kek_id or now[2] != binding, (
+                    f"{name}: kept key {dek_id} changed its bytes under the same KEK\n" + self._trace())
+                assert state != "quarantined" or now[4] == "quarantined", (
+                    f"{name}: the quarantine of kept key {dek_id} was lifted\n" + self._trace())
+            before_all[path] = kept
+            ids = {row[0] for row in kept.values()}
+            due = (waiting.get(path, set()) | _OPENED_KEYS.pop(path, set())) - ids
+            still = set()
+            if not vault.is_unlocked:
+                waiting[path] = due
+                continue
+            # A manager of its own: the check leaves nothing in the device's cache.
+            probe = DEKManager(vault.db, bytearray(vault.dek_mgr._kek), vault.dek_mgr._identity)
+            try:
+                for dek_id in sorted(due):
+                    try:
+                        _REAL_UNLOCK_DEK(probe, dek_id)
+                    except TeamKeyRefused:
+                        pass  # refused by the log it holds now, not lost: checked again later
+                    except (KeyError, CryptoError, ValueError) as exc:
+                        raise AssertionError(
+                            f"{name}: opened key {dek_id} before, kept it nowhere, and it opens no more"
+                            f" ({exc!r})\n" + self._trace()) from exc
+                    still.add(dek_id)
+            finally:
+                probe.zeroize()
+            waiting[path] = still
 
     @invariant()
     def ai_stays_off(self):

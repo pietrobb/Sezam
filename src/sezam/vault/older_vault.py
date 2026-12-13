@@ -27,7 +27,7 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import BlobKind, decrypt, decrypt_dek_wrap, decrypt_keypair_wrap, parse_envelope
 from ..crypto.kdf import Argon2Params, derive_kek
 from ..models import EntryData, EntryMeta, NodeMeta, bytes_to_ulid, ulid_to_bytes
-from .schema import SCHEMA_VERSION
+from .schema import SCHEMA_VERSION, UPGRADABLE_FROM
 
 OLDEST_READABLE = 1
 
@@ -113,7 +113,7 @@ def read_older_vault(path: str | Path, password: str) -> OlderVault:
             raise OlderVaultError(
                 f"{path} has schema version {meta.get('schema_version')}: a newer Sezam made it."
             )
-        if version == SCHEMA_VERSION:
+        if version in (SCHEMA_VERSION, UPGRADABLE_FROM):
             raise OlderVaultError(
                 f"{path} is of this Sezam's own version: open it with 'sezam restore'."
             )

@@ -530,6 +530,41 @@ Dešifrovanie historických entries:
 
 **GC pravidlo:** `dek_archive` záznam sa maže LEN ak sa mažú aj VŠETKY príslušné `entry_history` záznamy. Nikdy nemažeš dek_archive bez mazania history.
 
+### 4.4a Uložené kľúče (`key_store`, R1, schéma 4)
+
+Zrkadlo kľúčov (`deks`, `dek_archive`, `access_envelopes`) nasleduje server a plný resync,
+reseed, abandon-rekey či prevzatie kľúčov ho prerezávajú. Kľúč, ktorý zariadenie otvorilo, sa
+preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_SQL`,
+`src/sezam/vault/key_store.py`):
+
+- riadok: `id` kľúča, `wrapped` = XChaCha20-Poly1305 pod podkľúčom KEK
+  (`HMAC(KEK, "sezam/key-store/wrap/v1")`), AAD viaže `id`, `kek_id`, `source` a väzbu
+  (`team_genesis`, `team_folder`, `team_author` záznamu `folder.key`, ktorý kľúč menoval pri
+  uložení; nikdy nie generáciu, review C5c), `key_mac` = HMAC toho istého nad AAD a kľúčom;
+- append-only: spúšťače odmietnu DELETE, INSERT s obsadeným slotom, id alebo (id, MAC) - teda aj
+  INSERT OR REPLACE a upsert - a UPDATE bajtov, KEK, MAC a väzby mimo prebalenia
+  (`sezam_key_store_rewrap()`, funkcia len toho spojenia a vlákna, `VaultDB.key_store_rewrap`);
+  väzba sa zapíše raz (NULL → hodnota), karanténa sa nezruší;
+- druhý kľúč pod tým istým id je vlastný riadok (`conflict_of`); v karanténe je, ak denník menuje
+  záznam staršieho riadku, inak sa drží (ak nesedí ani jeden, sú oba neaktívne a ďalšia zmena
+  denníka vyberie ten, ktorého záznam menuje); starší riadok sa do karantény nedáva (review C7);
+- plnenie len na zapisovacích cestách (review C8): vytvorenie kľúča, prijatie (pred zmazaním
+  vlastnej obálky, pred prepisom obalu), koniec pullu a plného resyncu, začiatok každej
+  deštruktívnej transakcie (`keep_all_openable`). Pri úplnom úložisku sú zápisy na začiatku
+  deštruktívnych transakcií bez účinku (všetko už uložil koniec pullu, prijatie, vytvorenie
+  a zmena identity); chránia zariadenie, ktorého úložisko úplné nie je (napr. po povýšení,
+  ktorého doplnenie nemohlo prebehnúť) - test `test_full_resync_keeps_first_what_no_pull_kept`;
+- doplnenie zo starších kópií ponechá vlastnému kľúču (otvorenému KEK) zdroj `kek`, teda aj
+  pravidlo vlastného autora (review C5a);
+- použitie: `DEKManager.unlock_dek` po kontrole autority (`_team_key_state`) a po zrkadle, ako
+  posledná možnosť; jadro `held_key_use` (`core/src/key_store.rs`) rozhodne Open / Inert /
+  Quarantined podľa potvrdeného denníka; výsledok sa necachuje;
+- zmena hesla, org recovery a prevzatie KEK účtu prebalia tabuľku v tej istej transakcii (D2);
+  obnova staršej kópie do nej prenesie riadky živého trezoru pod tým istým KEK, aj s karanténou;
+- povýšenie schémy 3 → 4 (`VaultDB._upgrade_3_to_4`) je jediné povýšenie: len DDL, pod výhradným
+  zámkom používania; prvé odomknutie potom doplní kľúče z toho, čo trezor otvára, a z uložených
+  kópií (len čítanie cez dočasnú kópiu, rovnaké kontroly).
+
 ### 4.5 Generácia trezoru medzi procesmi (review a159e97 H10)
 
 GUI alebo `mcp-serve` ostávajú odomknuté s tým, čo načítali pri odomknutí: KEK, keypair, `user_id`,

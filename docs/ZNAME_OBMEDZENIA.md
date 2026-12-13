@@ -713,6 +713,62 @@ ustálenia prekryla (tldk3, d11-saq3 a d11-tlq1 mali meno podľa ustálenia).
   dávku pridelenia zahodí aj tam, kde by o prístup člen prišiel; ustálenie
   to teraz ohlási, oprava (pridelenie ako trvalý zámer) je plán WP7.
 
+## Opravené: kľúč, ktorý zariadenie otvorilo, sa nestratí (R1, plán WP2; d11-saq2, sar2)
+
+d11-saq2 a sar2 (SecondAdminMachine): „B: … cannot be decrypted (KeyError: DEK
+not found …)“. Člen držal kľúč priečinka len cez archív, ktorý nechal re-key
+(obálka k nemu odišla), alebo cez obálku k identite, ktorú zariadenie pri
+prevzatí rotovaných kľúčov vymenilo. Server sa potom vrátil alebo bol znova
+naplnený bez toho archívu či starého kľúča a plný resync zariadenia zmazal
+riadky zrkadla (`deks`, `dek_archive`, `access_envelopes`), cez ktoré sa kľúč
+otváral. Kľúč nemalo už žiadne zariadenie a s ním zmizla aj história položiek
+zapečatená pod ním (`entry_history … dek_id NOT IN deks`).
+
+Každý kľúč, ktorý zariadenie otvorí pod autoritou denníka, sa teraz drží
+v tabuľke `key_store` (schéma 4, `src/sezam/vault/key_store.py`), zabalený pod
+KEK a bez cudzích kľúčov k zrkadlu. Nič ju nemaže: spúšťače odmietnu DELETE,
+INSERT OR REPLACE aj upsert, a bajty, KEK aj väzbu kľúča (genesis, priečinok,
+autor záznamu `folder.key`) mení len prebalenie v tom istom spojení (review
+C4). Plní sa len na zapisovacích cestách: pri vytvorení kľúča, pri prijatí
+(pred zmazaním vlastnej obálky alebo prepisom obalu), na konci každého pullu
+a plného resyncu a na začiatku každej transakcie, ktorá zrkadlo prerezáva
+alebo mení KEK či identitu (plný resync, abandon-rekey, prevzatie KEK účtu,
+rebind identity, reseed, zloženie osobného koreňa, zmena hesla, org recovery,
+forget-pin). `unlock_dek` ho použije až ako poslednú možnosť po kontrole
+autority a po zrkadle; či riadok smie otvoriť, rozhoduje jadro
+(`held_key_use`) podľa potvrdeného denníka a väzby, pod ktorou bol kľúč
+uložený. Pečatí sa stále len kľúčom, ktorý denník menuje ako aktuálny.
+Testy `tests/test_key_store_*.py`,
+`tests/test_removed_member_cannot_write_with_kept_key.py`, invariant
+`no_device_loses_key_material`, mutanty KR1 až KR10.
+
+Ostáva:
+- Web a telefón kľúče stále skladajú len zo zrkadla (plán WP8, WP10): x1
+  trieda „kľúč zmazaný s riadkom zrkadla“ je zavretá len na desktope.
+  Operácia jadra `held_key_use` a vektory `tests/vectors/key_store.json` sú
+  pripravené pre oba.
+- Po forget-pin alebo novom založení tímu po `left_earlier_log` sú uložené
+  tímové kľúče viazané na starý genesis a nič neotvoria (rozhodnutie D4:
+  núdzová akcia INV-8, nová väzba sa nerobí automaticky).
+- Dva rôzne kľúče pod jedným id: novší sa uloží do karantény, ak denník
+  menuje záznam toho staršieho; ak nemenuje ani jeden, oba ostanú neaktívne,
+  id čaká ako `key_conflict` (možný útok) a pri každej zmene denníka sa
+  posúdi znova: otvorí sa len riadok, ktorého záznam denník menuje, a len
+  ak je jediný.
+- Ukladanie na začiatku deštruktívnych transakcií (reseed, abandon-rekey,
+  zloženie osobného koreňa) nemá vlastný test straty: pri úplnom úložisku
+  je bez účinku a scenár, v ktorom by bez neho kľúč zanikol, sa v testoch
+  reseedu a rejoinu (14 súborov, všetky ukladania vypnuté) nenašiel. Ostáva
+  ako poistka pre neúplné úložisko; pre plný resync taký test je.
+  Starší riadok sa do karantény nikdy nedáva (review C7). Rozhodnutie bez
+  heuristiky dá až záväzok kľúča vo `folder.key` (plán, bod 9.5).
+- Odstránený člen si kľúče, ktoré otvoril, ponechá (D3); príkaz na ich
+  výslovné zabudnutie (`sezam keys forget`) zatiaľ nie je.
+- Sezam verzie 3 trezor verzie 4 odmietne; povýšenie 3 → 4 pridá len tabuľku
+  a spúšťače, pod výhradným zámkom používania, a pri prvom odomknutí doplní
+  kľúče aj z uložených kópií (`*-unsent-before-full-resync.db`, snímky), ktoré
+  číta len cez dočasnú kópiu.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

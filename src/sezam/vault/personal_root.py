@@ -12,7 +12,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import NodeMeta, bytes_to_ulid, ulid_to_bytes
-from . import outbox, sync_core
+from . import key_store, outbox, sync_core
 from .sync_common import REFUSED_DEKS_META
 
 
@@ -164,6 +164,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
             or dek_mgr.opened_by_envelope(row["dek_id"])):
         return False
     key_id = row["dek_id"]
+    key_store.keep_all_openable(db, dek_mgr)  # R1: a folded key's row goes, the key stays
     key = dek_mgr.unlock_dek(key_id)
     meta = NodeMeta.from_json(decrypt(bytes(row["encrypted_meta"]), key, ulid_to_bytes(root_id), row["version"],
                                       expected_blob_kind=BlobKind.NODE_META))
@@ -466,6 +467,7 @@ def _fold_key(db, dek_mgr, old_id: str, node_id: str) -> None:
     reseal = _resealer(old_key, new_key, new_id)
 
     with db.transaction():
+        key_store.keep_all_openable(db, dek_mgr)  # R1: the folded key's row goes, the key stays
         folders = [r["id"] for r in db.fetchall("SELECT id FROM nodes WHERE dek_id = ?", (old_id,))]
         header = ulid_to_bytes(old_id)
         for folder in folders:

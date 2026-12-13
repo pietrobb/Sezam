@@ -1570,6 +1570,12 @@ class TestDesktopPullConflicts:
             self.dek_id = dek_id
             self.dek = bytearray(b"\x61" * 32)
 
+        def unlock_dek(self, dek_id):
+            raise KeyError(dek_id)  # the fake holds no key the vault's key store could keep
+
+        def opened_by(self, dek_id):
+            return None
+
         def get_audit_dek(self):
             return self.dek_id, self.dek
 
@@ -1797,6 +1803,12 @@ class TestExplicitFullResync:
         def __init__(self, dek_id):
             self.dek_id = dek_id
             self.dek = bytearray(b"\x52" * 32)
+
+        def unlock_dek(self, dek_id):
+            raise KeyError(dek_id)  # the fake holds no key the vault's key store could keep
+
+        def opened_by(self, dek_id):
+            return None
 
         def get_audit_dek(self):
             return self.dek_id, self.dek

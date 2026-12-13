@@ -14,7 +14,7 @@ from typing import Optional
 from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import outbox, pending_states, sync_core
+from . import key_store, outbox, pending_states, sync_core
 from .schema import row_payload_hash
 from .key_rotation import (
     open_old_kek,
@@ -507,6 +507,8 @@ class ApplyMixin:
         if node_id is not None or foreign or scope not in ("root", "audit", "personal"):
             scope = None
         if existing:
+            if self._dek_mgr is not None:
+                key_store.keep_opened(self._dek_mgr, obj_id)  # R1: before its wrap is replaced
             self._db.execute(
                 "UPDATE deks SET node_id = ?, encrypted_dek = ?, version = ? WHERE id = ?",
                 (node_id, payload, version, obj_id),
@@ -577,6 +579,10 @@ class ApplyMixin:
             if self.hold_own_envelope(obj_id):
                 outbox.sent(self._db, outbox.WITHDRAWAL, obj_id)
                 return
+            mine = self._db.fetchone(
+                "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (obj_id, self._user_id))
+            if mine is not None and self._dek_mgr is not None:
+                key_store.keep_opened(self._dek_mgr, mine["dek_id"])  # R1: at receipt, before it goes
             self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (obj_id,))
             self._db.execute(
                 "INSERT OR IGNORE INTO withdrawn_envelopes (envelope_id) VALUES (?)", (obj_id,)

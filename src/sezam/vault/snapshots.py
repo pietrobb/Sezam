@@ -20,7 +20,7 @@ from pathlib import Path
 from nacl.exceptions import CryptoError
 
 from ..securefile import private_temp_path, publish
-from . import ai_access
+from . import ai_access, key_store
 from .db import VaultDB, VaultSchemaRefused, check_vault_schema
 from .inuse import InUseLock, VaultInUse
 
@@ -523,6 +523,7 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
     pre_restore = None
     live_epoch = 0
     anchors = None
+    kept: list = []
     if live.exists():
         db = VaultDB(live, hold_in_use=False)
         try:
@@ -533,6 +534,7 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
             with suppress(TypeError, ValueError):
                 live_epoch = max(int(db.get_meta(ai_access.EPOCH_KEY) or 0), 0)
             anchors = _team_anchors(db)
+            kept = key_store.kept_rows(db)
         except SnapshotError:
             raise
         except Exception as exc:
@@ -547,6 +549,8 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
         ai_access.off_for_restore(staged, live_epoch)
         if anchors is not None:
             _keep_team_anchors(staged, anchors)
+        # R1: an older copy never takes a kept key (or its quarantine) back.
+        key_store.carry_into(kept, staged)
         _forget_server_that_went_back(staged)
     except Exception as exc:
         raise SnapshotError(

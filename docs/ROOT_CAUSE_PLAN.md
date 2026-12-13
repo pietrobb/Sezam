@@ -183,6 +183,16 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   - Každý stav má export, zahodenie, prevzatie serverovej verzie alebo inú výslovnú akciu.
 - **Test:** po každom kroku state machine sa overí, že ku každému aktuálnemu stavu
   existuje akcia, ktorá ho z UI ukončí a nezahodí dáta bez potvrdenia.
+- **R1, kľúče (plán WP2):** kľúč, ktorý zariadenie otvorilo pod autoritou denníka,
+  sa drží v append-only tabuľke `key_store` a žiadny sync, plný resync, reseed,
+  abandon, prevzatie ani rotácia ho nezmaže; zrkadlo (`deks`, `dek_archive`,
+  `access_envelopes`) sa prerezáva ďalej. Použitie rozhoduje pri každom
+  otvorení jadro (`held_key_use`) podľa potvrdeného denníka; pečatí sa len
+  aktuálnym kľúčom z denníka. Staré heslo neotvorí nič: zmena hesla tabuľku
+  prebalí v tej istej transakcii (D2). Invariant stavového stroja
+  `no_device_loses_key_material`. Jediná výnimka z „nič sa nepovyšuje“
+  (R11 časť 3): schéma 3 → 4 pridá len túto tabuľku a jej spúšťače, pod
+  výhradným zámkom používania.
 
 ### Prednosť INV-5 a INV-7 (review e443cbc, R15-P4)
 

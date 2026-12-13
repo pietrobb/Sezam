@@ -19,7 +19,7 @@ from ..models import bytes_to_ulid, ulid_to_bytes
 from .personal_root import (
     drop_unsent_root, is_personal_root, make_prejoin_root_personal, new_pristine_root, served_root_to_adopt,
 )
-from . import oplock, outbox, pending_states, sync_core, sync_reask
+from . import key_store, oplock, outbox, pending_states, sync_core, sync_reask
 from .sealed import open_sealed
 from .sync_writers import WRITES_AUDITED_META
 from .team_log_state import log_retired_signing_keys
@@ -372,6 +372,7 @@ class PullMixin:
             if team is not None and teamlog.is_admin(team, self._user_id):
                 pending_states.requeue_withdrawn_holders(
                     self._db, lambda u: u in team.members and not team.members[u].active)
+            key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what this pull lets it open
 
             if any(obj.get("object_type") == "audit" for obj in objects):
                 try:

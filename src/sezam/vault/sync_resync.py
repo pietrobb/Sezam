@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import oplock, outbox, pending_states, sync_reask
+from . import key_store, oplock, outbox, pending_states, sync_reask
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
@@ -622,6 +622,12 @@ class ResyncMixin:
             # The local schema has intentional node<->DEK references. Defer their
             # FK checks until the complete verified snapshot has been applied.
             self._db.execute("PRAGMA defer_foreign_keys = ON")
+            # R1 (review C8): first in the transaction that prunes the mirror,
+            # under the log just followed. Nothing before it here removes key
+            # material this device may still open (the log follow withdraws
+            # grants it made for others; a followed fork takes authority, not
+            # material).
+            key_store.keep_all_openable(self._db, self._dek_mgr)
             # Rule (b): what was not sent stays only in the saved copy.
             # A grant goes with its envelope (R15): both or neither.
             for kind in (outbox.WRITE, outbox.ENVELOPE, outbox.AUDIT, outbox.TEAM_GRANT):
@@ -759,10 +765,10 @@ class ResyncMixin:
             prune("deks", kept_dek_ids + held_ids)
             self._rebind_nodes_of_pruned_deks()
             # Review d615826: history is local only; only what lost its entry
-            # or its key goes.
+            # or its key goes. R1: a key kept in key_store is not lost.
             self._db.execute(
                 "DELETE FROM entry_history WHERE entry_id NOT IN (SELECT id FROM entries) "
-                "OR dek_id NOT IN (SELECT id FROM deks)"
+                "OR dek_id NOT IN (SELECT id FROM deks UNION SELECT id FROM key_store)"
             )
             server_copies = {obj["id"]: obj for obj in objects}
             for table, kept in kept_sent.items():
@@ -846,6 +852,7 @@ class ResyncMixin:
                     self._db, self._dek_mgr, self._user_id, self._keypair, rebuild=True)
 
             self._hold_verified()
+            key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what the server's copy opens
             state_hash = self._compute_state_hash()
             self._save_sync_checkpoint(max_seq, state_hash)
             # Review a159e97: a snapshot whose newest commits were collected

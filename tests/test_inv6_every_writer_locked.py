@@ -390,6 +390,9 @@ RAW_CONNECTIONS = {
     ("sezam/vault/db.py", "VaultDB.open", "sqlite3.connect"): "the connection VaultDB wraps",
     ("sezam/vault/db.py", "VaultDB.open", "self._conn.execute"): "pragmas and reads",
     ("sezam/vault/db.py", "VaultDB._check_schema", "self._conn.execute"): "a read",
+    # R1 (plan WP2, review C9): the one upgrade, DDL in one transaction while
+    # this process holds the vault's exclusive in-use lock (no other opens it).
+    ("sezam/vault/db.py", "VaultDB._upgrade_3_to_4", "self._conn.execute"): "the 3 -> 4 DDL, exclusive",
     ("sezam/vault/db.py", "VaultDB.brake", "self._conn.execute"): "the busy_timeout pragma (R16-N7)",
     # 058afad (review 12 of d70aba5): a statement in an agent's call waits for
     # SQLite's lock no longer than the call's patience; set back after it.
