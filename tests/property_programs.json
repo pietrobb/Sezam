@@ -20734,5 +20734,213 @@
     ]
    }
   ]
+ },
+ "SecondAdminMachine-r13-r12sa-remade-grant-waits-in-the-queue": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R12 known open sa (manual stateful-deep 48687804982 on 5daefb7, the same on d70aba5 and 959a2a1): 'm6 has an envelope of a folder's current key the log gives them no access to'. A shared a folder with m6 (envelope and access.set in one request); the server lost its team log; B, which had not pulled the grant, put back its shorter copy and wrote on it (a removal); A's pull followed that log and queued its grant to be made again with its next push. An oracle gap: the invariant let the grant wait in a device's copy of the log, not in its queue once the device followed the server's log; it now does, for a grant a restore took only (tests/test_r13_remade_grant_waits_in_the_queue.py holds what that relies on). The probe found a product fault next to it, fixed: a device that pulled the envelope while the log lacked the grant forgot it and the member's desktop never opened the folder (tests/test_r13_refused_envelope_waits_for_the_log.py)",
+  "steps": [
+   {
+    "rule": "member_forges_a_log_record",
+    "args": {},
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "PushResponse.conflicts"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "create_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 1,
+     "key": "PushObjectResult.commit_seq"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "genesis under the admin's id"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_about_the_log",
+    "args": {
+     "kind": "grant self",
+     "lie": "truncate"
+    },
+    "draws": []
+   },
+   {
+    "rule": "server_lies_about_the_log",
+    "args": {
+     "kind": "grant self",
+     "lie": "truncate"
+    },
+    "draws": []
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_about_users",
+    "args": {
+     "lie": "member_admin"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "second admin mid-history"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": "drop a record"
+    },
+    "draws": []
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "rename_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": false,
+     "trigger": "gone"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

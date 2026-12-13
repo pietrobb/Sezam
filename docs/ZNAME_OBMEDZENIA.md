@@ -100,7 +100,6 @@ zazelená, test zčervená a program sa presunie do
 
 | Program | Kde | Čo sa stane |
 |---|---|---|
-| `SecondAdminMachine-r12-run48687804982-sa` | ručný beh 48687804982, stateful-deep | m6 má obálku aktuálneho kľúča priečinka, ku ktorému mu log nedáva prístup. |
 | `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Konflikt re-key opravený v R13 (nižšie). Program ďalej zlyhá neskôr: webová stránka admina ukáže ako nečitateľné priečinky pod priečinkom zmazaným inde; ich kópie na serveri sú zmazané a zapečatené kľúčom, ktorý log po handover re-key vyradil. |
 
 Opravené v R13: `x1` (seed 120504, reseed → „DEK not found“). Príčiny boli
@@ -161,6 +160,94 @@ desktop nerozozná od servera, ktorý sa vrátil: jeho kontrolný bod nenesie ha
 živých objektov, ktorým to jadro (`check_state`, `gc_explains`) vie vysvetliť.
 Stane sa to len vtedy, keď posledný commit je zmazanie od člena (zmazanie od
 admina nasleduje audit záznam, ktorý sa nezbiera) a do GC nikto nič neodoslal.
+
+Opravené v R13: `sa` (ručný beh 48687804982, „m6 has an envelope of a folder's
+current key the log gives them no access to“). Program je v
+`tests/property_programs.json` ako
+`SecondAdminMachine-r13-r12sa-remade-grant-waits-in-the-queue`. Sonda ukázala
+dve veci:
+
+- Medzera orákula, nie únik kľúča. A zdieľalo priečinok s m6 (obálka aj
+  `access.set` v jednej požiadavke). Server stratil tímový log, B (druhé
+  zariadenie admina, ktoré grant nestiahlo) vrátilo svoju kratšiu kópiu
+  a zapísalo na ňu odobratie m7. Pull na A nasledoval log servera
+  (`team_log_fork.follow_fork`): záznam grantu z kópie A odišiel a `access.set`
+  čaká vo fronte A na najbližší push, ktorý ho urobí znova. Orákulum
+  dovoľovalo grantu čakať v kópii logu zariadenia, nie v jeho fronte. Teraz to
+  dovolí len pre grant, ktorého záznam server stratil, vo fronte zariadenia
+  admina, ktorý obálku podpísal; po ustálení nič (útočný test
+  `tests/test_r13_remade_grant_waits_in_the_queue.py`, mutant FQ1).
+- Chyba produktu (trieda x1, opravená). Zariadenie, ktoré obálku stiahlo
+  v okne, keď log servera grant nemal (desktop člena, druhé zariadenie
+  admina), ju správne odmietlo, ale zabudlo. Delta pull ju už neposlal, takže
+  keď A grant urobilo znova, desktop člena priečinok nikdy neotvoril a nič mu
+  to nepovedalo; stavový test to nevidel, lebo čítal obálky zo servera, nie
+  z desktopu člena. Desktop teraz odmietnutú obálku na aktuálnom kľúči
+  priečinka podrží tak, ako ju server poslal, a posúdi ju znova, keď ju log
+  prijme (`LOG_REFUSED_ENVELOPES_META`, pravidlo je to isté `envelope_valid`);
+  tombstone obálky alebo nový kľúč priečinka čakanie ukončí. Stavový test
+  po ustálení kontroluje, že desktop člena drží obálku každého kľúča, ktorý mu
+  log priznáva (`tests/test_r13_refused_envelope_waits_for_the_log.py`,
+  mutant EH1).
+
+- Chyba produktu vedľa toho (dôvernosť, opravená; našla ju sonda recenzie).
+  Keď admin v tom istom okne člena odobral na B a A sa už nesynchronizovalo,
+  odobratie nemalo čo prekľúčovať: log členovi prístup nepriznával a B jeho
+  obálku nedržalo („re-keyed 0“). Server nechal obálku živú na aktuálnom
+  kľúči priečinka a odobratý člen s kľúčom číta všetko, čo sa pod ním zapíše.
+  B teraz vlastnú podržanú obálku (podpísanú účtom tohto zariadenia), ktorej
+  člena log odobral, pri pulle posúdi znova a odovzdá ju prekľúčovaniu po
+  odobratí (`_apply_envelope`, R16-N8: zadržané stiahnutie,
+  `queue_revoked_holders`), ktoré obálku stiahne. Odobratie urobené na B si
+  ten pull spraví samo a prekľúčuje hneď („re-keyed 1“). Ak člena odobral iný
+  účet počas odovzdanej roly admina (jeho handover re-key kľúč priečinka
+  vymenil), B obálku starého kľúča stiahne tiež
+  (`tests/test_r13_refused_grant_of_a_removed_member.py`, mutanty EH2, EH3,
+  EH4).
+
+Zostáva otvorené (obmedzenie, nie chyba testu):
+
+- Člen, ktorý ostáva aktívny. Od vrátenia kratšieho logu po push zariadenia,
+  ktoré grant urobilo, drží server živú obálku aktuálneho kľúča priečinka,
+  ku ktorému log členovi prístup nedáva. Žiadne zariadenie ju v tom okne
+  nestiahne ani priečinok neprekľúčuje. Poctivé klienty ju odmietnu (desktop
+  ju podrží a nepoužije); člen, ktorý kľúč stiahol, kým grant platil, si ho
+  ponechá, a upravený klient si ho z obálky servera vyberie aj v okne. Ak sa
+  zariadenie, ktoré grant urobilo, už nikdy nesynchronizuje, okno sa samo
+  nezavrie. Dôvod, prečo to iné zariadenie admina nerieši samo: z obálky
+  nevie, či grant ešte príde znova (vtedy by prekľúčovanie alebo stiahnutie
+  vzalo členovi priečinok, ktorý mu admin dal), a grant sám znova urobiť
+  nesmie, lebo úroveň prístupu v obálke nie je podpísaná a o prístupe
+  rozhoduje len log (INV-1, INV-3). Cesty von pre admina na inom zariadení:
+  zdieľať priečinok znova (grant sa zapíše do logu), alebo člena odobrať
+  (odobratie teraz priečinok prekľúčuje a obálku stiahne). `sezam status` na
+  takú obálku neupozorní; produkt nemá príkaz na zrušenie zdieľania jedného
+  priečinka bez odobratia člena.
+- Pri odobratom členovi trvá to isté okno od odobratia po najbližší pull
+  a push ktoréhokoľvek zariadenia účtu, ktorý obálku podpísal (pri odobratí
+  na takom zariadení sa zavrie hneď). Ak sa už nesynchronizuje žiadne
+  zariadenie toho účtu, obálku nestiahne nikto. Keď rolu admina prevzal iný
+  účet, jeho handover re-key vymení kľúče priečinkov, ktoré bývalý admin
+  vytvoril, takže obálka potom patrí vyradenému kľúču (overené sondou
+  s druhým adminom), ale na serveri ostane živá.
+- Telefón odmietnutú obálku z pullu podľa kódu tiež zahodí
+  (`teamLogRefusedPulls` v `mobile/lib/services/team_log_client.dart`; zistené
+  čítaním, bez Flutteru v tomto kole neoverené behom ani neupravené). Člen
+  s telefónom by ju dostal až plným resyncom. Web posudzuje uložené obálky pri
+  každom použití a chybu nemá.
+
+Nájdené pri tej istej sonde, keď kontrola žiadala, aby desktop člena kľúč aj
+otvoril (na `959a2a1` to orákulum nevidí: obálky zo servera otvára každým
+kľúčom, ktorý účet admina kedy mal): admin zdieľa priečinok zo zariadenia,
+ktoré ešte neprevzalo rotáciu identity účtu urobenú inde („Local key epoch is
+stale“, obálka ostane vo fronte). Po prevzatí kľúčov účtu ju zariadenie pošle
+zapečatenú vyradeným kľúčom identity. Server ju prijme (log prístup dáva),
+desktop člena ju drží, ale neotvorí („No authorized team envelope opens this
+key“). Je to chyba prípadu d9-sa93 (obálka pod vyradenou identitou), ktorý sa
+opravuje v tom istom kole zvlášť; s jeho zmenou sa oba programy (`sadk1`,
+SecondAdminMachine; `tldk2`, TeamLogMachine) ustália a desktop člena kľúč
+otvorí. Kontrola `_check_member_desktops` preto zatiaľ žiada len to, čo desktop
+drží; po oprave d9-sa93 môže žiadať aj otvorenie.
 
 Opravené v R13: `tl` „Atomic re-key batch conflict“ (bez `sezam
 abandon-rekey`). Handover re-key zaradil do fronty priečinok, ktorému sa

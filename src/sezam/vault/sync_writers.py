@@ -59,6 +59,17 @@ UNKNOWN_KEY = "sealed with a key the team log does not know"
 # dropped, the member's envelope on that key never came again in a delta pull
 # and the member lost the folder ('No authorized team envelope opens this key').
 UNKNOWN_KEY_ENVELOPES_META = "envelopes_on_keys_the_log_lacks"
+# R13 (r12 sa, probe of run 48687804982): id -> pulled envelope (as the server
+# sent it) on a folder's current key that the team log refused, applied once
+# the log takes it. The server lost its log and took back another device's
+# shorter copy, without the grant; the device that made the grant makes its
+# access.set again with its next push. A device that pulled in between (the
+# member's own, another of the admin's) refused the envelope and forgot it: no
+# delta pull sends it again, so the member's desktop never opened the folder
+# the log gave it, and nothing there said so. And a member removed in that
+# window on a device that had forgotten the envelope left nothing to re-key:
+# this account's own kept envelope goes to the removal's re-key instead.
+LOG_REFUSED_ENVELOPES_META = "envelopes_the_log_does_not_take_yet"
 BELOW_REFUSED_WRITES_META = "writes_below_refused_folders"
 # R11-P1-1 follow-up: id -> pulled folder or item the core refused as in a
 # cycle (or below 64 folders). An unsent crossed move of this device closes
@@ -130,13 +141,38 @@ class WritersMixin:
         unknown_key = self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
         envelopes = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
-        team = self.team_state() if refused or unknown_key or below or envelopes else None
+        not_taken = self._db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+        team = self.team_state() if refused or unknown_key or below or envelopes or not_taken else None
         if team is None:
             return objects
         in_batch = {obj.get("id") for obj in objects}
         revived = [
             obj for obj_id, obj in envelopes.items()
             if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
+        ]
+        # This account's own to a member the log has removed: the grant will
+        # not be made again. Refused again, and held there for the removal's
+        # re-key, which withdraws it (_apply_envelope, R16-N8).
+        def own_to_removed(obj: dict) -> bool:
+            target = team.members.get(obj.get("target_user_id") or "")
+            return target is not None and not target.active and self._signer_id(obj) == self._user_id
+
+        # Judged by the rule every pulled envelope is (_apply_envelope judges
+        # it once more); one whose key the log replaced meanwhile never is.
+        waits = {
+            obj_id: obj for obj_id, obj in not_taken.items()
+            if (found := team.dek_index.get(obj.get("parent_ref"))) is None
+            or teamlog.current_key(team, found[0]) == obj.get("parent_ref") or own_to_removed(obj)
+        }
+        if len(waits) != len(not_taken):
+            self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, waits)
+        revived += [
+            obj for obj_id, obj in waits.items()
+            if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
+            and (target := team.members.get(obj.get("target_user_id") or "")) is not None
+            and (own_to_removed(obj) or teamlog.envelope_valid(
+                team, self._signer_id(obj), obj.get("target_user_id") or "", obj.get("parent_ref") or "",
+                obj.get("access_level"), target.encryption_pk))
         ]
         revived += [
             obj for obj_id, obj in unknown_key.items()

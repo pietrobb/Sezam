@@ -25,7 +25,7 @@ from .sync_common import (
     STALE_OWN_WRAPS_META,
     logger,
 )
-from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
+from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 
 
 class ApplyMixin:
@@ -557,6 +557,9 @@ class ApplyMixin:
         waiting = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
         if waiting.pop(obj_id, None) is not None:  # this copy decides now
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
+        not_taken = self._db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+        if not_taken.pop(obj_id, None) is not None:  # and here
+            self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
         if is_deleted:
             # Stateful test SM24a: another device of this account withdrew a
             # grant with no folder to re-key (tombstone GC took it there); this
@@ -596,8 +599,15 @@ class ApplyMixin:
                 team, created_by, user_id, dek_id, obj.get("access_level"), target.encryption_pk,
             ):
                 logger.warning("Envelope %s refused by the team log", obj_id)
+                own_to_removed = created_by == self._user_id and target is not None and not target.active
+                if not own_to_removed and teamlog.current_key(team, team.dek_index[dek_id][0]) == dek_id:
+                    # Not stored and not used; kept as the server sent it for
+                    # the pull after the log takes it, or removes its member
+                    # (LOG_REFUSED_ENVELOPES_META).
+                    not_taken[obj_id] = obj
+                    self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
                 if (
-                    created_by == self._user_id and target is not None and not target.active
+                    own_to_removed
                     and obj_id not in lost
                     and not self._db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (obj_id,))
                 ):

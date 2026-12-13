@@ -11,8 +11,12 @@ failure on d70aba5 and on every R12 commit):
 
 Manual stateful-deep run 48687804982 on 5daefb7 (the same failure replayed
 on d70aba5):
-  sa  m6 holds an envelope of a folder's current key the log gives it no
-      access to (SecondAdminMachine).
+  sa  m6 held an envelope of a folder's current key the log gave it no
+      access to (SecondAdminMachine); an oracle gap, closed in R13 (the grant
+      a followed fork left behind waits in its device's queue), with the
+      product fault its probe found fixed (a refused envelope waits for the
+      log): property_programs.json
+      SecondAdminMachine-r13-r12sa-remade-grant-waits-in-the-queue.
   tl  m6's sync raised 'Atomic re-key batch conflict' (TeamLogMachine);
       fixed in R13 (test_r13_tl_reseal_new_version.py). It now fails later:
       the admin's page cannot open folders below a folder deleted elsewhere,

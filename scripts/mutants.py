@@ -1202,6 +1202,42 @@ MUTANTS = (
         "        asked_at_rest = asked_for is not None",
         ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
         "R13 x2: a delta with objects at an unchanged cursor is taken when a list from 0 is asked after it",
+    ),
+    Mutant(
+        "EH1", "revert", "src/sezam/vault/sync_apply.py",
+        "                    not_taken[obj_id] = obj\n",
+        "                    pass\n",
+        ("tests/test_r13_refused_envelope_waits_for_the_log.py",),
+        "r12 sa: an envelope the log refuses for a grant the server lost is forgotten, not held",
+    ),
+    Mutant(
+        "FQ1", "revert", "src/sezam/vault/team_log_fork.py",
+        "        if requeued:\n"
+        "            _set_queued_changes(db, requeued + queued_changes(db))\n",
+        "",
+        ("tests/test_r13_remade_grant_waits_in_the_queue.py",),
+        "r12 sa: a followed fork does not queue this account's lost grant again (its envelope stays alone)",
+    ),
+    Mutant(
+        "EH2", "revert", "src/sezam/vault/sync_writers.py",
+        "            and (own_to_removed(obj) or teamlog.envelope_valid(\n",
+        "            and (teamlog.envelope_valid(\n",
+        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
+        "r12 sa: a kept envelope of this account's is not judged again once the log removed its member",
+    ),
+    Mutant(
+        "EH3", "branch", "src/sezam/vault/sync_writers.py",
+        "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\") or own_to_removed(obj)\n",
+        "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\")\n",
+        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
+        "r12 sa: a removed member's kept envelope is dropped, not withdrawn, once another account re-keyed its folder",
+    ),
+    Mutant(
+        "EH4", "revert", "src/sezam/vault/revocation.py",
+        "        _queue_refused_grants(vault, client, user_id)\n",
+        "",
+        ("tests/test_r13_refused_grant_of_a_removed_member.py",),
+        "r12 sa: a removal made where the grant's envelope was refused re-keys nothing itself",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

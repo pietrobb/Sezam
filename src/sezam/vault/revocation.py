@@ -11,6 +11,7 @@ from .crud import RekeyBlockedByConflicts
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
+from .sync_writers import LOG_REFUSED_ENVELOPES_META
 from .sync_common import (
     ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, ServerError,
     queued_for_removal, server_error,
@@ -758,6 +759,7 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
                 ) from exc
         else:
             client.revoke_user(user_id)
+        _queue_refused_grants(vault, client, user_id)
     pending = pending_states.rekey_batch(vault.db)
     queue = queued_revocations(vault)
     if not pending and vault.key_change_unpushed():
@@ -821,6 +823,29 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
             raise
         raise _rekey_not_sent(vault, user_id, exc) from exc
     return rekey_count
+
+
+def _queue_refused_grants(vault: Vault, client: SyncClient, user_id: str) -> None:
+    """Queue the removed member's re-key for a grant whose envelope this
+    device refused and kept (sync_writers.LOG_REFUSED_ENVELOPES_META).
+
+    R13 (r12 sa, review probe): the server lost its team log and took back
+    this device's shorter copy, without a grant another device of the account
+    had made; the member was removed here before that device made the grant
+    again. The log named no access of theirs and this device held no envelope
+    of theirs, so the removal re-keyed nothing: the member kept a live envelope
+    of the folder's current key for as long as the other device stayed away.
+    With the member removed, the pull judges the kept envelope again and holds
+    it for the re-key (_apply_envelope, R16-N8), which this removal then makes.
+    A pull that fails leaves it to the next sync, which does the same."""
+    kept = vault.db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+    if not any(obj.get("target_user_id") == user_id for obj in kept.values()):
+        return
+    try:
+        client.pull()
+        queue_revoked_holders(vault, client)
+    except (RuntimeError, OSError) as exc:
+        logger.warning("The refused grant to %s waits for the next sync: %s", user_id, exc)
 
 
 def _rekey_not_sent(vault: Vault, user_id: str, exc: Exception) -> RekeyPending:

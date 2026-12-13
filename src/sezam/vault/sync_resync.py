@@ -19,7 +19,7 @@ from .sync_common import (
     RESEED_ARCHIVES_META,
     SERVER_ROLLBACK_META,
 )
-from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
+from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 
 
 class ResyncMixin:
@@ -642,6 +642,7 @@ class ResyncMixin:
                 self._db.execute(f"UPDATE {table} SET version = 0{not_held}", tuple(as_they_are))
             self._db.set_meta_json("foreign_dek_ids", [])
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, {})  # the snapshot decides
+            self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, {})  # what it refuses is held again below
             # What a retired key signed that the server still serves; the rest
             # of the old hold the server no longer serves (the hold's way out).
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, retired_held)

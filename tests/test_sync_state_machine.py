@@ -3534,6 +3534,22 @@ class SyncMachine(RuleBasedStateMachine):
         self.envelopes_lost_by_restore = getattr(self, "envelopes_lost_by_restore", set()) | (
             live(before) - live(after))
 
+    def _note_grants_lost(self, rows, kept=()) -> None:
+        """r12 sa (manual stateful-deep 48687804982): the grants (author,
+        folder, member) among the team log records a restore or a lost log
+        takes from the server (``rows`` without ``kept``). Their envelopes
+        stay; an_envelope_goes_with_its_access lets one wait for the device
+        that made the grant only if the grant is among these."""
+        stays = {teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in kept}
+        lost = getattr(self, "grants_lost_by_restore", set())
+        for row in rows:
+            if teamlog.record_hash({"body": row["body"], "sig": row["sig"]}) in stays:
+                continue
+            body = teamlog.parse_body(row["body"])
+            if body["type"] == "access.set" and body["data"].get("level") in ("read", "write"):
+                lost = lost | {(body["author"], body["data"]["folder"], body["data"]["user_id"])}
+        self.grants_lost_by_restore = lost
+
     @precondition(lambda self: self.backup is not None)
     @rule()
     def server_restore(self):
@@ -3544,6 +3560,7 @@ class SyncMachine(RuleBasedStateMachine):
             return {teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in rows}
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | (
             hashes(self.db._storage.get("team_log", [])) - hashes(storage.get("team_log", [])))
+        self._note_grants_lost(self.db._storage.get("team_log", []), storage.get("team_log", []))
         self._note_envelopes_lost(self.db._storage, storage)
         self.db._storage.clear()
         self.db._storage.update(storage)
@@ -4337,6 +4354,42 @@ class TeamLogMachine(SyncMachine):
         # log never took stayed unnoticed there.
         self.an_envelope_goes_with_its_access(settled=True)
 
+    def _check_member_desktops(self) -> None:
+        """r12 sa (probe of manual stateful-deep 48687804982): and a member's
+        desktop holds an envelope of every folder key the log gives the member
+        and the server holds an envelope of. The checks above read the
+        server's envelopes with the member's key; a desktop that had pulled
+        one while the server's log lacked its grant (lost, and made again
+        later) forgot it and never opened the folder, unnoticed.
+
+        Held, not opened: an envelope the admin sealed before its device took
+        over the account's rotated identity is sealed with the retired key
+        and opens on no desktop (docs/ZNAME_OBMEDZENIA.md; found with this
+        check asking for more, the fault of d9-sa93). Once that is fixed the
+        check can ask the desktop to open the key (dek_mgr.unlock_dek)."""
+        super()._check_member_desktops()
+        records = self._server_log()
+        if not records:
+            return
+        state = teamlog.replay(records)
+        for user_id in self._member_desktops():
+            target, member = state.members.get(user_id), self.members[user_id]
+            if target is None or not target.active or user_id in self.waiting:
+                continue
+            given = sorted({
+                obj["parent_ref"] for obj in self.db._storage.get("vault_objects", [])
+                if obj["object_type"] == "envelope" and not obj.get("is_deleted")
+                and obj.get("target_user_id") == user_id and teamlog.envelope_valid(
+                    state, obj.get("signature_user_id"), user_id, obj.get("parent_ref"),
+                    obj.get("access_level"), target.encryption_pk)
+            })
+            for dek_id in given:
+                assert member.vault.db.fetchone(
+                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ? AND id NOT IN "
+                    "(SELECT envelope_id FROM withdrawn_envelopes)", (dek_id, user_id)), (
+                    f"member {member.name}'s desktop holds no envelope of key {dek_id}, which the log gives "
+                    f"them and the server holds an envelope of\n" + self._trace())
+
     def teardown(self):
         # Every example ends under attack, whatever its steps drew (capability
         # run 430 probe on cd6d473: no example of the derandomized run reached
@@ -4770,6 +4823,7 @@ class TeamLogMachine(SyncMachine):
         # hold its own account's fork of them (deep stateful run on c6d3dff).
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage["team_log"]}
+        self._note_grants_lost(self.db._storage["team_log"])
         self.db._storage["team_log"] = []
         self.log.append("server: team log lost")
         if race is not None and self._member_desktops():
@@ -4801,6 +4855,7 @@ class TeamLogMachine(SyncMachine):
         self._note_removals_that_landed()
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
+        self._note_grants_lost(self.db._storage.get("team_log", []))
         self._note_envelopes_lost(self.db._storage, {})
         self.db = self.server.reset()
         self.server_known = {}
@@ -5241,7 +5296,18 @@ class TeamLogMachine(SyncMachine):
         A server that lost its log and took back a shorter copy (another
         device's) lacks the grant until the device that made it puts its
         record back (R15 #441, default run on 4ee7d65): until then the
-        grant is in that device's copy, which continues the server's."""
+        grant is in that device's copy, which continues the server's.
+
+        r12 sa (manual stateful-deep 48687804982 on 5daefb7): or, once that
+        device followed the server's log, which another device of the account
+        wrote on (team_log_fork.follow_fork), until its push makes the grant
+        again: the record left its copy and the access.set waits in its
+        queue. Only a grant whose record a restore took from the server
+        (_note_grants_lost), queued on a device of the admin that signed the
+        envelope and withdrew records the server lost; settled, none."""
+        from sezam.vault import team_log_withdrawn
+        from sezam.vault.team_log_state import queued_changes
+
         if not hasattr(self, "db"):
             return
         records = self._server_log()
@@ -5249,6 +5315,15 @@ class TeamLogMachine(SyncMachine):
             return
         state = teamlog.replay(records)
         server = [teamlog.record_hash(r) for r in records]
+        remade: set[tuple] = set()
+        for _name, vault in [] if settled else self._log_vaults():
+            account = vault.db.get_meta("user_id")
+            if teamlog.is_admin(state, account) and team_log_withdrawn.withdrawn(vault.db) & getattr(
+                    self, "lost_by_restore", set()):
+                remade |= {(account, data.get("folder"), data.get("user_id"))
+                           for kind, data in queued_changes(vault.db)
+                           if kind == "access.set" and data.get("level") in ("read", "write")}
+        remade &= getattr(self, "grants_lost_by_restore", set())
         ahead = []
         for _name, vault in self._log_vaults():
             rows = [{"body": r["body"], "sig": r["sig"]}
@@ -5289,6 +5364,10 @@ class TeamLogMachine(SyncMachine):
                 # R18 #518 (second_admin default run): the admin's re-key that
                 # withdrew the key from a former admin waits in the same way.
                 coverage_event("a re-key waits in a device's copy the restored server lost")
+                continue
+            if not state.access.get(folder, {}).get(target) and (
+                    obj.get("signature_user_id"), folder, target) in remade:
+                coverage_event("a grant a followed fork left behind waits in its device's queue")
                 continue
             if not settled and target in state.former_admins.get(folder, ()) and folder not in live:
                 # Manual stateful-deep 46992891479 (SecondAdminMachine@69, @70):
