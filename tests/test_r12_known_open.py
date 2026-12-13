@@ -5,8 +5,9 @@ docs/ZNAME_OBMEDZENIA.md lists them for review 13.
 Seed 120504, the deciding run (bisect for capability finding 1063: the same
 failure on d70aba5 and on every R12 commit):
   x1  fixed in R13; property_programs.json SecondAdminMachine-r13-x1-reseed.
-  x2  sync does not settle in 6 rounds; B keeps one unpushed change and one
-      held because it carries a key the team log retired (held_for_retired_key).
+  x2  fixed in R13 (sync did not settle: a copy held back for a retired key
+      and the true copy behind B's cursor); property_programs.json
+      SecondAdminMachine-r13-x2-held-copy-behind-the-cursor.
 
 Manual stateful-deep run 48687804982 on 5daefb7 (the same failure replayed
 on d70aba5):

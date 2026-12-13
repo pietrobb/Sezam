@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from .. import teamlog
 from ..usernames import normalize_username
-from . import ai_access, oplock, outbox, pending_states, sync_core
+from . import ai_access, oplock, outbox, pending_states, sync_core, sync_reask
 from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
 from .schema import row_payload_hash
@@ -738,6 +738,7 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
         # closing pull here for good, so the reseed never finished.
         for key in (_CHECKPOINT_META_KEY, COMMIT_ANCHOR_META, SERVER_ROLLBACK_META):
             db.execute("DELETE FROM vault_meta WHERE key = ?", (key,))
+        sync_reask.forget(db)
         pending_states.set_reseed_state(db, f"push {server_url}")
         db.commit()
     except BaseException:

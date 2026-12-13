@@ -17,7 +17,7 @@ from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
 from .personal_root import is_personal_root, make_prejoin_root_personal, new_pristine_root
-from . import oplock, outbox, pending_states, sync_core
+from . import oplock, outbox, pending_states, sync_core, sync_reask
 from .sealed import open_sealed
 from .sync_writers import WRITES_AUDITED_META
 from .team_log_state import log_retired_signing_keys
@@ -217,6 +217,13 @@ class PullMixin:
                 return self._fetch_pull_pages(since, check=anchor)
 
         resp = fetch()
+        # R13 x2: a push conflict or a copy held back for a retired key that
+        # this delta does not bring: the list from 0 instead (sync_reask).
+        asked_for = sync_reask.ask_from_zero(self._db, {o.get("id") for o in resp["objects"]}) if since else None
+        asked_at_rest = asked_for is not None and not resp["objects"]  # after a delta that brought nothing
+        if asked_for is not None:
+            since = 0
+            resp = fetch()
 
         verdict = gate_of(resp, False)
         if verdict == "recheck":
@@ -340,6 +347,7 @@ class PullMixin:
             self._resolve_entry_deks()
             self._adopt_server_root()
             pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})
+            sync_reask.after_pull(self._db, since == 0, asked_for)
             if since == 0:
                 # What the server holds now: a rejoin's closing pull reads it.
                 self._served_from_zero = {obj.get("id") for obj in resp.get("objects", [])}
@@ -373,8 +381,9 @@ class PullMixin:
             if pulled > 0 or max_seq > last_seq:
                 state_hash = self._compute_state_hash()
                 # Applying only writes the log now allows (served before)
-                # changes the state at this seq here, not on the server.
-                self._check_rollback(max_seq, state_hash, served=bool(served))
+                # changes the state at this seq here, not on the server; so does
+                # unsent work a list from 0 asked at the checkpoint meets (R13 x2).
+                self._check_rollback(max_seq, state_hash, served=bool(served) and not asked_at_rest)
                 self._save_sync_checkpoint(max_seq, state_hash)
                 logger.debug(
                     "Sync checkpoint saved: seq=%d hash=%s",
@@ -393,7 +402,8 @@ class PullMixin:
             self._db.commit()
         except SyncRollbackWarning as warning:
             self._db.rollback()
-            rollback_warning = str(warning)
+            # R13 x2: a list from 0 that contradicts the checkpoint names its way out.
+            rollback_warning = str(warning) + (f" {FULL_RESYNC_HINT}" if since == 0 and last_seq else "")
             pulled = 0
             logger.error(
                 "Rollback detected — rejected pull batch and preserved trusted "

@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import oplock, outbox, pending_states
+from . import oplock, outbox, pending_states, sync_reask
 from .sync_pull import cursor_after
 from .personal_root import is_personal_root
 from .schema import row_payload_hash
@@ -733,6 +733,7 @@ class ResyncMixin:
             )
             self._db.execute("DELETE FROM vault_meta WHERE key = ?", (SERVER_ROLLBACK_META,))
             self._db.execute("DELETE FROM vault_meta WHERE key = ?", (RESEED_ARCHIVES_META,))
+            sync_reask.forget(self._db)
             self._detach_orphan_deks()
             kept_dek_ids = list(ids_by_type["dek"]) + ([own_root["dek_id"]] if own_root and own_root["dek_id"] else [])
             kept_dek_ids += self._own_deks_still_in_use(own_wraps, kept_dek_ids)

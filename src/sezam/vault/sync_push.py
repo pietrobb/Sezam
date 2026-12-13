@@ -12,7 +12,7 @@ from typing import Optional
 from .. import key_vouchers
 from ..models import new_ulid, ulid_to_bytes
 from .. import teamlog
-from . import oplock, outbox, pending_states
+from . import oplock, outbox, pending_states, sync_reask
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
@@ -1080,6 +1080,7 @@ class PushMixin:
                         "DELETE FROM object_sent_base WHERE object_id = ? AND version = ?",
                         (obj["id"], obj["version"]),
                     )
+                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
                 if obj and obj["object_type"] == "audit" and conflict.get("error") == "admin only":
                     # Only an admin's device can send it again; this one stops.
                     self._db.execute(

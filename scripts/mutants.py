@@ -1160,6 +1160,48 @@ MUTANTS = (
         "            for table in ():\n                rebased += self._db.execute(\n",
         ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
         "R13 ph5: a change made on a row a full resync left is sent on a base no server held",
+    ),
+    Mutant(
+        "RA1", "revert", "src/sezam/vault/sync_pull.py",
+        "        if asked_for is not None:\n            since = 0\n",
+        "        if False:\n            since = 0\n",
+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
+        "R13 x2: a pull never asks the list from 0 for a copy behind its cursor",
+    ),
+    Mutant(
+        "RA2", "branch", "src/sezam/vault/sync_reask.py",
+        "    held = {i: s for i, s in _held_not_asked(db).items() if i not in served}\n",
+        "    held = {}\n",
+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
+        "R13 x2: a copy held back for a retired key is never asked for again",
+    ),
+    Mutant(
+        "RA3", "branch", "src/sezam/vault/sync_reask.py",
+        "    return held if held or conflict else None\n",
+        "    return held if held else None\n",
+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
+        "R13 x2: a push conflict no delta explains is never asked for",
+    ),
+    Mutant(
+        "RA4", "open", "src/sezam/vault/sync_reask.py",
+        "        object_id: [version, payload_hash, bool(asked or from_zero)]\n",
+        "        object_id: [version, payload_hash, False]\n",
+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
+        "R13 x2: a server that leaves the copy out gets every pull to ask its list from 0",
+    ),
+    Mutant(
+        "RA5", "revert", "src/sezam/vault/sync_pull.py",
+        "served=bool(served) and not asked_at_rest)\n",
+        "served=bool(served))\n",
+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
+        "R13 x2: unsent work reads as a server that went back when a pull asks the list from 0",
+    ),
+    Mutant(
+        "RA6", "open", "src/sezam/vault/sync_pull.py",
+        "        asked_at_rest = asked_for is not None and not resp[\"objects\"]",
+        "        asked_at_rest = asked_for is not None",
+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
+        "R13 x2: a delta with objects at an unchanged cursor is taken when a list from 0 is asked after it",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

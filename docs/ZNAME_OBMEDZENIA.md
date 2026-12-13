@@ -100,7 +100,6 @@ zazelená, test zčervená a program sa presunie do
 
 | Program | Kde | Čo sa stane |
 |---|---|---|
-| `SecondAdminMachine-r12-seed120504-x2` | seed 120504 (bisect ako x1) | Sync sa neustáli v 6 kolách. B drží 1 neodoslanú zmenu a 1 zadržanú, lebo nesie kľúč, ktorý team log vyradil (`held_for_retired_key`). A je čistý. |
 | `SecondAdminMachine-r12-run48687804982-sa` | ručný beh 48687804982, stateful-deep | m6 má obálku aktuálneho kľúča priečinka, ku ktorému mu log nedáva prístup. |
 | `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Konflikt re-key opravený v R13 (nižšie). Program ďalej zlyhá neskôr: webová stránka admina ukáže ako nečitateľné priečinky pod priečinkom zmazaným inde; ich kópie na serveri sú zmazané a zapečatené kľúčom, ktorý log po handover re-key vyradil. |
 
@@ -113,6 +112,55 @@ neskorší pull nechal ako equivocation a člen ju znova zapečatil na nový
 kľúč; teraz vyhrá kópia servera ako pri rejoine. Replay:
 `tests/property_programs.json` `SecondAdminMachine-r13-x1-reseed`. Zvyšné
 tri programy rovnaká oprava nezazelenala.
+
+Opravené v R13: `x2` (seed 120504, „sync did not settle in 6 rounds“; B držalo
+1 neodoslanú zmenu a 1 zadržanú pre kľúč, ktorý team log vyradil). Zariadenie
+B zaostávalo za kópiou položky po re-key (verzia 3 na serveri). Server mu tú
+verziu raz podal podpísanú znova vyradeným kľúčom účtu, pod iným priečinkom a
+s novým commit číslom; B ju zadržalo (`held_for_retired_key`) a jeho kurzor sa
+posunul na to číslo. Server potom znova držal pravú kópiu pod pôvodným číslom,
+teda za kurzorom B: žiadny pull ju už nepriniesol. Zadržaná kópia už nebola
+kópiou servera a nikto ju nepotvrdí; vlastná zmena B na tej položke (pečať na
+nový kľúč priečinka, postavená na verzii 2) bola pri každom pushi konflikt
+verzií a stav menoval len „`sezam push` ich odošle“. Konať mohol iba
+používateľ B (`sezam pull --drop-held`, plný resync) a ustálenie mu slovo
+nedalo. V tom behu sa nič nestratilo (zmena B bola nová pečať toho istého
+obsahu), ale každá ďalšia úprava tej položky na B by ostala neodoslaná navždy
+a úprava z A by sa na B neukázala.
+
+Pull si teraz sám vypýta zoznam servera od 0 (ako po 410, R11-P0-4; fronta
+ostáva, čo zoznam vynechá, ostáva a je pomenované), keď delta (a) neprinesie
+objekt, ktorého kópiu zariadenie zadržalo pre vyradený kľúč, raz na kópiu,
+alebo (b) nevysvetlí konflikt verzií z pushu, raz na kópiu, ktorú konflikt
+menuje (`src/sezam/vault/sync_reask.py`). Pravá kópia nahradí zadržanú a so
+zmenou zariadenia sa stretne ako bežný konflikt. Ak zoznam od 0 končí pod
+kontrolným bodom zariadenia (server vzal späť commit zadržanej kópie a odvtedy
+nič nepribudlo), pull ho odmietne ako doteraz (ROLLBACK WARNING) a hláška
+teraz menuje plný resync. Zoznam vypýtaný po delte, ktorá nič nepriniesla,
+končí u poctivého servera na commite kontrolného bodu; s hashom stavu z
+kontrolného bodu sa neporovnáva, lebo ten odvtedy posunula neodoslaná práca
+zariadenia a to, čo každý pull upratuje lokálne, nie server. (Prvá verzia
+opravy ho porovnávala: poctivý server vyzeral pri každom pulle ako server,
+ktorý sa vrátil, zmena hesla bola odmietnutá a hláška posielala používateľa
+na plný resync.) Každá kópia v zozname sa posudzuje podpisom a team logom ako
+pri každom pulle; delta, ktorá prinesie objekty a neposunie kurzor, je
+odmietnutá ako doteraz. Test:
+`tests/test_r13_x2_push_conflict_no_pull_explains.py`, program
+`SecondAdminMachine-r13-x2-held-copy-behind-the-cursor` v
+`tests/property_programs.json`.
+
+Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
+nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
+zoznamom od 0. Server, ktorý kópiu vynechá aj zo zoznamu od 0 alebo ďalej
+podáva kópiu podpísanú vyradeným kľúčom, zariadenie nepresvedčí: zmena ostane
+vo fronte, zadržanie s cestou von `--drop-held` platí ako doteraz a zoznam od 0
+sa pre tú istú kópiu druhý raz nepýta. Zoznam od 0, ktorý končí pod kontrolným
+bodom, lebo posledný commit, ktorý zariadenie videlo, bol tombstone a server ho
+medzitým zozbieral (GC po `tombstone_gc_days`, bez jediného commitu odvtedy),
+desktop nerozozná od servera, ktorý sa vrátil: jeho kontrolný bod nenesie hash
+živých objektov, ktorým to jadro (`check_state`, `gc_explains`) vie vysvetliť.
+Stane sa to len vtedy, keď posledný commit je zmazanie od člena (zmazanie od
+admina nasleduje audit záznam, ktorý sa nezbiera) a do GC nikto nič neodoslal.
 
 Opravené v R13: `tl` „Atomic re-key batch conflict“ (bez `sezam
 abandon-rekey`). Handover re-key zaradil do fronty priečinok, ktorému sa
