@@ -672,6 +672,47 @@ Ostáva:
   nepodpísaných polí to pri `PullResponse.max_token` uvádza ako prijaté.
 - Týka sa len desktopu: web aj telefón berú kotvu iba z odpovede na pull.
 
+## Hygiena stavového stroja (plán WP0, WP0b, R13): tldk1, tldk3, d9-sa92
+
+Prípady sa teraz volajú podľa kroku, ktorý zlyhal: keď po zlyhanom kroku
+zlyhá aj ustálenie v `teardown`, ohlási sa chyba kroku a chyba ustálenia je
+pri nej ako poznámka (`property_seeds.keep_step_failure`). Predtým ju chyba
+ustálenia prekryla (tldk3, d11-saq3 a d11-tlq1 mali meno podľa ustálenia).
+
+- tldk3 (nie chyba produktu): server stratil tímový log a stránka poslala
+  nový priečinok s jeho kľúčom ako jednu atomickú dávku; server ju celú
+  odmietol (409 `atomic_batch_conflict`, kľúč s kódom `team_log_required`).
+  Stránka oboje nechala vo fronte a jej Retry ich po návrate logu poslala,
+  podpísané adminom. Stavový stroj to odmietnutie pozná (stránka musí
+  odoslané nechať vo fronte) a zápis, ktorý stránka po odmietnutí drží vo
+  fronte, počíta ako zápis W (mutant OW1, `tests/test_web_phantom_refused.py`,
+  program `TeamLogMachine-r13-tldk3-...`). Ostáva: stránka ukáže „Atomic
+  batch conflict“ namiesto pomenovaného čakania na log (plán WP8).
+- tldk1 (nie chyba produktu): člena m10 admin odobral, keď server už stratil
+  log a m10 bol na strane servera pridaný znova. Server m10 neprihlási, takže
+  jeho desktop nikdy nestiahne záznam, ktorý ho odobral, a drží si staršiu
+  kópiu logu, ktorá sa od serverovej rozchádza na zázname, čo server stratil.
+  Ustálená kontrola logov takýto desktop vynechá a overí, že jeho strana
+  rozchodu sú len záznamy, ktoré server stratil, že nedrží nič zo serverovej
+  strany a že mu nič neponúka `rejoin` ani `forget-pin`
+  (`_removed_member_holds_its_fork`, `tests/test_removed_member_device_refuses_fork.py`,
+  mutant TLR1). Odmietnuté prihlásenie (`AccountLostOnServer`, na telefóne
+  `AccountLostOnServerException`) teraz najprv hovorí o odobratí z tímu
+  a jeho ceste von (export vlastných položiek, `sezam export`); `sezam
+  server rejoin` už len pre server obnovený zo zálohy staršej ako účet.
+  Zariadenie tieto dva prípady rozlíšiť nevie: server obe prihlásenia
+  odmietne rovnako a podpísaný log sa k zariadeniu, ktoré sa neprihlási,
+  nedostane. Rejoin odobratého účtu odmietne serverov log.
+- d9-sa92: dávku pridelenia, ktorú server pri každom pushi odmieta („Atomic
+  re-key batch conflict … 'sezam abandon-rekey'“), ustálenie stavového stroja
+  zahodí tou cestou von, ktorú hláška menuje, keď ju push odmietne druhý raz,
+  a overí, že log členovi stále dáva každý prístup, ktorý zahodená dávka
+  niesla (`_check_the_abandon_dropped_no_access`, mutant AB1,
+  `tests/test_settle_takes_the_named_way_out.py`). V tomto programe ho dáva
+  skoršie pridelenie admina A na tej istej úrovni. Ostáva: `abandon-rekey`
+  dávku pridelenia zahodí aj tam, kde by o prístup člen prišiel; ustálenie
+  to teraz ohlási, oprava (pridelenie ako trvalý zámer) je plán WP7.
+
 ## Opravené z hĺbkového testu v RC1
 
 - Člen s právom zápisu mohol na desktope upraviť adminovu položku v tímovom

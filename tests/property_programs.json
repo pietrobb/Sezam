@@ -21920,5 +21920,414 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-tldk1-removed-member-keeps-its-older-log": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 random deep run (tldk1): 'm10's team log forks from the server's at record 3' in the settled check. The server lost its team log after m10's desktop had pulled B's member.add of m10; B made m10 again on the server's side and m6 (then the admin) removed m10. The server refuses m10's sign-in (revoked), so its desktop never pulls the log that removed it and keeps its older copy: a fork at the record the server lost. Not a product fault. Plan WP0b: the settled check leaves out the desktop of a member the log removed and the server no longer signs in, and checks that its side of the fork is records the server lost, that it holds none of the server's records after the fork and that nothing offers it rejoin or forget-pin (_removed_member_holds_its_fork); its refused sign-in now names the removal first (AccountLostOnServer)",
+  "steps": [
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "add made-up admin"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "appoint_admin",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": false,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_process_write",
+    "args": {
+     "op": "edit"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "envelope"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_process_write",
+    "args": {
+     "op": "edit"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      3
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": false
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "genesis under the admin's id"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_off",
+    "args": {
+     "down": true,
+     "held": true
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "invite_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "rotate onto own key"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "A",
+       "B"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      4
+     ],
+     [
+      "A op",
+      "index",
+      0
+     ],
+     [
+      "B op",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "stolen admin key, second admin on the way"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": true
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "B",
+       "A"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      4
+     ],
+     [
+      "B op",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ],
+     [
+      "A op",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

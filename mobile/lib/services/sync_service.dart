@@ -3882,16 +3882,21 @@ class UsernameTakenException extends SyncException {
 /// Review 8595ec1 #1: the server refuses the login of an account the team
 /// log names as a current member with this phone's keys. A server restored
 /// from a backup older than the account: AuthService.rejoinServer brings it
-/// back under its id.
+/// back under its id. Plan WP0b (R13 deep tldk1, the desktop's
+/// AccountLostOnServer): a member an admin removed while this phone held an
+/// older copy of the log meets the same refusal, so the removal comes first.
 class AccountLostOnServerException extends SyncException {
   const AccountLostOnServerException()
     : super(
         operation: 'verify',
         statusCode: 401,
         message:
-            'The server does not know this account although the team log '
-            "names it with this phone's keys. If the server was restored from "
-            'a backup older than the account, rejoin it with your password.',
+            "The server refuses this account's sign-in although this phone's "
+            'copy of the team log names it as a member with its keys. If you '
+            'were removed from the team, nothing syncs any more: export your '
+            'own items. Only if the server was restored from a backup older '
+            'than the account (your admin knows), rejoin it with your '
+            "password; the server's team log refuses an account it removed.",
       );
 }
 

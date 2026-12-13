@@ -5394,11 +5394,14 @@ class TeamLogMachine(SyncMachine):
 
         Until it syncs, a device may hold a fork of its own account (goal
         #442): its records after it are ones a restore took from the server,
-        and every record on both sides is this account's. Once settled, none."""
+        and every record on both sides is this account's. Once settled, none,
+        except on the desktop of a member the log removed
+        (_removed_member_holds_its_fork)."""
         if not hasattr(self, "db"):
             return
         records = self._server_log()
         server = [teamlog.record_hash(r) for r in records]
+        removed = self._removed_by_the_log(records)
         for name, vault in self._log_vaults():
             rows = vault.db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
             local = [teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in rows]
@@ -5418,9 +5421,41 @@ class TeamLogMachine(SyncMachine):
                 # deep stateful run on c6d3dff); settled, none.
                 coverage_event("a device holds records the server lost until their author remakes them")
                 continue
+            if settled and fork is not None and account in removed:
+                self._removed_member_holds_its_fork(name, vault, local, server, fork)
+                continue
             assert local[:n] == server[:n], (
                 f"{name}'s team log forks from the server's at record "
                 f"{next(i for i in range(n) if local[i] != server[i])}\n" + self._trace())
+
+    def _removed_by_the_log(self, records: list[dict]) -> set[str]:
+        """Member accounts the server's log names as removed and the server
+        no longer signs in (revoked)."""
+        state = teamlog.replay(records) if records else None
+        return {u for u in self.members if state is not None and u in state.members
+                and not state.members[u].active and self._member_status(u) == "revoked"}
+
+    def _removed_member_holds_its_fork(self, name: str, vault, local: list[str], server: list[str],
+                                       fork: int) -> None:
+        """Plan WP0b, R13 deep tldk1: a member the log removed cannot sign in
+        any more, so its desktop never pulls the log that removed it. Its copy
+        may fork from the server's where the server lost the log and the
+        records were made again (m10's own member.add): the copy is the
+        server's up to the fork, its side after the fork is records the server
+        lost (no record the true log never had: the forged check above), and
+        it holds none of the server's records after the fork (a log is taken
+        whole or not at all). It is not told to rejoin or to forget the
+        pinned log (INV-8): its sync is refused as a removed account's."""
+        coverage_event("a removed member's desktop keeps the copy it held before the server lost its log")
+        lost = getattr(self, "lost_by_restore", set())
+        assert set(local[fork:]) <= lost, (
+            f"{name} (removed) holds records after the fork at {fork} the server never lost\n" + self._trace())
+        assert not set(local[fork:]) & set(server[fork:]), (
+            f"{name} (removed) holds the server's log in part after the fork at {fork}\n" + self._trace())
+        reseed = pending_store.reseed_state(vault.db) or ""
+        offered = [s.resolve for s in pending_states(vault) if "forget-pin" in s.resolve or "rejoin" in s.resolve]
+        assert not reseed.startswith("rejoin") and not offered, (
+            f"{name} (removed) is offered a way back: {reseed or offered}\n" + self._trace())
 
     @invariant()
     def an_envelope_goes_with_its_access(self, settled: bool = False):

@@ -322,13 +322,24 @@ class ServerError(RuntimeError):
 
 class AccountLostOnServer(RuntimeError):
     """The server refuses the login of an account the team log names as a
-    current member with this device's keys (review 8595ec1 #1)."""
+    current member with this device's keys (review 8595ec1 #1).
+
+    Plan WP0b (R13 deep tldk1): the same refusal meets a member an admin
+    removed while this device held an older copy of the log (it never pulls
+    the record that removed it). The server answers both alike and nothing
+    signed reaches a device that cannot sign in, so the removal comes first,
+    with its own way out, and the rejoin only for a restore the admin names;
+    the server's log refuses the rejoin of an account it removed."""
 
     def __init__(self):
         super().__init__(
-            "The server does not know this account although the team log names it "
-            "with this device's keys. If the server was restored from a backup older "
-            "than the account, run 'sezam server rejoin' to bring it back under its id."
+            "The server refuses this account's sign-in although this device's copy of the "
+            "team log names it as a member with this device's keys. If you were removed "
+            "from the team, this device holds a copy of the log from before that and "
+            "nothing syncs any more: export your own items ('sezam export'). Only if the "
+            "server was restored from a backup older than the account (your admin knows), "
+            "run 'sezam server rejoin' to bring it back under its id; the server's team log "
+            "refuses an account it removed."
         )
 
 

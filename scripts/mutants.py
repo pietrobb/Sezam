@@ -1323,6 +1323,15 @@ MUTANTS = (
          "tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
          "[TeamLogMachine-r13-tldk3-web-write-refused-for-the-lost-log-stays-queued]"),
         "INV-7 oracle: the page queues a folder the user never made beside the one refused for the lost log",
+    ),
+    # Plan WP0b, R13 deep tldk1: a removed member's desktop keeps its older
+    # copy of the log; a log is taken whole or not at all.
+    Mutant(
+        "TLR1", "open", "src/sezam/vault/team_log_fork.py",
+        "        db.execute(\"DELETE FROM team_log WHERE seq >= ?\", (fork,))\n",
+        "        fork = len(copy)  # its own side of the fork stays, the server's records follow it\n",
+        ("tests/test_removed_member_device_refuses_fork.py",),
+        "INV-7 oracle: a desktop takes a forked log in part (its own side, then the server's records after it)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
