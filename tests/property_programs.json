@@ -19939,5 +19939,376 @@
     "draws": []
    }
   ]
+ },
+ "TeamLogMachine-r13-ph5-resync-hold-gives-way-to-servers-copy": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 local default run on f4b58dd (ph5, same on 06c2adf and e4c47a2): A deleted a folder (unsent); during A's full resync the server served the next version of an item in it under A's retired key. The resync held that copy back and left the row as it was, A's unsent tombstone, while its queued write went with the others (rule (b)): it counted as the server's copy and outranked the server's real one, and after 'pull --drop-held' nothing asked for that real copy, below the resync's checkpoint. A never showed the item B and C held ('sync did not settle'). Fixed: the row is named and gives way to a server copy from its base on (sync_resync._unsent_work_on_held, sync_apply._keeps_held_copy), and the pull after a drop reads the server's list again for what was dropped (sync_vouchers._asked_again_after_drop)",
+  "steps": [
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "restore_from_trash",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "trash item",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "appoint_admin",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "with_a_leaked_retired_key_the_server_forges",
+    "args": {
+     "how": "new_device"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_swaps_a_member_key",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rename_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_withholds",
+    "args": {
+     "kind": "dek"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "with_a_leaked_retired_key_the_server_forges",
+    "args": {
+     "how": "full_resync"
+    },
+    "draws": [
+     [
+      "leaked key",
+      "index",
+      0
+     ],
+     [
+      "object",
+      "index",
+      2
+     ],
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

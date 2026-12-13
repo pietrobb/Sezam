@@ -1118,6 +1118,48 @@ MUTANTS = (
         "",
         ("tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py",),
         "R13 sa3: a full resync keeps what waited for a key change though the server no longer serves it",
+    ),
+    Mutant(
+        "PH5a", "revert", "src/sezam/vault/sync_apply.py",
+        "                if decision != \"apply\" and still_left:\n",
+        "                if False:\n",
+        ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
+        "R13 ph5: unsent work a full resync left in place of a held-back copy outranks the server's copy",
+    ),
+    Mutant(
+        "PH5b", "revert", "src/sezam/vault/sync_vouchers.py",
+        "        dropped = self._asked_again = self._db.get_meta_json(pending_states.DROPPED_HELD_META) or {}\n",
+        "        dropped = self._asked_again = {}\n",
+        ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
+        "R13 ph5: nothing asks again for the copy a dropped hold stood in for",
+    ),
+    Mutant(
+        "PH5c", "open", "src/sezam/vault/sync_apply.py",
+        "            from_base_on = version > base_version or (\n",
+        "            from_base_on = True or (\n",
+        ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
+        "INV-4: the row a full resync left takes a copy older than the one its work was made on",
+    ),
+    Mutant(
+        "PH5d", "branch", "src/sezam/vault/sync_vouchers.py",
+        "            and str(obj.get(\"signature\") or obj.get(\"client_signature\") or \"\").lower() != dropped[obj[\"id\"]]\n",
+        "",
+        ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
+        "R11-P1-5: the copy 'pull --drop-held' dropped is held back again by the pull that asks again",
+    ),
+    Mutant(
+        "PH5e", "open", "src/sezam/vault/sync_apply.py",
+        "                version == base_version and pulled_hash == base_hash and self._held_as_verified(obj_id, version))\n",
+        "                version == base_version and pulled_hash == base_hash)\n",
+        ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
+        "R17-N1: the row a full resync left takes its base version signed again as deleted",
+    ),
+    Mutant(
+        "PH5f", "revert", "src/sezam/vault/sync_state.py",
+        "            for table in (\"nodes\", \"entries\"):\n                rebased += self._db.execute(\n",
+        "            for table in ():\n                rebased += self._db.execute(\n",
+        ("tests/test_r13_resync_hold_gives_way_to_servers_copy.py",),
+        "R13 ph5: a change made on a row a full resync left is sent on a base no server held",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

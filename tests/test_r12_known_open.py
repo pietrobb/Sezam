@@ -59,11 +59,12 @@ each fails the same way on 06c2adf and on e4c47a2):
 
 Local default run with the phone on f4b58dd (fails the same way with the
 phone off, on 06c2adf and on e4c47a2):
-  ph5   A deletes and restores a folder and rotates its identity; B and C
-        take the account keys over; after the settle A lacks an entry B and
-        C hold ('sync did not settle') (TeamLogMachine). Not a lost folder
-        key (finding 1116 probe: no device dropped a key; A holds E5
-        deleted at version 4, B and C live at version 3).
+  ph5   fixed: A's full resync held back a copy of an entry a retired key
+        signed and left A's unsent tombstone in its place, no longer queued;
+        it outranked the server's copy, and nothing asked for that copy after
+        'pull --drop-held' (test_r13_resync_hold_gives_way_to_servers_copy.py).
+        property_programs.json
+        TeamLogMachine-r13-ph5-resync-hold-gives-way-to-servers-copy.
 
 The programs live in known_open_programs.json, not property_programs.json,
 whose programs must pass. Strict xfail: once a fix makes one pass, this

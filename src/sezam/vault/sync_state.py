@@ -407,11 +407,34 @@ class SyncStateMixin:
             (object_id, version, payload_hash),
         ) is not None
 
+    def _work_on_left_rows_takes_their_base(self) -> None:
+        """R13 ph5: a folder or item a full resync left as it was, unsent work
+        with no queued write (RESYNC_LEFT_UNSENT_META), was changed here again.
+        The queue took the row as it was left for the server copy the change
+        builds on, a copy no server held: the server refused the change on
+        every push and no pulled copy was its base. Its base is the server
+        copy the work left was made on. In the caller's transaction."""
+        left = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        kept = {}
+        for obj_id, (base_version, base_hash, left_version, left_hash, base_parent) in left.items():
+            rebased = 0
+            for table in ("nodes", "entries"):
+                rebased += self._db.execute(
+                    f"UPDATE {table} SET base_version = ?, base_hash = ?, base_parent = ? WHERE id = ? "
+                    f"AND base_version = ? AND base_hash = ? AND {outbox.queued(table)}",
+                    (base_version or None, base_hash or None, base_parent, obj_id, left_version, left_hash),
+                ).rowcount
+            if not rebased:
+                kept[obj_id] = left[obj_id]
+        if len(kept) != len(left):
+            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, kept)
+
     def _stamp_base_versions(self, objects: list[dict]) -> None:
         """Send folders and entries as changes of the server copy they were
         made on (stateful test SM1), and remember what was sent."""
         self._db.begin()
         try:
+            self._work_on_left_rows_takes_their_base()
             for obj in objects:
                 if obj["object_type"] not in ("node", "entry"):
                     continue

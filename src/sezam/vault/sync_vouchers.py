@@ -26,7 +26,7 @@ from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
 from .. import key_vouchers, teamlog
-from . import sync_core
+from . import pending_states, sync_core
 from .personal_root import dek_parent_ref, personal_root_ids
 from .sync_common import DETACHED_DEKS_META, keep_own_identity_archives
 
@@ -79,6 +79,49 @@ class VoucherMixin:
             "VALUES (?, ?, ?, ?, ?)",
             (entry[0], entry[1], payload_hash, entry[2], int(self._is_retired(signer_id, signing_pk))),
         )
+
+    def _note_dropped_holds(self, held: dict) -> None:
+        """R13 ph5: the copies 'pull --drop-held' drops stood where the server's
+        own copy of those objects would have come in (a full resync or a pull
+        took the rest and moved on). Dropped and forgotten, a copy this device
+        held from before stayed stale for good: no delta serves what lies
+        below its checkpoint. The next pull asks for them again. In the
+        caller's transaction."""
+        asked = dict(self._db.get_meta_json(pending_states.DROPPED_HELD_META) or {})
+        for obj_id, obj in held.items():
+            asked[obj_id] = str(obj.get("signature") or obj.get("client_signature") or "").lower()
+        self._db.set_meta_json(pending_states.DROPPED_HELD_META, asked)
+
+    def _asked_again_after_drop(self, served: list[dict]) -> list[dict]:
+        """What the server's list from 0 holds now of the objects whose
+        held-back copy was dropped (``_note_dropped_holds``), without what
+        ``served`` brings anyway and without the very copy that was dropped
+        (never waited for again: R11-P1-5, the drop is a way out). They are
+        verified, held back or refused with the batch, as anything served."""
+        self._asked_again_ids: set[str] = set()
+        dropped = self._asked_again = self._db.get_meta_json(pending_states.DROPPED_HELD_META) or {}
+        if not dropped:
+            return []
+        in_batch = {obj.get("id") for obj in served}
+        again = [
+            obj for obj in self._fetch_pull_pages(0)["objects"]
+            if obj.get("id") in dropped and obj["id"] not in in_batch
+            and str(obj.get("signature") or obj.get("client_signature") or "").lower() != dropped[obj["id"]]
+        ]
+        self._asked_again_ids = {obj["id"] for obj in again}
+        return again
+
+    def _asked_again_taken(self) -> set[str]:
+        """Ids of what ``_asked_again_after_drop`` added to this pull's batch;
+        the request is answered. In the pull's transaction: a batch that rolls
+        back asks again. Applying them changes the state here at a commit_seq
+        the checkpoint may already name, as a write judged again does."""
+        if self._asked_again:
+            # Without what another process dropped since this pull read the list.
+            noted = self._db.get_meta_json(pending_states.DROPPED_HELD_META) or {}
+            self._db.set_meta_json(pending_states.DROPPED_HELD_META, {
+                i: s for i, s in noted.items() if self._asked_again.get(i) != s})
+        return self._asked_again_ids
 
     def _hold_verified(self) -> None:
         """Keep the entries of what the last verification passed took."""

@@ -129,6 +129,7 @@ class ApplyMixin:
         seq = self._db.fetchone(
             "SELECT commit_seq FROM object_server_seq WHERE object_id = ?", (obj_id,)
         )
+        row_hash, pulled_hash = local_hash, (payload_hash or "").lower()
         local_hash, payload_hash = self._copy_hashes(obj_id, existing, version, local_hash, payload_hash)
         decision = sync_core.call(
             "against_held",
@@ -142,6 +143,28 @@ class ApplyMixin:
                 "pulled": {"version": version, "hash": payload_hash or ""},
             }],
         )[0]
+        left_unsent = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        if obj_id in left_unsent:
+            # R13 ph5 (sync_resync._unsent_work_on_held): the row is unsent
+            # work a full resync left in place of the server's copy, which
+            # waited. That work is in the copy the resync saved (rule (b));
+            # the row's version is this device's own number, confirmed by no
+            # server. The server copy it was made on (the very message held,
+            # R17-N1), or a later one, comes in; an older one is a rollback
+            # as ever. A row changed since (edited again, or taken from the
+            # server) is judged as any.
+            base_version, base_hash, left_version, left_hash, _parent = left_unsent[obj_id]
+            still_left = not existing["queued"] and (existing["version"], row_hash) == (left_version, left_hash)
+            from_base_on = version > base_version or (
+                version == base_version and pulled_hash == base_hash and self._held_as_verified(obj_id, version))
+            if decision == "apply" or not still_left or from_base_on:
+                self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, {
+                    i: left for i, left in left_unsent.items() if i != obj_id})
+                if decision != "apply" and still_left:
+                    logger.warning(
+                        "The server's copy of %s %s (version %d) replaces the unsent work a full "
+                        "resync left in its place", kind, obj_id, version)
+                    return False
         rejoin_held = self._db.get_meta_json(pending_states.REJOIN_HELD_META) or []
         if obj_id in rejoin_held:
             self._db.set_meta_json(pending_states.REJOIN_HELD_META, [i for i in rejoin_held if i != obj_id])
@@ -177,6 +200,16 @@ class ApplyMixin:
             # held here, so no voucher names it.
             self._verified_entries.pop(obj_id, None)
         return decision != "apply"
+
+    def _held_as_verified(self, obj_id: str, version: int) -> bool:
+        """The pulled copy that just verified is the message this device holds
+        at ``version``, signer and key included (held_signed)."""
+        verified = self._verified_entries.get(obj_id)
+        entry = key_vouchers.object_entry(*verified) if verified is not None else None
+        return entry is not None and self._db.fetchone(
+            "SELECT 1 FROM held_signed WHERE object_id = ? AND version = ? AND digest = ?",
+            (obj_id, version, entry[2]),
+        ) is not None
 
     def _copy_hashes(
         self, obj_id: str, existing, version: int, local_hash: str,

@@ -242,12 +242,13 @@ Ručný beh 48930588678 na `f4b58dd` (tretie záverečné overenie R13) našiel
 v stateful-deep ďalšie 2 protipríklady (sa4, tl5). Oba zlyhali rovnako už na
 `06c2adf` aj na `e4c47a2`; ani jeden nie je strata kľúča priečinka (trieda x1).
 Otvorený zostáva sa4; tl5 aj telefónny protipríklad toho istého behu sú
-opravené (nižšie).
+opravené (nižšie). Lokálny predvolený beh s telefónom na `f4b58dd` našiel ešte
+ph5 (zlyhal aj bez telefónu a rovnako na `06c2adf` a `e4c47a2`); aj ten je
+opravený (nižšie).
 
 | Program | Čo sa stane |
 |---|---|
 | `SecondAdminMachine-r13-run48930588678-sa4` | C sa pripojí, keď server stratil tímový log; po strate servera a reseede mu plný resync nechá druhý priečinok najvyššej úrovne „Root“ (vlastný koreň C spred pripojenia), ktorý nenapísalo žiadne zariadenie. Príčina nie je rozobratá. |
-| `TeamLogMachine-r13-local-ph5` | Lokálny predvolený beh s telefónom (na `f4b58dd`, zlyhá aj bez telefónu a rovnako na `06c2adf` a `e4c47a2`): A zmaže a obnoví priečinok, rotuje identitu, B a C prevezmú kľúče účtu; po ustálení A chýba položka E5, ktorú B a C majú („sync did not settle“). Nie je to strata kľúča (trieda x1): sonda (nález 1116) ukázala, že žiadne zariadenie počas behu nestratilo kľúč priečinka; E5 je na A zmazaná vo verzii 4, na B a C živá vo verzii 3, nič nečaká vo fronte. Pridaný v R13. Príčina rozdielu verzií nie je rozobratá. |
 
 ## Opravené z ručného behu 48915015061 (R13, stateful-deep): tl4
 
@@ -292,6 +293,54 @@ počíta podpisy falšovateľa za podpisy zariadenia).
   `atomic_batch_conflict`) a stránka odpoveď vyhodila surovo. Teraz takú úpravu
   nechá vo fronte ako konflikt (ponúkne „Použiť verziu servera“); zlyhávalo
   rovnako na `06c2adf` (program `TeamLogMachine-r13-tl5-restored-set-aside-atomic-conflict`).
+
+## Opravené: ph5, plný resync so zadržanou kópiou (R13)
+
+„sync did not settle“ (TeamLogMachine, program
+`TeamLogMachine-r13-ph5-resync-hold-gives-way-to-servers-copy`): A po rotácii
+identity zmazalo priečinok (neodoslané) a počas plného resyncu A server podal
+ďalšiu verziu položky E5 z neho, podpísanú vyradeným kľúčom A. Plný resync takú
+kópiu zadrží (`held_for_retired_key`) a riadok položky nechá, ako je (#513).
+Sonda v mieste zlyhania: na A je E5 zmazaná vo verzii 4 bez záznamu vo fronte,
+server aj B a C ju majú živú vo verzii 3, na A nič nečaká. Príčiny boli tri:
+
+- Riadok, ktorý resync nechal, bola neodoslaná práca zariadenia (vlastný
+  tombstone o verziu vyššie). Front sa pri plnom resyncu vyprázdni (pravidlo
+  (b)), takže ostala neodoslaná zmena bez záznamu vo fronte. Riadok bez
+  záznamu vo fronte sa číta ako kópia servera, a tak skutočnú kópiu servera
+  (o verziu nižšie) zariadenie odmietalo ako staršiu, a ďalšiu poctivú verziu
+  s rovnakým číslom ako cudziu kópiu tej istej verzie (equivocation). Plný
+  resync teraz taký riadok pomenuje (`unsent_left_by_full_resync`: kópia
+  servera, na ktorej práca vznikla, a riadok, ako ostal) a overená kópia
+  servera od tej verzie vyššie ho nahradí
+  (`sync_resync._unsent_work_on_held`, `sync_apply._keeps_held_copy`). Staršia
+  kópia než tá, na ktorej práca vznikla, je naďalej rollback a neprejde
+  (INV-4). Neodoslaná práca je v kópii, ktorú plný resync uložil.
+- `sezam pull --drop-held` zadržanú kópiu zabudol a nikto sa už nespýtal na
+  kópiu, namiesto ktorej ju server podal: leží pod kontrolným bodom, ktorý
+  plný resync (alebo pull) nastavil, a delta ju nepošle. Zariadenie, ktoré
+  vtedy nemalo stiahnutú poslednú úpravu, tak ostalo na staršej verzii
+  natrvalo (overené aj bez neodoslanej práce, po plnom resyncu aj po pulle).
+  Pull po `--drop-held` teraz prečíta zoznam servera od nuly a vezme z neho
+  len objekty, ktorých zadržanú kópiu používateľ zahodil; overujú sa ako
+  všetko ostatné. Tú istú zahodenú kópiu znova nezadrží (R11-P1-5 platí:
+  `--drop-held` je cesta von aj pri serveri, ktorý falzifikát podáva ďalej).
+- Zmenu, ktorú používateľ urobil na takom ponechanom riadku (napríklad
+  položku vrátil z koša), front zapísal ako zmenu kópie, ktorú server nikdy
+  nedržal; server ju pri každom odoslaní odmietol („conflict“) a nebolo čo
+  riešiť. Teraz odíde ako zmena kópie servera, na ktorej pôvodná práca
+  vznikla (`sync_state._work_on_left_rows_takes_their_base`).
+
+Testy: `tests/test_r13_resync_hold_gives_way_to_servers_copy.py` (položka aj
+priečinok; mutanty PH5a až PH5f).
+
+Ostáva obmedzenie: opravený je desktop. Telefón pri plnom resyncu tiež nechá
+riadok zadržaného objektu, ako je (`sync_service.dart`), a cestu
+`--drop-held` nemá; správanie telefónu s neodoslanou prácou na zadržanom
+objekte nie je preverené (Flutter v tomto kole nebol k dispozícii). Web medzi
+reláciami nič nedrží. Kým zadržanie trvá (nik ho nezahodil a server nepodal
+overiteľnú kópiu), ukazuje desktop pri takom objekte ďalej svoju neodoslanú
+prácu; `sezam status` zadržanie menuje.
 
 ## Opravené z ručného behu 48956113530 (R13, stateful-deep na `8100f92`)
 

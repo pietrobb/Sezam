@@ -11,6 +11,7 @@ from typing import Optional
 from . import oplock, outbox, pending_states
 from .sync_pull import cursor_after
 from .personal_root import is_personal_root
+from .schema import row_payload_hash
 
 from .sync_common import (
     logger,
@@ -433,6 +434,37 @@ class ResyncMixin:
         self._db.set_meta_json("pushed_dek_versions", pushed)
         self._db.set_meta_json("foreign_dek_ids", sorted(foreign))
 
+    def _unsent_work_on_held(self, held: dict) -> dict[str, list]:
+        """Of the folders and items in ``held`` (what this full resync holds
+        back; their rows stay as they are), those that carry unsent work:
+        {id: [base_version, base_hash, version, payload_hash, base_parent]},
+        the server copy the work was made on and the row as it is left.
+
+        R13 ph5 (TeamLogMachine, local run): A deleted a folder (unsent); the
+        server served the next version of an item in it under a retired key
+        during A's full resync. The item's row stayed as it was, a tombstone
+        one version up, and its queued write went with the others (rule (b)):
+        an unsent change no longer queued, which read as the server's copy
+        (a row without a queued write is one). The server's real copy, one
+        version below, was refused as older from then on; A never showed the
+        item again. Named, the row gives way to the server's copy
+        (sync_apply._keeps_held_copy). Call before the queue is emptied."""
+        with self._db.transaction(immediate=True):
+            self._work_on_left_rows_takes_their_base()
+        before = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        left = {obj_id: before[obj_id] for obj_id in held if obj_id in before}
+        for table, data in (("nodes", "NULL"), ("entries", "t.encrypted_data")):
+            for row in self._db.fetchall(
+                f"SELECT t.id, t.base_version, t.base_hash, t.base_parent, t.version, t.encrypted_meta, "
+                f"{data} AS encrypted_data FROM {table} t WHERE {outbox.queued('t')}"
+            ):
+                if row["id"] in held:
+                    left[row["id"]] = [
+                        row["base_version"] or 0, (row["base_hash"] or "").lower(), row["version"],
+                        row_payload_hash(row["encrypted_meta"], row["encrypted_data"]), row["base_parent"],
+                    ]
+        return left
+
     @oplock.held
     def full_resync(
         self,
@@ -517,6 +549,7 @@ class ResyncMixin:
                     f"Full resync rejected object {obj.get('id', '?')}: {self._rejected(obj, 'invalid signature')}"
                 )
         self._hold_audit_children(verified, retired_held)
+        left_unsent = self._unsent_work_on_held(retired_held)
         ids_by_type = {
             object_type: [obj["id"] for obj in objects if obj["object_type"] == object_type]
             for object_type in allowed_types
@@ -620,6 +653,8 @@ class ResyncMixin:
             # the server no longer knows it refused that pull and every
             # other (pending_states.held_for_their_signer).
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, {})
+            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, left_unsent)
+            self._db.set_meta_json(pending_states.DROPPED_HELD_META, {})  # the whole list was read
             self._db.execute("UPDATE dek_archive SET version = 0")
             self._db.execute("DELETE FROM audit_dag_edges")
 

@@ -292,8 +292,9 @@ class PullMixin:
 
         pulled = 0
         skipped = 0
+        served_now = resp.get("objects", [])
         objects, held_for_key_change, held_for_retired_key, key_changes = self._verified_or_held(
-            resp.get("objects", []))
+            served_now + self._asked_again_after_drop(served_now))
 
         max_seq = resp.get("max_commit_seq", last_seq)
         rollback_warning = None
@@ -316,8 +317,9 @@ class PullMixin:
             self._pulled_dek_ids, self._pulled_moves = [], []
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
+            self._work_on_left_rows_takes_their_base()
             objects = self._with_held_back_writes(objects)
-            self._revived_write_ids |= self._revived_key_change_ids
+            self._revived_write_ids |= self._revived_key_change_ids | self._asked_again_taken()
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, held_for_retired_key)
             unauthorized = self._unauthorized_writes(objects)
@@ -510,9 +512,13 @@ class PullMixin:
         (never applied here); returns how many. R11-P1-5 (review 11 of
         de4a8891): the way out was a full resync, and a server that kept
         serving them forced this device's unsent work out with it. Unsent
-        work stays queued; a copy served again later is judged again."""
-        held = self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}
-        self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, {})
+        work stays queued; a copy served again later is judged again, and the
+        next pull asks what the server holds of those objects otherwise
+        (R13 ph5, sync_vouchers._note_dropped_holds)."""
+        with self._db.transaction(immediate=True):
+            held = self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}
+            self._note_dropped_holds(held)
+            self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, {})
         if held:
             logger.warning("Dropped %d held-back object(s) a retired key signed", len(held))
         return len(held)

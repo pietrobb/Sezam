@@ -506,6 +506,24 @@ KEY_CHANGE_HELD_META = "held_for_key_change"
 # #513 capability run 792: {id: object} a pull held back, signed by a key the
 # team log retired (a device of that account behind its own key change).
 RETIRED_KEY_HELD_META = "held_for_retired_key"
+# R13 ph5: {id: [base_version, base_hash, version, payload_hash, base_parent]}
+# folders and items a full resync left as they were (the server's copy of them
+# waits, RETIRED_KEY_HELD_META) while they carried unsent work: the server
+# copy that work was made on ([0, ""]: none) and the row as it was left. The
+# work is in the copy the resync saved (rule (b)); while the row is still that
+# one, a verified server copy at or above its base replaces it (sync_apply);
+# changed here again, it is sent as a change of that base (sync_state).
+RESYNC_LEFT_UNSENT_META = "unsent_left_by_full_resync"
+# R13 ph5: {id: signature} the held-back copies 'pull --drop-held' dropped.
+# The server served them in place of its own copy; the next pull reads the
+# server's list again for those ids (sync_vouchers._asked_again_after_drop).
+DROPPED_HELD_META = "dropped_holds_to_ask_again"
+# R13 x1: ids a rejoin's closing pull held back at the version this device
+# holds unchanged; another copy of that version pulled later wins (rule (b)).
+REJOIN_HELD_META = "held_back_at_rejoin"
+# The copy of the vault the rejoin saved before naming them (outside the
+# pruned snapshots): what such a pull replaces stays there.
+REJOIN_HELD_SAVED_META = "held_back_at_rejoin_saved_to"
 
 
 def held_for_their_signer(db) -> dict:
@@ -533,14 +551,6 @@ def held_for_their_signer(db) -> dict:
     held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}
     held.update(db.get_meta_json(RETIRED_KEY_HELD_META) or {})
     return held
-
-
-# R13 x1: ids a rejoin's closing pull held back at the version this device
-# holds unchanged; another copy of that version pulled later wins (rule (b)).
-REJOIN_HELD_META = "held_back_at_rejoin"
-# The copy of the vault the rejoin saved before naming them (outside the
-# pruned snapshots): what such a pull replaces stays there.
-REJOIN_HELD_SAVED_META = "held_back_at_rejoin_saved_to"
 
 
 def discard_work_in_unopened_folders(db) -> int:
