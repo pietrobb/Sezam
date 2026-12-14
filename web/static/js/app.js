@@ -9676,6 +9676,17 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
         const restored = await restoreWebTeamLog(head, local, pin, _sodium);
         if (restored !== false) head = restored;
     }
+    // Review 3 of d14-tl: a reloaded page (no session copy) follows a fork
+    // or gives lost records up from its kept copy as an open one would;
+    // before, it held only the pin and refused "differs" for good after a
+    // restore it was closed through. Not for the R9-E put-back above: a
+    // copy kept across a reload may hold this account's identity rotation
+    // whose key only another device holds; put back, it retires the key the
+    // restored server signs the account in with, and once that device takes
+    // the server's keys over nobody holds the key the log names (program
+    // r13-tl-b-restore-rotation-rekey-lock). A device that holds the log
+    // puts it back, as before.
+    local ??= await webKeptTeamLog(pin, _sodium);
     // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const plan = core.call('team_log_follow_plan', {
@@ -9705,8 +9716,6 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
         refuse(plan);  // went back, or differs at a head seen: maybe a fork to follow
         result = plan.same ? local : await catchUpWebTeamLog(head, local, pins, plan.fetch, _sodium, refuse);
     } catch (err) {
-        // Review 2 of d14-tl: without the session's copy (a refused pull
-        // dropped it, or a reload) the copy the refused fork was held to.
         if (!globalThis.SezamTeamLog.forkFollows(err.teamLogCause)) throw err;
         const followed = await followWebTeamLogFork(head, local, pin, _sodium);
         if (followed?.refusal) {
@@ -9718,8 +9727,34 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
         if (!followed) throw err;
         result = followed;
     }
-    await noteWebTeamLogStored(result.records, _sodium);
+    await noteWebTeamLogStored(result.records, pin, _sodium);
     return result;
+}
+
+/** Does `copy` (a list of records) hold `pin` (the checkpoint's): its record at pin.seq is the pinned one. */
+function webCopyHoldsPin(copy, pin, _sodium) {
+    return Number.isSafeInteger(pin?.seq) && pin.seq >= 0 && copy.length > pin.seq &&
+        globalThis.SezamTeamLog.recordHash(copy[pin.seq], _sodium) === pin.hash;
+}
+
+/**
+ * Review 3 of d14-tl: this browser's own verified copy of the log it
+ * followed (the sealed team ledger's kept_copies, kept by
+ * noteWebTeamLogStored on every pull whose head moved), for a session that
+ * holds none: after a reload, or after a refused pull dropped the session's
+ * copy. Only a copy that holds the checkpoint's pin and replays:
+ * {records, team}, or null (the pin alone, as before).
+ */
+async function webKeptTeamLog(pin, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const kept = (await loadWebTeamLedger(_sodium)).keptCopies.find(copy => webCopyHoldsPin(copy, pin, _sodium));
+    if (!kept) return null;
+    try {
+        return { records: kept, team: TL.replay(kept, _sodium) };
+    } catch (err) {
+        console.warn(`This browser's kept copy of the team log is not used: ${err.message}`);
+        return null;
+    }
 }
 
 /** This browser's identity keys as the team log names them, or null. */
@@ -9740,10 +9775,8 @@ function webHeldTeamKeys(_sodium) {
 async function followWebTeamLogFork(head, local, pin, _sodium) {
     const TL = globalThis.SezamTeamLog;
     if (!Number.isSafeInteger(head?.seq) || head.seq < 0) return null;
-    const ledger = await loadWebTeamLedger(_sodium);
-    const heldCopy = local ? null : ledger.forkHeld;
-    local ??= heldCopy ? { records: heldCopy } : null;
     if (!local) return null;
+    const ledger = await loadWebTeamLedger(_sodium);
     const served = [];
     for (let page = 0; page < TEAM_LOG_PAGES && served.length <= head.seq; page++) {
         const resp = await apiFetch(`/api/team-log?since=${served.length - 1}`);
@@ -9758,14 +9791,10 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,
                                ledger.givenUp);
     if (split.refusal) {
-        // Review 2 of d14-tl: kept, so a later pull or this browser after a
-        // reload follows once the author makes the change again, or once the
-        // user gives it up (on 9bf5bc4 a refused pull dropped the copy and
-        // every later pull refused "differs" for good).
-        if (ledger.forkHeld !== local.records) {
-            ledger.forkHeld = local.records;
-            await saveWebTeamLedger(ledger, _sodium);
-        }
+        // A later pull, or this browser after a reload, follows from its kept
+        // copy (webKeptTeamLog) once the author makes the change again, or
+        // once the user gives it up (on 9bf5bc4 a refused pull dropped the
+        // copy and every later pull refused "differs" for good).
         if (!split.refusal.includes('once its author makes that change again')) return { refusal: split.refusal };
         // The author may never make it again (it handed the role away for
         // good, or its user discarded it): the user's way out, as the
@@ -9781,15 +9810,7 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
             followServer,
         };
     }
-    if (split.stand) {
-        // A held copy that no longer holds the pin (this browser followed
-        // on meanwhile) or forks nowhere is done with.
-        if (heldCopy) {
-            ledger.forkHeld = null;
-            await saveWebTeamLedger(ledger, _sodium);
-        }
-        return null;
-    }
+    if (split.stand) return null;
     const lost = local.records.slice(split.fork);
     let team;
     try {
@@ -10046,7 +10067,7 @@ function webTeamLedgerAad() {
  * the team (INV-7: local_damaged; confirming the founder again starts it anew).
  */
 async function loadWebTeamLedger(_sodium) {
-    const empty = { sent: {}, withdrawn: new Set(), setAside: [], givenUp: new Set(), forkHeld: null };
+    const empty = { sent: {}, withdrawn: new Set(), setAside: [], givenUp: new Set(), keptCopies: [] };
     if (!state.kek || !state.userId) return empty;
     const stored = await idbKeysRequest('readonly', store => store.get(`team_ledger:${state.userId}`));
     if (!stored) return empty;
@@ -10060,11 +10081,13 @@ async function loadWebTeamLedger(_sodium) {
             null, packed.slice(nonceLen), webTeamLedgerAad(), packed.slice(0, nonceLen),
             await syncCheckpointKey('device-v2', _sodium))));
         // Review 2 of d14-tl: given_up, the lost records of other accounts the
-        // user gave up ("Follow the server's team log"); fork_held, the copy a
-        // refused fork was held to (a refused pull drops the session's copy).
+        // user gave up ("Follow the server's team log"). Review 3:
+        // kept_copies, this browser's verified copies of the log (a refused
+        // pull drops the session's copy, a reload holds none: webKeptTeamLog).
         return {
             sent: parsed.sent || {}, withdrawn: new Set(parsed.withdrawn || []), setAside: parsed.set_aside || [],
-            givenUp: new Set(parsed.given_up || []), forkHeld: Array.isArray(parsed.fork_held) ? parsed.fork_held : null,
+            givenUp: new Set(parsed.given_up || []),
+            keptCopies: (Array.isArray(parsed.kept_copies) ? parsed.kept_copies : []).filter(Array.isArray),
         };
     } catch (err) {
         throw new Error(
@@ -10085,7 +10108,7 @@ async function saveWebTeamLedger(ledger, _sodium) {
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
     const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(new TextEncoder().encode(JSON.stringify({
         sent: ledger.sent, withdrawn: [...ledger.withdrawn].sort(), set_aside: ledger.setAside || [],
-        given_up: [...(ledger.givenUp || [])].sort(), fork_held: ledger.forkHeld || null,
+        given_up: [...(ledger.givenUp || [])].sort(), kept_copies: ledger.keptCopies || [],
     })), webTeamLedgerAad(), null, nonce, key);
     const packed = new Uint8Array(nonce.length + ciphertext.length);
     packed.set(nonce, 0);
@@ -10122,13 +10145,25 @@ async function noteWebTeamRecordsSent(records, err, _sodium) {
 }
 
 /** The log this browser follows is `records`: a sent record there was taken,
- * another one at its seq was left behind. */
-async function noteWebTeamLogStored(records, _sodium) {
+ * another one at its seq was left behind. Review 3 of d14-tl: the copy is
+ * kept whenever its head moved, so a reloaded page follows on from it as an
+ * open one would (webKeptTeamLog). `pin` is the checkpoint's. */
+async function noteWebTeamLogStored(records, pin, _sodium) {
     if (!state.kek) return;
+    const TL = globalThis.SezamTeamLog;
     const ledger = await loadWebTeamLedger(_sodium);
     const sent = Object.entries(ledger.sent).filter(([, [seq]]) => seq < records.length);
-    if (!sent.length) return;
-    const TL = globalThis.SezamTeamLog;
+    const headOf = copy => (copy?.length ? TL.recordHash(copy[copy.length - 1], _sodium) : null);
+    const moved = headOf(ledger.keptCopies[0]) !== headOf(records);
+    if (moved) {
+        // The copy that holds the checkpoint's pin stays next to a newer one
+        // that does not (a followed fork) until the checkpoint moves on: a
+        // pull that ends before it saves, or pulls again inside, still has it.
+        const holding = webCopyHoldsPin(records, pin, _sodium) ? null
+            : ledger.keptCopies.find(copy => webCopyHoldsPin(copy, pin, _sodium));
+        ledger.keptCopies = holding ? [records, holding] : [records];
+    }
+    if (!sent.length && !moved) return;
     for (const [hash, [seq]] of sent) {
         delete ledger.sent[hash];
         if (TL.recordHash(records[seq], _sodium) !== hash) ledger.withdrawn.add(hash);

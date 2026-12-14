@@ -11,8 +11,8 @@ refused pull dropped its copy of the log, every later pull (and every page
 after a reload) refused "differs at record N", and the desktop's
 'sezam team-log follow-server' had no counterpart on the page (x1).
 
-Now the page keeps the copy the refused fork was held to (its encrypted team
-ledger), names the way out with the admins at the server's head, and Team
+Now the page keeps its verified copy of the log in its encrypted team ledger
+(review 3: on every stored pull, not only after a refusal), names the way out with the admins at the server's head, and Team
 trust's "Follow the server's team log" gives up those lost records of other
 accounts once the user typed the fingerprint the head admin's own device
 shows. The author's fingerprint gives nothing up.
@@ -87,6 +87,93 @@ def test_the_member_page_follows_once_its_user_gives_the_lost_records_up(server,
         after = tab.do("refresh")
         assert after["error"] is None and not after["view"]["teamLogRefused"], after
         assert not after["alerts"], after["alerts"]
+    finally:
+        tab.kill()
+    laptop.lock()
+    second.lock()
+
+
+# Review 3 of d14-tl: the page was closed before the restore, so it never
+# pulled the fork and saw no refusal before the reload. On b1867cb the
+# reopened page held only the checkpoint's pin: "differs at record 5" with no
+# way out named, follow-server not offered, and no forget either (a fork):
+# locked out for good (x1). The same held after any fork its author made
+# again (pre-existing on 8ae294a). Now the page keeps its verified copy in
+# its sealed team ledger on every stored pull and a reopened page follows on
+# from it, as an open one does.
+
+
+def _closed_through_a_restore(url, db, tmp_path):
+    laptop = _vault(tmp_path / "laptop", "admin")
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    bob, bob_vault = _logged_member(url, tmp_path, laptop, "bob", keep=True)
+    bob_fingerprint = bob_vault.keypair.fingerprint
+    bob_vault.lock()
+    _logged_member(url, tmp_path, laptop, "carol")
+    dave = _logged_member(url, tmp_path, laptop, "dave")
+    second = _vault(tmp_path / "second", "admin")
+    cli._server_connect_flow(url, second, PASSWORD)
+    backup = copy.deepcopy(db._storage)
+    tab = WebTab(url, tmp_path / "tab.log")
+    try:
+        assert tab.do("login", username="carol", password=PASSWORD)["error"] is None
+        hand_over_admin(laptop, _client(laptop, url), dave, lambda _fp: True)
+        assert tab.do("refresh")["error"] is None
+        idb = tab.close()  # closed before the restore: no refusal seen, no session copy
+    except BaseException:
+        tab.kill()
+        raise
+    db._storage.clear()
+    db._storage.update(copy.deepcopy(backup))
+    desk = _client(second, url)
+    desk.pull()
+    return laptop, second, desk, bob, bob_fingerprint, idb
+
+
+def test_a_page_closed_before_the_restore_names_the_way_out_and_follows(server, tmp_path):  # noqa: F811
+    url, db = server
+    laptop, second, desk, bob, bob_fingerprint, idb = _closed_through_a_restore(url, db, tmp_path)
+    hand_over_admin(second, desk, bob, lambda _fp: True)  # for good: the laptop never makes it again
+    tab = WebTab(url, tmp_path / "tab2.log", idb=idb)
+    try:
+        reopened = tab.do("login", username="carol", password=PASSWORD)
+        assert reopened["view"]["teamLogRefused"], reopened
+        message = "; ".join(reopened["alerts"])
+        assert "record 4 this device saw is not on the server's side" in message, message
+        assert f"{bob} ({bob_fingerprint})" in message and WAY_OUT in message, message
+
+        followed = tab.do("follow_server", fingerprint=bob_fingerprint)
+        assert followed["error"] is None, followed["error"]
+        assert not followed["view"]["teamLogRefused"], followed
+        after = tab.do("refresh")
+        assert after["error"] is None and not after["view"]["teamLogRefused"], after
+        assert not after["alerts"], after["alerts"]
+        # And after one more reload it stays synced (the kept copy moved on).
+        idb = tab.close()
+        tab = WebTab(url, tmp_path / "tab3.log", idb=idb)
+        again = tab.do("login", username="carol", password=PASSWORD)
+        assert again["error"] is None and not again["view"]["teamLogRefused"], again
+    finally:
+        tab.kill()
+    laptop.lock()
+    second.lock()
+
+
+def test_a_page_closed_before_the_restore_follows_a_fork_its_author_makes_again(server, tmp_path):  # noqa: F811
+    url, db = server
+    laptop, second, desk, _bob, _fp, idb = _closed_through_a_restore(url, db, tmp_path)
+    _logged_member(url, tmp_path, second, "erin")  # the restored log forks
+    forked = len(db._storage["team_log"])
+    lc = _client(laptop, url)
+    lc.pull()  # the laptop follows the fork and makes its lost hand-over to Dave again
+    lc.push()
+    assert len(db._storage["team_log"]) == forked + 2, "the laptop did not make its hand-over again"
+    tab = WebTab(url, tmp_path / "tab2.log", idb=idb)
+    try:
+        reopened = tab.do("login", username="carol", password=PASSWORD)
+        assert reopened["error"] is None and not reopened["view"]["teamLogRefused"], reopened
+        after = tab.do("refresh")
+        assert after["error"] is None and not after["view"]["teamLogRefused"], after
     finally:
         tab.kill()
     laptop.lock()

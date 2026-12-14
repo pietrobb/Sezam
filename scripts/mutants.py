@@ -2600,11 +2600,11 @@ MUTANTS = (
     ),
     Mutant(
         "FW3", "revert", "web/static/js/app.js",
-        "    local ??= heldCopy ? { records: heldCopy } : null;\n",
+        "    local ??= await webKeptTeamLog(pin, _sodium);\n",
         "",
-        ("tests/test_r13_web_follow_server_after_restore.py",),
-        "review 2 of d14-tl: a refused pull dropped the page's copy: after it (and after a reload) the page "
-        "refuses 'differs' for good and has nothing to follow or give up",
+        ("tests/test_r13_web_follow_server_after_restore.py", "tests/test_team_log_web_pull.py"),
+        "review 2 and 3 of d14-tl: a session without its own copy (a refused pull dropped it, a reload) "
+        "holds only the pin: it refuses 'differs' for good and has nothing to follow, restore or give up",
     ),
     Mutant(
         "FW4", "revert", "web/static/js/teamlog.js",
@@ -2619,6 +2619,40 @@ MUTANTS = (
         "        return { refusal: split.refusal };\n",
         ("tests/test_r13_web_follow_server_after_restore.py",),
         "review 2 of d14-tl: the page's refusal names no way out and Team trust offers none",
+    ),
+    # Review 3 of d14-tl: a page closed before the restore holds no session
+    # copy and saw no refusal; it follows on from the copy its sealed team
+    # ledger keeps on every stored pull, as an open page.
+    Mutant(
+        "FW6", "revert", "web/static/js/app.js",
+        "    if (moved) {\n",
+        "    if (false) {\n",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "review 3 of d14-tl: the page keeps no copy on a stored pull: reopened after a restore it refuses "
+        "'differs' for good, with no way out named (x1)",
+    ),
+    Mutant(
+        "FW7", "open", "web/static/js/app.js",
+        "    const kept = (await loadWebTeamLedger(_sodium)).keptCopies.find(copy => webCopyHoldsPin(copy, pin, _sodium));\n",
+        "    const kept = (await loadWebTeamLedger(_sodium)).keptCopies[0];\n",
+        ("tests/test_team_log_web_pull.py::test_a_kept_copy_that_does_not_hold_the_pin_is_not_used",),
+        "review 3 of d14-tl: a kept copy that does not hold the checkpoint's pin is taken as the page's own",
+    ),
+    Mutant(
+        "FW8", "revert", "web/static/js/app.js",
+        "        ledger.keptCopies = holding ? [records, holding] : [records];\n",
+        "        ledger.keptCopies = [records];\n",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "review 3 of d14-tl: a followed fork replaces the copy that holds the pin before the checkpoint "
+        "moves: a second pull inside the same sync refuses 'differs' and the follow never completes",
+    ),
+    Mutant(
+        "FW11", "open", "web/static/js/app.js",
+        "    if (local && (!head || head.seq < local.team.headSeq)) {\n        // R9-E:",
+        "    local ??= await webKeptTeamLog(pin, _sodium);\n    if (local && (!head || head.seq < local.team.headSeq)) {\n        // R9-E:",
+        ("tests/test_team_log_web_pull.py::test_a_reloaded_page_puts_nothing_back_from_its_kept_copy",),
+        "review 3 of d14-tl: a reloaded page puts back from its kept copy what the server lost, an identity "
+        "rotation of its account too, whose key only another device holds (the account locked out)",
     ),
     # Review 2 of d14-tl: the phone of a member of a third account waiting for
     # lost records their author never makes again: its way out (Settings,

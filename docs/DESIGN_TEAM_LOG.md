@@ -214,9 +214,17 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   ostáva (`tests/test_r13_fork_given_up_follow_server.py`,
   `tests/test_r13_one_way_handover_after_restore.py`).
   Stránka (review 2 d14-tl): odmietnutý ťah zahodil kópiu denníka relácie, takže každý ďalší ťah
-  (aj po znovunačítaní) odmietal „differs“ natrvalo a nebolo čo nasledovať ani vzdať. Kópiu, na
-  ktorej fork odmietla, drží v šifrovanom tímovom zázname (`fork_held`, vedľa `withdrawn`), kým ju
-  nenasleduje; cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
+  (aj po znovunačítaní) odmietal „differs“ natrvalo a nebolo čo nasledovať ani vzdať. Review 3:
+  overenú kópiu denníka drží v šifrovanom tímovom zázname (`kept_copies`, vedľa `withdrawn`) po
+  každom uloženom ťahu, ktorým sa hlava posunula, a relácia bez vlastnej kópie (znovunačítanie,
+  odmietnutý ťah) ju použije, len ak drží pin checkpointu a prehrá sa; kópia, ktorá pin drží, ostáva
+  vedľa novšej (nasledovaný fork), kým sa checkpoint neposunie. Stránka zatvorená počas obnovy
+  servera tak po otvorení nasleduje fork alebo ponúkne cestu von ako otvorená
+  (`tests/test_team_log_web_pull.py`, `test_a_page_closed_before_the_restore_*`). Stratené záznamy
+  z uchovanej kópie späť nedáva (R9-E ostáva otvorenej stránke): kópia môže niesť rotáciu identity
+  tohto účtu, ktorej kľúč drží len iné zariadenie; vrátená by vyradila kľúč, ktorým obnovený server
+  účet prihlasuje, a keď to zariadenie prevezme kľúče servera, kľúč z denníka nedrží nikto
+  (program `r13-tl-b-restore-rotation-rekey-lock`). Späť ich dá zariadenie, ktoré denník drží. Cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
   servera (z prehratia podpísaných záznamov), odtlačok napísaný používateľom, vzdané hashe v
   `given_up` (`tests/test_r13_web_follow_server_after_restore.py`). Telefón (kópiu drží v
   nastaveniach aj po odmietnutí): Nastavenia → „Nasledovať denník servera“, vzdané hashe v

@@ -16,7 +16,7 @@ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F4
 
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
-    "syncWebTeamLog", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "sealingDekId",
+    "syncWebTeamLog", "webKeptTeamLog", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "sealingDekId",
     "isEncryptedEnvelope", "teamLogRefusedError", "assertTeamLogAllowsWrite", "webWriteState", "payloadDekId",
     "nearestFolderDekId", "webKeyAuthors", "webFolderTree", "provenDekSuccessors", "webTeamLogTrusted", "webFounderLineage",
     "webLogAdmins", "restoreWebTeamLog", "remakeWebLostTeamChanges", "webTeamLogRefusedAnswer",
@@ -131,6 +131,55 @@ def test_a_shorter_log_than_the_pinned_one_is_refused():
         await syncWebTeamLog(head(RECORDS.slice(0, 2)), null, pin, sodium);
     """, seen)
     assert "went back (head 1 < 2)" in message
+
+
+# Review 3 of d14-tl: a reloaded page holds no session copy; its sealed team
+# ledger keeps the copy it last followed, used only while it holds the pin.
+KEPT = """
+    const store = new Map();
+    idbKeysRequest = async (mode, op) => op({ get: id => store.get(id), put: row => { store.set(row.id, row); } });
+    state.kek = new Uint8Array(32).fill(7);
+    state.userId = ids.B;
+    const posted = [];
+    let serve = SERVED;
+    apiFetch = async (url, opts) => {
+        if (opts && opts.method === 'POST') {
+            posted.push(url);
+            const err = new Error('409 head moved'); err.status = 409; throw err;
+        }
+        const since = Number(/since=(-?\\d+)/.exec(url)[1]);
+        return { records: serve.slice(since + 1, since + 3) };
+    };
+    await noteWebTeamLogStored(RECORDS, null, sodium);  // what the earlier session stored
+"""
+
+
+def test_a_reloaded_page_puts_nothing_back_from_its_kept_copy():
+    """The kept copy is for a fork (follow, give up), not for R9-E: it may
+    hold this account's identity rotation whose key only another device
+    holds (program r13-tl-b-restore-rotation-rekey-lock). A reloaded page
+    refuses the shorter log as before; a device holding the log puts it back."""
+    seen = Log().genesis().member(B).member(C)
+    result = _run(KEPT + """
+        serve = RECORDS.slice(0, 2);  // restored from a backup
+        const pin = teamLogPin(teamOf(RECORDS));
+        let error = null;
+        try { await syncWebTeamLog(head(serve), null, pin, sodium); } catch (err) { error = err.message; }
+        return { posted, error };
+    """, seen)
+    assert result["posted"] == [], result
+    assert "went back" in result["error"], result
+
+
+def test_a_kept_copy_that_does_not_hold_the_pin_is_not_used():
+    kept = Log().genesis().member(B).member(C)
+    other = Log().genesis(D).member(B, by=D)
+    result = _run(KEPT + """
+        const pin = teamLogPin(teamOf(SERVED));  // the checkpoint names the server's log
+        const got = await syncWebTeamLog(head(SERVED), null, pin, sodium);
+        return { seq: got.team.headSeq, genesis: got.team.genesisHash === teamOf(SERVED).genesisHash, posted };
+    """, kept, served=other)
+    assert result == {"seq": 1, "genesis": True, "posted": []}, result
 
 
 def test_a_server_without_the_log_this_browser_saw_is_refused():
