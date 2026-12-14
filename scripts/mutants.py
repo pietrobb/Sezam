@@ -2512,6 +2512,46 @@ MUTANTS = (
         "N4 review 3 B3 (A3): the rebase's and Keep's key follows a team log the core does not trust (a forged "
         "or unconfirmed genesis, a refused log): it can name the replaced key or a 'wait' over the proven successor",
     ),
+    Mutant(
+        "WB61", "revert", "web/static/js/app.js",
+        "        if (notToSeal.has(id)) continue;\n",
+        "",
+        (f"{REBASE}::test_a_forged_newer_copy_by_a_read_only_member_stays_a_conflict",
+         f"{REBASE}::test_a_forged_copy_by_the_removed_member_under_the_old_key_stays_a_conflict",
+         f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content"),
+        "N4 review 4 B1: the rebase builds on a copy whose writer the core's authority rule refuses (a read-only "
+        "member, or the removed member under the replaced key, with the server): the page signs over a real edit",
+    ),
+    Mutant(
+        "WB62", "revert", "web/static/js/app.js",
+        "        if (!webIsAppliedCopy(state.syncObjects?.[id], server)) continue;\n",
+        "",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 4 B1: the authority rule judges the copy the page holds, not the server's copy it builds on "
+        "(another copy of that version, or none): a refused writer's copy passes",
+    ),
+    Mutant(
+        "WB63", "revert", "web/static/js/app.js",
+        "    if (state.teamLogRefusal) return 0;\n",
+        "",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 4 B1: the rebase builds on copies while the page refuses the team log (no writer can be judged)",
+    ),
+    Mutant(
+        "WB64", "open", "web/static/js/app.js",
+        "            seen.split = true;\n",
+        "",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 4 B2 (A1): two signed copies of the newest version seen are no equivocation: the page saw the "
+        "re-key's copy, then a real edit of the same version, and rebases over that edit when the re-key's is served again",
+    ),
+    Mutant(
+        "WB65", "open", "web/static/js/app.js",
+        "    if (!seen?.copy || seen.split || Number(server.version) !== seen.version) return false;\n",
+        "    if (!seen?.copy || Number(server.version) !== seen.version) return false;\n",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 4 B2 (A2): the rebase ignores an equivocation at the newest version seen and overwrites the real edit",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",

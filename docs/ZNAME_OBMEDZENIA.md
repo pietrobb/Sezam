@@ -1442,8 +1442,11 @@ Ostáva:
 - „Keep my changes“ na webe platí naraz pre všetky konflikty lišty (jedno
   potvrdenie s ich počtom); desktop a telefón sa pýtajú po položkách.
 - Kópia servera zapečatená nahradeným kľúčom (ktorý jadro stránke dovolí
-  otvoriť, `state.supersededDeks`) s obsahom základu sa tiež rebasuje: nič
-  nové sa neprečíta a zmena ide von pod aktuálnym kľúčom priečinka.
+  otvoriť, `state.supersededDeks`) s obsahom základu sa rebasuje len vtedy,
+  keď jej autora (podpis overený pri pulle) prijme pravidlo autority jadra
+  (revízia 4, B1): nič nové sa neprečíta a zmena ide von pod aktuálnym
+  kľúčom priečinka. Kópiu, ktorú podpísal člen len na čítanie alebo
+  odobratý člen, stránka nepoužije ako základ; ostáva konfliktom.
 
 ### Revízia 1 (recenzia 1 balíka web-rebase)
 
@@ -1577,6 +1580,52 @@ Ostáva:
     vo fronte úprava z webu (len `fields`), takže sa nič nestratí; zmena
     z fronty s ďalšími kľúčmi dát (napr. `notes` telefónu) by ich pri rebase
     stratila.
+
+### Revízia 4 (recenzia 4 balíka web-rebase)
+
+- **B1, podvrhnutá novšia kópia od účtu, ktorý nesmie zapisovať:** rebase
+  staval na každej kópii servera, ktorej podpis overil niektorý známy účet.
+  Pravidlo autority jadra (`authority_unauthorized_writes`, na webe
+  `unauthorizedWrites` / `writesNotToSeal`, recenzia a159e97 H4 „nikdy
+  znova nezapečatiť a nepodpísať“) takú kópiu len skrylo z pohľadu. Server
+  spolu s členom len na čítanie (drží kľúč priečinka aj obsah základu) alebo
+  s odobratým členom (drží nahradený kľúč, stránka ho otvorí cez
+  `state.supersededDeks`) mohol nad skutočnou úpravou, ktorú stránka už
+  videla, podať novšiu kópiu s presným obsahom základu. Tá sa stala
+  najnovšou videnou, prešla porovnaním obsahu a stránka podpísala verziu nad
+  ňou: skutočná úprava sa prepísala bez ekvivokácie u ktoréhokoľvek klienta
+  (na a32f7f5 to ostávalo konfliktom, teda regresia tohto balíka). Teraz
+  `rebaseWebConflictsOverUnchangedContent` stavia len na kópii, ktorú tento
+  pull použil (`webIsAppliedCopy`: záznam v `state.syncObjects` s podpisom
+  overeným pri pulle je presne kópia servera v konflikte, `against_held` =
+  `same`) a ktorej autora pravidlo autority jadra prijme (`writesNotToSeal`
+  s tímovým denníkom stránky: id v ňom sa preskočí). Kópia, ktorú posúdiť
+  nemožno (iná kópia, než pull použil, žiadna; priečinok nad ňou stránka
+  nepozná; denník, ktorý stránka odmieta, `state.teamLogRefusal`), sa
+  nepoužije. Testy útoku s reálnym serverom (oba červené na 1aeea2a):
+  `test_a_forged_newer_copy_by_a_read_only_member_stays_a_conflict`
+  a `test_a_forged_copy_by_the_removed_member_under_the_old_key_stays_a_conflict`
+  (konflikt ostáva po obnovení aj po Retry, nič sa nepošle, desktop číta
+  skutočnú úpravu); prípady pravidiel `foreign_signer`,
+  `foreign_signer_old_key`, `not_applied`, `nothing_applied`, `log_refused`.
+  Mutanty WB61 (bez kontroly autority), WB62 (súdi sa držaná kópia, nie
+  kópia servera), WB63 (rebase aj pri odmietnutom denníku).
+  „Keep my changes“ sa nemení: je to výslovná voľba používateľa.
+- **B2, ekvivokácia pri najnovšej verzii:** stránka najprv videla kópiu re-key
+  X verzie v3 (obsah základu; rebase sa vtedy nedal, napr. kľúč ešte nebol
+  tu), potom inú podpísanú v3 Y (skutočná úprava) a server potom podal znova
+  X. Jedinou strážou je príznak `split` záznamu `seen`; doterajší prípad
+  `equivocated` videl skutočnú úpravu ako prvú, takže ho chytilo aj
+  porovnanie obsahu. Prípad `equivocated_x_first` v testoch pravidiel;
+  mutanty WB64 (`webNewestSeen` nikdy nenastaví `split`) a WB65
+  (`webIsNewestSeen` ho ignoruje).
+- Ostáva: pravidlo autority súdi podpis, ktorý pull overil, a tímový
+  denník, ktorý stránka drží. Člen so zápisom, ktorý spolu so serverom podá
+  kópiu s obsahom základu nad úpravou iného člena, je zapisovateľ, ktorého
+  denník prijme: to je jeho vlastná (podpísaná) zmena späť, nie podvrh, a
+  stránka na nej stavia ako desktop. Bez tímového denníka jadro prijme len
+  zápisy tohto účtu (organizácia je jeden účet), takže rebase vtedy stavia
+  len na vlastných kópiách účtu (re-key jeho iného zariadenia).
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

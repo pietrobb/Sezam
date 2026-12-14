@@ -93,14 +93,22 @@ const page = code => vm.runInContext(code, context);
   const base = item(2, OLD, 'v1');
   const local = { ...item(3, OLD, 'web-edit'), base_version: 2, base_payload_hash: base.payload_hash };
   // `seen` (the newest copy the page has seen of the id) is the server's
-  // copy itself unless a case says otherwise.
-  async function rebase(server, { withBase = true, deks = { [NEW]: keys[NEW] }, seen = [server], held = null,
-                                  mine = local, own = base } = {}) {
+  // copy itself unless a case says otherwise; the copy the pull applied of it
+  // (`held`) is the server's copy with the signer the pull verified, this
+  // account's own (`signer`), in this account's own top-level folder F (no
+  // team log: the core's authority rule accepts only this account's writes).
+  const OWN = '01JU000000000000000000000W', BOB = '01JU000000000000000000000B';
+  page('state').userId = OWN;
+  page('state').teamLogRefusal = null;
+  const top = { id: F, object_type: 'node', version: 1, parent_ref: null, is_deleted: 0, payload_hash: 'f1',
+                payload: '', signer: OWN };
+  async function rebase(server, { withBase = true, deks = { [NEW]: keys[NEW] }, seen = [server], held = undefined,
+                                  mine = local, own = base, signer = OWN } = {}) {
     const state = page('state');
     const id = server.id;
     state.deks = deks;
     state.supersededDeks = { [OLD]: keys[OLD] };
-    state.syncObjects = held ? { [id]: held } : {};
+    state.syncObjects = { [F]: top, ...(held === null ? {} : { [id]: held || { ...server, signer } }) };
     state.outbox = { [id]: mine };
     state.outboxSent = { [id]: [[3, mine.payload_hash]] };
     state.syncConflicts = { [id]: { local_object: mine, server_object: server, detected_at: 1,
@@ -129,7 +137,11 @@ const page = code => vm.runInContext(code, context);
   out.waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
   // ... and the key comes from the team log the page trusts (the core's
   // reseal_targets with the team), also where no archive proves it (another
-  // admin's re-key, an archive the server does not serve).
+  // admin's re-key, an archive the server does not serve). The writer's
+  // authority under a log is the core's (the real-server tests); the stub
+  // log here has none, so these cases take every writer as accepted.
+  const writesNotToSeal = context.writesNotToSeal;
+  context.writesNotToSeal = () => new Set();
   successors = {};
   trusted = true;
   context.SezamTeamLog = { mayHoldKey: () => true };
@@ -149,8 +161,27 @@ const page = code => vm.runInContext(code, context);
   out.untrusted_team = await rebase(item(3, NEW, 'v1'));
   page('state').teamLog = null;
   delete context.SezamTeamLog;
+  context.writesNotToSeal = writesNotToSeal;
   trusted = false;
   successors = { [OLD]: NEW };
+  // N4 review 4 B1: only on a copy whose writer the core's authority rule
+  // accepts. The server serves the base's plaintext above a real edit signed
+  // by another account (a read-only member, or the member just removed, under
+  // the replaced key it still holds): no team log accepts it here.
+  out.foreign_signer = await rebase(item(3, NEW, 'v1'), { signer: BOB });
+  out.foreign_signer_old_key = await rebase(item(3, OLD, 'v1'), { signer: BOB });
+  // (The same copies signed by this account are rebased: the signer decides.)
+  out.own_signer_old_key = await rebase(item(3, OLD, 'v1'));
+  // ... judged on the copy this pull applied (its verified signer): a held
+  // copy that is another one (this account's own, another hash) judges
+  // nothing of the server's copy, and no held copy cannot be judged.
+  out.not_applied = await rebase(item(3, NEW, 'v1', { signer: BOB }),
+    { held: { ...item(3, NEW, 'v1'), payload_hash: 'h3-own-other', signer: OWN } });
+  out.nothing_applied = await rebase(item(3, NEW, 'v1'), { held: null });
+  // ... and while the page refuses the team log, no writer is judged.
+  page('state').teamLogRefusal = { teamLogCause: 'forked' };
+  out.log_refused = await rebase(item(3, NEW, 'v1'));
+  page('state').teamLogRefusal = null;
   // Review 1 B2 (A1): "the same content" is all of it, not the fields alone:
   // another member's rename, tag or meta change is a real change.
   out.renamed = await rebase(item(3, NEW, 'v1', {}, { name: 'vpn-renamed' }));
@@ -185,6 +216,11 @@ const page = code => vm.runInContext(code, context);
   out.rolled_back = await rebase(item(3, NEW, 'v1'), { seen: [item(4, NEW, 'desk-edit'), item(3, NEW, 'v1')] });
   out.named_above = await rebase(item(3, NEW, 'v1'), { seen: [{ id: E, version: 4, payload_hash: 'x' }, item(3, NEW, 'v1')] });
   out.equivocated = await rebase(item(3, NEW, 'v1'), { seen: [item(3, NEW, 'desk-edit'), item(3, NEW, 'v1')] });
+  // Review 4 B2: the page saw the re-key's copy X of v3 first (not rebased
+  // then: the key wait), then another signed v3 Y (a real edit); the server
+  // serves X again. Only `split` tells X is not the newest copy seen.
+  out.equivocated_x_first = await rebase(item(3, NEW, 'v1'),
+    { seen: [item(3, NEW, 'v1'), item(3, NEW, 'desk-edit')] });
   out.nothing_seen = await rebase(item(3, NEW, 'v1'), { seen: null });
 
   // The pull keeps as the conflict's base only the copy of the change's own base.
@@ -209,9 +245,9 @@ const page = code => vm.runInContext(code, context);
     const state = page('state');
     state.deks = { [NEW]: keys[NEW] };
     state.supersededDeks = { [OLD]: keys[OLD] };
-    state.syncObjects = {};
-    state.outboxSent = {};
     const server = item(3, NEW, 'desk-edit');
+    state.syncObjects = { [F]: top, [E]: { ...server, signer: OWN } };
+    state.outboxSent = {};
     const r = context.reconcileWebDirtyState([server], { [E]: local }, {}, {}, { [E]: item(2, OLD, 'desk-edit') });
     state.outbox = r.outbox;
     state.syncConflicts = r.conflicts;
@@ -319,7 +355,12 @@ def test_the_page_rebases_only_over_the_same_content():
     # Everything else stays the conflict it was: nothing sealed, the change as queued.
     stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
              "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
-             "team_waits_old_key")
+             "team_waits_old_key", "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
+             "nothing_applied", "log_refused")
+    # Review 4 B1: the replaced key's copy with the base's content, signed by
+    # this account, is rebased (so foreign_signer_old_key stays for its signer).
+    assert out["own_signer_old_key"]["count"] == 1 and not out["own_signer_old_key"]["conflict"], out
+    assert [x["key"] for x in out["own_signer_old_key"]["sealed"]] == ["01JD00000000000000000000NW"], out
     for case in stays:
         assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
         assert out[case]["sealed"] == [], (case, out[case])

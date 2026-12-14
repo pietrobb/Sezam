@@ -528,3 +528,115 @@ def test_a_re_key_keeps_every_key_of_the_items_meta(server, tmp_path, by):  # no
     assert json.loads(_plaintexts(laptop, _server_object(db, entry), new_dek)[0]) == json.loads(meta)
     laptop.lock()
     alice.lock()
+
+
+def _forge_base_copy(db, signer, signer_id, entry, base_row, dek, dek_id, version):
+    """A malicious server's newer copy of `entry`: the base row's exact
+    plaintexts sealed again at `version` under `dek_id` and signed by
+    `signer` (an account the page knows), served as the current row."""
+    import hashlib
+
+    from sezam import key_vouchers
+    from sezam.crypto.aead import BlobKind, encrypt
+    from sezam.models import ulid_to_bytes
+    from sezam.vault.sealed import open_sealed
+
+    payload = bytes(base_row["payload"])
+    meta_len = int.from_bytes(payload[:4], "big")
+    opened = [(open_sealed(blob, dek, entry, base_row["version"], kind, deleted=False)[0], kind)
+              for blob, kind in ((payload[4:4 + meta_len], BlobKind.ENTRY_META),
+                                 (payload[4 + meta_len:], BlobKind.ENTRY_DATA))]
+    meta, data = (encrypt(plaintext=bytes(plain), dek=dek, dek_id=ulid_to_bytes(dek_id),
+                          object_id=ulid_to_bytes(entry), version=version, blob_kind=kind)
+                  for plain, kind in opened)
+    forged = len(meta).to_bytes(4, "big") + meta + data
+    digest = hashlib.sha256(forged).hexdigest()
+    message = key_vouchers.signed_message(entry, "entry", base_row.get("parent_ref"), None, 0, version, digest)
+    signature = signer.keypair.to_nacl_signing_key().sign(message).signature
+    row = _server_object(db, entry)
+    top = max(obj.get("commit_seq") or 0 for obj in db._storage["vault_objects"])
+    row.update(payload=forged, payload_hash=digest, version=version, is_deleted=0,
+               parent_ref=base_row.get("parent_ref"), signature_user_id=signer_id, commit_seq=top + 1,
+               client_signature=(signature if isinstance(row["client_signature"], (bytes, bytearray))
+                                 else signature.hex()))
+
+
+def _forged_base_is_not_built_on(tab, db, laptop, url, entry, seen_version):
+    """The page met the forged copy (a refresh) and Retry: the conflict stays,
+    nothing is pushed over it, and the real edit is what the desktop reads."""
+    refreshed = tab.do("refresh")
+    assert refreshed["view"]["conflicts"] == [entry] and refreshed["view"]["dirty"] == [entry], refreshed
+    retried = tab.do("retry")
+    assert retried["error"] and "modified on the server" in retried["error"], retried
+    assert retried["view"]["conflicts"] == [entry] and retried["view"]["dirty"] == [entry], retried
+    assert _server_object(db, entry)["version"] == seen_version + 1  # the forged copy, nothing above it
+    desk = _client(laptop, url)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "vpn", "password") == "desk-edit"
+
+
+def test_a_forged_newer_copy_by_a_read_only_member_stays_a_conflict(server, tmp_path):  # noqa: F811
+    """Attack (review 4 B1): the page has seen another writer's real edit (a
+    conflict). The server then serves a newer copy holding the base's exact
+    plaintext, under the folder's key, signed by Bob, a read-only member (his
+    signature verifies, the team log refuses his write). Built on, the page
+    signed one version above it and overwrote the real edit with no
+    equivocation anywhere. The core's authority rule refuses that writer:
+    the conflict stays and the real edit stays."""
+    url, db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    folder = laptop.create_node("Ops")
+    entry = laptop.create_entry(folder, "vpn", [{"key": "password", "value": "v1", "sensitive": True}])
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    alice_id, _alice = _logged_member(url, tmp_path, laptop, "alice", keep=True)
+    bob_id, bob = _logged_member(url, tmp_path, laptop, "bob", keep=True)
+    _share_with_logged_member(url, laptop, alice_id, folder)
+    _share_with_logged_member(url, laptop, bob_id, folder)
+    dek_id = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
+    dek = laptop.dek_mgr.unlock_dek(dek_id)  # Bob, a read member, holds it too
+    tab = WebTab(url, tmp_path / "tab.log")
+    try:
+        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        base_row = copy.deepcopy(_server_object(db, entry))
+        _queue_edit(tab, entry, "web-edit")
+        _real_edit(laptop, url, entry)
+        real = _server_object(db, entry)["version"]
+        assert tab.do("refresh")["view"]["conflicts"] == [entry]  # the page has seen the real edit
+        _forge_base_copy(db, bob, bob_id, entry, base_row, dek, dek_id, real + 1)
+        _forged_base_is_not_built_on(tab, db, laptop, url, entry, real)
+    finally:
+        tab.kill()
+
+
+def test_a_forged_copy_by_the_removed_member_under_the_old_key_stays_a_conflict(server, tmp_path):  # noqa: F811
+    """Attack (review 4 B1), N4's own setting: the page has seen another
+    writer's real edit and the admin then removes Bob (the re-key seals that
+    edit under the new key). The server serves a newer copy holding the
+    base's plaintext, sealed under the OLD key Bob kept and signed by Bob.
+    The page opens it (a replaced key it kept, D3), but the core's authority
+    rule refuses its writer: the conflict stays and the real edit stays."""
+    url, db = server
+    laptop = _vault(tmp_path / "laptop", "admin")
+    folder = laptop.create_node("Ops")
+    entry = laptop.create_entry(folder, "vpn", [{"key": "password", "value": "v1", "sensitive": True}])
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    alice_id, _alice = _logged_member(url, tmp_path, laptop, "alice", keep=True)
+    bob_id, bob = _logged_member(url, tmp_path, laptop, "bob", keep=True)
+    _share_with_logged_member(url, laptop, alice_id, folder)
+    _share_with_logged_member(url, laptop, bob_id, folder)
+    old_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
+    old_key = bytes(laptop.dek_mgr.unlock_dek(old_dek))  # what Bob keeps
+    tab = WebTab(url, tmp_path / "tab.log")
+    try:
+        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        base_row = copy.deepcopy(_server_object(db, entry))
+        _queue_edit(tab, entry, "web-edit")
+        _real_edit(laptop, url, entry)
+        assert tab.do("refresh")["view"]["conflicts"] == [entry]
+        _remove_bob(laptop, url, folder, old_dek, bob_id)
+        rekeyed = _server_object(db, entry)["version"]
+        assert tab.do("refresh")["view"]["conflicts"] == [entry]  # the re-key of the real edit
+        _forge_base_copy(db, bob, bob_id, entry, base_row, old_key, old_dek, rekeyed + 1)
+        _forged_base_is_not_built_on(tab, db, laptop, url, entry, rekeyed)
+    finally:
+        tab.kill()

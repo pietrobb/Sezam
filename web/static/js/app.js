@@ -8989,6 +8989,15 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = nu
 }
 
 /**
+ * N4 review 4 B1: whether `held`, the record this page applied of an id (with
+ * the signer its pull verified), is the server copy `server` itself.
+ */
+function webIsAppliedCopy(held, server) {
+    if (!held || Number(held.version) !== Number(server.version)) return false;
+    return webHeldDecision(held, server, 0) === 'same';
+}
+
+/**
  * N4 (sadk2 reviews 1 and 2): a queued change met a newer server copy that
  * only sealed the same content again (an admin's re-key after a removal, a
  * reseed's re-key, a hand-over). It was a conflict "modified on the server"
@@ -9002,6 +9011,9 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = nu
 async function rebaseWebConflictsOverUnchangedContent(_sodium) {
     let rebased = 0;
     const context = {};
+    // N4 review 4 B1: a log the page refused judges no writer (nothing is built on).
+    if (state.teamLogRefusal) return 0;
+    let notToSeal = null;
     for (const [id, conflict] of Object.entries(state.syncConflicts || {})) {
         const local = state.outbox?.[id];
         const server = conflict.server_object;
@@ -9011,6 +9023,16 @@ async function rebaseWebConflictsOverUnchangedContent(_sodium) {
         // server that rolled the id back (to a re-key's copy) under a real
         // edit seen since gets the conflict, not that edit overwritten.
         if (!webIsNewestSeen(conflict.seen, server)) continue;
+        // N4 review 4 B1: only on a copy whose writer the core's authority
+        // rule accepts (writesNotToSeal: the verified signer, the team log).
+        // A read-only member, or the member just removed (under the replaced
+        // key), with the server, could otherwise serve the base's plaintext
+        // above a real edit, and the page would sign over it. The copy judged
+        // is the one this pull applied (its verified signer); another one
+        // cannot be judged and is not built on.
+        if (!webIsAppliedCopy(state.syncObjects?.[id], server)) continue;
+        notToSeal ??= writesNotToSeal(state.syncObjects, state.userId);
+        if (notToSeal.has(id)) continue;
         if (!webCopiesHoldTheSameContent(base, server, _sodium)) continue;
         const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);
         if (!next) continue;
