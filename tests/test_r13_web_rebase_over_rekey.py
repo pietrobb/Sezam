@@ -266,6 +266,48 @@ def test_a_server_rolled_back_to_the_re_keys_copy_stays_a_conflict(server, tmp_p
         tab.kill()
 
 
+def test_a_refused_retry_keeps_the_changes_base_after_a_pull_moved_on(server, tmp_path):  # noqa: F811
+    """Review 6 (C7, review 4 A14): a conflict Retry meets after a pull has
+    moved the held copy past the change's base keeps that base (the prior
+    conflict's), so a later re-key that changed nothing is still rebased over.
+    Here a reply named a version above the re-key's once (the page waits for
+    it, no rebase onto an older copy), a pull then brought the re-key's copy
+    and Retry was refused on it; the second re-key (Alice removed) arrives at
+    the version named and the edit goes out over it."""
+    url, db = server
+    laptop, alice, alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        _queue_edit(tab, entry, "web-edit")
+        desk, _new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        row = _server_object(db, entry)
+        rekeyed = row["version"]
+        row["version"] = rekeyed + 1  # one reply names the next version
+        named = tab.do("retry")
+        row["version"] = rekeyed
+        assert named["view"]["conflicts"] == [entry], named
+        refreshed = tab.do("refresh")  # the page now holds the re-key's copy
+        assert refreshed["view"]["conflicts"] == [entry], refreshed
+        retried = tab.do("retry")  # refused on it: the held copy is past the base
+        assert retried["view"]["conflicts"] == [entry] and retried["view"]["dirty"] == [entry], retried
+        desk.pull()
+        assert revocation.revoke_member(laptop, desk, alice_id) == 1
+        assert _server_object(db, entry)["version"] == rekeyed + 1
+        refreshed = tab.do("refresh")
+        assert refreshed["error"] is None and not refreshed["view"]["conflicts"], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] is None, retried
+        assert not retried["view"]["dirty"] and not retried["view"]["conflicts"], retried
+    finally:
+        tab.kill()
+    newest = _server_entry_dek(db, entry)
+    _bob_gets_nothing(db, bob_id, newest)
+    _bob_gets_nothing(db, alice_id, newest)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "vpn", "password") == "web-edit"
+    laptop.lock()
+    alice.lock()
+
+
 def _plaintexts(vault, obj, dek_id):
     """The bytes the entry copy `obj` holds, opened with `dek_id` (meta, data)."""
     from sezam.crypto.aead import BlobKind

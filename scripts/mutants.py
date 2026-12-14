@@ -2624,6 +2624,40 @@ MUTANTS = (
         (f"{REBASE_RULES}::test_the_conflict_keeps_the_newest_copy_seen",),
         "N4 review 6 B1: a version the server cannot hold, kept as seen by an older page, stays the floor",
     ),
+    # N4 review 6 notes: the survivors C3, C4, C7 and C8 of its ad hoc mutants.
+    Mutant(
+        "WB74", "revert", "web/static/js/app.js",
+        "    const known = [server.version, held?.version, seen?.version, "
+        "...(state.outboxSent?.[local.id] || []).map(([v]) => v)]\n",
+        "    const known = [server.version, held?.version, seen?.version]\n",
+        (f"{REBASE_RULES}::test_keep_mine_goes_above_every_version_seen_or_held",),
+        "N4 review 6 (C3): Keep's version ignores the versions this browser sent: it signs a second copy of a "
+        "version it sent (refused, its reply lost)",
+    ),
+    Mutant(
+        "WB75", "revert", "web/static/js/app.js",
+        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[serverObject.id], serverObject]),\n",
+        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, serverObject]),\n",
+        (f"{REBASE_RULES}::test_the_conflict_keeps_the_newest_copy_seen",),
+        "N4 review 6 (C4): a pull's conflict does not count the newer copy the page holds as seen: a server "
+        "that rolled the id back is built on",
+    ),
+    Mutant(
+        "WB76", "revert", "web/static/js/app.js",
+        "        const baseCopy = webChangeBaseCopy(refusedObj, [before?.base_object, heldCopy]);\n",
+        "        const baseCopy = webChangeBaseCopy(refusedObj, [heldCopy]);\n",
+        (f"{REBASE}::test_a_refused_retry_keeps_the_changes_base_after_a_pull_moved_on",),
+        "N4 review 6 (C7, review 4 A14): a refused push drops the conflict's base once a pull moved the held "
+        "copy past it: a later re-key that changed nothing stays a conflict for good",
+    ),
+    Mutant(
+        "WB77", "revert", "web/static/js/app.js",
+        "    if (base.id !== server.id || base.object_type !== server.object_type || base.is_deleted || "
+        "server.is_deleted ||\n",
+        "    if (base.id !== server.id || base.object_type !== server.object_type || server.is_deleted ||\n",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 6 (C8): a change made on a tombstone is compared as if alive and rebased over a re-key",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",

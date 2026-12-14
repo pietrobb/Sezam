@@ -128,6 +128,9 @@ const page = code => vm.runInContext(code, context);
   out.moved = await rebase(item(3, NEW, 'v1', { parent_ref: '01JF0000000000000000000002' }));
   out.deleted = await rebase(item(3, NEW, 'v1', { is_deleted: 1 }));
   out.no_base = await rebase(item(3, NEW, 'v1'), { withBase: false });
+  // Review 6 (C8): a change made on a tombstone (a restore) is no change of
+  // the content a re-key sealed again: its base is not compared, nothing rebased.
+  out.tombstone_base = await rebase(item(3, NEW, 'v1'), { own: { ...base, is_deleted: 1 } });
   successors = { [OLD]: LATER };  // the folder's newest key is not here yet
   out.waits = await rebase(item(3, NEW, 'v1'));
   // Review 2 B3: a 'wait' is no key to seal under. The page still holds the
@@ -266,6 +269,9 @@ const page = code => vm.runInContext(code, context);
     const rolled = context.reconcileWebDirtyState([v3], { [E]: local }, { [E]: first }, {}, { [E]: v3 }).conflicts[E];
     const newer = context.reconcileWebDirtyState([item(5, NEW, 'v1')], { [E]: local }, { [E]: rolled }, {}, { [E]: v3 })
       .conflicts[E];
+    // Review 6 (C4): the copy the page holds counts as seen too (a newer one
+    // than the server serves now: the server rolled the id back).
+    const heldNewer = context.reconcileWebDirtyState([v3], { [E]: local }, {}, {}, { [E]: v4 }).conflicts[E];
     // Review 6 B1: what an older page kept as seen (a lied version the server
     // cannot hold) is no floor once the conflict is met again.
     const poisoned = context.webNewestSeen({ version: 2 ** 40, copy: null, split: false }, [v3]);
@@ -273,19 +279,20 @@ const page = code => vm.runInContext(code, context);
       first: [first.seen.version, first.seen.copy.payload_hash, first.seen.split],
       rolled: [rolled.seen.version, rolled.seen.copy.payload_hash, rolled.seen.split],
       newer: [newer.seen.version, newer.seen.copy.payload_hash, newer.seen.split],
+      held_newer: [heldNewer.seen.version, heldNewer.seen.copy.payload_hash, heldNewer.seen.split],
       poisoned: [poisoned.version, poisoned.copy.payload_hash, poisoned.split],
     };
   }
   // Keep my changes (the user's choice): on top of the server's version the
   // conflict names, whatever its content; a refusal (no server version) stays.
   context.retryAllWebDirtyObjects = async () => {};
-  const keep = async (server, ids = [E], { seen = null, held = null } = {}) => {
+  const keep = async (server, ids = [E], { seen = null, held = null, sent = [] } = {}) => {
     const state = page('state');
     state.deks = { [NEW]: keys[NEW] };
     state.supersededDeks = { [OLD]: keys[OLD] };
     state.syncObjects = held ? { [E]: held } : {};
     state.outbox = { [E]: local };
-    state.outboxSent = { [E]: [[3, local.payload_hash]] };
+    state.outboxSent = { [E]: [[3, local.payload_hash], ...sent] };
     state.syncConflicts = { [E]: { local_object: local, server_object: server, detected_at: 1,
                                    ...(seen ? { seen: context.webNewestSeen(null, seen) } : {}) } };
     sealed.length = 0;
@@ -304,6 +311,9 @@ const page = code => vm.runInContext(code, context);
     // the change goes one above those (it never signs a second copy of one).
     above_seen: await keep(edited, [E], { seen: [item(5, NEW, 'desk-edit-2'), edited] }),
     above_held: await keep(edited, [E], { held: item(6, NEW, 'desk-edit-3') }),
+    // Review 6 (C3): ... and above every version this browser sent of it
+    // (a push refused, its reply lost): never a second copy of a version it signed.
+    above_sent: await keep(edited, [E], { sent: [[7, 'x7']] }),
     // Review 6 B1: a refusal's version is unsigned. Kept one above the top
     // version the server holds (2^31-1, its SyncObject bound), or on a version
     // it cannot hold, the change is refused (HTTP 422) on every Retry for
@@ -374,7 +384,7 @@ def test_the_page_rebases_only_over_the_same_content():
     stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
              "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
              "team_waits_old_key", "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
-             "nothing_applied", "log_refused")
+             "nothing_applied", "log_refused", "tombstone_base")
     # Review 4 B1: the replaced key's copy with the base's content, signed by
     # this account, is rebased (so foreign_signer_old_key stays for its signer).
     assert out["own_signer_old_key"]["count"] == 1 and not out["own_signer_old_key"]["conflict"], out
@@ -436,6 +446,8 @@ def test_the_conflict_keeps_the_newest_copy_seen():
     assert seen["first"] == [4, "h4-01JD00000000000000000000NW-desk-edit", False]
     assert seen["rolled"] == seen["first"]
     assert seen["newer"] == [5, "h5-01JD00000000000000000000NW-v1", False]
+    # Review 6 (C4): the held copy is seen, a newer one than the server serves.
+    assert seen["held_newer"] == [4, "h4-01JD00000000000000000000NW-desk-edit", False]
     # Review 6 B1: a kept version the server cannot hold is no floor.
     assert seen["poisoned"] == [3, "h3-01JD00000000000000000000NW-v1", False]
 
@@ -444,6 +456,7 @@ def test_keep_mine_goes_above_every_version_seen_or_held():
     keep = _outcome()["keep"]
     assert keep["above_seen"]["queued"] == [6, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_seen"]
     assert keep["above_held"]["queued"] == [7, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_held"]
+    assert keep["above_sent"]["queued"] == [8, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_sent"]
 
 
 def test_keep_mine_never_goes_above_what_the_server_holds():

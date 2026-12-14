@@ -1702,6 +1702,13 @@ Ostáva:
   vo `webNewestSeen`), WB70 (rozsah základu), WB71 (tvar hashu
   z odmietnutia), WB72 (základ bez hashu), WB73 (rozsah uloženej videnej
   verzie), všetky zabité.
+- **Poznámky recenzie (prežívajúce ad hoc mutanty) pripnuté:** C3 (podlaha
+  aj nad odoslanými verziami: `above_sent`, WB74), C4 (držaná kópia je
+  videná: `held_newer`, WB75), C7 (odmietnutý Retry si ponechá základ
+  konfliktu, keď pull posunul držanú kópiu za neho: reálny server,
+  `test_a_refused_retry_keeps_the_changes_base_after_a_pull_moved_on`,
+  WB76), C8 (zmena urobená na náhrobku sa neporovnáva: `tombstone_base`,
+  WB77).
 - **Ostáva:**
   - lož v rozsahu, napríklad `server_version` 2^31-1 alebo 2^31-2, zdvihne
     podlahu Keep pre ten objekt na hranicu (stránka nikdy nepodpíše druhú
