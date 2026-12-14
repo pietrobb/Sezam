@@ -1623,9 +1623,37 @@ Ostáva:
   denník, ktorý stránka drží. Člen so zápisom, ktorý spolu so serverom podá
   kópiu s obsahom základu nad úpravou iného člena, je zapisovateľ, ktorého
   denník prijme: to je jeho vlastná (podpísaná) zmena späť, nie podvrh, a
-  stránka na nej stavia ako desktop. Bez tímového denníka jadro prijme len
+  stránka na nej stavia rovnako ako na kópii re-key (desktop sám rebase
+  nerobí, používateľ tam volí „ponechať moje“). Príklad: Alice má vo fronte
+  úpravu hesla z v1; Carol (člen so zápisom) zmení heslo na v2 a potom späť
+  na v1; stránka Alice vidí obsah základu a jej úprava ide von bez
+  konfliktu. Bez tímového denníka jadro prijme len
   zápisy tohto účtu (organizácia je jeden účet), takže rebase vtedy stavia
   len na vlastných kópiách účtu (re-key jeho iného zariadenia).
+
+### Revízia 5 (recenzia 5 balíka web-rebase)
+
+- **B1, prijímajúca strana kontroly autority nebola pripnutá:** každý
+  pozitívny test rebase staval na kópii podpísanej vlastným účtom stránky
+  (stránka admina nad re-key jeho desktopu alebo webu; v testoch pravidiel
+  „podpísané týmto účtom“). Typický používateľ N4 je však člen, ktorého
+  priečinok re-keyuje admin: kópiu re-key podpisuje admin a rebase prejde
+  len preto, že pravidlo autority jadra (`writesNotToSeal` s tímovým
+  denníkom) toho autora prijme. Mutant, ktorý stavia len na vlastných
+  kópiách účtu, alebo súdi autora bez tímového denníka, by N4 vrátil každému
+  členovi, ktorý nie je admin, a všetky testy by prešli. Produktový kód sa
+  nemení (je ten z b04c3ba); pribudli testy s reálnym serverom:
+  `test_a_members_queued_edit_goes_out_over_the_admins_desktop_re_key`
+  a `test_a_members_queued_edit_goes_out_over_the_admins_web_re_key`
+  (Alice, člen so zápisom, vytvorí položku na webe a offline ju upraví; admin
+  odoberie Boba z desktopu alebo zo svojej webovej stránky; kópia re-key je
+  podpísaná adminom; po obnovení nie je konflikt, Retry pošle úpravu pod
+  novým kľúčom podpísanú Alice, Bob nedostane nič a desktop ju prečíta).
+  Mutanty WB66 (rebase len na kópiách podpísaných týmto účtom) a WB67
+  (autorita bez tímového denníka, `unauthorizedWrites` bez denníka), oba
+  zabité týmito testami.
+- Ostáva: test pravidiel (harness bez skutočného denníka) prípad prijatého
+  cudzieho autora nemá; pokrývajú ho len testy s reálnym serverom vyššie.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

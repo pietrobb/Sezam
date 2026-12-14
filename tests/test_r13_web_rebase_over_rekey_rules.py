@@ -138,8 +138,10 @@ const page = code => vm.runInContext(code, context);
   // ... and the key comes from the team log the page trusts (the core's
   // reseal_targets with the team), also where no archive proves it (another
   // admin's re-key, an archive the server does not serve). The writer's
-  // authority under a log is the core's (the real-server tests); the stub
-  // log here has none, so these cases take every writer as accepted.
+  // authority under a log is the core's: the real-server tests pin both its
+  // refusal (the forged copies) and its acceptance (a member's edit over the
+  // admin's re-key, review 5 B1); the stub log here has none, so these cases
+  // take every writer as accepted.
   const writesNotToSeal = context.writesNotToSeal;
   context.writesNotToSeal = () => new Set();
   successors = {};

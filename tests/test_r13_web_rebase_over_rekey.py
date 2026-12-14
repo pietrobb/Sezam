@@ -640,3 +640,100 @@ def test_a_forged_copy_by_the_removed_member_under_the_old_key_stays_a_conflict(
         _forged_base_is_not_built_on(tab, db, laptop, url, entry, rekeyed)
     finally:
         tab.kill()
+
+
+# N4 review 5 B1: N4's typical user is a member, not the admin who removed
+# Bob. The re-key's copy of the member's item is then signed by another
+# account (the admin), and only the core's authority rule accepting that
+# signer (a write member's item, re-keyed by an admin the team log names)
+# lets the rebase run. Every case above rebases over a copy of the page's own
+# account; these pin the accepting side, so a rebase that built only on this
+# account's own copies, or judged writers without the team log, fails here.
+
+
+def _member_page_with_a_queued_edit(url, db, tmp_path):
+    """Ops shared with Alice (write) and Bob (read). Alice's page creates an
+    item in Ops (signed by Alice) and queues an edit of it offline."""
+    laptop = _vault(tmp_path / "laptop", "admin")
+    folder = laptop.create_node("Ops")
+    entry = laptop.create_entry(folder, "vpn", [{"key": "password", "value": "v1", "sensitive": True}])
+    cli._server_connect_flow(url, laptop, PASSWORD)
+    alice_id, alice = _logged_member(url, tmp_path, laptop, "alice", keep=True)
+    bob_id = _logged_member(url, tmp_path, laptop, "bob")
+    _share_with_logged_member(url, laptop, alice_id, folder, "write")
+    _share_with_logged_member(url, laptop, bob_id, folder)
+    old_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
+    alice.lock()
+    tab = WebTab(url, tmp_path / "alice_tab.log")
+    assert tab.do("login", username="alice", password=PASSWORD)["error"] is None
+    made = tab.do("save_object", mode="entry", name="aitem", parent=folder,
+                  fields=[{"key": "password", "value": "a1"}])
+    assert made["error"] is None and not made["view"]["dirty"], made
+    [item] = [o["id"] for o in db._storage["vault_objects"]
+              if o["object_type"] == "entry" and o["id"] != entry and o.get("parent_ref") == folder]
+    assert _server_object(db, item)["signature_user_id"] == alice_id
+    assert not tab.do("refresh")["view"]["conflicts"]
+    saved = tab.do("save_object", mode="entry", id=item, fields=[{"key": "password", "value": "a2-offline"}],
+                   fail=OFFLINE)
+    assert saved["view"]["dirty"] == [item], saved
+    return laptop, alice_id, bob_id, folder, item, old_dek, tab
+
+
+def _member_edit_goes_out(tab, db, item, before, alice_id):
+    """The re-key's copy (signed by the admin, not by the page's account) is
+    no conflict: Refresh rebases, Retry sends the edit."""
+    rekeyed = _server_object(db, item)
+    assert rekeyed["version"] > before and rekeyed["signature_user_id"] != alice_id, rekeyed["version"]
+    refreshed = tab.do("refresh")
+    assert refreshed["error"] is None, refreshed
+    assert not refreshed["view"]["conflicts"], refreshed
+    retried = tab.do("retry")
+    assert retried["error"] is None, retried
+    assert not retried["view"]["dirty"] and not retried["view"]["conflicts"], retried
+    assert _server_object(db, item)["signature_user_id"] == alice_id  # the member's rebased write
+
+
+def test_a_members_queued_edit_goes_out_over_the_admins_desktop_re_key(server, tmp_path):  # noqa: F811
+    """N4 for a member (review 5 B1): the admin's desktop removes Bob; the
+    member's page rebases over the admin's re-key and sends its edit, under
+    the new key, which Bob does not get and the desktop reads."""
+    url, db = server
+    laptop, alice_id, bob_id, folder, item, old_dek, tab = _member_page_with_a_queued_edit(url, db, tmp_path)
+    try:
+        before = _server_object(db, item)["version"]
+        desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        assert _server_entry_dek(db, item) == new_dek
+        _member_edit_goes_out(tab, db, item, before, alice_id)
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, item) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "aitem", "password") == "a2-offline"
+    laptop.lock()
+
+
+def test_a_members_queued_edit_goes_out_over_the_admins_web_re_key(server, tmp_path):  # noqa: F811
+    """The same with the re-key made by the admin's web page (its revocation)."""
+    url, db = server
+    laptop, alice_id, bob_id, folder, item, old_dek, tab = _member_page_with_a_queued_edit(url, db, tmp_path)
+    admin_tab = None
+    try:
+        before = _server_object(db, item)["version"]
+        admin_tab = WebTab(url, tmp_path / "admin_tab.log")
+        assert admin_tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        revoked = admin_tab.do("revoke", user_id=bob_id, confirm=True)
+        assert revoked["error"] is None, revoked
+        new_dek = _server_entry_dek(db, item)
+        assert new_dek != old_dek
+        _member_edit_goes_out(tab, db, item, before, alice_id)
+    finally:
+        tab.kill()
+        if admin_tab:
+            admin_tab.kill()
+    assert _server_entry_dek(db, item) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk = _client(laptop, url)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "aitem", "password") == "a2-offline"
+    laptop.lock()

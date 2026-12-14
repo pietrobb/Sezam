@@ -2552,6 +2552,24 @@ MUTANTS = (
         (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
         "N4 review 4 B2 (A2): the rebase ignores an equivocation at the newest version seen and overwrites the real edit",
     ),
+    Mutant(
+        "WB66", "branch", "web/static/js/app.js",
+        "        if (notToSeal.has(id)) continue;\n",
+        "        if (notToSeal.has(id) || state.syncObjects[id].signer !== state.userId) continue;\n",
+        (f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_desktop_re_key",
+         f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_web_re_key"),
+        "N4 review 5 B1: the rebase builds only on this account's own copies: a member's queued edit over the "
+        "admin's re-key (signed by the admin) stays a conflict, N4 again for every non-admin member",
+    ),
+    Mutant(
+        "WB67", "branch", "web/static/js/app.js",
+        "        notToSeal ??= writesNotToSeal(state.syncObjects, state.userId);\n",
+        "        notToSeal ??= unauthorizedWrites(state.syncObjects, state.userId);\n",
+        (f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_desktop_re_key",
+         f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_web_re_key"),
+        "N4 review 5 B1: the rebase judges the writer without the team log (only this account's writes count): "
+        "the admin's re-key of a member's item is refused, N4 again for every non-admin member",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",
