@@ -523,7 +523,7 @@ class ResyncMixin:
         anchor = self._commit_anchor()
         # R13 d13-sae1: a copy from before a server that went back restores
         # in one step (saved_copy); judged as a pull judges the reply.
-        resp, went_back_to = saved_copy.fetch_and_judge(self, anchor)
+        resp, went_back_to = saved_copy.fetch_and_judge(self, anchor, self._fetch_pull_pages)
         if went_back_to is not None:
             saved_copy.mark_from_before_rollback([exported, snapshot], went_back_to)
 

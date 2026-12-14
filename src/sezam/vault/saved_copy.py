@@ -30,18 +30,20 @@ from typing import Optional
 ROLLBACK_SHOWN = ("head_behind", "reissued")
 
 
-def fetch_and_judge(client, anchor: tuple[int, Optional[str]]) -> tuple[dict, Optional[int]]:
+def fetch_and_judge(client, anchor: tuple[int, Optional[str]], fetch) -> tuple[dict, Optional[int]]:
     """The full resync's snapshot from 0, and the server head when that reply
     shows the server went back from this device's checkpoint or anchor (else None).
 
     The same gate as a pull's: a first reply that shows a rollback is fetched
     again (recheck), and an anchor only a push answer named is settled first.
+    ``fetch`` is the client's ``_fetch_pull_pages``, named at the call site so
+    the full resync still names its own request (tests/test_authority_map.py).
     """
     from .sync_common import SERVER_ROLLBACK_META
     from .sync_pull import pull_gate
 
     last_seq = int(client._db.get_meta("last_known_commit_seq") or "0")
-    resp = client._fetch_pull_pages(0, full_resync=True, check=anchor)
+    resp = fetch(0, full_resync=True, check=anchor)
     flagged = client._db.get_meta(SERVER_ROLLBACK_META)
     if flagged is not None:
         # The copy saved before the fetch carries the flag a pull set.
@@ -52,7 +54,7 @@ def fetch_and_judge(client, anchor: tuple[int, Optional[str]]) -> tuple[dict, Op
 
     verdict = judge(resp, False)
     if verdict == "recheck":
-        resp = client._fetch_pull_pages(0, full_resync=True, check=anchor)
+        resp = fetch(0, full_resync=True, check=anchor)
         verdict = judge(resp, True)
     _settled, verdict = client._settle_push_anchor(resp, verdict, 0, last_seq)
     client._push_answer_was_wrong = False  # the full resync resets the anchor anyway
