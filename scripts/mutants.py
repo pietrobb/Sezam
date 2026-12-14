@@ -2761,6 +2761,50 @@ MUTANTS = (
         ("tests/test_r13_d14_sa_item_below_a_resealed_folder.py",),
         "INV-1: a copy below a folder taken to seal again is taken with it, unjudged: a removed member's "
         "write on a retired key replaces the admin's change and is sealed again as the admin's",
+    ),
+    # R13 d14-sa review 1: what a full resync keeps of this device below a
+    # folder it refuses (B1), and the tree the copies below a folder taken to
+    # seal again are judged in (B2).
+    Mutant(
+        "DS3", "revert", "src/sezam/vault/sync_resync.py",
+        "            waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)\n",
+        "            waits_for_its_folder = set()\n",
+        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
+        "x1: the own older copy kept below a refused folder is queued on the server's newer copy: a conflict "
+        "on every push 'sezam push' never sends, or (pushed first) the other device's edit replaced",
+    ),
+    Mutant(
+        "DS4", "open", "src/sezam/vault/sync_resync.py",
+        "                if obj_id not in below or server_copy is None or int(server_copy.get(\"version\") or 0) < version:\n",
+        "                if obj_id not in below or server_copy is None:\n",
+        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
+        "x1: an own newer copy over an older server copy below a refused folder waits instead of going back: "
+        "the server keeps the copy on the retired key",
+    ),
+    Mutant(
+        "DS5", "revert", "src/sezam/vault/sync_resync.py",
+        "        again = self._unauthorized_writes(revived, accepted=accepted)\n",
+        "        again = self._unauthorized_writes(revived)\n",
+        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
+        "x1: what is below a folder taken to seal again is judged in the local tree, not the one the pass "
+        "applies: a member's legitimate write refused, the admin's older copy queued on it",
+    ),
+    Mutant(
+        "DS6", "branch", "src/sezam/vault/sync_writers.py",
+        "                known[node_id] = {\"id\": node_id, \"object_type\": \"node\", \"parent_ref\": accepted[node_id]}\n"
+        "                pending.append(accepted[node_id])\n",
+        "                known[node_id] = {\"id\": node_id, \"object_type\": \"node\", \"parent_ref\": accepted[node_id]}\n",
+        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
+        "x1: the walk stops at a folder of the batch: the team folder above is not found, a member's write "
+        "below it refused",
+    ),
+    Mutant(
+        "DS7", "revert", "src/sezam/vault/sync_resync.py",
+        "            if obj.get(\"object_type\") == \"node\" and (obj[\"id\"] not in refused or obj[\"id\"] in taken)\n",
+        "            if obj.get(\"object_type\") == \"node\" and obj[\"id\"] in taken\n",
+        ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
+        "x1 / INV-1: only the folders taken stand for the batch; a folder above it the same pass applies is "
+        "walked from its stale local row (a different team folder than the next pull's)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

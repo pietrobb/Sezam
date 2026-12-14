@@ -176,9 +176,11 @@ class ResyncMixin:
                     progress = True
         if not revived:
             return set()
+        # Review 1 (B2): every folder this pass applies, as the next pull
+        # walks them once stored, not the local rows they replace.
         accepted = {
-            obj_id: by_id[obj_id].get("parent_ref") for obj_id in taken
-            if obj_id in by_id and by_id[obj_id].get("object_type") == "node"
+            obj["id"]: obj.get("parent_ref") for obj in objects
+            if obj.get("object_type") == "node" and (obj["id"] not in refused or obj["id"] in taken)
         }
         again = self._unauthorized_writes(revived, accepted=accepted)
         return {obj["id"] for obj in revived} - again
@@ -520,6 +522,42 @@ class ResyncMixin:
                     ]
         return left
 
+    def _kept_below_a_refused_folder(self, kept_sent: dict, server_copies: dict) -> set[str]:
+        """Of this device's own confirmed copies kept (R16-N8), those whose
+        server copy, the same version or a newer one, was refused only for
+        being below a refused folder: left as they are, not queued on it,
+        and named (RESYNC_LEFT_UNSENT_META) so that copy replaces them once
+        a pull takes it. In the full resync's transaction.
+
+        R13 d14-sa review 1 (B1): queued with the server's copy as its base,
+        the older copy either superseded the other device's change on the
+        next push (R18-H3), or, once a pull let the server's copy in, was a
+        conflict on every push that the pull took as explained: one change
+        'sezam push' never sent. A copy refused on its own still goes back,
+        and so does a newer own copy over an older server one (a rollback).
+        """
+        from .sync_writers import BELOW_REFUSED_WRITES_META
+
+        below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
+        left = dict(self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {})
+        waits = set()
+        for table, data in (("nodes", "NULL"), ("entries", "encrypted_data")):
+            for obj_id, version in kept_sent[table].items():
+                server_copy = server_copies.get(obj_id)
+                if obj_id not in below or server_copy is None or int(server_copy.get("version") or 0) < version:
+                    continue
+                row = self._db.fetchone(
+                    f"SELECT encrypted_meta, {data} AS encrypted_data FROM {table} WHERE id = ?", (obj_id,))
+                left[obj_id] = [
+                    int(server_copy.get("version") or 0), (server_copy.get("payload_hash") or "").lower(), version,
+                    row_payload_hash(row["encrypted_meta"], row["encrypted_data"]),
+                    server_copy.get("parent_ref") or "",
+                ]
+                waits.add(obj_id)
+        if waits:
+            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, left)
+        return waits
+
     @oplock.held
     def full_resync(
         self,
@@ -835,9 +873,12 @@ class ResyncMixin:
                 "OR dek_id NOT IN (SELECT id FROM deks UNION SELECT id FROM key_store)"
             )
             server_copies = {obj["id"]: obj for obj in objects}
+            waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)
             for table, kept in kept_sent.items():
                 for obj_id, version in kept.items():
                     self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))
+                    if obj_id in waits_for_its_folder:
+                        continue
                     outbox.queue_write(self._db, obj_id)
                     server_copy = server_copies.get(obj_id)
                     if server_copy is not None:

@@ -211,8 +211,8 @@ class WritersMixin:
     ) -> set[str]:
         """Ids of pulled folders and items not to apply. Call inside the pull's
         transaction; ``full`` for a full resync's complete snapshot;
-        ``accepted``: id -> parent of folders of the same batch taken as they
-        are (walked only, as held ones are).
+        ``accepted``: id -> parent of the folders of the same batch applied
+        (walked only, as held ones are, in place of the rows they replace).
 
         The rules are the core's (core/src/authority.rs, the web's and the
         phone's too; docs/CORE_UNIFICATION.md U5). This device judges each
