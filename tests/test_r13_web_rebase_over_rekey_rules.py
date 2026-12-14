@@ -11,7 +11,10 @@ each guard of the rebase has its case:
   the page cannot open, no copy of the change's own base, or the folder's new
   key not here yet: the conflict stays, nothing is rebased;
 * a pull keeps, as the conflict's base, only the copy of the change's own
-  base (version and hash), never another copy it holds.
+  base (version and hash), never another copy it holds;
+* "Keep my changes" (the user's explicit choice) puts a chosen conflict's
+  change on top of the server's version, whatever its content; a refusal of
+  the team log (no server version) is not a version to build on.
 """
 
 from __future__ import annotations
@@ -115,6 +118,29 @@ const page = code => vm.runInContext(code, context);
       { [E]: { local_object: local, server_object: item(3, OLD, 'desk-edit'), base_object: base } }),
     nothing_held: reconcile(null),
   };
+  // Keep my changes (the user's choice): on top of the server's version the
+  // conflict names, whatever its content; a refusal (no server version) stays.
+  context.retryAllWebDirtyObjects = async () => {};
+  const keep = async (server, ids = [E]) => {
+    const state = page('state');
+    state.deks = { [NEW]: keys[NEW] };
+    state.supersededDeks = { [OLD]: keys[OLD] };
+    state.outbox = { [E]: local };
+    state.outboxSent = { [E]: [[3, local.payload_hash]] };
+    state.syncConflicts = { [E]: { local_object: local, server_object: server, detected_at: 1 } };
+    sealed.length = 0;
+    await context.keepWebConflictedChanges(ids);
+    const queued = state.outbox[E];
+    return { conflict: Boolean(state.syncConflicts[E]), sealed: sealed.map(x => [x.key, x.version]),
+             queued: [queued.version, queued.base_version ?? null, queued.base_payload_hash ?? null] };
+  };
+  const edited = item(3, NEW, 'desk-edit');
+  out.keep = {
+    edited: await keep(edited),
+    named_only: await keep({ id: E, version: 3, payload_hash: edited.payload_hash }),
+    refused: await keep({ id: E, version: null, payload_hash: null }),
+    not_chosen: await keep(edited, []),
+  };
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
 """
@@ -154,3 +180,16 @@ def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
         "held_other_prior_base": 2,
         "nothing_held": "none",
     }
+
+
+def test_keep_mine_puts_the_change_on_top_of_the_servers_version():
+    keep = _outcome()["keep"]
+    on_top = [4, 3, "h3-01JD00000000000000000000NW-desk-edit"]
+    # Another content: the user chose to keep theirs, sealed under the current key.
+    assert keep["edited"] == {"conflict": False, "sealed": [["01JD00000000000000000000NW", 4]], "queued": on_top}
+    # A conflict a push met names the server's version and hash only: the same.
+    assert keep["named_only"] == keep["edited"]
+    # A refusal of the team log (no server version) and a conflict not chosen stay.
+    for case in ("refused", "not_chosen"):
+        assert keep[case] == {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}, (
+            case, keep[case])

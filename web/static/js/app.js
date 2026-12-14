@@ -6434,6 +6434,19 @@ function renderWebSyncConflicts() {
     });
     banner.append(message, retry, exportButton);
     if (conflicts.length) banner.append(useServer);
+    if (conflicts.length) {
+        // N4 (sadk2 reviews): the user's other way out of a conflict, as the
+        // desktop's 'keep local' and the phone's 'Keep my changes'.
+        const keepMine = document.createElement('button');
+        keepMine.type = 'button';
+        keepMine.textContent = t('sync.keep_mine');
+        keepMine.addEventListener('click', () => {
+            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }))) return;
+            keepWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
+                .catch(err => alert(err.message || err));
+        });
+        banner.append(keepMine);
+    }
     if (oversized.length) {
         // The server never takes it: drop it (an encrypted copy is exported first).
         const drop = document.createElement('button');
@@ -6482,6 +6495,37 @@ async function discardWebConflictedChanges(ids) {
         await pullAndBuildTreeLocked();
     });
     renderWebSyncConflicts();
+}
+
+/**
+ * N4 (sadk2 reviews): "Keep my changes" on the conflicts `ids`, the user's
+ * explicit choice (the banner confirms it), as the desktop's 'keep local'
+ * and the phone's 'Keep my changes'. Each queued change is sealed again on
+ * top of the server's version the conflict names (rebasedOnWebServerCopy:
+ * one above it, under the key the core names now) and Retry sends it; the
+ * server's version check still decides, so a newer server version since is a
+ * conflict again. A change this page cannot open, or whose folder key is not
+ * here yet, stays the conflict it was.
+ */
+async function keepWebConflictedChanges(ids) {
+    const _sodium = await ensureSodium();
+    await withWebSyncLock(async () => {
+        const context = {};
+        let kept = 0;
+        for (const id of ids) {
+            const conflict = state.syncConflicts[id];
+            const local = state.outbox[id];
+            if (!conflict || !local || conflict.server_object?.version == null) continue;
+            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium);
+            if (!next) continue;
+            state.outbox[id] = next;
+            delete state.syncConflicts[id];
+            kept += 1;
+        }
+        if (kept) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+    });
+    renderWebSyncConflicts();
+    await retryAllWebDirtyObjects();
 }
 
 // S3 (docs/SYNC_SINGLE_SOURCE.md 3.8): a revocation's re-key is an operation

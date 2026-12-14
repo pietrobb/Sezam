@@ -180,3 +180,32 @@ def test_a_re_key_of_another_devices_edit_stays_a_conflict(server, tmp_path):  #
     assert _entry_value(laptop, "Ops", "vpn", "password") == "desk-edit"
     laptop.lock()
     alice.lock()
+
+
+def test_keep_mine_over_another_devices_edit_and_a_re_key(server, tmp_path):  # noqa: F811
+    """The web's "Keep my changes" (the user's explicit choice, as the desktop's
+    'keep local' and the phone's): a real edit elsewhere and a re-key on top;
+    the page's edit goes on top of the server's version, under the folder's
+    current key, and the removed member gets nothing."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        _queue_edit(tab, entry, "web-edit")
+        _real_edit(laptop, url, entry)
+        desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        refreshed = tab.do("refresh")
+        assert refreshed["view"]["conflicts"] == [entry], refreshed
+        assert refreshed["keep_offered"], "the conflict banner offers no way to keep the change"
+        kept = tab.do("keep_mine", confirm=True)
+        assert kept["error"] is None, kept
+        assert not kept["view"]["dirty"] and not kept["view"]["conflicts"], kept
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, entry) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "vpn", "password") == "web-edit"
+    _client(alice, url).pull()
+    assert alice.get_field_value(entry, "password") == "web-edit"
+    laptop.lock()
+    alice.lock()

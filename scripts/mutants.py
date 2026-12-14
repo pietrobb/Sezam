@@ -2338,6 +2338,33 @@ MUTANTS = (
         (REBASE,),
         "N4: a conflict Retry met and its own pull rebased over a re-key is not sent by that Retry",
     ),
+    Mutant(
+        "WB41", "revert", "web/static/js/app.js",
+        "    if (conflicts.length) {\n        // N4 (sadk2 reviews): the user's other way out of a conflict, as the\n",
+        "    if (false) {\n        // N4 (sadk2 reviews): the user's other way out of a conflict, as the\n",
+        (REBASE,),
+        "N4: the conflict banner offers no 'Keep my changes': a real conflict's change can only be dropped",
+    ),
+    Mutant(
+        "WB42", "open", "web/static/js/app.js",
+        "            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium);\n"
+        "            if (!next) continue;\n            state.outbox[id] = next;\n            delete state.syncConflicts[id];\n"
+        "            kept += 1;\n",
+        "            const next = await rebasedOnWebServerCopy(local, { version: local.base_version, payload_hash: "
+        "local.base_payload_hash }, context, _sodium);\n"
+        "            if (!next) continue;\n            state.outbox[id] = next;\n            delete state.syncConflicts[id];\n"
+        "            kept += 1;\n",
+        (REBASE_RULES, REBASE),
+        "N4: 'Keep my changes' seals the change on its own base again, not on the server's version: refused "
+        "as a conflict on every Retry",
+    ),
+    Mutant(
+        "WB43", "open", "web/static/js/app.js",
+        "            if (!conflict || !local || conflict.server_object?.version == null) continue;\n",
+        "            if (!conflict || !local) continue;\n",
+        (REBASE_RULES,),
+        "N4: 'Keep my changes' builds on a team log refusal (no server version) as if it were a version",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",

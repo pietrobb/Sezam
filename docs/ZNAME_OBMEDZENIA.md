@@ -1387,6 +1387,15 @@ Teraz:
   základu (WB39) a novom kľúči priečinka, ktorý tu ešte nie je (čakanie
   jadra, WB38).
 
+- **„Keep my changes“ (voľba používateľa):** lišta konfliktu ponúka aj
+  ponechanie zmeny, ako desktop („keep local“) a telefón: po potvrdení
+  (`sync.keep_mine_confirm`) sa zmena zapečatí nad verziu servera, ktorú
+  konflikt menuje (`keepWebConflictedChanges`; aj pri inom obsahu, to je
+  výslovná voľba používateľa a zmena servera sa nahradí), pod kľúčom, ktorý
+  určí jadro, a Retry ju pošle s kontrolou verzie servera: novšia verzia
+  medzitým je znova konflikt. Odmietnutie denníkom (bez verzie servera) nie
+  je verzia, na ktorej sa stavia (WB43). Mutanty WB41 až WB43.
+
 Testy `tests/test_r13_web_rebase_over_rekey.py` (reálny server: odobratie
 člena počas úpravy vo fronte, cez obnovenie aj len cez Retry; úprava je na
 serveri pod aktuálnym kľúčom, číta ju zostávajúci člen a odobratý nedostane
@@ -1394,7 +1403,7 @@ nič; útoky: skutočná úprava inde, aj s re-key nad ňou, ostáva konfliktom
 a nič sa neprepíše) a `tests/test_r13_web_rebase_over_rekey_rules.py`
 (stránkové funkcie so skutočnou kryptografiou: server klame inou kópiou,
 kópiou, ktorú stránka neotvorí, presunom, náhrobkom; čakanie na kľúč; výber
-kópie základu); mutanty WB31 až WB40.
+kópie základu; „Keep my changes“); mutanty WB31 až WB43.
 
 Ostáva:
 - Stránka porovnáva len s kópiou základu, ktorú drží. Konflikt uložený
@@ -1412,7 +1421,13 @@ Ostáva:
   aktuálnym kľúčom priečinka (desktop `tests/test_keep_local_retired_dek_n9.py`,
   telefón `tests/test_team_log_phone_unsent_rekey.py`; telefón priečinky
   neupravuje, len vytvára a maže). Stavový stroj pri webe naďalej volí
-  „use the server's version“ pre každý zostávajúci konflikt.
+  „use the server's version“ pre každý zostávajúci konflikt; „Keep my
+  changes“ webu nevolí.
+- „Keep my changes“ na webe nahradí zmenu, ktorú drží server; jej kópiu
+  stránka neexportuje (export pred „Use the server's version“ drží len
+  vlastnú zmenu stránky). Konflikt presunu do vlastného podpriečinka
+  (`folder_move_cycle`) server odmietne znova; ostáva „Use the server's
+  version“.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

@@ -137,6 +137,11 @@ const tabActions = {
     const ids = Object.keys(page('state').syncConflicts || {});
     try { await page('discardWebConflictedChanges')(ids); return null; } catch (err) { return err.message || String(err); }
   },
+  // ... and Keep my changes (N4).
+  async keep_mine() {
+    const ids = Object.keys(page('state').syncConflicts || {});
+    try { await page('keepWebConflictedChanges')(ids); return null; } catch (err) { return err.message || String(err); }
+  },
   // The set-aside banner after a password change elsewhere: the previous
   // password, then Restore (it also retries the queue).
   async restore_set_aside(step) {
@@ -402,6 +407,8 @@ async function runCommand(step) {
     downloads: await Promise.all(downloads.slice(downloadsAt).map(blob => blob.text())),
     // The banner's Retry button was shown during the step.
     retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
+    // ... and its Keep my changes button (N4).
+    keep_offered: created.slice(createdAt).some(el => el.textContent === 'sync.keep_mine'),
     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
     rejections: rejections.splice(0),
     data: stepData,
