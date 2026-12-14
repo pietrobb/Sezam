@@ -12,19 +12,32 @@ server kept Bob's copy for good, every device's own copy of what was below
 it waited, and the laptop showed its older copy of the item while the phone
 showed its edit, with nothing named.
 
-A folder whose server copy a full resync refuses on its own (not one only
-below a refused folder, nor one held back for a folder it does not know),
-at a version below the copy this device held of it, confirmed by a server
-and not changed here since, is the server's going back on that folder.
+A folder whose server copy a full resync refuses, at a version below the
+copy this device held of it, confirmed by a server and not changed here
+since, is the server's going back on that folder.
 This device's copy stays and goes up again, sealed one version above it on
 the folder's current key, as R16-N8 sends this device's own copies: what
 another device of the account wrote and this device took is that same
 account's. Only where the team log lets this account write: the server and
 every device judge the copy it sends by the same rule. A newer server copy
 the pass refused is not the server going back and stays refused (R18-H3: an
-edit here supersedes it), unless this device's own copies wait below it
-(to_send_again): then it goes back whatever its version, as those copies
-do (R16-N8).
+edit here supersedes it), unless the pass refused it on its own and no team
+log will take it (rekey_trash.refused_for_good): then it goes back whatever
+its version, as R16-N8 sends this device's own copies back over a refused
+one.
+
+R13 d14-sa review 4 (B1). Before, only when this device's own copies
+waited below it (review 2's rule, which this one covers). A restore lost the
+laptop's downgrade of Carol (write to read, which re-keyed F and Sub); the
+laptop had renamed Sub and not sent it; Carol renamed Sub on the retired
+key. The laptop's full resync kept its rename in the saved copy (rule
+(b)), the phone held Sub confirmed as the laptop's re-key, Carol's copy was
+not older, and no copy of the phone's own waited below: no device ever
+sent Sub, and an edit of the item below it stayed queued for good with
+'sezam push' named and sending nothing. A copy only below a refused folder,
+or held for a folder this device does not know, was never judged (it can
+be another device's change made where it may write): it is not sent over
+whatever its version; once its folder is let in, the pull judges it.
 """
 
 from __future__ import annotations
@@ -33,7 +46,8 @@ from .. import teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import outbox
-from .rekey_trash import refused_folder_above, refused_for_good
+from .rekey_trash import refused_for_good
+from .sync_writers import BELOW_REFUSED_WRITES_META, DEFERRED_WRITES_META
 
 
 def confirmed_folders(db) -> dict[str, int]:
@@ -71,23 +85,29 @@ def _name_key(db, folder_id: str) -> str:
 
 
 def to_send_again(client, confirmed: dict[str, int], unauthorized: set, objects: list[dict],
-                  served_keys: set, waiting: set) -> dict[str, dict]:
+                  served_keys: set) -> dict[str, dict]:
     """id -> the server's copy, of the folders the server went back on that
     this device sends again (it keeps them; see the module): their name's
     key is one the server serves or this device holds. In the full
     resync's transaction, after its judgement.
 
-    ``waiting``: this device's own copies kept below a refused folder
-    (_kept_below_a_refused_folder). The folder refused on its own above each
-    goes back from here whatever its version, as R16-N8 sends this device's
-    own copies back over a refused one: else those copies waited for a
-    folder no device sends again (the server's copy newer than every
-    device's, written by an account the log refuses there)."""
+    A folder the pass refused on its own that no team log will take
+    (refused_for_good) goes back from here whatever its version, as R16-N8
+    sends this device's own copies back over a refused one. Review 2 sent
+    it only when this device's own copies waited below it (else they waited
+    for a folder no device sends again: the server's copy newer than every
+    device's, written by an account the log refuses there). Review 4 (B1):
+    with no copy of this device's own below it, the other devices' copies
+    and the changes made on them waited for good all the same. That rule
+    covers review 2's (the folder above the waiting copies is the one
+    refused on its own), so it replaced it."""
     db = client._db
     team = client.team_state()
-    # Not over a copy the log may take yet (review 3 B1): those copies wait for it.
-    blocking = {folder for obj_id in waiting
-                if refused_for_good(client, team, folder := refused_folder_above(db, obj_id))}
+    # Not over a copy never judged (only below a refused folder, or held for
+    # an unknown one), nor one the log may take yet (review 3 B1).
+    not_judged = set(db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}) | set(
+        db.get_meta_json(DEFERRED_WRITES_META) or {})
+    on_its_own = set(unauthorized) - not_judged
 
     def key_kept(folder_id: str) -> bool:
         key = _name_key(db, folder_id)
@@ -97,7 +117,8 @@ def to_send_again(client, confirmed: dict[str, int], unauthorized: set, objects:
     return {
         obj["id"]: obj for obj in objects
         if obj["id"] in unauthorized and obj["id"] in confirmed
-        and (int(obj.get("version") or 0) < confirmed[obj["id"]] or obj["id"] in blocking)
+        and (int(obj.get("version") or 0) < confirmed[obj["id"]]
+             or (obj["id"] in on_its_own and refused_for_good(client, team, obj["id"])))
         and _team_folder_lets_write(client, team, obj["id"]) and key_kept(obj["id"])
     }
 

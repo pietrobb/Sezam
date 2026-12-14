@@ -2878,15 +2878,15 @@ MUTANTS = (
     ),
     Mutant(
         "DS16", "open", "src/sezam/vault/resync_went_back.py",
-        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]] or obj[\"id\"] in blocking)\n",
-        "        and (True or obj[\"id\"] in blocking)\n",
+        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]]\n",
+        "        and (True\n",
         ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
         "data loss: a newer folder copy the log does not take yet (a key it does not name yet) is superseded by this device's older copy; once the log comes the change is gone",
     ),
     Mutant(
         "DS17", "revert", "src/sezam/vault/resync_went_back.py",
-        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]] or obj[\"id\"] in blocking)\n",
-        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]])\n",
+        "             or (obj[\"id\"] in on_its_own and refused_for_good(client, team, obj[\"id\"])))\n",
+        "             or (obj[\"id\"] in on_its_own and False))\n",
         ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
         "x1: the folder above this device's own waiting copies, newer on the server than every device's (a removed member's write), is never sent again",
     ),
@@ -2927,8 +2927,8 @@ MUTANTS = (
     ),
     Mutant(
         "DS23", "open", "src/sezam/vault/resync_went_back.py",
-        "                if refused_for_good(client, team, folder := refused_folder_above(db, obj_id))}\n",
-        "                if (folder := refused_folder_above(db, obj_id)) or True}\n",
+        "             or (obj[\"id\"] in on_its_own and refused_for_good(client, team, obj[\"id\"])))\n",
+        "             or obj[\"id\"] in on_its_own)\n",
         ("tests/test_r13_d14_sa_r3_log_withheld.py",),
         "x1 data loss (review 3 B1): the full resync sends this device's folder over a copy the withheld log takes later (another device's rename, a withheld grant's write); once the log comes it is gone everywhere, nothing named",
     ),
@@ -2980,6 +2980,27 @@ MUTANTS = (
         "    return folder is None or teamlog.may_write(team, folder, client._user_id)\n",
         ("tests/test_r13_d14_sa_r3_log_withheld.py",),
         "stuck (review 3 R2): outside every team folder an account that is not the log's admin (its role handed over) sends a folder again; the server refuses it on every push",
+    ),
+    Mutant(
+        "DS31", "revert", "src/sezam/vault/resync_went_back.py",
+        "             or (obj[\"id\"] in on_its_own and refused_for_good(client, team, obj[\"id\"])))\n",
+        "             )\n",
+        ("tests/test_r13_d14_sa_r4_lost_downgrade.py",),
+        "x1 stuck (review 4 B1): a lost downgrade's folder that the member renamed on the retired key goes back from no device; an edit below it stays queued, 'sezam push' named and sending nothing",
+    ),
+    Mutant(
+        "DS32", "open", "src/sezam/vault/resync_went_back.py",
+        "    on_its_own = set(unauthorized) - not_judged\n",
+        "    on_its_own = set(unauthorized)\n",
+        ("tests/test_r13_d14_sa_r4_lost_downgrade.py",),
+        "x1 data loss (review 4 B1): a newer copy refused only for the folder above it (another device's rename, never judged) is sent over with this device's older one",
+    ),
+    Mutant(
+        "DS33", "revert", "src/sezam/vault/rekey_trash.py",
+        "    if held is None:\n        return True\n",
+        "    if held is None:\n        return False\n",
+        ("tests/test_r13_d14_sa_r4_lost_downgrade.py",),
+        "x1 stuck (review 4 B2, Q1): a refusal with no log meta (a retired key, another folder's key, a cycle) is never refused for good; neither way out sends the folder again",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

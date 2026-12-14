@@ -70,8 +70,8 @@ def refused_folder_above(db, object_id: str) -> Optional[str]:
 
 
 def refused_for_good(client, team, folder_id: str) -> bool:
-    """The server's copy of ``folder_id`` the pulls refused is one no longer
-    team log takes: not one the core stores to apply once the log names its
+    """The server's copy of ``folder_id`` the pulls refused is one the team log
+    no longer takes: not one the core stores to apply once the log names its
     key (UNKNOWN_KEY_WRITES_META) or gives its signer write there
     (LOG_REFUSED_WRITES_META), unless that signer is a member the log held
     here removed.

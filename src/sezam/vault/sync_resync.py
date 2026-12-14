@@ -780,7 +780,7 @@ class ResyncMixin:
             server_copies = {obj["id"]: obj for obj in objects}
             waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)
             went_back = resync_went_back.to_send_again(
-                self, confirmed_folders, unauthorized, objects, set(ids_by_type["dek"]), waits_for_its_folder)
+                self, confirmed_folders, unauthorized, objects, set(ids_by_type["dek"]))
             for obj in self._order_pulled_objects(objects):
                 if obj["id"] in unauthorized and obj["object_type"] in ("node", "entry"):
                     continue  # Review 7c10379 H4: its author could not write it there.
