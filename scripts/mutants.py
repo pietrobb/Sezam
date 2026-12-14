@@ -76,6 +76,7 @@ SERVER_TL = (
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
 REBASE = "tests/test_r13_web_rebase_over_rekey.py"
 REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
+KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2360,10 +2361,11 @@ MUTANTS = (
     ),
     Mutant(
         "WB43", "open", "web/static/js/app.js",
-        "            if (!conflict || !local || conflict.server_object?.version == null) continue;\n",
-        "            if (!conflict || !local) continue;\n",
+        "    if (baseVersion === null) return null;\n",
+        "",
         (REBASE_RULES,),
-        "N4: 'Keep my changes' builds on a team log refusal (no server version) as if it were a version",
+        "N4: 'Keep my changes' builds on a team log refusal (no server version) as if it were a version "
+        "(review 6 B1 moved the guard from keepWebConflictedChanges into rebasedOnWebServerCopy's base check)",
     ),
     # N4 review 1: B1 (only onto the newest copy seen) and B2 (guards the first tests left unpinned).
     Mutant(
@@ -2569,6 +2571,58 @@ MUTANTS = (
          f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_web_re_key"),
         "N4 review 5 B1: the rebase judges the writer without the team log (only this account's writes count): "
         "the admin's re-key of a member's item is refused, N4 again for every non-admin member",
+    ),
+    # N4 review 6 B1: Keep's version and base never what the server cannot take.
+    Mutant(
+        "WB68", "revert", "web/static/js/app.js",
+        "    if (version > WEB_MAX_OBJECT_VERSION) return null;\n",
+        "",
+        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",
+         f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable"),
+        "N4 review 6 B1: Keep seals the change one above a lied server_version of 2^31-1: the write at 2^31 is "
+        "refused (422) on every Retry, no conflict any more, and holds the queue behind it",
+    ),
+    Mutant(
+        "WB69", "revert", "web/static/js/app.js",
+        "        const version = webObjectVersion(copy?.version);\n        if (version === null) continue;\n",
+        "        const version = Number(copy?.version);\n"
+        "        if (copy?.version == null || !Number.isSafeInteger(version)) continue;\n",
+        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",),
+        "N4 review 6 B1: a version the server cannot hold, named once by a refusal, stays the id's floor: Keep "
+        "never builds on the server's honest version again",
+    ),
+    Mutant(
+        "WB70", "revert", "web/static/js/app.js",
+        "    const baseVersion = webObjectVersion(server.version);\n",
+        "    const baseVersion = Number(server.version);\n",
+        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",
+         f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable"),
+        "N4 review 6 B1: Keep builds on a base version the server cannot hold (a lied -1): refused (422) on "
+        "every Retry",
+    ),
+    Mutant(
+        "WB71", "revert", "web/static/js/app.js",
+        "            payload_hash: /^[0-9a-fA-F]{64}$/.test(conflict.server_payload_hash ?? '') ? "
+        "conflict.server_payload_hash : null,\n",
+        "            payload_hash: conflict.server_payload_hash,\n",
+        (f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable",),
+        "N4 review 6 B1: Keep builds on a refusal's malformed base hash: refused (422) on every Retry",
+    ),
+    Mutant(
+        "WB72", "revert", "web/static/js/app.js",
+        "    if (!server.payload_hash) return null;\n",
+        "",
+        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",
+         f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable"),
+        "N4 review 6 B1: Keep builds on a base by version only (the reply named no usable hash): the server "
+        "refuses it (426) on every Retry",
+    ),
+    Mutant(
+        "WB73", "revert", "web/static/js/app.js",
+        "        version: webObjectVersion(prior?.version),\n",
+        "        version: Number.isSafeInteger(prior?.version) ? prior.version : null,\n",
+        (f"{REBASE_RULES}::test_the_conflict_keeps_the_newest_copy_seen",),
+        "N4 review 6 B1: a version the server cannot hold, kept as seen by an older page, stays the floor",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

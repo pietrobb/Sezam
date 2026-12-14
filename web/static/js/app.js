@@ -2698,6 +2698,20 @@ function withLegacyWebBase(localObject, serverObject) {
 }
 
 /**
+ * N4 review 6 B1: the top object version the server takes (server/app/models/
+ * schemas.py SyncObject.version and .base_version: le=2**31-1). A write above
+ * it, or on a base outside [0, it], is refused (HTTP 422) on every Retry.
+ */
+const WEB_MAX_OBJECT_VERSION = 2147483647;
+
+/** `value` as an object version the server can hold ([0, WEB_MAX_OBJECT_VERSION]), or null. */
+function webObjectVersion(value) {
+    if (value == null || value === '') return null;
+    const version = Number(value);
+    return Number.isSafeInteger(version) && version >= 0 && version <= WEB_MAX_OBJECT_VERSION ? version : null;
+}
+
+/**
  * N4 review 1 B1: the newest server copy this page has seen of a conflicted
  * id, carried with the conflict across pulls and refused pushes: `version`
  * the highest version any copy or a refusal named, `copy` the newest signed
@@ -2711,13 +2725,15 @@ function withLegacyWebBase(localObject, serverObject) {
  */
 function webNewestSeen(prior, copies) {
     const seen = {
-        version: Number.isSafeInteger(prior?.version) ? prior.version : null,
+        version: webObjectVersion(prior?.version),
         copy: prior?.copy || null,
         split: !!prior?.split,
     };
     for (const copy of copies) {
-        const version = Number(copy?.version);
-        if (copy?.version == null || !Number.isSafeInteger(version)) continue;
+        // N4 review 6 B1: a version the server cannot hold (a refusal's
+        // unsigned server_version lied) is no version: it raises no floor.
+        const version = webObjectVersion(copy?.version);
+        if (version === null) continue;
         if (seen.version === null || version > seen.version) seen.version = version;
         // A refusal's reply names a version only: it raises the floor.
         if (!copy.payload_hash || !['node', 'entry'].includes(copy.object_type)) continue;
@@ -6587,7 +6603,9 @@ async function keepWebConflictedChanges(ids) {
         for (const id of ids) {
             const conflict = state.syncConflicts[id];
             const local = state.outbox[id];
-            if (!conflict || !local || conflict.server_object?.version == null) continue;
+            // A refusal of the team log (no server version) is no version to
+            // build on: rebasedOnWebServerCopy takes no base without one.
+            if (!conflict || !local || !conflict.server_object) continue;
             const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium, conflict.seen);
             if (!next) continue;
             state.outbox[id] = next;
@@ -8536,10 +8554,14 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
         const serverVer = conflict.server_version != null ? conflict.server_version : '?';
         // An atomic batch names the object of the bundle the server refused.
         const refusedObj = bundle.find(obj => obj.id === conflict.id) || vaultObj;
+        // N4 review 6 B1: both unsigned. The version is shown as named
+        // (Keep takes no base the server cannot hold: rebasedOnWebServerCopy);
+        // a hash that is no SHA-256 hex is none (the server refuses a write
+        // on it with HTTP 422 on every Retry), and Keep takes no base without one.
         const namedCopy = {
             id: refusedObj.id,
             version: conflict.server_version,
-            payload_hash: conflict.server_payload_hash,
+            payload_hash: /^[0-9a-fA-F]{64}$/.test(conflict.server_payload_hash ?? '') ? conflict.server_payload_hash : null,
         };
         const before = state.syncConflicts[refusedObj.id];
         const heldCopy = state.syncObjects?.[refusedObj.id] || state.fullPullHeld?.[refusedObj.id];
@@ -8971,6 +8993,12 @@ function webSealingKeyNow(dekId, pass) {
  * key yet. The server's version check still decides when it is sent.
  */
 async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null) {
+    // N4 review 6 B1: a base the server cannot hold (a refusal's unsigned
+    // version lied) is none, and so is a base by version only (no hash: the
+    // server refuses it with 426 on every Retry): the conflict stays.
+    const baseVersion = webObjectVersion(server.version);
+    if (baseVersion === null) return null;
+    if (!server.payload_hash) return null;
     const dekId = payloadDekId(local);
     if (!dekId) return null;
     const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
@@ -8984,8 +9012,13 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = nu
     const known = [server.version, held?.version, seen?.version, ...(state.outboxSent?.[local.id] || []).map(([v]) => v)]
         .map(Number).filter(Number.isSafeInteger);
     const version = Math.max(...known) + 1;
+    // N4 review 6 B1: never above the top version the server takes (one lied
+    // refusal named it): queued there, the write was refused on every Retry,
+    // no conflict any more, with no way out. The conflict stays ("Use the
+    // server's version" is its way out).
+    if (version > WEB_MAX_OBJECT_VERSION) return null;
     const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });
-    return { ...local, ...sealed, base_version: Number(server.version), base_payload_hash: server.payload_hash };
+    return { ...local, ...sealed, base_version: baseVersion, base_payload_hash: server.payload_hash };
 }
 
 /**

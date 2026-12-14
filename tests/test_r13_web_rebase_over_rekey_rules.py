@@ -266,10 +266,14 @@ const page = code => vm.runInContext(code, context);
     const rolled = context.reconcileWebDirtyState([v3], { [E]: local }, { [E]: first }, {}, { [E]: v3 }).conflicts[E];
     const newer = context.reconcileWebDirtyState([item(5, NEW, 'v1')], { [E]: local }, { [E]: rolled }, {}, { [E]: v3 })
       .conflicts[E];
+    // Review 6 B1: what an older page kept as seen (a lied version the server
+    // cannot hold) is no floor once the conflict is met again.
+    const poisoned = context.webNewestSeen({ version: 2 ** 40, copy: null, split: false }, [v3]);
     out.seen = {
       first: [first.seen.version, first.seen.copy.payload_hash, first.seen.split],
       rolled: [rolled.seen.version, rolled.seen.copy.payload_hash, rolled.seen.split],
       newer: [newer.seen.version, newer.seen.copy.payload_hash, newer.seen.split],
+      poisoned: [poisoned.version, poisoned.copy.payload_hash, poisoned.split],
     };
   }
   // Keep my changes (the user's choice): on top of the server's version the
@@ -300,6 +304,18 @@ const page = code => vm.runInContext(code, context);
     // the change goes one above those (it never signs a second copy of one).
     above_seen: await keep(edited, [E], { seen: [item(5, NEW, 'desk-edit-2'), edited] }),
     above_held: await keep(edited, [E], { held: item(6, NEW, 'desk-edit-3') }),
+    // Review 6 B1: a refusal's version is unsigned. Kept one above the top
+    // version the server holds (2^31-1, its SyncObject bound), or on a version
+    // it cannot hold, the change is refused (HTTP 422) on every Retry for
+    // good and is no conflict any more: the conflict stays, nothing sealed.
+    lied_top: await keep({ id: E, version: 2147483647, payload_hash: edited.payload_hash }),
+    lied_above: await keep({ id: E, version: 2 ** 31 + 5, payload_hash: edited.payload_hash }),
+    lied_negative: await keep({ id: E, version: -1, payload_hash: edited.payload_hash }),
+    // ... and a base by version only (the reply named no hash, or one that is
+    // no SHA-256 hex): the server refuses it (426) on every Retry.
+    lied_no_hash: await keep({ id: E, version: 3, payload_hash: null }),
+    // ... and a version the server cannot hold, named once, raises no floor.
+    lied_seen: await keep(edited, [E], { seen: [{ id: E, version: 2 ** 40, payload_hash: 'x' }, edited] }),
   };
   // Review 2 B1: a write of this account held under a replaced key is sealed
   // again under the folder's successor with every key of its data (the
@@ -420,12 +436,29 @@ def test_the_conflict_keeps_the_newest_copy_seen():
     assert seen["first"] == [4, "h4-01JD00000000000000000000NW-desk-edit", False]
     assert seen["rolled"] == seen["first"]
     assert seen["newer"] == [5, "h5-01JD00000000000000000000NW-v1", False]
+    # Review 6 B1: a kept version the server cannot hold is no floor.
+    assert seen["poisoned"] == [3, "h3-01JD00000000000000000000NW-v1", False]
 
 
 def test_keep_mine_goes_above_every_version_seen_or_held():
     keep = _outcome()["keep"]
     assert keep["above_seen"]["queued"] == [6, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_seen"]
     assert keep["above_held"]["queued"] == [7, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_held"]
+
+
+def test_keep_mine_never_goes_above_what_the_server_holds():
+    """Review 6 B1: the version a refusal names is unsigned. Keep put the
+    change one above it, with no bound: one lie (server_version 2^31-1) and
+    the user's Keep queued a write at 2^31, which the server refuses (HTTP
+    422) on every Retry, also once honest again; no longer a conflict, it had
+    no way out. A version the server cannot hold is no base and no floor, a
+    base by version only (no hash) is none, and one above the top is not
+    sealed: the conflict stays ('Use the server's version' is its way out)."""
+    keep = _outcome()["keep"]
+    stays = {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}
+    for case in ("lied_top", "lied_above", "lied_negative", "lied_no_hash"):
+        assert keep[case] == stays, (case, keep[case])
+    assert keep["lied_seen"] == keep["edited"], keep["lied_seen"]
 
 
 def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():

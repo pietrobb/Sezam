@@ -532,12 +532,23 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushResponse.token": Field(HINT, _TOKEN, ("applyKekRotationJournal",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.server_version": Field(
-            HINT, "shown in the conflict; none lets the next accepted copy settle the refusal, which only "
-            "clears a conflict whose write has landed", ("pushEncryptedVaultObjectLocked",)),
+            HINT, "shown in the conflict, and blocks the automatic rebase while above the newest signed copy "
+            "seen (webNewestSeen); 'Keep my changes' (the user's choice) builds the queued write on it, one "
+            "above it and every version seen, sent or held. A version outside [0, 2^31-1] (the server's "
+            "SyncObject bound) is no base and raises no floor, and no write above 2^31-1 is sealed (N4 "
+            "review 6 B1): a lie only gets the write refused as a conflict again by the server's version "
+            "check, or leaves the conflict, whose 'Use the server's version' stays its way out, never a "
+            "write the server refuses for good; none lets the next accepted copy settle the refusal, which "
+            "only clears a conflict whose write has landed",
+            ("pushEncryptedVaultObjectLocked", "webNewestSeen", "rebasedOnWebServerCopy")),
         "PushObjectResult.server_payload_hash": Field(
             HINT, "equal to the sent hash counts a password change's DEK as landed by an earlier attempt; a "
             "lie leaves a wrap the server did not keep, as dropping it would (withholding), and the old "
-            "wrap opens only under the old password", ("applyKekRotationJournal",)),
+            "wrap opens only under the old password. In a conflict it is the base hash 'Keep my changes' "
+            "builds on: a lie is a base the server's version check refuses (a conflict again); one that is "
+            "no SHA-256 hex is none, and Keep builds on no base without a hash (the server refuses a base "
+            "by version only, 426): the conflict stays (N4 review 6 B1)",
+            ("applyKekRotationJournal", "pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (
             "PushObjectResult.commit_seq", "PushObjectResult.error", "PushObjectResult.code")},

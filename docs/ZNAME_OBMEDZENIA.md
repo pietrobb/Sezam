@@ -1655,6 +1655,64 @@ Ostáva:
 - Ostáva: test pravidiel (harness bez skutočného denníka) prípad prijatého
   cudzieho autora nemá; pokrývajú ho len testy s reálnym serverom vyššie.
 
+### Revízia 6 (recenzia 6 balíka web-rebase)
+
+- **B1, „Ponechať moje zmeny“ na nepodpísanej verzii bez hranice
+  (produktová chyba z e626ad8):** verziu zmeny po Keep stránka brala ako
+  `max(verzia servera, držaná, videná, odoslané) + 1`, kde verzia servera
+  a „videná“ verzia pochádzajú aj z nepodpísaného `server_version` odpovede
+  409 (`PushObjectResult`). Jedna zlhaná odpoveď s `server_version`
+  2147483647 a potvrdený Keep zaradili zápis s verziou 2147483648. Server
+  (`SyncObject.version` aj `.base_version`: `0 ≤ v ≤ 2^31-1`) ho odmietol
+  s HTTP 422 pri každom Retry, aj keď už bol poctivý; jadro rozhodlo
+  `keep_unsent`, takže už nikdy nebol konfliktom (žiadne „Použiť verziu
+  servera“ ani Keep) a Retry na ňom skončil, takže ani offline úprava inej
+  položky zaradená po ňom neodišla. Ostal len export (INV-7). Rovnako
+  dopadla zlhaná záporná verzia (základ −1: 422), zlhaný hash, ktorý nie je
+  SHA-256 hex (základ s ním: 422), a hash, ktorý chýba (základ len podľa
+  verzie: server odmietne 426). Na a32f7f5 (bez Keep) z tej istej lži ostal
+  obyčajný konflikt.
+- **Oprava** (`web/static/js/app.js`):
+  - `WEB_MAX_OBJECT_VERSION = 2147483647` (hranica servera) a
+    `webObjectVersion`: verzia mimo `[0, 2^31-1]` nie je verzia;
+  - `rebasedOnWebServerCopy` vráti null (konflikt ostáva), keď základ nie je
+    verzia, ktorú server udrží, keď základ nemá hash, alebo keď by nová
+    verzia bola nad `WEB_MAX_OBJECT_VERSION`;
+  - `webNewestSeen` neberie verziu mimo rozsahu (ani z toho, čo si
+    konflikt uložil skôr), takže jedna lož nezdvihne podlahu Keep navždy;
+  - konflikt z odmietnutia (`namedCopy`) berie `server_payload_hash` len ako
+    64 hex znakov, inak žiadny (Keep potom nestavia);
+  - stráž „odmietnutie denníka (bez verzie servera) nie je verzia“ sa
+    presunula z `keepWebConflictedChanges` do kontroly základu
+    v `rebasedOnWebServerCopy` (tá ju pokrýva; mutant WB43 teraz mení ju);
+  - `server/app/unsigned_fields.py`: webové položky
+    `PushObjectResult.server_version` a `.server_payload_hash` opisujú
+    použitie v Keep a že lož spôsobí len nový konflikt alebo ponechá
+    konflikt, nikdy zápis, ktorý server odmietne natrvalo.
+- **Testy:** `tests/test_r13_web_keep_over_a_lied_version.py` (reálny
+  server, červený na 2390a7a): štyri lži v jednej odpovedi 409 (verzia
+  2^31-1, 2^31+5, −1, hash „zz“), potom Keep a offline úprava inej položky;
+  žiadne 422/426, druhá položka odíde, server drží len verziu pod hranicou;
+  pri poctivom serveri Keep zmenu pošle pod aktuálnym kľúčom priečinka
+  (Bob nedostane nič, Alice a desktop ju prečítajú), pri lži 2^31-1 Keep
+  ostane konfliktom a „Použiť verziu servera“ frontu vyprázdni. V teste
+  pravidiel `test_keep_mine_never_goes_above_what_the_server_holds` (Keep na
+  2^31-1, 2^31+5, −1, bez hashu: konflikt ostane, nič sa nezapečatí;
+  videná verzia 2^40 nie je podlaha). Mutanty WB68 (hranica), WB69 (rozsah
+  vo `webNewestSeen`), WB70 (rozsah základu), WB71 (tvar hashu
+  z odmietnutia), WB72 (základ bez hashu), WB73 (rozsah uloženej videnej
+  verzie), všetky zabité.
+- **Ostáva:**
+  - lož v rozsahu, napríklad `server_version` 2^31-1 alebo 2^31-2, zdvihne
+    podlahu Keep pre ten objekt na hranicu (stránka nikdy nepodpíše druhú
+    kópiu verzie, ktorú videla menovanú alebo odoslala); Keep potom pre ten
+    objekt nič neurobí (bez hlásenia) a cestou von ostáva „Použiť verziu
+    servera“ (zmena sa exportuje). Server, ktorý takto klame, môže zápis aj
+    tak zahodiť (withholding);
+  - Retry stále skončí na zápise, ktorý server odmietne inou chybou 4xx než
+    konfliktom (existujúce správanie pred touto sériou; Keep ho už
+    nevytvorí).
+
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
 Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:
