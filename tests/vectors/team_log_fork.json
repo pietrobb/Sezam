@@ -1609,6 +1609,47 @@
    }
   },
   {
+   "name": "member_removed_without_demotion_after_the_role_was_handed_to_it",
+   "user_id": "01JM0000000000000000000002",
+   "held_keys": [
+    "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146",
+    "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d"
+   ],
+   "withdrawn": [],
+   "lost": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000001\",\"folder\":\"01JF0000000000000000000001\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "a58d248e932d82c59bf0db328c2f7a663a715d03c91f034bde3e25234ddab6d93c5ec9bc53f838044e408e4b918803aa46e0a9c2ac759e23a4d135922d9a7d03"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"write\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8\",\"seq\":4,\"type\":\"access.set\",\"v\":2}",
+     "sig": "35e626a9b69b7c5517ec2d6d4fcf02d8359f0f1b6c44dab9a01b7a445f4ed10ccfa0c1592f1527361714b41f99733d4fce310ad7441ddaff98520b04fddecb07"
+    }
+   ],
+   "theirs": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"admin\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"member.role\",\"v\":2}",
+     "sig": "8922251901a5e54028b64ffb84f4516f821f736d87cf210ec5484710b2f216c3b07d519ba859aa643bedea84ec3c8272f93e0ec12a4a76c38a5232a70fb46d05"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"admin\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"6f87431256138cdf3d1c906fd56565add1b735dc47dc0795745068651a44ee0f\",\"seq\":4,\"type\":\"member.role\",\"v\":2}",
+     "sig": "2322e4c81348ba185ca99ad327493d632e69d8ca90c6de42eea3b90a5aab13db09cb2a6de0e7e966006da160b68c0c92df6fa78d4a7ec5b76dd8149f70b92d05"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"member\",\"user_id\":\"01JM0000000000000000000001\"},\"prev\":\"f9659f777197cd590e8b11b03a2da6387ba22461d212a06957f5642a10bcf016\",\"seq\":5,\"type\":\"member.role\",\"v\":2}",
+     "sig": "325319136b4e251b9681a782f6e0a3929ba3712478e15fe4c8c682d863fc6fb95afe1d618f0dc908a1d1f47754d0000b8f894e8a9147f7e4825887a4e9fd7e05"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000003\",\"data\":{\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"c565c93b062b5297aed297a39be33dfce57488ce4859089b60630415b93676ff\",\"seq\":6,\"type\":\"member.remove\",\"v\":2}",
+     "sig": "c51291fcfb8b6f86b57d0c87f3274e7f00c2afb8eff5fe3a1cf6726141486fd921dd6e72af8a6de06ccec44d61a3c5ca081c3e443794feb56eb6623c75f4370b"
+    }
+   ],
+   "expect": {
+    "refusal": "record 3 this device saw is not on the server's side (it follows once its author makes that change again)",
+    "missing": []
+   }
+  },
+  {
    "name": "member_lost_changes_their_author_gave_up",
    "user_id": "01JM0000000000000000000003",
    "held_keys": [

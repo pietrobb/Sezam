@@ -258,6 +258,11 @@ def build_cases() -> list[dict]:
     case("member_removed_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).add(
         "member.role", C, {"user_id": B.uid, "role": "member"}).remove(B, by=C)), user=B, held=B,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review 2 of d14-tl: the rules let an admin remove another admin without
+    # demoting it first; the removal alone decides (no admin at the head).
+    case("member_removed_without_demotion_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).remove(
+        B, by=C)), user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     # Review 1 of d14-tl: what the device's user confirmed the author gave up
     # ('sezam team-log follow-server'): lost records of another account named
     # by hash. Only those; this account's own lost changes are made again.

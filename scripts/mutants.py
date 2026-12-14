@@ -2469,6 +2469,18 @@ MUTANTS = (
             "tests/test_r13_fork_role_handed_after_restore.py"),
         web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
     ),
+    # Review 2 of d14-tl: a removal alone (no demotion first) takes the role
+    # at the head; the vector member_removed_without_demotion_after_the_role_was_handed_to_it.
+    Mutant(
+        "HR5", "open", "core/src/teamlog/fork.rs",
+        "                matches!(field(&r.body, \"type\"), \"member.role\" | \"member.remove\")\n",
+        "                matches!(field(&r.body, \"type\"), \"member.role\")\n",
+        CORE_VECTORS,
+        "review 2 of d14-tl: an admin removed without a demotion first still counts as the admin at the head "
+        "and follows a fork without the lost records of an author who handed the role to it",
+        py=("tests/test_r16_fork_following.py::test_the_python_core_gives_every_answer",),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
     # R13 d14-tlb: the page of an account whose other device handed the role
     # away: the server's 403 on its admin list failed every sync until the
     # next sign-in.
