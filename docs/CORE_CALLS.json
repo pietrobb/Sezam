@@ -170,7 +170,7 @@
     "web pre_anchor_parse": 1,
     "web removal_archive_id": 1,
     "web removal_archive_messages": 1,
-    "web reseal_targets": 1,
+    "web reseal_targets": 2,
     "web revive_folders": 1,
     "web sezam_key_kdf_refusal": 1,
     "web signer_outcomes": 1,

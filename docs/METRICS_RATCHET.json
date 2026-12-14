@@ -11,6 +11,10 @@
       {
         "where": "web/static/js/app.js pullAndBuildTreeLocked: openArchive (R19 #523, the pull opens a key through its own re-key archive)",
         "reason": "a trial unwrap: each candidate key is tried on a dek_archive, and a key that does not open it is the expected outcome (null), as the desktop dek._open_through_own_archive; which key it is the caller then checks"
+      },
+      {
+        "where": "web/static/js/app.js openWebCopyOrNull (N4, sadk2 reviews: the rebase of a queued change over a re-key)",
+        "reason": "a trial decrypt: a copy sealed under a key the page does not hold or may not use is an expected outcome (null); the caller then keeps the conflict (webCopiesHoldTheSameContent) or the change as queued (rebasedOnWebServerCopy), never guesses"
       }
     ]
   },

@@ -74,6 +74,8 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+REBASE = "tests/test_r13_web_rebase_over_rekey.py"
+REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2258,6 +2260,83 @@ MUTANTS = (
         ("tests/test_r13_web_refused_write_named.py",),
         "Review B3-1 of WP8 (B2): every parent counts as queued at a refusal, so the same refused ciphertext of "
         "an item whose folder is on the server is sent again at every Retry (R3 off)",
+    ),
+    # N4 (sadk2 reviews): the page rebases a queued change over a re-key that changed nothing.
+    Mutant(
+        "WB31", "revert", "web/static/js/app.js",
+        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld\n",
+        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent\n",
+        (REBASE,),
+        "N4: the pull keeps no copy of a queued change's base with its conflict, so a re-key above it stays a "
+        "conflict for good (Retry never succeeds, the only way out drops the change)",
+    ),
+    Mutant(
+        "WB32", "open", "web/static/js/app.js",
+        "    return webCanonicalContent(before) === webCanonicalContent(now);\n",
+        "    return payloadDekId(base) !== payloadDekId(server);  // the server re-keyed it\n",
+        (REBASE_RULES, REBASE),
+        "N4: 'only re-keyed' decided by a hint of the server's copy (its key header), not by the plaintexts: "
+        "another member's edit under the new key is overwritten",
+    ),
+    Mutant(
+        "WB33", "open", "web/static/js/app.js",
+        "    if (!before || !now) return false;  // not opened here: no guessing, the conflict stays\n",
+        "    if (!before || !now) return true;\n",
+        (REBASE_RULES,),
+        "N4: a server copy the page cannot open counts as the same content, and the change is rebased over it",
+    ),
+    Mutant(
+        "WB34", "open", "web/static/js/app.js",
+        "            (base.parent_ref || null) !== (server.parent_ref || null)) {\n",
+        "            false) {\n",
+        (REBASE_RULES,),
+        "N4: the same plaintext in another folder counts as the same content (a move on the server is undone)",
+    ),
+    Mutant(
+        "WB35", "open", "web/static/js/app.js",
+        "    if (base.id !== server.id || base.object_type !== server.object_type || base.is_deleted || server.is_deleted ||\n",
+        "    if (base.id !== server.id || base.object_type !== server.object_type ||\n",
+        (REBASE_RULES,),
+        "N4: a server tombstone of the same content counts as unchanged (a delete on the server is undone)",
+    ),
+    Mutant(
+        "WB36", "open", "web/static/js/app.js",
+        "                    copy?.payload && copy.id === serverObject.id &&\n"
+        "                    Number(copy.version) === Number(localObject.base_version) &&\n"
+        "                    copy.payload_hash === localObject.base_payload_hash);\n",
+        "                    copy?.payload);\n",
+        (REBASE_RULES,),
+        "N4: any copy held here is kept as the change's base: a re-key of another member's edit then counts "
+        "as unchanged and the edit is overwritten",
+    ),
+    Mutant(
+        "WB37", "open", "web/static/js/app.js",
+        "    const to = webSealingKeyNow(dekId, context.pass);\n",
+        "    const to = dekId;\n",
+        (REBASE_RULES,),
+        "N4: the rebased change keeps the key it was sealed under (the replaced key a removed member holds), "
+        "not the one the core names",
+    ),
+    Mutant(
+        "WB38", "open", "web/static/js/app.js",
+        "    if (!state.deks[to]) return null;  // the folder's new key is not here yet\n",
+        "",
+        (REBASE_RULES,),
+        "N4: a change is rebased while the folder's new key is not here yet (the core's wait ignored)",
+    ),
+    Mutant(
+        "WB39", "open", "web/static/js/app.js",
+        "        if (!local || !base || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;\n",
+        "        if (!local || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;\n",
+        (REBASE_RULES,),
+        "N4: a conflict with no copy of the change's own base is rebased all the same (a guess)",
+    ),
+    Mutant(
+        "WB40", "revert", "web/static/js/app.js",
+        "            await pushEncryptedVaultObject(state.outbox[id]);\n            conflicted.delete(id);\n",
+        "            continue;\n",
+        (REBASE,),
+        "N4: a conflict Retry met and its own pull rebased over a re-key is not sent by that Retry",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

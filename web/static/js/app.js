@@ -2697,7 +2697,7 @@ function withLegacyWebBase(localObject, serverObject) {
     };
 }
 
-function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent) {
+function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, held = null) {
     const nextDirtyObjects = { ...(outbox || {}) };
     const nextConflicts = { ...(priorConflicts || {}) };
     const visibleObjects = new Map(serverObjects.map(obj => [obj.id, obj]));
@@ -2734,10 +2734,22 @@ function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent) {
             delete nextDirtyObjects[serverObject.id];
             delete nextConflicts[serverObject.id];
         } else if (decisions[i] === 'conflict') {
+            // N4 (sadk2 reviews): the copy the queued change was made on, as
+            // this page holds it (verified when pulled, or kept by the conflict
+            // before), so a newer server copy that only re-keyed it can be told
+            // apart by its content (rebaseWebConflictsOverUnchangedContent).
+            // Only the copy of the change's own base (version and hash).
+            const localObject = nextDirtyObjects[serverObject.id];
+            const base = localObject.base_version == null ? null
+                : [priorConflicts?.[serverObject.id]?.base_object, held?.[serverObject.id]].find(copy =>
+                    copy?.payload && copy.id === serverObject.id &&
+                    Number(copy.version) === Number(localObject.base_version) &&
+                    copy.payload_hash === localObject.base_payload_hash);
             nextConflicts[serverObject.id] = {
-                local_object: nextDirtyObjects[serverObject.id],
+                local_object: localObject,
                 server_object: serverObject,
                 detected_at: Date.now(),
+                ...(base ? { base_object: base } : {}),
             };
         }
         // keep_unsent: the change builds on this copy (or a newer one).
@@ -3577,7 +3589,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
 
     const reconciledDirtyState = reconcileWebDirtyState(
-        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent
+        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld
     );
 
     // Re-separate verified objects by type
@@ -4071,6 +4083,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (await resealQueuedUnderSuccessors(_sodium)) {
+        await pullAndBuildTreeLocked(session);
+        return;
+    }
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
+    if (await rebaseWebConflictsOverUnchangedContent(_sodium)) {
         await pullAndBuildTreeLocked(session);
         return;
     }
@@ -6319,6 +6336,18 @@ async function retryAllWebDirtyObjects() {
         oversized = oversizedQueuedObjects();
     }
     await pullAndBuildTree();
+    // N4: a conflict this Retry met that its pull rebased over a re-key
+    // (rebaseWebConflictsOverUnchangedContent) goes out now.
+    for (const id of [...conflicted.keys()]) {
+        if (!state.outbox[id] || state.syncConflicts[id]) continue;
+        try {
+            await pushEncryptedVaultObject(state.outbox[id]);
+            conflicted.delete(id);
+        } catch (err) {
+            if (!err.isSyncConflict) throw err;
+            conflicted.set(id, err.message);
+        }
+    }
     problems.push(...conflicted.values(), ...refusedByLog.values());
     if (waiting.length) {
         problems.push(t('sync.queued_waits_for_key', { count: waiting.length, ids: waiting.join(', ') }));
@@ -8711,6 +8740,122 @@ async function resealQueuedUnderSuccessors(_sodium) {
     }
     if (changed) await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
     return changed;
+}
+
+/** The decrypted content of a folder or item copy, sealed at its own version (throws when `keys` do not open it). */
+function openWebCopy(obj, keys, _sodium) {
+    const bytes = base64ToBytes(obj.payload);
+    return obj.object_type === 'entry'
+        ? decryptEntryPayload(bytes, obj.id, obj.version, keys, _sodium)
+        : decryptEnvelope(bytes, obj.id, obj.version, keys, _sodium, BLOB_KIND.NODE_META);
+}
+
+/**
+ * openWebCopy, or null when `keys` do not open the copy: a trial, as the
+ * archive's openArchive (a copy sealed under a key this page does not hold,
+ * or may not use, is an expected outcome; the caller then keeps what it had).
+ */
+function openWebCopyOrNull(obj, keys, _sodium) {
+    try {
+        return openWebCopy(obj, keys, _sodium);
+    } catch {
+        return null;
+    }
+}
+
+/** `value` as JSON with every object's keys in order (the same content, the same text). */
+function webCanonicalContent(value) {
+    if (Array.isArray(value)) return `[${value.map(webCanonicalContent).join(',')}]`;
+    if (value && typeof value === 'object') {
+        return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${webCanonicalContent(value[key])}`).join(',')}}`;
+    }
+    return JSON.stringify(value ?? null);
+}
+
+/**
+ * N4 (sadk2 reviews): whether the server's newer copy holds what the copy a
+ * queued change was made on held - alive, in the same folder, every
+ * decrypted field the same - so it only sealed it again (a re-key after a
+ * removal, a reseed's re-key, a hand-over). Decided by the plaintexts this
+ * page opens with the keys it holds and may use (state.deks, and the replaced
+ * keys the core lets it open, state.supersededDeks), never by what the server
+ * says of the copy: the server could otherwise make the page overwrite
+ * another member's edit. A copy the page cannot open is no match.
+ */
+function webCopiesHoldTheSameContent(base, server, _sodium) {
+    if (base.id !== server.id || base.object_type !== server.object_type || base.is_deleted || server.is_deleted ||
+            (base.parent_ref || null) !== (server.parent_ref || null)) {
+        return false;
+    }
+    const keys = { ...(state.supersededDeks || {}), ...state.deks };
+    const before = openWebCopyOrNull(base, keys, _sodium);
+    const now = openWebCopyOrNull(server, keys, _sodium);
+    if (!before || !now) return false;  // not opened here: no guessing, the conflict stays
+    return webCanonicalContent(before) === webCanonicalContent(now);
+}
+
+/** The key a write sealed under `dekId` goes out under now: the shared core's reseal target (one not held here yet while it waits). */
+function webSealingKeyNow(dekId, pass) {
+    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;
+    const [to] = globalThis.SezamSyncCore.call('reseal_targets', {
+        team, successors: pass.successors, held: pass.held, keys: [dekId],
+    });
+    return to.send === 'as_is' ? dekId : to.key;
+}
+
+/**
+ * The queued change `local` sealed again on top of the server's copy
+ * `server`: one version above it (and above every version this browser sent
+ * of it, as the desktop's _rebase_local), built on its (version, hash), under
+ * the key the core names for it now (the folder's current key after a
+ * re-key). Null when this page cannot open the change or does not hold that
+ * key yet. The server's version check still decides when it is sent.
+ */
+async function rebasedOnWebServerCopy(local, server, context, _sodium) {
+    const dekId = payloadDekId(local);
+    if (!dekId) return null;
+    const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
+    if (!payloadData) return null;
+    context.pass ??= resealContext(_sodium);
+    const to = webSealingKeyNow(dekId, context.pass);
+    if (!state.deks[to]) return null;  // the folder's new key is not here yet
+    const sent = (state.outboxSent?.[local.id] || []).map(([v]) => Number(v));
+    const version = Math.max(Number(server.version), ...sent) + 1;
+    const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });
+    return { ...local, ...sealed, base_version: Number(server.version), base_payload_hash: server.payload_hash };
+}
+
+/**
+ * N4 (sadk2 reviews 1 and 2): a queued change met a newer server copy that
+ * only sealed the same content again (an admin's re-key after a removal, a
+ * reseed's re-key, a hand-over). It was a conflict "modified on the server"
+ * for good: Retry could never succeed and the only way out dropped the
+ * change. When the conflict's server copy holds what the change's own base
+ * held (webCopiesHoldTheSameContent), the change is sealed again on top of
+ * it (rebasedOnWebServerCopy) and stays queued; Retry sends it with the
+ * server's version check. Any other conflict stays as it was. Returns how
+ * many were rebased.
+ */
+async function rebaseWebConflictsOverUnchangedContent(_sodium) {
+    let rebased = 0;
+    const context = {};
+    for (const [id, conflict] of Object.entries(state.syncConflicts || {})) {
+        const local = state.outbox?.[id];
+        const server = conflict.server_object;
+        const base = conflict.base_object;
+        if (!local || !base || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;
+        if (!webCopiesHoldTheSameContent(base, server, _sodium)) continue;
+        const next = await rebasedOnWebServerCopy(local, server, context, _sodium);
+        if (!next) continue;
+        state.outbox[id] = next;
+        delete state.syncConflicts[id];
+        rebased += 1;
+    }
+    if (rebased) {
+        await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
+        renderWebSyncConflicts();
+    }
+    return rebased;
 }
 
 /**

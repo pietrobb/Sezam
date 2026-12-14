@@ -1345,6 +1345,75 @@ Ostáva:
   neotvorí (viazaný záznam je neaktívny) a tímový zápis čaká
   (`waits_for_team_log`), kým ho niektoré zariadenie nevráti (review C10).
 
+## Opravené: web pošle zmenu z fronty cez re-key, ktorý obsah nezmenil (N4, recenzie 1 a 2 balíka sadk2)
+
+Stránka mala vo fronte úpravu položky alebo priečinka v zdieľanom priečinku
+(sieť nešla). Admin potom odobral člena a re-key zapečatil položky priečinka
+znova o verziu vyššie: ten istý obsah pod novým kľúčom (rovnako re-key
+reseedu alebo odovzdania roly). Stránka túto verziu nad základom svojej úpravy
+brala ako konflikt „modified on the server“: Retry nemohol nikdy uspieť,
+„ponechať moje“ nebolo a jediná cesta von („Use the server's version“) zmenu
+exportovala a zahodila; import exportu otvoril ten istý konflikt znova.
+Desktop („keep local“) a telefón („Keep my changes“) zmenu ponechať vedia.
+Po každom re-key po odobratí člena tak web offline úpravy len zahodil
+a používateľ ich musel urobiť ručne znova (nie x1: zmena sa ukázala
+a exportovala, nič sa nestratilo bez voľby používateľa).
+
+Teraz:
+- **Kópia základu:** pull si ku konfliktu odloží kópiu, na ktorej bola
+  úprava urobená (`base_object`): kópiu, ktorú stránka drží (overenú pri
+  pulle, po reloade z checkpointu) alebo ktorú držal predchádzajúci konflikt,
+  len ak je to presne základ úpravy (verzia aj hash). Inú kópiu nie (mutant
+  WB36): re-key skutočnej úpravy iného člena by inak vyzeral ako nezmenený.
+- **Rovnaký obsah sa rozhoduje z otvorených textov:** novšia kópia servera
+  a kópia základu sa otvoria kľúčmi, ktoré stránka drží a smie použiť
+  (`state.deks` a nahradené kľúče, ktoré jadro dovolí otvoriť,
+  `state.supersededDeks`), a porovná sa celý dešifrovaný obsah (kanonický
+  JSON: meno, polia, tagy, ostatné kľúče meta), živosť a rodič
+  (`webCopiesHoldTheSameContent`). Nikdy podľa toho, čo o kópii hovorí server
+  (hlavička kľúča, verzia, kód): server by inak mohol stránku prinútiť
+  prepísať skutočnú úpravu iného člena (WB32).
+- **Rebase:** pri rovnakom obsahu stránka úpravu zapečatí znova nad verziou
+  servera (`rebaseWebConflictsOverUnchangedContent`): o verziu vyššie (aj nad
+  každou verziou, ktorú stránka z objektu poslala, ako desktopový
+  `_rebase_local`), so základom (verzia, hash) servera, pod kľúčom, ktorý
+  určí jadro (`reseal_targets`: aktuálny kľúč priečinka po re-key, WB37).
+  Úprava ostáva vo fronte a Retry ju pošle s kontrolou verzie servera; Retry,
+  ktorý konflikt stretol sám, ju po svojom pulle pošle hneď (WB40).
+- Konflikt ostáva presne ako doteraz pri: inom obsahu (skutočná úprava, aj
+  keď ju re-key potom zapečatil znova: porovnáva sa so základom úpravy, nie
+  s predposlednou kópiou), kópii, ktorú stránka neotvorí (WB33), presune na
+  serveri (iný rodič, WB34), náhrobku na serveri (WB35), chýbajúcej kópii
+  základu (WB39) a novom kľúči priečinka, ktorý tu ešte nie je (čakanie
+  jadra, WB38).
+
+Testy `tests/test_r13_web_rebase_over_rekey.py` (reálny server: odobratie
+člena počas úpravy vo fronte, cez obnovenie aj len cez Retry; úprava je na
+serveri pod aktuálnym kľúčom, číta ju zostávajúci člen a odobratý nedostane
+nič; útoky: skutočná úprava inde, aj s re-key nad ňou, ostáva konfliktom
+a nič sa neprepíše) a `tests/test_r13_web_rebase_over_rekey_rules.py`
+(stránkové funkcie so skutočnou kryptografiou: server klame inou kópiou,
+kópiou, ktorú stránka neotvorí, presunom, náhrobkom; čakanie na kľúč; výber
+kópie základu); mutanty WB31 až WB40.
+
+Ostáva:
+- Stránka porovnáva len s kópiou základu, ktorú drží. Konflikt uložený
+  staršou verziou stránky (bez `base_object`), keď stránka základ už nedrží
+  (stiahla medzitým novšiu verziu), ostáva konfliktom; tak isto zmena
+  z importu neodoslaných zmien, ktorej základ stránka nikdy nemala.
+- Náhrobok vo fronte (zmazanie), ktorý iný klient zapečatil pod svojou
+  verziou, sa pod vlastnou verziou neotvorí: ostáva konfliktom. Obe kópie
+  na serveri ako náhrobky sa neporovnávajú.
+- Re-key klienta, ktorý by obsah pri prepečatení normalizoval inak (iné
+  poradie polí, prázdne hodnoty), sa ukáže ako zmena obsahu: konflikt
+  (bezpečná strana).
+- Desktop a telefón konflikt nad re-key sami nerebasujú; pýtajú sa
+  používateľa a „keep local“ / „Keep my changes“ zmenu zapečatí pod
+  aktuálnym kľúčom priečinka (desktop `tests/test_keep_local_retired_dek_n9.py`,
+  telefón `tests/test_team_log_phone_unsent_rekey.py`; telefón priečinky
+  neupravuje, len vytvára a maže). Stavový stroj pri webe naďalej volí
+  „use the server's version“ pre každý zostávajúci konflikt.
+
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
 Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:
