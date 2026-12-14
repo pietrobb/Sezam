@@ -154,6 +154,17 @@ keys as for that parent, and sends that; otherwise the write stays queued
 like any refused one. The page shows a conflict that says
 why ('Use the server's version'); the phone moves no folders.
 
+A folder or item with 64 folders or more above it, or a folder move that
+puts the deepest folder or item it holds there, is refused with code
+`too_deep` (review 13 of 06c2adf, recommendation 7). Every client refuses
+such a write before it sends it; the server's refusal stops an older or
+forged one. Pulled, each folder and item is judged by what is above it,
+whatever the client holds (capability run 1100): the move lands and the
+part with 64 folders or more above it is refused. A desktop whose delta
+batch moves a folder it holds a subtree below, ending there, then audits
+the server's whole state as a pull from 0 does (`sync_writers.py`), so it
+shows the tree the page, the phone and a fresh device show.
+
 ### 3. Outbox
 
 One table (desktop and phone SQLite, web IndexedDB store):

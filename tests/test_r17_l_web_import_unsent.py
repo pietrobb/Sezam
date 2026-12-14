@@ -23,6 +23,8 @@ SCRIPT = """
     t = (key, args) => key + (args ? ' ' + JSON.stringify(args) : '');
     let saved = null;
     saveWebDirtyState = async (outbox, conflicts) => { saved = { outbox, conflicts }; };
+    webTeamLogTrusted = () => false;
+    getUserSigningPks = async () => null;
     state.userId = me.uid;
     state.keypair = { signingSk: hexToBytes(me.signingSk), signingPk: hexToBytes(me.signingPk) };
     const signed = async (fields, keys = me) => {
@@ -78,7 +80,9 @@ NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectM
          "webKekOpensKey", "unwrapDEK", "base64ToBytes",
          # R12-N4: the file parsed once; a key of a former KEK re-wrapped.
          "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "sealingDekId",
-         "buildSignedSyncObject", "wrapDEK", "bytesToHex"]
+         "buildSignedSyncObject", "wrapDEK", "bytesToHex",
+         # Review 13 of 06c2adf (4): an earlier key of this account counts too.
+         "unsentSignedByAccount", "webLogMemberSigningPks"]
 
 
 @pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")

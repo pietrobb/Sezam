@@ -154,6 +154,8 @@ SET_ASIDE_CHANGES = FAKE_IDB + """
   // Argon2 stand-in: the KEK is a hash of the password form and salt.
   deriveKEK = async (password, salt) => sodium.crypto_generichash(64, `${password}:${bytesToHex(salt)}`);
   buildSignedSyncObject = async (_s, fields, bytes) => ({ ...fields, payload: bytesToBase64(bytes), resigned: true });
+  // Plan WP8 (R3): no folder of these changes was re-keyed: each goes as it is.
+  resealUnderFolderSuccessor = async object => object;
   t = key => key;
   const oldSalt = 'aa'.repeat(16);
   const oldKdfKek = (await deriveKEK('old-pw', hexToBytes(oldSalt))).slice(0, 32);

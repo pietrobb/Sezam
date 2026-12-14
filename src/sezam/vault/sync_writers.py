@@ -59,6 +59,17 @@ UNKNOWN_KEY = "sealed with a key the team log does not know"
 # dropped, the member's envelope on that key never came again in a delta pull
 # and the member lost the folder ('No authorized team envelope opens this key').
 UNKNOWN_KEY_ENVELOPES_META = "envelopes_on_keys_the_log_lacks"
+# R13 (r12 sa, probe of run 48687804982): id -> pulled envelope (as the server
+# sent it) on a folder's current key that the team log refused, applied once
+# the log takes it. The server lost its log and took back another device's
+# shorter copy, without the grant; the device that made the grant makes its
+# access.set again with its next push. A device that pulled in between (the
+# member's own, another of the admin's) refused the envelope and forgot it: no
+# delta pull sends it again, so the member's desktop never opened the folder
+# the log gave it, and nothing there said so. And a member removed in that
+# window on a device that had forgotten the envelope left nothing to re-key:
+# this account's own kept envelope goes to the removal's re-key instead.
+LOG_REFUSED_ENVELOPES_META = "envelopes_the_log_does_not_take_yet"
 BELOW_REFUSED_WRITES_META = "writes_below_refused_folders"
 # R11-P1-1 follow-up: id -> pulled folder or item the core refused as in a
 # cycle (or below 64 folders). An unsent crossed move of this device closes
@@ -130,13 +141,38 @@ class WritersMixin:
         unknown_key = self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
         envelopes = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
-        team = self.team_state() if refused or unknown_key or below or envelopes else None
+        not_taken = self._db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+        team = self.team_state() if refused or unknown_key or below or envelopes or not_taken else None
         if team is None:
             return objects
         in_batch = {obj.get("id") for obj in objects}
         revived = [
             obj for obj_id, obj in envelopes.items()
             if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
+        ]
+        # This account's own to a member the log has removed: the grant will
+        # not be made again. Refused again, and held there for the removal's
+        # re-key, which withdraws it (_apply_envelope, R16-N8).
+        def own_to_removed(obj: dict) -> bool:
+            target = team.members.get(obj.get("target_user_id") or "")
+            return target is not None and not target.active and self._signer_id(obj) == self._user_id
+
+        # Judged by the rule every pulled envelope is (_apply_envelope judges
+        # it once more); one whose key the log replaced meanwhile never is.
+        waits = {
+            obj_id: obj for obj_id, obj in not_taken.items()
+            if (found := team.dek_index.get(obj.get("parent_ref"))) is None
+            or teamlog.current_key(team, found[0]) == obj.get("parent_ref") or own_to_removed(obj)
+        }
+        if len(waits) != len(not_taken):
+            self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, waits)
+        revived += [
+            obj for obj_id, obj in waits.items()
+            if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
+            and (target := team.members.get(obj.get("target_user_id") or "")) is not None
+            and (own_to_removed(obj) or teamlog.envelope_valid(
+                team, self._signer_id(obj), obj.get("target_user_id") or "", obj.get("parent_ref") or "",
+                obj.get("access_level"), target.encryption_pk))
         ]
         revived += [
             obj for obj_id, obj in unknown_key.items()
@@ -206,6 +242,8 @@ class WritersMixin:
 
         team = self.team_state()
         previous = self._authority_previous(judged)
+        if not full:
+            self._audit_when_a_move_goes_too_deep(judged, previous)
         # Review 1141a20 H6: with a team log only the accounts it made admin
         # are admins, and no unsigned access_level grants write.
         with_team = {} if team is None else {
@@ -348,6 +386,50 @@ class WritersMixin:
             "personal_trees": personal,
         }
         return context
+
+    def _audit_when_a_move_goes_too_deep(self, judged: list[dict], previous: list[dict]) -> None:
+        """Review 13 (06c2adf) recommendation 7, capability run 1100: a folder
+        the batch moves takes along the subtree this device holds, which the
+        batch does not carry. When the deepest of it ends with 64 folders or
+        more above it, a device pulling from 0 refuses that deep part and
+        keeps the move; here the move lands and the held rows past the limit
+        would stay. The audit after this pull judges the server's whole state
+        as a pull from 0 does and removes them (_audit_applied_writes)."""
+        from .crud import MAX_FOLDERS_ABOVE
+
+        moved_from = {p["id"]: p["parent_ref"] for p in previous if p["object_type"] == "node"}
+        batch_parents = {obj["id"]: obj.get("parent_ref") for obj in judged if obj.get("object_type") == "node"}
+        for obj in judged:
+            node_id = obj["id"]
+            if (
+                obj.get("object_type") != "node" or obj.get("is_deleted") or node_id not in moved_from
+                or (obj.get("parent_ref") or None) == (moved_from[node_id] or None)
+            ):
+                continue
+            above, current, walked = 0, obj.get("parent_ref"), set()
+            while current and current not in walked and above < MAX_FOLDERS_ABOVE:
+                walked.add(current)
+                above += 1
+                if current in batch_parents:
+                    current = batch_parents[current]
+                else:
+                    row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
+                    current = row["parent_id"] if row else None
+            depth, layer, seen = 0, [node_id], {node_id}
+            while layer and depth < MAX_FOLDERS_ABOVE:
+                marks = ",".join("?" * len(layer))
+                below = [row["id"] for row in self._db.fetchall(
+                    f"SELECT id FROM nodes WHERE is_deleted = 0 AND parent_id IN ({marks})", tuple(layer))]
+                if not below and not self._db.fetchone(
+                    f"SELECT 1 FROM entries WHERE is_deleted = 0 AND node_id IN ({marks}) LIMIT 1", tuple(layer)
+                ):
+                    break
+                depth += 1
+                layer = [i for i in below if i not in seen]
+                seen.update(layer)
+            if depth and above + depth >= MAX_FOLDERS_ABOVE:
+                self._db.execute("DELETE FROM vault_meta WHERE key = ?", (WRITES_AUDITED_META,))
+                return
 
     def _audit_applied_writes(self) -> int:
         """Remove what an older client applied before this check (capability

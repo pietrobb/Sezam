@@ -50,6 +50,7 @@ from ..errors import (
     TEAM_LOG_ENVELOPE,
     STALE_KEY_EPOCH,
     TEAM_LOG_REQUIRED,
+    TOO_DEEP,
     WRONG_CURRENT_PASSWORD,
     ApiError,
 )
@@ -1074,6 +1075,28 @@ async def _sync_push(
                         server_version=existing[0] if existing else None,
                         server_payload_hash=existing[1] if existing else None,
                         stored_object=await _stored_object(cur, obj.id) if existing else None,
+                    ))
+                    continue
+                # Review 13 (06c2adf) recommendation 7: every client refuses a
+                # folder or item with 64 folders or more above it. A move took
+                # its subtree past that: devices holding the subtree kept it,
+                # a device pulling from 0 cut it off. Refused here, the move
+                # (or the new object) never reaches a device.
+                if (
+                    writes and stored_type in ("node", "entry") and not obj.is_deleted
+                    and obj.parent_ref is not None
+                    and (existing is None or existing[8] or obj.parent_ref != existing[5])
+                    and await _too_deep(
+                        cur, obj.id, obj.parent_ref,
+                        stored_type == "node" and existing is not None, authority_cache,
+                    )
+                ):
+                    conflicts.append(PushObjectResult(
+                        id=obj.id, code=TOO_DEEP,
+                        error="more than 64 folders would be above it or an item or folder "
+                              "below it; it stays where it is",
+                        server_version=existing[0] if existing else None,
+                        server_payload_hash=existing[1] if existing else None,
                     ))
                     continue
                 # Review a159e97 H8: a member's folder tombstone buried what
@@ -2161,6 +2184,37 @@ async def _is_below(cur, node_id: str, ancestor_id: str, cache: dict) -> bool:
     if not isinstance(answer, bool):
         raise ValueError(f"sync core server_is_below: not a verdict: {answer!r}")  # review 12
     return answer
+
+
+async def _too_deep(cur, obj_id: str, parent_id: str, holds_subtree: bool, cache: dict) -> bool:
+    """Would ``obj_id`` below ``parent_id``, or the deepest folder or item
+    stored below it (``holds_subtree``), have personal_tree._MAX_DEPTH
+    folders or more above it (core authority.rs MAX_DEPTH)?"""
+    limit = personal_tree._MAX_DEPTH
+    above, current, seen = 0, parent_id, set()
+    while current is not None and current not in seen and above < limit:
+        seen.add(current)
+        above += 1
+        row = await personal_tree.node_row(cur, current, cache)
+        current = row[1] if row else None
+    below, layer, visited = 0, [obj_id] if holds_subtree else [], {obj_id}
+    while layer and above + below < limit:
+        if len(visited) >= _MAX_BURIED_CHECK:
+            return True  # too big to tell: refused
+        children = []
+        for folder in layer:
+            await cur.execute(
+                "SELECT id, object_type FROM vault_objects "
+                "WHERE parent_ref = %s AND object_type IN ('node', 'entry') AND is_deleted = 0",
+                (folder,),
+            )
+            children += [(r[0], r[1]) for r in await cur.fetchall() if r[1] in ("node", "entry")]
+        if not children:
+            break
+        below += 1
+        layer = [child for child, kind in children if kind == "node" and child not in visited]
+        visited.update(layer)
+    return above + below >= limit
 
 
 _MAX_BURIED_CHECK = 10_000

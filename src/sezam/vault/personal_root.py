@@ -12,7 +12,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import NodeMeta, bytes_to_ulid, ulid_to_bytes
-from . import outbox, sync_core
+from . import key_store, outbox, sync_core
 from .sync_common import REFUSED_DEKS_META
 
 
@@ -164,6 +164,7 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
             or dek_mgr.opened_by_envelope(row["dek_id"])):
         return False
     key_id = row["dek_id"]
+    key_store.keep_all_openable(db, dek_mgr)  # R1: a folded key's row goes, the key stays
     key = dek_mgr.unlock_dek(key_id)
     meta = NodeMeta.from_json(decrypt(bytes(row["encrypted_meta"]), key, ulid_to_bytes(root_id), row["version"],
                                       expected_blob_kind=BlobKind.NODE_META))
@@ -188,6 +189,56 @@ def make_prejoin_root_personal(db, dek_mgr, root_id: str) -> bool:
         if stale is not None:
             stale[:] = b"\x00" * len(stale)
     return True
+
+
+def served_root_to_adopt(db, dek_mgr, rows):
+    """The top-level node a device takes as its root among those the server
+    serves: one its keys open, never a personal root (TL7).
+
+    With several admins the server holds several roots, and an admin envelope
+    opens the others' too. The account's own root is the one under its KEK; a
+    root reachable only by envelope (a member's adopted org root) is the
+    fallback; the lower id wins among equals. A member's own top-level folder
+    is served too and opens for nobody else: it is never a candidate.
+
+    ``rows`` are local rows (``id``, ``dek_id``) of served top-level nodes.
+    Returns the row, or None when none of them opens here. One rule for a
+    pull's adoption and for a full resync (INV-2).
+    """
+    foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+    for row in sorted(rows, key=lambda row: (row["dek_id"] in foreign, row["id"])):
+        if is_personal_root(db, dek_mgr, row["id"]):
+            continue  # TL7: the account's personal root is never its root.
+        try:
+            dek_mgr.unlock_dek(row["dek_id"])
+        except (CryptoError, KeyError, ValueError):
+            continue  # Not our tree (e.g. a member without an envelope yet).
+        return row
+    return None
+
+
+def drop_unsent_root(db, dek_mgr, root_id: str, key_id: str, served_keys=()) -> None:
+    """Remove the root this vault made for itself once a served root this
+    device opens took its place (a pull's adoption, a full resync): the server
+    never held it and nothing is below it. Kept as a second top-level folder
+    it went up with the next push, and every device of the account got a
+    folder 'Root' nobody made.
+
+    Its key goes with it, unless the server holds it (``served_keys``, or it
+    was pushed) or something here is still sealed with it. Inside the caller's
+    transaction.
+    """
+    db.execute("UPDATE deks SET node_id = NULL WHERE node_id = ?", (root_id,))
+    db.execute("DELETE FROM nodes WHERE id = ?", (root_id,))
+    if key_id in served_keys or key_id in (db.get_meta_json("pushed_dek_versions") or {}) or db.fetchone(
+        "SELECT 1 FROM nodes WHERE dek_id = ? UNION ALL SELECT 1 FROM entries WHERE dek_id = ? "
+        "UNION ALL SELECT 1 FROM entry_history WHERE dek_id = ? "
+        "UNION ALL SELECT 1 FROM access_envelopes WHERE dek_id = ? "
+        "UNION ALL SELECT 1 FROM dek_archive WHERE replaced_by = ?", (key_id,) * 5
+    ):
+        return
+    db.execute("DELETE FROM deks WHERE id = ?", (key_id,))
+    dek_mgr._forget_cached(key_id)  # as the key's row: not kept until the vault locks
 
 
 def new_pristine_root(db, dek_mgr) -> str:
@@ -316,6 +367,97 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple]) -
         db.execute("UPDATE nodes SET dek_id = ? WHERE id = ?", (new_id, folder))
 
 
+# This device's own write: not sent yet, or the copy the server holds.
+_OWN_WRITE = (
+    "(EXISTS (SELECT 1 FROM outbox o WHERE o.kind = 'write' AND o.object_id = {t}.id) "
+    "OR EXISTS (SELECT 1 FROM object_sent_version s WHERE s.object_id = {t}.id AND s.version = {t}.version))"
+)
+
+
+def follow_pulled_move(db, dek_mgr, node_id: str, team) -> list[str]:
+    """Another device moved folder ``node_id``: here too its subtree takes the
+    target's keys. Inside the caller's transaction; returns what was resealed.
+
+    Deep run 48956113530 (sa0): A moved a folder below a team folder with a
+    key of its own and resealed what it held there (move_node). B, which
+    pulled the move, kept the folder on its former key (_apply_node keeps a
+    known folder's key), so every item B then wrote there was sealed with
+    another folder's team key and no other device applied it; the item B had
+    written there before it pulled the move stayed under the former key too
+    and A never showed it. The folders take the keys the mover gave them
+    (moved_subtree_keys, the same rule), and this device's own live writes
+    the mover could not reseal (unsent, or sent while the move was on its way)
+    are sealed again one version up, as the mover seals what it holds. Another
+    writer's item stays as it is: its writer's device seals it again.
+
+    A device that does not hold a key of the two (a member the folder moved
+    away from) only takes the key's id, as its new device would, and so does
+    an account the team log gives no write access in the target: the server
+    would refuse what it sealed again, on every push.
+    """
+    from .. import teamlog
+    from .team_log_state import team_folder_at_or_above
+
+    row = db.fetchone("SELECT parent_id, is_deleted FROM nodes WHERE id = ?", (node_id,))
+    if row is None or row["parent_id"] is None or row["is_deleted"]:
+        return []
+    parent = db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (row["parent_id"],))
+    if parent is None:
+        return []
+    into_personal = in_personal_tree(db, row["parent_id"], set(personal_root_ids(db, dek_mgr)))
+    target = team_folder_at_or_above(db, team, row["parent_id"])
+    changes = moved_subtree_keys(
+        db, node_id, parent["dek_id"], into_personal, team.dek_index if target else None)
+    seals = target is None or teamlog.may_write(team, target, db.get_meta("user_id"))
+    resealed: list[str] = []
+    for folder, (old_id, new_id) in changes.items():
+        db.execute("UPDATE nodes SET dek_id = ? WHERE id = ?", (new_id, folder))
+        if not seals:
+            continue
+        try:
+            old_key, new_key = dek_mgr.unlock_dek(old_id), dek_mgr.unlock_dek(new_id)
+        except (CryptoError, KeyError):
+            continue
+        reseal = _resealer(old_key, new_key, new_id)
+        for entry in db.fetchall(
+            "SELECT id, encrypted_meta, encrypted_data, version FROM entries "
+            "WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
+            "AND " + _OWN_WRITE.format(t="entries"), (folder, ulid_to_bytes(old_id)),
+        ):
+            outbox.queue_write(db, entry["id"])
+            db.execute(
+                "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, version = ? WHERE id = ?",
+                (reseal(entry["encrypted_meta"], entry["id"], entry["version"], False, BlobKind.ENTRY_META),
+                 reseal(entry["encrypted_data"], entry["id"], entry["version"], False, BlobKind.ENTRY_DATA),
+                 entry["version"] + 1, entry["id"]),
+            )
+            for snap in db.fetchall(
+                "SELECT id, encrypted_snapshot FROM entry_history WHERE entry_id = ? AND dek_id = ?",
+                (entry["id"], old_id),
+            ):
+                plain = decrypt(bytes(snap["encrypted_snapshot"]), old_key, ulid_to_bytes(snap["id"]), 1,
+                                expected_blob_kind=BlobKind.HISTORY_SNAPSHOT)
+                db.execute(
+                    "UPDATE entry_history SET encrypted_snapshot = ?, dek_id = ? WHERE id = ?",
+                    (encrypt(plain, new_key, ulid_to_bytes(new_id), ulid_to_bytes(snap["id"]),
+                             version=1, blob_kind=BlobKind.HISTORY_SNAPSHOT), new_id, snap["id"]),
+                )
+            resealed.append(entry["id"])
+        for child in db.fetchall(
+            "SELECT id, encrypted_meta, version FROM nodes "
+            "WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
+            "AND " + _OWN_WRITE.format(t="nodes"), (folder, ulid_to_bytes(old_id)),
+        ):
+            outbox.queue_write(db, child["id"])
+            db.execute(
+                "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",
+                (reseal(child["encrypted_meta"], child["id"], child["version"], False, BlobKind.NODE_META),
+                 child["version"] + 1, child["id"]),
+            )
+            resealed.append(child["id"])
+    return resealed
+
+
 def _fold_key(db, dek_mgr, old_id: str, node_id: str) -> None:
     parent = db.fetchone(
         "SELECT p.dek_id FROM nodes n JOIN nodes p ON p.id = n.parent_id WHERE n.id = ?", (node_id,)
@@ -325,6 +467,7 @@ def _fold_key(db, dek_mgr, old_id: str, node_id: str) -> None:
     reseal = _resealer(old_key, new_key, new_id)
 
     with db.transaction():
+        key_store.keep_all_openable(db, dek_mgr)  # R1: the folded key's row goes, the key stays
         folders = [r["id"] for r in db.fetchall("SELECT id FROM nodes WHERE dek_id = ?", (old_id,))]
         header = ulid_to_bytes(old_id)
         for folder in folders:

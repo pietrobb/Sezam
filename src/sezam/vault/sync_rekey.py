@@ -12,11 +12,14 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
-from . import oplock, outbox, pending_states, sync_core
+from . import key_wait, oplock, outbox, pending_states, sync_core
+from .dek import KeyUnavailable
 from .rekey_abandon import (
     abandon_pending_rekey,
     superseded_rekey,
 )
+from .rekey_log_wait import push_outside_waiting_rekey
+from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, retired_pair, tombstone_opens
 from .schema import row_payload_hash
 from .sealed import open_sealed
 
@@ -29,7 +32,7 @@ from .sync_common import (
 )
 from .sync_writers import REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
 from .team_log_local import local_team_state, projected_team_state
-from .team_log_state import log_read_once, rekey_waiting_for_log_key
+from .team_log_state import log_read_once
 
 # Last team-log seq whose member.keys records this device sealed keys for.
 ROTATION_SEALED_META = "team_rotation_sealed_seq"
@@ -139,15 +142,16 @@ class RekeyMixin:
         logger.warning("The pending re-key had reached the server; closed as sent")
 
     def _rekey_batch_conflict(self, exc: Exception) -> dict:
-        """R16-Z SM26c: wait for a folder key the log moved on to, or raise."""
-        waits = rekey_waiting_for_log_key(self._db, self.team_state(), pending_states.rekey_batch(self._db))
+        """R16-Z SM26c, plan WP6: wait for a key held elsewhere, or raise."""
+        waits = key_wait.rekey_wait(self._db, self.team_state(), pending_states.rekey_batch(self._db), self._user_id)
         if waits is None:
             raise RuntimeError(
                 "Atomic re-key batch conflict; it stays pending for the next sync "
                 "(if it keeps failing: 'sezam abandon-rekey')"
             ) from exc
         logger.warning(waits["message"])
-        return {"accepted": [], "conflicts": [], "rekey_waits": waits}
+        # d11 saq1: it holds back its own folders only (rekey_log_wait).
+        return {**push_outside_waiting_rekey(self), "rekey_waits": waits}
 
     def _rebase_pending_rekey(self) -> None:
         """Carry a refused member re-key over what the server holds now.
@@ -569,7 +573,19 @@ class RekeyMixin:
                 "rekeyed_versions": rekeyed_versions,
                 "held_edits": held,
             })
+            key_wait.note(self._db, "rekey", {})
             self._db.commit()
+        except KeyUnavailable as missing:
+            # Plan WP6 (d11 saq1): an old key of the batch held only through
+            # the envelope of an admin since removed opens only below the key
+            # the log moved its folder on to, which another device holds
+            # (KeyError 'DEK not found' on every push). The batch waits as it
+            # was; _rekey_batch_conflict names the key and its holders.
+            self._db.rollback()
+            with self._db.transaction():
+                key_wait.note(self._db, "rekey", key_wait.for_batch(missing, pending))
+            logger.warning(key_wait.wait_of(missing, self._user_id, "The pending re-key")["message"])
+            return
         except BaseException:
             self._db.rollback()
             raise
@@ -730,26 +746,14 @@ class RekeyMixin:
         self._reseal_waits: dict[str, str] = {}
         if self._dek_mgr is None:
             return self._reseal_waits
-        retired = {
-            row["id"] for row in self._db.fetchall(
-                "SELECT id FROM deks WHERE scope = 'folder' AND node_id IS NULL"
-            )
-        }
-        if not retired:
-            self._release_held_own_envelopes()
-            return self._reseal_waits
-
-        def retired_dek(blob: bytes) -> Optional[bytes]:
-            try:
-                dek_id = parse_envelope(blob).dek_id
-            except ValueError:
-                return None
-            return dek_id if bytes_to_ulid(dek_id) in retired else None
-
+        # R13 d12-sa1 (plan WP3): a team key is replaced when the confirmed
+        # log (with this device's unsent re-key batch) says so, whatever the
+        # mirror a full resync prunes still holds; the mirror's rule stays for
+        # keys the log does not name (reseal_plan.Candidates, ``cand`` below).
         targets: dict = {}
 
-        def successor(blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
-            dek_id = retired_dek(blob)
+        def successor(blob: bytes, folder_id: str, tomb: bool) -> Optional[tuple[str, bytes, bytearray]]:
+            dek_id = cand.retired(blob, tomb)
             if dek_id is None:
                 return None
             old_id = bytes_to_ulid(dek_id)
@@ -762,11 +766,8 @@ class RekeyMixin:
             return old_id, ulid_to_bytes(to[0]), to[1]
 
         def reseal(blob: bytes, object_id: str, version: int, new_version: int, kind: BlobKind,
-                   old_id: str, new_id: bytes, new: bytearray) -> bytes:
-            plain = decrypt(
-                blob, self._dek_mgr.unlock_dek(old_id), ulid_to_bytes(object_id), version,
-                expected_blob_kind=kind,
-            )
+                   old_id: str, new_id: bytes, new: bytearray, tomb: bool) -> bytes:
+            plain = open_sealed(blob, self._dek_mgr.unlock_dek(old_id), object_id, version, kind, deleted=tomb)[0]
             return encrypt(
                 plaintext=plain, dek=new, dek_id=new_id, object_id=ulid_to_bytes(object_id),
                 version=new_version, blob_kind=kind,
@@ -781,36 +782,55 @@ class RekeyMixin:
         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
 
         replaced: dict[str, bool] = {}
+        key_waits: dict[str, dict] = {}
 
         def due(row, blob: bytes, folder_id: str) -> Optional[tuple[str, bytes, bytearray]]:
-            if not row["mine"]:
-                # R15 #441 rule (crud rekey_folder), here too: another
-                # writer's item below a deleted folder is not sealed again as
-                # a live one. R16-Z SM4 let a new admin open that key again,
-                # and its re-seal revived the folder, whose name is sealed with
-                # a parent key it never holds. The caller trashes it instead
-                # when this device sent the folder's delete (its own intent
-                # took the folder's contents); otherwise it keeps the old key.
-                if row["folder_deleted"] and not trashed(row):
-                    return None
-                try:
-                    found = successor(blob, folder_id)
-                except (CryptoError, KeyError, ValueError):
-                    return None  # another account's key this device does not open
-                if found is None or bytes_to_ulid(found[1]) in foreign:
-                    return None
-                # Only a key a re-key replaced (its archive opens to it): an
-                # unlabelled tier-2 DEK also looks unbound here.
-                if found[0] not in replaced:
-                    replaced[found[0]] = self._dek_mgr.successor_of(found[0]) is not None
-                return found if replaced[found[0]] else None
-            try:
-                return successor(blob, folder_id)
-            except (CryptoError, KeyError, ValueError):
-                # Review c78fd19 (R13-8): a new admin's handover re-key moves a
-                # folder whose name the former admin sealed with the root key
-                # of theirs (unbound here). Nothing of this device's is under it.
+            # Review C13: who seals again (reseal_plan.may_reseal). R15 #441
+            # rule (crud rekey_folder), here too: another writer's item below
+            # a deleted folder is not sealed again as a live one. R16-Z SM4 let
+            # a new admin open that key again, and its re-seal revived the
+            # folder, whose name is sealed with a parent key it never holds.
+            # The caller trashes it instead when this device sent the folder's
+            # delete (its own intent took the folder's contents); otherwise it
+            # keeps the old key.
+            tomb, rule = bool(row["is_deleted"]), {
+                "mine": bool(row["mine"]), "folder_deleted": bool(row["folder_deleted"]),
+                "trashed": bool(trashed(row)), "tombstone": bool(row["is_deleted"]),
+                "unsent": bool(row["queued"]),
+            }
+            if not may_reseal(owner=True, current_held=True, **rule):
                 return None
+            try:
+                found = successor(blob, folder_id, tomb)
+            except FolderKeyNotHeld:
+                if tomb:
+                    return None  # R18-H3: it stays on its key; nothing waits for it
+                raise
+            except KeyUnavailable as missing:
+                if tomb or not row["queued"]:
+                    return None  # nothing of this device's goes out under it
+                # Plan WP6: this device's unsent item, under a key held elsewhere.
+                key_wait.add(key_waits, missing, row["id"])
+                raise FolderKeyNotHeld(key_wait.wait_of(missing, self._user_id, "This change")["message"]) from None
+            except (CryptoError, KeyError, ValueError):
+                # Another account's key this device does not open; review
+                # c78fd19 (R13-8): a new admin's handover re-key moves a folder
+                # whose name the former admin sealed with the root key of
+                # theirs (unbound here). Nothing of this device's is under it.
+                return None
+            if found is None or not may_reseal(
+                    owner=cand.owns(foreign, self._user_id, bytes_to_ulid(found[1])), current_held=True, **rule):
+                return None
+            if tomb and not tombstone_opens(self._dek_mgr, row, found[0]):
+                return None  # a tombstone it cannot open stays on its key (R18-H3)
+            if row["mine"] or cand.logged(found[0]):
+                return found  # the log proves the re-key (plan WP3)
+            # A personal key (the log does not name it): only one a re-key
+            # replaced (its archive opens to it); an unlabelled tier-2 DEK
+            # also looks unbound here.
+            if found[0] not in replaced:
+                replaced[found[0]] = self._dek_mgr.successor_of(found[0]) is not None
+            return found if replaced[found[0]] else None
 
         # R19 (SecondAdminMachine@43): a newer server copy held back until the
         # log names its key (a server that lost those records) is not this
@@ -854,29 +874,40 @@ class RekeyMixin:
             "EXISTS (SELECT 1 FROM nodes p JOIN object_sent_version s ON s.object_id = p.id "
             "AND s.version = p.version WHERE p.id = {parent} AND p.is_deleted = 1) AS folder_deleted_here"
         )
+        def new_version(row) -> int:
+            # Review 13 (06c2adf), the 'tl' program: a write queued at the
+            # version the server holds (a re-key queued a folder whose key
+            # changed while its name stayed sealed with its parent's) got a
+            # new seal at that same version: refused on every push ('Atomic
+            # re-key batch conflict'). A new seal goes above the server copy.
+            ahead = row["queued"] and row["version"] > (row["base_version"] or 0)
+            return row["version"] + (0 if ahead else 1)
+
         resealed: list[str] = []
         self._db.begin()
         try:
             # One read of the log for every key this unlocks (review 8bc70f7 M8).
             with log_read_once(self._db):
-                nodes = self._db.fetchall(
-                    f"SELECT id, parent_id, encrypted_meta, version, {outbox.queued('nodes')} AS queued, "
+                cand = Candidates(self._db, confirmed_team(self._db))
+                nodes = [] if cand.idle() else self._db.fetchall(
+                    f"SELECT id, parent_id, encrypted_meta, version, base_version, is_deleted, "
+                    f"{outbox.queued('nodes')} AS queued, "
                     "EXISTS (SELECT 1 FROM nodes p WHERE p.id = nodes.parent_id AND p.is_deleted = 1) "
                     "AS folder_deleted, " + deleted_here.format(parent="nodes.parent_id") + ", "
-                    + mine.format(t="nodes") + " FROM nodes WHERE is_deleted = 0"
+                    + mine.format(t="nodes") + " FROM nodes"
                 )
-                entries = self._db.fetchall(
-                    "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version, "
+                entries = [] if cand.idle() else self._db.fetchall(
+                    "SELECT id, node_id, dek_id, encrypted_meta, encrypted_data, version, base_version, is_deleted, "
                     f"{outbox.queued('entries')} AS queued, "
                     "EXISTS (SELECT 1 FROM nodes p WHERE p.id = entries.node_id AND p.is_deleted = 1) "
                     "AS folder_deleted, " + deleted_here.format(parent="entries.node_id") + ", "
-                    + mine.format(t="entries") + " FROM entries WHERE is_deleted = 0"
+                    + mine.format(t="entries") + " FROM entries"
                 )
-                sealed = [(bytes(r["encrypted_meta"]), r["parent_id"] or r["id"]) for r in nodes]
-                sealed += [(bytes(r["encrypted_meta"]), r["node_id"]) for r in entries]
+                sealed = [(bytes(r["encrypted_meta"]), r["parent_id"] or r["id"], r["is_deleted"]) for r in nodes]
+                sealed += [(bytes(r["encrypted_meta"]), r["node_id"], r["is_deleted"]) for r in entries]
                 targets.update(self._successor_targets([
-                    (dek_id, folder_id) for blob, folder_id in sealed
-                    if (dek_id := retired_dek(blob)) is not None
+                    (dek_id, folder_id) for blob, folder_id, tomb in sealed
+                    if (dek_id := cand.retired(blob, bool(tomb))) is not None
                 ]))
                 for row in nodes:
                     blob = bytes(row["encrypted_meta"])
@@ -885,13 +916,14 @@ class RekeyMixin:
                     if found is None:
                         continue
                     old_id, new_id, new = found
-                    version = row["version"] + (0 if row["queued"] else 1)
-                    trash = trashed(row)
+                    version, tomb = new_version(row), bool(row["is_deleted"])
+                    # A tombstone's blob is sealed one version below its row, as a delete's.
+                    trash = 1 if tomb else trashed(row)
                     outbox.queue_write(self._db, row["id"])
                     self._db.execute(
                         "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = ? WHERE id = ?",
                         (reseal(blob, row["id"], row["version"], version - trash, BlobKind.NODE_META,
-                                old_id, new_id, new),
+                                old_id, new_id, new, tomb),
                          version, trash, row["id"]),
                     )
                     resealed.append(row["id"])
@@ -901,17 +933,17 @@ class RekeyMixin:
                     if found is None:
                         continue
                     old_id, new_id, new = found
-                    version = row["version"] + (0 if row["queued"] else 1)
-                    trash = trashed(row)
+                    version, tomb = new_version(row), bool(row["is_deleted"])
+                    trash = 1 if tomb else trashed(row)
                     outbox.queue_write(self._db, row["id"])
                     self._db.execute(
                         "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, dek_id = ?, "
                         "version = ?, is_deleted = ? WHERE id = ?",
                         (
                             reseal(meta, row["id"], row["version"], version - trash, BlobKind.ENTRY_META,
-                                   old_id, new_id, new),
+                                   old_id, new_id, new, tomb),
                             reseal(bytes(row["encrypted_data"]), row["id"], row["version"], version - trash,
-                                   BlobKind.ENTRY_DATA, old_id, new_id, new),
+                                   BlobKind.ENTRY_DATA, old_id, new_id, new, tomb),
                             bytes_to_ulid(new_id) if row["dek_id"] == old_id else row["dek_id"],
                             version, trash, row["id"],
                         ),
@@ -922,6 +954,7 @@ class RekeyMixin:
                     # elsewhere was refused ('parent folder is deleted') on every
                     # push; the pull had revived such folders before this ran.
                     self._revive_folders_of_unsent()
+                key_wait.note(self._db, "reseal", key_waits)
                 self._db.commit()
         except BaseException:
             self._db.rollback()
@@ -1002,6 +1035,19 @@ class RekeyMixin:
                 for kind, data in outbox.body(self._db, outbox.TEAM_GRANT, env["id"]) or []
             )
 
+        # Deep run 48956113530 (R13 sa1): the same holds once the grant's
+        # access.set landed. B's grant went out on the key A's untagged re-key
+        # (built unaware of it) had just replaced; the signed log names the
+        # member's access to the folder, yet the time rule took the grant as
+        # withdrawn and the member lost the folder for good.
+        def log_grants(env) -> bool:
+            if state is None:
+                return False
+            member = state.members.get(env["user_id"])
+            folder = state.dek_index.get(env["dek_id"], (None, -1))[0]
+            return (member is not None and member.active and folder is not None
+                    and env["user_id"] in state.access.get(folder, {}))
+
         def holds_current(env, current: str) -> bool:
             return self._db.fetchone(
                 "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
@@ -1019,7 +1065,7 @@ class RekeyMixin:
         ):
             current, withdrawn = current_key(
                 env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds,
-                not records_wait(env),
+                not (records_wait(env) or log_grants(env)),
             )
             if current is None:
                 continue
@@ -1183,11 +1229,10 @@ class RekeyMixin:
         # which does not name it yet, it waited for ever.
         batch_keys = set((pending_states.rekey_batch(self._db).get("dek_map") or {}).values())
         own: dict = {}
+        # R13 d12-sa1 (plan WP3): the log, then the mirror (reseal_plan).
+        team, batch_old = (local_team_state(self._db), batch_replaced(self._db)) if wanted else (None, set())
         for dek_id, folder_id in dict.fromkeys(wanted):
-            row = self._db.fetchone(
-                "SELECT scope, node_id FROM deks WHERE id = ?", (bytes_to_ulid(dek_id),)
-            )
-            if folder_id is None or row is None or row["scope"] != "folder" or row["node_id"]:
+            if folder_id is None or not retired_pair(self._db, team, batch_old, bytes_to_ulid(dek_id)):
                 continue
             try:
                 current_id, current = self._dek_mgr.get_dek_for_node(folder_id)
@@ -1196,6 +1241,8 @@ class RekeyMixin:
             except Exception as exc:  # raised where this write is sealed, as before
                 asks[(dek_id, folder_id)] = exc
                 continue
+            if current_id == bytes_to_ulid(dek_id):
+                continue  # the folder is still bound to it here: as before
             if current_id is not None and current_id in batch_keys:
                 own[(dek_id, folder_id)] = (current_id, current)
             elif current_id is not None:
@@ -1223,7 +1270,6 @@ class RekeyMixin:
             return out
         # The shared core decides (capability review run 365): the folder's
         # current key, and for a team folder only one the log lets us hold.
-        team = local_team_state(self._db)
         for batch, olds, currents in rounds:
             pairs = list(batch)
             keys = [batch[p][0] for p in pairs]

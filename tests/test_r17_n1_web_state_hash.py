@@ -53,7 +53,7 @@ def test_a_held_object_moved_or_deleted_at_the_same_seq_is_a_mismatch():
     result = _run(FUNCTIONS, SCRIPT)
     assert result == {
         "same": "ok", "moved": "STATE MISMATCH at seq 5", "deleted": "STATE MISMATCH at seq 5",
-        "older": "This browser's sync checkpoint is from an older Sezam. Clear the site data and sign in again.",
+        "older": "OLDER CHECKPOINT",
     }
 
 

@@ -579,7 +579,15 @@ class AuthService {
       // Password changed on another device: local DEKs are still under the
       // previous KEK. Move them over BEFORE the new salt/keypair replace the
       // local ones, otherwise neither password opens the vault any more.
-      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) {
+      // D2 (R1, review C11; review 1 of the phone package N1): the kept keys
+      // move too, also on a phone without an own key row. Asked for only
+      // with the previous password or KEK at hand, so a store under a KEK
+      // neither opens never asks for one.
+      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||
+          ((previousPassword != null ||
+                  (continuityKek != null &&
+                      !_bytesEqual(continuityKek, kek))) &&
+              await _sync.keptKeysBehind(kek))) {
         final oldKek = continuityKek != null
             ? Uint8List.fromList(continuityKek)
             : previousPassword == null
@@ -717,6 +725,8 @@ class AuthService {
       return AuthResult.success(userId: userId);
     } on TeamLogMismatch catch (e) {
       return AuthResult.teamLogRefused(e);
+    } on VaultSchemaRefused catch (e) {
+      return AuthResult.schemaRefused(e);
     } catch (e) {
       return AuthResult.failure(e.toString());
     } finally {
@@ -856,6 +866,8 @@ class AuthService {
       return AuthResult.success(userId: offlineUserId);
     } on TeamLogMismatch catch (e) {
       return AuthResult.teamLogRefused(e);
+    } on VaultSchemaRefused catch (e) {
+      return AuthResult.schemaRefused(e);
     } catch (e) {
       return AuthResult.failure(e.toString());
     }
@@ -979,6 +991,8 @@ class AuthService {
       return AuthResult.success(userId: userId);
     } on TeamLogMismatch catch (e) {
       return AuthResult.teamLogRefused(e);
+    } on VaultSchemaRefused catch (e) {
+      return AuthResult.schemaRefused(e);
     } catch (e) {
       return AuthResult.failure(e.toString());
     }
@@ -3107,8 +3121,16 @@ class AuthService {
         ]),
       );
     }
-    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {
-      return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);
+    // D2 (R1; review 2 of the phone package, B1): every KEK move goes
+    // through rekeyLocalVault, which takes the kept keys (and the checkpoint
+    // and the kept wraps) along. A phone with no own key row (the server
+    // lost it and a full resync took it from the mirror: only the store
+    // holds it) moved nothing here before: its store stayed under the old
+    // KEK, inert under the new one, and the next keep quarantined the very
+    // keys it held (x1 once the server lost the envelope).
+    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty &&
+        _bytesEqual(currentKek, backupKek)) {
+      return _vault.kekMatchesServer;
     }
     final oldKek = Uint8List.fromList(currentKek);
     try {
@@ -3925,6 +3947,10 @@ class AuthResult {
   /// on to the server sign-in, which fetches the log under its pins.
   final TeamLogMismatch? teamLog;
 
+  /// The vault database is of another Sezam version (review 13 item 2): not
+  /// a wrong password; the lock screen shows its own page for it.
+  final bool schemaRefused;
+
   const AuthResult._({
     required this.success,
     this.userId,
@@ -3933,7 +3959,11 @@ class AuthResult {
     this.recoveryLimited = false,
     this.usernameTaken = false,
     this.teamLog,
+    this.schemaRefused = false,
   });
+
+  factory AuthResult.schemaRefused(VaultSchemaRefused refusal) =>
+      AuthResult._(success: false, error: refusal.message, schemaRefused: true);
 
   factory AuthResult.success({String? userId}) =>
       AuthResult._(success: true, userId: userId);

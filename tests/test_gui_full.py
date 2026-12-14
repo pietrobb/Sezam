@@ -283,7 +283,7 @@ class TestExportSafety:
         monkeypatch.setattr(
             cli,
             "_export_csv",
-            lambda vault, dest: exported.append((vault, dest)) or {"folders": 0, "entries": 0},
+            lambda vault, dest, *_: exported.append((vault, dest)) or {"folders": 0, "entries": 0},
         )
 
         dest = str(tmp_path / "confirmed.csv")

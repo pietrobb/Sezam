@@ -38,6 +38,7 @@ PUBLISH_STUBS = """
   journalCurrentProofAad = () => new Uint8Array(1);
   assertSyncUnitFits = () => {};
   saveKekRotationJournal = async () => {};
+  journalWebKeyStore = async () => [];  // review 1 of WP8 (B2): no key store records here
   applyKekRotationJournal = async () => {};
   rememberWebKdfState = async () => {};
   saveToIndexedDB = async () => {};

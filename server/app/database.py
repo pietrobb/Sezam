@@ -475,6 +475,21 @@ async def _outdated_schema(cur) -> Optional[list[str]]:
     return lacking
 
 
+async def _creation_interrupted(cur, lacking: list[str]) -> bool:
+    """Review 13 of 06c2adf, recommendation 3: a server stopped while it
+    created a new database's tables left some of them and no server_instance
+    row (written after the last table), and every start after that refused
+    the database as one an older version created. Only whole tables may be
+    missing then: the ones there were created by this schema."""
+    if not lacking or not all(item.startswith("table ") for item in lacking):
+        return False
+    if "table server_instance" in lacking:
+        return True
+    await cur.execute("SELECT COUNT(*) FROM server_instance")
+    row = await cur.fetchone()
+    return not (row and row[0])
+
+
 INIT_SQL = """
 INSERT IGNORE INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0);
 """
@@ -576,6 +591,12 @@ class Database:
                     raise RuntimeError("Timed out waiting for the schema migration lock")
                 try:
                     lacking = await _outdated_schema(cur)
+                    if await _creation_interrupted(cur, lacking):
+                        logger.warning(
+                            "The database's schema was left unfinished (%s): creating the rest",
+                            ", ".join(lacking),
+                        )
+                        lacking = []
                     if lacking:
                         raise RuntimeError(
                             "This database was created by an older Sezam server and lacks "

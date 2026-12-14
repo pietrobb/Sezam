@@ -24,6 +24,7 @@ import '../models/vault_models.dart';
 import 'auth_service.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
+import 'key_store.dart';
 import 'key_rotation.dart';
 import 'key_vouchers.dart';
 import 'sync_checkpoint.dart';
@@ -138,18 +139,20 @@ Set<String> notServedRows(
   Set<String> served,
 ) => {
   ...(syncCore('not_served', {
-    'held': [
-      for (final row in rows)
-        {
-          'id': row['id'],
-          'object_type': row['object_type'],
-          'queued': row['queued'] == 1,
-          'is_deleted': row['is_deleted'] == 1,
-          'confirmed': row['commit_seq'] != null,
-        },
-    ],
-    'served': served.toList(),
-  }) as List).cast<String>(),
+            'held': [
+              for (final row in rows)
+                {
+                  'id': row['id'],
+                  'object_type': row['object_type'],
+                  'queued': row['queued'] == 1,
+                  'is_deleted': row['is_deleted'] == 1,
+                  'confirmed': row['commit_seq'] != null,
+                },
+            ],
+            'served': served.toList(),
+          })
+          as List)
+      .cast<String>(),
 };
 
 /// Of the [held] rows, the copies [own] says this account signed that the
@@ -160,27 +163,30 @@ List<Map<String, Object?>> lostByServerRows(
   List<Map<String, dynamic>> held,
   List<Map<String, dynamic>> served,
   bool Function(Map<String, dynamic> row) own,
-) => (syncCore('lost_by_server', {
-  'held': [
-    for (final row in held)
-      {
-        'id': row['id'],
-        'version': row['version'],
-        'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
-        'own': own(row),
-        'hash': row['payload_hash'] ?? '',
-      },
-  ],
-  'served': [
-    for (final row in served)
-      if (isServerConfirmedRow(row))
-        {
-          'id': row['id'],
-          'version': row['version'],
-          'hash': row['payload_hash'] ?? '',
-        },
-  ],
-}) as List<Object?>).cast<Map<String, Object?>>();
+) =>
+    (syncCore('lost_by_server', {
+              'held': [
+                for (final row in held)
+                  {
+                    'id': row['id'],
+                    'version': row['version'],
+                    'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
+                    'own': own(row),
+                    'hash': row['payload_hash'] ?? '',
+                  },
+              ],
+              'served': [
+                for (final row in served)
+                  if (isServerConfirmedRow(row))
+                    {
+                      'id': row['id'],
+                      'version': row['version'],
+                      'hash': row['payload_hash'] ?? '',
+                    },
+              ],
+            })
+            as List<Object?>)
+        .cast<Map<String, Object?>>();
 
 /// May a pull [reply] be applied: the core decides (core/src/gate.rs), as on
 /// the desktop and the web (tests/vectors/rollback_gate.json). [gone]: the
@@ -195,16 +201,16 @@ Object? pullGate(
 }) {
   final head = reply['head_commit_seq'];
   return (syncCore('gate', {
-            'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
-            'reply': {
-              'gone': gone,
-              'head_commit_seq': head is int ? head : null,
-              'check_token': reply['check_token'],
-            },
-            'rollback_pending': rollbackPending,
-            'recheck': recheck,
-          })
-          as Map<String, Object?>)['gate'];
+        'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
+        'reply': {
+          'gone': gone,
+          'head_commit_seq': head is int ? head : null,
+          'check_token': reply['check_token'],
+        },
+        'rollback_pending': rollbackPending,
+        'recheck': recheck,
+      })
+      as Map<String, Object?>)['gate'];
 }
 
 /// Where deltas resume after an applied pull: the core's next_cursor (from
@@ -607,6 +613,43 @@ class SyncService {
   }
 
   static const keyVoucherMaxPages = 64;
+
+  /// Review 13 of 06c2adf (4): this account's signing keys, the current one
+  /// first, then each earlier one the rotation chain in the server's archive
+  /// vouches for (core/src/keyring.rs). Empty when the server cannot be
+  /// reached (an offline import still has the team log's keys); a server
+  /// whose current key is not this phone's is refused (TOFU), as on pull.
+  Future<List<Uint8List>> ownSigningKeyRing() async {
+    final userId = _vault.userId;
+    final signingPk = _vault.signingPublicKey;
+    if (!isConfigured ||
+        !isAuthenticated ||
+        userId == null ||
+        signingPk == null) {
+      return const [];
+    }
+    var unavailable = false;
+    try {
+      return await resolveAuthorSigningKeys(
+        ownerId: userId,
+        currentUserId: userId,
+        currentUserSigningPk: signingPk,
+        loadKnownKey: _db.getKnownKey,
+        fetchPublicKeys: (id) async {
+          try {
+            return await _fetchPublicKeys(id);
+          } catch (_) {
+            unavailable = true;
+            rethrow;
+          }
+        },
+        saveKnownKey: _db.upsertKnownKey,
+      );
+    } on SyncIntegrityException {
+      if (unavailable) return const [];
+      rethrow;
+    }
+  }
 
   Future<Map<String, dynamic>> _fetchPublicKeys(String userId) async {
     final response = await _http.get(
@@ -1240,6 +1283,23 @@ class SyncService {
     }
   }
 
+  /// D2 (R1, review C11): the key store holds rows and none of them under
+  /// [kek] (a password change made elsewhere left them under the previous
+  /// KEK; the move takes them along with the key rows).
+  Future<bool> keptKeysBehind(Uint8List kek) async {
+    final kekDekId = await _db.getSetting('kek_dek_id');
+    if (kekDekId == null) return false;
+    final kekIds = [
+      for (final row in await (await _db.database).query(
+        'key_store',
+        columns: ['kek_id'],
+        distinct: true,
+      ))
+        row['kek_id'],
+    ];
+    return kekIds.isNotEmpty && !kekIds.contains(keyStoreKekId(kekDekId, kek));
+  }
+
   /// Move the local vault from [oldKek] to [newKek]: DEK wraps in place and
   /// the sync checkpoint, in one transaction. Throws
   /// [LocalDekRekeyException] (nothing changed) when [oldKek] is not the
@@ -1253,6 +1313,9 @@ class SyncService {
     Map<String, String> settings = const {},
   }) => _exclusive(
     () => _vault.whileKekFixed(() async {
+      // R1 (review C11): before the KEK or the identity changes (an envelope
+      // to the identity it replaces opens nothing afterwards).
+      await _vault.keepAllOpenable();
       await _rekeyLocalVault(
         oldKek: oldKek,
         newKek: newKek,
@@ -1494,7 +1557,15 @@ class SyncService {
         moved = {...moved, VaultService.formerKeksSetting: jsonEncode(former)};
       }
     }
-    if (changed.isEmpty && encryptedCheckpoint == null && moved == settings) {
+    final keysKept = (await (await _db.database).query(
+      'key_store',
+      columns: ['slot'],
+      limit: 1,
+    )).isNotEmpty;
+    if (changed.isEmpty &&
+        encryptedCheckpoint == null &&
+        moved == settings &&
+        !keysKept) {
       return;
     }
     await _db.applyLocalRekey(
@@ -1502,6 +1573,10 @@ class SyncService {
       checkpointKey: checkpointKey,
       encryptedCheckpoint: encryptedCheckpoint,
       settings: moved,
+      // D2 (R1, review C11): the kept keys go under the new KEK in the same
+      // transaction; the old password opens none of them.
+      alsoInTransaction: (txn) =>
+          rewrapKeyStore(txn, crypto: _crypto, oldKek: oldKek, newKek: newKek),
     );
   }
 
@@ -1663,6 +1738,24 @@ class SyncService {
     }
   }
 
+  /// Stateful-phone run 48930588678 (f4b58dd): a copy this phone sent before
+  /// the account's identity rotation, taken over here before a full resync,
+  /// carries the earlier key's signature. Today's key alone left it out of
+  /// the export, and the pull of a reseeded server without it lost it. A
+  /// server refused as for [ownSigningKeyRing] leaves the log's keys.
+  Future<List<Uint8List>> _accountSigningKeys() async {
+    var ring = const <Uint8List>[];
+    try {
+      ring = await ownSigningKeyRing();
+    } on SyncIntegrityException {
+      // the trusted log's keys and today's still count
+    }
+    return _vault.accountSigningKeys(accountKeyRing: ring);
+  }
+
+  bool _signedByAccount(Map<String, dynamic> row, List<Uint8List> keys) =>
+      keys.any((pk) => _signedByMe(row, pk));
+
   Future<int> getDirtyObjectCount() async =>
       (await _db.getDirtyObjects()).length;
 
@@ -1783,13 +1876,13 @@ class SyncService {
     List<Map<String, dynamic>> held,
     Set<String> listed,
   ) async {
-    final signingPk = _vault.signingPublicKey;
-    if (held.isEmpty || signingPk == null) return const [];
+    if (held.isEmpty || _vault.signingPublicKey == null) return const [];
+    final accountKeys = await _accountSigningKeys();
     final served = await _db.getAllObjects();
     final lost = lostByServerRows(
       held,
       served,
-      (row) => _signedByMe(row, signingPk),
+      (row) => _signedByAccount(row, accountKeys),
     );
     final byId = {for (final row in held) row['id'] as String: row};
     return [
@@ -1836,18 +1929,22 @@ class SyncService {
     final dirty = await _db.getDirtyObjects();
     final dirtyCount = dirty.length;
     if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
+    // R1 (review C11): what the mirror opens is kept before the server's
+    // rows replace it.
+    await _vault.keepAllOpenable();
     // R11-P0-3: what this phone holds, before the server's state replaces
     // it, and every key it is sealed under (a key held only for it is gone
     // after the next sync). The file first holds the queue (a failed pull
     // loses nothing), then also what the restored server lost.
     // R12-N7 (review 12 of d70aba5): those copies were only in memory from
     // the pull to the second write; the file holds them from before the pull.
-    final signingPk = _vault.signingPublicKey;
+    final accountKeys = _vault.signingPublicKey == null
+        ? const <Uint8List>[]
+        : await _accountSigningKeys();
     final held = [
       for (final row in await _db.getAllObjects())
         if (const {'node', 'entry', 'dek'}.contains(row['object_type']) &&
-            signingPk != null &&
-            _signedByMe(row, signingPk))
+            _signedByAccount(row, accountKeys))
           row,
     ];
     final keys = _vault.isUnlocked
@@ -2753,6 +2850,9 @@ class SyncService {
     // INV-7: the copy fetched again ends the refusal; the team keys open now.
     if (_vault.teamLogRefusal != null && _vault.isUnlocked)
       await _vault.reloadData();
+    // R1 (review C11): every key this pull's rows open is kept now; a later
+    // pull or full resync may take the row that opens it.
+    await _vault.keepAllOpenable();
     // After the commit: a revived copy lost to a crash here is judged again.
     if (noWriteAccess.isEmpty) {
       await _db.deleteSetting(teamLogNoWriteAccessSetting);
@@ -3294,6 +3394,12 @@ class SyncService {
         o['id'] as String,
     ];
     final checkpoint = await _loadSyncCheckpoint();
+    // R1 (review C11): what the mirror opens now is kept before the pin goes.
+    // The log is refused here (only a lost one is forgotten), so that is only
+    // keys it does not name; its team keys were kept by the pulls while it
+    // was trusted, and nothing kept is dropped (D4: bound to the log, they
+    // open nothing without it).
+    await _vault.keepAllOpenable();
     // Left first: a crash below never takes it back from the account bundle.
     await forgetConfirmedTeamGenesis(userId, pins);
     await _db.leaveTeamLog(
@@ -3821,16 +3927,21 @@ class UsernameTakenException extends SyncException {
 /// Review 8595ec1 #1: the server refuses the login of an account the team
 /// log names as a current member with this phone's keys. A server restored
 /// from a backup older than the account: AuthService.rejoinServer brings it
-/// back under its id.
+/// back under its id. Plan WP0b (R13 deep tldk1, the desktop's
+/// AccountLostOnServer): a member an admin removed while this phone held an
+/// older copy of the log meets the same refusal, so the removal comes first.
 class AccountLostOnServerException extends SyncException {
   const AccountLostOnServerException()
     : super(
         operation: 'verify',
         statusCode: 401,
         message:
-            'The server does not know this account although the team log '
-            "names it with this phone's keys. If the server was restored from "
-            'a backup older than the account, rejoin it with your password.',
+            "The server refuses this account's sign-in although this phone's "
+            'copy of the team log names it as a member with its keys. If you '
+            'were removed from the team, nothing syncs any more: export your '
+            'own items. Only if the server was restored from a backup older '
+            'than the account (your admin knows), rejoin it with your '
+            "password; the server's team log refuses an account it removed.",
       );
 }
 

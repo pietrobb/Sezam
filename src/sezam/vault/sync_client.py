@@ -136,6 +136,7 @@ class SyncClient(
         self._rotation_authorizer: Optional[bytes] = None
         self._signs_in_rotated = False
         self._pulled_dek_ids: list[str] = []
+        self._pulled_moves: list[str] = []  # folders a pull moved (sync_apply)
         self._pulled_archive_successors: set[str] = set()
         self._new_unbound_dek_ids: set[str] = set()
 
@@ -662,6 +663,18 @@ class SyncClient(
                 # its retired keypair over left the device out of the team. The rotation goes
                 # out again from the server's keys (R16-N12: the log's keys sign member.keys).
                 held_kdf, proof = vault.held_kdf(), None  # SM23b: the lost rotation's own KEK
+                pending_rekey = pending_states.rekey_batch(self._db)
+                if pending_rekey and not pending_rekey.get("identity_rotation"):
+                    # R13 known-open tl-b/tl-c (finding 1114): a member re-key
+                    # built after the rotation, which the server lost with
+                    # it. It refused the rotation's re-send ('push first'),
+                    # the push needed the rotation, and 'abandon-rekey' asked
+                    # the server, which knew only the old keys: the device
+                    # was locked. Dropped here, the member is queued for a
+                    # fresh re-key after the rotation lands.
+                    from .rekey_abandon import abandon_pending_rekey
+
+                    abandon_pending_rekey(self, server_lost_it=True)
                 try:
                     vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch)
                     proof = vault.change_password(
@@ -1218,35 +1231,6 @@ class SyncClient(
             self._signing_key_rings[user_id] = ring
             return ring[0]
         return None
-
-    def _log_member_key_ring(self, user_id: str) -> tuple[bytes, ...]:
-        """The signing keys the trusted team log named for member ``user_id``,
-        the current one first; empty without a trusted log naming it.
-
-        Manual stateful-deep 46855934415 on 7ec9040 (R19): after a reseed the
-        emptied server has no account for a member until its own 'sezam
-        server rejoin'. Another member's rejoin pulled the audit record of a
-        re-key that member made while it was the admin; with no key pinned and
-        none served the record was 'Invalid audit signature' and the rejoin,
-        and every sync after it, failed. The log is where the server's keys are
-        checked against anyway (_pin_log_member_keys); its key records link
-        each key to the one before it, as the archived keys' certificates do."""
-        try:
-            state = self.team_state()
-            trusted = state is not None and self.team_log_trusted(state)
-        except (TeamLogMismatch, teamlog.TeamLogError):
-            return ()
-        member = state.members.get(user_id) if trusted else None
-        if member is None:
-            return ()
-        named = [member.signing_pk]
-        for row in self._db.fetchall("SELECT body FROM team_log ORDER BY seq DESC"):
-            body = teamlog.parse_body(row["body"])
-            data = body.get("data") or {}
-            if (body.get("type") in ("member.add", "member.keys") and data.get("user_id") == user_id
-                    and isinstance(data.get("signing_pk"), str) and data["signing_pk"] not in named):
-                named.append(data["signing_pk"])
-        return tuple(bytes.fromhex(pk) for pk in named)
 
     # ── HTTP helpers ──
 

@@ -208,6 +208,16 @@ def test_desktop_cached_team_key_requires_live_authority(team, server, case):  #
             receiver._store_team_log(records, teamlog.replay(records, old))
         else:
             receiver.pull()
+    if case in ("withdrawn", "level", "box"):
+        # R1 (plan WP2, D3): the envelope opens nothing any more and the cached
+        # copy is gone, but the log still lets Bob hold the key his device
+        # opened and kept: it reads from key_store, never through the envelope.
+        assert bob.get_field_value(item, "password") == "actual-secret"
+        assert not any(cached)
+        assert bob.dek_mgr.opened_by(key) is None and key not in bob.dek_mgr._dek_cache
+        with pytest.raises(CryptoError):
+            bob.dek_mgr._open_team_envelope(key, receiver.team_state())
+        return
     with pytest.raises(CryptoError):
         bob.get_field_value(item, "password")
     assert not any(cached)

@@ -27,7 +27,7 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
-from . import oplock, outbox, pending_states
+from . import key_store, oplock, outbox, pending_states
 from .sealed import open_sealed
 from .sync_common import queued_for_removal, reseal_key_row, vouched_access_level
 
@@ -173,8 +173,12 @@ def _grant_again(client: "SyncClient", grant, dek_id: Optional[str]) -> None:
 
 
 @oplock.held
-def abandon_pending_rekey(client: "SyncClient") -> dict:
+def abandon_pending_rekey(client: "SyncClient", server_lost_it: bool = False) -> dict:
     """Undo this device's pending member re-key (see the module docstring).
+
+    ``server_lost_it``: the server went back to before this account's identity
+    rotation, which the batch was built after, so it cannot hold the batch
+    (sync_client.adopt_rotated_key_material); it is not asked.
 
     Returns ``{"member": user_id, "conflicts": n, "requeued": bool}``.
     """
@@ -189,7 +193,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
     # while the server and the other admin kept the new one, which this
     # device deleted. The re-key is done; it is closed as sent (the member
     # stays removed) instead. Only the server can say whether it landed.
-    if client.close_rekey_if_landed():
+    if not server_lost_it and client.close_rekey_if_landed():
         held = pending.get("held_edits") or {}
         return {"member": pending.get("revoked_user_id"), "conflicts": len(held), "requeued": False}
     dek_map: dict[str, str] = dict(pending.get("dek_map") or {})
@@ -295,6 +299,7 @@ def abandon_pending_rekey(client: "SyncClient") -> dict:
     conflicts = 0
     db.begin()
     try:
+        key_store.keep_all_openable(db, dek_mgr)  # R1: the batch's keys stay kept
         marks = ",".join("?" * len(old_of))
         # Review d615826: a grant made while the batch waited sealed one of
         # its new keys and was deleted with them, without a word. Taken here,

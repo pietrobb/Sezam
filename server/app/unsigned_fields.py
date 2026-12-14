@@ -44,6 +44,9 @@ class Field:
 _VOUCHER_NEXT = ("paging (R17-N10): a lie ends the lists early (what a left-out list names is not "
                  "vouched for) or repeats a page; at most MAX_PAGES pages")
 _OBJECT_SIG = ("vault.sync_client:SyncClient._verify_object_signature",)
+_CONFLICT_COPY = ("the copy a refused write is rebased on; the next pull brings that copy checked, and where no "
+                  "pull does (R13 x2: the copy is behind the cursor) the pull after asks the list from 0, once per "
+                  "copy named (vault/sync_reask.py): a lie costs one such list, as a made-up 410 does")
 _TOFU = ("vault.sync_client:SyncClient._get_signing_pk",)
 _KDF = ("vault.crud:server_account_kdf",)
 _LOG = ("teamlog:_passed", "teamlog:replay")
@@ -166,13 +169,21 @@ FIELDS: dict[str, Field] = {
     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
     "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased on this device's own or the collected version, or stops; the server could drop the write anyway (withholding)"),
     "PushResponse.token": Field(HINT, _TOKEN),
-    "PushResponse.commit_token": Field(HINT, "rollback anchor: a made-up one only makes a later pull see a rollback and ask for a full resync", (), ("server_lies_into_full_resync:check_token",)),
+    "PushResponse.commit_token": Field(
+        HINT, "rollback anchor of the push, with the highest PushObjectResult.commit_seq. A wrong one makes the "
+        "next pull ask about the anchor from before the push: with that commit held and every object sent since "
+        "served as signed, the answer was wrong and the pull goes on (R13 d12-tl1, _settle_push_anchor); else, "
+        "and for a push with team log records or a key change, it reads as a rollback and asks for a full resync",
+        (), ("server_lies_into_full_resync:check_token",)),
     "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
-    "PushObjectResult.commit_seq": Field(HINT, "the held copy's seq; against_held lets it pick only between copies of one version (core/src/pull.rs), and a full resync between a conflict and a push of the newer copy"),
+    "PushObjectResult.commit_seq": Field(
+        HINT, "the held copy's seq; against_held lets it pick only between copies of one version "
+        "(core/src/pull.rs), and a full resync between a conflict and a push of the newer copy. The highest one "
+        "is the seq of the push's rollback anchor: a wrong one is settled as a wrong PushResponse.commit_token is"),
     "PushObjectResult.error": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
     "PushObjectResult.code": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
-    "PushObjectResult.server_version": Field(HINT, "the copy a refused write is rebased on; the next pull brings that copy checked"),
-    "PushObjectResult.server_payload_hash": Field(HINT, "the copy a refused write is rebased on; the next pull brings that copy checked"),
+    "PushObjectResult.server_version": Field(HINT, _CONFLICT_COPY),
+    "PushObjectResult.server_payload_hash": Field(HINT, _CONFLICT_COPY),
     # R16-Z SM22: a refused crossed folder move goes back to this copy's parent,
     # taken only when it is the base copy of the move and its signature holds.
     "PushObjectResult.stored_object": _signed(*_OBJECT_SIG, "vault.move_back:signed_server_parent"),
@@ -181,7 +192,7 @@ FIELDS: dict[str, Field] = {
         "one left out of a list from 0 is never deleted (R12-N1: kept and named)",
         (), ("server_withholds", "server_lies:replay", "server_lies:dek_order",
              "zeroed_list_after_a_410_leaves_out_held_objects")),
-    "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused", (), ("server_withholds",)),
+    "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused, except in the list from 0 a pull asks by itself after a delta that brought nothing (R13 x2, vault/sync_reask.py: the device's unsent work is what moved its state; each copy is judged by its signature and the log, and a lower seq still refuses the list)", (), ("server_withholds",)),
     "PullResponse.key_epoch": Field(
         HINT, "a higher epoch makes the client ask for the account password; its keys stay",
         (), ("server_lies:epoch_up", "server_lies:epoch_down")),
@@ -748,6 +759,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **{key: Field(UNREAD, "the brake reads only the stored policy's epoch") for key in (
             "AIPolicy.signature", "AIPolicy.user_id")},
         **_not_called("/api/ai-anchor", "AIAnchor.epoch"),
+        "AIAnchor.mac": Field(UNREAD, "the name is the phone's own sealed key copy's mac (key_store.dart); "
+                              "the phone never calls /api/ai-anchor"),
         # ── Org recovery ──
         **{key: Field(
             HINT, "only refuses a password change of the account that set org recovery up (publishTeamAnchor); "

@@ -104,6 +104,6 @@ def test_the_page_s_state_hash_covers_the_type_and_the_target():
     result = _run(["liveSyncObjects", "checkPulledStateAgainstCheckpoint", "computeWebStateHash"], SCRIPT)
     assert result == {
         "same": "ok", "retargeted": "STATE MISMATCH at seq 5", "retyped": "STATE MISMATCH at seq 5",
-        "older": "This browser's sync checkpoint is from an older Sezam. Clear the site data and sign in again.",
+        "older": "OLDER CHECKPOINT",
     }
     assert "state_v: 3," in APP

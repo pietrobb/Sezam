@@ -35,6 +35,7 @@ pub mod formats;
 pub mod gate;
 pub mod json;
 pub mod kdf;
+pub mod key_store;
 pub mod keyring;
 pub mod messages;
 pub mod order;

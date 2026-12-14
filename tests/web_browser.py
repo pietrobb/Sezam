@@ -121,11 +121,16 @@ const confirms = [];
 // What the user types into the password dialog; null cancels it, and
 // LOCK_IN_DIALOG locks the vault while the dialog is open (review 12).
 let passwordAnswer = null;
+// What the user types when the sign-in asks for the previous password (the
+// keys kept under it, review C10); null answers it as passwordAnswer.
+let oldPasswordAnswer = null;
 const LOCK_IN_DIALOG = Symbol('lock in dialog');
 function answerPasswordDialog() {
-  if (passwordAnswer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
-  if (passwordAnswer === null) { elements['password-confirm-cancel'].onclick(); return; }
-  elements['password-confirm-input'].value = passwordAnswer;
+  const asksOld = elements['password-confirm-message']?.textContent === 'key_store.old_password';
+  const answer = asksOld && oldPasswordAnswer !== null ? oldPasswordAnswer : passwordAnswer;
+  if (answer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
+  if (answer === null) { elements['password-confirm-cancel'].onclick(); return; }
+  elements['password-confirm-input'].value = answer;
   elements['password-confirm-form'].onsubmit({ preventDefault() {} });
 }
 const context = {
@@ -175,7 +180,7 @@ const context = {
       if (failure.mode === 'before') throw new Error('network down (injected)');
       // 'status': the server answers failure.status without handling it.
       if (failure.mode === 'status') {
-        return new Response(JSON.stringify({ detail: failure.detail || 'injected' }),
+        return new Response(JSON.stringify({ detail: failure.detail || 'injected', ...(failure.code ? { code: failure.code } : {}) }),
           { status: failure.status, headers: { 'Content-Type': 'application/json' } });
       }
       // 'patch': the server's reply with failure.patch over it (an unsigned field lies).
@@ -194,6 +199,16 @@ const context = {
       throw new Error(`fetch ${url} failed: ${err.cause ? err.cause.message || err.cause.code : err.message}`);
     }
     call.status = resp.status;
+    if (call.method === 'POST' && call.path === '/api/sync' && !resp.ok) {
+      // What the server refused and why (the codes of server/app/errors.py):
+      // the state machine tells a refusal it knows from one it does not.
+      try {
+        const body = await resp.clone().json();
+        call.code = typeof body.code === 'string' ? body.code : null;
+        const conflicts = body.detail && Array.isArray(body.detail.conflicts) ? body.detail.conflicts : [];
+        call.refused = conflicts.map(c => ({ id: c.id, error: c.error ?? null, code: c.code ?? null }));
+      } catch (_) { /* not JSON */ }
+    }
     calls.push(call);
     return resp;
   },

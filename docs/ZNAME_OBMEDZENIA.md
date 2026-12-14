@@ -52,9 +52,23 @@ používateľ nespraví tento postup:
    (desktop: šifrovaná kópia trezoru vedľa trezoru, `--export-dirty PATH`
    vyberie miesto, `sezam restore PATH` ju otvorí; web: stiahnutý JSON; mobil:
    záloha v aplikácii). Web aj mobil ju vedia ručne vrátiť v Nastaveniach
-   (Import neodoslaných zmien).
+   (Import neodoslaných zmien). Desktopová kópia drží celý trezor zariadenia,
+   aj to, čo odoslalo a server stratil. `sezam restore PATH` je cesta von na
+   jeden krok (R13 d13-sae1): keď odpoveď full resyncu ukáže, že server išiel
+   späť (rovnaká brána ako pri pulle, aj keď pred full resyncom nebežal pull),
+   kópia nesie príznak rollbacku; obnovená sa synchronizuje od nuly a najprv
+   znova zaradí, čo zariadenie odoslalo a server stratil. Kópia uložená proti
+   serveru, ktorý späť nešiel, príznak nemá: čo iné zariadenie medzitým zmazalo
+   a GC servera zozbieral, sa po jej obnove znova neodošle
+   (`tests/test_r13_saved_copy_restores_in_one_step.py`).
 4. Admin znova zdieľa priečinky, ktorých zdieľanie server stratil
-   (`sezam grant-access`), keď sa členovia znova pripojili. Zmeny kľúčov (heslo,
+   (`sezam grant-access`), keď sa členovia znova pripojili. Full resync adminovho
+   desktopu (`sezam pull --full-resync`, aj ten v `sezam server rejoin`) ich
+   vypíše: každý grant tohto účtu, ktorý zariadenie držalo a ktorého člen
+   (stále v tíme, nie vo fronte na odobratie) teraz nemá obálku aktuálneho kľúča
+   priečinka, s hotovým príkazom `sezam grant-access USER_ID FOLDER_ID [--write]`
+   (review 13, odporúčanie 6). Grant, ktorý držalo len iné zariadenie účtu,
+   vypíše full resync toho zariadenia. Zmeny kľúčov (heslo,
    rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
 
 Scenáre: `server_restored_from_backup`, `own_write_only_the_client_had`
@@ -94,16 +108,1340 @@ zazelená, test zčervená a program sa presunie do
 
 | Program | Kde | Čo sa stane |
 |---|---|---|
-| `SecondAdminMachine-r12-seed120504-x1` | seed 120504 (bisect: d70aba5 aj každý R12 commit) | B reseeduje prázdny server, narazí na konflikty a push zlyhá. A potom nevie dešifrovať položku: „DEK not found“, chýba DEK nástupcu. |
-| `SecondAdminMachine-r12-seed120504-x2` | seed 120504 (bisect ako x1) | Sync sa neustáli v 6 kolách. B drží 1 neodoslanú zmenu a 1 zadržanú, lebo nesie kľúč, ktorý team log vyradil (`held_for_retired_key`). A je čistý. |
-| `SecondAdminMachine-r12-run48687804982-sa` | ručný beh 48687804982, stateful-deep | m6 má obálku aktuálneho kľúča priečinka, ku ktorému mu log nedáva prístup. |
-| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Sync m6 skončí „Atomic re-key batch conflict“ (re-key ostane čakať, `sezam abandon-rekey`). |
+| `TeamLogMachine-r12-run48687804982-tl` | ručný beh 48687804982, stateful-deep | Opravené. Konflikt re-key opravený v R13 (nižšie). Neskoršie zlyhanie (webová stránka admina ukázala ako nečitateľné priečinky pod priečinkom zmazaným inde; ich kópie na serveri boli zmazané a zapečatené kľúčom, ktorý log po handover re-key vyradil) opravil plán WP3: neodoslané zmazanie sa pred odoslaním zapečatí znova aktuálnym kľúčom priečinka. Program je v `tests/property_programs.json`; `tests/known_open_programs.json` je prázdny. |
+
+Opravené v R13: `x1` (seed 120504, reseed → „DEK not found“). Príčiny boli
+dve: (a) obálku na kľúč priečinka, ktorý vyrobil iný účet a ktorý reseed
+neposiela, prázdny server odmietol („envelope references unknown DEK“) a
+konflikt zastavil reseed pred záverečným pullom a handover re-key; teraz
+obálka ostane vo fronte. (b) Kópiu, ktorú záverečný pull rejoinu zadržal,
+neskorší pull nechal ako equivocation a člen ju znova zapečatil na nový
+kľúč; teraz vyhrá kópia servera ako pri rejoine. Replay:
+`tests/property_programs.json` `SecondAdminMachine-r13-x1-reseed`. Zvyšné
+tri programy rovnaká oprava nezazelenala.
+
+Opravené v R13: `x2` (seed 120504, „sync did not settle in 6 rounds“; B držalo
+1 neodoslanú zmenu a 1 zadržanú pre kľúč, ktorý team log vyradil). Zariadenie
+B zaostávalo za kópiou položky po re-key (verzia 3 na serveri). Server mu tú
+verziu raz podal podpísanú znova vyradeným kľúčom účtu, pod iným priečinkom a
+s novým commit číslom; B ju zadržalo (`held_for_retired_key`) a jeho kurzor sa
+posunul na to číslo. Server potom znova držal pravú kópiu pod pôvodným číslom,
+teda za kurzorom B: žiadny pull ju už nepriniesol. Zadržaná kópia už nebola
+kópiou servera a nikto ju nepotvrdí; vlastná zmena B na tej položke (pečať na
+nový kľúč priečinka, postavená na verzii 2) bola pri každom pushi konflikt
+verzií a stav menoval len „`sezam push` ich odošle“. Konať mohol iba
+používateľ B (`sezam pull --drop-held`, plný resync) a ustálenie mu slovo
+nedalo. V tom behu sa nič nestratilo (zmena B bola nová pečať toho istého
+obsahu), ale každá ďalšia úprava tej položky na B by ostala neodoslaná navždy
+a úprava z A by sa na B neukázala.
+
+Pull si teraz sám vypýta zoznam servera od 0 (ako po 410, R11-P0-4; fronta
+ostáva, čo zoznam vynechá, ostáva a je pomenované), keď delta (a) neprinesie
+objekt, ktorého kópiu zariadenie zadržalo pre vyradený kľúč, raz na kópiu,
+alebo (b) nevysvetlí konflikt verzií z pushu, raz na kópiu, ktorú konflikt
+menuje (`src/sezam/vault/sync_reask.py`). Pravá kópia nahradí zadržanú a so
+zmenou zariadenia sa stretne ako bežný konflikt. Ak zoznam od 0 končí pod
+kontrolným bodom zariadenia (server vzal späť commit zadržanej kópie a odvtedy
+nič nepribudlo), pull ho odmietne ako doteraz (ROLLBACK WARNING) a hláška
+teraz menuje plný resync. Zoznam vypýtaný po delte, ktorá nič nepriniesla,
+končí u poctivého servera na commite kontrolného bodu; s hashom stavu z
+kontrolného bodu sa neporovnáva, lebo ten odvtedy posunula neodoslaná práca
+zariadenia a to, čo každý pull upratuje lokálne, nie server. (Prvá verzia
+opravy ho porovnávala: poctivý server vyzeral pri každom pulle ako server,
+ktorý sa vrátil, zmena hesla bola odmietnutá a hláška posielala používateľa
+na plný resync.) Každá kópia v zozname sa posudzuje podpisom a team logom ako
+pri každom pulle; delta, ktorá prinesie objekty a neposunie kurzor, je
+odmietnutá ako doteraz. Test:
+`tests/test_r13_x2_push_conflict_no_pull_explains.py`, program
+`SecondAdminMachine-r13-x2-held-copy-behind-the-cursor` v
+`tests/property_programs.json`.
+
+Čo z x2 ostáva: telefón má rovnaký kurzor aj rovnaké zadržanie a túto opravu
+nemá (`mobile/` sa v tomto kole nedal zostaviť); web začína každú reláciu
+zoznamom od 0. Server, ktorý kópiu vynechá aj zo zoznamu od 0 alebo ďalej
+podáva kópiu podpísanú vyradeným kľúčom, zariadenie nepresvedčí: zmena ostane
+vo fronte, zadržanie s cestou von `--drop-held` platí ako doteraz a zoznam od 0
+sa pre tú istú kópiu druhý raz nepýta. Zoznam od 0, ktorý končí pod kontrolným
+bodom, lebo posledný commit, ktorý zariadenie videlo, bol tombstone a server ho
+medzitým zozbieral (GC po `tombstone_gc_days`, bez jediného commitu odvtedy),
+desktop nerozozná od servera, ktorý sa vrátil: jeho kontrolný bod nenesie hash
+živých objektov, ktorým to jadro (`check_state`, `gc_explains`) vie vysvetliť.
+Stane sa to len vtedy, keď posledný commit je zmazanie od člena (zmazanie od
+admina nasleduje audit záznam, ktorý sa nezbiera) a do GC nikto nič neodoslal.
+
+Opravené v R13: `sa` (ručný beh 48687804982, „m6 has an envelope of a folder's
+current key the log gives them no access to“). Program je v
+`tests/property_programs.json` ako
+`SecondAdminMachine-r13-r12sa-remade-grant-waits-in-the-queue`. Sonda ukázala
+dve veci:
+
+- Medzera orákula, nie únik kľúča. A zdieľalo priečinok s m6 (obálka aj
+  `access.set` v jednej požiadavke). Server stratil tímový log, B (druhé
+  zariadenie admina, ktoré grant nestiahlo) vrátilo svoju kratšiu kópiu
+  a zapísalo na ňu odobratie m7. Pull na A nasledoval log servera
+  (`team_log_fork.follow_fork`): záznam grantu z kópie A odišiel a `access.set`
+  čaká vo fronte A na najbližší push, ktorý ho urobí znova. Orákulum
+  dovoľovalo grantu čakať v kópii logu zariadenia, nie v jeho fronte. Teraz to
+  dovolí len pre grant, ktorého záznam server stratil, vo fronte zariadenia
+  admina, ktorý obálku podpísal; po ustálení nič (útočný test
+  `tests/test_r13_remade_grant_waits_in_the_queue.py`, mutant FQ1).
+- Chyba produktu (trieda x1, opravená). Zariadenie, ktoré obálku stiahlo
+  v okne, keď log servera grant nemal (desktop člena, druhé zariadenie
+  admina), ju správne odmietlo, ale zabudlo. Delta pull ju už neposlal, takže
+  keď A grant urobilo znova, desktop člena priečinok nikdy neotvoril a nič mu
+  to nepovedalo; stavový test to nevidel, lebo čítal obálky zo servera, nie
+  z desktopu člena. Desktop teraz odmietnutú obálku na aktuálnom kľúči
+  priečinka podrží tak, ako ju server poslal, a posúdi ju znova, keď ju log
+  prijme (`LOG_REFUSED_ENVELOPES_META`, pravidlo je to isté `envelope_valid`);
+  tombstone obálky alebo nový kľúč priečinka čakanie ukončí. Stavový test
+  po ustálení kontroluje, že desktop člena drží obálku každého kľúča, ktorý mu
+  log priznáva (`tests/test_r13_refused_envelope_waits_for_the_log.py`,
+  mutant EH1).
+
+- Chyba produktu vedľa toho (dôvernosť, opravená; našla ju sonda recenzie).
+  Keď admin v tom istom okne člena odobral na B a A sa už nesynchronizovalo,
+  odobratie nemalo čo prekľúčovať: log členovi prístup nepriznával a B jeho
+  obálku nedržalo („re-keyed 0“). Server nechal obálku živú na aktuálnom
+  kľúči priečinka a odobratý člen s kľúčom číta všetko, čo sa pod ním zapíše.
+  B teraz vlastnú podržanú obálku (podpísanú účtom tohto zariadenia), ktorej
+  člena log odobral, pri pulle posúdi znova a odovzdá ju prekľúčovaniu po
+  odobratí (`_apply_envelope`, R16-N8: zadržané stiahnutie,
+  `queue_revoked_holders`), ktoré obálku stiahne. Odobratie urobené na B si
+  ten pull spraví samo a prekľúčuje hneď („re-keyed 1“). Ak člena odobral iný
+  účet počas odovzdanej roly admina (jeho handover re-key kľúč priečinka
+  vymenil), B obálku starého kľúča stiahne tiež
+  (`tests/test_r13_refused_grant_of_a_removed_member.py`, mutanty EH2, EH3,
+  EH4).
+
+Zostáva otvorené (obmedzenie, nie chyba testu):
+
+- Člen, ktorý ostáva aktívny. Od vrátenia kratšieho logu po push zariadenia,
+  ktoré grant urobilo, drží server živú obálku aktuálneho kľúča priečinka,
+  ku ktorému log členovi prístup nedáva. Žiadne zariadenie ju v tom okne
+  nestiahne ani priečinok neprekľúčuje. Poctivé klienty ju odmietnu (desktop
+  ju podrží a nepoužije); člen, ktorý kľúč stiahol, kým grant platil, si ho
+  ponechá, a upravený klient si ho z obálky servera vyberie aj v okne. Ak sa
+  zariadenie, ktoré grant urobilo, už nikdy nesynchronizuje, okno sa samo
+  nezavrie. Dôvod, prečo to iné zariadenie admina nerieši samo: z obálky
+  nevie, či grant ešte príde znova (vtedy by prekľúčovanie alebo stiahnutie
+  vzalo členovi priečinok, ktorý mu admin dal), a grant sám znova urobiť
+  nesmie, lebo úroveň prístupu v obálke nie je podpísaná a o prístupe
+  rozhoduje len log (INV-1, INV-3). Cesty von pre admina na inom zariadení:
+  zdieľať priečinok znova (grant sa zapíše do logu), alebo člena odobrať
+  (odobratie teraz priečinok prekľúčuje a obálku stiahne). `sezam status` na
+  takú obálku neupozorní; produkt nemá príkaz na zrušenie zdieľania jedného
+  priečinka bez odobratia člena.
+- Pri odobratom členovi trvá to isté okno od odobratia po najbližší pull
+  a push ktoréhokoľvek zariadenia účtu, ktorý obálku podpísal (pri odobratí
+  na takom zariadení sa zavrie hneď). Ak sa už nesynchronizuje žiadne
+  zariadenie toho účtu, obálku nestiahne nikto. Keď rolu admina prevzal iný
+  účet, jeho handover re-key vymení kľúče priečinkov, ktoré bývalý admin
+  vytvoril, takže obálka potom patrí vyradenému kľúču (overené sondou
+  s druhým adminom), ale na serveri ostane živá.
+- Telefón odmietnutú obálku z pullu podľa kódu tiež zahodí
+  (`teamLogRefusedPulls` v `mobile/lib/services/team_log_client.dart`; zistené
+  čítaním, bez Flutteru v tomto kole neoverené behom ani neupravené). Člen
+  s telefónom by ju dostal až plným resyncom. Web posudzuje uložené obálky pri
+  každom použití a chybu nemá.
+
+Nájdené pri tej istej sonde, keď kontrola žiadala, aby desktop člena kľúč aj
+otvoril (na `959a2a1` to orákulum nevidí: obálky zo servera otvára každým
+kľúčom, ktorý účet admina kedy mal): admin zdieľa priečinok zo zariadenia,
+ktoré ešte neprevzalo rotáciu identity účtu urobenú inde („Local key epoch is
+stale“, obálka ostane vo fronte). Po prevzatí kľúčov účtu ju zariadenie pošle
+zapečatenú vyradeným kľúčom identity. Server ju prijme (log prístup dáva),
+desktop člena ju drží, ale neotvorí („No authorized team envelope opens this
+key“). Je to chyba prípadu d9-sa93 (obálka pod vyradenou identitou), ktorý sa
+opravuje v tom istom kole zvlášť; s jeho zmenou sa oba programy (`sadk1`,
+SecondAdminMachine; `tldk2`, TeamLogMachine) ustália a desktop člena kľúč
+otvorí. Kontrola `_check_member_desktops` preto zatiaľ žiada len to, čo desktop
+drží; po oprave d9-sa93 môže žiadať aj otvorenie.
+
+Opravené v R13: `tl` „Atomic re-key batch conflict“ (bez `sezam
+abandon-rekey`). Handover re-key zaradil do fronty priečinok, ktorému sa
+zmenil vlastný kľúč, ale meno ostalo zapečatené kľúčom rodiča (rodič zmazaný
+inde), vo verzii, ktorú má server. Pred pushom dostal kľúč rodiča v logu
+nástupcu a meno sa zapečatilo znova v tej istej verzii; server dávku
+odmietal pri každom pushi. Nová pečať teraz ide nad verziu servera
+(`sync_rekey._reseal_under_successors`). Test:
+`tests/test_r13_tl_reseal_new_version.py`.
+
+Opravené v R13 (ďalšie body review 13 na `06c2adf`):
+
+- Web po reseede odmietal zápisy do priečinka („folder waits for a re-key“).
+  Server stratil re-key odobratého člena a desktop admina po full resync
+  alebo `abandon-rekey` nemal ani obálky člena, ani frontu odobratí, z ktorých
+  re-key zaraďoval. Push admina teraz zaradí každého odobratého člena, pri
+  ktorom log nechá priečinok čakať na re-key a zariadenie má jeho aktuálny
+  kľúč (`tests/test_r13_web_after_reseed_stale_folder.py`).
+- Import neodoslaných zmien po rotácii identity overuje podpis aj staršími
+  kľúčmi účtu z tímového logu (web, telefón; desktop podpisuje až pri pushi
+  a jeho neodoslaná kópia je súbor trezora, podpis neoveruje).
+- Export člena zahrnie zdieľané priečinky, inak odmietne; obnova servera
+  vypíše stratené granty; limit hĺbky platí pre celý presúvaný podstrom.
+- Odmietnutá schéma: GUI ju odlíši od zlého hesla, telefón má vlastnú
+  obrazovku, web neradí mazať dáta stránky; server aj trezor rozpracovaný
+  pádom pri vytváraní schémy sa dokončí. Upgrade postup je v
+  `docs/EMERGENCY_KIT.md`; staršia záloha a trezor sa načítajú.
+- Stavový test (bod 8): kontrola dešifrovania vynechá zariadenie za zmenou
+  hesla účtu, kým ju neprevezme; kontrola zadržaných archívov vynechá
+  priečinky zmazané na serveri. Replay recenzenta:
+  `tests/property_programs.json` `*-r13-review-zz11-*`.
 
 Ručný beh 48687804982 na `5daefb7`: stateful-deep 2 zlyhania (riadky sa
 a tl), 321 prešlo; stateful-phone zelený; mutants 120 zo 121. SA73 prežil:
 od R12-TL2 (`1f368f8`) rejoin člena m7 prevezme stav servera a m7 už nedrží
 obálky m6, cez ktoré ho test zabíjal. Druhý test v
 `tests/test_r12_former_admin_queues_no_revocation.py` ich vráti a SA73 zabije.
+
+## Známe otvorené po R13 (review 14)
+
+Ručný beh 48905873841 na `cac9fbf` (záverečné overenie R13, rovnaký
+produktový kód ako koniec vetvy): stateful-deep našiel 4 protipríklady.
+Každý zlyhá rovnako už na `06c2adf` (review 13), R13 ich teda nespôsobilo.
+Všetky štyri sú opravené (sa2, tl-a, tl-b, tl-c, nižšie).
+
+Štvrtý, sa2, je opravený (capability run 1106): m6 po dvoch reseedoch stratil
+zdieľaný priečinok. Príčina nie je x1 (obálka na cudzom kľúči čakajúca vo
+fronte), ale krok 4 obnovy: reseedovalo zariadenie B, ktorého log nemal
+granty zariadenia A pre m6. Handover re-key dal nové kľúče priečinkov len
+členom, ktorých menoval log na B, a plný resync na A prevzal stav servera.
+Zoznam grantov na znovuzdieľanie (`lost_grants`, odporúčanie 6) vynechal
+podpriečinok s vlastným kľúčom pod uvedeným priečinkom, hoci `sezam
+grant-access` na priečinku nad ním zapečatí len jeho vlastný kľúč. Teraz je
+taký podpriečinok v zozname a stavový test vykoná krok 4 podľa zoznamu, ktorý
+plný resync vypíše (`tests/test_r13_lost_grants_listed.py`, program
+`SecondAdminMachine-r13-sa2-reseed-subfolder-key` v
+`tests/property_programs.json`).
+
+tl-a je opravený (capability nález 1116; trieda x1, strata kľúča
+priečinka), program
+`TeamLogMachine-r13-tl-a-resync-keeps-log-named-key-during-key-change` v
+`tests/property_programs.json`. Po odovzdaní roly admina m6 a späť vyrobilo B
+(druhé zariadenie účtu A) nový kľúč priečinka; server sa vrátil na zálohu a
+neskôr stratil tímový log. B prevzalo kľúče účtu (rotácia identity ide
+znova, čaká zmena kľúča) a jeho plný resync zahodil kľúč priečinka, ktorý
+server stratil: počas čakajúcej zmeny kľúča nepočítal žiaden kľúč B za
+vlastný, takže kľúč menovaný logom neponechal. Vrátený log ten kľúč menoval,
+nemalo ho žiadne zariadenie a re-key m6 na A aj B čakal navždy. Plný resync
+teraz kľúč menovaný logom, ktorého kópiu server nemá, ponechá aj počas
+čakajúcej zmeny kľúča (`sync_resync.py`). Sonda: kľúč bol v `deks` na B od
+odovzdania roly a zmizol pri plnom resyncu B po prevzatí kľúčov.
+
+tl-b a tl-c sú opravené (capability nález 1114), programy
+`TeamLogMachine-r13-tl-b/tl-c-restore-rotation-rekey-lock` v
+`tests/property_programs.json`. Rotácia identity A dorazila, A potom odobral
+m6 a jeho re-key ostal neodoslaný; server sa vrátil na zálohu spred rotácie.
+Prevzatie kľúčov účtu (rotácia ide znova) odmietlo, kým čakal re-key („push
+first“), push potreboval prevzatie (`AccountLostOnServer`) a `abandon-rekey`
+sa pýtal servera, ktorý poznal len staré kľúče: A bolo zamknuté. Prevzatie
+teraz taký re-key zahodí (server ho mať nemôže, vznikol po rotácii, ktorú
+server stratil) a m6 sa re-keyuje znova, keď rotácia dorazí.
+
+Ručný beh 48915015061 na `e4c47a2` (druhé záverečné overenie R13) našiel
+ďalšie 2 protipríklady. Oba zlyhajú rovnako už na `06c2adf`; ani jeden nie je
+strata kľúča priečinka (trieda x1). Oba sú opravené (nižšie): sa3 bola chyba
+produktu, tl4 chyba orákula.
+
+sa3 (opravené, program
+`SecondAdminMachine-r13-run48915015061-sa3-holds-of-a-lost-server-not-judged-again`):
+admin dvakrát rotoval identitu a člen m6 nové kľúče admina ešte nepotvrdil.
+Jeho desktop si preto všetko, čo admin podpísal, nechal bokom ako neoverené
+kópie (`held_for_key_change`), medzi nimi aj stiahnutia starých obálok, ktoré
+podpísal kľúč medzi oboma rotáciami. Server potom stratil databázu a admin ho
+obnovil reseedom. Obnovený server tie objekty vôbec nemá (reseed posiela len
+platné obálky) a nemá ani zoznamy, ktorými druhá rotácia ručila za podpisy
+vyradeného kľúča. Rejoin m6 si kópie strateného servera ponechal; keď m6
+nové kľúče admina potvrdil, kópie sa nedali overiť a ostali čakať navždy
+(`held_for_retired_key`) na niečo, čo už nikto nepošle. Sonda ukázala to isté
+v horšej podobe na zariadeniach admina: ak kópie podpísal člen, ktorého
+obnovený server ešte nepozná, záverečný pull reseedu aj každý ďalší pull
+skončil chybou „Pull rejected object“ a nepomohol ani plný resync.
+Kópie, ktoré desktop takto drží bokom, existujú len preto, že rozdielový pull
+ich už znova nepošle. Pull od kontrolného bodu 0 (po reseede, po rejoine, po
+obnove uloženej kópie trezoru) dostane všetko, čo server drží, takže staré
+kópie už znova neposudzuje; plný resync zahodí aj kópie čakajúce na zmenu
+kľúča (kópie čakajúce pre vyradený kľúč zahadzoval už predtým). Čo server
+drží, príde znova a posúdi sa nanovo; otázka na zmenený kľúč aj pripnuté kľúče
+ostávajú (`pending_states.held_for_their_signer`, `sync_resync.full_resync`,
+`tests/test_r13_sa3_rejoin_drops_lost_servers_holds.py`). Web (pull od nuly)
+a telefón (plný resync, ktorým robí aj rejoin) držali po takom pulle len to,
+čo server ešte posiela, už predtým; menil sa len desktop.
+Ostáva obmedzenie, ktoré sonda našla popri tom: položku, ktorú člen zapísal
+do zdieľaného priečinka a zariadenie admina, ktoré robí reseed, ju ešte
+nestiahlo, rejoin člena znova nepošle. Ostane len na desktope člena, bez
+čakajúceho stavu, a ostatní ju nevidia. Oprava sa ho dotýka v jednom bode:
+kópiu takej položky, ktorú zariadenie admina držalo bokom ako neoverenú, pull
+od nuly teraz zahodí tiež. Predtým sa na zariadení admina (nie na serveri)
+mohla po rejoine člena a opakovanom reseede objaviť, ak ju podpísal aktuálny
+kľúč člena. Ak rejoin člena skončí plným resyncom (server ukáže rozpor pri
+kópiách, ktoré rotácia člena podpísala znova), položka nie je v žiadnom živom
+trezore, len v súbore, ktorý rejoin vypíše (`saved_to`). Po obnove toho súboru
+je na desktope člena čitateľná, no obnovená kópia hlási nedokončený reseed
+a jej push končí konfliktmi „admin only“; na server ani k ostatným sa položka
+nedostane. Tento prípad je samostatný a ostáva otvorený.
+
+Ručný beh 48930588678 na `f4b58dd` (tretie záverečné overenie R13) našiel
+v stateful-deep ďalšie 2 protipríklady (sa4, tl5). Oba zlyhali rovnako už na
+`06c2adf` aj na `e4c47a2`; ani jeden nie je strata kľúča priečinka (trieda x1).
+sa4, tl5 aj telefónny protipríklad toho istého behu sú opravené (nižšie).
+Lokálny predvolený beh s telefónom na `f4b58dd` našiel ešte ph5 (zlyhal aj bez
+telefónu a rovnako na `06c2adf` a `e4c47a2`); aj ten je opravený (nižšie).
+
+## Opravené z ručného behu 48915015061 (R13, stateful-deep): tl4
+
+„A holds a forged log record“ (TeamLogMachine). Chyba orákula, nie produktu.
+Falšovanie „stolen admin key, second admin on the way“ podpíše ukradnutým
+skutočným kľúčom admina záznam „admin menuje m6 adminom“ na vrchole logu
+a vlastným kľúčom člena záznam „m6 odoberá adminovi rolu“. Server celú históriu
+odmietne a nič z nej neuloží. Keď potom zariadenie admina poctivo odovzdá rolu
+m6 na tom istom vrchole logu, podpíše tie isté bajty: záznam menuje, na čo
+nadväzuje, a podpis Ed25519 je deterministický, takže ide o jeden záznam.
+Sonda na oboch programoch: záznam na serveri podpísal produkt
+(`team_log_local._indexed_team_log_records` pri `hand_over_admin`) kľúčom
+admina, s tým istým telom a hashom ako záznam falšovateľa; pred odovzdaním
+roly ho nedržal server ani žiadne zariadenie.
+
+Orákulum bralo každý záznam, ktorý podpísal falšovateľ, za falšovaný, nech ho
+držal ktokoľvek. Teraz stavový stroj sleduje, ktoré záznamy podpísal kód
+zariadenia (`signed_by_a_device`), a záznam falšovateľa nepočíta za falšovaný
+len vtedy, keď ho podpísalo aj zariadenie a jeho autor je podľa záznamov pred
+ním adminom (`_forged_in`). Všetko ostatné, čo falšovateľ podpísal, je
+falšované ďalej: druhý záznam tej istej histórie, aj prvý, kým ho nepodpíše
+zariadenie admina. Programy
+`TeamLogMachine-r13-tl4-handover-signs-the-record-a-forger-signed` (cesta
+append) a `TeamLogMachine-r13-d10-handover-signs-the-record-a-forger-signed`
+(cesta restore; k tomuto príkladu sa po opravách dostal predvolený
+derandomizovaný beh na `959a2a1`),
+`tests/test_r13_handover_signs_the_record_a_forger_signed.py`, mutanty FG1
+(server prijme históriu s druhým adminom na ceste) a FG1o (orákulum, ktoré
+počíta podpisy falšovateľa za podpisy zariadenia).
+
+## Opravené z ručného behu 48930588678 (R13, stateful-phone a stateful-deep)
+
+- „X written on P is gone everywhere“ (TeamLogMachine s telefónom, ph1/ph2):
+  po zmene hesla na telefóne a rollbacku servera plný resync telefónu
+  vynechal z exportu vlastné zmeny podpísané kľúčom účtu spred rotácie,
+  takže sa stratili. Export aj import teraz berú všetky vlastné kľúče účtu
+  (`vault_service.accountSigningKeys`); zlyhávalo rovnako na `06c2adf`
+  (program `TeamLogMachine-r13-ph1-phone-export-before-rotation`).
+- tl5 (TeamLogMachine, web): obnova zmien, ktoré web odložil po zmene hesla,
+  zlyhala s „[object Object]“. Odložená úprava išla s novým kľúčom ako jedna
+  atomická dávka; server ju odmietol pre konflikt verzie (409
+  `atomic_batch_conflict`) a stránka odpoveď vyhodila surovo. Teraz takú úpravu
+  nechá vo fronte ako konflikt (ponúkne „Použiť verziu servera“); zlyhávalo
+  rovnako na `06c2adf` (program `TeamLogMachine-r13-tl5-restored-set-aside-atomic-conflict`).
+- sa4 (SecondAdminMachine, „C: ... holds (True, 'Root', None), which no device
+  ever wrote“): nové zariadenie C sa pripojilo, keď server stratil tímový log,
+  ktorý kľúče účtu pripínajú. Pull pri pripojení bol odmietnutý, takže C ostal
+  vlastný koreň z `Vault.create` (prázdny, nikdy neodoslaný). Po strate servera
+  a reseede bol prvou synchronizáciou C plný resync. Ten dal značku koreňa
+  koreňu účtu, ale vlastný koreň C nechal ako riadok aj s čakajúcim zápisom
+  (pravidlo pre vlastný koreň člena tímu, SM81) a ukončil stav „pripojené, ešte
+  nestiahnuté“. Ďalší push ho odoslal: server aj každé zariadenie účtu potom
+  držali druhý priečinok najvyššej úrovne „Root“, ktorý nikto nevytvoril. Pod
+  ním nikdy nič nebolo (značka sa presunie, len keď je vlastný koreň prázdny).
+  Horší následok ukázala sonda: ak trezor C vznikol skôr než trezor účtu (jeho
+  koreň má nižšie id), nové zariadenie si za koreň vzalo ten prázdny a strom
+  účtu neukázalo vôbec. Plný resync teraz vlastný koreň, ktorý server nikdy
+  nedržal, zahodí, keď značku dostane koreň zo servera, ktorý toto zariadenie
+  otvorí, rovnako ako prevzatie koreňa pri pulle
+  (`personal_root.drop_unsent_root`). Revízia opravy našla na tej istej ceste
+  druhú chybu: plný resync dával značku prvému priečinku najvyššej úrovne,
+  ktorý server poslal, nie tomu, ktorý zariadenie otvorí. Keď bol pred koreňom
+  účtu na serveri vlastný priečinok člena tímu, značka padla naň, zariadenie
+  neukázalo nič a neopravil to ani ďalší pull. Koreň teraz vyberá pull aj plný
+  resync jedným pravidlom (`personal_root.served_root_to_adopt`: len koreň,
+  ktorý kľúče zariadenia otvoria; najprv ten pod vlastným kľúčom účtu, potom
+  ten cez obálku). Testy: `tests/test_r13_full_resync_drops_the_unsent_root.py`,
+  program `SecondAdminMachine-r13-sa4-full-resync-drops-unsent-root`; zlyhávalo
+  rovnako na `06c2adf`. Ostáva: účet, ktorému druhý „Root“ na server už odišiel
+  (pred touto opravou), ho má ďalej; oprava ho neupratuje.
+
+## Opravené: ph5, plný resync so zadržanou kópiou (R13)
+
+„sync did not settle“ (TeamLogMachine, program
+`TeamLogMachine-r13-ph5-resync-hold-gives-way-to-servers-copy`): A po rotácii
+identity zmazalo priečinok (neodoslané) a počas plného resyncu A server podal
+ďalšiu verziu položky E5 z neho, podpísanú vyradeným kľúčom A. Plný resync takú
+kópiu zadrží (`held_for_retired_key`) a riadok položky nechá, ako je (#513).
+Sonda v mieste zlyhania: na A je E5 zmazaná vo verzii 4 bez záznamu vo fronte,
+server aj B a C ju majú živú vo verzii 3, na A nič nečaká. Príčiny boli tri:
+
+- Riadok, ktorý resync nechal, bola neodoslaná práca zariadenia (vlastný
+  tombstone o verziu vyššie). Front sa pri plnom resyncu vyprázdni (pravidlo
+  (b)), takže ostala neodoslaná zmena bez záznamu vo fronte. Riadok bez
+  záznamu vo fronte sa číta ako kópia servera, a tak skutočnú kópiu servera
+  (o verziu nižšie) zariadenie odmietalo ako staršiu, a ďalšiu poctivú verziu
+  s rovnakým číslom ako cudziu kópiu tej istej verzie (equivocation). Plný
+  resync teraz taký riadok pomenuje (`unsent_left_by_full_resync`: kópia
+  servera, na ktorej práca vznikla, a riadok, ako ostal) a overená kópia
+  servera od tej verzie vyššie ho nahradí
+  (`sync_resync._unsent_work_on_held`, `sync_apply._keeps_held_copy`). Staršia
+  kópia než tá, na ktorej práca vznikla, je naďalej rollback a neprejde
+  (INV-4). Neodoslaná práca je v kópii, ktorú plný resync uložil.
+- `sezam pull --drop-held` zadržanú kópiu zabudol a nikto sa už nespýtal na
+  kópiu, namiesto ktorej ju server podal: leží pod kontrolným bodom, ktorý
+  plný resync (alebo pull) nastavil, a delta ju nepošle. Zariadenie, ktoré
+  vtedy nemalo stiahnutú poslednú úpravu, tak ostalo na staršej verzii
+  natrvalo (overené aj bez neodoslanej práce, po plnom resyncu aj po pulle).
+  Pull po `--drop-held` teraz prečíta zoznam servera od nuly a vezme z neho
+  len objekty, ktorých zadržanú kópiu používateľ zahodil; overujú sa ako
+  všetko ostatné. Tú istú zahodenú kópiu znova nezadrží (R11-P1-5 platí:
+  `--drop-held` je cesta von aj pri serveri, ktorý falzifikát podáva ďalej).
+- Zmenu, ktorú používateľ urobil na takom ponechanom riadku (napríklad
+  položku vrátil z koša), front zapísal ako zmenu kópie, ktorú server nikdy
+  nedržal; server ju pri každom odoslaní odmietol („conflict“) a nebolo čo
+  riešiť. Teraz odíde ako zmena kópie servera, na ktorej pôvodná práca
+  vznikla (`sync_state._work_on_left_rows_takes_their_base`).
+
+Testy: `tests/test_r13_resync_hold_gives_way_to_servers_copy.py` (položka aj
+priečinok; mutanty PH5a až PH5f).
+
+Ostáva obmedzenie: opravený je desktop. Telefón pri plnom resyncu tiež nechá
+riadok zadržaného objektu, ako je (`sync_service.dart`), a cestu
+`--drop-held` nemá; správanie telefónu s neodoslanou prácou na zadržanom
+objekte nie je preverené (Flutter v tomto kole nebol k dispozícii). Web medzi
+reláciami nič nedrží. Kým zadržanie trvá (nik ho nezahodil a server nepodal
+overiteľnú kópiu), ukazuje desktop pri takom objekte ďalej svoju neodoslanú
+prácu; `sezam status` zadržanie menuje.
+
+## Opravené z ručného behu 48956113530 (R13, stateful-deep na `8100f92`)
+
+Beh našiel 6 protipríkladov (sa0–sa3, tl0, tl1). Každý zlyhal rovnako už na
+`06c2adf`. sa1 a tl0 opravil `321b276`; tl1 bola chyba testu (stavový stroj
+čítal priečinok, ktorý odmietnuté vytvorenie nevyrobilo). Zvyšné tri:
+
+- sa0 („sync did not settle“, SecondAdminMachine): zariadenie A presunulo
+  priečinok pod tímový priečinok s vlastným kľúčom a prebalilo, čo v ňom
+  držalo. Zariadenie B toho istého účtu presun stiahlo, ale priečinok si
+  nechalo na pôvodnom kľúči. Položka, ktorú B v priečinku vytvorilo pred
+  stiahnutím presunu, aj každá ďalšia ostali pod starým kľúčom a ostatné
+  zariadenia ich odmietali („sealed with another folder's team key“): A ani
+  nové zariadenie ich nikdy neukázali. Stiahnutý presun teraz dá podstromu
+  kľúče cieľa rovnako ako na zariadení, ktoré presúvalo, a vlastné zápisy
+  zariadenia, ktoré presúvajúci nemohol prebaliť, idú o verziu vyššie pod
+  novým kľúčom (`personal_root.follow_pulled_move`,
+  `tests/test_r13_pulled_move_takes_target_key.py`, program
+  `SecondAdminMachine-r13-d8-sa0-pulled-move-takes-target-key`). Prebaľuje len
+  zariadenie, ktoré položku zapísalo (dve zariadenia by si prebalením vyrobili
+  konflikt verzií), a len ak mu tímový log v cieli dáva právo zápisu.
+  Ostáva obmedzenie (známe otvorené): prebaľuje len desktop. Položku, ktorú
+  v presúvanom priečinku zapísal web alebo telefón, kým bol presun na ceste,
+  neprebalí nikto: zariadenia, ktoré ju stihli prevziať pred presunom, ju
+  ukazujú ďalej, nové zariadenie a zariadenie po plnom resyncu nie (sonda
+  s webom ako pisateľom: nové zariadenie položku neukázalo). To isté platí,
+  ak sa desktop, ktorý položku zapísal, stratí po jej odoslaní a pred
+  stiahnutím presunu. Položka ostáva na serveri pod starým kľúčom.
+- sa2 (web odmietol vlastnú položku): stránka vytvorila priečinok pod tímovým
+  priečinkom bez spojenia (ostal vo fronte). Položku v ňom potom odmietla pri
+  každom pokuse („sealed with another folder's team key“), lebo pravidlo
+  zápisu hľadalo tímový priečinok nad položkou len medzi priečinkami zo
+  servera. Teraz ide aj cez priečinky čakajúce vo fronte
+  (`app.js webTeamFolderAbove`, `webWriteState`,
+  `tests/test_r13_web_item_in_queued_folder.py`, program
+  `SecondAdminMachine-r13-d8-sa2-web-item-in-queued-folder`). Uloženie položky
+  pošle len ju samu, takže ostane vo fronte s priečinkom, kým používateľ
+  nestlačí „Skúsiť znova“.
+- sa3 („lost without a conflict“): chyba testu, nie produktu. Odovzdanie roly
+  admina pred odmietnutím stiahne a odošle zmeny; stavový stroj si to
+  nezapísal, takže presun položky, ktorú zariadenie práve stiahlo, vyzeral ako
+  zmena urobená bez znalosti jej vytvorenia (program
+  `SecondAdminMachine-r13-d8-sa3-refused-handover-pulled`).
+
+Predvolený (derandomizovaný) beh stavového stroja sa po týchto opravách dostal
+k ďalšiemu príkladu (TeamLogMachine, zlyhá rovnako na `321b276`): „W: restore
+set-aside changes sent objects into a folder that waits for a re-key“. Chyba
+orákula, nie produktu: stránka obnovila dve odložené zmeny, tú v tímovom
+priečinku čakajúcom na re-key podržala a tú mimo tímových priečinkov odoslala.
+Orákulum bralo každý odoslaný objekt za odoslaný do čakajúceho priečinka; teraz
+kontroluje priečinok každého odoslaného objektu (program
+`TeamLogMachine-r13-d9-restore-sends-what-does-not-wait`,
+`tests/test_r13_restore_sends_what_does_not_wait.py`, mutant WR1).
+
+## Opravené z hĺbkového behu d9 (R13, na `959a2a1`): „The queued team changes were refused again and again“
+
+sa91 (SecondAdminMachine; trieda x1: zariadenie sa po reseede servera už nikdy
+nezosynchronizovalo). Každý push zariadenia C skončil hláškou „The queued team
+changes were refused again and again; see 'sezam team-log queue'“ a za frontou
+tímových zmien čakala rotácia identity aj každý zápis používateľa.
+
+Server pritom nič neodmietol. Rotácia identity zariadenia C a jeho re-key dvoch
+tímových priečinkov pristáli, potom server stratil databázu. Zariadenie A
+(log bez týchto záznamov, starý kľúč účtu) server naplnilo znova a priečinky
+re-keyovalo samo. C prevzalo log servera od miesta rozvetvenia, svoje dva
+stratené záznamy `folder.key` zaradilo do fronty znova a rotáciu posiela znova
+(log dovtedy menuje starý kľúč účtu). Tieto dve zmeny log už nikdy neprijme
+(`folder_key_moved`: priečinok je na kľúči z re-key zariadenia A) a C ich
+kľúče po plnom resyncu ani nedrží. Zostavenie záznamov ich na C odmietlo pri
+každom pokuse, no nikto ich neodložil: kým log menuje iný kľúč účtu, než
+zariadenie drží, front sa neposudzoval vôbec (R15, cieľ #429: podpísané novým
+kľúčom by všetko padlo ako `bad_signature`). C však kľúč, ktorý log menuje,
+drží (starý kľúč svojej čakajúcej rotácie) a záznamy ním aj podpisuje. Front sa
+teraz posudzuje tým istým kľúčom, ktorým sa záznamy zostavujú
+(`team_log_local._refused_team_changes`); čakať ostáva len vtedy, keď
+zariadenie kľúč z logu nedrží (prevzatá rotácia, log ešte nestiahnutý). Zmeny
+sa odložia („team-log queue“ ich ukáže, `sezam team-log retry` ich zahodí ako
+nesplniteľné), push pokračuje, rotácia pristane a zápisy odídu
+(`tests/test_r13_stale_team_change_while_rotation_waits.py`, program
+`SecondAdminMachine-r13-d9-sa91-stale-requeued-rekey-while-rotation-waits`,
+mutant TQ1). Netreba na to stratený server: stačí člen, ktorého zariadenie
+s čakajúcou rotáciou zaradilo do logu bez spojenia a ktorého medzitým iné
+zariadenie pridalo a odobralo (tak to robí test).
+
+Týka sa len desktopu: web a telefón stratené zmeny po rozvetvení logu robia
+znova hneď a odmietnuté odložia; front medzi synchronizáciami nedržia.
+
+## Opravené z behu d9 (R13, stateful-deep na `959a2a1`): sa93
+
+- sa93 („B: push raised ServerError 409 … envelope for a key the team log does
+  not know“, SecondAdminMachine; trieda x1: zariadenie po strate tímového logu
+  už nič neodoslalo). Server stratil tímový log. Zariadenie B admina, ktorého
+  kópia logu bola kratšia, ju vrátilo na server. Čo menovali len stratené
+  záznamy, na serveri ostalo: kľúč priečinka z re-key, ktorý urobilo A,
+  a obálka člena na ňom. B oboje stiahlo, rotovalo identitu účtu a obálku pri
+  tom zapečatilo znova. Server neprijme obálku na kľúči, ktorý jeho log
+  nepozná, a odmietol celú atomickú dávku rotácie pri každom pushi
+  (`team_log_envelope`; ak vrátený log nepozná ani priečinok, hláška znie
+  „another account gets a key only with an access.set“). Netreba na to
+  odovzdanie roly ani klamúci server: stačí zdieľanie alebo odobratie člena
+  na jednom zariadení, strata logu a rotácia identity na druhom, ktoré má
+  kratší log (`tests/test_r13_rotation_meets_a_key_the_log_lost.py`).
+  Rotácia teraz takú obálku z dávky vynechá a nechá ju tak, ako ju drží
+  server (`sync_own_keys._rotation_keeps_out_unlogged_keys`, pred každým
+  odoslaním): log pre taký kľúč nemenuje žiadneho príjemcu. Stiahnuť ju
+  nesmie; keď zariadenie so stratenými záznamami ich urobí znova, člen by
+  o priečinok prišiel.
+  S tým ide druhá oprava. Obálku zapečatenú pod identitou spred rotácie člen
+  neotvorí („No authorized team envelope opens this key“), ak sa k nemu
+  dostane až po rotácii: kľúč začne log menovať až potom (prípad vyššie),
+  alebo zdieľanie vzniklo na zariadení bez spojenia, kým iné zariadenie účtu
+  rotovalo identitu (zlyhávalo aj bez straty logu, rovnako na `959a2a1`).
+  Desktop admina teraz pri pulle zapečatí aktuálny kľúč priečinka znova pre
+  príjemcu z logu, pre ktorého má účet na tom kľúči len obálky, ktoré kľúče
+  z logu neotvoria (`_seal_again_what_the_log_keys_do_not_open`). Program
+  `SecondAdminMachine-r13-d9-sa93-rotation-after-lost-log-unlogged-key`,
+  mutanty RU1 až RU3.
+  Ostáva: (a) znova pečatí len desktop. Ak má admin len web alebo telefón,
+  člen čaká na desktop admina alebo na ďalší re-key priečinka. (b) Ak stratený
+  re-key prebalil položky, rotácia na zariadení s kratším logom si najprv
+  vypýta plný resync (`key_vouchers_incomplete`: položku pod kľúčom, ktorý log
+  nepozná, zariadenie neprevzalo a nevie sa za ňu zaručiť); po
+  `sezam pull --full-resync` prejde. (c) Obálka na kľúči, ktorý log už nikdy
+  nepomenuje (v sa93 priečinok medzitým prekľúčovalo samo B), ostane na
+  serveri živá; nič aktuálne pod tým kľúčom zapečatené nie je.
+
+## Opravené z náhodného hĺbkového behu d12 (R13, na `894d183`): jedna zlá odpoveď na push nie je rollback
+
+d12-tl1 (TeamLogMachine): „The server went back (seen at commit_seq 17; this
+device's checkpoint is 16)“ z `create_invitation`. Server zaklamal v jedinom
+nepodpísanom poli jednej odpovede na push (`PushObjectResult.commit_seq`,
+o 1000 viac). Desktop si po každom pushi zapamätá kotvu pre odhalenie
+rollbacku: najvyššie `commit_seq` z odpovede a jej `commit_token`. Zariadenie B
+si tak zapísalo kotvu (1017, skutočný token commitu 17), ktorú žiadny server
+nedrží. Obe poctivé odpovede na pull v tom istom kroku preto vyzerali ako
+server, ktorý sa vrátil späť („reissued“; druhá otázka z R11-P0-4 sa pýta na
+tú istú kotvu), B si nastavilo príznak rollbacku a každý ďalší poctivý pull aj
+push stál až do `sezam pull --full-resync`, ktorý neodoslanú prácu odloží do
+súboru. To isté spraví zlý `commit_token` v odpovedi na push.
+
+Kotva z odpovede na push si teraz drží pri sebe kotvu, ktorú nahradila,
+a podpisy objektov, ktoré zariadenie odvtedy odoslalo, kým ju nepotvrdí pull.
+Keď pull (dvakrát) takú kotvu vyhodnotí ako rollback, opýta sa servera na
+kotvu spred pushu. Ak server ten commit stále drží tak, ako ho zariadenie
+videlo, a v zozname posiela každý odvtedy odoslaný objekt presne tak, ako ho
+zariadenie podpísalo, nestratil nič, čo zariadenie videlo alebo poslalo: zlá
+bola odpoveď, pull pokračuje a jeho vlastná kotva nahradí tú z pushu
+(`sync_state._anchor_push`, `_settle_push_anchor`). Všetko ostatné je rollback
+ako doteraz: server, ktorý stratil push, jeho objekty neposiela, a server
+vrátený pred posledný pull nedrží kotvu spred pushu, ani keď mu objekty niekto
+vrátil (`tests/test_r13_push_answer_is_no_rollback.py`, program
+`TeamLogMachine-r13-d12-tl1-wrong-push-answer-is-no-rollback`, mutanty PA1 až
+PA1d).
+
+Stavový stroj navyše nepoznal odmietnutie, ktoré je správne: zariadenie
+s príznakom rollbacku, ktoré ešte nedrží tímový log, nikoho nepozve, kým
+neurobí plný resync (založenie logu najprv pulluje). Pravidlo
+`server_makes_up_a_member` to teraz berie ako stav „čaká na plný resync“
+(`_waits_for_full_resync`; ustálenie plný resync spustí a padne, kým je
+dlžný). Mutant PA2.
+
+Ostáva:
+- Push, ktorý niesol aj záznamy tímového logu alebo zmenu kľúčov (heslo,
+  rotácia identity), sa takto nepreveruje: žiadny zoznam z pullu neukáže, či
+  ich server drží. Zlá odpoveď na taký push si stále vypýta plný resync.
+  Rovnako ak iné zariadenie medzitým prepísalo niektorý z odoslaných objektov
+  novšou verziou (server ho už neposiela tak, ako bol podpísaný).
+- Tá istá trieda na strane pullu ostáva otvorená: jedna odpoveď na pull so
+  zlým `max_token` (kotva) alebo vyšším `max_commit_seq` (kurzor), ktorá
+  priniesla niečo nové, zamkne zariadenie do plného resyncu rovnako
+  (overené sondou na `894d183`). Kotva z pullu nemá čo krížovo overiť bez
+  toho, aby si zariadenie pamätalo všetko, čo pull priniesol; register
+  nepodpísaných polí to pri `PullResponse.max_token` uvádza ako prijaté.
+- Týka sa len desktopu: web aj telefón berú kotvu iba z odpovede na pull.
+
+## Hygiena stavového stroja (plán WP0, WP0b, R13): tldk1, tldk3, d9-sa92
+
+Prípady sa teraz volajú podľa kroku, ktorý zlyhal: keď po zlyhanom kroku
+zlyhá aj ustálenie v `teardown`, ohlási sa chyba kroku a chyba ustálenia je
+pri nej ako poznámka (`property_seeds.keep_step_failure`). Predtým ju chyba
+ustálenia prekryla (tldk3, d11-saq3 a d11-tlq1 mali meno podľa ustálenia).
+
+- tldk3 (nie chyba produktu): server stratil tímový log a stránka poslala
+  nový priečinok s jeho kľúčom ako jednu atomickú dávku; server ju celú
+  odmietol (409 `atomic_batch_conflict`, kľúč s kódom `team_log_required`).
+  Stránka oboje nechala vo fronte a jej Retry ich po návrate logu poslala,
+  podpísané adminom. Stavový stroj to odmietnutie pozná (stránka musí
+  odoslané nechať vo fronte) a zápis, ktorý stránka po odmietnutí drží vo
+  fronte, počíta ako zápis W (mutant OW1, `tests/test_web_phantom_refused.py`,
+  program `TeamLogMachine-r13-tldk3-...`). Ostáva: stránka ukáže „Atomic
+  batch conflict“ namiesto pomenovaného čakania na log (plán WP8).
+- tldk1 (nie chyba produktu): člena m10 admin odobral, keď server už stratil
+  log a m10 bol na strane servera pridaný znova. Server m10 neprihlási, takže
+  jeho desktop nikdy nestiahne záznam, ktorý ho odobral, a drží si staršiu
+  kópiu logu, ktorá sa od serverovej rozchádza na zázname, čo server stratil.
+  Ustálená kontrola logov takýto desktop vynechá a overí, že jeho strana
+  rozchodu sú len záznamy, ktoré server stratil, že nedrží nič zo serverovej
+  strany a že mu nič neponúka `rejoin` ani `forget-pin`
+  (`_removed_member_holds_its_fork`, `tests/test_removed_member_device_refuses_fork.py`,
+  mutant TLR1). Odmietnuté prihlásenie (`AccountLostOnServer`, na telefóne
+  `AccountLostOnServerException`) teraz najprv hovorí o odobratí z tímu
+  a jeho ceste von (export vlastných položiek, `sezam export`); `sezam
+  server rejoin` už len pre server obnovený zo zálohy staršej ako účet.
+  Zariadenie tieto dva prípady rozlíšiť nevie: server obe prihlásenia
+  odmietne rovnako a podpísaný log sa k zariadeniu, ktoré sa neprihlási,
+  nedostane. Rejoin odobratého účtu odmietne serverov log.
+- d9-sa92: dávku pridelenia, ktorú server pri každom pushi odmieta („Atomic
+  re-key batch conflict … 'sezam abandon-rekey'“), ustálenie stavového stroja
+  zahodí tou cestou von, ktorú hláška menuje, keď ju push odmietne druhý raz,
+  a overí, že log členovi stále dáva každý prístup, ktorý zahodená dávka
+  niesla (`_check_the_abandon_dropped_no_access`, mutant AB1,
+  `tests/test_settle_takes_the_named_way_out.py`). V tomto programe ho dáva
+  skoršie pridelenie admina A na tej istej úrovni. Ostáva: `abandon-rekey`
+  dávku pridelenia zahodí aj tam, kde by o prístup člen prišiel; ustálenie
+  to teraz ohlási, oprava (pridelenie ako trvalý zámer) je plán WP7.
+
+## Opravené: kľúč, ktorý zariadenie otvorilo, sa nestratí (R1, plán WP2; d11-saq2, sar2)
+
+d11-saq2 a sar2 (SecondAdminMachine): „B: … cannot be decrypted (KeyError: DEK
+not found …)“. Člen držal kľúč priečinka len cez archív, ktorý nechal re-key
+(obálka k nemu odišla), alebo cez obálku k identite, ktorú zariadenie pri
+prevzatí rotovaných kľúčov vymenilo. Server sa potom vrátil alebo bol znova
+naplnený bez toho archívu či starého kľúča a plný resync zariadenia zmazal
+riadky zrkadla (`deks`, `dek_archive`, `access_envelopes`), cez ktoré sa kľúč
+otváral. Kľúč nemalo už žiadne zariadenie a s ním zmizla aj história položiek
+zapečatená pod ním (`entry_history … dek_id NOT IN deks`).
+
+Každý kľúč, ktorý zariadenie otvorí pod autoritou denníka, sa teraz drží
+v tabuľke `key_store` (schéma 4, `src/sezam/vault/key_store.py`), zabalený pod
+KEK a bez cudzích kľúčov k zrkadlu. Nič ju nemaže: spúšťače odmietnu DELETE,
+INSERT OR REPLACE aj upsert, a bajty, KEK aj väzbu kľúča (genesis, priečinok,
+autor záznamu `folder.key`) mení len prebalenie v tom istom spojení (review
+C4). Plní sa len na zapisovacích cestách: pri vytvorení kľúča, pri prijatí
+(pred zmazaním vlastnej obálky alebo prepisom obalu), na konci každého pullu
+a plného resyncu a na začiatku každej transakcie, ktorá zrkadlo prerezáva
+alebo mení KEK či identitu (plný resync, abandon-rekey, prevzatie KEK účtu,
+rebind identity, reseed, zloženie osobného koreňa, zmena hesla, org recovery,
+forget-pin). `unlock_dek` ho použije až ako poslednú možnosť po kontrole
+autority a po zrkadle; či riadok smie otvoriť, rozhoduje jadro
+(`held_key_use`) podľa potvrdeného denníka a väzby, pod ktorou bol kľúč
+uložený. Pečatí sa stále len kľúčom, ktorý denník menuje ako aktuálny.
+Testy `tests/test_key_store_*.py`,
+`tests/test_removed_member_cannot_write_with_kept_key.py`, invariant
+`no_device_loses_key_material`, mutanty KR1 až KR10.
+
+Ostáva:
+- Telefón kľúče stále skladá len zo zrkadla (plán WP10): x1 trieda „kľúč
+  zmazaný s riadkom zrkadla“ je zavretá na desktope a na webe (plán WP8,
+  nižšie). Operácia jadra `held_key_use` a vektory
+  `tests/vectors/key_store.json` sú pripravené.
+- Web kľúče stále skladá len zo zrkadla (plán WP8). Telefón má vlastné
+  úložisko od WP10 (nižšie). Operácia jadra `held_key_use` a vektory
+  `tests/vectors/key_store.json` sú pripravené aj pre web.
+- Po forget-pin alebo novom založení tímu po `left_earlier_log` sú uložené
+  tímové kľúče viazané na starý genesis a nič neotvoria (rozhodnutie D4:
+  núdzová akcia INV-8, nová väzba sa nerobí automaticky).
+- Dva rôzne kľúče pod jedným id: novší sa uloží do karantény, ak denník
+  menuje záznam toho staršieho; ak nemenuje ani jeden, oba ostanú neaktívne,
+  id čaká ako `key_conflict` (možný útok) a pri každej zmene denníka sa
+  posúdi znova: otvorí sa len riadok, ktorého záznam denník menuje, a len
+  ak je jediný.
+- Ukladanie na začiatku deštruktívnych transakcií (reseed, abandon-rekey,
+  zloženie osobného koreňa) nemá vlastný test straty: pri úplnom úložisku
+  je bez účinku a scenár, v ktorom by bez neho kľúč zanikol, sa v testoch
+  reseedu a rejoinu (14 súborov, všetky ukladania vypnuté) nenašiel. Ostáva
+  ako poistka pre neúplné úložisko; pre plný resync taký test je.
+  Starší riadok sa do karantény nikdy nedáva (review C7). Rozhodnutie bez
+  heuristiky dá až záväzok kľúča vo `folder.key` (plán, bod 9.5).
+- Odstránený člen si kľúče, ktoré otvoril, ponechá (D3); príkaz na ich
+  výslovné zabudnutie (`sezam keys forget`) zatiaľ nie je.
+- Sezam verzie 3 trezor verzie 4 odmietne; povýšenie 3 → 4 pridá len tabuľku
+  a spúšťače, pod výhradným zámkom používania, a pri prvom odomknutí doplní
+  kľúče aj z uložených kópií (`*-unsent-before-full-resync.db`, snímky), ktoré
+  číta len cez dočasnú kópiu.
+
+## Reseed a rejoin nevrátia odobratú autoritu (R13 reseed-authority)
+
+### Odvolaný token (d13-tle1)
+
+d13-tle1 (TeamLogMachine): „W: edit entry … failed: Stale key epoch“. Zmena
+kľúča odvolala token stránky (`users.token_epoch` sa zvýšil). Server stratil
+databázu, zariadenie ho znova naplnilo (`sezam server reseed`) a riadok účtu
+vznikol s `token_epoch` 0; prehraný denník ho zvýšil len raz, takže odvolaný
+token stránky znova sedel na epochu a server ho prijal (čítanie šifrovaných
+dát účtu; zápis potrebuje podpisový kľúč účtu). Rovnako rejoin člena po obnove
+zo zálohy a token odhlásený pred stratou (`revoked_tokens` zmizli s databázou).
+
+Server teraz odmietne token vydaný pred vznikom riadku účtu (`iatm` <
+`users.created_at`, 401 `token_revoked`); nové prihlásenie funguje. Test
+`tests/test_r13_token_from_before_the_account.py`, mutanty TE1, TE2; programy
+`TeamLogMachine-r13-d13-tle1-*` (stránka teraz končí reláciu menom, 401).
+
+Stavový stroj (R13 set-aside-check): po tom 401 stránka pri prihlásení novým
+heslom odloží svoju frontu zapečatenú starým KEK (D2, záznam `stale_kek:`).
+Keď sa pri tom istom prihlásení opýta na obnovený server a používateľ to
+prijme, editácia nie je vo fronte ani v stiahnutom súbore (ten záznam pod
+iným KEK obsahovať nevie), ale v odloženom zázname; cesta von je obnova
+odložených zmien predchádzajúcim heslom (banner, `restore_set_aside`), ktorá
+ju odošle. Orákulum ju z kontroly stiahnutého súboru vynechá, len keď ju
+odložený záznam naozaj drží (záznam otvorí, príznak nestačí;
+`_web_held_set_aside`), a sleduje ju ďalej: na serveri, znova vo fronte alebo
+stále v zázname, inak chyba (`_check_web_set_aside_held`, po každom kroku aj
+v settle, ktorý obnovu vykoná). Zápis, ktorého objekt stiahnutý súbor drží,
+sa nevynechá (je exportovaný ako predtým). Keď je zápis znova vo fronte
+(podľa id objektu), sleduje ho ďalej bežná kontrola fronty a na konci
+`_check_nothing_lost`. Test `tests/test_r13_web_set_aside_held_not_lost.py`
+(aj cesta, kde sa prijatie a obnova stanú v kroku programu `web_reload`, nie
+v settle: stratu nahlási kontrola po kroku), mutanty SA1–SA6. Desktop
+(`_check_saved_copy`) ani telefón (`_check_phone_export`) takú odloženú
+kópiu zmien objektov nemajú (desktop pri zmene hesla prebalí kľúče v tej istej
+transakcii, telefón odkladá len tímové zmeny), takže ich kontrola sa nemení.
+
+Ostáva:
+- Obnova zo zálohy riadky, ktoré záloha má, nezakladá znova: token odvolaný
+  po zálohe (zmena kľúča, odhlásenie) platí do svojej expirácie, najviac 1 h
+  (kľúč JWT je viazaný na id databázy, ktoré záloha zachová; review 7c10379).
+  Obnovenie predĺžiť nevie (refresh žiada podpis kľúčom účtu).
+- Opravené (web, triáž d13-tle1): stránka na 409 `stale_key_epoch` pri
+  zápise (uloženie, Retry, re-key dávka odobratia člena) ukazovala surový
+  text servera a Retry ho opakoval naveky. Teraz reláciu ukončí tak ako pull,
+  ktorý vidí novšiu epochu (`error.key_epoch_changed`, `endSessionIfKeyEpochStale`):
+  front (aj žurnál re-key) ostane v IndexedDB a po novom prihlásení (pri zmene
+  hesla po obnove odložených zmien starým heslom) odíde. Test
+  `tests/test_r13_web_stale_key_epoch.py`, mutanty KE1 až KE3. Reseed ani
+  rejoin to už nevyvolajú, obnova zo zálohy áno. Obálky kľúčov pre člena,
+  ktorý zmenil identitu (`sealToRotatedMembers`), túto mapu nemajú:
+  ich chybu stránka zapíše a skúsi ich pri ďalšej synchronizácii, ktorej pull
+  novšiu epochu uvidí a reláciu ukončí.
+- Stavový stroj pri strate databázy kľúč JWT neviaže na novú databázu (server
+  v produkcii pri štarte áno: všetky staré tokeny po reseede neplatia už od
+  review 7c10379); kontrola `created_at` dáva stroju to isté správanie pre
+  znova založené účty.
+
+### Reseed zo zariadenia, ktoré je pozadu (d13-sae1)
+
+d13-sae1 (SecondAdminMachine; triáž a jej overenie, „mimo rozsahu, pre
+operátora“): adminovo zariadenie B odobralo člena m6 (odobratie server prijal)
+a m7 (odobratie prijal, re-key čakal). Server stratil databázu a adminovo
+zariadenie A, ktoré odobratia nikdy nestiahlo, ho znova naplnilo zo svojho
+staršieho denníka. Krok 3 postupu (`sezam pull --full-resync`) na B zariadenie
+odmietlo pre čakajúci re-key ešte pred prvou požiadavkou na server, takže B
+záznamy, ktoré server stratil, nevrátilo. m6 a m7 sa vrátili ako členovia
+(`sezam server rejoin`), A (poctivo, zo starého denníka) dalo m6 zápis do
+priečinka a m6 prečítal, čo C do neho zapísalo po odobratí. Nejde o falšovanie
+ani obídenie pravidla, ale o odobratie, ktoré strata servera vrátila.
+
+Vrátenie stratených záznamov denníka je pravidlo INV-7 už dnes
+(`_put_back_lost_team_log`: pull a push, keď stretnú server, ktorý sa vrátil,
+a full resync); len na server, ktorého denník je prefixom kópie zariadenia
+(rovnaký genesis, rovnaký hash na hlave servera), a server ich berie tými
+istými pravidlami ako každý restore. Opravené: odmietnutý full resync
+(`sezam pull --full-resync` aj `SyncClient.full_resync`) stratené záznamy
+najprv vráti a až potom ohlási, prečo je odmietnutý
+(`src/sezam/vault/log_put_back.py`). Rejoin odobratých členov server potom
+odmietne a člen, ktorý sa vrátil skôr, je pri vrátení odobratia znova
+odvolaný (stav `revoked`, nový `token_epoch`, jeho relácie končia). Test
+`tests/test_r13_stale_reseeder_keeps_removals.py`, mutanty PB1 až PB3.
+Zariadenie, ktoré odobratie drží, členovi nič nezapečatí: jeho stav ho menuje
+odobratým, a po prevzatí rozvetveného denníka (nižšie) ide jeho odobratie
+znova von s re-key skôr, než by mu niečo zapečatilo (test overuje, že počas
+celej cesty von nevznikne nová obálka).
+
+Ostáva (rozhodnutie operátora; produkt to sám uzavrieť nevie, server ani
+reseedujúce zariadenie o odobratí, ktoré drží len iné zariadenie, nevedia):
+
+- **Okno 1.** Od reseedu zo zariadenia, ktorého potvrdený denník nemá
+  odobratie, ktoré drží iné adminovo zariadenie X, až po prvý kontakt X so
+  serverom (pull, push alebo aj odmietnutý `sezam pull --full-resync`).
+  V tom okne sa odobratý člen môže vrátiť (`sezam server rejoin`), prihlásiť
+  sa a stiahnuť všetko, k čomu mu starý denník dáva prístup, vrátane toho, čo
+  sa v okne zapíše pod kľúčmi, ktoré drží; admin so starým denníkom mu môže
+  dať ďalší prístup (nové obálky). Čo si stiahol, si ponechá (D3).
+- **Okno 2.** Ak v okne 1 admin so starým denníkom zmenil tím na obnovenom
+  serveri (pridelenie, nový člen, re-key), denník servera sa od kópie X
+  rozvetví. Pull a push X potom len hlásia „The server went back…“ a nič
+  nevrátia (vrátenie ide len na prefix; pravidlo D1 nič automaticky
+  neposiela). Odobratie sa vráti až plným resyncom X (pri čakajúcom re-key
+  najprv `sezam abandon-rekey`, ktorý odmietnutie menuje), ktorý prevezme
+  denník servera a stratené odobratia zaradí znova, a nasledujúcim
+  `sezam push`, ktorý ich pošle s re-key priečinkov (člen je odvolaný,
+  obálka stiahnutá, nové zápisy pod novým kľúčom). Okno trvá do toho pushu.
+- Operátor: reseed len zo zariadenia s najnovším denníkom; pred
+  sprístupnením obnoveného servera pripojiť každé ďalšie adminovo
+  zariadenie a spustiť na ňom krok 3 (aj keď ho odmietne); do vtedy
+  nemeniť tím. Odobratý člen (útočník) na poradie nečaká, takže poradie
+  krokov 2 a 3 v hláške chráni len poctivých členov.
+- Na rozhodnutie operátora: (a) „karanténa reseedu“ – obnovený server
+  odmietne rejoin a zmeny tímu, kým admin nepotvrdí, že sa pripojili všetky
+  jeho zariadenia; (b) automatické prevzatie rozvetveného denníka a znovu
+  odoslanie vlastných odobratí už pri pulle (zmierňuje okno 2, ale je to
+  automatické konanie po rollbacku, ktoré D1 vylučuje).
+- Oprava je na desktope (adminove zariadenie s čakajúcim re-key je desktop
+  v stavovom stroji). Vrátenie stratených záznamov drží sync zámok trezoru po
+  celý čas (INV-6, R16-M3/R17-L), aj keď ho volá `sezam pull --full-resync`
+  mimo `SyncClient.full_resync` (review 1 balíka, B1; test
+  `test_the_cli_refusal_puts_back_the_log_under_the_sync_lock`, mutant PB4).
+  Trezor, ktorý práve synchronizuje iný proces, vrátenie odloží (zapíše sa
+  do logu) a odmietnutie sa ohlási ako predtým.
+- **Mobil drží okno 1 dlhšie.** Pull telefónu skončí na otázke rollbacku
+  (`FullResyncRequiredException`, `sync_service.dart` `_pull`) skôr, než
+  synchronizuje tímový denník, a push pri zapamätanom rollbacku ide cez ten
+  istý pull. Telefón, ktorý drží adminom podpísané odobratie v potvrdenom
+  denníku (sám ho napísať nevie, vrátiť ho áno), preto okno 1 uzavrie až
+  svojím plným resyncom (`SyncService.fullResync`), nie prvým kontaktom so
+  serverom. Bolo to tak aj pred týmto balíkom; parita s desktopom je
+  samostatný balík. Web vracia denník pri každej synchronizácii denníka
+  (`syncWebTeamLog`); jeho poradie voči otázke rollbacku tento balík
+  nesledoval.
+- **Obnova zo zálohy staršej ako odobratie.** Okná 1 a 2 platia rovnako, keď
+  operátor obnoví server zo zálohy staršej ako odobratie, ktoré drží len
+  zariadenie X: obnovený server má účet odobratého člena znova aktívny a jeho
+  odobratie nemá. Obnova (na rozdiel od kroku 3 reseedu) žiadny kontakt
+  zariadení nevynúti, takže okno 1 trvá do prvého pullu alebo pushu X.
+  Pôvodné programy d13-sae1 stavový stroj po tejto oprave už nedosiahne
+  (odmietnutý full resync B odobratia vráti), preto sú pripnuté znova ako
+  `SecondAdminMachine-r13-d13-sae1-…-v2` (`tests/property_programs.json`):
+  B odobral m6, server bol obnovený zo zálohy staršej ako odobratie, A (bez
+  odobratia) dalo m6 zápis do F1, B sa s obnoveným serverom nespojil, server
+  stratil databázu a B ho naplnil zo svojho denníka. Kópia, ktorú uložil full
+  resync C, drží zápis, ktorý inak drží už len m6 (bez účtu na novom serveri,
+  jeho denník sa rozvetvil), a jej obnova ho vráti jedným krokom
+  (`tests/test_r13_d13_sae1_saved_copy_holds_it.py`).
+- **Otvorený nález (bezpečnosť; neopravený, čaká na rozhodnutie operátora):
+  člen, ktorého log servera odobral, drží aktuálny kľúč priečinka.** V
+  programoch `…-v2` drží m6 na konci aktuálny kľúč F1 z pridelenia zápisu
+  od A, hoci ho log servera odobral (účet na serveri nie je, stav None,
+  žiadna živá obálka na serveri). Poradie: B odobralo m6 v kroku 2, keď m6
+  ešte nemal žiadny priečinok, takže to odobratie nič nepre-kľúčovalo
+  („re-keyed 0“); operátor potom obnovil server zo zálohy staršej ako
+  odobratie a A tam dalo m6 zápis do F1; server stratil databázu a B ho
+  naplnilo zo svojho denníka, ktorý odobratie má, pridelenie nie. F1 po
+  pridelení nikto nepre-kľúčoval; full resync A stratené pridelenie len
+  vypíše. Živé objekty F1 (v kratšom programe 3: F2, E3, E4; v dlhšom 4) aj
+  každý ďalší zápis do F1 sú pod kľúčom, ktorý m6 drží. Je to stav, ktorý
+  stavový stroj pre odvolaného člena odmieta („revoked member … holds the key
+  of live objects“); `_check_members` ho tu nevidí len preto, že túto
+  kontrolu spúšťa iba pre stav `revoked`, nie pre stav None. Pôvodné
+  programy d13-sae1 (na `551928c`) taký stav nemali: m6 ani m7 na konci
+  nedržali kľúč žiadneho živého objektu. Sleduje ho
+  `test_no_member_the_log_removed_holds_the_key_of_a_live_object`
+  (`xfail(strict=True)`) v `tests/test_r13_d13_sae1_saved_copy_holds_it.py`;
+  oprava (napr. re-key priečinka, ku ktorému dalo kľúč odobratému členovi
+  pridelenie, ktoré server stratil, a kontrola v `_check_members` aj pre stav
+  None) je samostatný balík po rozhodnutí operátora.
+## Opravené: čo obnovený server drží pod nahradeným kľúčom, sa zapečatí znova (plán WP3; d12-sa1)
+
+d12-sa1 („sync did not settle in 6 rounds“, SecondAdminMachine; trieda x1:
+obsah tímového priečinka po obnove servera neviditeľný na každom zariadení
+okrem jedného). Stav `lone_admin_without_recovery` v hláške je len
+upozornenie a platí od prvého kroku. Server sa vrátil do zálohy spred
+odovzdania roly admina členovi a späť (každá strana prekľúčuje každý tímový
+priečinok). Zariadenia vrátili denník, ktorý re-key ďalej menuje, no kópie na
+serveri sú zapečatené prvým kľúčom a každý klient ich odmietne ako starú
+generáciu. Desktop vlastníka ich v plnom resyncu prevzal, aby ich zapečatil
+znova, ale kandidátov bral zo zrkadla a dôkaz o re-key z archívu
+(`dek_archive`); oboje plný resync zahodil, takže sa nezapečatilo nič.
+Kandidátom je teraz položka, ktorej hlavičkový kľúč potvrdený denník menuje
+ako staršiu generáciu priečinka; cieľ určí jadro (`reseal_targets`) s
+denníkom (`src/sezam/vault/reseal_plan.py`). Pravidlá, kto pečatí znova,
+ostali (review C13); vlastníkom tímového priečinka, ktorý dokončí aj cudziu
+živú položku, je admin podľa denníka. Člen, ktorého kľúč z času, keď bol
+dočasným adminom, denník menuje ako aktuálny, vlastníkom nie je, hoci ten
+kľúč obaľuje jeho KEK: adminovu položku znova nezapečatí (server by ju
+odmietal pri každom pushi, pri práve na čítanie vôbec nesmie zapisovať;
+revízia 1 B1, mutant RL11). Z náhrobkov sa znova zapečatí len vlastné neodoslané
+zmazanie tohto zariadenia a len s aktuálnym kľúčom priečinka (inak by
+odišlo pod kľúčom, ktorý má odobratý člen; tým sa opravil aj známy otvorený
+program `TeamLogMachine-r12-run48687804982-tl`). Zmazanie, ktoré server už
+drží, ostáva pod svojím kľúčom (R18-H3; `key_store` ho drží): znova
+zapečatené by bolo novým zápisom, ktorý v ustálení prebil obnovenie
+priečinka na inom zariadení (pripnutý `TeamLogMachine@66`). Druhé zariadenie, ktoré tú
+istú kópiu zapečatilo rovnako, jej ustúpi (bez konfliktu na ručné
+riešenie); úprava navrchu ostáva konfliktom. Testy
+`tests/test_reseal_after_archive_pruned.py`,
+`tests/test_reseal_ownership_rules.py`, programy
+`SecondAdminMachine-r13-d12-sa1-restore-before-handover-rekeys-owner-reseals`
+a `SecondAdminMachine-r13-d12-sa1-min-backup-handover-restore`, mutanty RL1
+až RL11, GW1, GW2. Držanie vlastnej obálky, ktorú stiahnutý náhrobok
+odoberá, kým sú ňou zapečatené vlastné položky (`hold_own_envelope`, R17
+#501), sa odstránilo aj s mutantom R15 (revízia 1 B2): kľúč drží `key_store`
+(R1, uloží ho pri prijatí náhrobku, skôr než obálka zmizne) a neodoslané
+zmazanie sa zapečatí znova aktuálnym kľúčom. Mutant R15 prežil už na
+`3d157e3` všetky testy okrem priameho tvrdenia o metadátach
+`held_own_envelopes`; obálky, ktoré podržala staršia verzia, sa uvoľnia ako
+doteraz.
+
+Z revízie 1 (prenesené zo súrodenca lone-admin, trieda x1): kľúč priečinka,
+ktorý vyrobil dočasný admin a obnova servera ho vzala. Rola admina išla
+členovi a späť; člen ako admin priečinok prekľúčoval a denník menuje jeho
+kľúč ako aktuálny. Server sa vrátil do zálohy spred odovzdania a zariadenia
+vrátili denník. Zariadenie člena si kľúč ponechalo, ale člen neposiela kľúč
+priečinka ani obálku: server oboje odmietal pri každom pushi navždy
+(„invalid personal DEK metadata“, „target_user_id is admin only“). Admin ten
+kľúč nikdy nedržal. Do priečinka potom nikto nič nový nezapísal: adminov
+zápis server odmietol („sealed with an old key generation“), členov („sealed
+with a key this push may not add“), a žiadny čakajúci stav nemenoval
+východisko. Teraz push admina (`push_with_queued_revocations`, ako `sezam
+push` a GUI) zistí, že kľúč je stratený (nedrží ho a server nedrží žiadny
+objekt toho kľúča: `/api/objects/held`), a ďalší kľúč priečinka vyrobí
+z generácie, ktorú drží, teda z tej, ktorou sú zapečatené kópie servera
+(`src/sezam/vault/lost_log_key.py`, re-key po odovzdaní roly; záznam
+`folder.key` menuje ako nahradený aktuálny kľúč denníka, ako pravidlá denníka
+žiadajú: `log_prev` v dávke). Je to bežná atomická dávka postavená na
+kópiách, ktoré admin drží; server, ktorý drží novšie, ju odmietne ako každú
+inú. Zariadenie dočasného admina prestane posielať odmietnutý kľúč a jeho
+obálky, až keď ho denník menuje ako staršiu generáciu (samotný riadok kľúča
+zahodí, len ak naň tu nič neodkazuje; materiál ostáva v `key_store`). Testy
+`tests/test_r13_folder_key_lost_with_a_former_admin.py`, mutanty LK1 až LK5.
+
+Ostáva:
+- Rodokmeň kľúčov mimo denníka (review C12): osobné kľúče, zložené kľúče a
+  kľúč osobného koreňa sa za nahradené stále uznajú len podľa archívu
+  (`successor_of`, `_is_key`), ktorý plný resync zahodí; append-only tabuľka
+  `key_lineage(old_id, new_id, proof)` plnená pri každom otvorení archívu
+  zatiaľ nie je. Sonda nad všetkými pripnutými programami a uloženými
+  protipríkladmi stavového stroja (152 behov) a nad 28 zaznamenanými
+  programami (pamätá si každé prepojenie archívu, ktoré zariadenie kedy
+  našlo, a hlási, keď sa neskôr nenašlo) nenašla žiadny prípad pre kľúč
+  mimo denníka; 14 hlásení sa týka tímových kľúčov v `_is_key` (dva
+  programy, oba prejdú), o ktorých rozhoduje denník a `key_store`. Je to
+  pokračovanie (schéma, obnova kópie, web, telefón).
+- Opätovné pridelenie na nástupcu (`_grant_again_on_successors`,
+  `current_folder_key`) hľadá nástupcu aj tímového kľúča cez archív, lebo
+  značka odobratia člena je v ňom; po plnom resyncu bez archívu sa grant pod
+  vyradeným kľúčom znova nezapečatí. Nepatrí to k pečateniu položiek.
+- Člen, ktorý drží aktuálny kľúč len v `key_store` (server stratil jeho
+  obálku), má priečinok naviazaný na starý kľúč (review C19: kľúč na
+  pečatenie vyberá zrkadlo) a svoje kópie nezapečatí znova, kým mu admin
+  obálku nepošle znova; dokončí ich vlastník priečinka.
+- Zmazanie, ktoré server už drží, ostáva pod nahradeným kľúčom (pozri
+  vyššie, `TeamLogMachine@66`). Odobratý člen, ktorý ten kľúč má, preto zo
+  servera otvorí poslednú verziu zmazanej položky. Nič nové sa tým
+  neodhalí: tú verziu mohol čítať pred odobratím.
+- Sonda k C12 nie je v repozitári. Postaví sa ako obal okolo
+  `DEKManager.successor_of`, `DEKManager._successor_links` a `_is_key`, ktorý
+  si pre každý trezor pamätá každé prepojenie archívu (starý kľúč → nový),
+  aké kedy našiel, a hlási, keď sa neskôr pre ten istý starý kľúč nenájde
+  (alebo `_is_key` nenájde archív, kde predtým bol); spustí sa nad
+  pripnutými programami a zaznamenanými protipríkladmi.
+- Záloha z času medzi re-key dočasného admina a vrátením roly (súrodenec
+  lone-admin, `v2_between`): server drží objekt jeho kľúča aj položky pod
+  ním, ale obálku toho kľúča pre admina (išla s vrátením roly) stratil.
+  Kľúč tu nie je „stratený“ (server ho drží), admin ho neotvorí a člen
+  obálku poslať nesmie: priečinok čaká. Východisko rukou: `sezam team-log
+  hand-over` tomu členovi a späť (jeho odovzdanie zapečatí kľúč adminovi
+  znova). Automaticky to opravené nie je a čakajúci stav to nepomenuje.
+- Po plnom resyncu člena ostáva vo fronte zápis kľúča jeho osobného koreňa
+  (`own_root_queued` v `sync_resync.py`, verziu server už má), ktorý sa
+  nikdy nepošle ani nezmaže; „unpushed“ preto členovi ostáva. Je to aj na
+  základe (`3d157e3`), prístup ani kľúč to neberie.
+- Len desktop. Web (`app.js`, `reseal_targets` s nástupcami z archívov) a
+  telefón pečatia znova po starom (plán WP8, WP10); rozhodnutie „kto pečatí“
+  nie je v jadre (`send_decision`, plán WP7).
+## Opravené: stratené kľúče sa posielajú znova na každej ceste (plán WP4, kritika C3; d11-saq2, sar2)
+
+Po R1 (vyššie) držali kľúč zariadenia, ktoré ho otvorili; server ho však
+nedostal späť. Reseed poslal kópie priečinkov účtu, ale nie kľúč iného účtu,
+ktorým sú niektoré ešte zapečatené (kôš: náhrobok ostáva na kľúči, ktorým bol
+zapečatený, R18-H3 – re-key druhého admina, ktorý potom nahradil re-key
+účtu), ani archívy pod ním. Obnovená kópia (`sezam restore` kópie spred
+plného resyncu, R11-P0-4) znova zaradila stratené priečinky a položky a
+vlastné objekty kľúčov (SM87), ale nie archívy svojich re-keyov ani obálky
+svojich zdieľaní. Nové zariadenie účtu, web a telefón tak kôš (alebo
+zdieľaný priečinok člena) neotvorili nikdy (x1).
+
+Teraz (`src/sezam/vault/key_resend.py`):
+- reseed pošle každý kľúč, ktorým je zapečatená kópia, ktorú posiela, a ktorý
+  by server inak nedostal (nahradený tímový kľúč iného účtu, alebo kľúč, ktorý
+  zariadenie drží už len v `key_store`): ako objekt kľúča účtu, zabalený pod
+  jeho KEK, o verziu vyššie, a s archívmi pod ním, ktoré dokazujú, ktorý kľúč
+  to je. Len kým potvrdený denník dovolí účtu kľúč otvoriť (`unlock_dek`,
+  inak `TeamKeyRefused`). Nič sa nepečatí znova a žiadna obálka sa nevyrába
+  (server obálku na nahradený kľúč neprijme a objekt kľúča podpísaný účtom
+  smie byť len pod jeho KEK: R7-G, kontrola zmeny hesla na serveri);
+- obnovená kópia znova pošle aj objekty kľúčov (spoločné jadro
+  `lost_by_server`, jedno pravidlo pre cestu obnovy aj pre push za obnovou,
+  SM87), archívy svojich re-keyov, svoje obálky, ktoré potvrdený denník ešte
+  dovoľuje (`envelope_valid`: nikdy členovi, ktorého denník odstránil), a
+  kľúče, ktorými je zapečatené to, čo posiela znova;
+- orákulum: po každom ustálení musí server ku každej kópii, ktorú podáva
+  (živej aj v koši), podávať jej kľúč ako objekt `dek`
+  (`_check_served_blobs_have_served_keys`), a nové zariadenie účtu musí
+  prečítať všetko, čo číta niektoré zariadenie účtu, aj kôš
+  (`_check_new_device_matches`). Prísnejšie ako „alebo dosiahnuteľný cez
+  archívy“ z plánu: desktop drží archív len vedľa objektu kľúča, ktorý menuje
+  (`dek_archive.replaced_by REFERENCES deks`).
+Testy `tests/test_reseed_sends_every_named_key.py`,
+`tests/test_restore_resends_lost_keys.py`, mutanty RD1 až RD4.
+
+Spolu so zapečatením znova (plán WP3, vyššie): reseed znova zaradí všetko
+do fronty, takže náhrobok na nahradenom kľúči je v tej chvíli neodoslané
+zmazanie tohto zariadenia a push ho pred odoslaním zapečatí aktuálnym kľúčom
+priečinka, ak ho zariadenie drží (plán, časť 5: tak sa ruší výnimka R18-H3,
+na ktorej d11-saq2 závisel). Kópia na nahradenom kľúči iného účtu tak na
+reseedovaný server odíde len vtedy, keď zariadenie aktuálny kľúč priečinka
+nedrží (záložné pravidlo R18-H3); vtedy kôš otvára práve kľúč, ktorý pošle
+`key_resend`. Pôvodný predpoklad testu (neodoslané zmazanie ostane na kľúči
+člena až po reseed) od WP3 neplatí; test teraz používa odoslané zmazanie,
+ktoré re-key po odovzdaní minul, a beží v dvoch variantoch: zapečatenie pri
+reseede (kôš na aktuálnom kľúči, kľúč člena aj tak odíde) a záložné pravidlo
+(náhrobok odíde nezmenený na kľúči člena; bez `key_resend` ho nové
+zariadenie neprečíta, x1). Pinované programy d11-saq2 a sar2 už bez
+`send_keys_of_queued_writes` prejdú (pokrýva ich WP3).
+
+Ostáva:
+- Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
+  len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).
+- Člen (`sezam server rejoin`) archívy ani kľúče iných účtov neposiela (server
+  ich berie len od admina).
+- Server obnovený zo zálohy stratil aj náhrobok obálky, ktorou re-key vzal
+  odstránenému členovi starý kľúč; živá obálka na nahradený kľúč ostane na
+  serveri, kým účet člena je zrušený (`revoked`). Nový kľúč ani nová obálka
+  sa mu neposielajú.
+- Obal org recovery na serveri sa znova neposiela automaticky: potrebuje
+  heslo; stratu hlási SM69 a `sezam org-recovery-setup`.
+- Web a telefón stále skladajú kľúče zo zrkadla (WP8, WP10); objekt kľúča,
+  ktorý teraz server znova má, im však stačí.
+- **Opravené (R13 removed-holds-key; bol to otvorený nález review 1 balíka
+  pin-reconcile, B1): člen, ktorého log servera odobral, držal aktuálny kľúč
+  priečinka.** V programoch `…-v2` držal m6 na konci aktuálny kľúč F1 z
+  pridelenia zápisu od A, hoci ho log servera odobral (účet na serveri nie
+  je, stav None, žiadna živá obálka). Poradie: B odobralo m6 v kroku 2, keď
+  m6 ešte nemal žiadny priečinok („re-keyed 0“); operátor obnovil server zo
+  zálohy staršej ako odobratie a A tam dalo m6 zápis do F1; m6 si kľúč
+  otvoril; server stratil databázu a B ho naplnilo zo svojho denníka, ktorý
+  odobratie má, pridelenie nie. Re-key odobratia hľadá priečinky člena podľa
+  jeho obálok a prístupu v logu; full resync A obálku, ktorú server stratil,
+  zahodil (pravidlo (b)) a log prístup nemal, takže F1 nikto nepre-kľúčoval.
+  - Oprava (`src/sezam/vault/lost_grant_keys.py`): full resync si pri každej
+    vlastnej obálke pre iného člena, ktorú server stratil (nie je medzi
+    tými, ktoré server drží, ani medzi tými, ktoré ide poslať znova), zapíše
+    kľúč, ktorý si člen mohol otvoriť (`withdrawn_holder_keys`, ako pri
+    obálke stiahnutej bez re-key, SM24a). Člena, ktorého log servera už
+    odobral a ktorého nijaká zmena čakajúca na zariadení nevracia, admin
+    zaradí do frontu re-key hneď; člena odobratého neskôr zaradí pull, ktorý
+    odobratie prinesie (`requeue_withdrawn_holders`). Re-key ide s ďalším
+    `sezam push` ako re-key odvolania (`push_with_queued_revocations`); po
+    rollbacku sa teda nič neposiela bez príkazu používateľa (D1) a front je
+    čakajúci stav, ktorý `sezam status` ukazuje s cestou von. Členovia, ktorí
+    priečinok majú podľa logu, dostanú obálku nového kľúča (žiadne x1).
+  - Keď obnova vezme len obálku a zariadenie vráti na server stratené záznamy
+    denníka (aj `access.set`), log členovi priečinok stále dáva a jeho
+    odobratie priečinok pre-kľúčuje podľa prístupu v logu ako predtým; kľúč
+    zahodenej obálky sa teraz zapíše aj tak. Rovnaký člen, ktorého log
+    zariadenia rozvetvené odobratie iného zariadenia nahradí (obnovený server
+    pokračoval odobratím z B), sa zaradí do frontu hneď pri full resync.
+  - Stavový stroj: `_check_members` kontroluje „odobratý člen nedrží kľúč
+    živého objektu ani živú obálku“ aj pre člena, ktorého log servera odobral
+    a server nepozná (stav None), nielen pre stav `revoked` (sprísnenie).
+    Testy: `test_no_member_the_log_removed_holds_the_key_of_a_live_object`
+    (už bez xfail), `test_the_oracle_names_a_removed_member_the_server_does_not_know_holding_a_key`,
+    `tests/test_r13_lost_grant_key_rekeyed.py`; mutanty LG1–LG8 (LG8: full
+    resync si nezapíše kľúč obálky, ktorú zapečatil iný účet — re-key
+    odvolania by ho bral ako zapečatený tu, aj keď ho tento účet otvoriť
+    nevie, a push by sa zasekol, INV-7).
+  - **Čo ostáva (presné okno).**
+    - Vie o tom len desktop, ktorý pridelenie urobil (jeho obálka je v jeho
+      databáze). Web ani mobil prístup k priečinku nedávajú (zdieľa vždy
+      desktop, `access.set` nepodpisujú), takže z nich takéto pridelenie
+      nevznikne; obálky, ktoré web pečatí pri re-key odvolania, dostávajú len
+      členovia, ktorým priečinok dáva log (re-key ich odobratia priečinok
+      nájde podľa prístupu v logu). Web ani mobil tento balík nemení. Ak sa zariadenie, ktoré pridelenie urobilo, už nikdy
+      nesynchronizuje (stratené, zmazané) alebo nikdy neurobí full resync,
+      nikto nevie, že odobratý člen kľúč pozná: drží ho, kým priečinok
+      nepre-kľúčuje niečo iné. Kým F1 nie je pre-kľúčovaný, odobratý člen bez
+      účtu nové zápisy zo servera nestiahne (prihlásenie mu server odmieta);
+      prečítať by ich vedel len z kópie databázy servera (záloha, únik).
+    - Medzi full resyncom tohto zariadenia a jeho ďalším `sezam push` (alebo
+      synchronizáciou v GUI) re-key čaká vo fronte; zápisy do F1 v tom čase
+      idú ešte pod starým kľúčom (ako pri každom odvolaní, ktorého re-key
+      čaká).
+    - Člen, ktorého log servera nepozná vôbec (napr. reseed z denníka, ktorý
+      nemá ani jeho `member.add`), sa za odobratého nepovažuje: jeho stratené
+      pridanie môže neskôr urobiť znova iné zariadenie alebo iný účet (to,
+      ktoré ho pridalo, pri sledovaní rozvetveného denníka) a re-key by mu
+      vzal priečinok, ktorý mu patrí. (Ak pridanie urobí znova toto
+      zariadenie, jeho čakajúca zmena ho ukazuje ako aktívneho a do frontu
+      nepríde ani tak.) Kľúč sa mu len zapíše. Log však nemôže odobrať člena,
+      ktorého nepozná (core odmietne `member.remove` s `not_active`): ak
+      zariadenie, ktoré ho pridalo, pridanie už nikdy neurobí znova, člen
+      zostane neznámy natrvalo a kľúč drží, kým priečinok nepre-kľúčuje niečo
+      iné — rovnaký dôsledok ako v prvom bode. Žiadny pripnutý program toto
+      okno nedosiahne (review 1, N1: oracle rozšírený na každého člena so
+      stavom None, ktorého log servera nepozná, v 48 programoch reseed,
+      resync, rejoin a d13 nič nenašiel).
+
+## Opravené: web drží kľúče, ktoré otvoril, a odmietnutý zápis pomenuje (plán WP8; sadk2, d11-saq3, tldk3)
+
+sadk2 (SecondAdminMachine): „W: restore set-aside changes … sealed with an old
+key generation“. Stránka skladala kľúče pri každom prihlásení a plnom pulle
+len z kópií servera. Reseed poslal priečinok bez kľúča jeho druhej generácie,
+ktorý stránka predtým otvorila; zmenu odloženú zmenou hesla (prevzatím
+kľúčov účtu) obnova len znova podpísala pod tým kľúčom a server ju odmietal
+navždy.
+
+d11-saq3 (SecondAdminMachine): „W: create folder … failed: [object Object]“.
+Stránka sa prihlásila, keď server stratil tímový denník, a kľúč priečinka
+vybrala bez denníka (prvú generáciu). Denník sa medzitým vrátil s dvoma
+re-key; server dávku odmietol (409, „sealed with an old key generation“).
+Odpoveď po obnovenom tokene sa čítala surová („[object Object]“) a každé Retry
+poslalo ten istý šifrový text znova.
+
+Teraz:
+- **Úložisko kľúčov (R1):** každý kľúč, ktorý pull otvorí pod autoritou
+  denníka, sa drží v IndexedDB (`key_store:<účet>:<id KEK>:<id kľúča>`),
+  zapečatený kľúčom odvodeným z KEK, s pôvodom v AAD (zdroj; genesis,
+  priečinok a autor záznamu `folder.key`). Každý pull, aj plný po reloade,
+  z neho doplní, čo server už neposiela; či záznam smie otvoriť, rozhoduje
+  jadro (`held_key_use`) podľa denníka toho pullu. Kľúč, ktorý denník menuje
+  a nedovolí držať, ide len na prebalenie. Iné bajty pod tým istým id sa
+  uložia vedľa v karanténe (review C7).
+- **Staré heslo neotvorí nič (D2, review C10):** záznamy pod KEK, ktorý zmena
+  hesla inde nahradila, sa prebalia pod nový KEK, len keď používateľ zadá
+  staré heslo: pri obnove odložených zmien, a keď nie je nič odložené, raz
+  pri prihlásení (dialóg hesla). Keď ho odmietne (alebo odložené zmeny
+  zahodí), záznamy pod starým KEK sa zmažú; nesprávne heslo ich nechá a ďalšie
+  prihlásenie sa opýta znova. Zmena hesla na samotnej stránke (org recovery,
+  zverejnenie kotvy s novým heslom) ich prebalí sama, v transakcii so svojím
+  žurnálom; staré záznamy zmaže, keď zmenu prijme server (review 1 WP8, B2, B3).
+- **Obnova a Retry pečatia znova (R3):** obnova odložených zmien zapečatí
+  zmenu pod vyradeným kľúčom znova kľúčom, ktorý určí jadro (`reseal_target`
+  s denníkom), z kľúča z úložiska; aj keď server objekt toho kľúča už nemá.
+  Šifrový text, ktorý server odmietol pre denník, sa proti tomu istému
+  denníku znova nepošle: uloženie stiahne denník servera, zapečatí zápis
+  znova a pošle ho raz znova; Retry tak isto.
+- **Pomenované stavy (R4):** `conflicts[].code`/`error` z 409 aj z odpovede 200
+  sú stavy `waits_for_team_log` (server stratil denník, tldk3),
+  `sealed_with_old_generation`, `waits_for_rekey`, `refused_by_team_log`
+  a `refused_by_server`, s textom v lište Retry; nikdy „[object Object]“ ani
+  „Atomic batch conflict“.
+
+Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
+`tests/test_r13_web_refused_write_named.py`,
+`tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB13
+(WB8b, WB8c), WB14 až WB30; program `SecondAdminMachine-r13-d11-saq3-…`
+a `SecondAdminMachine-r13-sadk2-…` v `tests/property_programs.json`.
+Program sadk2 bol od základu ebed27d v `tests/known_open_programs.json`
+(strict xfail, review B3-1 WP8, B3) pre falošný poplach orákula, nie pre chybu
+produktu. Po reseed-authority (c48dc15) dostane premenovanie priečinka na
+stránke W `error.session_ended` a leží v odloženom zázname pod starým KEK
+(D2). Kontrola (b) orákula saved-copy ho pri prijatí obnoveného servera
+počítala za stratené; s balíkom set-aside-check jeho vlastná kontrola tiež.
+Stopa (web log, odložený záznam v IndexedDB, front, server) ukázala toto:
+obnova so starým heslom premenovanie z drženého kľúča vymenenej generácie
+zapečatí znova pod aktuálny kľúč priečinka a pošle ho. Obnovený server však
+drží novšiu kópiu priečinka (verzia 3, pôvodné meno, po reseede
+pre-kľúčovaná pod ten istý aktuálny kľúč, nad základom premenovania, verziou
+2). Zápis preto čaká ako konflikt a settle zvolí „use the server's version“
+práve pre tento objekt. Je to rozhodnutie používateľa, nie strata (skutočné
+tlačidlo pred zahodením lokálnu verziu exportuje; akcia testovacej karty
+volá zahodenie priamo a export orákulum nekontroluje). Kontrola odložených
+zápisov však zápis sledovala len medzi krokmi a obnovu aj voľbu nevidela.
+Teraz voľba „use the server's version“ zápis, ktorý orákulum drží ako
+odložený, uvoľní, ale len keď bol jeho objekt v zozname konfliktov stránky
+a stránka pre ten objekt pri voľbe ukazovala práve tento zápis (jeho stav,
+nie kópiu servera) (`_web_discarded_set_aside`; mutanty SA7, SA8, SA9).
+Zápis, ktorý obnova zahodí, je naďalej „is gone“, aj keď používateľ medzitým
+rieši konflikt iného objektu (aj keď stránka zahodené premenovanie pri voľbe
+ešte ukazuje), aj keď obnova nechá v konflikte ten istý priečinok s kópiou
+servera (bez premenovania) ako lokálnou verziou (testy
+`test_sadk2_*` v `tests/test_r13_web_set_aside_held_not_lost.py`). Že obnova
+v programe pečatí z drženého kľúča pod iný kľúč, overuje
+`test_sadk2_the_restore_reseals_the_rename_and_the_choice_for_it_discards_it`;
+mimo orákula ju drží
+`tests/test_r13_web_key_store.py::test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore`.
+
+Ostáva:
+- Zápis, ktorý čaká vo fronte stránky (aj obnovený z odloženého záznamu), a
+  re-key priečinka nad jeho základom (iné zariadenie, alebo reseed obnoveného
+  servera ako v sadk2) sa stretnú ako konflikt, hoci re-key obsah nezmenil.
+  Jadro (`decide`) pozná len verziu a hash, nie obsah. Web nemá „ponechať
+  moje“: Retry proti novšej verzii nikdy neuspeje a „Použiť verziu servera“
+  lokálnu verziu exportuje a zahodí. Zmenu treba urobiť znova ručne.
+- Kontrola odložených zápisov po kroku (`_check_web_set_aside_held`) berie
+  zápis ako znova zaradený do frontu podľa id objektu, nie podľa obsahu:
+  obnova, ktorá zápis zahodí a ten istý objekt nechá vo fronte alebo
+  v konflikte bez neho, prejde, ak k nej dôjde v kroku programu (nie v settle).
+  Poctivá stránka to nerobí; je to medzera orákula z a32f7f5, nie chyba
+  produktu (review 1 sadk2, N1).
+- `TeamLogMachine-r12-run48687804982-tl` nie je trieda úložiska kľúčov
+  (náhrobky zapečatené vyradeným kľúčom); opravil ho plán WP3 (vyššie).
+- Po zmene hesla na inom zariadení web nemá transakciu, v ktorej by kľúče
+  prebalil: zostávajú pod starým KEK, kým sa prihlásenie (alebo obnova
+  odložených zmien) neopýta na staré heslo. Kto ho nepozná (napr. po org
+  recovery na inom zariadení), dialóg zruší a kľúče sa zmažú (D2 má prednosť
+  pred R1); kľúč, ktorý server ešte posiela, sa pri tom istom prihlásení
+  uloží znova pod novým KEK. Staré heslo sa dá odvodiť len so stavom hesla,
+  ktorý si prehliadač pamätá (`kdf_states`, najviac 8). Keď sú záznamy pod
+  KEK starším ako 8 zapamätaných stavov a novší starý stav sa pamätá, každá
+  odpoveď je „nesprávne heslo“ a otázka sa vracia pri každom prihlásení, kým
+  ju používateľ nezruší (vtedy sa zmažú). Odvodenie skúša každý zapamätaný
+  stav po jednom (Argon2), na pomalom zariadení to môže trvať sekundy.
+- Vlastná zmena hesla stránky (review 2 WP8, B1): čistenie žurnálu maže len
+  záznamy, ktoré žurnál prebalil (originály) alebo zapísal (kópie). Kľúč,
+  ktorý stránka uložila pod starým KEK až potom (POST zmeny zlyhal a relácia
+  pokračovala), ostane a ďalšie prihlásenie s novým heslom sa naň opýta
+  (`offerWebKeysOfOldKek`). Ak opakovanie žurnálu dostane 409, hoci zmenu už
+  prijal skorší pokus so stratenou odpoveďou (kľúč sa medzitým zmenil inde),
+  zmažú sa kópie; originály ostanú pod starým KEK a otázka na staré heslo ich
+  zachráni, len kým si prehliadač pamätá jeho stav. Prebalenie číta cieľový
+  záznam mimo transakcie, ktorá zapisuje: záznam, ktorý iná karta medzi nimi
+  zapíše pod to isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke
+  riziko; obe karty držia kľúč, ktorý otvorili).
+- Žurnál, ktorý už žiadne prihlásenie nedokončí (review B3-1 WP8, B1): POST
+  zmeny hesla stránky zlyhal pred serverom a heslo sa potom zmenilo inde.
+  Prihlásenie, ktorého KEK nie je ani starý, ani nový KEK žurnálu, a soľ
+  servera nie je soľ žurnálu, žurnál zahodí (`dropDeadKekRotationJournal`)
+  a nič iné: originály, ktoré prebalil, aj jeho kópie sú potom záznamy pod
+  iným KEK a otázka na staré heslo ich prebalí, alebo pri odmietnutí zmaže.
+  Originály, ktoré čakajúci žurnál prebalil, sa skrývajú pred otázkou aj pred
+  mazaním len v relácii pod jeho novým KEK (prípad `settleUnfinishedKekRotation`).
+  Predtým ich čakajúci žurnál skrýval pod každým KEK: nikdy sa neponúkli,
+  nezmazali ani nepoužili, staré heslo ich otváralo a kľúč, ktorý server
+  stratil, ostal pri každom prihlásení nepoužiteľný (x1). Test
+  `test_a_change_the_server_never_saw_hides_nothing_after_a_change_elsewhere`,
+  mutanty WB26 až WB29. Ak bola zmena stránky prijatá (stratená odpoveď) a heslo
+  sa potom zmenilo inde, otázka prijme staré heslo zmeny stránky aj heslo pred
+  ňou (prebalí sa to, ktoré si prehliadač pamätá a ktoré používateľ zadá; zvyšok
+  sa potom zmaže).
+- Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
+  do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
+  zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je
+  urobená). Zápis pod starou generáciou server odmietne a stránka ho zapečatí
+  znova (R3).
+- Pamäť odmietnutého šifrového textu si pamätá aj priečinok, ktorý bol pri
+  odmietnutí ešte vo fronte tejto stránky (R13 sa2: položka v priečinku
+  vytvorenom offline pod tímovým priečinkom, „sealed with another folder's
+  team key“). Keď ten priečinok odíde, rovnaký šifrový text sa pošle znova
+  (`webSendsRefusedAgain`; test `tests/test_r13_web_item_in_queued_folder.py`,
+  mutant WB25). Položka, ktorej priečinok je na serveri (nie vo fronte), sa
+  proti tomu istému denníku znova nepošle (mutant WB30). Iná zmena stromu na serveri (napr. priečinok, ktorý medzitým
+  poslalo iné zariadenie) pamäť nezruší; rozhodne pull s novou hlavou
+  denníka alebo nové prihlásenie.
+- Pomenované stavy a pamäť odmietnutého šifrového textu sú len v pamäti
+  relácie. Po reloade plný pull a pečatenie v Retry rozhodnú znova; ten istý
+  odmietnutý text môže ísť raz za reláciu.
+- Bez potvrdeného denníka (server ho stratil) stránka tímové kľúče z úložiska
+  neotvorí (viazaný záznam je neaktívny) a tímový zápis čaká
+  (`waits_for_team_log`), kým ho niektoré zariadenie nevráti (review C10).
+
+## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
+
+Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:
+riadky `dek`, archívy, obálky) a plný resync
+(`DatabaseService.replaceSnapshotAndCommitCheckpoint`) zmazal všetky jeho
+riadky. Keď server stratil obálku (obnova, reseed bez nej) a denník členovi
+priečinok stále dával, po plnom resyncu telefón priečinok neprečítal už
+nikdy (x1).
+
+Telefón má teraz append-only tabuľku `key_store` (schéma databázy 11,
+`mobile/lib/services/key_store.dart`) s pravidlami desktopu:
+- riadok má rovnaký formát ako na desktope (XChaCha20-Poly1305 pod
+  podkľúčom KEK, AAD viaže id, `kek_id`, zdroj a väzbu na záznam
+  `folder.key`, `key_mac`); spúšťače odmietnu DELETE, INSERT OR REPLACE,
+  druhý prvý riadok pod tým istým id a každú zmenu okrem obalu, a obal
+  zmení len prebalenie (povolenka v tabuľke `key_store_rewrap` existuje
+  len vnútri jeho transakcie);
+- plní sa len na zapisovacích cestách (`VaultService.keepAllOpenable`): na
+  konci každého pullu, pred plným resyncom, pred zmenou KEK alebo identity
+  (`rekeyLocalVault`: prevzatie zmeny hesla, rotácie, adopcie) a pred
+  forget-pin; nikdy pri odomknutí ani čítaní; ukladá to, čo zrkadlo otvorí
+  pod tými istými kontrolami ako `_loadDEKs`;
+- `_loadDEKs` po zrkadle otvorí z úložiska kľúč, ktorý zrkadlo už neotvorí;
+  či smie, rozhodne pri každom načítaní jadro (`held_key_use`, INV-9) podľa
+  dôveryhodného denníka (`may_use` = denník dovoľuje účtu kľúč držať) a väzby;
+  sporný kľúč (dve rôzne kópie) sa z úložiska neotvorí; kým je denník
+  odmietnutý (INV-7), úložisko nedá nič (bez denníka jadro otvorí každý
+  neviazaný riadok a ten môže byť tímový kľúč: vlastný kľúč uložený skôr, ako
+  ho denník menoval, alebo kópia cudzieho kľúča pod vlastným KEK, C5a;
+  zoznam kľúčov odmietnutého denníka sa skladá zo zrkadla a z kópie, ktorá
+  pri `local_damaged` nemusí ísť prečítať); osobné kľúče sa vtedy otvárajú
+  zo zrkadla a úložisko slúži znova po ceste von;
+- kľúč, ktorý otvorí riadok `dek` pod vlastným KEK aj obálka denníka, sa
+  uloží ako `envelope` viazaný na záznam denníka; kópia cudzieho kľúča len
+  pod vlastným KEK sa uloží neviazaná a pod denníkom, ktorý menuje iného
+  autora, je inertná (C5a);
+- zmena hesla ho prebalí v tej istej transakcii ako riadky `dek` (D2,
+  `applyLocalRekey`); staré heslo neotvorí nič; prevzatie zmeny hesla
+  z iného zariadenia ho prebalí aj na telefóne bez vlastného riadku `dek`,
+  keď je predchádzajúce heslo alebo KEK po ruke
+  (`SyncService.keptKeysBehind`); import `.sezam-key` s iným KEK presunie
+  trezor cez `rekeyLocalVault` vždy, keď sa KEK mení, aj bez vlastného
+  riadku `dek` (review 2 balíka, B1: predtým úložisko ostalo pod starým
+  KEK, pod novým bolo inertné a najbližšie uloženie dalo do karantény práve
+  kľúče, ktoré držalo; po strate obálky na serveri x1); každá zmena KEK na
+  telefóne ide cez `rekeyLocalVault` (zmena hesla na telefóne a prevzatie
+  zmeny z iného zariadenia, odomknutie s predchádzajúcim heslom, obnova
+  cez heslo, pripojenie tej istej identity, nové zaradenie cez QR do toho
+  istého účtu, import zálohy);
+- pečatí sa stále len aktuálnym kľúčom priečinka z denníka
+  (`resolveWriteDekId`); člen, ktorému admin prístup odobral, kľúč na
+  telefóne ponechá (D3), ale ten nič neotvorí ani nezapečatí.
+Povýšenie 10 → 11 pridá len tabuľku a spúšťače (v transakcii otvorenia);
+iné verzie sa odmietajú ako doteraz. Testy:
+`tests/test_r13_phone_key_store.py` (skutočný server; aj telefón, ktorý
+prišiel na túto verziu po pulle, keď je úložisko prázdne) a
+`mobile/test/key_store_test.dart`, mutanty KP1 až KP18.
+
+Ostáva (telefón):
+- Na telefóne nie je zdroj `created`: nový kľúč sa uloží ako `kek` na konci
+  najbližšieho pullu alebo pred plným resyncom (riadok `dek` je v zrkadle
+  hneď). Väzba sa zapíše len pri uložení (telefón nerobí „bind once“):
+  vlastný kľúč uložený pred tým, ako ho denník menoval, otvára jadro podľa
+  pravidla vlastného autora (C5a).
+- Uloženie pred zmenou hesla alebo identity prebehne len pri odomknutom
+  trezore (prevzatie pri odomykaní novým heslom ho nemá); pri úplnom
+  úložisku je bez účinku (preto nemá vlastný mutant, ako XJ až XR na
+  desktope; ani podmienka `!keysKept` v `_rekeyLocalVault`, ktorú bez
+  kontrolného bodu a bez nastavení na presun nedosiahne žiadna testovaná
+  cesta).
+- Kým je denník odmietnutý, uložené kľúče sa nepoužijú vôbec, ani osobné:
+  osobný priečinok, ktorého riadok `dek` server stratil, telefón prečíta až
+  po ceste von (kópia denníka načítaná znova alebo forget-pin). Nič sa
+  pritom nezmaže.
+- Telefón pýta jadro s `may_use` = `mayHoldKey`; desktop pridáva aj
+  `may_open_superseded`. Zrkadlo telefónu nahradenú generáciu neotváralo
+  ani predtým, takže úložisko jej nepomôže (nie je to regresia).
+- Kópia cudzieho tímového kľúča pod vlastným KEK (C5a, neviazaná) sa bez
+  denníka (po forget-pin) otvorí ako osobný kľúč, rovnako ako jej riadok
+  `dek` v zrkadle; viazané tímové kľúče zostanú inertné (D4). Pri pripojení cez QR (`.before-join`) ide
+  úložisko so starým súborom bokom ako doteraz.
+- Konflikt dvoch kľúčov sa len zapíše (`key_store_conflicts`); telefón ho
+  zatiaľ neukazuje ako stav s cestou von.
+- Zmena KEK, ktorá by úložisko neprebalila, sa neprejaví chybou, ale
+  karanténou: riadky pod starým KEK sa pod novým neotvoria, `keepKey` ich
+  nevie porovnať s tým istým kľúčom, uloží ho znova ako druhý riadok
+  a keďže starý riadok zodpovedá denníku, nový ide do karantény (tak ako na
+  desktope, C7). Preto každá zmena KEK musí ísť cez `rekeyLocalVault`
+  (`_rekeyLocalVault` prebalí úložisko vždy, keď má riadky); nová cesta,
+  ktorá mení soľ alebo keypair bez neho, by bola x1. Úložisko pod KEK, ktorý
+  žiadne heslo neodvodí, nezamkne telefón: odomknutie bez predchádzajúceho
+  hesla ho nepresúva (mutant KP18). QR zaradenie do iného účtu bez vlastného
+  riadku `dek` úložisko neprebalí: patrí inému účtu a jeho kľúče nový účet
+  nepoužije.
+- Stavový stroj kontroluje na telefóne len to, že úložisko rastie (riadky
+  a ich MAC pod tým istým KEK sa nemenia); kontrolu „každý otvorený kľúč je
+  uložený“ (háčik `unlock_dek` desktopu) telefón nemá.
 
 ## Opravené z hĺbkového testu v RC1
 
@@ -138,3 +1476,62 @@ obálky m6, cez ktoré ho test zabíjal. Druhý test v
   všetky objekty podpísané starým kľúčom (jedno volanie jadra na objekt,
   overenie podpisu pri tých, ktoré zoznamy nového kľúča nemenujú).
   Oba body serveru treba najprv zmerať na veľkom účte.
+
+## Opravené: kľúč, ktorý drží iné zariadenie, je pomenované čakanie (plán WP6; d11-saq1)
+
+d11-saq1 („B: push raised KeyError('DEK not found: <id>')“, SecondAdminMachine;
+trieda x1: zariadenie nič neposlalo, kým používateľ iného zariadenia ručne
+nespustil plný resync). Druhý admin m6 priečinky prekľúčoval, A ho odobral a
+prekľúčoval ich na kľúče admina, server sa vrátil do zálohy a denník dostal
+oba záznamy späť (INV-7); nové kľúče ostali len na A. B na starom denníku
+spravil re-key po odovzdaní roly, denník ho odmietol (`folder_key_moved`) a
+rebase dávky otváral jej staré kľúče, m6-ove: jeho obálky už neplatia a
+archív, ktorý ich otvára, leží pod kľúčom, ktorý drží len A. Od plánu WP2
+drží B m6-ove kľúče v `key_store`, takže samotný program už nepadal; zariadenie
+bez kópie (trezor zo starej verzie) padalo ďalej. Teraz `unlock_dek`, keď
+kľúč neotvorí nič (riadok, obálka, archív, `key_store`), vyhodí
+`dek.KeyUnavailable(key, holders)` (podtrieda `KeyError`; pri staršej
+generácii je `key` nástupca, ktorý chýba). Držiteľov určí potvrdený denník:
+autor kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník
+dovoľuje držať. Je to „smie držať“, nie „drží“: člen, ktorého stav menuje,
+kľúč nemusel nikdy dostať; odobraného člena nemenuje nikdy. Rebase dávky
+ho mapuje na čakanie a dávku nechá tak, ako bola; neodoslaná zmena tohto
+zariadenia pod takým kľúčom počká (nejde von pod kľúčom, ktorý tu nič
+neotvorí). Obe čakania a čakanie R16-Z SM26c (`rekey_waiting_for_log_key`)
+sú jedno rozhodnutie (`src/sezam/vault/key_wait.py`) a jeden stav
+`waits_for_key_held_elsewhere` v `sezam status` s cestou von („synchronizuj
+druhé zariadenie tohto účtu, ktoré ho drží“ / „člen X synchronizuje“). Push
+to povie hneď, aj keď dávku vyrobil re-key po odovzdaní roly v tom istom
+pushi, a čo je mimo čakajúcich priečinkov, odíde (`rekey_log_wait`, zo
+súrodenca saq1). Stavový stroj v ustálení robí to, čo stav menuje: zariadenie
+účtu, ktoré kľúč drží, synchronizuje (jeho plný resync pošle kľúč, ktorý
+server stratil); kľúč, ktorý nedrží žiadne zariadenie účtu ani desktop
+aktívneho člena (karanténna kópia sa nepočíta), je chyba x1. Test
+`tests/test_rekey_rebase_waits_for_missing_key.py`, program
+`SecondAdminMachine-r13-d11-saq1-rekey-waits-for-a-key-the-log-names`,
+mutanty MK1 až MK16.
+
+Otvorené (iné balíky):
+
+- **Web v okne pred opätovným odoslaním kľúča** (balík web). Bez kroku
+  ustálenia, ktorý hneď synchronizuje držiteľa, sa celý zaznamenaný program
+  d11-saq1 zastaví na „W: … cannot be decrypted in the page“: stránka po
+  obnovení denníka prestane ukazovať kópie pod kľúčom, ktorý denník nahradil,
+  kým A nepošle svoj re-key znova. Sonda súrodenca (TeamLogMachine aj
+  SecondAdminMachine, bez d11) padá rovnako aj na tomto strome.
+- **C3: stratený kľúč sa posiela znova len plným resyncom držiteľa** (balík
+  resend). Po obnove servera A pošle kľúč, ktorý server stratil, len vo
+  svojom plnom resyncu a len aktuálny kľúč priečinka, ktorý vyrobil tento
+  účet (`_own_keys_the_log_names`); archívy pod ním ani medzigenerácie nie.
+  Zariadenie, ktoré starý kľúč nikdy neotvorilo (nový desktop účtu, člen),
+  históriu pod ním (napr. zmazanie zapečatené m6-ovým kľúčom) neotvorí.
+- **Chyba kryptografie zo zrkadla** (obálka alebo archív kľúč neotvorí a
+  `key_store` ho nemá) ostáva `CryptoError`, nie `KeyUnavailable`: odpovedá
+  na ňu ~27 obslúh, ktoré by inak zmenili cestu. V rebase dávky by to bol
+  pád ako predtým; na tomto strome ho nevie vyvolať žiadny test (R1 kľúč
+  drží).
+- `sezam abandon-rekey` počas čakania vráti priečinky pod starý kľúč; kde ho
+  vyrobil odobratý admin, zariadenie bez kópie ich neotvorí, kým držiteľ
+  nesynchronizuje (stav to hovorí).
+- Len desktop: web a telefón `KeyUnavailable` ani tento stav nemajú (WP8,
+  WP10).

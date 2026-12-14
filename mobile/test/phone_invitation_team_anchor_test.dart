@@ -466,6 +466,7 @@ void main() {
       if (net.fault == 'none') {
         final sql = await db.database;
         final envelope = (await db.getObjectsByType('envelope')).firstWhere((r) => r['target_user_id'] == userId);
+        final key = envelope['parent_ref'] as String;
         for (final damage in [
           {'access_level': 'write'},
           {'signer_id': userId},
@@ -474,9 +475,14 @@ void main() {
         ]) {
           await sql.update('vault_objects', damage, where: 'id = ?', whereArgs: [envelope['id']]);
           await vault.reloadData();
-          expect(passwords(vault), isNot(contains('vpn')), reason: damage.keys.single);
+          // R1 (review C11, D3): the damaged envelope opens nothing; the key
+          // the phone kept when the envelope was valid opens from its key
+          // store while the log still lets this account hold it.
+          expect(vault.keysFromKeyStore, contains(key), reason: damage.keys.single);
+          expect(passwords(vault)['vpn'], 'ops-pw', reason: damage.keys.single);
           await sql.update('vault_objects', {...envelope}..remove('queued'), where: 'id = ?', whereArgs: [envelope['id']]);
           await vault.reloadData();
+          expect(vault.keysFromKeyStore, isNot(contains(key)));
           expect(passwords(vault)['vpn'], 'ops-pw');
         }
       }

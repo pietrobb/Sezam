@@ -79,6 +79,17 @@ HELPERS = [
     "rememberWebKdfState", "orgRecoveryKeys", "fetchOrgRecoveryBlob", "paddedSize", "bytesToHex",
     "authorityObjects", "sealingDekId", "signedObjectMessage", "hexToBytes",
     "queuedInUnopenedFolders", "replyTeamLogHead", "parseReply", "webPullGate",
+    # Plan WP8: named pending states (R4), refused ciphertext (R3), the key store (R1).
+    "webRefusalState", "noteWebRefusedWrite", "webSendsRefusedAgain", "webPendingMessage",
+    "webKeyStoreKekId", "webKeyStoreAAD", "sealWebKeyStoreRecord", "openWebKeyStoreRecord", "webKeyStoreRecords",
+    "webKeyRecord", "keepWebKeys", "webKeysFromStore", "rewrapWebKeysOfOldKek", "forgetWebKeysOfOldKek",
+    "adoptWebKeysFromStore",
+    # Review 1 of WP8: D2 on the page's own password changes (B2), the old password asked once (B3).
+    "webKeysSealedAgain", "webKeyStoreOtherKekIds", "offerWebKeysOfOldKek", "takeKeptWebKeys", "journalWebKeyStore",
+    # Review 2 of WP8: only the records a journal sealed again count as covered (B1).
+    "webKeyStoreOtherRecords",
+    # R13 d13-tle1: a write refused for a stale key epoch ends the session.
+    "endSessionIfKeyEpochStale",
 ]
 
 

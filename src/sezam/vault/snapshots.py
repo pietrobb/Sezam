@@ -13,14 +13,14 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from nacl.exceptions import CryptoError
 
 from ..securefile import private_temp_path, publish
-from . import ai_access
+from . import ai_access, key_store
 from .db import VaultDB, VaultSchemaRefused, check_vault_schema
 from .inuse import InUseLock, VaultInUse
 
@@ -490,6 +490,20 @@ def _keep_team_anchors(staged: VaultDB, anchors: dict) -> None:
             staged.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {**members, **anchors["members"]})
 
 
+def mark_copy_before_rollback(path: str | Path, head: int) -> None:
+    """R13 d13-sae1: the rollback flag in a copy a full resync saved, once its
+    reply showed the server went back (saved_copy); restored, the copy is one
+    from before that server (_forget_server_that_went_back). The file stays in
+    its rollback journal (R11-P1-7)."""
+    from .sync_common import SERVER_ROLLBACK_META
+
+    with closing(sqlite3.connect(str(path))) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?, ?)",
+            (SERVER_ROLLBACK_META, str(head)),
+        )
+
+
 def _forget_server_that_went_back(staged: VaultDB) -> None:
     """A copy saved while the server had gone back syncs from scratch.
 
@@ -523,6 +537,7 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
     pre_restore = None
     live_epoch = 0
     anchors = None
+    kept: list = []
     if live.exists():
         db = VaultDB(live, hold_in_use=False)
         try:
@@ -533,6 +548,7 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
             with suppress(TypeError, ValueError):
                 live_epoch = max(int(db.get_meta(ai_access.EPOCH_KEY) or 0), 0)
             anchors = _team_anchors(db)
+            kept = key_store.kept_rows(db)
         except SnapshotError:
             raise
         except Exception as exc:
@@ -547,6 +563,8 @@ def _install_staged(vault_dir: Path, staging: Path) -> Path | None:
         ai_access.off_for_restore(staged, live_epoch)
         if anchors is not None:
             _keep_team_anchors(staged, anchors)
+        # R1: an older copy never takes a kept key (or its quarantine) back.
+        key_store.carry_into(kept, staged)
         _forget_server_that_went_back(staged)
     except Exception as exc:
         raise SnapshotError(

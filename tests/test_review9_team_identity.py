@@ -48,6 +48,19 @@ def test_rotation_updates_log_and_keeps_founder_trusted(team, server, who):  # n
         assert not client.team_state().members[bob.db.get_meta("user_id")].active
 
 
+def _only_the_kept_key_opens(vault, dek_id: str, item: str, value: str) -> None:
+    from nacl.exceptions import CryptoError
+
+    from sezam.vault.team_log_state import local_team_state
+
+    vault.dek_mgr._forget_cached(dek_id)
+    with pytest.raises(CryptoError):
+        vault.dek_mgr._open_team_envelope(dek_id, local_team_state(vault.db))
+    assert vault.get_field_value(item, "password") == value
+    assert vault.dek_mgr.opened_by(dek_id) is None, "opened through the faulted envelope, not the kept key"
+    assert dek_id not in vault.dek_mgr._dek_cache
+
+
 @pytest.mark.parametrize("fault", ["none", "missing", "signature", "head", "ciphertext", "retired-signature", "withdrawn", "access", "unconfirmed"])
 def test_member_reads_received_envelope_after_sender_rotation(team, server, fault):  # noqa: F811
     from sezam.vault.revocation import grant_member
@@ -108,12 +121,22 @@ def test_member_reads_received_envelope_after_sender_rotation(team, server, faul
         bob_client._refresh_team_log()
     else:
         bob.db.set_meta_json(CONFIRMED_MEMBER_KEYS_META, {})
-    with pytest.raises(CryptoError):
-        bob.get_field_value(item, "password")
-    bob.lock()
-    bob.unlock(PASSWORD)
-    with pytest.raises(CryptoError):
-        bob.get_field_value(item, "password")
+    if fault in ("access", "unconfirmed"):
+        # The confirmed log no longer lets Bob hold the key: nothing opens it.
+        with pytest.raises(CryptoError):
+            bob.get_field_value(item, "password")
+        bob.lock()
+        bob.unlock(PASSWORD)
+        with pytest.raises(CryptoError):
+            bob.get_field_value(item, "password")
+    else:
+        # R1 (plan WP2, D3): the envelope opens nothing any more, but the log
+        # still lets Bob hold the key his device opened and kept; it reads
+        # from key_store, never through the faulted envelope.
+        _only_the_kept_key_opens(bob, env["dek_id"], item, "still-readable")
+        bob.lock()
+        bob.unlock(PASSWORD)
+        _only_the_kept_key_opens(bob, env["dek_id"], item, "still-readable")
     bob.db.set_meta_json(receipt_key, receipt)
     bob.db.execute("UPDATE access_envelopes SET encrypted_dek = ? WHERE id = ?", (env["encrypted_dek"], env["id"]))
     bob.db.execute("DELETE FROM withdrawn_envelopes WHERE envelope_id = ?", (env["id"],))

@@ -12,7 +12,7 @@ from typing import Optional
 from .. import key_vouchers
 from ..models import new_ulid, ulid_to_bytes
 from .. import teamlog
-from . import oplock, outbox, pending_states
+from . import key_resend, oplock, outbox, pending_states, sync_reask
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
@@ -208,6 +208,9 @@ class PushMixin:
                     self._set_base(copy["id"], base["version"], base["hash"], parent=parents.get(copy["id"], ""))
                 outbox.queue_write(self._db, copy["id"])
                 self._push_cache.pop(copy["id"], None)
+            # C3: and the archives, envelopes and keys that open what it sent.
+            key_resend.requeue_keys_lost_by_restore(
+                self._db, self._dek_mgr, self._user_id, snapshot.get("objects") or [], self._push_cache)
         self._resend_audit_lost_by_restore(snapshot)
         self._db.execute("DELETE FROM vault_meta WHERE key = ?", (RESEND_LOST_META,))
         if lost:
@@ -232,18 +235,8 @@ class PushMixin:
         # Stateful test SM87: the DEKs it lost go out again too. A re-key the
         # restored server lost left items sealed with its new DEK; this push
         # sent them again without it, and no other device could open them.
-        held_deks = {
-            obj["id"] for obj in snapshot.get("objects") or []
-            if obj.get("object_type") == "dek"
-        }
-        pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-        if any(dek_id not in held_deks for dek_id in pushed):
-            self._db.set_meta_json(
-                "pushed_dek_versions",
-                {dek_id: v for dek_id, v in pushed.items() if dek_id in held_deks},
-            )
-            for dek_id in [k for k in pushed if k not in held_deks]:
-                self._push_cache.pop(dek_id, None)
+        for dek_id in key_resend.drop_lost_own_keys(self._db, snapshot.get("objects") or []):
+            self._push_cache.pop(dek_id, None)  # plan WP4: one rule for every path (key_resend)
         held = {
             obj["id"] for obj in snapshot.get("objects") or []
             if obj.get("object_type") == "audit"
@@ -392,7 +385,9 @@ class PushMixin:
         self._reseal_team_rekey(self.team_state())
         self._rotation_envelopes_on_successors()
         self._rotation_seals_pulled_foreign_keys()
-        self.rotation_holds_back_stale(self.team_state())
+        rotation_team = self._team_state_with_queue()
+        self.rotation_holds_back_stale(rotation_team)
+        self._rotation_keeps_out_unlogged_keys(rotation_team)
         pending_rekey = pending_states.rekey_batch(self._db)
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
@@ -959,8 +954,7 @@ class PushMixin:
         # The rotation bumped token_epoch: every older token, ours included, is dead.
         if resp.get("token"):
             self._token = resp["token"]
-        accepted_seqs = [acc.get("commit_seq") or 0 for acc in resp.get("accepted", [])]
-        self._advance_commit_anchor(max(accepted_seqs, default=0), resp.get("commit_token"))
+        self._anchor_push(resp, objects, not team_extra and "key_rotation" not in body)
         accepted_ids = {acc["id"] for acc in resp.get("accepted", [])}
         if atomic_batch and (
             resp.get("conflicts") or not required_ids.issubset(accepted_ids)
@@ -1078,6 +1072,7 @@ class PushMixin:
                         "DELETE FROM object_sent_base WHERE object_id = ? AND version = ?",
                         (obj["id"], obj["version"]),
                     )
+                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
                 if obj and obj["object_type"] == "audit" and conflict.get("error") == "admin only":
                     # Only an admin's device can send it again; this one stops.
                     self._db.execute(

@@ -14,6 +14,8 @@ from hmac import compare_digest
 from pathlib import Path
 from typing import Callable, Optional
 
+from nacl.exceptions import CryptoError
+
 from .. import teamlog
 from ..crypto.aead import HEADER_SIZE, TAG_SIZE, BlobKind, decrypt, encrypt, parse_envelope
 from ..crypto.padding import pad
@@ -28,9 +30,15 @@ from ..models import (
     new_ulid,
     ulid_to_bytes,
 )
-from . import oplock, outbox, pending_states, sync_core
+from . import key_store, oplock, outbox, pending_states, sync_core
 from .audit import AuditLog
-from .db import IdentityChangedElsewhere, VaultDB
+from .db import (
+    IdentityChangedElsewhere,
+    VaultDB,
+    VaultUnfinished,
+    set_aside_unfinished,
+    unfinished_vault,
+)
 from .dek import DEKManager
 from .key_rotation import (
     ORG_RECOVERY_VERSIONS,
@@ -656,6 +664,7 @@ class Vault:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
         vault = cls(path)
+        set_aside_unfinished(vault._db.path)
         vault._db.open()
         vault._db.create_schema()
 
@@ -719,12 +728,13 @@ class Vault:
             "VALUES (?, NULL, ?, ?, 1, 0)",
             (root_node_id, encrypted_meta, root_dek_id),
         )
-        vault._db.set_meta("root_node_id", root_node_id)
         # Nothing an older client applied: no check of the local tables.
         vault._db.set_meta(WRITES_AUDITED_META, "1")
         from .ai_access import seal_new_vault
 
         seal_new_vault(vault._db, kek)
+        # Last: a vault without it is an unfinished one (db.unfinished_vault).
+        vault._db.set_meta("root_node_id", root_node_id)
         vault._db.conn.commit()
 
         # Same state as after unlock(): actions in this session are audited.
@@ -748,6 +758,8 @@ class Vault:
         """
         if not self._db.exists():
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
+        if unfinished_vault(self._db.path):
+            raise VaultUnfinished()
 
         self._db.open()
 
@@ -774,6 +786,8 @@ class Vault:
             raise FileNotFoundError("Vault not found. Run 'sezam init' first.")
         if len(kek) != 32:
             raise ValueError("Wrong master password")
+        if unfinished_vault(self._db.path):
+            raise VaultUnfinished()
         self._db.open()
         self._unlock_kek(bytearray(kek), settle=settle)
 
@@ -911,6 +925,13 @@ class Vault:
             )
         except Exception:
             logger.warning("A personal folder stays on a key the server lacks", exc_info=True)
+        if self._db.get_meta(key_store.BACKFILL_DUE_META) == "1":
+            # Review C9: once after the 3 -> 4 upgrade (a migration, not a read).
+            try:
+                self._under_sync_lock(
+                    "kept keys", lambda: key_store.backfill_if_due(self._db, self._dek_mgr), wait=synced)
+            except (sqlite3.Error, CryptoError, OSError, ValueError, RuntimeError):
+                logger.warning("The keys this device opened are kept at the next sync", exc_info=True)
 
         # Build FTS index from decrypted metadata
         self._rebuild_search_index()
@@ -2288,6 +2309,9 @@ class Vault:
             # Review 7c10379: a process whose KEK the password moved past wrapped
             # the keypair under it with the new kek_dek_id; no password opened it.
             kek_dek_id = self.dek_mgr._wrapping_kek_id()
+            # R1 (review C6): what the identity held here opens is kept before
+            # another identity replaces it (an envelope to it opens nothing after).
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)
             if (server_user_id == self._user_id and self.keypair.confirmed_genesis is not None
                     and keypair.confirmed_genesis is None):
                 raise RuntimeError("The recovered account keypair is missing this device's authenticated anchor.")
@@ -2411,6 +2435,8 @@ class Vault:
             )
         self._db.begin()
         try:
+            # R1 (d11-saq2 C): first, what the KEK and identity held here open.
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)
             if left_history is not None:
                 self._db.set_meta(PRE_ANCHOR_HISTORY_META, left_history.hex())
             if key_epoch is not None:
@@ -2762,6 +2788,7 @@ class Vault:
             new_keypair = generate_keypair() if rotate_identity else old_keypair
         self._db.begin()
         try:
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)  # R1
             # Review 1141a20 H2: every epoch change publishes the genesis this
             # device trusts independently, so a new browser or phone inherits it.
             # Only a NEW password makes that hold against the server: under the
@@ -2791,7 +2818,12 @@ class Vault:
             user_id = self._db.get_meta("user_id")
             identity = None
             if rotate_identity:
-                identity = self._seal_identity_rotation(user_id, old_keypair, new_keypair)
+                # R13 (finding 1114): a rotation the server lost is one already
+                # under way; a folder that came to wait for a re-key since is
+                # held back at push like a full resync's rebuild, else the
+                # take-over refused and the device was locked after a reseed.
+                identity = self._seal_identity_rotation(
+                    user_id, old_keypair, new_keypair, rebuild=rotation_from is not None)
             encrypted_kp = encrypt_keypair_wrap(
                 keypair_data=new_keypair.serialize_private(),
                 kek=new_kek,
@@ -2859,7 +2891,7 @@ class Vault:
         return auth_proof
 
     def _seal_identity_rotation(
-        self, user_id: str, old_keypair: KeyPair, new_keypair: KeyPair
+        self, user_id: str, old_keypair: KeyPair, new_keypair: KeyPair, rebuild: bool = False,
     ) -> dict:
         """Sign the rotation certificate and re-seal this user's envelopes.
 
@@ -2889,7 +2921,7 @@ class Vault:
             "rotation_signature": identity["rotation_signature"],
             "authorization_signature": identity["authorization_signature"],
         }])
-        reseal_envelopes_for_rotation(self._db, self.dek_mgr, user_id, new_keypair)
+        reseal_envelopes_for_rotation(self._db, self.dek_mgr, user_id, new_keypair, rebuild=rebuild)
         return identity
 
     # ── Org recovery (Shamir, spec 9.4) ──
@@ -3158,6 +3190,7 @@ class Vault:
 
         self._db.begin()
         try:
+            key_store.keep_before_identity_change(self._db, self.dek_mgr)  # R1
             # Re-wrap all DEKs with new KEK
             self.dek_mgr.rewrap_all_deks(new_kek)
 
@@ -3454,7 +3487,7 @@ class Vault:
         return pending_states.key_change_pending(self._db)
 
     @oplock.held
-    def rekey_after_handover(self, former_admin_id: str) -> int:
+    def rekey_after_handover(self, former_admin_id: str, lost: Optional[dict] = None) -> int:
         """New admin: re-key the team folders a former admin held only as admin.
 
         Review c78fd19 (R13-8): after ``member.role`` admin -> member the
@@ -3467,10 +3500,15 @@ class Vault:
         key only through their envelope, which a removal ends
         (R16-N10, teamlog.envelope_valid) and a reseed cannot
         put back (R19). Returns the folders re-keyed (the batch is pending).
-        """
-        return self.rekey_after_revocation(former_admin_id, handover=True)
 
-    def _handover_rekey_rows(self, team, former_admin_id: str) -> list[dict]:
+        ``lost`` (lost_log_key.lost_with_a_former_admin): current keys they
+        made that the server lost and this vault never held, each with the
+        folder's earlier key held here. Such a folder gets its next key
+        from that earlier one.
+        """
+        return self.rekey_after_revocation(former_admin_id, handover=True, lost=lost)
+
+    def _handover_rekey_rows(self, team, former_admin_id: str, lost: Optional[dict] = None) -> list[dict]:
         from nacl.exceptions import CryptoError
 
         rows = []
@@ -3511,6 +3549,13 @@ class Vault:
                         and self._db.fetchone(
                             "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
                             (dek_id, former_admin_id))):
+                    if made_by_them and dek_id in (lost or {}):
+                        # R13 d12-sa1 (review; lost_log_key): the key will
+                        # not come. The folder's next key is made from the
+                        # earlier one held here; its folder.key record names
+                        # the lost key as the one replaced (log_prev).
+                        rows.append({"dek_id": lost[dek_id], "sealed_here": 1, "log_prev": dek_id})
+                        continue
                     continue  # not pulled here yet: the next push re-keys it
                 rows.append({"dek_id": dek_id, "sealed_here": 1})
                 continue
@@ -3552,7 +3597,9 @@ class Vault:
         return True
 
     @oplock.held  # review 8bc70f7 #3: lost in 3975939 (tests/test_review14_oplock_coverage.py)
-    def rekey_after_revocation(self, revoked_user_id: str, handover: bool = False) -> int:
+    def rekey_after_revocation(
+        self, revoked_user_id: str, handover: bool = False, lost: Optional[dict] = None,
+    ) -> int:
         """Re-key all folders where a revoked user had access.
 
         After revoking a user's access, this method:
@@ -3577,7 +3624,7 @@ class Vault:
 
         if handover:
             team = local_team_state(self._db)
-            rows = self._handover_rekey_rows(team, revoked_user_id) if team is not None else []
+            rows = self._handover_rekey_rows(team, revoked_user_id, lost) if team is not None else []
             # The former admin stays a member: only the members queued for
             # removal are withheld, and the archive names nobody as removed.
             withheld = queued_for_removal(self._db)
@@ -3638,6 +3685,7 @@ class Vault:
         rekey_count = 0
         new_dek_ids: list[str] = []
         dek_map: dict[str, str] = {}
+        log_prev: dict[str, str] = {}
         archive_ids: list[str] = []
         changed_node_ids: list[str] = []
         changed_entry_ids: list[str] = []
@@ -3709,6 +3757,8 @@ class Vault:
                 )
                 new_dek_ids.append(new_dek_id)
                 dek_map[old_dek_id] = new_dek_id
+                if dict(row).get("log_prev"):
+                    log_prev[old_dek_id] = row["log_prev"]
                 archive_row = self._db.fetchone(
                     "SELECT id FROM dek_archive WHERE replaced_by = ?", (new_dek_id,)
                 )
@@ -3999,6 +4049,9 @@ class Vault:
                 # Old → new DEK: lets the sync client carry the batch over
                 # edits other devices push before it lands.
                 "dek_map": dek_map,
+                # A key made from an earlier one over a lost current key
+                # (lost_log_key): the key its folder.key record replaces.
+                **({"log_prev": log_prev} if log_prev else {}),
                 # Versions the re-key alone produced: a row still at its
                 # version carries the server's content, anything else a user edit.
                 "rekeyed_versions": rekeyed_versions,

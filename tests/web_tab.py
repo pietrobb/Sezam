@@ -151,6 +151,33 @@ const tabActions = {
     }
     return alerts.length > before ? alerts.slice(before).join('; ') : null;
   },
+  // What the page's set-aside records hold (read only, for the state
+  // machine): each change record with the ids of the objects in it, opened
+  // with the first of `passwords` that opens it (records[id] = {password,
+  // objects}), or {password: null} when none does. Records are listed only
+  // for a signed-in page (listSetAsideRecords names them by its user):
+  // signed out, `readable` is false.
+  async read_set_aside(step) {
+    const state = page('state');
+    if (!state.userId) { stepData = { readable: false, records: {} }; return null; }
+    const _sodium = await page('ensureSodium')();
+    const records = {};
+    for (const id of (await page('listSetAsideRecords')()).changes) {
+      records[id] = { password: null, objects: [] };
+      for (const password of step.passwords || []) {
+        try {
+          const { oldKek, objects } = await page('openSetAsideWebChanges')(id, password, _sodium);
+          _sodium.memzero(oldKek);
+          records[id] = { password, objects: Object.values(objects).map(o => o.id) };
+          break;
+        } catch {
+          // Not this password.
+        }
+      }
+    }
+    stepData = { readable: true, records };
+    return null;
+  },
   async founder(step) {
     if (step.open) await page('openTeamTrustModal')();
     if (step.cancel) page('closeTeamTrustModal')();
@@ -310,6 +337,8 @@ const idbDump = () => Object.fromEntries(Object.entries(stores).map(([name, rows
 ]));
 
 let sessionPassword = null;
+// What a read-only action hands back besides the view (read_set_aside).
+let stepData = null;
 async function runCommand(step) {
   await context.sodium.ready;
   await context.SezamSyncCore.ready;
@@ -324,6 +353,7 @@ async function runCommand(step) {
   const downloadsAt = downloads.length;
   const createdAt = created.length;
   const failure = step.fail ? { ...step.fail } : null;
+  stepData = null;
   failNext = failure;
   confirmAnswer = !!step.confirm;
   // The password dialog (R11-P0-4): a confirming user types the account's
@@ -332,6 +362,7 @@ async function runCommand(step) {
   // cancel_password: confirmed, then the password dialog cancelled.
   passwordAnswer = !step.confirm || step.cancel_password ? null
     : step.lock_in_dialog ? LOCK_IN_DIALOG : step.takeover_password ?? sessionPassword;
+  oldPasswordAnswer = step.old_password ?? null;
   let error;
   let timer;
   try {
@@ -349,6 +380,7 @@ async function runCommand(step) {
   failNext = null;
   confirmAnswer = false;
   passwordAnswer = null;
+  oldPasswordAnswer = null;
   const view = pageView();
   view.set_aside = await setAside();
   reply({
@@ -359,6 +391,7 @@ async function runCommand(step) {
     retry_offered: created.slice(createdAt).some(el => el.textContent === 'sync.retry'),
     failure: failure ? { fired: !!failure.fired, reply: failure.reply ?? null } : null,
     rejections: rejections.splice(0),
+    data: stepData,
   });
 }
 

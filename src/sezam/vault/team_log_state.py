@@ -695,10 +695,14 @@ def rekey_changes(state: Optional[teamlog.TeamState], batch: dict) -> list[list]
     if state is None:
         return []
     changes = []
+    # R13 d12-sa1 (review; lost_log_key): a key made from an earlier one of
+    # the folder, over a current key that is lost, replaces that lost key.
+    log_prev = batch.get("log_prev") or {}
     for old, new in sorted((batch.get("dek_map") or {}).items()):
         found = state.dek_index.get(old)
         if found is not None:
-            changes.append(["folder.key", {"folder": found[0], "dek_id": new, "prev_dek_id": old}])
+            changes.append(["folder.key", {
+                "folder": found[0], "dek_id": new, "prev_dek_id": log_prev.get(old, old)}])
     return changes
 
 

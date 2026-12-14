@@ -506,6 +506,51 @@ KEY_CHANGE_HELD_META = "held_for_key_change"
 # #513 capability run 792: {id: object} a pull held back, signed by a key the
 # team log retired (a device of that account behind its own key change).
 RETIRED_KEY_HELD_META = "held_for_retired_key"
+# R13 ph5: {id: [base_version, base_hash, version, payload_hash, base_parent]}
+# folders and items a full resync left as they were (the server's copy of them
+# waits, RETIRED_KEY_HELD_META) while they carried unsent work: the server
+# copy that work was made on ([0, ""]: none) and the row as it was left. The
+# work is in the copy the resync saved (rule (b)); while the row is still that
+# one, a verified server copy at or above its base replaces it (sync_apply);
+# changed here again, it is sent as a change of that base (sync_state).
+RESYNC_LEFT_UNSENT_META = "unsent_left_by_full_resync"
+# R13 ph5: {id: signature} the held-back copies 'pull --drop-held' dropped.
+# The server served them in place of its own copy; the next pull reads the
+# server's list again for those ids (sync_vouchers._asked_again_after_drop).
+DROPPED_HELD_META = "dropped_holds_to_ask_again"
+# R13 x1: ids a rejoin's closing pull held back at the version this device
+# holds unchanged; another copy of that version pulled later wins (rule (b)).
+REJOIN_HELD_META = "held_back_at_rejoin"
+# The copy of the vault the rejoin saved before naming them (outside the
+# pruned snapshots): what such a pull replaces stays there.
+REJOIN_HELD_SAVED_META = "held_back_at_rejoin_saved_to"
+
+
+def held_for_their_signer(db) -> dict:
+    """{id: object}: the copies earlier pulls held back unverified for their
+    signer's key (KEY_CHANGE_HELD_META, RETIRED_KEY_HELD_META), which the next
+    pull judges again with its batch because a delta pull does not send them
+    again. None while this device's checkpoint is 0.
+
+    R13 sa3 (stateful-deep 48915015061, SecondAdminMachine): a pull from
+    checkpoint 0 is sent everything the server holds, so a copy held from
+    before is one only another server state had served: the database a reseed
+    or rejoin replaced, or the one a restored copy of the vault had seen. They
+    were judged again all the same and waited for what that server alone
+    held. A member behind two rotations of the admin kept the withdrawals of
+    its envelopes the key between them had signed and waited for good
+    (held_for_retired_key): the reseeded server holds neither them nor the
+    second rotation's voucher lists. On the reseeding device such a copy of a
+    member not rejoined yet refused the closing pull and every pull after it.
+    The web and the phone hold after a full pull only what the server still
+    serves, and so does the desktop's full resync. The pins and the question
+    about a changed key stay: what the server holds comes again and is judged
+    as served."""
+    if not int(db.get_meta("last_known_commit_seq") or "0"):
+        return {}
+    held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}
+    held.update(db.get_meta_json(RETIRED_KEY_HELD_META) or {})
+    return held
 
 
 def discard_work_in_unopened_folders(db) -> int:
@@ -647,7 +692,22 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             ))
 
     batch = rekey_batch(db)
-    if batch and not batch.get("identity_rotation"):
+    # Plan WP6 (d11 saq1): one state for every wait for a key held elsewhere
+    # (the pending re-key's, this device's unsent changes'), with its way out.
+    from .key_wait import STATE as KEY_HELD_ELSEWHERE, waiting as keys_held_elsewhere
+
+    key_waits = keys_held_elsewhere(db, read[0], batch)
+    for wait in key_waits:
+        states.append(PendingState(
+            KEY_HELD_ELSEWHERE,
+            wait["message"],
+            "The device or member named above syncs; the next 'sezam push' here goes on with the key. "
+            "Changes outside the folders that wait go out meanwhile.",
+            "'sezam abandon-rekey' drops a waiting re-key now; a folder whose earlier key an admin "
+            "since removed made then stays closed here until the key's holder has synced."
+            if wait["source"] == "rekey" else None,
+        ))
+    if batch and not batch.get("identity_rotation") and not any(w["source"] == "rekey" for w in key_waits):
         held = len(batch.get("held_edits") or {})
         states.append(PendingState(
             "rekey",
@@ -691,6 +751,23 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             f"{len(queued)} team change(s) not in the team log yet: "
             + ", ".join(kind for kind, _ in queued) + ".",
             "'sezam push' sends them.",
+            None,
+        ))
+
+    # R1 (review C7): two different keys were opened under one id and the
+    # confirmed log names the record of neither: possibly an attack (a
+    # forked or forged log). Both are kept; the one the log names is used.
+    from .key_store import conflicts as key_conflicts
+
+    clashing = key_conflicts(db)
+    if clashing:
+        states.append(PendingState(
+            "key_conflict",
+            f"{len(clashing)} key id(s) were opened here with two different keys, and the confirmed "
+            "team log names neither ({}): a forked or forged team log may be at work. Items under "
+            "them do not open; both keys are kept.".format(", ".join(sorted(clashing))),
+            "Nothing to do: each change of the team log judges them again, and the key whose "
+            "record the log names opens. Tell the team's admin if this stays.",
             None,
         ))
 
@@ -770,11 +847,14 @@ def pending_states(vault: "Vault") -> list[PendingState]:
 
     reseed = reseed_state(db)
     if reseed:
-        url = reseed.split(" ", 1)[-1]
+        kind, url = reseed.split(" ", 1) if " " in reseed else ("", reseed)
+        # R13 finding 1114: a member's rejoin is resumed by the rejoin; 'server
+        # reseed' refuses a server that is not empty.
+        command = "rejoin" if kind == "rejoin" else "reseed"
         states.append(PendingState(
             "server_reseed",
-            f"The reseed of {url} has not finished.",
-            f"'sezam server reseed {url}' resumes it.",
+            f"The {command} of {url} has not finished.",
+            f"'sezam server {command} {url}' resumes it.",
             None,
         ))
     elif connected and bootstrap_upload_flag(db):

@@ -33,6 +33,9 @@ from .sync_common import (
 class SyncStateMixin:
     """SyncClient methods: sync checkpoint, rollback check, per-object base versions, revived folders."""
 
+    # This pull found a push answer's anchor wrong (_settle_push_anchor); its own replaces it.
+    _push_answer_was_wrong = False
+
     def _forget_session_after_lost_rotation(self) -> None:
         """Drop what this session learned before the identity rotation is sent again.
 
@@ -313,8 +316,83 @@ class SyncStateMixin:
         return int(anchor.get("seq") or 0), anchor.get("token")
 
     def _advance_commit_anchor(self, seq: int, token: Optional[str], *, reset: bool = False) -> None:
-        if reset or seq > self._commit_anchor()[0]:
+        """A pull reply's or a full resync's anchor. It replaces a push
+        answer's (see _anchor_push) also at the same seq, when it names the
+        very commit, and at a lower one when _settle_push_anchor found the
+        answer wrong: the reply was applied on the anchor before that push."""
+        held = json.loads(self._db.get_meta(COMMIT_ANCHOR_META) or "{}")
+        named = "before" in held and bool(token) and (seq, token) == (int(held.get("seq") or 0), held.get("token"))
+        if reset or named or self._push_answer_was_wrong or seq > int(held.get("seq") or 0):
             self._db.set_meta(COMMIT_ANCHOR_META, json.dumps({"seq": seq, "token": token}))
+        self._push_answer_was_wrong = False
+
+    def _anchor_push(self, resp: dict, objects: list[dict], only_objects: bool) -> None:
+        """The anchor after a push the server answered: the highest commit_seq
+        the answer names and its commit token, as before.
+
+        R13 deep d12-tl1 (INV-3, INV-7): both come from one unsigned answer.
+        One with a wrong commit_seq (or token) left an anchor no server holds;
+        every later honest pull read it as a server that went back (R11-P0-4's
+        second question asks about the same anchor) and only a full resync,
+        which sets unsent work aside, led on. Until a pull reply confirms it,
+        such an anchor keeps beside it the anchor it replaced (``before``) and
+        the signature of every object sent since (``sent``), for
+        _settle_push_anchor. ``sent`` is None when a push carried more than
+        objects (team log records, a key change): no pull list shows those.
+        """
+        accepted = {acc.get("id"): acc.get("commit_seq") for acc in resp.get("accepted") or []}
+        seq = max((s for s in accepted.values() if isinstance(s, int)), default=0)
+        held = json.loads(self._db.get_meta(COMMIT_ANCHOR_META) or "{}")
+        ahead = seq > int(held.get("seq") or 0)
+        if not accepted or not (ahead or "before" in held):
+            return
+        unconfirmed = "before" in held
+        before = held["before"] if unconfirmed else {"seq": int(held.get("seq") or 0), "token": held.get("token")}
+        sent = held.get("sent") if unconfirmed else {}
+        signed = {obj["id"]: obj.get("signature") for obj in objects if obj["id"] in accepted}
+        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):
+            sent = None
+        else:
+            sent = {**sent, **signed}
+        anchor = {"seq": seq, "token": resp.get("commit_token")} if ahead else {
+            "seq": int(held.get("seq") or 0), "token": held.get("token")}
+        self._db.set_meta(COMMIT_ANCHOR_META, json.dumps({**anchor, "before": before, "sent": sent}))
+
+    def _settle_push_anchor(self, resp: dict, verdict: str, since: int, last_seq: int) -> tuple[dict, str]:
+        """A pull the gate read as a rollback (twice) against an anchor only a
+        push answer named: was it the answer that was wrong?
+
+        The server is asked about the anchor from before those pushes. If it
+        still holds that commit as this device saw it (the core's gate) and
+        its list holds every object sent since exactly as this device signed
+        it, it lost nothing this device saw or sent: the reply is applied as
+        one that matched, and the pull's own anchor replaces the push answer's
+        in the transaction that applies it (_advance_commit_anchor). Anything
+        else is the rollback it looked like: a server that went back to before
+        one of those pushes does not hold what it brought
+        (tests/test_r13_push_answer_is_no_rollback.py). A failed request fails
+        the pull; nothing is decided on it.
+        """
+        self._push_answer_was_wrong = False
+        held = json.loads(self._db.get_meta(COMMIT_ANCHOR_META) or "{}")
+        before, sent = held.get("before"), held.get("sent")
+        if verdict != "reissued" or not before or not sent or (last_seq and not before.get("token")):
+            return resp, verdict
+        from .sync_pull import pull_gate
+
+        again = self._fetch_pull_pages(since, check=(int(before.get("seq") or 0), before.get("token")))
+        served = {obj.get("id"): obj.get("client_signature") for obj in again.get("objects") or []}
+        if pull_gate(last_seq, before.get("token"), again, rollback_pending=False, recheck=True) != "apply" or any(
+            served.get(obj_id) != signature for obj_id, signature in sent.items()
+        ):
+            return resp, verdict
+        self._push_answer_was_wrong = True
+        logger.warning(
+            "The server does not hold commit_seq %s as its push answer named it, but it holds this "
+            "device's checkpoint and all %d object(s) sent since: the answer was wrong, not a rollback",
+            held.get("seq"), len(sent),
+        )
+        return again, "apply"
 
     def _set_base(
         self, object_id: str, version: int, payload_hash: str, *, own: bool = False,
@@ -407,11 +485,34 @@ class SyncStateMixin:
             (object_id, version, payload_hash),
         ) is not None
 
+    def _work_on_left_rows_takes_their_base(self) -> None:
+        """R13 ph5: a folder or item a full resync left as it was, unsent work
+        with no queued write (RESYNC_LEFT_UNSENT_META), was changed here again.
+        The queue took the row as it was left for the server copy the change
+        builds on, a copy no server held: the server refused the change on
+        every push and no pulled copy was its base. Its base is the server
+        copy the work left was made on. In the caller's transaction."""
+        left = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        kept = {}
+        for obj_id, (base_version, base_hash, left_version, left_hash, base_parent) in left.items():
+            rebased = 0
+            for table in ("nodes", "entries"):
+                rebased += self._db.execute(
+                    f"UPDATE {table} SET base_version = ?, base_hash = ?, base_parent = ? WHERE id = ? "
+                    f"AND base_version = ? AND base_hash = ? AND {outbox.queued(table)}",
+                    (base_version or None, base_hash or None, base_parent, obj_id, left_version, left_hash),
+                ).rowcount
+            if not rebased:
+                kept[obj_id] = left[obj_id]
+        if len(kept) != len(left):
+            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, kept)
+
     def _stamp_base_versions(self, objects: list[dict]) -> None:
         """Send folders and entries as changes of the server copy they were
         made on (stateful test SM1), and remember what was sent."""
         self._db.begin()
         try:
+            self._work_on_left_rows_takes_their_base()
             for obj in objects:
                 if obj["object_type"] not in ("node", "entry"):
                     continue

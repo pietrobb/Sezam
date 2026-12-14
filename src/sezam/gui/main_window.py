@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 from ..vault.crud import Vault
 from .ai_switch import AIAccessSwitch
 from .unlock_dialog import UnlockDialog
+from ..vault.db import unfinished_vault
 from .wizard_dialog import WizardDialog
 from .background import busy as background_busy
 from .background import run_in_background
@@ -302,7 +303,8 @@ class MainWindow(QMainWindow):
 
     def check_or_create_vault(self):
         db_path = self._vault_path / "sezam.db"
-        if not db_path.exists():
+        # An interrupted creation's file: the wizard's Vault.create sets it aside.
+        if not db_path.exists() or unfinished_vault(db_path):
             wizard = WizardDialog(self._vault_path, self)
             accepted = wizard.exec()
             vault = wizard.vault
@@ -811,16 +813,30 @@ class MainWindow(QMainWindow):
             if fmt == "backup":
                 self._vault.db.backup(dest)
             else:
-                from ..cli import _export_bitwarden, _export_csv, export_incomplete_message
+                from ..cli import (
+                    ExportIncomplete,
+                    _export_bitwarden,
+                    _export_csv,
+                    export_incomplete_message,
+                )
 
-                if fmt == "csv":
-                    skipped = _export_csv(self._vault, dest)
-                else:
-                    skipped = _export_bitwarden(self._vault, dest)
-                incomplete = export_incomplete_message(dest, skipped)
-                if incomplete:
+                exporter = _export_csv if fmt == "csv" else _export_bitwarden
+                # Review 13 of 06c2adf (5): an incomplete export writes
+                # nothing unless the user accepts what it leaves out.
+                try:
+                    exporter(self._vault, dest)
+                except ExportIncomplete as exc:
                     self._statusbar_label.setText("  Export INCOMPLETE")
-                    QMessageBox.warning(self, "Export Incomplete", incomplete)
+                    save = QMessageBox.warning(
+                        self,
+                        "Export Incomplete",
+                        export_incomplete_message(dest, exc.skipped)
+                        + "\n\nNothing was written. Save what this device can read anyway?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    if save == QMessageBox.Yes:
+                        exporter(self._vault, dest, allow_incomplete=True)
                     return
             self._statusbar_label.setText(f"  Export saved to {dest}")
             QMessageBox.information(self, "Export Complete", f"Export saved to:\n{dest}")
