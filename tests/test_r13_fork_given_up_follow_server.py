@@ -38,6 +38,9 @@ from tests.test_r16_fork_following import _Device, _device, _head
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
+HEAD_ADMIN_DEVICE = "with the one that admin's own device shows ('sezam fingerprint' run on that admin's device"
+
+
 def _fingerprint(actor) -> str:
     return compute_fingerprint(bytes.fromhex(actor.spk), bytes.fromhex(actor.epk))
 
@@ -91,6 +94,10 @@ def test_the_third_member_takes_the_named_way_out_and_follows(tmp_path: Path, se
         # The refusal names a way out the user can take, and whose fingerprint.
         assert "'sezam team-log follow-server FINGERPRINT'" in message, message
         assert f"{admin.uid} ({_fingerprint(admin)})" in message, message
+        # Review 2: compared with the head admin's own device, not the author's
+        # (in a hand-over for good the author's fingerprint is refused below).
+        assert HEAD_ADMIN_DEVICE in message, message
+        assert "the one their device shows" not in message, message
 
         from sezam.vault import team_log_fork
 

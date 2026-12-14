@@ -31,6 +31,13 @@ logger = logging.getLogger(__name__)
 GIVEN_UP_META = "team_log_given_up"
 FORK_WAIT_META = "team_log_fork_waits"
 AUTHOR_REMAKES = "once its author makes that change again"
+# Review 2 of d14-tl: the fingerprint compared is the one the head admin's own
+# device shows. In a hand-over for good the author is no admin there: its
+# device shows its own fingerprint, which follow-server refuses.
+HEAD_ADMIN_CHECK = ("ask the author whether they gave that change up; compare the fingerprint of the admin "
+                    "at the server's head{admins} with the one that admin's own device shows ('sezam "
+                    "fingerprint' run on that admin's device, which is not the author's once the role "
+                    "stayed with another member); then 'sezam team-log follow-server FINGERPRINT'")
 
 
 def given_up(db) -> set[str]:
@@ -108,11 +115,8 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         refusal = split["refusal"]
         if AUTHOR_REMAKES in refusal:
             admins = ", ".join(f"{uid} ({fp})" for fp, uid in sorted(_head_admins(records).items()))
-            refusal += (
-                f"; if its author gave that change up (handed the admin role away for good, or discarded "
-                f"it), ask them, compare the fingerprint of the admin at the server's head, {admins or 'none'}, "
-                "with the one their device shows ('sezam fingerprint'), then 'sezam team-log follow-server "
-                "FINGERPRINT'")
+            refusal += ("; if its author gave that change up (handed the admin role away for good, or "
+                        "discarded it): " + HEAD_ADMIN_CHECK.format(admins=f", {admins or 'none'},"))
             db.set_meta(FORK_WAIT_META, refusal)
         return None, refusal
     if "stand" in split:

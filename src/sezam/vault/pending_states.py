@@ -788,7 +788,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
         ))
     # Review 1 of d14-tl: the server's log forks from this copy and lacks a
     # change of another account this device saw; the last sync said why.
-    from .team_log_fork import fork_wait
+    from .team_log_fork import HEAD_ADMIN_CHECK, fork_wait
 
     waits = fork_wait(db)
     if waits:
@@ -796,9 +796,8 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             "team_log_fork_waits",
             f"This device waits for the server's team log: {waits}. Team folders and team changes "
             "wait; personal entries go on.",
-            "Its author makes that change again (the next sync follows), or, once the author confirms "
-            "it gave the change up, 'sezam team-log follow-server FINGERPRINT' with the fingerprint "
-            "of the admin at the server's head.",
+            "Its author makes that change again (the next sync follows); or, if the author gave it up: "
+            + HEAD_ADMIN_CHECK.format(admins="") + ".",
             None,
         ))
     if not connected:

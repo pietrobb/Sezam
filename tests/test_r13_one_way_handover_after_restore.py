@@ -106,6 +106,13 @@ def _the_users_take_the_ways_out(m, admin_side: str, third: str, head_admin: str
     vault = m.members[third].vault
     waits = team_log_fork.fork_wait(vault.db) or ""
     assert "follow-server" in waits, waits
+    # Review 2 of d14-tl: the pending state names the fingerprint the head
+    # admin's own device shows (the author's, in a hand-over for good, is refused).
+    from sezam.vault.pending_states import pending_states
+    from tests.test_r13_fork_given_up_follow_server import HEAD_ADMIN_DEVICE
+
+    state = next(s for s in pending_states(vault) if s.key == "team_log_fork_waits")
+    assert HEAD_ADMIN_DEVICE in state.resolve, state
     # m2's user asks the author, compares the fingerprint of the admin at the
     # server's head with the one that admin's device shows, and follows.
     fingerprint = (m.members[head_admin].vault if head_admin in m.members else m.devices[admin_side].vault

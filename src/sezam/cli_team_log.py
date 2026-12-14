@@ -107,7 +107,8 @@ def team_log_follow_server(fingerprint: str):
 
     Only once the author confirmed it gave them up (handed the admin role away
     for good, or discarded them) and FINGERPRINT matches the one the admin at
-    the server's head shows ('sezam fingerprint' on their device).
+    the server's head shows on its own device ('sezam fingerprint' run there;
+    not the author's device once the role stayed with another member).
     """
     from .vault.team_log_fork import follow_server
 

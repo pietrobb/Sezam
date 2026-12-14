@@ -203,8 +203,12 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   nevie rozlíšiť odovzdanie na trvalo od R16-H1 (rovnaký autor, rovnaká hlava). Keď ich autor
   nikdy znova neurobí (rolu odovzdal na trvalo, alebo ich jeho používateľ zahodil cez
   `sezam team-log discard`), cesta von je voľba používateľa, ktorú odmietnutie aj čakajúci stav
-  (`team_log_fork_waits`) menujú: opýta sa autora, porovná odtlačok admina na hlave servera mimo
-  pásma a spustí `sezam team-log follow-server ODTLAČOK`. Zariadenie potom nasleduje fork bez
+  (`team_log_fork_waits`) menujú: opýta sa autora, či zmenu vzdal; porovná odtlačok admina na hlave
+  servera s tým, ktorý ukazuje zariadenie toho admina (`sezam fingerprint` spustený na zariadení
+  admina, nie autora, keď rola ostala inému členovi), a spustí `sezam team-log follow-server
+  ODTLAČOK`.
+  Kontrola odtlačku chráni len pred podvrhnutým kľúčom admina: pri R16-H1 je kľúč nového admina
+  pravý a prejde, takže jedinou poistkou je otázka autorovi mimo pásma. Zariadenie potom nasleduje fork bez
   presne tých stratených záznamov iných účtov (hashe v `team_log_given_up`, jadro: `given_up` vo
   `fork_refusal`); vlastné stratené zmeny urobí znova ako pri každom forku a každé iné odmietnutie
   ostáva (`tests/test_r13_fork_given_up_follow_server.py`,
