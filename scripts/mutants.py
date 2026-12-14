@@ -2469,6 +2469,42 @@ MUTANTS = (
             "tests/test_r13_fork_role_handed_after_restore.py"),
         web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
     ),
+    # R13 d14-tlb: the page of an account whose other device handed the role
+    # away: the server's 403 on its admin list failed every sync until the
+    # next sign-in.
+    Mutant(
+        "HW1", "revert", "web/static/js/app.js",
+        "            if (err.status === 403 && state.teamLog?.team && !webIsAdmin()) return;\n",
+        "",
+        ("tests/test_r13_web_role_handed_away_while_signed_in.py::"
+         "test_the_page_syncs_after_another_device_handed_the_role_away",),
+        "d14-tlb: every sync of the page fails on 'Admin required' once another device handed the role away",
+    ),
+    Mutant(
+        "HW2", "open", "web/static/js/app.js",
+        "            if (err.status === 403 && state.teamLog?.team && !webIsAdmin()) return;\n",
+        "            if (err.status === 403 && state.teamLog?.team) return;\n",
+        ("tests/test_r13_web_role_handed_away_while_signed_in.py::"
+         "test_the_admin_list_refused_while_the_log_names_this_account_still_fails",),
+        "INV-3: a server's 403 skips the admin's pin checks while the log names this account the admin",
+    ),
+    Mutant(
+        "HW3", "open", "web/static/js/app.js",
+        "            if (err.status === 403 && state.teamLog?.team && !webIsAdmin()) return;\n",
+        "            if (err.status === 403 && !webIsAdmin()) return;\n",
+        ("tests/test_r13_web_role_handed_away_while_signed_in.py::"
+         "test_the_admin_list_refused_without_a_log_still_fails",),
+        "INV-3: a server's 403 skips the lone admin's pin checks where no log names another admin",
+    ),
+    Mutant(
+        "HW4", "open", "web/static/js/app.js",
+        "            if (err.status === 403 && state.teamLog?.team && !webIsAdmin()) return;\n",
+        "            if (state.teamLog?.team && !webIsAdmin()) return;\n",
+        ("tests/test_r13_web_role_handed_away_while_signed_in.py::"
+         "test_the_page_syncs_after_another_device_handed_the_role_away",),
+        "INV-3: any refusal of the admin list (not only its 403) skips the pin checks once the log names "
+        "another admin",
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the

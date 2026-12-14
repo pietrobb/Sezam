@@ -4291,6 +4291,11 @@ async function performTOFUChecks() {
             // out to show (INV-7), not its "Admin required". Nothing is sealed
             // to a member under a refused log, so no peer pin is needed now.
             if (err.status === 403 && state.teamLogRefusal) return;
+            // d14-tlb: nor once the log this browser holds names another
+            // admin (another device handed the role away after this sign-in):
+            // the list is that admin's, and this account seals nothing to a
+            // member. Every sync failed on its 403 until the next sign-in.
+            if (err.status === 403 && state.teamLog?.team && !webIsAdmin()) return;
             // R15-P4 rule 1: a list that did not come (no answer, a 5xx) never
             // keeps the vault shut; the next pull asks again, and every key
             // sealed to a member is checked against its pin where it is fetched
