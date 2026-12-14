@@ -1236,6 +1236,7 @@ function setupEventListeners() {
     document.getElementById('team-trust-form')?.addEventListener('submit', handleConfirmTeamFounder);
     document.getElementById('team-trust-cancel')?.addEventListener('click', closeTeamTrustModal);
     document.getElementById('team-forget-form')?.addEventListener('submit', handleForgetTeamPin);
+    document.getElementById('team-follow-server-form')?.addEventListener('submit', handleFollowServerTeamLog);
     document.getElementById('import-unsent-file')?.addEventListener('change', handleImportUnsentFile);
     document.getElementById('org-recovery-btn')?.addEventListener('click', openOrgRecoveryModal);
     document.getElementById('audit-btn')?.addEventListener('click', openAuditPanel);
@@ -9391,6 +9392,14 @@ async function openTeamTrustModal() {
     const error = document.getElementById('team-trust-error');
     error.classList.add('hidden');
     document.getElementById('team-trust-details').textContent = '';
+    // Review 2 of d14-tl: the way out of a fork refused for a change its
+    // author may never make again, with the admins at the server's head.
+    const followServer = state.teamLogRefusal?.teamLogFollowServer;
+    document.getElementById('team-follow-server')?.classList[followServer ? 'remove' : 'add']('hidden');
+    const followAdmins = document.getElementById('team-follow-server-admins');
+    if (followAdmins) {
+        followAdmins.textContent = (followServer?.admins || []).map(a => `${a.userId}\n${a.fingerprint}`).join('\n');
+    }
     document.getElementById('team-trust-modal').classList.remove('hidden');
     const session = state.sessionSerial;
     const userId = state.userId;
@@ -9419,6 +9428,8 @@ async function openTeamTrustModal() {
 function closeTeamTrustModal() {
     state.teamTrustReview = null;
     document.getElementById('team-founder-fingerprint').value = '';
+    const followInput = document.getElementById('team-follow-server-fingerprint');
+    if (followInput) followInput.value = '';
     for (const id of ['team-publish-password', 'team-publish-new-password', 'team-publish-confirm-password']) {
         const input = document.getElementById(id);
         if (input) input.value = '';
@@ -9477,6 +9488,60 @@ async function handleConfirmTeamFounder(event) {
         error.classList.remove('hidden');
     } finally {
         button.disabled = false;
+    }
+}
+
+/**
+ * Review 2 of d14-tl: Team trust's "Follow the server's team log" (desktop:
+ * 'sezam team-log follow-server FINGERPRINT'). Only while the server's log is
+ * refused for a lost change of another account, and only with the
+ * fingerprint of an admin at its head, as that admin's own device shows it:
+ * the lost records of other accounts not on the server's side are given up
+ * (ledger given_up) and the next pull follows without them. Own lost changes
+ * are made again, every other refusal stands. Returns the hashes given up.
+ * R16-H1: a page cannot tell a hand-over the server kept from one made; the
+ * fingerprint guards only against a substituted key, asking the author out
+ * of band is the user's. Call with the sync lock held.
+ */
+async function followWebServerTeamLogLocked(typed, session, _sodium) {
+    const ended = () => session !== state.sessionSerial || !state.kek;
+    if (ended()) throw new Error(t('team.stale'));
+    const refusal = await webTeamLogRefusal(_sodium);
+    if (!refusal) return [];  // it follows the server's log: nothing to give up
+    const follow = refusal.teamLogFollowServer;
+    if (!follow) throw new Error(t('team.follow_server_not_offered', { reason: refusal.message }));
+    const given = String(typed || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+    if (!follow.admins.some(admin => admin.fingerprint === given)) {
+        throw new Error(t('team.follow_server_mismatch', {
+            admins: follow.admins.map(a => `${a.userId} (${a.fingerprint})`).join(', ') || '-',
+        }));
+    }
+    if (ended()) throw new Error(t('team.stale'));
+    const ledger = await loadWebTeamLedger(_sodium);
+    for (const hash of follow.giveUp) ledger.givenUp.add(hash);
+    await saveWebTeamLedger(ledger, _sodium);
+    console.warn(`Gave up ${follow.giveUp.length} lost team change(s) of other accounts; following the server's team log`);
+    return follow.giveUp;
+}
+
+async function handleFollowServerTeamLog(event) {
+    event.preventDefault();
+    const input = document.getElementById('team-follow-server-fingerprint');
+    const error = document.getElementById('team-trust-error');
+    const typed = input.value;
+    error.classList.add('hidden');
+    try {
+        const _sodium = await ensureSodium();
+        const session = state.sessionSerial;
+        await withWebSyncLock(async () => {
+            await followWebServerTeamLogLocked(typed, session, _sodium);
+            await pullAndBuildTreeLocked(session);
+        });
+        input.value = '';
+        await openTeamTrustModal();
+    } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove('hidden');
     }
 }
 
@@ -9640,11 +9705,15 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
         refuse(plan);  // went back, or differs at a head seen: maybe a fork to follow
         result = plan.same ? local : await catchUpWebTeamLog(head, local, pins, plan.fetch, _sodium, refuse);
     } catch (err) {
-        if (!local || !globalThis.SezamTeamLog.forkFollows(err.teamLogCause)) throw err;
+        // Review 2 of d14-tl: without the session's copy (a refused pull
+        // dropped it, or a reload) the copy the refused fork was held to.
+        if (!globalThis.SezamTeamLog.forkFollows(err.teamLogCause)) throw err;
         const followed = await followWebTeamLogFork(head, local, pin, _sodium);
         if (followed?.refusal) {
-            throw teamLogMismatch(`${err.message.replace(/^TEAM LOG MISMATCH: the server's team log /, '')}; it forks from this browser's copy and is ` +
+            const refused = teamLogMismatch(`${err.message.replace(/^TEAM LOG MISMATCH: the server's team log /, '')}; it forks from this browser's copy and is ` +
                  `not followed: ${followed.refusal}`, err.teamLogCause);
+            refused.teamLogFollowServer = followed.followServer || null;
+            throw refused;
         }
         if (!followed) throw err;
         result = followed;
@@ -9670,7 +9739,11 @@ function webHeldTeamKeys(_sodium) {
  */
 async function followWebTeamLogFork(head, local, pin, _sodium) {
     const TL = globalThis.SezamTeamLog;
-    if (!Number.isSafeInteger(head.seq) || head.seq < 0) return null;
+    if (!Number.isSafeInteger(head?.seq) || head.seq < 0) return null;
+    const ledger = await loadWebTeamLedger(_sodium);
+    const heldCopy = local ? null : ledger.forkHeld;
+    local ??= heldCopy ? { records: heldCopy } : null;
+    if (!local) return null;
     const served = [];
     for (let page = 0; page < TEAM_LOG_PAGES && served.length <= head.seq; page++) {
         const resp = await apiFetch(`/api/team-log?since=${served.length - 1}`);
@@ -9682,10 +9755,41 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     // are the core's (core/src/teamlog/fork_follow.rs).
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const held = webHeldTeamKeys(_sodium);
-    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held,
-                               (await loadWebTeamLedger(_sodium)).withdrawn);
-    if (split.refusal) return { refusal: split.refusal };
-    if (split.stand) return null;
+    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,
+                               ledger.givenUp);
+    if (split.refusal) {
+        // Review 2 of d14-tl: kept, so a later pull or this browser after a
+        // reload follows once the author makes the change again, or once the
+        // user gives it up (on 9bf5bc4 a refused pull dropped the copy and
+        // every later pull refused "differs" for good).
+        if (ledger.forkHeld !== local.records) {
+            ledger.forkHeld = local.records;
+            await saveWebTeamLedger(ledger, _sodium);
+        }
+        if (!split.refusal.includes('once its author makes that change again')) return { refusal: split.refusal };
+        // The author may never make it again (it handed the role away for
+        // good, or its user discarded it): the user's way out, as the
+        // desktop's 'sezam team-log follow-server'.
+        const followServer = webForkFollowServer(local.records, served, _sodium);
+        const admins = (followServer?.admins || []).map(a => `${a.userId} (${a.fingerprint})`).join(', ') || 'none';
+        return {
+            refusal: `${split.refusal}; if its author gave that change up (handed the admin role away for good, or ` +
+                `discarded it): ask the author whether they gave that change up; compare the fingerprint of the ` +
+                `admin at the server's head, ${admins}, with the one that admin's own device shows (its key ` +
+                `fingerprint, not the author's once the role stayed with another member); then "Follow the ` +
+                `server's team log" in Team trust`,
+            followServer,
+        };
+    }
+    if (split.stand) {
+        // A held copy that no longer holds the pin (this browser followed
+        // on meanwhile) or forks nowhere is done with.
+        if (heldCopy) {
+            ledger.forkHeld = null;
+            await saveWebTeamLedger(ledger, _sodium);
+        }
+        return null;
+    }
     const lost = local.records.slice(split.fork);
     let team;
     try {
@@ -9712,6 +9816,38 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
         console.warn(`Followed the server's team log from record ${split.fork}, which forks from this browser's copy`);
     }
     return followed;
+}
+
+/**
+ * Review 2 of d14-tl (desktop: team_log_fork.follow_server): a fork refused
+ * for a lost change of another account its author may never make again. The
+ * admins at the head of the served records ({userId, fingerprint}, by their
+ * replay) and the hashes of the lost records of other accounts whose change
+ * is not on the server's side: what "Follow the server's team log" gives up.
+ * This account's own lost changes are never given up (the core makes them
+ * again).
+ */
+function webForkFollowServer(local, served, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const team = TL.replay(served, _sodium);  // records that do not replay fail the pull, as any
+    const admins = Object.entries(team.members).filter(([userId]) => TL.isAdmin(team, userId))
+        .map(([userId, member]) => ({
+            userId, fingerprint: bytesToHex(_sodium.crypto_hash_sha256(new Uint8Array([
+                ...hexToBytes(member.signingPk), ...hexToBytes(member.encryptionPk)]))),
+        }))
+        .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint));
+    const mine = local.map(r => TL.recordHash(r, _sodium));
+    const theirs = served.map(r => TL.recordHash(r, _sodium));
+    let fork = Math.min(mine.length, theirs.length);
+    for (let i = 0; i < fork; i++) {
+        if (mine[i] !== theirs[i]) { fork = i; break; }
+    }
+    const made = new Set(served.slice(fork).map(r => TL.changeKey(TL.parseBody(r.body, null))));
+    const giveUp = local.slice(fork).filter(r => {
+        const body = TL.parseBody(r.body, null);
+        return body.author !== state.userId && !made.has(TL.changeKey(body));
+    }).map(r => TL.recordHash(r, _sodium));
+    return { admins, giveUp };
 }
 
 /**
@@ -9910,7 +10046,7 @@ function webTeamLedgerAad() {
  * the team (INV-7: local_damaged; confirming the founder again starts it anew).
  */
 async function loadWebTeamLedger(_sodium) {
-    const empty = { sent: {}, withdrawn: new Set(), setAside: [] };
+    const empty = { sent: {}, withdrawn: new Set(), setAside: [], givenUp: new Set(), forkHeld: null };
     if (!state.kek || !state.userId) return empty;
     const stored = await idbKeysRequest('readonly', store => store.get(`team_ledger:${state.userId}`));
     if (!stored) return empty;
@@ -9923,7 +10059,13 @@ async function loadWebTeamLedger(_sodium) {
         const parsed = JSON.parse(new TextDecoder().decode(_sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
             null, packed.slice(nonceLen), webTeamLedgerAad(), packed.slice(0, nonceLen),
             await syncCheckpointKey('device-v2', _sodium))));
-        return { sent: parsed.sent || {}, withdrawn: new Set(parsed.withdrawn || []), setAside: parsed.set_aside || [] };
+        // Review 2 of d14-tl: given_up, the lost records of other accounts the
+        // user gave up ("Follow the server's team log"); fork_held, the copy a
+        // refused fork was held to (a refused pull drops the session's copy).
+        return {
+            sent: parsed.sent || {}, withdrawn: new Set(parsed.withdrawn || []), setAside: parsed.set_aside || [],
+            givenUp: new Set(parsed.given_up || []), forkHeld: Array.isArray(parsed.fork_held) ? parsed.fork_held : null,
+        };
     } catch (err) {
         throw new Error(
             `the record of this browser's withdrawn team-log changes cannot be read (${err.message})`);
@@ -9943,6 +10085,7 @@ async function saveWebTeamLedger(ledger, _sodium) {
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
     const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(new TextEncoder().encode(JSON.stringify({
         sent: ledger.sent, withdrawn: [...ledger.withdrawn].sort(), set_aside: ledger.setAside || [],
+        given_up: [...(ledger.givenUp || [])].sort(), fork_held: ledger.forkHeld || null,
     })), webTeamLedgerAad(), null, nonce, key);
     const packed = new Uint8Array(nonce.length + ciphertext.length);
     packed.set(nonce, 0);

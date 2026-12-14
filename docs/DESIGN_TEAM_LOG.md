@@ -213,6 +213,12 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   `fork_refusal`); vlastné stratené zmeny urobí znova ako pri každom forku a každé iné odmietnutie
   ostáva (`tests/test_r13_fork_given_up_follow_server.py`,
   `tests/test_r13_one_way_handover_after_restore.py`).
+  Stránka (review 2 d14-tl): odmietnutý ťah zahodil kópiu denníka relácie, takže každý ďalší ťah
+  (aj po znovunačítaní) odmietal „differs“ natrvalo a nebolo čo nasledovať ani vzdať. Kópiu, na
+  ktorej fork odmietla, drží v šifrovanom tímovom zázname (`fork_held`, vedľa `withdrawn`), kým ju
+  nenasleduje; cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
+  servera (z prehratia podpísaných záznamov), odtlačok napísaný používateľom, vzdané hashe v
+  `given_up` (`tests/test_r13_web_follow_server_after_restore.py`).
 - **Server R9-F (review `1141a20`):**
   - *Rezervované ID:* `folder.key` ohlási priečinok a kľúč skôr, než prídu ich objekty. Nový objekt
     s takým ID vytvorí len admin alebo autor záznamu, a len ako typ, ktorý denník uvádza (priečinok =

@@ -2579,6 +2579,47 @@ MUTANTS = (
          "test_the_third_member_takes_the_named_way_out_and_follows",),
         "the pending state names a wait that ended (the device follows the server's log)",
     ),
+    # Review 2 of d14-tl: the page of a member of a third account waiting for
+    # lost records their author never makes again: its way out, as the
+    # desktop's follow-server (Team trust, "Follow the server's team log").
+    Mutant(
+        "FW1", "revert", "web/static/js/app.js",
+        "    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,\n"
+        "                               ledger.givenUp);\n",
+        "    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn);\n",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "review 2 of d14-tl: what the page's user gave up is not passed to the core: the page still waits "
+        "for good (x1)",
+    ),
+    Mutant(
+        "FW2", "open", "web/static/js/app.js",
+        "    if (!follow.admins.some(admin => admin.fingerprint === given)) {\n",
+        "    if (false) {\n",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "the page gives the lost records up without the head admin's fingerprint (the author's will do)",
+    ),
+    Mutant(
+        "FW3", "revert", "web/static/js/app.js",
+        "    local ??= heldCopy ? { records: heldCopy } : null;\n",
+        "",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "review 2 of d14-tl: a refused pull dropped the page's copy: after it (and after a reload) the page "
+        "refuses 'differs' for good and has nothing to follow or give up",
+    ),
+    Mutant(
+        "FW4", "revert", "web/static/js/teamlog.js",
+        "    given_up: [...givenUp].sort(),\n",
+        "",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "review 2 of d14-tl: the page's forkSplit drops what the user gave up (the core never sees it)",
+    ),
+    Mutant(
+        "FW5", "revert", "web/static/js/app.js",
+        "        if (!split.refusal.includes('once its author makes that change again')) return { refusal: split.refusal };\n",
+        "        return { refusal: split.refusal };\n",
+        ("tests/test_r13_web_follow_server_after_restore.py",),
+        "review 2 of d14-tl: the page's refusal names no way out and Team trust offers none",
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the

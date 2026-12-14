@@ -202,6 +202,19 @@ const tabActions = {
     await page('handleForgetTeamPin')({ preventDefault() {} });
     return document.getElementById('team-trust-error');
   },
+  // Team trust's "Follow the server's team log" (review 2 of d14-tl): the
+  // fingerprint of the admin at the server's head, as the user typed it.
+  async follow_server(step) {
+    await page('openTeamTrustModal')();
+    const shown = {
+      offered: !document.getElementById('team-follow-server').classList.contains('hidden'),
+      admins: document.getElementById('team-follow-server-admins').textContent,
+    };
+    document.getElementById('team-follow-server-fingerprint').value = step.fingerprint;
+    await page('handleFollowServerTeamLog')({ preventDefault() {} });
+    stepData = shown;
+    return document.getElementById('team-trust-error');
+  },
   // The admin list's Revoke, confirmed: the member is revoked and their
   // folders re-keyed (confirmRevokeUser).
   async revoke(step) {

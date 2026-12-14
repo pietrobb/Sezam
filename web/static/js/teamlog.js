@@ -207,8 +207,11 @@ const SezamTeamLog = (() => {
   // ({stand}, {refusal} or {fork, missing, relink}); then, on the served
   // records replayed, {stand} or {follow: {remake, link, abandoned}}.
   const forkFollows = (cause) => call('team_log_fork_follows', { cause });
-  const forkSplit = (local, served, pins, userId, heldKeys, withdrawn) => call('team_log_fork_split', {
+  // givenUp (review 2 of d14-tl): as forkRefusal's, what the user gave up
+  // with "Follow the server's team log".
+  const forkSplit = (local, served, pins, userId, heldKeys, withdrawn, givenUp = new Set()) => call('team_log_fork_split', {
     local, served, pins, user_id: userId, held_keys: heldKeys, withdrawn: [...withdrawn].sort(),
+    given_up: [...givenUp].sort(),
   });
   const forkTake = (state, head, lost, missing, userId, heldKeys, oldSigningPk) => call('team_log_fork_take', {
     state: toCore(state), head, lost, missing, user_id: userId, held_keys: heldKeys, old_signing_pk: oldSigningPk,
