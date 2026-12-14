@@ -1236,9 +1236,18 @@ Teraz:
 Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
 `tests/test_r13_web_refused_write_named.py`,
 `tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB13
-(WB8b, WB8c); programy
-`SecondAdminMachine-r13-sadk2-…` a `SecondAdminMachine-r13-d11-saq3-…`
-v `tests/property_programs.json`.
+(WB8b, WB8c), WB14 až WB30; program `SecondAdminMachine-r13-d11-saq3-…`
+v `tests/property_programs.json`. Program `SecondAdminMachine-r13-sadk2-…`
+je od základu ebed27d v `tests/known_open_programs.json` (strict xfail, review
+B3-1 WP8, B3): po reseed-authority (c48dc15) dostane premenovanie stránky W
+`error.session_ended`, leží v odloženom zázname pod starým KEK (D2) a kontrola
+(b) orákula saved-copy ho pri prijatí obnoveného servera počíta za stratené
+(„W: the restored server was accepted without […] in the downloaded file,
+which only the page held“), rovnako s WP8 aj bez neho; k obnove odložených
+zmien program už nedôjde. S balíkom set-aside-check (kolo D) padá na jeho
+vlastnej kontrole po výslovnom „use the server's version“. Opravu (obnova
+pečatí z drženého kľúča) drží mimo orákula test
+`test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore`.
 
 Ostáva:
 - `TeamLogMachine-r12-run48687804982-tl` nie je trieda úložiska kľúčov
