@@ -4712,11 +4712,22 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                         plaintext, BLOB_KIND.NODE_META, newDekId, syncObj.id, version, newDek, _sodium
                     );
                 } else {
-                    const plaintext = decryptEntryPayload(oldPayload, syncObj.id, syncObj.version, state.deks,
-                        _sodium);
-                    newPayload = encryptEntryPayload(
-                        plaintext, newDekId, syncObj.id, version, newDek, _sodium
-                    );
+                    // N4 review 2 B1: both envelopes sealed again as they
+                    // are, every key kept. decryptEntryPayload's merged view
+                    // keeps only the data's fields (the phone's notes were
+                    // lost on every re-key), and a re-key changes no content.
+                    // (A frame that does not fit leaves an envelope that does not open.)
+                    const metaLen = oldPayload.length < 4 ? 0 : new DataView(
+                        oldPayload.buffer, oldPayload.byteOffset, oldPayload.byteLength).getUint32(0, false);
+                    const sealedNow = [[BLOB_KIND.ENTRY_META, oldPayload.slice(4, 4 + metaLen)],
+                        [BLOB_KIND.ENTRY_DATA, oldPayload.slice(4 + metaLen)]];
+                    const [metaEnv, dataEnv] = sealedNow.map(([kind, sealed]) => encryptEnvelope(
+                        decryptEnvelope(sealed, syncObj.id, syncObj.version, state.deks, _sodium, kind),
+                        kind, newDekId, syncObj.id, version, newDek, _sodium));
+                    newPayload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
+                    new DataView(newPayload.buffer).setUint32(0, metaEnv.length >>> 0, false);
+                    newPayload.set(metaEnv, 4);
+                    newPayload.set(dataEnv, 4 + metaEnv.length);
                 }
                 objects.push(await buildSignedSyncObject(_sodium, {
                     id: syncObj.id,
@@ -8763,10 +8774,24 @@ async function resealUnderFolderSuccessor(vaultObj, version = vaultObj.version, 
     const successor = to.key;
     const bytes = base64ToBytes(vaultObj.payload);
     const keys = { ...state.deks, [dekId]: oldKey };
-    const payloadData = vaultObj.object_type === 'entry'
-        ? decryptEntryPayload(bytes, vaultObj.id, vaultObj.version, keys, _sodium)
-        : decryptEnvelope(bytes, vaultObj.id, vaultObj.version, keys, _sodium, BLOB_KIND.NODE_META);
-    return sealVaultObject({ ...vaultObj, payloadData, dekId: successor, version });
+    if (vaultObj.object_type !== 'entry') {
+        const payloadData = decryptEnvelope(bytes, vaultObj.id, vaultObj.version, keys, _sodium, BLOB_KIND.NODE_META);
+        return sealVaultObject({ ...vaultObj, payloadData, dekId: successor, version });
+    }
+    // N4 review 2 B1: both envelopes as they are, every key kept, as the
+    // re-key seals them (decryptEntryPayload's view keeps only the fields of
+    // the data: another device's keys there, the phone's notes, were lost).
+    // (A frame that does not fit leaves an envelope that does not open.)
+    const metaLen = bytes.length < 4 ? 0 : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
+    const sealedNow = [[BLOB_KIND.ENTRY_META, bytes.slice(4, 4 + metaLen)], [BLOB_KIND.ENTRY_DATA, bytes.slice(4 + metaLen)]];
+    const [metaEnv, dataEnv] = sealedNow.map(([kind, sealed]) => encryptEnvelope(
+        decryptEnvelope(sealed, vaultObj.id, vaultObj.version, keys, _sodium, kind),
+        kind, successor, vaultObj.id, version, state.deks[successor], _sodium));
+    const rawPayload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
+    new DataView(rawPayload.buffer).setUint32(0, metaEnv.length >>> 0, false);
+    rawPayload.set(metaEnv, 4);
+    rawPayload.set(dataEnv, 4 + metaEnv.length);
+    return sealVaultObject({ ...vaultObj, rawPayload, dekId: successor, version });
 }
 
 /**

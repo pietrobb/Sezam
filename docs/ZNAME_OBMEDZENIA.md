@@ -1416,9 +1416,15 @@ Ostáva:
   vyrieši „Keep my changes“ alebo „Use the server's version“. Náhrobok na
   serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
   vo fronte nad ním ostáva konfliktom.
-- Re-key klienta, ktorý by obsah pri prepečatení normalizoval inak (iné
-  poradie polí, prázdne hodnoty), sa ukáže ako zmena obsahu: konflikt
-  (bezpečná strana).
+- Re-key obsah nemení (revízia 2, B1): desktop zapečatí presne bajty,
+  ktoré otvoril, web oba obaly položky so všetkými kľúčmi. Kópia, ktorú
+  nejaký klient pri prepečatení predsa zmení (staršia verzia desktopu pred
+  touto opravou pridala každému poľu `sort_order: 0`, chýbajúce časy
+  `created_at`/`modified_at` nastavila na „teraz“ a zahodila `notes`
+  telefónu), sa ukáže ako zmena obsahu: konflikt (bezpečná strana) s cestami
+  von „Keep my changes“ a „Use the server's version“. Taký re-key už na
+  serveri leží (urobený pred touto verziou desktopu), ten sa neopraví:
+  úprava webu nad ním ostáva konfliktom.
 - Desktop a telefón konflikt nad re-key sami nerebasujú; pýtajú sa
   používateľa a „keep local“ / „Keep my changes“ zmenu zapečatí pod
   aktuálnym kľúčom priečinka (desktop `tests/test_keep_local_retired_dek_n9.py`,
@@ -1470,6 +1476,33 @@ Ostáva:
   pri konflikte videla, stránka o nej nevie a rebasuje na to, čo videla
   (to je potom najnovšia kópia, ktorú kedy videla; skutočnú úpravu, ktorú
   neukázala, nemôže rozpoznať žiadny klient).
+
+### Revízia 2 (recenzia 2 balíka web-rebase)
+
+- **B1, položka, ktorú napísal web, sa nerebasovala:** re-key desktopu
+  (`_rekey_rows`) obsah položky neprepečatil, ale prečítal do `EntryMeta`
+  a `EntryData` a zapísal znova: každé pole dostalo `sort_order: 0`, chýbajúce
+  `created_at`/`modified_at` sa nastavili na „teraz“ a kľúče, ktoré model
+  nepozná (`notes` telefónu v obale dát), zmizli. Formulár webu píše polia
+  ako `{key, value, sensitive}`, takže pre každú položku, ktorú web vytvoril
+  alebo naposledy upravil (bežný prípad používateľa webu), stránka videla
+  zmenu obsahu a úprava vo fronte ostala konfliktom; kladné testy prešli len
+  preto, že ich položku vytvoril desktop. Teraz re-key desktopu zapečatí pod
+  novým kľúčom presne bajty, ktoré otvoril (meta aj dáta; meta priečinka už
+  predtým), JSON len overí. Re-key webu (`buildWebRekeyBatch`) a prepečatenie
+  vlastného zápisu pod nástupcom kľúča (`resealUnderFolderSuccessor`, aj
+  `resealOwnWritesUnderSuccessors`) zapečatia oba obaly položky so všetkými
+  kľúčmi (predtým zlúčený pohľad `decryptEntryPayload`, ktorý z dát drží len
+  `fields`: `notes` telefónu sa strácali pri každom re-key aj na webe, strata
+  dát používateľa). Telefón re-key priečinkov nerobí (prepečatí len vlastné
+  neodoslané zápisy). Testy: `test_an_item_the_web_wrote_rebases_over_a_desktop_re_key`
+  (reálny server: web vec upraví online, potom offline; desktop odoberie
+  člena; bajty kópie po re-key sú tie isté, úprava sa rebasuje a dostane
+  na server pod aktuálnym kľúčom, číta ju Alice aj desktop, Bob nič),
+  `test_a_re_key_keeps_every_key_of_the_items_data[desktop|web]` (položka
+  v tvare telefónu s `notes`; po re-key desktopu aj webu `notes` ostanú)
+  a `test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data`;
+  mutanty WB51 až WB53.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

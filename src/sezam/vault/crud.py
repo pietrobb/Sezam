@@ -3816,22 +3816,29 @@ class Vault:
                     # Decrypt with old DEK
                     deleted = bool(entry_row["is_deleted"])
                     try:
-                        meta = EntryMeta.from_json(open_sealed(
+                        meta = open_sealed(
                             entry_row["encrypted_meta"], old_dek, entry_id, version,
                             BlobKind.ENTRY_META, deleted=deleted,
-                        )[0])
-                        data = EntryData.from_json(open_sealed(
+                        )[0]
+                        data = open_sealed(
                             entry_row["encrypted_data"], old_dek, entry_id, version,
                             BlobKind.ENTRY_DATA, deleted=deleted,
-                        )[0])
+                        )[0]
+                        EntryMeta.from_json(meta)
+                        EntryData.from_json(data)
                     except Exception as exc:
                         raise RuntimeError(
                             f"Cannot decrypt entry {entry_id}; re-key rolled back"
                         ) from exc
 
-                    # Re-encrypt with new DEK
+                    # Re-encrypt with new DEK: the bytes opened, as they are
+                    # (N4 review 2 B1). Read into EntryMeta/EntryData and
+                    # written out again, every field gained sort_order 0,
+                    # missing timestamps became now and keys the model does
+                    # not know (the phone's notes) were dropped: a web user's
+                    # queued edit met a content change and stayed a conflict.
                     encrypted_meta = encrypt(
-                        plaintext=meta.to_json(),
+                        plaintext=meta,
                         dek=new_dek,
                         dek_id=ulid_to_bytes(new_dek_id),
                         object_id=ulid_to_bytes(entry_id),
@@ -3839,7 +3846,7 @@ class Vault:
                         blob_kind=BlobKind.ENTRY_META,
                     )
                     encrypted_data = encrypt(
-                        plaintext=data.to_json(),
+                        plaintext=data,
                         dek=new_dek,
                         dek_id=ulid_to_bytes(new_dek_id),
                         object_id=ulid_to_bytes(entry_id),

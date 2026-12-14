@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from sezam import cli
 from sezam.vault import revocation
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -261,3 +263,108 @@ def test_a_server_rolled_back_to_the_re_keys_copy_stays_a_conflict(server, tmp_p
         assert _server_object(db, entry) == {**rekey_copy, "commit_seq": top + 2}  # nothing pushed
     finally:
         tab.kill()
+
+
+def _plaintexts(vault, obj, dek_id):
+    """The bytes the entry copy `obj` holds, opened with `dek_id` (meta, data)."""
+    from sezam.crypto.aead import BlobKind
+    from sezam.vault.sealed import open_sealed
+
+    dek = vault.dek_mgr.unlock_dek(dek_id)
+    payload = bytes(obj["payload"])
+    meta_len = int.from_bytes(payload[:4], "big")
+    meta = open_sealed(payload[4:4 + meta_len], dek, obj["id"], obj["version"], BlobKind.ENTRY_META,
+                       deleted=False)[0]
+    data = open_sealed(payload[4 + meta_len:], dek, obj["id"], obj["version"], BlobKind.ENTRY_DATA,
+                       deleted=False)[0]
+    return bytes(meta), bytes(data)
+
+
+def test_an_item_the_web_wrote_rebases_over_a_desktop_re_key(server, tmp_path):  # noqa: F811
+    """Review 2 B1: the normal case for a web user - the page itself wrote the
+    copy its queued edit builds on (fields without sort_order). The desktop's
+    re-key used to read the item into its own model and write it out again
+    (sort_order 0 on every field), so the page saw a content change and the
+    edit stayed a conflict for good. The re-key now seals the bytes it opened
+    again, unchanged, and the page rebases the edit."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        online = tab.do("save_object", mode="entry", id=entry, fields=[{"key": "password", "value": "web-online"}])
+        assert online["error"] is None and not online["view"]["dirty"], online
+        assert not tab.do("refresh")["view"]["conflicts"]
+        web_copy = copy.deepcopy(_server_object(db, entry))
+        _queue_edit(tab, entry, "web-offline")
+        desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        rekeyed = _server_object(db, entry)
+        assert rekeyed["version"] == web_copy["version"] + 1 and _server_entry_dek(db, entry) == new_dek
+        # The re-key changed no byte of what the web wrote.
+        assert _plaintexts(laptop, rekeyed, new_dek) == _plaintexts(laptop, web_copy, old_dek)
+        refreshed = tab.do("refresh")
+        assert refreshed["error"] is None and not refreshed["view"]["conflicts"], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] is None, retried
+        assert not retried["view"]["dirty"] and not retried["view"]["conflicts"], retried
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, entry) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "vpn", "password") == "web-offline"
+    _client(alice, url).pull()
+    assert alice.get_field_value(entry, "password") == "web-offline"
+    laptop.lock()
+    alice.lock()
+
+
+def _phone_notes(laptop, url, entry, dek_id):
+    """vpn as the phone writes it: the data envelope carries the item's notes
+    next to its fields ({fields, notes}, mobile crypto_service). Sealed here
+    with the folder's key and sent from the admin's desktop."""
+    import json
+
+    from sezam.crypto.aead import BlobKind, encrypt
+    from sezam.models import ulid_to_bytes
+
+    desk = _client(laptop, url)
+    desk.pull()
+    laptop.update_entry(entry, fields=[{"key": "password", "value": "v2", "sensitive": True}])
+    version = laptop.db.fetchone("SELECT version FROM entries WHERE id = ?", (entry,))[0]
+    data = json.dumps({"fields": [{"key": "password", "value": "v2", "sensitive": True}],
+                       "notes": "from the phone"}).encode()
+    sealed = encrypt(plaintext=data, dek=laptop.dek_mgr.unlock_dek(dek_id), dek_id=ulid_to_bytes(dek_id),
+                     object_id=ulid_to_bytes(entry), version=version, blob_kind=BlobKind.ENTRY_DATA)
+    laptop.db.execute("UPDATE entries SET encrypted_data = ? WHERE id = ?", (sealed, entry))
+    assert desk.push()["conflicts"] == []
+    return data
+
+
+@pytest.mark.parametrize("by", ["desktop", "web"])
+def test_a_re_key_keeps_every_key_of_the_items_data(server, tmp_path, by):  # noqa: F811
+    """Review 2 B1 (and its note on the phone's notes): a re-key seals what it
+    opened again and changes nothing in it. The desktop's re-key read the
+    data into its model (the phone's notes were lost, sort_order 0 added);
+    the page's re-key kept only the fields of the data. Both kept the item
+    readable, and lost user data on every removal."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        data = _phone_notes(laptop, url, entry, old_dek)
+        if by == "desktop":
+            desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        else:
+            assert tab.do("refresh")["error"] is None
+            revoked = tab.do("revoke", user_id=bob_id)
+            assert revoked["error"] is None, revoked
+            desk = _client(laptop, url)
+            desk.pull()
+            new_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
+            assert new_dek != old_dek
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, entry) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    import json
+    assert json.loads(_plaintexts(laptop, _server_object(db, entry), new_dek)[1]) == json.loads(data)
+    laptop.lock()
+    alice.lock()

@@ -81,7 +81,7 @@ const page = code => vm.runInContext(code, context);
   // rendering, and the core's input (the archive OLD -> NEW, both held).
   const sealed = [];
   context.sealVaultObject = async obj => {
-    sealed.push({ id: obj.id, version: obj.version, key: obj.dekId, content: obj.payloadData });
+    sealed.push({ id: obj.id, version: obj.version, key: obj.dekId, content: obj.payloadData, raw: obj.rawPayload });
     return { id: obj.id, object_type: obj.object_type, version: obj.version, parent_ref: obj.parent_ref,
              is_deleted: obj.is_deleted || 0, payload: 'resealed', payload_hash: `r${obj.version}` };
   };
@@ -213,6 +213,34 @@ const page = code => vm.runInContext(code, context);
     above_seen: await keep(edited, [E], { seen: [item(5, NEW, 'desk-edit-2'), edited] }),
     above_held: await keep(edited, [E], { held: item(6, NEW, 'desk-edit-3') }),
   };
+  // Review 2 B1: a write of this account held under a replaced key is sealed
+  // again under the folder's successor with every key of its data (the
+  // phone's notes), as the re-key now seals what it opened.
+  {
+    const state = page('state');
+    const KIND = page('BLOB_KIND');
+    state.deks = { [OLD]: keys[OLD], [NEW]: keys[NEW] };
+    state.supersededDeks = {};
+    state.syncObjects = { [OLD]: { id: OLD, object_type: 'dek', parent_ref: F, version: 1, is_deleted: 0 } };
+    state.teamLog = null;
+    const phoneData = { fields: [{ key: 'password', value: 'v1', sensitive: true }], notes: 'from the phone' };
+    const metaEnv = context.encryptEnvelope({ name: 'vpn' }, KIND.ENTRY_META, OLD, E, 3, keys[OLD], s);
+    const dataEnv = context.encryptEnvelope(phoneData, KIND.ENTRY_DATA, OLD, E, 3, keys[OLD], s);
+    const framed = new Uint8Array(4 + metaEnv.length + dataEnv.length);
+    new DataView(framed.buffer).setUint32(0, metaEnv.length, false);
+    framed.set(metaEnv, 4);
+    framed.set(dataEnv, 4 + metaEnv.length);
+    sealed.length = 0;
+    await context.resealUnderFolderSuccessor(
+      { id: E, object_type: 'entry', version: 3, payload: b64(framed), parent_ref: F, is_deleted: 0 }, 4, {});
+    const [again] = sealed;
+    const raw = again.raw || new Uint8Array(4);  // (sealed from a merged view: no raw payload)
+    const metaLen = new DataView(raw.buffer, raw.byteOffset, raw.byteLength).getUint32(0, false);
+    const opened = kind => again.raw ? context.decryptEnvelope(kind === KIND.ENTRY_META ? raw.slice(4, 4 + metaLen)
+      : raw.slice(4 + metaLen), E, 4, { [NEW]: keys[NEW] }, s, kind) : again.content;
+    out.successor_reseal = { key: again.key, version: again.version, meta: opened(KIND.ENTRY_META),
+                             data: opened(KIND.ENTRY_DATA) };
+  }
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
 """
@@ -304,3 +332,14 @@ def test_keep_mine_goes_above_every_version_seen_or_held():
     keep = _outcome()["keep"]
     assert keep["above_seen"]["queued"] == [6, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_seen"]
     assert keep["above_held"]["queued"] == [7, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_held"]
+
+
+def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
+    """Review 2 B1: the page's own write held under a replaced folder key is
+    sealed again under the successor as it is - the phone's notes in its data
+    stay (the merged view the page edits keeps only the fields)."""
+    again = _outcome()["successor_reseal"]
+    assert again["key"] == "01JD00000000000000000000NW" and again["version"] == 4, again
+    assert again["meta"] == {"name": "vpn"}, again
+    assert again["data"] == {"fields": [{"key": "password", "value": "v1", "sensitive": True}],
+                             "notes": "from the phone"}, again

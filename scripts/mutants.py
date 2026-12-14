@@ -2424,6 +2424,32 @@ MUTANTS = (
         "N4 review 1 B2 (A9): 'Keep my changes' replaces another member's edit (nothing exported) without "
         "asking the user first",
     ),
+    Mutant(
+        "WB51", "revert", "src/sezam/vault/crud.py",
+        "                        plaintext=data,\n",
+        "                        plaintext=EntryData.from_json(data).to_json(),\n",
+        (f"{REBASE}::test_an_item_the_web_wrote_rebases_over_a_desktop_re_key",
+         f"{REBASE}::test_a_re_key_keeps_every_key_of_the_items_data"),
+        "N4 review 2 B1: the desktop's re-key writes the item's data out of its own model again (sort_order 0 "
+        "on every field, the phone's notes dropped): a web user's queued edit meets a content change for good",
+    ),
+    Mutant(
+        "WB52", "revert", "web/static/js/app.js",
+        "                        decryptEnvelope(sealed, syncObj.id, syncObj.version, state.deks, _sodium, kind),\n",
+        "                        (({ notes, ...kept }) => kept)(\n"
+        "                            decryptEnvelope(sealed, syncObj.id, syncObj.version, state.deks, _sodium, kind)),\n",
+        (f"{REBASE}::test_a_re_key_keeps_every_key_of_the_items_data",),
+        "N4 review 2 B1: the web's re-key keeps only what its merged view of the item holds: the phone's notes "
+        "are lost on every removal",
+    ),
+    Mutant(
+        "WB53", "revert", "web/static/js/app.js",
+        "        decryptEnvelope(sealed, vaultObj.id, vaultObj.version, keys, _sodium, kind),\n",
+        "        (({ notes, ...kept }) => kept)(decryptEnvelope(sealed, vaultObj.id, vaultObj.version, keys, _sodium, kind)),\n",
+        (REBASE_RULES,),
+        "N4 review 2 B1: a write sealed again under the folder's successor keeps only the merged view's keys: "
+        "the phone's notes are lost",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",
