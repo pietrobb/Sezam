@@ -141,7 +141,12 @@ const tabActions = {
   // user first: step.confirm answers). The click starts the keep without
   // waiting for it; the step waits for what it started.
   async keep_mine() {
-    const button = created.filter(el => el.textContent === 'sync.keep_mine').pop();
+    // Review 7 note: only a button of the banner shown now (each render makes
+    // its Retry first), never one an older banner made.
+    const shown = created.slice(created.map(el => el.textContent).lastIndexOf('sync.retry'));
+    // (A banner with no conflict, or none at all, offers no Keep.)
+    const button = Object.keys(page('state').syncConflicts || {}).length
+      ? shown.filter(el => el.textContent === 'sync.keep_mine').pop() : null;
     if (!button) return 'no Keep my changes button';
     const keep = page('keepWebConflictedChanges');
     let started = null;

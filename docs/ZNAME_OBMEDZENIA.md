@@ -1789,6 +1789,10 @@ Ostáva:
   presunul na kľúč iného priečinka denníka: v priečinku, ktorý denník menuje,
   zápis teraz berie kľúč denníka ako každá úprava (a push zápis do tímu pri
   nedôveryhodnom denníku aj tak odmietne), takže konflikt počká.
+- **Poznámky recenzie:** D14 (dĺžka 64 hex znakov hashu z odmietnutia) má
+  prípad lži `short_hash` (63 hex znakov) a mutant WB83. Pomocník
+  `WebTab.keep_mine` klikne len na tlačidlo lišty zobrazenej teraz (nie na
+  staré z predošlej lišty) a bez konfliktu hlási, že tlačidlo nie je.
 - **Ostáva:**
   - pri presune *bez* tímového denníka berie zápis kľúč kópie, ktorú stránka
     drží (ako každá úprava webu); server, ktorý stránke podstrčí kópiu

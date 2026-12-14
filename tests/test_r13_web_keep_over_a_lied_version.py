@@ -45,6 +45,8 @@ LIES = {
     "version_above_the_top": ("version", 2**31 + 5),
     "negative_version": ("version", -1),
     "malformed_hash": ("payload_hash", "zz"),
+    # Review 7 (D14): hex, but not a SHA-256 (63 characters): no base hash either.
+    "short_hash": ("payload_hash", "a" * 63),
 }
 
 

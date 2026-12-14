@@ -2700,6 +2700,17 @@ MUTANTS = (
         "N4 review 7 B1: the write key skips the folder's rule (the team log's current key, the personal "
         "tree's key) and takes the held copy's key as it is",
     ),
+    # N4 review 7 note D14: the refusal's hash is 64 hex characters, not any hex.
+    Mutant(
+        "WB83", "revert", "web/static/js/app.js",
+        "            payload_hash: /^[0-9a-fA-F]{64}$/.test(conflict.server_payload_hash ?? '') ? "
+        "conflict.server_payload_hash : null,\n",
+        "            payload_hash: /^[0-9a-fA-F]+$/.test(conflict.server_payload_hash ?? '') ? "
+        "conflict.server_payload_hash : null,\n",
+        (f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable",),
+        "N4 review 7 (D14): Keep builds on a refusal's short hex hash: the server refuses the base (422) on "
+        "every Retry",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",
