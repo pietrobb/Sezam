@@ -2654,6 +2654,22 @@ MUTANTS = (
         "review 3 of d14-tl: a reloaded page puts back from its kept copy what the server lost, an identity "
         "rotation of its account too, whose key only another device holds (the account locked out)",
     ),
+    # Review 3 of d14-tl (non-blocking): the page offers "Follow the
+    # server's team log" only for a lost change of another account.
+    Mutant(
+        "FW9", "open", "web/static/js/app.js",
+        "        if (!split.refusal.includes('once its author makes that change again')) return { refusal: split.refusal };\n",
+        "",
+        ("tests/test_r13_web_follow_server_only_for_lost_changes.py",),
+        "review 3 of d14-tl: any fork refusal names follow-server and Team trust offers it",
+    ),
+    Mutant(
+        "FW10", "open", "web/static/js/app.js",
+        "    if (!follow) throw new Error(t('team.follow_server_not_offered', { reason: refusal.message }));\n",
+        "    if (!follow) return [];\n",
+        ("tests/test_r13_web_follow_server_only_for_lost_changes.py",),
+        "review 3 of d14-tl: follow-server on a refusal of another kind returns as if it followed",
+    ),
     # Review 2 of d14-tl: the phone of a member of a third account waiting for
     # lost records their author never makes again: its way out (Settings,
     # "Nasledovať denník servera"), as the desktop's follow-server.
