@@ -164,6 +164,32 @@ def test_a_save_under_an_old_key_generation_is_sealed_again_and_lands(server, tm
     laptop.lock()
 
 
+def test_a_write_refused_while_its_folder_was_queued_goes_again_once_the_folder_went_out():
+    """R13 sa2 (tests/test_r13_web_item_in_queued_folder.py): an item in a
+    folder still queued here is refused by the team log's rule ('sealed with
+    another folder's team key': the server does not know the folder yet).
+    Once the folder has gone out, the same ciphertext is sent again; while it
+    is still queued, it is not. Mutant WB25."""
+    result = _run(PUSH, STUBS + """
+        state.outbox.SUB = { ...obj('SUB', 'Zm9sZGVy'), parent_ref: 'TEAM' };
+        const item = { ...obj('E1', 'aXRlbQ=='), parent_ref: 'SUB' };
+        refusal = { error: "sealed with another folder's team key" };
+        const first = await attempt(() => pushEncryptedVaultObject(item));
+        refusal = null;
+        const waiting = await attempt(() => pushEncryptedVaultObject(item));
+        const whileQueued = posts.length;
+        await pushEncryptedVaultObject(state.outbox.SUB);  // the folder goes out
+        const again = await attempt(() => pushEncryptedVaultObject(item));
+        return { first: first && first.pending, waiting: waiting && waiting.pending, whileQueued, again,
+                 posts, queued: Object.keys(state.outbox) };
+    """)
+    assert result["first"] == "refused_by_team_log" and result["waiting"] == "refused_by_team_log"
+    assert result["whileQueued"] == 1, "sent again while its folder is still queued"
+    assert result["again"] is None, result["again"]
+    assert result["posts"] == [["aXRlbQ=="], ["Zm9sZGVy"], ["aXRlbQ=="]]
+    assert result["queued"] == []
+
+
 def test_a_write_held_back_for_a_lost_team_log_is_sent_again_by_retry():
     """Review 1 of WP8 (B1): a write the server held back because it lost its
     team log (team_log_required) was not refused for its ciphertext; it is

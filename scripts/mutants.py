@@ -2164,6 +2164,15 @@ MUTANTS = (
         ("tests/test_r13_web_stale_key_epoch.py", "tests/test_r13_web_refused_write_named.py"),
         "R13 d13-tle1: every 409 of a write (a version conflict, a team-log refusal) ends the session as a "
         "stale key epoch",
+    ),
+    Mutant(
+        "WB25", "open", "web/static/js/app.js",
+        "        refused.head === (state.teamLog?.team?.headHash ?? null) &&\n"
+        "        !(refused.queuedParent && !state.outbox?.[refused.queuedParent]);\n",
+        "        refused.head === (state.teamLog?.team?.headHash ?? null);\n",
+        ("tests/test_r13_web_refused_write_named.py", "tests/test_r13_web_item_in_queued_folder.py"),
+        "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is never sent again "
+        "against the same log, even once the folder went out (Retry stuck for good)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

@@ -8448,15 +8448,23 @@ function noteWebRefusedWrite(obj, conflict, name) {
     // device puts the same log back (the same head) and the same ciphertext
     // lands, so Retry sends it again (review 1 of WP8, B1).
     if (name !== 'refused_by_server' && name !== 'waits_for_team_log') {
-        state.webRefusedSends[obj.id] = { payload: obj.payload, head: state.teamLog?.team?.headHash ?? null };
+        // R13 sa2 (deep run 48956113530): a write into a folder still queued
+        // here is judged by the server without that folder ('sealed with
+        // another folder's team key'); once the folder has gone out, the same
+        // ciphertext is judged again.
+        const queuedParent = obj.parent_ref && state.outbox?.[obj.parent_ref] ? obj.parent_ref : null;
+        state.webRefusedSends[obj.id] = {
+            payload: obj.payload, head: state.teamLog?.team?.headHash ?? null, queuedParent,
+        };
     }
 }
 
-/** R3: whether `obj` is the very ciphertext the server refused against the log this page holds now. */
+/** R3: whether `obj` is the very ciphertext the server refused against the log this page holds now (and the same tree: a folder it waited for still queued). */
 function webSendsRefusedAgain(obj) {
     const refused = state.webRefusedSends?.[obj.id];
     return Boolean(refused) && refused.payload === obj.payload &&
-        refused.head === (state.teamLog?.team?.headHash ?? null);
+        refused.head === (state.teamLog?.team?.headHash ?? null) &&
+        !(refused.queuedParent && !state.outbox?.[refused.queuedParent]);
 }
 
 // Review d150605 S4: also the content. An edit saved while a push of the same

@@ -1270,6 +1270,14 @@ Ostáva:
   zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je
   urobená). Zápis pod starou generáciou server odmietne a stránka ho zapečatí
   znova (R3).
+- Pamäť odmietnutého šifrového textu si pamätá aj priečinok, ktorý bol pri
+  odmietnutí ešte vo fronte tejto stránky (R13 sa2: položka v priečinku
+  vytvorenom offline pod tímovým priečinkom, „sealed with another folder's
+  team key“). Keď ten priečinok odíde, rovnaký šifrový text sa pošle znova
+  (`webSendsRefusedAgain`; test `tests/test_r13_web_item_in_queued_folder.py`,
+  mutant WB25). Iná zmena stromu na serveri (napr. priečinok, ktorý medzitým
+  poslalo iné zariadenie) pamäť nezruší; rozhodne pull s novou hlavou
+  denníka alebo nové prihlásenie.
 - Pomenované stavy a pamäť odmietnutého šifrového textu sú len v pamäti
   relácie. Po reloade plný pull a pečatenie v Retry rozhodnú znova; ten istý
   odmietnutý text môže ísť raz za reláciu.
