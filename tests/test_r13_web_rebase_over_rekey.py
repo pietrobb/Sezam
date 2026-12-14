@@ -20,6 +20,7 @@ the server stays a conflict, as before.
 from __future__ import annotations
 
 import copy
+import json
 
 import pytest
 
@@ -403,5 +404,127 @@ def test_the_rebase_takes_the_team_logs_key(server, tmp_path, archive):  # noqa:
     assert _entry_value(laptop, "Ops", "vpn", "password") == "web-edit"
     _client(alice, url).pull()
     assert alice.get_field_value(entry, "password") == "web-edit"
+    laptop.lock()
+    alice.lock()
+
+
+def test_a_queued_edit_rebases_after_a_reload(server, tmp_path):  # noqa: F811
+    """Review 3 B1: the usual offline case. The user edits offline and closes
+    the tab; a member is removed elsewhere (the folder is re-keyed); the user
+    opens the page again (the same browser profile) and signs in. The new
+    tab has no copies of this session: the change's base comes from the
+    checkpoint the last tab saved (the full pull's held copies). Without it
+    the re-key stayed a conflict at sign-in, at every refresh and at Retry."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        _queue_edit(tab, entry, "web-edit")
+        idb = tab.close()
+        desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        assert _server_entry_dek(db, entry) == new_dek
+        tab = WebTab(url, tmp_path / "tab2.log", idb=idb)
+        logged = tab.do("login", username="admin", password=PASSWORD)
+        assert logged["error"] is None and logged["view"]["dirty"] == [entry], logged
+        assert not logged["view"]["conflicts"], logged
+        refreshed = tab.do("refresh")
+        assert refreshed["error"] is None and not refreshed["view"]["conflicts"], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] is None, retried
+        assert not retried["view"]["dirty"] and not retried["view"]["conflicts"], retried
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, entry) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "vpn", "password") == "web-edit"
+    _client(alice, url).pull()
+    assert alice.get_field_value(entry, "password") == "web-edit"
+    laptop.lock()
+    alice.lock()
+
+
+def test_an_item_the_web_created_rebases_over_a_desktop_re_key(server, tmp_path):  # noqa: F811
+    """Review 3 B2: the page's create form writes the item's meta without
+    created_at/modified_at. The desktop's re-key used to read the meta into
+    its model and write it out again (both timestamps set to now): every item
+    the web created met a content change at the re-key, and a queued edit of
+    it stayed a conflict for good. The re-key seals the meta it opened again,
+    unchanged, and the page rebases the edit."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        made = tab.do("save_object", mode="entry", name="webitem", parent=folder,
+                      fields=[{"key": "password", "value": "w1"}])
+        assert made["error"] is None and not made["view"]["dirty"], made
+        [item] = [obj["id"] for obj in db._storage["vault_objects"]
+                  if obj["object_type"] == "entry" and obj["id"] != entry and obj.get("parent_ref") == folder]
+        assert not tab.do("refresh")["view"]["conflicts"]
+        web_copy = copy.deepcopy(_server_object(db, item))
+        meta, _data = _plaintexts(laptop, web_copy, old_dek)
+        assert "created_at" not in json.loads(meta) and "modified_at" not in json.loads(meta), meta
+        _queue_edit(tab, item, "w2-offline")
+        desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        rekeyed = _server_object(db, item)
+        assert rekeyed["version"] == web_copy["version"] + 1 and _server_entry_dek(db, item) == new_dek
+        # The re-key changed no byte of what the web wrote, the meta included.
+        assert _plaintexts(laptop, rekeyed, new_dek) == _plaintexts(laptop, web_copy, old_dek)
+        refreshed = tab.do("refresh")
+        assert refreshed["error"] is None and not refreshed["view"]["conflicts"], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] is None, retried
+        assert not retried["view"]["dirty"] and not retried["view"]["conflicts"], retried
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, item) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "webitem", "password") == "w2-offline"
+    _client(alice, url).pull()
+    assert alice.get_field_value(item, "password") == "w2-offline"
+    laptop.lock()
+    alice.lock()
+
+
+def _meta_with_unknown_key(laptop, url, entry, dek_id):
+    """vpn's meta with a key the desktop's model does not know, sealed here
+    with the folder's key and sent from the admin's desktop."""
+    from sezam.crypto.aead import BlobKind, encrypt
+    from sezam.models import ulid_to_bytes
+
+    desk = _client(laptop, url)
+    desk.pull()
+    laptop.update_entry(entry, fields=[{"key": "password", "value": "v2", "sensitive": True}])
+    version = laptop.db.fetchone("SELECT version FROM entries WHERE id = ?", (entry,))[0]
+    meta = json.dumps({"name": "vpn", "tags": [], "zzz": 1}).encode()
+    sealed = encrypt(plaintext=meta, dek=laptop.dek_mgr.unlock_dek(dek_id), dek_id=ulid_to_bytes(dek_id),
+                     object_id=ulid_to_bytes(entry), version=version, blob_kind=BlobKind.ENTRY_META)
+    laptop.db.execute("UPDATE entries SET encrypted_meta = ? WHERE id = ?", (sealed, entry))
+    assert desk.push()["conflicts"] == []
+    return meta
+
+
+@pytest.mark.parametrize("by", ["desktop", "web"])
+def test_a_re_key_keeps_every_key_of_the_items_meta(server, tmp_path, by):  # noqa: F811
+    """Review 3 B2 (optional half): the meta too is sealed again as it was
+    opened - a key no model knows stays, no timestamp is added."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        meta = _meta_with_unknown_key(laptop, url, entry, old_dek)
+        if by == "desktop":
+            desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        else:
+            assert tab.do("refresh")["error"] is None
+            revoked = tab.do("revoke", user_id=bob_id)
+            assert revoked["error"] is None, revoked
+            desk = _client(laptop, url)
+            desk.pull()
+            new_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
+            assert new_dek != old_dek
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, entry) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    assert json.loads(_plaintexts(laptop, _server_object(db, entry), new_dek)[0]) == json.loads(meta)
     laptop.lock()
     alice.lock()

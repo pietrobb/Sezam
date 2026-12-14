@@ -2485,6 +2485,33 @@ MUTANTS = (
         "N4 review 2 B3 (M19): the rebase's key ignores the team log (archives only): with no archive the page "
         "proves, the change is sealed under the key the log replaced",
     ),
+    # N4 review 3: B1 (the base after a reload), B2 (the desktop re-key's meta), B3 (the log's trust).
+    Mutant(
+        "WB58", "revert", "web/static/js/app.js",
+        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects || state.fullPullHeld\n",
+        "        verifiedObjects, state.outbox, state.syncConflicts, state.outboxSent, state.syncObjects\n",
+        (f"{REBASE}::test_a_queued_edit_rebases_after_a_reload",),
+        "N4 review 3 B1 (A2): after a reload the pull takes no base from the checkpoint the last tab saved: "
+        "an edit made offline before the tab closed stays a conflict over the re-key for good",
+    ),
+    Mutant(
+        "WB59", "revert", "src/sezam/vault/crud.py",
+        "                        plaintext=meta,\n",
+        "                        plaintext=EntryMeta.from_json(meta).to_json(),\n",
+        (f"{REBASE}::test_an_item_the_web_created_rebases_over_a_desktop_re_key",
+         f"{REBASE}::test_a_re_key_keeps_every_key_of_the_items_meta"),
+        "N4 review 3 B2 (A8): the desktop's re-key writes the item's meta out of its own model again "
+        "(timestamps added, unknown keys dropped): a queued web edit of an item the web created meets a content "
+        "change for good",
+    ),
+    Mutant(
+        "WB60", "open", "web/static/js/app.js",
+        "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
+        "    const team = state.teamLog?.team ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
+        (f"{REBASE_RULES}::test_a_team_log_the_page_does_not_trust_steers_no_key",),
+        "N4 review 3 B3 (A3): the rebase's and Keep's key follows a team log the core does not trust (a forged "
+        "or unconfirmed genesis, a refused log): it can name the replaced key or a 'wait' over the proven successor",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",

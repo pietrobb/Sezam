@@ -1544,6 +1544,39 @@ Ostáva:
   konfliktom s cestami von. Retry po svojom pulle odmietnutie denníkom pri
   odosielaní rebasovanej zmeny nehlási ako hlavná slučka (upozornenie
   namiesto súhrnu); zmena ostáva vo fronte a ďalší Retry ju spracuje.
+- **Recenzia 3 (len testy a mutanty, kód sa nemení):**
+  - **B1, reload:** najčastejší prípad N4 je úprava offline, zatvorená
+    karta, odobratie člena inde a nové otvorenie stránky s prihlásením. Nová
+    karta nemá kópie tejto relácie; základ zmeny berie pull z checkpointu,
+    ktorý uložila posledná karta (`state.syncObjects || state.fullPullHeld`
+    v `pullAndBuildTreeLocked`). Test s reálnym serverom
+    `test_a_queued_edit_rebases_after_a_reload` (karta zatvorená, IndexedDB
+    odovzdaná novej karte): pri prihlásení ani pri refreshi nie je konflikt,
+    Retry pošle úpravu pod novým kľúčom, desktop aj Alice čítajú `web-edit`,
+    Bob nič. Mutant WB58 (len `state.syncObjects`, A2 recenzie).
+  - **B2, meta z webu:** formulár webu zapisuje metadáta položky bez
+    `created_at`/`modified_at`. Keby re-key desktopu metadáta znova prečítal
+    do modelu `EntryMeta`, pridal by obe časové pečiatky (teraz) a zahodil
+    neznáme kľúče, a úprava každej položky vytvorenej na webe by ostala
+    konfliktom. Testy `test_an_item_the_web_created_rebases_over_a_desktop_re_key`
+    (položka vytvorená webom, úprava offline, odobratie Boba: re-key nezmení
+    ani bajt metadát, úprava ide von pod novým kľúčom) a
+    `test_a_re_key_keeps_every_key_of_the_items_meta[desktop|web]` (neznámy
+    kľúč metadát re-key prežije na desktope aj na webe). Mutant WB59 (A8).
+  - **B3, dôvera v denník:** voľba kľúča (`webSealingKeyNow`) berie tímový
+    denník len vtedy, keď mu jadro verí (`team_log_trusted`: potvrdený
+    genesis, žiadne odmietnutie). Denník, ktorému neverí (podvrhnutý alebo
+    nepotvrdený genesis, odmietnutý denník), by inak mohol menovať nahradený
+    kľúč odobratého člena alebo „čakaj“ nad nástupcom, ktorý dokazuje
+    podpísaný archív. Test `test_a_team_log_the_page_does_not_trust_steers_no_key`
+    (nedôveryhodný denník menuje kľúč, ktorý tu nie je, archív dokazuje
+    OLD → NEW: rebase pod NEW). Mutant WB60 (A3).
+  - Ostáva (nezmenené, poznámka recenzie): rebase a „Keep my changes“
+    prepečatia zmenu z fronty cez zlúčený pohľad `decryptEntryPayload`, nie
+    oba obaly bez zmeny ako `resealUnderFolderSuccessor`. Dnes je každá zmena
+    vo fronte úprava z webu (len `fields`), takže sa nič nestratí; zmena
+    z fronty s ďalšími kľúčmi dát (napr. `notes` telefónu) by ich pri rebase
+    stratila.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

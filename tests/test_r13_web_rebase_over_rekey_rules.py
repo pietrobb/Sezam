@@ -139,6 +139,14 @@ const page = code => vm.runInContext(code, context);
   out.team_rekeyed = await rebase(item(3, NEW, 'v1'));
   page('state').teamLog = { team: teamOf([OLD, LATER]) };
   out.team_waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
+  // Review 3 B3: a log the core does not trust (an unconfirmed or forged
+  // genesis, a log the page refused) steers nothing. Here it names LATER
+  // (not held) over the successor a signed archive proves (OLD -> NEW, NEW
+  // held): the change is rebased under NEW, as with no log at all.
+  trusted = false;
+  successors = { [OLD]: NEW };
+  page('state').teamLog = { team: teamOf([OLD, LATER]) };
+  out.untrusted_team = await rebase(item(3, NEW, 'v1'));
   page('state').teamLog = null;
   delete context.SezamTeamLog;
   trusted = false;
@@ -411,4 +419,17 @@ def test_the_rebase_seals_under_the_key_the_team_log_names():
     team = out["team_rekeyed"]
     assert team["count"] == 1 and not team["conflict"], team
     [sealed] = team["sealed"]
+    assert sealed["key"] == "01JD00000000000000000000NW" and sealed["version"] == 4, sealed
+
+
+def test_a_team_log_the_page_does_not_trust_steers_no_key():
+    """Review 3 B3: the key choice takes the team log only when the core
+    trusts it (team_log_trusted: a confirmed genesis, no refusal). A log it
+    does not trust names a key the page does not hold (or the replaced key
+    the removed member holds) over the successor a signed archive proves;
+    the change is rebased under that successor all the same."""
+    out = _outcome()
+    untrusted = out["untrusted_team"]
+    assert untrusted["count"] == 1 and not untrusted["conflict"], untrusted
+    [sealed] = untrusted["sealed"]
     assert sealed["key"] == "01JD00000000000000000000NW" and sealed["version"] == 4, sealed
