@@ -1554,7 +1554,7 @@ MUTANTS = (
         "RL9", "revert", "src/sezam/vault/reseal_plan.py",
         "        return current_held and mine and unsent\n",
         "        return False\n",
-        ("tests/test_reseal_ownership_rules.py",),
+        ("tests/test_reseal_ownership_rules.py", "tests/test_reseed_sends_every_named_key.py"),
         "An unsent delete goes out sealed with the key a removed member holds (r12-tl)",
     ),
     Mutant(

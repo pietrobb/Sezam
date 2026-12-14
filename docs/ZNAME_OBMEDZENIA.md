@@ -1063,6 +1063,21 @@ Teraz (`src/sezam/vault/key_resend.py`):
 Testy `tests/test_reseed_sends_every_named_key.py`,
 `tests/test_restore_resends_lost_keys.py`, mutanty RD1 až RD4.
 
+Spolu so zapečatením znova (plán WP3, vyššie): reseed znova zaradí všetko
+do fronty, takže náhrobok na nahradenom kľúči je v tej chvíli neodoslané
+zmazanie tohto zariadenia a push ho pred odoslaním zapečatí aktuálnym kľúčom
+priečinka, ak ho zariadenie drží (plán, časť 5: tak sa ruší výnimka R18-H3,
+na ktorej d11-saq2 závisel). Kópia na nahradenom kľúči iného účtu tak na
+reseedovaný server odíde len vtedy, keď zariadenie aktuálny kľúč priečinka
+nedrží (záložné pravidlo R18-H3); vtedy kôš otvára práve kľúč, ktorý pošle
+`key_resend`. Pôvodný predpoklad testu (neodoslané zmazanie ostane na kľúči
+člena až po reseed) od WP3 neplatí; test teraz používa odoslané zmazanie,
+ktoré re-key po odovzdaní minul, a beží v dvoch variantoch: zapečatenie pri
+reseede (kôš na aktuálnom kľúči, kľúč člena aj tak odíde) a záložné pravidlo
+(náhrobok odíde nezmenený na kľúči člena; bez `key_resend` ho nové
+zariadenie neprečíta, x1). Pinované programy d11-saq2 a sar2 už bez
+`send_keys_of_queued_writes` prejdú (pokrýva ich WP3).
+
 Ostáva:
 - Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
   len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).
