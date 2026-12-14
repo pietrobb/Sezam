@@ -759,6 +759,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **{key: Field(UNREAD, "the brake reads only the stored policy's epoch") for key in (
             "AIPolicy.signature", "AIPolicy.user_id")},
         **_not_called("/api/ai-anchor", "AIAnchor.epoch"),
+        "AIAnchor.mac": Field(UNREAD, "the name is the phone's own sealed key copy's mac (key_store.dart); "
+                              "the phone never calls /api/ai-anchor"),
         # ── Org recovery ──
         **{key: Field(
             HINT, "only refuses a password change of the account that set org recovery up (publishTeamAnchor); "

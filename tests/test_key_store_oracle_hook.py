@@ -30,6 +30,7 @@ class _Machine:
     def __init__(self, vault):
         self.devices = {"A": _Device(vault)}
         self.members = {}
+        self.phone = None
 
     def _trace(self):
         return "<trace>"
