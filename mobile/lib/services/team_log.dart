@@ -490,14 +490,17 @@ class TeamLog {
   /// U7d (tests/vectors/team_log_fork_follow.json): where a server log forks
   /// from [local] and whether it is followed: {stand}, {refusal} or
   /// {fork, missing, relink}.
+  /// [givenUp] (review 2 of d14-tl): as [forkRefusal]'s, what the user gave
+  /// up with "Nasledovať denník servera" (Settings).
   static Map forkSplit(
     List<Map<String, dynamic>> local,
     List<Map<String, dynamic>> served,
     List<Map<String, Object?>> pins,
     String? userId,
     List<String>? heldKeys,
-    Set<String> withdrawn,
-  ) =>
+    Set<String> withdrawn, {
+    Set<String> givenUp = const {},
+  }) =>
       syncCore('team_log_fork_split', {
             'local': local,
             'served': served,
@@ -505,6 +508,7 @@ class TeamLog {
             'user_id': userId,
             'held_keys': heldKeys,
             'withdrawn': withdrawn.toList()..sort(),
+            'given_up': givenUp.toList()..sort(),
           })
           as Map;
 

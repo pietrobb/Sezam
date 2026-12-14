@@ -8,8 +8,10 @@
 // in a setting and replayed (signatures checked) when the vault unlocks.
 
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'sync_core.dart';
@@ -17,6 +19,67 @@ import 'write_authority.dart';
 import 'team_log.dart';
 
 const teamLogRecordsSetting = 'team_log_records';
+
+/// Review 2 of d14-tl: a fork refused for a lost change of another account
+/// says this; its author may never make it again (it handed the admin role
+/// away for good, or its user discarded it).
+const forkAuthorRemakes = 'once its author makes that change again';
+
+/// Review 2 of d14-tl (desktop: team_log_fork.follow_server): the admins at
+/// the head of the served records ([admins]: user id, fingerprint) and the
+/// hashes of the lost records of other accounts whose change is not on the
+/// server's side ([giveUp]): what "Nasledovať denník servera" gives up.
+class TeamLogFollowServer {
+  TeamLogFollowServer(this.admins, this.giveUp);
+  final List<(String, String)> admins;
+  final List<String> giveUp;
+}
+
+/// The plan of [TeamLogFollowServer] for [local] and [served] (records that
+/// do not replay throw, as on any pull). This account's own lost changes are
+/// never given up (the core makes them again).
+TeamLogFollowServer teamLogFollowServerPlan(
+  TeamLog log,
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+  String? ownUserId,
+) {
+  final team = log.replay(served);
+  final admins = [
+    for (final e in team.members.entries)
+      if (TeamLog.isAdmin(team, e.key))
+        (
+          e.key,
+          sha256.convert([
+            ...TeamLog.fromHex(e.value.signingPk),
+            ...TeamLog.fromHex(e.value.encryptionPk),
+          ]).toString(),
+        ),
+  ]..sort((a, b) => a.$2.compareTo(b.$2));
+  final mine = [for (final r in local) TeamLog.recordHash(r)];
+  final theirs = [for (final r in served) TeamLog.recordHash(r)];
+  var fork = min(mine.length, theirs.length);
+  for (var i = 0; i < fork; i++) {
+    if (mine[i] != theirs[i]) {
+      fork = i;
+      break;
+    }
+  }
+  final made = {
+    for (final (i, r) in served.indexed.skip(fork))
+      TeamLog.changeKey(TeamLog.parseBody(r['body'], i)),
+  };
+  final giveUp = <String>[];
+  for (final (i, r) in local.indexed.skip(fork)) {
+    final body = TeamLog.parseBody(r['body'], i);
+    if (body['author'] != ownUserId &&
+        !made.contains(TeamLog.changeKey(body))) {
+      giveUp.add(mine[i]);
+    }
+  }
+  return TeamLogFollowServer(admins, giveUp);
+}
+
 const teamLogPages = 1000;
 const forgetPinMinChars = 16;
 
@@ -549,6 +612,7 @@ Future<LocalTeamLog?> syncTeamLog({
   TeamLogRemake? remake,
   Set<String> withdrawn = const {},
   Future<void> Function(List<String> hashes)? withdraw,
+  Set<String> givenUp = const {},
 }) async {
   void refuse(Object? answer) {
     final refused = (answer as Map)['refused'] as Map?;
@@ -649,6 +713,7 @@ Future<LocalTeamLog?> syncTeamLog({
         remake,
         withdrawn,
         withdraw,
+        givenUp,
       );
     } on _ForkRefused catch (refused) {
       throw TeamLogMismatch(
@@ -680,6 +745,7 @@ Future<LocalTeamLog?> _followFork(
   TeamLogRemake? remake,
   Set<String> withdrawn,
   Future<void> Function(List<String> hashes)? withdraw,
+  Set<String> givenUp,
 ) async {
   final headSeq = head['seq'];
   if (headSeq is! int || headSeq < 0) return null;
@@ -709,8 +775,27 @@ Future<LocalTeamLog?> _followFork(
     ownUserId,
     ownKeys,
     withdrawn,
+    givenUp: givenUp,
   );
-  if (split['refusal'] != null) throw _ForkRefused(split['refusal'] as String);
+  final refusal = split['refusal'] as String?;
+  if (refusal != null && refusal.contains(forkAuthorRemakes)) {
+    // Review 2 of d14-tl: the author may never make it again; the user's way
+    // out, as the desktop's 'sezam team-log follow-server'.
+    final plan = teamLogFollowServerPlan(log, local.records, served, ownUserId);
+    final admins = [
+      for (final (id, fingerprint) in plan.admins) '$id ($fingerprint)',
+    ].join(', ');
+    throw _ForkRefused(
+      '$refusal; if its author gave that change up (handed the admin role '
+      'away for good, or discarded it): ask the author whether they gave '
+      "that change up; compare the fingerprint of the admin at the server's "
+      "head, ${admins.isEmpty ? 'none' : admins}, with the one that admin's "
+      "own device shows (its key fingerprint, not the author's once the role "
+      "stayed with another member); then 'Nasledovať denník servera' in "
+      'Settings',
+    );
+  }
+  if (refusal != null) throw _ForkRefused(refusal);
   if (split['stand'] == true) return null;
   final fork = split['fork'] as int;
   final TeamState team;

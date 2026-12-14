@@ -11,9 +11,11 @@ import '../services/sync_service.dart';
 import '../services/crypto_service.dart';
 import '../services/timeout_client.dart';
 import '../services/document_service.dart';
+import '../services/team_log_client.dart';
 import '../services/unsent_changes.dart';
 import '../widgets/unsent_changes_dialog.dart';
 import '../widgets/team_anchor_publish_dialog.dart';
+import '../widgets/team_follow_server_dialog.dart';
 import '../widgets/team_forget_pin_dialog.dart';
 import '../widgets/team_trust_dialog.dart';
 import 'server_connect_screen.dart';
@@ -43,6 +45,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // INV-7: the forget tile shows only where this phone, judging the server's
   // log now, refuses it as lost for good (teamLogMismatchForget).
   bool _teamLogLost = false;
+  // Review 2 of d14-tl: the server's log refused for a lost change of another
+  // account its author may never make again; the user's way out.
+  TeamLogFollowServer? _followServer;
   // R17-N9: this account's team changes the log or the server no longer took.
   List<Map<String, dynamic>> _teamChangesSetAside = const [];
 
@@ -85,12 +90,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() => _teamChangesSetAside = setAside);
     if (serverUrl == null) return;
     var lost = false;
+    TeamLogFollowServer? follow;
     try {
-      lost = (await _sync.teamLogRefusal())?.offersForget ?? false;
+      final refusal = await _sync.teamLogRefusal();
+      lost = refusal?.offersForget ?? false;
+      if (refusal != null && refusal.detail.contains(forkAuthorRemakes)) {
+        follow = await _sync.teamLogFollowServer();
+      }
     } catch (_) {
       // Offline or the server refused: nothing judged, nothing offered.
     }
-    if (mounted) setState(() => _teamLogLost = lost);
+    if (mounted) {
+      setState(() {
+        _teamLogLost = lost;
+        _followServer = follow;
+      });
+    }
   }
 
   /// INV-7: the team log this phone refuses now, shown with its way out.
@@ -290,6 +305,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ).showSnackBar(SnackBar(content: Text(e.toString())));
       }
     }
+  }
+
+  Future<void> _followServerTeamLog() async {
+    final plan = _followServer;
+    if (plan == null) return;
+    final followed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => TeamFollowServerDialog(plan: plan),
+    );
+    if (followed == true) await _loadSettings();
   }
 
   Future<void> _forgetTeamPin() async {
@@ -836,6 +862,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ?_noTeamLogTile(),
         ?_unopenedFolderWorkTile(),
         ?_teamChangesSetAsideTile(),
+        if (_followServer != null)
+          _settingsTile(
+            icon: Icons.call_split,
+            title: 'Nasledovať denník servera',
+            subtitle:
+                'Denníku servera chýba zmena iného účtu, ktorú tento telefón '
+                'videl. Ak ju autor vzdal: porovnať odtlačok admina na hlave '
+                'servera a nasledovať denník servera bez nej.',
+            onTap: _followServerTeamLog,
+          ),
         if (_teamLogLost)
           _settingsTile(
             icon: Icons.link_off_rounded,

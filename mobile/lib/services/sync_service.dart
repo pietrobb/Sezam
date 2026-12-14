@@ -3055,6 +3055,8 @@ class SyncService {
         withdrawn: await _teamLogWithdrawn(),
         // Capability finding 505: what a fork it follows left behind.
         withdraw: judgeOnly ? (_) async {} : _withdrawTeamRecords,
+        // Review 2 of d14-tl: what the user gave up ([followServerTeamLog]).
+        givenUp: await _teamLogGivenUp(),
       );
     } on TeamLogMismatch catch (e) {
       throw SyncIntegrityException('$e', teamLog: e);
@@ -3134,6 +3136,7 @@ class SyncService {
 
   static const teamLogSetAsideSetting = 'team_log_set_aside';
   static const teamLogWithdrawnSetting = 'team_log_withdrawn';
+  static const teamLogGivenUpSetting = 'team_log_given_up';
 
   @visibleForTesting
   TeamLogRemake? teamLogRemakeForTest() => _teamLogRemake();
@@ -3153,6 +3156,15 @@ class SyncService {
   /// of this account's records a fork it followed went on without.
   Future<Set<String>> _teamLogWithdrawn() async {
     final stored = await _db.getSetting(teamLogWithdrawnSetting);
+    return stored == null
+        ? {}
+        : {...(jsonDecode(stored) as List).cast<String>()};
+  }
+
+  /// Review 2 of d14-tl: hashes of other accounts' lost records the user gave
+  /// up ([followServerTeamLog]); the core follows a fork without them.
+  Future<Set<String>> _teamLogGivenUp() async {
+    final stored = await _db.getSetting(teamLogGivenUpSetting);
     return stored == null
         ? {}
         : {...(jsonDecode(stored) as List).cast<String>()};
@@ -3209,6 +3221,108 @@ class SyncService {
     }
     return null;
   }
+
+  /// Review 2 of d14-tl (desktop: 'sezam team-log follow-server'): while the
+  /// server's log is refused for a lost change of another account its author
+  /// may never make again, the admins at its head and what following it gives
+  /// up; null otherwise. Opening Settings only asks; it writes nothing.
+  Future<TeamLogFollowServer?> teamLogFollowServer() =>
+      _exclusive(() => _signedIn(_teamLogFollowServerOnce));
+
+  Future<TeamLogFollowServer?> _teamLogFollowServerOnce([
+    TeamLogMismatch? judged,
+  ]) async {
+    final refusal = judged ?? await _teamLogRefusalOnce(judgeOnly: true);
+    final local = _vault.teamLog;
+    if (refusal == null ||
+        !refusal.detail.contains(forkAuthorRemakes) ||
+        local == null) {
+      return null;
+    }
+    final first = await _http.get(
+      Uri.parse('$_serverUrl/api/team-log?since=-1'),
+      headers: _authHeaders(),
+    );
+    _checkResponse(first, 'team log');
+    final body = jsonDecode(first.body) as Map<String, dynamic>;
+    final headSeq = (body['head'] as Map?)?['seq'];
+    if (headSeq is! int) return null;
+    final served = [
+      for (final r in body['records'] as List? ?? const [])
+        Map<String, dynamic>.from(r as Map),
+    ];
+    for (
+      var page = 1;
+      page < teamLogPages && served.length <= headSeq;
+      page++
+    ) {
+      final response = await _http.get(
+        Uri.parse('$_serverUrl/api/team-log?since=${served.length - 1}'),
+        headers: _authHeaders(),
+      );
+      _checkResponse(response, 'team log');
+      final got = [
+        for (final r
+            in (jsonDecode(response.body) as Map)['records'] as List? ??
+                const [])
+          Map<String, dynamic>.from(r as Map),
+      ];
+      if (got.isEmpty) break;
+      served.addAll(got);
+    }
+    return teamLogFollowServerPlan(
+      TeamLog(_vault.verifyEd25519),
+      local.records,
+      served.take(headSeq + 1).toList(),
+      _vault.userId,
+    );
+  }
+
+  /// Settings' "Nasledovať denník servera": only while the server's log is
+  /// refused for a lost change of another account, and only with
+  /// [fingerprint] of an admin at its head as that admin's own device shows
+  /// it, the lost records of other accounts not on the server's side are
+  /// given up; the next sync follows without them. Own lost changes are made
+  /// again, every other refusal stands. R16-H1: the phone cannot tell a
+  /// hand-over the server kept from one made; the fingerprint guards only
+  /// against a substituted key, asking the author out of band is the user's.
+  /// Returns the hashes given up.
+  Future<List<String>> followServerTeamLog(String fingerprint) => _exclusive(
+    () => _signedIn(() async {
+      final refusal = await _teamLogRefusalOnce(judgeOnly: true);
+      if (refusal == null) return const <String>[];
+      final plan = await _teamLogFollowServerOnce(refusal);
+      if (plan == null) {
+        throw StateError(
+          "The server's team log is not refused for a change of another "
+          'account that could be given up; nothing was given up: $refusal',
+        );
+      }
+      final given = fingerprint.toLowerCase().replaceAll(
+        RegExp('[^0-9a-f]'),
+        '',
+      );
+      if (!plan.admins.any((admin) => admin.$2 == given)) {
+        throw StateError(
+          "The fingerprint is not the one of an admin at the server's "
+          "head (${plan.admins.map((a) => '${a.$1} (${a.$2})').join(', ')}); "
+          "compare it with the one that admin's device shows. Nothing was "
+          'given up.',
+        );
+      }
+      await _db.setSetting(
+        teamLogGivenUpSetting,
+        jsonEncode(
+          ({...await _teamLogGivenUp(), ...plan.giveUp}.toList()..sort()),
+        ),
+      );
+      debugPrint(
+        'Gave up ${plan.giveUp.length} lost team change(s) of other '
+        "accounts; following the server's team log",
+      );
+      return plan.giveUp;
+    }),
+  );
 
   /// Fetch the team log before an unlock when the cached copy is missing or
   /// does not verify ([verifiedTeamLogCopy]), under every pin this phone

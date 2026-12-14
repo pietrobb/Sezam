@@ -2620,6 +2620,45 @@ MUTANTS = (
         ("tests/test_r13_web_follow_server_after_restore.py",),
         "review 2 of d14-tl: the page's refusal names no way out and Team trust offers none",
     ),
+    # Review 2 of d14-tl: the phone of a member of a third account waiting for
+    # lost records their author never makes again: its way out (Settings,
+    # "Nasledovať denník servera"), as the desktop's follow-server.
+    Mutant(
+        "FP1", "revert", "mobile/lib/services/team_log_client.dart",
+        "    givenUp: givenUp,\n",
+        "",
+        ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_follows_once_its_user_gives_the_lost_records_up",),
+        "review 2 of d14-tl: what the phone's user gave up is not passed to the core: the phone still "
+        "waits for good (x1)",
+    ),
+    Mutant(
+        "FP2", "open", "mobile/lib/services/sync_service.dart",
+        "      if (!plan.admins.any((admin) => admin.$2 == given)) {\n",
+        "      if (false) {\n",
+        ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_follows_once_its_user_gives_the_lost_records_up",),
+        "the phone gives the lost records up without the head admin's fingerprint (the author's will do)",
+    ),
+    Mutant(
+        "FP3", "revert", "mobile/lib/services/sync_service.dart",
+        "        givenUp: await _teamLogGivenUp(),\n",
+        "",
+        ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_follows_once_its_user_gives_the_lost_records_up",),
+        "review 2 of d14-tl: the phone's pull never reads what its user gave up",
+    ),
+    Mutant(
+        "FP4", "revert", "mobile/lib/services/team_log.dart",
+        "            'given_up': givenUp.toList()..sort(),\n",
+        "",
+        ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_follows_once_its_user_gives_the_lost_records_up",),
+        "review 2 of d14-tl: the phone's forkSplit drops what the user gave up (the core never sees it)",
+    ),
+    Mutant(
+        "FP5", "revert", "mobile/lib/services/team_log_client.dart",
+        "  if (refusal != null && refusal.contains(forkAuthorRemakes)) {\n",
+        "  if (false) {\n",
+        ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_names_the_way_out",),
+        "review 2 of d14-tl: the phone's refusal names no way out (only the author's remake, which never comes)",
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the

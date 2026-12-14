@@ -218,7 +218,9 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   ktorej fork odmietla, drží v šifrovanom tímovom zázname (`fork_held`, vedľa `withdrawn`), kým ju
   nenasleduje; cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
   servera (z prehratia podpísaných záznamov), odtlačok napísaný používateľom, vzdané hashe v
-  `given_up` (`tests/test_r13_web_follow_server_after_restore.py`).
+  `given_up` (`tests/test_r13_web_follow_server_after_restore.py`). Telefón (kópiu drží v
+  nastaveniach aj po odmietnutí): Nastavenia → „Nasledovať denník servera“, vzdané hashe v
+  nastavení `team_log_given_up` (`tests/test_r13_phone_follow_server_after_restore.py`).
 - **Server R9-F (review `1141a20`):**
   - *Rezervované ID:* `folder.key` ohlási priečinok a kľúč skôr, než prídu ich objekty. Nový objekt
     s takým ID vytvorí len admin alebo autor záznamu, a len ako typ, ktorý denník uvádza (priečinok =
