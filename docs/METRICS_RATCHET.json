@@ -15,6 +15,10 @@
       {
         "where": "web/static/js/app.js openWebCopyOrNull (N4, sadk2 reviews: the rebase of a queued change over a re-key)",
         "reason": "a trial decrypt: a copy sealed under a key the page does not hold or may not use is an expected outcome (null); the caller then keeps the conflict (webCopiesHoldTheSameContent) or the change as queued (rebasedOnWebServerCopy), never guesses"
+      },
+      {
+        "where": "web/static/js/app.js webRebaseWriteKey (N4 review 7 B1: the key a rebased or kept change takes)",
+        "reason": "resolveWriteDekId throws when the page cannot tell the key a write into the folder takes now (the folder's current key not held yet, a folder it does not show, a key dated in the future, a refused log); for the rebase that is an expected outcome (null): the caller keeps the conflict ('Use the server's version' stays its way out) and never guesses a key; the automatic rebase runs inside the pull, which must not fail on it"
       }
     ]
   },

@@ -8985,14 +8985,62 @@ function webSealingKeyNow(dekId, pass) {
 }
 
 /**
+ * N4 review 7 B1: the key a write of `local` into its folder takes now - the
+ * one an edit made now would take (resolveWriteDekId, the phone's
+ * _writeDekId): in a team folder the log's current key, in the personal tree
+ * its key, else the key of the copy this page holds of it (the server's, which
+ * a move sealed under the new tree's key), each followed to the successor the
+ * core names (webSealingKeyNow). Not the change's own key: a folder moved into
+ * another tree seals its items again under that tree's key, which is no
+ * successor of the old one. Null when the page cannot tell now (the folder's
+ * current key not here yet, a folder it does not see): the conflict stays.
+ */
+function webRebaseWriteKey(local, payloadData, pass) {
+    const copy = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
+    const held = copy && !copy.is_deleted && copy.payload ? copy : null;
+    const from = held ? sealingDekId(held) : payloadDekId(local);
+    if (!from) return null;
+    try {
+        return resolveWriteDekId(local.parent_ref || null, {
+            dekId: webSealingKeyNow(from, pass),
+            parent_ref: held ? held.parent_ref || null : local.parent_ref || null,
+            tier: payloadData?.tier,
+        }) || null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * N4 review 7 B1: whether the core's write rule (the one Retry's push runs,
+ * assertTeamLogAllowsWrite: authority_write_refusal) takes `next`. A conflict
+ * is dropped only for a write it takes: one it refuses was queued with no
+ * conflict, Retry refused it on every try and "Use the server's version" had
+ * nothing to drop (INV-7). Any other error is thrown, as at push.
+ */
+function webWriteRuleTakes(next) {
+    try {
+        assertTeamLogAllowsWrite(next);
+        return true;
+    } catch (err) {
+        if (err?.teamLogRefused) return false;
+        throw err;
+    }
+}
+
+/**
  * The queued change `local` sealed again on top of the server's copy
  * `server`: one version above it (and above every version this browser sent
  * of it, as the desktop's _rebase_local), built on its (version, hash), under
- * the key the core names for it now (the folder's current key after a
- * re-key). Null when this page cannot open the change or does not hold that
- * key yet. The server's version check still decides when it is sent.
+ * the key a write into its folder takes now (webRebaseWriteKey: the folder's
+ * current key after a re-key, the new tree's key after a move). With
+ * `sameKey` (the automatic rebase) only where the server's copy goes out
+ * under that same key: a copy under another tree's key is no re-key. Null
+ * when this page cannot open the change, does not hold that key yet, or the
+ * core's write rule refuses the result. The server's version check still
+ * decides when it is sent.
  */
-async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null) {
+async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null, sameKey = false) {
     // N4 review 6 B1: a base the server cannot hold (a refusal's unsigned
     // version lied) is none, and so is a base by version only (no hash: the
     // server refuses it with 426 on every Retry): the conflict stays.
@@ -9004,8 +9052,15 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = nu
     const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
     if (!payloadData) return null;
     context.pass ??= resealContext(_sodium);
-    const to = webSealingKeyNow(dekId, context.pass);
-    if (!state.deks[to]) return null;  // the folder's new key is not here yet
+    // The core's successor of the change's own key: one not here yet is a wait.
+    const own = webSealingKeyNow(dekId, context.pass);
+    if (!state.deks[own]) return null;  // the folder's new key is not here yet
+    // N4 review 7 B1: sealed under the key a write into its folder takes now,
+    // not under `own` (a move's re-seal left the change under the old tree's
+    // key, which the core's rule then refused on every Retry).
+    const to = webRebaseWriteKey(local, payloadData, context.pass);
+    if (!to || !state.deks[to]) return null;
+    if (sameKey && webSealingKeyNow(sealingDekId(server), context.pass) !== to) return null;
     // Above every version this page sent, holds or has seen of it (N4 review
     // 1 B1): it never signs a second copy of a version it knows.
     const held = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
@@ -9018,7 +9073,8 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = nu
     // server's version" is its way out).
     if (version > WEB_MAX_OBJECT_VERSION) return null;
     const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });
-    return { ...local, ...sealed, base_version: baseVersion, base_payload_hash: server.payload_hash };
+    const next = { ...local, ...sealed, base_version: baseVersion, base_payload_hash: server.payload_hash };
+    return webWriteRuleTakes(next) ? next : null;
 }
 
 /**
@@ -9067,7 +9123,7 @@ async function rebaseWebConflictsOverUnchangedContent(_sodium) {
         notToSeal ??= writesNotToSeal(state.syncObjects, state.userId);
         if (notToSeal.has(id)) continue;
         if (!webCopiesHoldTheSameContent(base, server, _sodium)) continue;
-        const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);
+        const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen, true);
         if (!next) continue;
         state.outbox[id] = next;
         delete state.syncConflicts[id];

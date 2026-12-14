@@ -1379,7 +1379,14 @@ Teraz:
   servera (`rebaseWebConflictsOverUnchangedContent`): o verziu vyššie (aj nad
   každou verziou, ktorú stránka z objektu poslala, ako desktopový
   `_rebase_local`), so základom (verzia, hash) servera, pod kľúčom, ktorý
-  určí jadro (`reseal_targets`: aktuálny kľúč priečinka po re-key, WB37).
+  by teraz dostal zápis do jej priečinka (revízia 7, B1: `webRebaseWriteKey`
+  cez `resolveWriteDekId`, ako telefónov `_writeDekId`: v tímovom priečinku
+  aktuálny kľúč denníka, v osobnom strome jeho kľúč, inak kľúč kópie, ktorú
+  stránka drží, dovedený k nástupcovi, ktorého určí jadro `reseal_targets`;
+  po re-key je to nový kľúč priečinka, po presune do iného stromu kľúč
+  toho stromu). Automatický rebase len vtedy, keď kľúč kópie servera vedie
+  k tomu istému kľúču (WB79), a konflikt nahradí len zápis, ktorý prijme
+  pravidlo zápisu jadra (`authority_write_refusal`, WB80).
   Úprava ostáva vo fronte a Retry ju pošle s kontrolou verzie servera; Retry,
   ktorý konflikt stretol sám, ju po svojom pulle pošle hneď (WB40).
 - Konflikt ostáva presne ako doteraz pri: inom obsahu (skutočná úprava, aj
@@ -1394,8 +1401,10 @@ Teraz:
   (`sync.keep_mine_confirm`) sa zmena zapečatí nad verziu servera, ktorú
   konflikt menuje (`keepWebConflictedChanges`; aj pri inom obsahu, to je
   výslovná voľba používateľa a zmena servera sa nahradí), pod kľúčom, ktorý
-  určí jadro, a Retry ju pošle s kontrolou verzie servera: novšia verzia
-  medzitým je znova konflikt. Odmietnutie denníkom (bez verzie servera) nie
+  by teraz dostal zápis do jej priečinka (revízia 7), a Retry ju pošle
+  s kontrolou verzie servera: novšia verzia medzitým je znova konflikt.
+  Zápis, ktorý pravidlo zápisu jadra odmietne, konflikt nenahradí (ostáva
+  „Use the server's version“). Odmietnutie denníkom (bez verzie servera) nie
   je verzia, na ktorej sa stavia (WB43). Mutanty WB41 až WB43.
 
 Testy `tests/test_r13_web_rebase_over_rekey.py` (reálny server: odobratie
@@ -1719,6 +1728,78 @@ Ostáva:
   - Retry stále skončí na zápise, ktorý server odmietne inou chybou 4xx než
     konfliktom (existujúce správanie pred touto sériou; Keep ho už
     nevytvorí).
+
+### Revízia 7 (recenzia 7 balíka web-rebase)
+
+- **B1, rebase a „Keep my changes“ pod kľúčom zmeny, nie priečinka
+  (produktová chyba z feada07 a e626ad8, regresia INV-7):** obe pečatili
+  zmenu pod cieľ jadra (`reseal_targets`) jej *vlastného* kľúča. To je
+  aktuálny kľúč priečinka len pri re-key s dokázaným nástupcom. Presun
+  priečinka do iného kľúčového stromu (desktop `move_node` →
+  `moved_subtree_keys`/`reseal_moved_subtree`; podpriečinok tímového
+  priečinka nemá vlastný kľúč) zapečatí každú položku znova o verziu vyššie,
+  s tým istým obsahom a rodičom, pod kľúčom cieľového stromu, ktorý nie je
+  nástupcom starého; podpisuje ju prijatý zapisovateľ. Všetky stráže N4
+  prešli a stránka úpravu z fronty rebasovala pod kľúč starého stromu
+  (`as_is`). Pravidlo zápisu jadra ju potom pri každom Retry, obnovení
+  aj reloade odmietlo („sealed with another folder's team key“); konflikt
+  už nebol, takže „Use the server's version“ nemalo čo zahodiť a Keep sa
+  neponúkal: zmena ostala vo fronte navždy (ostal len export). Na a32f7f5
+  z toho istého ostal konflikt, ktorého „Use the server's version“ frontu
+  vyprázdni. „Keep my changes“ nad skutočnou úpravou plus presunom skončil
+  rovnako. Bez tímového denníka by ten istý rebase poslal položku z Fin
+  (alebo z osobného stromu) pod kľúčom Ops: čitateľnú pre členov starého
+  stromu, nie nového.
+- **Oprava** (`web/static/js/app.js`):
+  - `webRebaseWriteKey`: kľúč, ktorý by teraz dostal zápis zmeny do jej
+    priečinka (`local.parent_ref`), `resolveWriteDekId` (webový náprotivok
+    telefónovho `_writeDekId`, ktorý používa jeho `keepLocalChange`): v
+    tímovom priečinku aktuálny kľúč denníka, v osobnom strome jeho kľúč,
+    inak kľúč kópie, ktorú stránka drží (serverovej: presun ju zapečatil pod
+    kľúčom nového stromu), dovedený k nástupcovi jadra (`webSealingKeyNow`).
+    Keď ho stránka teraz nevie určiť (kľúč ešte nie je tu, priečinok nevidí),
+    konflikt ostáva. Rebase aj Keep pečatia pod ním (mutanty WB78, WB81,
+    WB82);
+  - čakanie jadra na nástupcu vlastného kľúča zmeny ostáva (kľúč, ktorý tu
+    ešte nie je: konflikt ostáva; WB37, WB38);
+  - automatický rebase len vtedy, keď kľúč novšej kópie servera po
+    `reseal_targets` vedie k tomu istému kľúču (porovnanie po jadre, nie so
+    surovým kľúčom: kópia pod nahradeným kľúčom sa rebasuje pod nástupcu;
+    WB79);
+  - `webWriteRuleTakes`: pred `state.outbox[id] = next` a zahodením
+    konfliktu (v `rebaseWebConflictsOverUnchangedContent` aj
+    `keepWebConflictedChanges`, oboje cez `rebasedOnWebServerCopy`) sa spustí
+    pravidlo zápisu jadra, to isté, ktoré spúšťa push
+    (`assertTeamLogAllowsWrite` → `authority_write_refusal`). Zápis, ktorý
+    odmietne, konflikt nenahradí (WB80); inú chybu vyhodí ako push.
+- **Výsledok:** úprava z fronty nad presunom priečinka do Fin alebo do koreňa
+  trezoru (osobný strom) odíde pod kľúčom nového stromu: Alice (Fin) ju
+  prečíta, Bob (len Ops) nedostane nič. „Keep my changes“ nad skutočnou
+  úpravou plus presunom zmenu pošle pod kľúčom Fin. Nikdy „žiadny konflikt
+  a odmietnutie navždy“.
+- **Testy:** `tests/test_r13_web_rebase_over_a_move.py` (reálny server,
+  červený na 27dc50a: presun do Fin, do koreňa, a Keep nad úpravou plus
+  presunom; aj po reloade) a v teste pravidiel
+  `test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now`
+  (kópia pod kľúčom, ktorý nie je nástupcom kľúča zmeny: rebase pod ním,
+  nikdy pod starým; tímový priečinok: kópia pod nahradeným kľúčom ide pod
+  aktuálny kľúč denníka; Keep po presune; odmietnutie pravidlom zápisu pri
+  rebase aj Keep) a prípady `team_other_key` a `untrusted_team_folder`.
+  Prípad `untrusted_team` (denník, ktorému jadro neverí, neurčí nástupcu) sa
+  presunul na kľúč iného priečinka denníka: v priečinku, ktorý denník menuje,
+  zápis teraz berie kľúč denníka ako každá úprava (a push zápis do tímu pri
+  nedôveryhodnom denníku aj tak odmietne), takže konflikt počká.
+- **Ostáva:**
+  - pri presune *bez* tímového denníka berie zápis kľúč kópie, ktorú stránka
+    drží (ako každá úprava webu); server, ktorý stránke podstrčí kópiu
+    podpísanú týmto účtom pod iným držaným kľúčom, ovplyvní kľúč rovnako ako
+    pri bežnej úprave (pravidlo autority prijme bez denníka len zápisy tohto
+    účtu);
+  - zápis odmietnutý pravidlom zápisu sa najprv zapečatí (podpíše) a potom
+    zahodí; nikam sa nepošle;
+  - Retry po vlastnom pulle pošle rebasovaný zápis bez
+    `resealUnderFolderSuccessor`/`webSendsRefusedAgain` hlavnej slučky;
+    pri inej chybe než konflikt ju vyhodí (zdokumentované od revízie 2).
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

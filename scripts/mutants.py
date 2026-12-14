@@ -77,6 +77,7 @@ SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
 REBASE = "tests/test_r13_web_rebase_over_rekey.py"
 REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
+REBASE_MOVE = "tests/test_r13_web_rebase_over_a_move.py"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2312,15 +2313,15 @@ MUTANTS = (
     ),
     Mutant(
         "WB37", "open", "web/static/js/app.js",
-        "    const to = webSealingKeyNow(dekId, context.pass);\n",
-        "    const to = dekId;\n",
+        "    const own = webSealingKeyNow(dekId, context.pass);\n",
+        "    const own = dekId;\n",
         (REBASE_RULES,),
-        "N4: the rebased change keeps the key it was sealed under (the replaced key a removed member holds), "
-        "not the one the core names",
+        "N4: the change's own key is not followed to the successor the core names (review 7: the wait check, "
+        "the key it seals under is webRebaseWriteKey's): a change under the replaced key is never rebased",
     ),
     Mutant(
         "WB38", "open", "web/static/js/app.js",
-        "    if (!state.deks[to]) return null;  // the folder's new key is not here yet\n",
+        "    if (!state.deks[own]) return null;  // the folder's new key is not here yet\n",
         "",
         (REBASE_RULES,),
         "N4: a change is rebased while the folder's new key is not here yet (the core's wait ignored)",
@@ -2657,6 +2658,47 @@ MUTANTS = (
         "    if (base.id !== server.id || base.object_type !== server.object_type || server.is_deleted ||\n",
         (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
         "N4 review 6 (C8): a change made on a tombstone is compared as if alive and rebased over a re-key",
+    ),
+    # N4 review 7 B1: the rebase's and Keep's key is the one a write into the folder takes now.
+    Mutant(
+        "WB78", "revert", "web/static/js/app.js",
+        "    const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });\n",
+        "    const sealed = await sealVaultObject({ ...local, payloadData, dekId: own, version });\n",
+        (REBASE_MOVE, f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now"),
+        "N4 review 7 B1: the rebase and Keep seal under the target of the change's own key: after a folder "
+        "move into another key tree the core's rule refuses the write on every Retry with no conflict left",
+    ),
+    Mutant(
+        "WB79", "open", "web/static/js/app.js",
+        "    if (sameKey && webSealingKeyNow(sealingDekId(server), context.pass) !== to) return null;\n",
+        "",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 7 B1: the automatic rebase builds on a copy under a key that does not lead to the folder's "
+        "current key, as if it were a re-key",
+    ),
+    Mutant(
+        "WB80", "open", "web/static/js/app.js",
+        "    return webWriteRuleTakes(next) ? next : null;\n",
+        "    return next;\n",
+        (f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now",),
+        "N4 review 7 B1: a conflict is dropped for a write the core's rule refuses: refused on every Retry, "
+        "no conflict, Use server drops nothing (INV-7)",
+    ),
+    Mutant(
+        "WB81", "revert", "web/static/js/app.js",
+        "    const from = held ? sealingDekId(held) : payloadDekId(local);\n",
+        "    const from = payloadDekId(local);\n",
+        (f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now",),
+        "N4 review 7 B1: outside a team folder the write key starts from the change's own key, not the copy "
+        "the page holds: a moved item's change goes out under the old tree's key (its members read it)",
+    ),
+    Mutant(
+        "WB82", "open", "web/static/js/app.js",
+        "        return resolveWriteDekId(local.parent_ref || null, {\n",
+        "        return webSealingKeyNow(from, pass) || resolveWriteDekId(local.parent_ref || null, {\n",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 7 B1: the write key skips the folder's rule (the team log's current key, the personal "
+        "tree's key) and takes the held copy's key as it is",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

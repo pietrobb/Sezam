@@ -19,7 +19,11 @@ each guard of the rebase has its case:
   folder's new name each stay a conflict (review 1 B2);
 * "Keep my changes" (the user's explicit choice) puts a chosen conflict's
   change on top of the server's version, whatever its content; a refusal of
-  the team log (no server version) is not a version to build on.
+  the team log (no server version) is not a version to build on;
+* review 7 B1: both seal under the key a write into the folder takes now
+  (a move into another key tree: that tree's key), the automatic rebase only
+  over a copy under that key, and neither drops a conflict for a write the
+  core's write rule refuses.
 """
 
 from __future__ import annotations
@@ -100,6 +104,8 @@ const page = code => vm.runInContext(code, context);
   const OWN = '01JU000000000000000000000W', BOB = '01JU000000000000000000000B';
   page('state').userId = OWN;
   page('state').teamLogRefusal = null;
+  // The folder F as the page shows it (resolveWriteDekId walks it: no personal tree).
+  page('state').nodes = { [F]: { id: F, name: 'Ops', parent_ref: null, version: 1, signer: OWN } };
   const top = { id: F, object_type: 'node', version: 1, parent_ref: null, is_deleted: 0, payload_hash: 'f1',
                 payload: '', signer: OWN };
   async function rebase(server, { withBase = true, deks = { [NEW]: keys[NEW] }, seen = [server], held = undefined,
@@ -128,6 +134,21 @@ const page = code => vm.runInContext(code, context);
   out.moved = await rebase(item(3, NEW, 'v1', { parent_ref: '01JF0000000000000000000002' }));
   out.deleted = await rebase(item(3, NEW, 'v1', { is_deleted: 1 }));
   out.no_base = await rebase(item(3, NEW, 'v1'), { withBase: false });
+  // Review 7 B1: the server's copy under a key that is no successor of the
+  // change's own (a folder moved into another key tree sealed the item again
+  // under that tree's key, OTHER): never rebased under the change's old key;
+  // under the key a write into the folder takes now, the copy's own.
+  out.no_successor = await rebase(item(3, OTHER, 'v1'), { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } });
+  // ... and only for a write the core's write rule takes (the push's check):
+  // one it refuses is never queued in the conflict's place.
+  {
+    const allows = context.assertTeamLogAllowsWrite;
+    context.assertTeamLogAllowsWrite = () => {
+      throw Object.assign(new Error("sealed with another folder's team key"), { teamLogRefused: true });
+    };
+    out.write_refused = await rebase(item(3, NEW, 'v1'));
+    context.assertTeamLogAllowsWrite = allows;
+  }
   // Review 6 (C8): a change made on a tombstone (a restore) is no change of
   // the content a re-key sealed again: its base is not compared, nothing rebased.
   out.tombstone_base = await rebase(item(3, NEW, 'v1'), { own: { ...base, is_deleted: 1 } });
@@ -149,23 +170,44 @@ const page = code => vm.runInContext(code, context);
   context.writesNotToSeal = () => new Set();
   successors = {};
   trusted = true;
-  context.SezamTeamLog = { mayHoldKey: () => true };
-  const teamOf = gens => ({ folders: { [F]: gens.map(k => [k]) },
-                            dekIndex: Object.fromEntries(gens.map((k, i) => [k, [F, i]])) });
+  // A write into a team folder takes the log's current key (resolveWriteDekId:
+  // nearestFolderDekId); the write rule is the core's (stubbed, as above).
+  context.SezamTeamLog = { mayHoldKey: () => true, currentKey: (team, folder) => team.folders[folder].at(-1)[0] };
+  const teamFolderAbove = context.webTeamFolderAbove;
+  const allowsWrite = context.assertTeamLogAllowsWrite;
+  context.webTeamFolderAbove = (objects, team, id) => (id && Object.hasOwn(team.folders, id) ? id : null);
+  context.assertTeamLogAllowsWrite = () => {};
+  const teamOf = (gens, folder = F) => ({ folders: { [folder]: gens.map(k => [k]) },
+                                          dekIndex: Object.fromEntries(gens.map((k, i) => [k, [folder, i]])) });
   page('state').teamLog = { team: teamOf([OLD, NEW]) };
   out.team_rekeyed = await rebase(item(3, NEW, 'v1'));
+  // ... the copy under the replaced key (this account's, no archive proves
+  // the successor): the log names NEW for it too, rebased there.
+  out.team_old_key_copy = await rebase(item(3, OLD, 'v1'));
+  // Review 7 B1: a copy under a key that does not lead to the folder's current
+  // key is no re-key: the automatic rebase needs the copy under that key.
+  out.team_other_key = await rebase(item(3, OTHER, 'v1'), { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } });
   page('state').teamLog = { team: teamOf([OLD, LATER]) };
   out.team_waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
   // Review 3 B3: a log the core does not trust (an unconfirmed or forged
-  // genesis, a log the page refused) steers nothing. Here it names LATER
-  // (not held) over the successor a signed archive proves (OLD -> NEW, NEW
-  // held): the change is rebased under NEW, as with no log at all.
+  // genesis, a log the page refused) steers no successor. Here it names
+  // LATER (not held) over the successor a signed archive proves (OLD -> NEW,
+  // NEW held) for a key of another folder H: the copy under OLD is rebased
+  // under NEW, as with no log at all.
   trusted = false;
   successors = { [OLD]: NEW };
+  page('state').teamLog = { team: teamOf([OLD, LATER], '01JF0000000000000000000009') };
+  out.untrusted_team = await rebase(item(3, OLD, 'v1'));
+  // Review 7 B1: in a folder the log names (F), a write takes the log's
+  // current key, as an edit made now does (and the push's rule refuses a
+  // team write while the log is not trusted): LATER is not here, so the
+  // conflict stays until it is; nothing is sealed under the log's key or OLD.
   page('state').teamLog = { team: teamOf([OLD, LATER]) };
-  out.untrusted_team = await rebase(item(3, NEW, 'v1'));
+  out.untrusted_team_folder = await rebase(item(3, NEW, 'v1'));
   page('state').teamLog = null;
   delete context.SezamTeamLog;
+  context.webTeamFolderAbove = teamFolderAbove;
+  context.assertTeamLogAllowsWrite = allowsWrite;
   context.writesNotToSeal = writesNotToSeal;
   trusted = false;
   successors = { [OLD]: NEW };
@@ -286,9 +328,9 @@ const page = code => vm.runInContext(code, context);
   // Keep my changes (the user's choice): on top of the server's version the
   // conflict names, whatever its content; a refusal (no server version) stays.
   context.retryAllWebDirtyObjects = async () => {};
-  const keep = async (server, ids = [E], { seen = null, held = null, sent = [] } = {}) => {
+  const keep = async (server, ids = [E], { seen = null, held = null, sent = [], deks = { [NEW]: keys[NEW] } } = {}) => {
     const state = page('state');
-    state.deks = { [NEW]: keys[NEW] };
+    state.deks = deks;
     state.supersededDeks = { [OLD]: keys[OLD] };
     state.syncObjects = held ? { [E]: held } : {};
     state.outbox = { [E]: local };
@@ -326,7 +368,21 @@ const page = code => vm.runInContext(code, context);
     lied_no_hash: await keep({ id: E, version: 3, payload_hash: null }),
     // ... and a version the server cannot hold, named once, raises no floor.
     lied_seen: await keep(edited, [E], { seen: [{ id: E, version: 2 ** 40, payload_hash: 'x' }, edited] }),
+    // Review 7 B1: the item moved into another key tree (the copy the page
+    // holds, the server's, is under OTHER): Keep seals under the key a write
+    // into the folder takes now, never the change's old key's target.
+    moved_key: await keep(item(3, OTHER, 'desk-edit'), [E],
+      { held: item(3, OTHER, 'desk-edit'), deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } }),
   };
+  {
+    // ... and Keep drops no conflict for a write the core's rule refuses.
+    const allows = context.assertTeamLogAllowsWrite;
+    context.assertTeamLogAllowsWrite = () => {
+      throw Object.assign(new Error("sealed with another folder's team key"), { teamLogRefused: true });
+    };
+    out.keep.write_refused = await keep(edited);
+    context.assertTeamLogAllowsWrite = allows;
+  }
   // Review 2 B1: a write of this account held under a replaced key is sealed
   // again under the folder's successor with every key of its data (the
   // phone's notes), as the re-key now seals what it opened.
@@ -384,7 +440,7 @@ def test_the_page_rebases_only_over_the_same_content():
     stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
              "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
              "team_waits_old_key", "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
-             "nothing_applied", "log_refused", "tombstone_base")
+             "nothing_applied", "log_refused", "tombstone_base", "team_other_key", "untrusted_team_folder")
     # Review 4 B1: the replaced key's copy with the base's content, signed by
     # this account, is rebased (so foreign_signer_old_key stays for its signer).
     assert out["own_signer_old_key"]["count"] == 1 and not out["own_signer_old_key"]["conflict"], out
@@ -393,6 +449,36 @@ def test_the_page_rebases_only_over_the_same_content():
         assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
         assert out[case]["sealed"] == [], (case, out[case])
         assert out[case]["queued"]["version"] == 3 and out[case]["queued"]["base_version"] == 2, (case, out[case])
+
+
+def test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now():
+    """Review 7 B1: the rebase sealed the change under the target of its own
+    key (as_is), not the folder's current key. A folder moved into another
+    key tree seals its items again, the same content, under that tree's key,
+    which is no successor of the old one: rebased under the old tree's key,
+    the write was refused by the core's rule on every Retry with no conflict
+    left (INV-7), and with no team log it went to the old tree's members.
+    Now the key is the one a write into the folder takes now (resolveWriteDekId),
+    the automatic rebase needs the server's copy under that key, and a write
+    the core's rule refuses keeps its conflict."""
+    out = _outcome()
+    moved = out["no_successor"]
+    assert moved["count"] == 1 and not moved["conflict"], moved
+    assert [x["key"] for x in moved["sealed"]] == ["01JD00000000000000000000OT"], moved
+    # The team log's folder: its current key, also from the replaced key's copy.
+    team = out["team_old_key_copy"]
+    assert team["count"] == 1 and [x["key"] for x in team["sealed"]] == ["01JD00000000000000000000NW"], team
+    # A write the core's rule refuses (sealed, then judged as the push judges
+    # it) is not queued: the conflict stays as it was.
+    refused = out["write_refused"]
+    assert refused["count"] == 0 and refused["conflict"], refused
+    assert refused["queued"] == {"version": 3, "base_version": 2,
+                                 "base_payload_hash": "h2-01JD00000000000000000000OL-v1"}, refused
+    keep = out["keep"]
+    assert keep["moved_key"] == {"conflict": False, "sealed": [["01JD00000000000000000000OT", 4]],
+                                 "queued": [4, 3, "h3-01JD00000000000000000000OT-desk-edit"]}, keep["moved_key"]
+    assert keep["write_refused"]["conflict"] and keep["write_refused"]["queued"] == [
+        3, 2, "h2-01JD00000000000000000000OL-v1"], keep["write_refused"]
 
 
 def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
@@ -516,7 +602,10 @@ def test_a_team_log_the_page_does_not_trust_steers_no_key():
     trusts it (team_log_trusted: a confirmed genesis, no refusal). A log it
     does not trust names a key the page does not hold (or the replaced key
     the removed member holds) over the successor a signed archive proves;
-    the change is rebased under that successor all the same."""
+    the change is rebased under that successor all the same. Review 7 B1:
+    in a folder the log names, a write takes the log's current key, as any
+    edit made now does (untrusted_team_folder: not here, the conflict
+    waits); the case is a key of another folder of the log."""
     out = _outcome()
     untrusted = out["untrusted_team"]
     assert untrusted["count"] == 1 and not untrusted["conflict"], untrusted
