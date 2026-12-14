@@ -127,6 +127,27 @@ const page = code => vm.runInContext(code, context);
   out.renamed = await rebase(item(3, NEW, 'v1', {}, { name: 'vpn-renamed' }));
   out.tagged = await rebase(item(3, NEW, 'v1', {}, { tags: ['prod'] }));
   out.meta = await rebase(item(3, NEW, 'v1', {}, { tier: 'high' }));
+  // Review 2 B2: an owner's or admin's switch of 'shared' is a version with
+  // the same plaintext; rebased over, the queued change put its own policy
+  // back. A missing policy is 'owner_only' on both sides.
+  out.policy_changed = await rebase(item(3, NEW, 'v1', { write_policy: 'owner_only' }),
+    { own: { ...base, write_policy: 'shared' }, mine: { ...local, write_policy: 'shared' } });
+  out.policy_opened = await rebase(item(3, NEW, 'v1', { write_policy: 'shared' }),
+    { mine: { ...local, write_policy: 'shared' } });
+  out.policy_default = await rebase(item(3, NEW, 'v1', { write_policy: 'owner_only' }));
+  // ... and the content is every key of both envelopes: the phone's notes in
+  // the data (decryptEntryPayload's merged view drops them) are content too.
+  {
+    const KIND = page('BLOB_KIND');
+    const meta = context.encryptEnvelope({ name: 'vpn' }, KIND.ENTRY_META, NEW, E, 3, keys[NEW], s);
+    const data = context.encryptEnvelope({ fields: [{ key: 'password', value: 'v1', sensitive: true }],
+                                           notes: 'from the phone' }, KIND.ENTRY_DATA, NEW, E, 3, keys[NEW], s);
+    const framed = new Uint8Array(4 + meta.length + data.length);
+    new DataView(framed.buffer).setUint32(0, meta.length, false);
+    framed.set(meta, 4);
+    framed.set(data, 4 + meta.length);
+    out.notes = await rebase({ ...item(3, NEW, 'v1'), payload: b64(framed), payload_hash: 'h3-notes' });
+  }
   const folderBase = folder(2, OLD, 'Ops');
   const folderLocal = { ...folder(3, OLD, 'Ops-web'), base_version: 2, base_payload_hash: folderBase.payload_hash };
   out.folder_rekeyed = await rebase(folder(3, NEW, 'Ops'), { mine: folderLocal, own: folderBase });
@@ -268,7 +289,7 @@ def test_the_page_rebases_only_over_the_same_content():
                                         "base_payload_hash": "h3-01JD00000000000000000000NW-v1"}
     # Everything else stays the conflict it was: nothing sealed, the change as queued.
     stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
-             "rolled_back", "named_above", "equivocated", "nothing_seen")
+             "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes")
     for case in stays:
         assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
         assert out[case]["sealed"] == [], (case, out[case])
@@ -343,3 +364,16 @@ def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
     assert again["meta"] == {"name": "vpn"}, again
     assert again["data"] == {"fields": [{"key": "password", "value": "v1", "sensitive": True}],
                              "notes": "from the phone"}, again
+
+
+def test_a_change_of_who_may_write_is_no_re_key():
+    """Review 2 B2: an admin restricts the item to owner_only (a version of
+    its own, the same plaintext); the owner's page had an edit queued while it
+    was shared. Rebased over, the edit put 'shared' back with no prompt. The
+    policy is compared (a missing one is owner_only on both sides): a
+    policy-only change stays a conflict either way; the same policy is a
+    re-key."""
+    out = _outcome()
+    for case in ("policy_changed", "policy_opened"):
+        assert out[case]["count"] == 0 and out[case]["conflict"] and out[case]["sealed"] == [], (case, out[case])
+    assert out["policy_default"]["count"] == 1 and not out["policy_default"]["conflict"], out["policy_default"]

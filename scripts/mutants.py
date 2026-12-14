@@ -2450,6 +2450,24 @@ MUTANTS = (
         "N4 review 2 B1: a write sealed again under the folder's successor keeps only the merged view's keys: "
         "the phone's notes are lost",
     ),
+    Mutant(
+        "WB54", "revert", "web/static/js/app.js",
+        "    if ((base.write_policy || 'owner_only') !== (server.write_policy || 'owner_only')) return false;\n",
+        "",
+        (f"{REBASE_RULES}::test_a_change_of_who_may_write_is_no_re_key",),
+        "N4 review 2 B2: an owner's or admin's switch of 'shared' (same plaintext) counts as a re-key: the "
+        "rebased change puts back the policy it was queued with, members may edit an owner_only item again",
+    ),
+    Mutant(
+        "WB55", "open", "web/static/js/app.js",
+        "    const before = openWebCopyOrNull(base, keys, _sodium, true);\n"
+        "    const now = openWebCopyOrNull(server, keys, _sodium, true);\n",
+        "    const before = openWebCopyOrNull(base, keys, _sodium);\n"
+        "    const now = openWebCopyOrNull(server, keys, _sodium);\n",
+        (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
+        "N4 review 2 (notes): the server's copy is compared in the merged view the page edits (the data's "
+        "fields only): a change of the phone's notes is rebased over",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",

@@ -8881,12 +8881,25 @@ async function resealQueuedUnderSuccessors(_sodium) {
     return changed;
 }
 
-/** The decrypted content of a folder or item copy, sealed at its own version (throws when `keys` do not open it). */
-function openWebCopy(obj, keys, _sodium) {
+/**
+ * The decrypted content of a folder or item copy, sealed at its own version
+ * (throws when `keys` do not open it). An item as the page edits it
+ * (decryptEntryPayload's merged view, which keeps only the data's fields),
+ * or with `whole` every key of both its envelopes ({meta, data}; N4 review 2:
+ * the phone's notes in the data are content too).
+ */
+function openWebCopy(obj, keys, _sodium, whole = false) {
     const bytes = base64ToBytes(obj.payload);
-    return obj.object_type === 'entry'
-        ? decryptEntryPayload(bytes, obj.id, obj.version, keys, _sodium)
-        : decryptEnvelope(bytes, obj.id, obj.version, keys, _sodium, BLOB_KIND.NODE_META);
+    if (obj.object_type !== 'entry') {
+        return decryptEnvelope(bytes, obj.id, obj.version, keys, _sodium, BLOB_KIND.NODE_META);
+    }
+    if (!whole) return decryptEntryPayload(bytes, obj.id, obj.version, keys, _sodium);
+    const metaLen = bytes.length < 4 ? -1 : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
+    if (metaLen < 0 || 4 + metaLen > bytes.length) throw new Error('Entry meta_len exceeds payload size');
+    return {
+        meta: decryptEnvelope(bytes.slice(4, 4 + metaLen), obj.id, obj.version, keys, _sodium, BLOB_KIND.ENTRY_META),
+        data: decryptEnvelope(bytes.slice(4 + metaLen), obj.id, obj.version, keys, _sodium, BLOB_KIND.ENTRY_DATA),
+    };
 }
 
 /**
@@ -8894,9 +8907,9 @@ function openWebCopy(obj, keys, _sodium) {
  * archive's openArchive (a copy sealed under a key this page does not hold,
  * or may not use, is an expected outcome; the caller then keeps what it had).
  */
-function openWebCopyOrNull(obj, keys, _sodium) {
+function openWebCopyOrNull(obj, keys, _sodium, whole = false) {
     try {
-        return openWebCopy(obj, keys, _sodium);
+        return openWebCopy(obj, keys, _sodium, whole);
     } catch {
         return null;
     }
@@ -8913,8 +8926,10 @@ function webCanonicalContent(value) {
 
 /**
  * N4 (sadk2 reviews): whether the server's newer copy holds what the copy a
- * queued change was made on held - alive, in the same folder, every
- * decrypted field the same - so it only sealed it again (a re-key after a
+ * queued change was made on held - alive, in the same folder, with the same
+ * write policy and every key of its decrypted envelopes the same (an item's
+ * meta and data, not the merged view the page edits) - so it only sealed it
+ * again (a re-key after a
  * removal, a reseed's re-key, a hand-over). Decided by the plaintexts this
  * page opens with the keys it holds and may use (state.deks, and the replaced
  * keys the core lets it open, state.supersededDeks), never by what the server
@@ -8926,9 +8941,14 @@ function webCopiesHoldTheSameContent(base, server, _sodium) {
             (base.parent_ref || null) !== (server.parent_ref || null)) {
         return false;
     }
+    // N4 review 2 B2: who may write it is part of what another member
+    // changes. An owner's or admin's switch of 'shared' is a version of its
+    // own with the same plaintext; rebased over, the change put back the
+    // policy it was queued with. A server that lies about it gets a conflict.
+    if ((base.write_policy || 'owner_only') !== (server.write_policy || 'owner_only')) return false;
     const keys = { ...(state.supersededDeks || {}), ...state.deks };
-    const before = openWebCopyOrNull(base, keys, _sodium);
-    const now = openWebCopyOrNull(server, keys, _sodium);
+    const before = openWebCopyOrNull(base, keys, _sodium, true);
+    const now = openWebCopyOrNull(server, keys, _sodium, true);
     if (!before || !now) return false;  // not opened here: no guessing, the conflict stays
     return webCanonicalContent(before) === webCanonicalContent(now);
 }

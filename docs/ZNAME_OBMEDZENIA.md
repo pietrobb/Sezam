@@ -1369,8 +1369,10 @@ Teraz:
   a kópia základu sa otvoria kľúčmi, ktoré stránka drží a smie použiť
   (`state.deks` a nahradené kľúče, ktoré jadro dovolí otvoriť,
   `state.supersededDeks`), a porovná sa celý dešifrovaný obsah (kanonický
-  JSON: meno, polia, tagy, ostatné kľúče meta), živosť a rodič
-  (`webCopiesHoldTheSameContent`). Nikdy podľa toho, čo o kópii hovorí server
+  JSON oboch obalov položky, meta aj dáta, so všetkými kľúčmi: meno, tagy,
+  ostatné kľúče meta, polia, `notes` telefónu; pri priečinku jeho meta),
+  politika zápisu (`write_policy`, chýbajúca = `owner_only`), živosť a rodič
+  (`webCopiesHoldTheSameContent`; revízia 2, B2). Nikdy podľa toho, čo o kópii hovorí server
   (hlavička kľúča, verzia, kód): server by inak mohol stránku prinútiť
   prepísať skutočnú úpravu iného člena (WB32).
 - **Rebase:** pri rovnakom obsahu stránka úpravu zapečatí znova nad verziou
@@ -1503,6 +1505,21 @@ Ostáva:
   v tvare telefónu s `notes`; po re-key desktopu aj webu `notes` ostanú)
   a `test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data`;
   mutanty WB51 až WB53.
+- **B2, rebase vrátil zmenu politiky zápisu:** vlastník alebo admin prepne
+  „shared“ ako novú verziu s rovnakým otvoreným textom (pri položke bez
+  `modified_at` v meta, teda každej z webu alebo telefónu). Porovnanie
+  ju vzalo ako re-key a prepečatená zmena (`{...local, ...sealed}`) poslala
+  politiku, ktorú mala zmena vo fronte; server politiku od vlastníka alebo
+  admina prijme. Príklad: admin obmedzí položku na `owner_only`, stránka
+  vlastníka mala úpravu z času, keď bola zdieľaná, a bez otázky vrátila
+  `shared`. Teraz sa rebasuje len pri rovnakej politike kópie základu
+  a kópie servera (chýbajúca = `owner_only` na oboch stranách); server, ktorý
+  o politike klame, spôsobí len konflikt. Porovnáva sa aj celý obal dát
+  (predtým zlúčený pohľad `decryptEntryPayload`, len `fields`): zmena
+  `notes` telefónu je zmena obsahu. Test
+  `test_a_change_of_who_may_write_is_no_re_key` (zmena politiky v oboch
+  smeroch ostáva konfliktom, rovnaká politika je re-key) a prípad `notes`;
+  mutanty WB54 (bez kontroly politiky), WB55 (zlúčený pohľad).
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
