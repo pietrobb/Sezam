@@ -630,7 +630,11 @@ po bajtoch ako `key_store._binding` desktopu) a rovnakými pravidlami:
   `key_store_conflicts` (C7);
 - `_rekeyLocalVault` prebalí úložisko v transakcii `applyLocalRekey` (D2); prevzatie zmeny hesla
   pri odomykaní sa spustí aj vtedy, keď sú všetky riadky úložiska pod iným KEK ako novým
-  (`SyncService.keptKeysBehind`) a predchádzajúce heslo alebo KEK je po ruke.
+  (`SyncService.keptKeysBehind`) a predchádzajúce heslo alebo KEK je po ruke; import `.sezam-key`
+  (`AuthService._moveVaultToBackupKek`) volá `rekeyLocalVault` vždy, keď sa KEK zálohy líši od
+  aktuálneho, nielen keď ho potrebuje vlastný riadok `dek`. Každá zmena KEK ide cez
+  `rekeyLocalVault`; zmena, ktorá by úložisko obišla, by jeho riadky nechala pod starým KEK
+  a ďalšie uloženie by dalo ten istý kľúč do karantény (C7).
 
 ### 4.5 Generácia trezoru medzi procesmi (review a159e97 H10)
 

@@ -81,6 +81,8 @@ PHONE_KEY_STORE_RULES = "tests/test_r13_phone_key_store.py::test_the_phone_key_s
 PHONE_KEY_STORE_GUARDS = "tests/test_r13_phone_key_store.py::test_the_phone_key_store_guards"
 PHONE_KEY_STORE_TAKEOVER = ("tests/test_r13_phone_key_store.py::"
                             "test_the_phone_takes_over_a_password_changed_elsewhere_with_its_kept_keys")
+PHONE_KEY_STORE_KEK_MOVE = ("tests/test_r13_phone_key_store.py::"
+                            "test_the_phone_moves_its_kept_keys_with_every_kek_move")
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -2358,6 +2360,29 @@ MUTANTS = (
         "        if (newVersion != 11) {\n",
         ("tests/test_r13_phone_schema_refused.py",),
         "R11 part 3: a vault of any older version is upgraded to the key store's, not refused",
+    ),
+    # Review 2 of the phone package (B1): every KEK move takes the store along.
+    Mutant(
+        "KP17", "revert", "mobile/lib/services/auth_service.dart",
+        "    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty &&\n"
+        "        _bytesEqual(currentKek, backupKek)) {\n"
+        "      return _vault.kekMatchesServer;\n",
+        "    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
+        "      return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n",
+        (PHONE_KEY_STORE_KEK_MOVE + "[import]",),
+        "D2: a .sezam-key import with another KEK, on a phone without an own key row, leaves the kept keys "
+        "under the old KEK; the next keep quarantines the keys it holds (x1 once the envelope is lost)",
+    ),
+    Mutant(
+        "KP18", "revert", "mobile/lib/services/auth_service.dart",
+        "          ((previousPassword != null ||\n"
+        "                  (continuityKek != null &&\n"
+        "                      !_bytesEqual(continuityKek, kek))) &&\n"
+        "              await _sync.keptKeysBehind(kek))) {\n",
+        "          (await _sync.keptKeysBehind(kek))) {\n",
+        (PHONE_KEY_STORE_KEK_MOVE + "[behind]",),
+        "Lockout: a store under a KEK no password derives makes a plain unlock ask for a previous password "
+        "that cannot open the local keypair",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

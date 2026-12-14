@@ -3121,8 +3121,16 @@ class AuthService {
         ]),
       );
     }
-    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {
-      return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);
+    // D2 (R1; review 2 of the phone package, B1): every KEK move goes
+    // through rekeyLocalVault, which takes the kept keys (and the checkpoint
+    // and the kept wraps) along. A phone with no own key row (the server
+    // lost it and a full resync took it from the mirror: only the store
+    // holds it) moved nothing here before: its store stayed under the old
+    // KEK, inert under the new one, and the next keep quarantined the very
+    // keys it held (x1 once the server lost the envelope).
+    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty &&
+        _bytesEqual(currentKek, backupKek)) {
+      return _vault.kekMatchesServer;
     }
     final oldKek = Uint8List.fromList(currentKek);
     try {

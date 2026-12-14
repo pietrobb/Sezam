@@ -1354,7 +1354,15 @@ Telefón má teraz append-only tabuľku `key_store` (schéma databázy 11,
   `applyLocalRekey`); staré heslo neotvorí nič; prevzatie zmeny hesla
   z iného zariadenia ho prebalí aj na telefóne bez vlastného riadku `dek`,
   keď je predchádzajúce heslo alebo KEK po ruke
-  (`SyncService.keptKeysBehind`);
+  (`SyncService.keptKeysBehind`); import `.sezam-key` s iným KEK presunie
+  trezor cez `rekeyLocalVault` vždy, keď sa KEK mení, aj bez vlastného
+  riadku `dek` (review 2 balíka, B1: predtým úložisko ostalo pod starým
+  KEK, pod novým bolo inertné a najbližšie uloženie dalo do karantény práve
+  kľúče, ktoré držalo; po strate obálky na serveri x1); každá zmena KEK na
+  telefóne ide cez `rekeyLocalVault` (zmena hesla na telefóne a prevzatie
+  zmeny z iného zariadenia, odomknutie s predchádzajúcim heslom, obnova
+  cez heslo, pripojenie tej istej identity, nové zaradenie cez QR do toho
+  istého účtu, import zálohy);
 - pečatí sa stále len aktuálnym kľúčom priečinka z denníka
   (`resolveWriteDekId`); člen, ktorému admin prístup odobral, kľúč na
   telefóne ponechá (D3), ale ten nič neotvorí ani nezapečatí.
@@ -1362,7 +1370,7 @@ Povýšenie 10 → 11 pridá len tabuľku a spúšťače (v transakcii otvorenia
 iné verzie sa odmietajú ako doteraz. Testy:
 `tests/test_r13_phone_key_store.py` (skutočný server; aj telefón, ktorý
 prišiel na túto verziu po pulle, keď je úložisko prázdne) a
-`mobile/test/key_store_test.dart`, mutanty KP1 až KP16.
+`mobile/test/key_store_test.dart`, mutanty KP1 až KP18.
 
 Ostáva (telefón):
 - Na telefóne nie je zdroj `created`: nový kľúč sa uloží ako `kek` na konci
@@ -1389,6 +1397,17 @@ Ostáva (telefón):
   úložisko so starým súborom bokom ako doteraz.
 - Konflikt dvoch kľúčov sa len zapíše (`key_store_conflicts`); telefón ho
   zatiaľ neukazuje ako stav s cestou von.
+- Zmena KEK, ktorá by úložisko neprebalila, sa neprejaví chybou, ale
+  karanténou: riadky pod starým KEK sa pod novým neotvoria, `keepKey` ich
+  nevie porovnať s tým istým kľúčom, uloží ho znova ako druhý riadok
+  a keďže starý riadok zodpovedá denníku, nový ide do karantény (tak ako na
+  desktope, C7). Preto každá zmena KEK musí ísť cez `rekeyLocalVault`
+  (`_rekeyLocalVault` prebalí úložisko vždy, keď má riadky); nová cesta,
+  ktorá mení soľ alebo keypair bez neho, by bola x1. Úložisko pod KEK, ktorý
+  žiadne heslo neodvodí, nezamkne telefón: odomknutie bez predchádzajúceho
+  hesla ho nepresúva (mutant KP18). QR zaradenie do iného účtu bez vlastného
+  riadku `dek` úložisko neprebalí: patrí inému účtu a jeho kľúče nový účet
+  nepoužije.
 - Stavový stroj kontroluje na telefóne len to, že úložisko rastie (riadky
   a ich MAC pod tým istým KEK sa nemenia); kontrolu „každý otvorený kľúč je
   uložený“ (háčik `unlock_dek` desktopu) telefón nemá.

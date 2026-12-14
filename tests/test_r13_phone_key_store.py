@@ -207,3 +207,49 @@ def test_the_phone_takes_over_a_password_changed_elsewhere_with_its_kept_keys(
         "fingerprint": compute_fingerprint(admin.keypair.signing_pk, admin.keypair.encryption_pk),
     }, {"changed": changed, "lost": lost}, "test/r13_phone_key_store_takeover_test.dart")
     assert "All tests passed!" in out, out
+
+
+@pytest.mark.parametrize("mode", ["import", "behind"])
+def test_the_phone_moves_its_kept_keys_with_every_kek_move(team, server, tmp_path, mode):  # noqa: F811
+    """D2 (review 2 of the phone package, B1). ``import``: Bob's phone holds
+    no own key row in its mirror (Bob never pushed one; a phone whose server
+    lost them in a restore is the same after its full resync). Bob imports a
+    .sezam-key of his keypair under another salt. Every kept row moves under
+    the backup's KEK; the old one opens none, nothing is quarantined, and after the server
+    loses the envelope Ops still reads. Before, _moveVaultToBackupKek moved
+    nothing when no own key row needed it: the store stayed under the old
+    KEK and its next keep quarantined the very keys it held (x1).
+    ``behind``: a store under a KEK neither password derives does not make a
+    plain unlock ask for the previous password (no lockout). Runs
+    mobile/test/r13_phone_key_store_import_test.dart."""
+    url, db = server
+    _, admin, client, bob, _ = team
+    _found_with_bob(client, bob)
+    ops = _ops(admin)
+    admin.create_entry(ops, "anchor-secret", [{"key": "password", "value": "must-stay-sealed"}])
+    assert client.push()["conflicts"] == []
+    bob_id = bob.db.get_meta("user_id")
+    revocation.grant_member(admin, client, bob_id, ops, "read")
+    key = teamlog.current_key(client.team_state(), ops)
+    rows = db._storage["vault_objects"]
+    root_key, raw_key = admin.dek_mgr.get_dek_for_node(admin.db.get_meta("root_node_id"))
+    root_row = next(o for o in rows if o["id"] == root_key)
+    payload = encrypt_dek_wrap(raw_key, bob.dek_mgr._kek, ulid_to_bytes(bob.dek_mgr.kek_dek_id),
+                               ulid_to_bytes(root_key), version=root_row["version"])
+    signed = client._make_sync_object(root_key, "dek", payload, version=root_row["version"])
+    root_row.update(payload=payload, payload_hash=signed["payload_hash"],
+                    client_signature=bytes.fromhex(signed["signature"]))
+    bob.lock()
+
+    def lost():
+        gone = [o for o in rows if o["object_type"] == "envelope" and o["target_user_id"] == bob_id]
+        assert [o["parent_ref"] for o in gone] == [key]
+        for row in gone:
+            rows.remove(row)
+
+    out = _phone(url, tmp_path, {
+        "username": "bob", "password": PASSWORD, "key": key, "mode": mode,
+        "fingerprint": compute_fingerprint(admin.keypair.signing_pk, admin.keypair.encryption_pk),
+    }, {"lost": lost} if mode == "import" else {},
+        "test/r13_phone_key_store_import_test.dart")
+    assert "All tests passed!" in out, out
