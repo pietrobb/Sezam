@@ -136,7 +136,52 @@ class ResyncMixin:
             for key in (IGNORED_WRITES_META, REFUSED_COPIES_META):
                 kept = dict(self._db.get_meta_json(key) or {})
                 self._db.set_meta_json(key, {k: v for k, v in kept.items() if k not in taken})
+            taken |= self._judged_again_below(objects, refused, taken)
         return taken
+
+    def _judged_again_below(self, objects: list[dict], refused: set[str], taken: set[str]) -> set[str]:
+        """The copies of the batch refused only for being below a folder
+        taken above (and below those), judged now on their own, as the next
+        pull judges a write held below a folder no longer refused
+        (_with_held_back_writes): the ids that pass.
+
+        R13 d14-sa (deep run on 8ae294a): a reseed by a device that missed a
+        re-key sent a subfolder's copy sealed with its parent's retired key,
+        and an item in it another device of the account had changed. The
+        full resync took the subfolder to seal it again, but the item stayed
+        refused as 'below a refused folder': this device's own older copy of
+        it was kept and queued on the server's newer one. Either its push
+        superseded the other device's change with the older copy, or (once
+        the next pull let the server's copy in) it was a version conflict on
+        every push, 'sezam push' named as the way out and never sending it.
+        """
+        from .sync_writers import BELOW_REFUSED_WRITES_META, IGNORED_WRITES_META
+
+        below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
+        ignored = self._db.get_meta_json(IGNORED_WRITES_META) or {}
+        by_id = {obj["id"]: obj for obj in objects}
+        waiting = {
+            obj_id: by_id[obj_id] for obj_id in sorted(refused)
+            if obj_id in below and obj_id in by_id and obj_id not in taken
+        }
+        judged, revived, progress = set(taken), [], True
+        while progress:
+            progress = False
+            for obj_id, obj in list(waiting.items()):
+                parent = obj.get("parent_ref")
+                if parent in judged or parent not in ignored:
+                    revived.append(obj)
+                    judged.add(obj_id)
+                    del waiting[obj_id]
+                    progress = True
+        if not revived:
+            return set()
+        accepted = {
+            obj_id: by_id[obj_id].get("parent_ref") for obj_id in taken
+            if obj_id in by_id and by_id[obj_id].get("object_type") == "node"
+        }
+        again = self._unauthorized_writes(revived, accepted=accepted)
+        return {obj["id"] for obj in revived} - again
 
     def _rebind_nodes_of_pruned_deks(self) -> None:
         """Bind a folder whose DEK the full resync dropped to one it kept.

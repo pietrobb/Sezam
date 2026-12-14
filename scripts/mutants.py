@@ -2745,7 +2745,23 @@ MUTANTS = (
         ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_names_the_way_out",),
         "review 2 of d14-tl: the phone's refusal names no way out (only the author's remake, which never comes)",
     ),
-)
+    # R13 d14-sa: what is below a folder a pull or full resync takes to seal again.
+    Mutant(
+        "DS1", "revert", "src/sezam/vault/sync_resync.py",
+        "            taken |= self._judged_again_below(objects, refused, taken)\n",
+        "",
+        ("tests/test_r13_d14_sa_item_below_a_resealed_folder.py",),
+        "x1: an item below a folder the full resync takes stays refused; the device's own older copy is "
+        "queued on the server's newer one (another device's change lost, or a conflict on every push)",
+    ),
+    Mutant(
+        "DS2", "open", "src/sezam/vault/sync_resync.py",
+        "        return {obj[\"id\"] for obj in revived} - again\n",
+        "        return {obj[\"id\"] for obj in revived}\n",
+        ("tests/test_r13_d14_sa_item_below_a_resealed_folder.py",),
+        "INV-1: a copy below a folder taken to seal again is taken with it, unjudged: a removed member's "
+        "write on a retired key replaces the admin's change and is sealed again as the admin's",
+    ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.

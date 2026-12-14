@@ -206,9 +206,13 @@ class WritersMixin:
         self._revived_write_ids |= {obj["id"] for obj in revived}
         return revived + objects if revived else objects
 
-    def _unauthorized_writes(self, objects: list[dict], full: bool = False) -> set[str]:
+    def _unauthorized_writes(
+        self, objects: list[dict], full: bool = False, accepted: Optional[dict] = None,
+    ) -> set[str]:
         """Ids of pulled folders and items not to apply. Call inside the pull's
-        transaction; ``full`` for a full resync's complete snapshot.
+        transaction; ``full`` for a full resync's complete snapshot;
+        ``accepted``: id -> parent of folders of the same batch taken as they
+        are (walked only, as held ones are).
 
         The rules are the core's (core/src/authority.rs, the web's and the
         phone's too; docs/CORE_UNIFICATION.md U5). This device judges each
@@ -255,7 +259,7 @@ class WritersMixin:
             own_user_id=self._user_id,
             previous=previous,
             context={
-                **self._authority_context(judged, previous, ignored, dek_signers, personal),
+                **self._authority_context(judged, previous, ignored, dek_signers, personal, accepted),
                 # Review a159e97 H2 (the core holds back): before, a write below
                 # an unknown folder passed and the reattach hung it below the
                 # root; one by an account vouched for is applied (as an orphan,
@@ -358,7 +362,7 @@ class WritersMixin:
 
     def _authority_context(
         self, judged: list[dict], previous: list[dict], ignored: dict,
-        dek_signers: dict, personal: dict,
+        dek_signers: dict, personal: dict, accepted: Optional[dict] = None,
     ) -> dict:
         """What this device holds that the batch does not carry: the folders
         above the batch's (and above where it was), walked only."""
@@ -374,6 +378,11 @@ class WritersMixin:
             seen.add(node_id)
             if node_id in batch_parents:
                 pending.append(batch_parents[node_id])
+                continue
+            if accepted and node_id in accepted:
+                # The batch's copy, not the row it replaces (R13 d14-sa).
+                known[node_id] = {"id": node_id, "object_type": "node", "parent_ref": accepted[node_id]}
+                pending.append(accepted[node_id])
                 continue
             row = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (node_id,))
             if row is not None:
