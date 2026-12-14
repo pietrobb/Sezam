@@ -2505,6 +2505,68 @@ MUTANTS = (
         "INV-3: any refusal of the admin list (not only its 403) skips the pin checks once the log names "
         "another admin",
     ),
+    # Review 1 of d14-tl: a member of a third account that pulled the lost
+    # records of an author who never makes them again follows once its user
+    # gave them up ('sezam team-log follow-server', with the head admin's
+    # fingerprint compared out of band).
+    Mutant(
+        "FS1", "revert", "core/src/teamlog/fork.rs",
+        "            if given_up.contains(&rec.hash) {\n                continue;\n            }\n",
+        "",
+        CORE_VECTORS,
+        "review 1 of d14-tl: what the user gave up is not followed without: the third member waits for "
+        "good (x1)",
+        py=("tests/test_r16_fork_following.py::test_the_python_core_gives_every_answer",
+            "tests/test_r13_fork_given_up_follow_server.py"),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+    Mutant(
+        "FS2", "open", "core/src/teamlog/fork.rs",
+        "            if given_up.contains(&rec.hash) {\n",
+        "            if !given_up.is_empty() {\n",
+        CORE_VECTORS,
+        "R16-H1: once anything was given up, every lost record of another account is followed without",
+        py=("tests/test_r16_fork_following.py::test_the_python_core_gives_every_answer",
+            "tests/test_r13_fork_given_up_follow_server.py::test_the_core_follows_only_with_the_records_named"),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+    Mutant(
+        "FS3", "open", "core/src/teamlog/fork.rs",
+        "        if made.contains(rec.key.as_str()) || (on_held && own_rotation(&rec.body)) {\n",
+        "        if made.contains(rec.key.as_str())\n"
+        "            || (on_held && own_rotation(&rec.body))\n"
+        "            || given_up.contains(&rec.hash)\n"
+        "        {\n",
+        CORE_VECTORS,
+        "this account's own lost changes named as given up are dropped, not made again",
+        py=("tests/test_r16_fork_following.py::test_the_python_core_gives_every_answer",),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+    Mutant(
+        "FS4", "open", "src/sezam/vault/team_log_fork.py",
+        "        if not any(same_fingerprint(fingerprint, fp) for fp in admins):\n",
+        "        if False:\n",
+        ("tests/test_r13_fork_given_up_follow_server.py::"
+         "test_a_fingerprint_that_is_not_the_head_admins_gives_nothing_up",),
+        "follow-server gives the lost records up without the head admin's fingerprint confirmed",
+    ),
+    Mutant(
+        "FS5", "revert", "src/sezam/vault/team_log_fork.py",
+        "            db.set_meta(FORK_WAIT_META, refusal)\n",
+        "",
+        ("tests/test_r13_fork_given_up_follow_server.py::"
+         "test_the_third_member_takes_the_named_way_out_and_follows",
+         "tests/test_r13_one_way_handover_after_restore.py"),
+        "review 1 of d14-tl: the pending state names no wait and no way out",
+    ),
+    Mutant(
+        "FS6", "revert", "src/sezam/vault/team_log_local.py",
+        "        team_log_fork.wait_ended(self._db)  # a fork still refused names it again (follow_fork)\n",
+        "",
+        ("tests/test_r13_fork_given_up_follow_server.py::"
+         "test_the_third_member_takes_the_named_way_out_and_follows",),
+        "the pending state names a wait that ended (the device follows the server's log)",
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the

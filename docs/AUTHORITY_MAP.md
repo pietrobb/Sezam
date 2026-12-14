@@ -135,6 +135,7 @@ Server: 57 routes, 35 of them change something.
 | `team-log confirm-founder` | confirms the founder's key (pins it) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_migration:confirm_founder` |
 | `team-log confirm-genesis` | confirms the pinned genesis | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:local_team_state` |
 | `team-log discard` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:discard_set_aside` |
+| `team-log follow-server` | gives up lost team changes of other accounts the owner confirmed were given up | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_fork:follow_server` |
 | `team-log forget-pin` | forgets the pinned log (only one the server lost) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_forget:forget_team_log_pin` |
 | `team-log hand-over` | the admin role to another member | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:hand_over_admin` |
 | `team-log init` | the log's genesis | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:found_team_log` |
@@ -367,6 +368,7 @@ Keyed `module:function` under `sezam.vault`.
 | `sync_core:call` | — | — | — | run by `sezam.mcp.remote_policy:policy_message`<br>`sezam.mcp.remote_policy:anchor_message` |
 | `team_log_forget:forget_team_log_pin` | forgets the pinned team log (only one the server lost, INV-8) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_inv8_forget_acts_only_on_lost.py |
 | `team_log_forget:pinned_genesis` | — | — | — | test_review13_forget_pin.py |
+| `team_log_fork:follow_server` | follows the server's team log without lost changes of other accounts their author gave up, as the owner confirmed out of band | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r13_fork_given_up_follow_server.py |
 | `team_log_state:discard_set_aside` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli_team_log:team_log_discard` |
 | `team_log_state:forgotten_genesis` | — | — | — | test_inv7_unlock_never_blocked.py |
 | `team_log_state:local_team_state` | — | — | — | test_sync_state_machine.py |

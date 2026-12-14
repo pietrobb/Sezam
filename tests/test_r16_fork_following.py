@@ -66,7 +66,7 @@ def test_the_vectors_are_the_builders():
 def test_the_python_core_gives_every_answer():
     for case in VECTORS["cases"]:
         got = tl.fork_refusal(case["lost"], case["theirs"], case["user_id"],
-                              case["held_keys"], frozenset(case["withdrawn"]))
+                              case["held_keys"], frozenset(case["withdrawn"]), case.get("given_up", ()))
         assert list(got) == [case["expect"]["refusal"], case["expect"]["missing"]], case["name"]
 
 
@@ -136,7 +136,8 @@ def test_the_page_core_gives_every_answer():
         const TL = globalThis.SezamTeamLog;
         const out = {};
         for (const c of %s) {
-            const v = TL.forkRefusal(c.lost, c.theirs, c.user_id, c.held_keys, new Set(c.withdrawn), sodium);
+            const v = TL.forkRefusal(c.lost, c.theirs, c.user_id, c.held_keys, new Set(c.withdrawn),
+                                     new Set(c.given_up || []));
             out[c.name] = [v.refusal, v.missing];
         }
         return out;

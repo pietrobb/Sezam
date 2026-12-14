@@ -379,6 +379,9 @@ LOCK_SITES = {
     ("sezam/vault/team_migration.py", "hand_over_admin", "@oplock.held"),
     # R17-R9c E3: the check and the drop of the pin under one hold.
     ("sezam/vault/team_log_forget.py", "forget_team_log_pin", "oplock.exclusive"),
+    # Review 1 of d14-tl: what the user gave up and the follow it lets
+    # through under one hold; test_r13_fork_given_up_follow_server.py.
+    ("sezam/vault/team_log_fork.py", "follow_server", "oplock.exclusive"),
     ("sezam/vault/team_log_local.py", "TeamLogMixin.append_team_log", "@oplock.held"),
     ("sezam/vault/team_log_local.py", "TeamLogMixin._refresh_team_log", "@oplock.held"),  # R17-L 2dec4d5
     ("sezam/vault/team_log_local.py", "TeamLogMixin._sync_team_log", "@oplock.held"),  # R17-L 2dec4d5

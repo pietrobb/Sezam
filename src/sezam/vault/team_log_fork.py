@@ -13,13 +13,65 @@ this module fetches, replays and stores.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
 from .. import teamlog
-from . import sync_core, team_log_withdrawn
+from . import oplock, sync_core, team_log_withdrawn
 from ..models import new_ulid
 from .team_log_state import FETCH_PAGES, _set_queued_changes, queued_changes
 
 logger = logging.getLogger(__name__)
+
+# Review 1 of d14-tl: a lost change of another account waits until its author
+# makes it again. An author that handed the admin role away for good, or whose
+# user discarded the change, never does: the device waited for good (x1). The
+# user's way out: 'sezam team-log follow-server FINGERPRINT' once they confirmed
+# out of band that the author gave it up and the fingerprint of the admin at
+# the server's head. The hashes given up, and the wait the pending state names.
+GIVEN_UP_META = "team_log_given_up"
+FORK_WAIT_META = "team_log_fork_waits"
+AUTHOR_REMAKES = "once its author makes that change again"
+
+
+def given_up(db) -> set[str]:
+    return set(db.get_meta_json(GIVEN_UP_META) or [])
+
+
+def fork_wait(db):
+    """Why this device waits for a lost change of another account, or None."""
+    return db.get_meta(FORK_WAIT_META)
+
+
+def wait_ended(db) -> None:
+    if db.get_meta(FORK_WAIT_META) is not None:
+        db.execute("DELETE FROM vault_meta WHERE key = ?", (FORK_WAIT_META,))
+
+
+def _head_admins(records: list[dict]) -> dict[str, str]:
+    """fingerprint -> user id of each admin at the head of ``records``."""
+    from ..crypto.keys import compute_fingerprint
+
+    try:
+        state = teamlog.replay(records)
+    except teamlog.TeamLogError:
+        return {}
+    return {
+        compute_fingerprint(bytes.fromhex(m.signing_pk), bytes.fromhex(m.encryption_pk)): uid
+        for uid, m in state.members.items() if teamlog.is_admin(state, uid)
+    }
+
+
+def _served(client, server_head: dict) -> list[dict]:
+    records: list[dict] = []
+    for _ in range(FETCH_PAGES):
+        page = client._request("GET", f"/api/team-log?since={len(records) - 1}", auth=True).get("records") or []
+        page = page[:max(server_head["seq"] + 1 - len(records), 0)]
+        if not page:
+            break
+        records.extend(page)
+        if len(records) > server_head["seq"]:
+            break
+    return records
 
 
 def follow_fork(client, local: teamlog.TeamState, server_head: dict):
@@ -43,25 +95,26 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     lost changes again on the server's side: 'does not replay' for good.
     """
     db = client._db
-    records: list[dict] = []
-    for _ in range(FETCH_PAGES):
-        page = client._request("GET", f"/api/team-log?since={len(records) - 1}", auth=True).get("records") or []
-        page = page[:max(server_head["seq"] + 1 - len(records), 0)]
-        if not page:
-            break
-        records.extend(page)
-        if len(records) > server_head["seq"]:
-            break
+    records = _served(client, server_head)
     rows = db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
     copy = [{"body": row["body"], "sig": row["sig"]} for row in rows]
     keypair = getattr(client, "_keypair", None)
     held = None if keypair is None else [keypair.signing_pk.hex(), keypair.encryption_pk.hex()]
     split = sync_core.call(
         "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
-        withdrawn=sorted(team_log_withdrawn.withdrawn(db)),
+        withdrawn=sorted(team_log_withdrawn.withdrawn(db)), given_up=sorted(given_up(db)),
     )
     if "refusal" in split:
-        return None, split["refusal"]
+        refusal = split["refusal"]
+        if AUTHOR_REMAKES in refusal:
+            admins = ", ".join(f"{uid} ({fp})" for fp, uid in sorted(_head_admins(records).items()))
+            refusal += (
+                f"; if its author gave that change up (handed the admin role away for good, or discarded "
+                f"it), ask them, compare the fingerprint of the admin at the server's head, {admins or 'none'}, "
+                "with the one their device shows ('sezam fingerprint'), then 'sezam team-log follow-server "
+                "FINGERPRINT'")
+            db.set_meta(FORK_WAIT_META, refusal)
+        return None, refusal
     if "stand" in split:
         return None, None
     fork = split["fork"]
@@ -106,3 +159,47 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     logger.warning("Followed the server's team log from record %s, which forks from this device's copy; "
                    "%s own change(s) queued again", fork, len(requeued))
     return state, None
+
+
+def follow_server(client, fingerprint: str) -> list[str]:
+    """'sezam team-log follow-server FINGERPRINT' (review 1 of d14-tl): follow
+    the server's log, which forks from this device's copy and lacks changes
+    of other accounts this device saw, without those changes. The user
+    confirmed out of band that their author gave them up and that
+    ``fingerprint`` is the one the admin at the server's head shows. Only the
+    records lost now are given up; this account's own lost changes are made
+    again as on any fork, and every other refusal stands (R16-H1: a third
+    device cannot tell a hand-over kept by the server from one made, so only
+    its user decides). Returns the hashes given up."""
+    from .team_log_state import TeamLogMismatch
+    from .team_migration import same_fingerprint
+
+    db = client._db
+    path = getattr(db, "path", None)
+    with oplock.exclusive(path) if path is not None else nullcontext():
+        server_head = client._request("GET", f"/api/team-log?since={client._local_head_seq()}", auth=True).get("head")
+        try:
+            client._sync_team_log(server_head)
+            return []  # followed (or nothing to follow): nothing is given up
+        except TeamLogMismatch as exc:
+            if AUTHOR_REMAKES not in str(exc):
+                raise
+        records = _served(client, server_head)
+        admins = _head_admins(records)
+        if not any(same_fingerprint(fingerprint, fp) for fp in admins):
+            raise ValueError("The fingerprint is not the one of the admin at the server's head; nothing was "
+                             "followed. Compare it with them out of band.")
+        copy = [{"body": r["body"], "sig": r["sig"]} for r in db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")]
+        fork = next((i for i, (a, b) in enumerate(zip(copy, records))
+                     if teamlog.record_hash(a) != teamlog.record_hash(b)), min(len(copy), len(records)))
+        made = {teamlog.change_key(teamlog.parse_body(r["body"])) for r in records[fork:]}
+        gone = []
+        for record in copy[fork:]:
+            body = teamlog.parse_body(record["body"])
+            if body["author"] != client._user_id and teamlog.change_key(body) not in made:
+                gone.append(teamlog.record_hash(record))
+        db.set_meta_json(GIVEN_UP_META, sorted(given_up(db) | set(gone)))
+        client._sync_team_log(server_head)  # follows now, or raises what else refuses it
+        logger.warning("Followed the server's team log without %s lost change(s) of other accounts their "
+                       "author gave up", len(gone))
+        return gone

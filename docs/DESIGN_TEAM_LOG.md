@@ -199,6 +199,16 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   iného účtu stále čaká (R16-H1: server drží aj odmietnuté odovzdanie). Toto zariadenie tým nezíska
   žiadnu autoritu: čo ako admin podpíše, by jeho kľúč podpísal aj tak (`core/src/teamlog/fork.rs`,
   `tests/vectors/team_log_fork.json`, `tests/test_r13_fork_role_handed_after_restore.py`).
+  Člen tretieho účtu, ktorý stratené záznamy stiahol, čaká, kým ich autor urobí znova; z denníka
+  nevie rozlíšiť odovzdanie na trvalo od R16-H1 (rovnaký autor, rovnaká hlava). Keď ich autor
+  nikdy znova neurobí (rolu odovzdal na trvalo, alebo ich jeho používateľ zahodil cez
+  `sezam team-log discard`), cesta von je voľba používateľa, ktorú odmietnutie aj čakajúci stav
+  (`team_log_fork_waits`) menujú: opýta sa autora, porovná odtlačok admina na hlave servera mimo
+  pásma a spustí `sezam team-log follow-server ODTLAČOK`. Zariadenie potom nasleduje fork bez
+  presne tých stratených záznamov iných účtov (hashe v `team_log_given_up`, jadro: `given_up` vo
+  `fork_refusal`); vlastné stratené zmeny urobí znova ako pri každom forku a každé iné odmietnutie
+  ostáva (`tests/test_r13_fork_given_up_follow_server.py`,
+  `tests/test_r13_one_way_handover_after_restore.py`).
 - **Server R9-F (review `1141a20`):**
   - *Rezervované ID:* `folder.key` ohlási priečinok a kľúč skôr, než prídu ich objekty. Nový objekt
     s takým ID vytvorí len admin alebo autor záznamu, a len ako typ, ktorý denník uvádza (priečinok =

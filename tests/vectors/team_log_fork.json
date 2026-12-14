@@ -1609,6 +1609,140 @@
    }
   },
   {
+   "name": "member_lost_changes_their_author_gave_up",
+   "user_id": "01JM0000000000000000000003",
+   "held_keys": [
+    "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223",
+    "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043"
+   ],
+   "withdrawn": [],
+   "given_up": [
+    "e24fe86fe74881f9b01fd79bc3257946e67d3a9c21de2368565af4145354374d",
+    "eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8"
+   ],
+   "lost": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000001\",\"folder\":\"01JF0000000000000000000001\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "a58d248e932d82c59bf0db328c2f7a663a715d03c91f034bde3e25234ddab6d93c5ec9bc53f838044e408e4b918803aa46e0a9c2ac759e23a4d135922d9a7d03"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"read\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8\",\"seq\":4,\"type\":\"access.set\",\"v\":2}",
+     "sig": "46fd949dae842fb5b8f4b7fa98e255caefff955815364cfd533f763b032ddcb2cb87729c6bc8eb15dbee49d81cad89fd555496fdb12c696ff41875ef23a99c0f"
+    }
+   ],
+   "theirs": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"admin\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"member.role\",\"v\":2}",
+     "sig": "79322da2979c9a262dfba92ee76db0d2996bcc1e67c8d4919952c6c6309512a984ccdd7af758ca48cebf1a713c3ca5a1b3f7fc516992a65dedd938d6501d8204"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"member\",\"user_id\":\"01JM0000000000000000000001\"},\"prev\":\"b5fc32e250fe557af113b59aac12846dbc00384d28a3f8ddaaf5cb7674994f40\",\"seq\":4,\"type\":\"member.role\",\"v\":2}",
+     "sig": "658fc58109d72039b01ab4f18cf9712b0933bf57e7c788d5d6c351f4ad91f056b26ea50ddf2b1bcd05a6664fb5412ef619611287031ba937266d57365875110b"
+    }
+   ],
+   "expect": {
+    "refusal": null,
+    "missing": [],
+    "remade": [],
+    "abandoned": []
+   }
+  },
+  {
+   "name": "member_lost_changes_one_given_up",
+   "user_id": "01JM0000000000000000000003",
+   "held_keys": [
+    "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223",
+    "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043"
+   ],
+   "withdrawn": [],
+   "given_up": [
+    "eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8"
+   ],
+   "lost": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000001\",\"folder\":\"01JF0000000000000000000001\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "a58d248e932d82c59bf0db328c2f7a663a715d03c91f034bde3e25234ddab6d93c5ec9bc53f838044e408e4b918803aa46e0a9c2ac759e23a4d135922d9a7d03"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"read\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8\",\"seq\":4,\"type\":\"access.set\",\"v\":2}",
+     "sig": "46fd949dae842fb5b8f4b7fa98e255caefff955815364cfd533f763b032ddcb2cb87729c6bc8eb15dbee49d81cad89fd555496fdb12c696ff41875ef23a99c0f"
+    }
+   ],
+   "theirs": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"admin\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"member.role\",\"v\":2}",
+     "sig": "79322da2979c9a262dfba92ee76db0d2996bcc1e67c8d4919952c6c6309512a984ccdd7af758ca48cebf1a713c3ca5a1b3f7fc516992a65dedd938d6501d8204"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"member\",\"user_id\":\"01JM0000000000000000000001\"},\"prev\":\"b5fc32e250fe557af113b59aac12846dbc00384d28a3f8ddaaf5cb7674994f40\",\"seq\":4,\"type\":\"member.role\",\"v\":2}",
+     "sig": "658fc58109d72039b01ab4f18cf9712b0933bf57e7c788d5d6c351f4ad91f056b26ea50ddf2b1bcd05a6664fb5412ef619611287031ba937266d57365875110b"
+    }
+   ],
+   "expect": {
+    "refusal": "record 4 this device saw is not on the server's side (it follows once its author makes that change again)",
+    "missing": []
+   }
+  },
+  {
+   "name": "own_lost_changes_named_given_up",
+   "user_id": "01JM0000000000000000000001",
+   "held_keys": [
+    "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70",
+    "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934"
+   ],
+   "withdrawn": [],
+   "given_up": [
+    "eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8",
+    "16d746c01500f3ccc1575b82620184ec9077c016a61e48144c8392cd43bcdc59"
+   ],
+   "lost": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000001\",\"folder\":\"01JF0000000000000000000001\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "a58d248e932d82c59bf0db328c2f7a663a715d03c91f034bde3e25234ddab6d93c5ec9bc53f838044e408e4b918803aa46e0a9c2ac759e23a4d135922d9a7d03"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"write\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8\",\"seq\":4,\"type\":\"access.set\",\"v\":2}",
+     "sig": "35e626a9b69b7c5517ec2d6d4fcf02d8359f0f1b6c44dab9a01b7a445f4ed10ccfa0c1592f1527361714b41f99733d4fce310ad7441ddaff98520b04fddecb07"
+    }
+   ],
+   "theirs": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000002\",\"folder\":\"01JF0000000000000000000002\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "6324b8b9e3a0b8b1777046b68d9bce8b177c9d0e28b3491fd5ae0f9ae1311cfc46abdc8b71a593c1b6f55e08c6d3e495fdb45bb3bbdca52954a27341468e5202"
+    }
+   ],
+   "expect": {
+    "refusal": null,
+    "missing": [
+     3,
+     4
+    ],
+    "remade": [
+     [
+      "folder.key",
+      {
+       "folder": "01JF0000000000000000000001",
+       "gen": 0,
+       "dek_id": "01JD0000000000000000000001",
+       "prev_dek_id": null
+      }
+     ],
+     [
+      "access.set",
+      {
+       "folder": "01JF0000000000000000000001",
+       "user_id": "01JM0000000000000000000002",
+       "level": "write"
+      }
+     ]
+    ],
+    "abandoned": [
+     3,
+     4
+    ]
+   }
+  },
+  {
    "name": "no_account",
    "user_id": null,
    "held_keys": null,

@@ -191,9 +191,11 @@ const SezamTeamLog = (() => {
 
   // Review 18c300f R16-H1 (tests/vectors/team_log_fork.json): whether a device
   // follows a server log that forks from its copy. heldKeys: [signingPk,
-  // encryptionPk] or null; withdrawn: a Set of record hashes.
-  const forkRefusal = (lost, theirs, userId, heldKeys, withdrawn) => answer(call('team_log_fork', {
-    lost, theirs, user_id: userId, held_keys: heldKeys, withdrawn: [...withdrawn].sort(),
+  // encryptionPk] or null; withdrawn: a Set of record hashes; givenUp: a Set
+  // of hashes of other accounts' lost records the user confirmed were given
+  // up (review 1 of d14-tl, the desktop's 'sezam team-log follow-server').
+  const forkRefusal = (lost, theirs, userId, heldKeys, withdrawn, givenUp = new Set()) => answer(call('team_log_fork', {
+    lost, theirs, user_id: userId, held_keys: heldKeys, withdrawn: [...withdrawn].sort(), given_up: [...givenUp].sort(),
   }), 'fork');
 
   // The hashes of this account's lost records a device withdraws when it

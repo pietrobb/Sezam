@@ -355,6 +355,9 @@ FUNCTIONS: dict[str, Op] = {
     "team_log_forget:forget_team_log_pin": local("forgets the pinned team log (only one the server lost, INV-8)",
                                                  "tests/test_inv8_forget_acts_only_on_lost.py"),
     "team_log_forget:pinned_genesis": read("tests/test_review13_forget_pin.py"),
+    "team_log_fork:follow_server": local("follows the server's team log without lost changes of other accounts "
+                                         "their author gave up, as the owner confirmed out of band",
+                                         "tests/test_r13_fork_given_up_follow_server.py"),
     "team_log_state:discard_set_aside": local("drops set-aside team changes", part_of=("sezam.cli_team_log:team_log_discard",)),
     "team_log_state:forgotten_genesis": read("tests/test_inv7_unlock_never_blocked.py"),
     "team_log_state:local_team_state": read("tests/test_sync_state_machine.py"),
@@ -463,6 +466,8 @@ CLI: dict[str, Op] = {
     "ai log": cli("", NOBODY),
     "team-log status": cli("", NOBODY, "SyncClient.team_state"),
     "team-log confirm-founder": cli("confirms the founder's key (pins it)", OWNER, "team_migration:confirm_founder"),
+    "team-log follow-server": cli("gives up lost team changes of other accounts the owner confirmed were given up",
+                                  OWNER, "team_log_fork:follow_server"),
     "team-log confirm-genesis": cli("confirms the pinned genesis", OWNER, "team_log_state:local_team_state"),
     "team-log forget-pin": cli("forgets the pinned log (only one the server lost)", OWNER,
                                "team_log_forget:forget_team_log_pin"),

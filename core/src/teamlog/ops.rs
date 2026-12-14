@@ -108,6 +108,8 @@ struct ForkIn {
     user_id: Option<String>,
     held_keys: Option<(String, String)>,
     withdrawn: BTreeSet<String>,
+    #[serde(default)]
+    given_up: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -418,6 +420,7 @@ pub fn run(op: &str, input: &str) -> Option<Result<Value, String>> {
                         i.user_id.as_deref(),
                         held,
                         &i.withdrawn,
+                        &i.given_up,
                     )
                     .map(|(refusal, missing)| json!({"refusal": refusal, "missing": missing})),
                     "fork",

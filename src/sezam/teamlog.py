@@ -434,14 +434,16 @@ def change_key(body: dict) -> str:
 
 def fork_refusal(
     lost: list[dict], theirs: list[dict], user_id: Optional[str],
-    held_keys: Optional[tuple[str, str]], withdrawn,
+    held_keys: Optional[tuple[str, str]], withdrawn, given_up=(),
 ) -> tuple[Optional[str], list[int]]:
     """Whether a device follows a server log that forks from its copy (review
     18c300f R16-H1, tests/vectors/team_log_fork.json): (reason, []) refuses;
-    (None, missing seqs) follows."""
+    (None, missing seqs) follows. ``given_up``: hashes of lost records of
+    other accounts the user confirmed were given up (follow-server)."""
     out = _answer(_call(
         "team_log_fork", lost=lost, theirs=theirs, user_id=user_id,
         held_keys=list(held_keys) if held_keys is not None else None, withdrawn=sorted(withdrawn),
+        given_up=sorted(given_up),
     ), "fork")
     return out["refusal"], out["missing"]
 

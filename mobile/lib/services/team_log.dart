@@ -445,14 +445,17 @@ class TeamLog {
   /// Review 18c300f R16-H1 (tests/vectors/team_log_fork.json): whether a
   /// device follows a server log that forks from its copy. (refusal,
   /// missing): a refusal null follows, missing are the seqs of this
-  /// account's lost changes not on the server's side.
+  /// account's lost changes not on the server's side. [givenUp]: hashes of
+  /// other accounts' lost records the user confirmed were given up (review 1
+  /// of d14-tl, the desktop's 'sezam team-log follow-server').
   static (String?, List<int>) forkRefusal(
     List<Map<String, dynamic>> lost,
     List<Map<String, dynamic>> theirs,
     String? userId,
     List<String>? heldKeys,
-    Set<String> withdrawn,
-  ) {
+    Set<String> withdrawn, {
+    Set<String> givenUp = const {},
+  }) {
     final out = _answer<Map>(
       syncCore('team_log_fork', {
         'lost': lost,
@@ -460,6 +463,7 @@ class TeamLog {
         'user_id': userId,
         'held_keys': heldKeys,
         'withdrawn': withdrawn.toList()..sort(),
+        'given_up': givenUp.toList()..sort(),
       }),
       'fork',
     );

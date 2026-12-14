@@ -423,6 +423,7 @@ class TeamLogMixin:
         (``held``), at whose seq the server's record must be the one stored.
         """
         held = None
+        team_log_fork.wait_ended(self._db)  # a fork still refused names it again (follow_fork)
         _raise_refused(sync_core.call("team_log_head_check", head=server_head) or {})
         forgotten_genesis(self._db)  # unreadable: no fetch mends it (FORGOTTEN_DAMAGED_WAY_OUT)
         try:

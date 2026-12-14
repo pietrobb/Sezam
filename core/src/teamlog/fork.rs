@@ -66,12 +66,15 @@ fn parse(records: &[Value]) -> LogResult<Vec<Rec>> {
 /// device withdrew, or a key change of this account not lost here that names
 /// keys this device does not hold. Else the seqs of this account's lost
 /// changes that are not on the server's side, for the device to make again.
+/// `given_up`: hashes of lost records of other accounts the device's user
+/// confirmed their author gave up ('sezam team-log follow-server').
 pub fn fork_refusal(
     lost: &[Value],
     theirs: &[Value],
     user_id: Option<&str>,
     held_keys: Option<(&str, &str)>,
     withdrawn: &BTreeSet<String>,
+    given_up: &BTreeSet<String>,
 ) -> LogResult<(Option<String>, Vec<i64>)> {
     let lost = parse(lost)?;
     let theirs = parse(theirs)?;
@@ -230,6 +233,15 @@ pub fn fork_refusal(
                 || (handed_away.contains(field(&rec.body, "author"))
                     && field(&rec.body, "type") != "member.keys")
             {
+                continue;
+            }
+            // Review 1 of d14-tl: the author gave it up for good (its account
+            // handed the role away and keeps it so, or its user discarded the
+            // change): nothing makes it again. The device's user confirmed
+            // that and the fingerprint of the admin at the server's head out
+            // of band; only the records named then are followed without (a
+            // third device cannot tell this from R16-H1 by the log alone).
+            if given_up.contains(&rec.hash) {
                 continue;
             }
             return refuse(format!(

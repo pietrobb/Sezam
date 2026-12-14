@@ -50,6 +50,9 @@ void main() {
         c['user_id'] as String?,
         held?.cast<String>(),
         {for (final h in c['withdrawn'] as List) h as String},
+        givenUp: {
+          for (final h in (c['given_up'] as List?) ?? []) h as String,
+        },
       );
       got[c['name'] as String] = [refusal, missing];
       final expect_ = c['expect'] as Map;

@@ -100,6 +100,33 @@ def team_log_confirm_founder(fingerprint: str):
         vault.lock()
 
 
+@team_log_group.command("follow-server")
+@click.argument("fingerprint")
+def team_log_follow_server(fingerprint: str):
+    """Follow the server's team log without lost changes of other accounts their author gave up.
+
+    Only once the author confirmed it gave them up (handed the admin role away
+    for good, or discarded them) and FINGERPRINT matches the one the admin at
+    the server's head shows ('sezam fingerprint' on their device).
+    """
+    from .vault.team_log_fork import follow_server
+
+    vault = cli._open_vault()
+    cli._unlock_vault_fresh(vault)
+    try:
+        client = _connected(vault)
+        try:
+            gone = follow_server(client, fingerprint)
+        except (RuntimeError, ValueError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        if gone:
+            click.echo(f"Following the server's team log; {len(gone)} lost change(s) of other accounts given up.")
+        else:
+            click.echo("This device follows the server's team log; nothing was given up.")
+    finally:
+        vault.lock()
+
+
 @team_log_group.command("confirm-genesis")
 @click.argument("anchor")
 def team_log_confirm_genesis(anchor: str):

@@ -75,7 +75,7 @@ def build_cases() -> list[dict]:
     cases = []
 
     def case(name, lost, theirs, *, user=A, held=A, withdrawn=(), refusal=None, missing=(), remade=(),
-             abandoned=()):
+             abandoned=(), given_up=()):
         expect = {"refusal": refusal, "missing": list(missing)}
         if refusal is None:
             # R16-M5: each missing change as the device makes it again on the
@@ -89,6 +89,7 @@ def build_cases() -> list[dict]:
             "user_id": None if user is None else user.uid,
             "held_keys": None if held is None else [held.spk, held.epk],
             "withdrawn": list(withdrawn),
+            **({"given_up": list(given_up)} if given_up else {}),
             "lost": lost,
             "theirs": theirs,
             "expect": expect,
@@ -257,6 +258,17 @@ def build_cases() -> list[dict]:
     case("member_removed_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).add(
         "member.role", C, {"user_id": B.uid, "role": "member"}).remove(B, by=C)), user=B, held=B,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review 1 of d14-tl: what the device's user confirmed the author gave up
+    # ('sezam team-log follow-server'): lost records of another account named
+    # by hash. Only those; this account's own lost changes are made again.
+    pulled = _from(_base().key(F1, 0, K[1], None).access(F1, C, "read"))
+    kept = _from(_handover(_base()))
+    case("member_lost_changes_their_author_gave_up", pulled, kept, user=C, held=C,
+         given_up=sorted(_hash(r) for r in pulled), abandoned=[])
+    case("member_lost_changes_one_given_up", pulled, kept, user=C, held=C, given_up=[_hash(pulled[0])],
+         refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("own_lost_changes_named_given_up", own, shorter, given_up=[_hash(r) for r in own], missing=[3, 4],
+         remade=[key_f1, access_b], abandoned=[3, 4])
     case("no_account", own, _from(_other(_base())), user=None, held=None,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     return cases
