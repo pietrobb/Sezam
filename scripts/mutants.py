@@ -2301,10 +2301,10 @@ MUTANTS = (
     ),
     Mutant(
         "WB36", "open", "web/static/js/app.js",
-        "                    copy?.payload && copy.id === serverObject.id &&\n"
-        "                    Number(copy.version) === Number(localObject.base_version) &&\n"
-        "                    copy.payload_hash === localObject.base_payload_hash);\n",
-        "                    copy?.payload);\n",
+        "        copy?.payload && copy.id === localObject.id &&\n"
+        "        Number(copy.version) === Number(localObject.base_version) &&\n"
+        "        copy.payload_hash === localObject.base_payload_hash) || null;\n",
+        "        copy?.payload) || null;\n",
         (REBASE_RULES,),
         "N4: any copy held here is kept as the change's base: a re-key of another member's edit then counts "
         "as unchanged and the edit is overwritten",
@@ -2347,7 +2347,7 @@ MUTANTS = (
     ),
     Mutant(
         "WB42", "open", "web/static/js/app.js",
-        "            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium);\n"
+        "            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium, conflict.seen);\n"
         "            if (!next) continue;\n            state.outbox[id] = next;\n            delete state.syncConflicts[id];\n"
         "            kept += 1;\n",
         "            const next = await rebasedOnWebServerCopy(local, { version: local.base_version, payload_hash: "
@@ -2364,6 +2364,65 @@ MUTANTS = (
         "            if (!conflict || !local) continue;\n",
         (REBASE_RULES,),
         "N4: 'Keep my changes' builds on a team log refusal (no server version) as if it were a version",
+    ),
+    # N4 review 1: B1 (only onto the newest copy seen) and B2 (guards the first tests left unpinned).
+    Mutant(
+        "WB44", "revert", "web/static/js/app.js",
+        "        if (!webIsNewestSeen(conflict.seen, server)) continue;\n",
+        "",
+        (REBASE, REBASE_RULES),
+        "N4 review 1 B1: the page rebases onto a copy older than one it has seen (a server rolled the id back "
+        "to the re-key's copy): another member's real edit it showed as a conflict is overwritten",
+    ),
+    Mutant(
+        "WB45", "open", "web/static/js/app.js",
+        "            seen: webNewestSeen(before?.seen, [before?.server_object, heldCopy, namedCopy]),\n",
+        "            seen: webNewestSeen(null, [heldCopy, namedCopy]),\n",
+        (REBASE,),
+        "N4 review 1 B1: a refused push forgets the newest copy the page saw (its reply names only the server's "
+        "version): Retry's own pull then rebases onto the rolled-back copy",
+    ),
+    Mutant(
+        "WB46", "open", "web/static/js/app.js",
+        "    const known = [server.version, held?.version, seen?.version, "
+        "...(state.outboxSent?.[local.id] || []).map(([v]) => v)]\n",
+        "    const known = [server.version, ...(state.outboxSent?.[local.id] || []).map(([v]) => v)]\n",
+        (REBASE_RULES,),
+        "N4 review 1 B1: a change kept on an older server copy takes a version the page holds or has seen: it "
+        "signs a second copy of that version",
+    ),
+    Mutant(
+        "WB47", "open", "web/static/js/app.js",
+        "                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[serverObject.id], serverObject]),\n",
+        "                seen: webNewestSeen(null, [held?.[serverObject.id], serverObject]),\n",
+        (REBASE,),
+        "N4 review 1 B1: a pull forgets what the conflict had seen; the held copy of a queued id follows the "
+        "server back, so the rolled-back copy counts as the newest",
+    ),
+    Mutant(
+        "WB48", "open", "web/static/js/app.js",
+        "    return webCanonicalContent(before) === webCanonicalContent(now);\n",
+        "    return webCanonicalContent(before.fields) === webCanonicalContent(now.fields);\n",
+        (REBASE_RULES,),
+        "N4 review 1 B2 (A1): 'the same content' is the fields alone: another member's rename, tag or meta "
+        "change (or a folder's rename) is overwritten",
+    ),
+    Mutant(
+        "WB49", "open", "web/static/js/app.js",
+        "        Number(copy.version) === Number(localObject.base_version) &&\n"
+        "        copy.payload_hash === localObject.base_payload_hash) || null;\n",
+        "        Number(copy.version) === Number(localObject.base_version)) || null;\n",
+        (REBASE_RULES,),
+        "N4 review 1 B2 (A2): a copy of the base's version with another hash (an equivocated base) is taken as "
+        "the change's base; a re-key of that other content then counts as unchanged",
+    ),
+    Mutant(
+        "WB50", "open", "web/static/js/app.js",
+        "            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }))) return;\n",
+        "",
+        (REBASE,),
+        "N4 review 1 B2 (A9): 'Keep my changes' replaces another member's edit (nothing exported) without "
+        "asking the user first",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

@@ -19,6 +19,8 @@ the server stays a conflict, as before.
 
 from __future__ import annotations
 
+import copy
+
 from sezam import cli
 from sezam.vault import revocation
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -196,7 +198,15 @@ def test_keep_mine_over_another_devices_edit_and_a_re_key(server, tmp_path):  # 
         refreshed = tab.do("refresh")
         assert refreshed["view"]["conflicts"] == [entry], refreshed
         assert refreshed["keep_offered"], "the conflict banner offers no way to keep the change"
+        # Review 1 B2 (A9): the banner asks first (Keep replaces another
+        # member's edit, nothing is exported); declined, nothing changes.
+        held = _server_object(db, entry)
+        declined = tab.do("keep_mine", confirm=False)
+        assert declined["error"] is None and len(declined["confirms"]) == 1, declined
+        assert declined["view"]["conflicts"] == [entry] and declined["view"]["dirty"] == [entry], declined
+        assert _server_object(db, entry) == held
         kept = tab.do("keep_mine", confirm=True)
+        assert len(kept["confirms"]) == 1, kept
         assert kept["error"] is None, kept
         assert not kept["view"]["dirty"] and not kept["view"]["conflicts"], kept
     finally:
@@ -209,3 +219,45 @@ def test_keep_mine_over_another_devices_edit_and_a_re_key(server, tmp_path):  # 
     assert alice.get_field_value(entry, "password") == "web-edit"
     laptop.lock()
     alice.lock()
+
+
+def test_a_server_rolled_back_to_the_re_keys_copy_stays_a_conflict(server, tmp_path):  # noqa: F811
+    """Attack (review 1 B1): the page saw another device's real edit above the
+    re-key (a conflict), then the server serves the id rolled back to the
+    re-key's copy, which holds the page's base content. That copy is older
+    than the one the page has seen: no rebase onto it, after a refresh nor
+    after Retry (whose refused push names only the server's version), nor
+    when the server serves it again later (the page's held copy of a queued
+    id has followed the server back by then); the conflict stays, nothing is
+    pushed and the real edit is not overwritten."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        _queue_edit(tab, entry, "web-edit")
+        _remove_bob(laptop, url, folder, old_dek, bob_id)
+        rekey_copy = copy.deepcopy(_server_object(db, entry))
+        _real_edit(laptop, url, entry)
+        assert _server_object(db, entry)["version"] == rekey_copy["version"] + 1
+        assert tab.do("refresh")["view"]["conflicts"] == [entry]  # the page holds the real edit
+        # The server rolls the row back to the re-key's copy, as a new change.
+        row = _server_object(db, entry)
+        top = max(obj.get("commit_seq") or 0 for obj in db._storage["vault_objects"])
+        row.clear()
+        row.update(rekey_copy, commit_seq=top + 1)
+        refreshed = tab.do("refresh")
+        assert refreshed["view"]["conflicts"] == [entry], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] and "modified on the server" in retried["error"], retried
+        assert retried["view"]["conflicts"] == [entry] and retried["view"]["dirty"] == [entry], retried
+        # The server serves the rolled-back copy again, after the page's held
+        # copy followed it back and Retry's refused push named only its version:
+        # what the page has seen stays with the conflict.
+        row["commit_seq"] = top + 2
+        refreshed = tab.do("refresh")
+        assert refreshed["view"]["conflicts"] == [entry], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] and "modified on the server" in retried["error"], retried
+        assert retried["view"]["conflicts"] == [entry] and retried["view"]["dirty"] == [entry], retried
+        assert _server_object(db, entry) == {**rekey_copy, "commit_seq": top + 2}  # nothing pushed
+    finally:
+        tab.kill()

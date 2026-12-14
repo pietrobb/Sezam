@@ -1403,16 +1403,19 @@ nič; útoky: skutočná úprava inde, aj s re-key nad ňou, ostáva konfliktom
 a nič sa neprepíše) a `tests/test_r13_web_rebase_over_rekey_rules.py`
 (stránkové funkcie so skutočnou kryptografiou: server klame inou kópiou,
 kópiou, ktorú stránka neotvorí, presunom, náhrobkom; čakanie na kľúč; výber
-kópie základu; „Keep my changes“); mutanty WB31 až WB43.
+kópie základu; „Keep my changes“); mutanty WB31 až WB43 (revízia 1:
+WB44 až WB50).
 
 Ostáva:
 - Stránka porovnáva len s kópiou základu, ktorú drží. Konflikt uložený
   staršou verziou stránky (bez `base_object`), keď stránka základ už nedrží
   (stiahla medzitým novšiu verziu), ostáva konfliktom; tak isto zmena
   z importu neodoslaných zmien, ktorej základ stránka nikdy nemala.
-- Náhrobok vo fronte (zmazanie), ktorý iný klient zapečatil pod svojou
-  verziou, sa pod vlastnou verziou neotvorí: ostáva konfliktom. Obe kópie
-  na serveri ako náhrobky sa neporovnávajú.
+- Zmazanie vo fronte webu nad re-key konfliktom vôbec nie je (Retry ho
+  pošle); zmazanie proti skutočnej úprave iného člena je konflikt, ktorý
+  vyrieši „Keep my changes“ alebo „Use the server's version“. Náhrobok na
+  serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
+  vo fronte nad ním ostáva konfliktom.
 - Re-key klienta, ktorý by obsah pri prepečatení normalizoval inak (iné
   poradie polí, prázdne hodnoty), sa ukáže ako zmena obsahu: konflikt
   (bezpečná strana).
@@ -1428,6 +1431,45 @@ Ostáva:
   vlastnú zmenu stránky). Konflikt presunu do vlastného podpriečinka
   (`folder_move_cycle`) server odmietne znova; ostáva „Use the server's
   version“.
+- „Keep my changes“ na webe platí naraz pre všetky konflikty lišty (jedno
+  potvrdenie s ich počtom); desktop a telefón sa pýtajú po položkách.
+- Kópia servera zapečatená nahradeným kľúčom (ktorý jadro stránke dovolí
+  otvoriť, `state.supersededDeks`) s obsahom základu sa tiež rebasuje: nič
+  nové sa neprečíta a zmena ide von pod aktuálnym kľúčom priečinka.
+
+### Revízia 1 (recenzia 1 balíka web-rebase)
+
+- **B1, server vráti id späť:** stránka mala vo fronte úpravu, re-key urobil
+  v2, desktop skutočnú úpravu v3 a stránka ju ukázala ako konflikt (drží v3).
+  Server potom id vrátil na kópiu re-key v2 (klamúci server alebo čiastočná
+  obnova). Id vo fronte berie pull bez pravidla držanej kópie jadra
+  (`decide_pulled_batch` rozhoduje proti zmene vo fronte), takže v2 sa stala
+  kópiou servera v konflikte, obsah sa zhodoval so základom a stránka
+  rebasovala: skutočná úprava v3 sa prepísala a desktop držal inú v3.
+  Teraz konflikt nesie najnovšiu kópiu, ktorú stránka z id videla (`seen`,
+  `webNewestSeen`: najvyššia verzia z pullov, držaných kópií aj odpovedí
+  odmietnutého pushu, a podpísaná kópia tej verzie; dve rôzne kópie tej
+  istej verzie sú ekvivokácia podľa `against_held` jadra). Pull aj odmietnutý
+  push ju prenášajú ďalej (WB47, WB45). Rebase len na kópiu, ktorá je
+  presne tá najnovšia videná (`webIsNewestSeen`, `against_held` = `same`,
+  WB44); inak konflikt ostáva. Nová verzia zmeny je nad každou verziou,
+  ktorú stránka poslala, drží alebo videla (WB46): nikdy nepodpíše druhú
+  kópiu verzie, ktorú pozná. Test útoku s reálnym serverom
+  `test_a_server_rolled_back_to_the_re_keys_copy_stays_a_conflict`
+  (konflikt ostáva po obnovení aj po Retry, server ostáva na vrátenej
+  kópii, nič sa nepošle).
+- **B2, stráže bez testu:** „rovnaký obsah“ je celý obsah, nie len polia
+  (premenovanie, tag, iný kľúč meta a premenovanie priečinka ostávajú
+  konfliktom, WB48); kópia verzie základu s iným hashom nie je základ
+  a nič sa nerebasuje (WB49); „Keep my changes“ sa pýta pred nahradením
+  úpravy iného člena: test klikne na tlačidlo lišty, odmietnuté potvrdenie
+  nezmení nič, potvrdené zmenu ponechá (WB50).
+- Ostáva: záznam `seen` žije s konfliktom. Držaná kópia id vo fronte ide so
+  serverom späť (ako doteraz; kontrolný bod checkpointu chytí návrat
+  `commit_seq`), takže ak by server id vrátil skôr, než stránka novšiu kópiu
+  pri konflikte videla, stránka o nej nevie a rebasuje na to, čo videla
+  (to je potom najnovšia kópia, ktorú kedy videla; skutočnú úpravu, ktorú
+  neukázala, nemôže rozpoznať žiadny klient).
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

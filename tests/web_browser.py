@@ -83,7 +83,10 @@ function makeElement(id) {
         return on;
       },
     },
-    addEventListener() {}, removeEventListener() {}, appendChild: c => c, append() {},
+    // What the page listens for on the element (a step clicks a button the page made).
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    removeEventListener() {}, appendChild: c => c, append() {},
     prepend() {}, replaceChildren() {}, remove() {}, setAttribute() {}, removeAttribute() {},
     getAttribute: () => null, querySelector: () => makeElement('query'), querySelectorAll: () => [],
     focus() {}, blur() {}, click() {}, insertBefore: c => c, removeChild: c => c,

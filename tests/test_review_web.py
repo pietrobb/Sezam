@@ -90,6 +90,8 @@ HELPERS = [
     "webKeyStoreOtherRecords",
     # R13 d13-tle1: a write refused for a stale key epoch ends the session.
     "endSessionIfKeyEpochStale",
+    # N4 (sadk2 reviews, review 1 of web-rebase): a conflict's base copy and the newest copy seen.
+    "webChangeBaseCopy", "webNewestSeen", "webIsNewestSeen",
 ]
 
 

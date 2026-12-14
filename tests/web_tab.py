@@ -137,10 +137,24 @@ const tabActions = {
     const ids = Object.keys(page('state').syncConflicts || {});
     try { await page('discardWebConflictedChanges')(ids); return null; } catch (err) { return err.message || String(err); }
   },
-  // ... and Keep my changes (N4).
+  // ... and Keep my changes (N4): the banner's button, clicked (it asks the
+  // user first: step.confirm answers). The click starts the keep without
+  // waiting for it; the step waits for what it started.
   async keep_mine() {
-    const ids = Object.keys(page('state').syncConflicts || {});
-    try { await page('keepWebConflictedChanges')(ids); return null; } catch (err) { return err.message || String(err); }
+    const button = created.filter(el => el.textContent === 'sync.keep_mine').pop();
+    if (!button) return 'no Keep my changes button';
+    const keep = page('keepWebConflictedChanges');
+    let started = null;
+    context.keepWebConflictedChanges = (...args) => (started = keep(...args));
+    try {
+      for (const listener of button.listeners.click || []) await listener({ preventDefault() {} });
+      if (started) await started;
+      return null;
+    } catch (err) {
+      return err.message || String(err);
+    } finally {
+      context.keepWebConflictedChanges = keep;
+    }
   },
   // The set-aside banner after a password change elsewhere: the previous
   // password, then Restore (it also retries the queue).

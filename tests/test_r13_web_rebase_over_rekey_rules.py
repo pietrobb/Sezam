@@ -12,6 +12,11 @@ each guard of the rebase has its case:
   key not here yet: the conflict stays, nothing is rebased;
 * a pull keeps, as the conflict's base, only the copy of the change's own
   base (version and hash), never another copy it holds;
+* only onto the newest copy the page has seen of the id (review 1 B1): a
+  server that rolls the id back to an older copy, names a newer version, or
+  serves two copies of one version gets the conflict;
+* "the same content" is all of it: a rename, a tag or another meta key, a
+  folder's new name each stay a conflict (review 1 B2);
 * "Keep my changes" (the user's explicit choice) puts a chosen conflict's
   change on top of the server's version, whatever its content; a refusal of
   the team log (no server version) is not a version to build on.
@@ -59,12 +64,19 @@ const page = code => vm.runInContext(code, context);
   const E = '01JE0000000000000000000001', F = '01JF0000000000000000000001';
   const keys = { [OLD]: key(1), [NEW]: key(2), [OTHER]: key(3) };
   const b64 = bytes => Buffer.from(bytes).toString('base64');
-  const item = (version, dekId, password, extra = {}) => {
-    const content = { name: 'vpn', tags: [], fields: [{ key: 'password', value: password, sensitive: true }] };
+  const item = (version, dekId, password, extra = {}, meta = {}) => {
+    const content = { name: 'vpn', tags: [], fields: [{ key: 'password', value: password, sensitive: true }], ...meta };
     const payload = b64(context.encryptEntryPayload(content, dekId, E, version, keys[dekId], s));
-    return { id: E, object_type: 'entry', version, payload, payload_hash: `h${version}-${dekId}-${password}`,
+    const tag = Object.keys(meta).length ? `-${JSON.stringify(meta)}` : '';
+    return { id: E, object_type: 'entry', version, payload, payload_hash: `h${version}-${dekId}-${password}${tag}`,
              parent_ref: F, is_deleted: 0, ...extra };
   };
+  // A folder (node) G in F: its name is all its content.
+  const G = '01JF0000000000000000000003';
+  const folder = (version, dekId, name) => ({
+    id: G, object_type: 'node', version, parent_ref: F, is_deleted: 0, payload_hash: `n${version}-${dekId}-${name}`,
+    payload: b64(context.encryptEnvelope({ name }, page('BLOB_KIND').NODE_META, dekId, G, version, keys[dekId], s)),
+  });
   // Stubs: what the rebase seals (signing needs no keypair here), saving,
   // rendering, and the core's input (the archive OLD -> NEW, both held).
   const sealed = [];
@@ -79,18 +91,24 @@ const page = code => vm.runInContext(code, context);
   context.resealContext = () => ({ trusted: false, successors, held: Object.keys(page('state').deks) });
   const base = item(2, OLD, 'v1');
   const local = { ...item(3, OLD, 'web-edit'), base_version: 2, base_payload_hash: base.payload_hash };
-  async function rebase(server, { withBase = true, deks = { [NEW]: keys[NEW] } } = {}) {
+  // `seen` (the newest copy the page has seen of the id) is the server's
+  // copy itself unless a case says otherwise.
+  async function rebase(server, { withBase = true, deks = { [NEW]: keys[NEW] }, seen = [server], held = null,
+                                  mine = local, own = base } = {}) {
     const state = page('state');
+    const id = server.id;
     state.deks = deks;
     state.supersededDeks = { [OLD]: keys[OLD] };
-    state.outbox = { [E]: local };
-    state.outboxSent = { [E]: [[3, local.payload_hash]] };
-    state.syncConflicts = { [E]: { local_object: local, server_object: server, detected_at: 1,
-                                   ...(withBase ? { base_object: base } : {}) } };
+    state.syncObjects = held ? { [id]: held } : {};
+    state.outbox = { [id]: mine };
+    state.outboxSent = { [id]: [[3, mine.payload_hash]] };
+    state.syncConflicts = { [id]: { local_object: mine, server_object: server, detected_at: 1,
+                                    ...(withBase ? { base_object: own } : {}),
+                                    ...(seen ? { seen: context.webNewestSeen(null, seen) } : {}) } };
     sealed.length = 0;
     const count = await context.rebaseWebConflictsOverUnchangedContent(s);
-    const queued = state.outbox[E];
-    return { count, conflict: Boolean(state.syncConflicts[E]), sealed: [...sealed],
+    const queued = state.outbox[id];
+    return { count, conflict: Boolean(state.syncConflicts[id]), sealed: [...sealed],
              queued: { version: queued.version, base_version: queued.base_version ?? null,
                        base_payload_hash: queued.base_payload_hash ?? null } };
   }
@@ -104,6 +122,20 @@ const page = code => vm.runInContext(code, context);
   successors = { [OLD]: LATER };  // the folder's newest key is not here yet
   out.waits = await rebase(item(3, NEW, 'v1'));
   successors = { [OLD]: NEW };
+  // Review 1 B2 (A1): "the same content" is all of it, not the fields alone:
+  // another member's rename, tag or meta change is a real change.
+  out.renamed = await rebase(item(3, NEW, 'v1', {}, { name: 'vpn-renamed' }));
+  out.tagged = await rebase(item(3, NEW, 'v1', {}, { tags: ['prod'] }));
+  out.meta = await rebase(item(3, NEW, 'v1', {}, { tier: 'high' }));
+  const folderBase = folder(2, OLD, 'Ops');
+  const folderLocal = { ...folder(3, OLD, 'Ops-web'), base_version: 2, base_payload_hash: folderBase.payload_hash };
+  out.folder_rekeyed = await rebase(folder(3, NEW, 'Ops'), { mine: folderLocal, own: folderBase });
+  out.folder_renamed = await rebase(folder(3, NEW, 'Ops-desk'), { mine: folderLocal, own: folderBase });
+  // Review 1 B1: only onto the newest copy the page has seen of the id.
+  out.rolled_back = await rebase(item(3, NEW, 'v1'), { seen: [item(4, NEW, 'desk-edit'), item(3, NEW, 'v1')] });
+  out.named_above = await rebase(item(3, NEW, 'v1'), { seen: [{ id: E, version: 4, payload_hash: 'x' }, item(3, NEW, 'v1')] });
+  out.equivocated = await rebase(item(3, NEW, 'v1'), { seen: [item(3, NEW, 'desk-edit'), item(3, NEW, 'v1')] });
+  out.nothing_seen = await rebase(item(3, NEW, 'v1'), { seen: null });
 
   // The pull keeps as the conflict's base only the copy of the change's own base.
   const reconcile = (held, prior = {}) => {
@@ -117,17 +149,53 @@ const page = code => vm.runInContext(code, context);
     held_other_prior_base: reconcile({ [E]: item(3, OLD, 'desk-edit') },
       { [E]: { local_object: local, server_object: item(3, OLD, 'desk-edit'), base_object: base } }),
     nothing_held: reconcile(null),
+    // Review 1 B2 (A2): a copy of the base's version with another hash (an
+    // equivocated base) is not the change's base.
+    held_base_version_other_hash: reconcile({ [E]: item(2, OLD, 'desk-edit') }),
   };
-  // Keep my changes (the user's choice): on top of the server's version the
-  // conflict names, whatever its content; a refusal (no server version) stays.
-  context.retryAllWebDirtyObjects = async () => {};
-  const keep = async (server, ids = [E]) => {
+  // ... and so nothing is rebased: the server's newer copy re-keyed that
+  // other content, not what the change was made on.
+  {
     const state = page('state');
     state.deks = { [NEW]: keys[NEW] };
     state.supersededDeks = { [OLD]: keys[OLD] };
+    state.syncObjects = {};
+    state.outboxSent = {};
+    const server = item(3, NEW, 'desk-edit');
+    const r = context.reconcileWebDirtyState([server], { [E]: local }, {}, {}, { [E]: item(2, OLD, 'desk-edit') });
+    state.outbox = r.outbox;
+    state.syncConflicts = r.conflicts;
+    sealed.length = 0;
+    out.equivocated_base = { count: await context.rebaseWebConflictsOverUnchangedContent(s),
+                             conflict: Boolean(state.syncConflicts[E]), sealed: sealed.length };
+  }
+  // Review 1 B1: what a pull and a refused push leave as the newest copy seen.
+  {
+    const v4 = item(4, NEW, 'desk-edit');
+    const v3 = item(3, NEW, 'v1');
+    const first = context.reconcileWebDirtyState([v4], { [E]: local }, {}, {}, { [E]: base }).conflicts[E];
+    // The server then serves the older re-key copy: the seen copy stays v4.
+    const rolled = context.reconcileWebDirtyState([v3], { [E]: local }, { [E]: first }, {}, { [E]: v3 }).conflicts[E];
+    const newer = context.reconcileWebDirtyState([item(5, NEW, 'v1')], { [E]: local }, { [E]: rolled }, {}, { [E]: v3 })
+      .conflicts[E];
+    out.seen = {
+      first: [first.seen.version, first.seen.copy.payload_hash, first.seen.split],
+      rolled: [rolled.seen.version, rolled.seen.copy.payload_hash, rolled.seen.split],
+      newer: [newer.seen.version, newer.seen.copy.payload_hash, newer.seen.split],
+    };
+  }
+  // Keep my changes (the user's choice): on top of the server's version the
+  // conflict names, whatever its content; a refusal (no server version) stays.
+  context.retryAllWebDirtyObjects = async () => {};
+  const keep = async (server, ids = [E], { seen = null, held = null } = {}) => {
+    const state = page('state');
+    state.deks = { [NEW]: keys[NEW] };
+    state.supersededDeks = { [OLD]: keys[OLD] };
+    state.syncObjects = held ? { [E]: held } : {};
     state.outbox = { [E]: local };
     state.outboxSent = { [E]: [[3, local.payload_hash]] };
-    state.syncConflicts = { [E]: { local_object: local, server_object: server, detected_at: 1 } };
+    state.syncConflicts = { [E]: { local_object: local, server_object: server, detected_at: 1,
+                                   ...(seen ? { seen: context.webNewestSeen(null, seen) } : {}) } };
     sealed.length = 0;
     await context.keepWebConflictedChanges(ids);
     const queued = state.outbox[E];
@@ -140,6 +208,10 @@ const page = code => vm.runInContext(code, context);
     named_only: await keep({ id: E, version: 3, payload_hash: edited.payload_hash }),
     refused: await keep({ id: E, version: null, payload_hash: null }),
     not_chosen: await keep(edited, []),
+    // Review 1 B1: kept on a copy older than one the page has seen or holds,
+    // the change goes one above those (it never signs a second copy of one).
+    above_seen: await keep(edited, [E], { seen: [item(5, NEW, 'desk-edit-2'), edited] }),
+    above_held: await keep(edited, [E], { held: item(6, NEW, 'desk-edit-3') }),
   };
   process.stdout.write(JSON.stringify(out));
 })().catch((error) => { console.error(error); process.exit(1); });
@@ -167,7 +239,9 @@ def test_the_page_rebases_only_over_the_same_content():
     assert out["rekeyed"]["queued"] == {"version": 4, "base_version": 3,
                                         "base_payload_hash": "h3-01JD00000000000000000000NW-v1"}
     # Everything else stays the conflict it was: nothing sealed, the change as queued.
-    for case in ("edited", "unopened", "moved", "deleted", "no_base", "waits"):
+    stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
+             "rolled_back", "named_above", "equivocated", "nothing_seen")
+    for case in stays:
         assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
         assert out[case]["sealed"] == [], (case, out[case])
         assert out[case]["queued"]["version"] == 3 and out[case]["queued"]["base_version"] == 2, (case, out[case])
@@ -179,6 +253,7 @@ def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
         "held_other": "none",  # another copy held here is not what the change was made on
         "held_other_prior_base": 2,
         "nothing_held": "none",
+        "held_base_version_other_hash": "none",  # the base's version, another copy: not the base
     }
 
 
@@ -193,3 +268,39 @@ def test_keep_mine_puts_the_change_on_top_of_the_servers_version():
     for case in ("refused", "not_chosen"):
         assert keep[case] == {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}, (
             case, keep[case])
+
+
+def test_a_folder_rebases_only_over_its_own_name():
+    """Review 1 B2 (A1): a folder's content is its name: the re-key of the
+    same name is rebased; another member's rename of it stays a conflict."""
+    out = _outcome()
+    assert out["folder_rekeyed"]["count"] == 1 and not out["folder_rekeyed"]["conflict"], out["folder_rekeyed"]
+    [sealed] = out["folder_rekeyed"]["sealed"]
+    assert sealed["key"] == "01JD00000000000000000000NW" and sealed["content"] == {"name": "Ops-web"}, sealed
+    renamed = out["folder_renamed"]
+    assert renamed["count"] == 0 and renamed["conflict"] and renamed["sealed"] == [], renamed
+    assert renamed["queued"]["version"] == 3 and renamed["queued"]["base_version"] == 2, renamed
+
+
+def test_an_equivocated_base_is_no_base():
+    """Review 1 B2 (A2): the page holds a copy of the base's version with
+    another hash; the server's newer copy re-keys that content. Not the
+    change's base: no base kept, nothing rebased, the conflict stays."""
+    out = _outcome()
+    assert out["reconcile"]["held_base_version_other_hash"] == "none"
+    assert out["equivocated_base"] == {"count": 0, "conflict": True, "sealed": 0}
+
+
+def test_the_conflict_keeps_the_newest_copy_seen():
+    """Review 1 B1: a server that serves an older copy (rolled back) does not
+    lower what the page has seen; a newer signed copy raises it."""
+    seen = _outcome()["seen"]
+    assert seen["first"] == [4, "h4-01JD00000000000000000000NW-desk-edit", False]
+    assert seen["rolled"] == seen["first"]
+    assert seen["newer"] == [5, "h5-01JD00000000000000000000NW-v1", False]
+
+
+def test_keep_mine_goes_above_every_version_seen_or_held():
+    keep = _outcome()["keep"]
+    assert keep["above_seen"]["queued"] == [6, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_seen"]
+    assert keep["above_held"]["queued"] == [7, 3, "h3-01JD00000000000000000000NW-desk-edit"], keep["above_held"]

@@ -2697,6 +2697,69 @@ function withLegacyWebBase(localObject, serverObject) {
     };
 }
 
+/**
+ * N4 review 1 B1: the newest server copy this page has seen of a conflicted
+ * id, carried with the conflict across pulls and refused pushes: `version`
+ * the highest version any copy or a refusal named, `copy` the newest signed
+ * copy pulled (what identifies it: heldCopyKey's fields), `split` when two
+ * signed copies of that version differ (the core's against_held:
+ * equivocation). A queued id takes every pulled copy (the core decides it
+ * against the queued write, not the held copy), so a server that rolls the
+ * id back to an older copy reaches the conflict; the rebase over unchanged
+ * content builds only on the newest copy seen
+ * (rebaseWebConflictsOverUnchangedContent), never on an older one.
+ */
+function webNewestSeen(prior, copies) {
+    const seen = {
+        version: Number.isSafeInteger(prior?.version) ? prior.version : null,
+        copy: prior?.copy || null,
+        split: !!prior?.split,
+    };
+    for (const copy of copies) {
+        const version = Number(copy?.version);
+        if (copy?.version == null || !Number.isSafeInteger(version)) continue;
+        if (seen.version === null || version > seen.version) seen.version = version;
+        // A refusal's reply names a version only: it raises the floor.
+        if (!copy.payload_hash || !['node', 'entry'].includes(copy.object_type)) continue;
+        const summary = {
+            id: copy.id, object_type: copy.object_type, version, parent_ref: copy.parent_ref || null,
+            target_user_id: copy.target_user_id || null, is_deleted: copy.is_deleted ? 1 : 0,
+            payload_hash: copy.payload_hash,
+        };
+        const decision = seen.copy ? webHeldDecision(seen.copy, summary, 0) : 'apply';
+        if (decision === 'apply') {
+            seen.copy = summary;
+            seen.split = false;
+        } else if (decision === 'equivocation') {
+            seen.split = true;
+        }
+    }
+    return seen;
+}
+
+/**
+ * Whether `server` is the newest copy this page has seen of its id (`seen`,
+ * webNewestSeen): no version above it was named, and the newest signed copy
+ * seen is this very copy (the core's against_held: same), not another copy of
+ * its version.
+ */
+function webIsNewestSeen(seen, server) {
+    if (!seen?.copy || seen.split || Number(server.version) !== seen.version) return false;
+    return webHeldDecision(seen.copy, server, 0) === 'same';
+}
+
+/**
+ * N4 (sadk2 reviews): of `copies`, the one the queued change `localObject`
+ * was made on (its own base: version and hash), or null.
+ */
+function webChangeBaseCopy(localObject, copies) {
+    if (localObject.base_version == null) return null;
+    return copies.find(copy =>
+        copy?.payload && copy.id === localObject.id &&
+        Number(copy.version) === Number(localObject.base_version) &&
+        copy.payload_hash === localObject.base_payload_hash) || null;
+}
+
 function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, held = null) {
     const nextDirtyObjects = { ...(outbox || {}) };
     const nextConflicts = { ...(priorConflicts || {}) };
@@ -2740,16 +2803,14 @@ function reconcileWebDirtyState(serverObjects, outbox, priorConflicts, sent, hel
             // apart by its content (rebaseWebConflictsOverUnchangedContent).
             // Only the copy of the change's own base (version and hash).
             const localObject = nextDirtyObjects[serverObject.id];
-            const base = localObject.base_version == null ? null
-                : [priorConflicts?.[serverObject.id]?.base_object, held?.[serverObject.id]].find(copy =>
-                    copy?.payload && copy.id === serverObject.id &&
-                    Number(copy.version) === Number(localObject.base_version) &&
-                    copy.payload_hash === localObject.base_payload_hash);
+            const base = webChangeBaseCopy(localObject, [priorConflicts?.[serverObject.id]?.base_object, held?.[serverObject.id]]);
+            const prior = priorConflicts?.[serverObject.id];
             nextConflicts[serverObject.id] = {
                 local_object: localObject,
                 server_object: serverObject,
                 detected_at: Date.now(),
                 ...(base ? { base_object: base } : {}),
+                seen: webNewestSeen(prior?.seen, [prior?.server_object, held?.[serverObject.id], serverObject]),
             };
         }
         // keep_unsent: the change builds on this copy (or a newer one).
@@ -6516,7 +6577,7 @@ async function keepWebConflictedChanges(ids) {
             const conflict = state.syncConflicts[id];
             const local = state.outbox[id];
             if (!conflict || !local || conflict.server_object?.version == null) continue;
-            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium);
+            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium, conflict.seen);
             if (!next) continue;
             state.outbox[id] = next;
             delete state.syncConflicts[id];
@@ -8464,14 +8525,23 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
         const serverVer = conflict.server_version != null ? conflict.server_version : '?';
         // An atomic batch names the object of the bundle the server refused.
         const refusedObj = bundle.find(obj => obj.id === conflict.id) || vaultObj;
+        const namedCopy = {
+            id: refusedObj.id,
+            version: conflict.server_version,
+            payload_hash: conflict.server_payload_hash,
+        };
+        const before = state.syncConflicts[refusedObj.id];
+        const heldCopy = state.syncObjects?.[refusedObj.id] || state.fullPullHeld?.[refusedObj.id];
+        const baseCopy = webChangeBaseCopy(refusedObj, [before?.base_object, heldCopy]);
         state.syncConflicts[refusedObj.id] = {
             local_object: refusedObj,
-            server_object: {
-                id: refusedObj.id,
-                version: conflict.server_version,
-                payload_hash: conflict.server_payload_hash,
-            },
+            server_object: namedCopy,
             detected_at: Date.now(),
+            // N4 review 1 B1: the copy the change was made on and what this
+            // page saw of the id stay (a server rolled back since is no copy
+            // to build on; its reply names a version only).
+            ...(baseCopy ? { base_object: baseCopy } : {}),
+            seen: webNewestSeen(before?.seen, [before?.server_object, heldCopy, namedCopy]),
         };
         await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
         renderWebSyncConflicts();
@@ -8855,7 +8925,7 @@ function webSealingKeyNow(dekId, pass) {
  * re-key). Null when this page cannot open the change or does not hold that
  * key yet. The server's version check still decides when it is sent.
  */
-async function rebasedOnWebServerCopy(local, server, context, _sodium) {
+async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = null) {
     const dekId = payloadDekId(local);
     if (!dekId) return null;
     const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
@@ -8863,8 +8933,12 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium) {
     context.pass ??= resealContext(_sodium);
     const to = webSealingKeyNow(dekId, context.pass);
     if (!state.deks[to]) return null;  // the folder's new key is not here yet
-    const sent = (state.outboxSent?.[local.id] || []).map(([v]) => Number(v));
-    const version = Math.max(Number(server.version), ...sent) + 1;
+    // Above every version this page sent, holds or has seen of it (N4 review
+    // 1 B1): it never signs a second copy of a version it knows.
+    const held = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
+    const known = [server.version, held?.version, seen?.version, ...(state.outboxSent?.[local.id] || []).map(([v]) => v)]
+        .map(Number).filter(Number.isSafeInteger);
+    const version = Math.max(...known) + 1;
     const sealed = await sealVaultObject({ ...local, payloadData, dekId: to, version });
     return { ...local, ...sealed, base_version: Number(server.version), base_payload_hash: server.payload_hash };
 }
@@ -8888,8 +8962,12 @@ async function rebaseWebConflictsOverUnchangedContent(_sodium) {
         const server = conflict.server_object;
         const base = conflict.base_object;
         if (!local || !base || !server?.payload || !['node', 'entry'].includes(local.object_type)) continue;
+        // N4 review 1 B1: only on the newest copy this page has seen of it; a
+        // server that rolled the id back (to a re-key's copy) under a real
+        // edit seen since gets the conflict, not that edit overwritten.
+        if (!webIsNewestSeen(conflict.seen, server)) continue;
         if (!webCopiesHoldTheSameContent(base, server, _sodium)) continue;
-        const next = await rebasedOnWebServerCopy(local, server, context, _sodium);
+        const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);
         if (!next) continue;
         state.outbox[id] = next;
         delete state.syncConflicts[id];
