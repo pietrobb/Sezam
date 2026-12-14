@@ -2892,8 +2892,8 @@ MUTANTS = (
     ),
     Mutant(
         "DS18", "open", "src/sezam/vault/resync_went_back.py",
-        "            return teamlog.may_write(team, current, client._user_id)\n",
-        "            return True\n",
+        "    return folder is not None and teamlog.may_write(team, folder, client._user_id)\n",
+        "    return folder is not None\n",
         ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
         "INV-1 / stuck: a member the log gives no write access sends a folder again; the server refuses it on every push",
     ),
@@ -2920,10 +2920,66 @@ MUTANTS = (
     ),
     Mutant(
         "DS22", "revert", "src/sezam/vault/resync_went_back.py",
-        "        client._set_base(obj_id, version, server_copy.get(\"payload_hash\"), parent=parent)\n",
+        "        client._set_base(obj_id, version, server_copy.get(\"payload_hash\"))\n",
         "",
         ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
         "the folder sent again builds on this device's version, not the server's copy: a conflict on its first push",
+    ),
+    Mutant(
+        "DS23", "open", "src/sezam/vault/resync_went_back.py",
+        "                if refused_for_good(client, team, folder := refused_folder_above(db, obj_id))}\n",
+        "                if (folder := refused_folder_above(db, obj_id)) or True}\n",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py",),
+        "x1 data loss (review 3 B1): the full resync sends this device's folder over a copy the withheld log takes later (another device's rename, a withheld grant's write); once the log comes it is gone everywhere, nothing named",
+    ),
+    Mutant(
+        "DS24", "open", "src/sezam/vault/rekey_trash.py",
+        "    if folder not in copies or not refused_for_good(client, client.team_state(), folder):\n",
+        "    if folder not in copies:\n",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py",),
+        "x1 data loss (review 3 B1): a change below a folder the withheld log takes later sends this device's folder over it at push; the other device's rename (and its edit, by R18-H3 next) is gone, nothing named",
+    ),
+    Mutant(
+        "DS25", "open", "src/sezam/vault/rekey_trash.py",
+        "    if folder_id in (db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}):\n        return False\n",
+        "",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py",),
+        "x1 data loss (review 3 B1): a folder copy on a key the withheld log names later counts as refused for good and is superseded",
+    ),
+    Mutant(
+        "DS26", "open", "src/sezam/vault/rekey_trash.py",
+        "    return client._signer_id(held) in removed\n",
+        "    return True\n",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py",),
+        "x1 data loss (review 3 B1): a write a withheld grant allows (Carol, a member the log did not remove) counts as refused for good and is superseded",
+    ),
+    Mutant(
+        "DS27", "revert", "src/sezam/vault/rekey_trash.py",
+        "    return client._signer_id(held) in removed\n",
+        "    return False\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1: a folder a removed member signed after the removal (above every device's copy) is never superseded; what waits below it waits for good",
+    ),
+    Mutant(
+        "DS28", "open", "src/sezam/vault/rekey_trash.py",
+        "{uid for uid, member in team.members.items() if not member.active}",
+        "{uid for uid, member in team.members.items() if member.active}",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py", "tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1: an active member's write the withheld log allows is superseded, a removed member's waits for good",
+    ),
+    Mutant(
+        "DS29", "revert", "src/sezam/vault/resync_went_back.py",
+        "        return True  # one account: no one else writes here\n",
+        "        return False\n",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py",),
+        "x1 (review 3 R1): a device with no team log never sends again a folder the server went back on; it loses that folder and what is in it",
+    ),
+    Mutant(
+        "DS30", "open", "src/sezam/vault/resync_went_back.py",
+        "    return folder is not None and teamlog.may_write(team, folder, client._user_id)\n",
+        "    return folder is None or teamlog.may_write(team, folder, client._user_id)\n",
+        ("tests/test_r13_d14_sa_r3_log_withheld.py",),
+        "stuck (review 3 R2): outside every team folder an account that is not the log's admin (its role handed over) sends a folder again; the server refuses it on every push",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

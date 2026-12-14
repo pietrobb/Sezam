@@ -29,13 +29,11 @@ do (R16-N8).
 
 from __future__ import annotations
 
-from typing import Optional
-
 from .. import teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import outbox
-from .rekey_trash import refused_folder_above
+from .rekey_trash import refused_folder_above, refused_for_good
 
 
 def confirmed_folders(db) -> dict[str, int]:
@@ -55,18 +53,16 @@ def confirmed_folders(db) -> dict[str, int]:
 
 def _team_folder_lets_write(client, team, folder_id: str) -> bool:
     """The team log lets this account write ``folder_id``: the first team
-    folder above it (itself included), walked through the rows held here."""
+    folder above it (itself included) in the rows held here, as the core
+    walks it (authority::team_folder_above). In no team folder nothing goes
+    back: outside them the log's admin writes (a role handed over leaves
+    this account the folders and no write there), and a member's personal
+    tree is its own keys'."""
     if team is None:
         return True  # one account: no one else writes here
-    current: Optional[str] = folder_id
-    for _ in range(64):
-        if current is None:
-            return False
-        if current in team.folders:
-            return teamlog.may_write(team, current, client._user_id)
-        row = client._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (current,))
-        current = row["parent_id"] if row else None
-    return False
+    parents = {row["id"]: row["parent_id"] for row in client._db.fetchall("SELECT id, parent_id FROM nodes")}
+    folder = teamlog.team_folder_above(team, parents, folder_id)
+    return folder is not None and teamlog.may_write(team, folder, client._user_id)
 
 
 def _name_key(db, folder_id: str) -> str:
@@ -88,8 +84,10 @@ def to_send_again(client, confirmed: dict[str, int], unauthorized: set, objects:
     folder no device sends again (the server's copy newer than every
     device's, written by an account the log refuses there)."""
     db = client._db
-    blocking = {refused_folder_above(db, obj_id) for obj_id in waiting}
     team = client.team_state()
+    # Not over a copy the log may take yet (review 3 B1): those copies wait for it.
+    blocking = {folder for obj_id in waiting
+                if refused_for_good(client, team, folder := refused_folder_above(db, obj_id))}
 
     def key_kept(folder_id: str) -> bool:
         key = _name_key(db, folder_id)
@@ -108,9 +106,12 @@ def send_again(client, went_back: dict[str, dict], confirmed: dict[str, int]) ->
     """Seal each kept folder one version above both copies (no other
     device's copy of the version held is met again) on its current key, as
     a change of the server's copy, queued. In the full resync's
-    transaction, after the keys are kept."""
+    transaction, after the keys are kept. As R18-H3 over a refused copy,
+    the base keeps no parent (review 3, B2 R8): the refused copy's parent is
+    not where the folder was here, the row's is what a pull judges a later
+    copy against (sync_writers _authority_previous)."""
     for obj_id, server_copy in sorted(went_back.items()):
-        version, parent = int(server_copy.get("version") or 0), server_copy.get("parent_ref") or ""
+        version = int(server_copy.get("version") or 0)
         client._db.execute("UPDATE nodes SET version = ? WHERE id = ?", (confirmed[obj_id], obj_id))
-        client._rebase_local(obj_id, "node", max(version, confirmed[obj_id]), server_copy.get("payload_hash"), parent)
-        client._set_base(obj_id, version, server_copy.get("payload_hash"), parent=parent)
+        client._rebase_local(obj_id, "node", max(version, confirmed[obj_id]), server_copy.get("payload_hash"))
+        client._set_base(obj_id, version, server_copy.get("payload_hash"))

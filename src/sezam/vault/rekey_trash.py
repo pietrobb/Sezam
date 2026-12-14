@@ -69,6 +69,40 @@ def refused_folder_above(db, object_id: str) -> Optional[str]:
     return folder
 
 
+def refused_for_good(client, team, folder_id: str) -> bool:
+    """The server's copy of ``folder_id`` the pulls refused is one no longer
+    team log takes: not one the core stores to apply once the log names its
+    key (UNKNOWN_KEY_WRITES_META) or gives its signer write there
+    (LOG_REFUSED_WRITES_META), unless that signer is a member the log held
+    here removed.
+
+    R13 d14-sa review 3 (B1): a server that withheld the log's tail (the
+    phone removed Bob, which re-keyed F and Sub, then renamed Sub) served
+    the laptop the phone's rename on a key its log did not name yet. The
+    laptop's own item waited below it, and both ways out of that wait (the
+    full resync's and the push's) sent the laptop's Sub over the rename:
+    once the log came, the rename was gone on every device with nothing
+    named. Such a copy waits for the log (the core applies it then), and
+    the change below it is a conflict the pull names then. A withheld grant
+    of write is the same (a member, or a new one, withheld): only a signer
+    the log removed (Bob signing after his removal) is refused for good. A
+    removed member comes back only by a readmit, on keys the log never saw
+    (team_migration.readmit; add_member takes no revoked account), and a
+    copy signed with those does not verify against the log held here: it
+    is never stored as refused by this rule."""
+    from .sync_writers import LOG_REFUSED_WRITES_META, UNKNOWN_KEY_WRITES_META
+
+    db = client._db
+    if folder_id in (db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}):
+        return False
+    held = (db.get_meta_json(LOG_REFUSED_WRITES_META) or {}).get(folder_id)
+    if held is None:
+        return True
+    # No log, no such refusal (the log's rule refused it); a new member is not removed.
+    removed = set() if team is None else {uid for uid, member in team.members.items() if not member.active}
+    return client._signer_id(held) in removed
+
+
 def supersede_refused_folder_above(client, object_id: str) -> bool:
     """A queued change of ``object_id`` conflicts with a server copy this
     device holds back below a folder its pull refused on its own (the
@@ -85,19 +119,20 @@ def supersede_refused_folder_above(client, object_id: str) -> bool:
     change in the folder is what R18-H3 acts on: the folder this device holds
     goes up above the refused one (changed here too, R18-H3 seals it above
     that copy all the same)."""
-    from .sync_writers import IGNORED_WRITES_META, REFUSED_COPIES_META
+    from .sync_writers import REFUSED_COPIES_META
 
     db = client._db
     folder = refused_folder_above(db, object_id)  # None unless that copy waits below one
     copies = db.get_meta_json(REFUSED_COPIES_META) or {}
-    if folder not in copies:
+    if folder not in copies or not refused_for_good(client, client.team_state(), folder):
         return False
     version, payload_hash = copies[folder]
     # Held here, and not sealed above that copy already (sent since).
     if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND version <= ?", (folder, version)) is None:
         return False
-    parent = (db.get_meta_json(IGNORED_WRITES_META) or {}).get(folder)
-    client._rebase_local(folder, "node", version, payload_hash, parent or "")
+    # As R18-H3 over a refused copy: its parent is not where the folder was
+    # here (review 3, B2 R6); the base keeps no parent, the row's is judged.
+    client._rebase_local(folder, "node", version, payload_hash)
     return True
 
 
