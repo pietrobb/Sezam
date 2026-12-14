@@ -216,6 +216,47 @@ def build_cases() -> list[dict]:
          _from(copy.deepcopy(rekeyed).recovery(A, R1).wrap(A, W1)),
          _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B,
          refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # d14-tl (TeamLogMachine, deep run on 8ae294a): the server restored from
+    # a backup lost the admin's records Bob had pulled; another device of the
+    # admin, which never saw them, handed the role on the restored log, to Bob
+    # in the end. The admin makes nothing again there; Bob, the one who could
+    # give the role back, follows without them. Any other device still waits:
+    # the role with another member, back with the admin, or a lost record of
+    # an author who handed nothing away (R16-H1).
+    def handed_on(log: Log, via: Actor, to: Actor) -> Log:
+        return _handover(log, to=via).add("member.role", via, {"user_id": to.uid, "role": "admin"}).add(
+            "member.role", via, {"user_id": via.uid, "role": "member"})
+    case("member_the_admin_handed_the_role_to_after_a_restore", own, _from(_handover(_base())),
+         user=B, held=B, abandoned=[])
+    case("member_the_role_was_handed_on_to_after_a_restore", own, _from(handed_on(_base(), C, B)),
+         user=B, held=B, abandoned=[])
+    case("member_another_member_has_the_role_after_a_restore", own, _from(_handover(_base(), to=C)),
+         user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_the_role_went_back_to_the_author_after_a_restore", own, _from(handed_on(_base(), B, A)),
+         user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_the_role_handed_to_lost_a_record_of_another_author",
+         _from(_handover(_base(), to=C).rotate(C, E, author=C)), _from(_handover(_base(), to=C).add(
+             "member.role", C, {"user_id": B.uid, "role": "admin"}).add(
+             "member.role", C, {"user_id": C.uid, "role": "member"})),
+         user=B, held=B,
+         refusal="record 5 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # Review 1 of d14-tl: the log holds several admins at once. The last
+    # record on the server's side that sets Bob's role or removes him
+    # decides; a grant later taken back is no role at the head.
+    def two_admins(log: Log) -> Log:
+        return log.add("member.role", A, {"user_id": C.uid, "role": "admin"}).add(
+            "member.role", A, {"user_id": B.uid, "role": "admin"}).add(
+            "member.role", A, {"user_id": A.uid, "role": "member"})
+    case("member_one_of_two_admins_the_role_was_handed_to_after_a_restore", own, _from(two_admins(_base())),
+         user=B, held=B, abandoned=[])
+    case("member_demoted_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).add(
+        "member.role", C, {"user_id": B.uid, "role": "member"})), user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
+    case("member_removed_after_the_role_was_handed_to_it", own, _from(two_admins(_base()).add(
+        "member.role", C, {"user_id": B.uid, "role": "member"}).remove(B, by=C)), user=B, held=B,
+         refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     case("no_account", own, _from(_other(_base())), user=None, held=None,
          refusal="record 3 this device saw is not on the server's side (it follows once its author makes that change again)")
     return cases

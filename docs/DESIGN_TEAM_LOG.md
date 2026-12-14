@@ -187,6 +187,18 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   účtu chvíľu vidia rôzny stav. Zdieľať zoznam by vyžadovalo nosič pre celý účet, ktorý čítajú
   všetci klienti (balík účtu SZACCT01 sa zapisuje len s heslom); čaká na rozhodnutie. Test, ktorý
   hranicu drží: `tests/test_r18_l6_withdrawn_per_device.py` (strict xfail).
+- **Rola odovzdaná cez obnovený denník (R13 d14-tl):** server obnovený zo zálohy stratil záznamy
+  admina, ktoré člen už stiahol; iné zariadenie admina, ktoré ich nevidelo, potom na obnovenom
+  denníku odovzdalo rolu tomuto členovi. Člen čakal, kým ich autor urobí znova, autor (už nie
+  admin) ich odložil ako `not_admin` a tím bol zamknutý. Zariadenie nasleduje fork bez stratených
+  záznamov autora, ktorý na strane servera rolu odovzdal, kým je jeho účet adminom na hlave
+  servera: posledný záznam `member.role` alebo `member.remove` na strane servera, ktorý tento účet
+  menuje, je udelenie roly admin (denník pripúšťa viac adminov naraz; člen, ktorému rolu neskôr
+  vzali alebo ktorého odstránili, čaká). Rotáciu identity autora zariadenie čaká, tú autor urobí
+  znova aj ako člen; zariadenia autora urobia stratené zmeny znova, keď sa im rola vráti. Zariadenie
+  iného účtu stále čaká (R16-H1: server drží aj odmietnuté odovzdanie). Toto zariadenie tým nezíska
+  žiadnu autoritu: čo ako admin podpíše, by jeho kľúč podpísal aj tak (`core/src/teamlog/fork.rs`,
+  `tests/vectors/team_log_fork.json`, `tests/test_r13_fork_role_handed_after_restore.py`).
 - **Server R9-F (review `1141a20`):**
   - *Rezervované ID:* `folder.key` ohlási priečinok a kľúč skôr, než prídu ich objekty. Nový objekt
     s takým ID vytvorí len admin alebo autor záznamu, a len ako typ, ktorý denník uvádza (priečinok =

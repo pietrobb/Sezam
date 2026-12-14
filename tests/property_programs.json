@@ -24585,5 +24585,358 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-d14-tla-role-handed-over-a-restored-log": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 deep run on 8ae294a (d14-tla): a server restore lost the admin's team records (folder keys, a grant to m6, m6's removal) that A, C and m6 had pulled; B, which never saw them, handed the role to m6 on the restored log. m6's device refused that log for good ('record 6 this device saw is not on the server's side (it follows once its author makes that change again)'), so it could neither sync nor hand the role back, and A and C set their lost changes aside as not_admin: the team locked (x1). The rollback m6 saw first ('seen at commit_seq 24; this device's checkpoint is 24') is real: the restored server reissued those seqs (verdict reissued). The core now follows a fork without the lost records of an author who handed the role away there while this account is the admin at the server's head (core/src/teamlog/fork.rs); m6 hands the role back, A and C make their lost changes again (m6 removed, F1 re-keyed). tests/test_r13_fork_role_handed_after_restore.py and the vectors pin the rule outside the oracle.",
+  "steps": [
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": true,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "restore_from_trash",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "epoch_down"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-r13-d14-tlb-role-handed-over-a-restored-log": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 deep run on 8ae294a (d14-tlb): the same lock as d14-tla (the role handed to m6 over a restored log m6 forks from), with a web tab of the admin's account open: its teardown retry failed with 'Admin required' because the page asked the server's admin list (state.isAdmin from its sign-in) after another device had handed the role away. Fixed by the fork rule (core/src/teamlog/fork.rs) and, for the page, by not failing the sync on that 403 when the log it holds names another admin (tests/test_r13_web_role_handed_away_while_signed_in.py).",
+  "steps": [
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "restore_from_trash",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": false
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   }
+  ]
  }
 }

@@ -2417,7 +2417,59 @@ MUTANTS = (
         (PHONE_KEY_STORE_KEK_MOVE + "[behind]",),
         "Lockout: a store under a KEK no password derives makes a plain unlock ask for a previous password "
         "that cannot open the local keypair",
-    ),)
+    ),
+    # R13 d14-tl (TeamLogMachine, deep run on 8ae294a): the admin's records
+    # lost by a restore, the role handed to a member over the restored log;
+    # that member's device follows without them while it holds the role.
+    Mutant(
+        "HR1", "revert", "core/src/teamlog/fork.rs",
+        "                || (handed_away.contains(field(&rec.body, \"author\"))\n"
+        "                    && field(&rec.body, \"type\") != \"member.keys\")\n",
+        "",
+        CORE_VECTORS,
+        "d14-tl: the member the admin handed the role to over a restored log waits for the admin's lost "
+        "records, which the admin (no admin there) never makes again: the team locked (x1)",
+        py=("tests/test_r13_fork_role_handed_after_restore.py",),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+    Mutant(
+        "HR2", "open", "core/src/teamlog/fork.rs",
+        "        .filter(|r| admin_here && role_record(&r.body))\n",
+        "        .filter(|r| role_record(&r.body))\n",
+        CORE_VECTORS,
+        "R16-H1: any device follows a fork without the lost records of an author who handed the role "
+        "away, also while another member holds it (a kept hand-over served in place of a removal)",
+        py=("tests/test_r13_fork_role_handed_after_restore.py",),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+    Mutant(
+        "HR3", "open", "core/src/teamlog/fork.rs",
+        "                || (handed_away.contains(field(&rec.body, \"author\"))\n"
+        "                    && field(&rec.body, \"type\") != \"member.keys\")\n",
+        "                || handed_away.contains(field(&rec.body, \"author\"))\n",
+        CORE_VECTORS,
+        "d14-tl: the identity rotation of the author who handed the role away, which it makes again as a "
+        "member, is dropped too (the device keeps that author's old keys)",
+        py=("tests/test_r16_fork_following.py::test_the_python_core_gives_every_answer",),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+    Mutant(
+        "HR4", "open", "core/src/teamlog/fork.rs",
+        "            .find(|r| {\n"
+        "                matches!(field(&r.body, \"type\"), \"member.role\" | \"member.remove\")\n"
+        "                    && data_field(&r.body, \"user_id\") == u\n"
+        "            })\n"
+        "            .is_some_and(|r| role_record(&r.body))\n",
+        "            .find(|r| role_record(&r.body))\n"
+        "            .is_some_and(|r| data_field(&r.body, \"user_id\") == u)\n",
+        CORE_VECTORS,
+        "review 1 of d14-tl: the last admin grant naming this account counts as the role at the head, "
+        "also after a later demotion or removal (a member that is no admin follows without the lost records)",
+        py=("tests/test_r16_fork_following.py::test_the_python_core_gives_every_answer",
+            "tests/test_r13_fork_role_handed_after_restore.py"),
+        web=("tests/test_r16_fork_following.py::test_the_page_core_gives_every_answer",),
+    ),
+)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
