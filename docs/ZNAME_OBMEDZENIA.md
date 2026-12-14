@@ -819,9 +819,17 @@ Ostáva:
   po zálohe (zmena kľúča, odhlásenie) platí do svojej expirácie, najviac 1 h
   (kľúč JWT je viazaný na id databázy, ktoré záloha zachová; review 7c10379).
   Obnovenie predĺžiť nevie (refresh žiada podpis kľúčom účtu).
-- Stránka na 409 `stale_key_epoch` pri pushi stále ukáže surový text servera
-  a Retry ho opakuje (triáž d13-tle1, oprava webu je samostatný balík); po
-  tejto oprave ju reseed ani rejoin nevyvolajú, obnova zo zálohy áno.
+- Opravené (web, triáž d13-tle1): stránka na 409 `stale_key_epoch` pri
+  zápise (uloženie, Retry, re-key dávka odobratia člena) ukazovala surový
+  text servera a Retry ho opakoval naveky. Teraz reláciu ukončí tak ako pull,
+  ktorý vidí novšiu epochu (`error.key_epoch_changed`, `endSessionIfKeyEpochStale`):
+  front (aj žurnál re-key) ostane v IndexedDB a po novom prihlásení (pri zmene
+  hesla po obnove odložených zmien starým heslom) odíde. Test
+  `tests/test_r13_web_stale_key_epoch.py`, mutanty KE1 až KE3. Reseed ani
+  rejoin to už nevyvolajú, obnova zo zálohy áno. Obálky kľúčov pre člena,
+  ktorý zmenil identitu (`sealToRotatedMembers`), túto mapu nemajú:
+  ich chybu stránka zapíše a skúsi ich pri ďalšej synchronizácii, ktorej pull
+  novšiu epochu uvidí a reláciu ukončí.
 - Stavový stroj pri strate databázy kľúč JWT neviaže na novú databázu (server
   v produkcii pri štarte áno: všetky staré tokeny po reseede neplatia už od
   review 7c10379); kontrola `created_at` dáva stroju to isté správanie pre

@@ -2469,6 +2469,19 @@ function endSessionForKeyEpochChange() {
     endSessionWithMessage('error.key_epoch_changed');
 }
 
+// R13 d13-tle1: the server refused a /api/sync POST that carries this
+// session's key_epoch as stale (409 stale_key_epoch): another device changed
+// the account's key material while this session's token stayed valid (a
+// server restored or reseeded under it). The session ends as the pull's does
+// when it sees the newer epoch (error.key_epoch_changed: sign in again; what
+// was queued is in IndexedDB, set aside under the old password if the
+// password changed). Shown raw, every Retry repeated the same 409.
+function endSessionIfKeyEpochStale(err) {
+    if (!err || err.status !== 409 || err.code !== 'stale_key_epoch') return;
+    endSessionForKeyEpochChange();
+    throw new KeyEpochChangedError();
+}
+
 function endSessionWithMessage(messageKey) {
     resetSession();
     showScreen('login-screen');
@@ -4774,10 +4787,17 @@ async function pushWebRekeyBatch(journal, _sodium = state.sodium) {
         }
         return;
     }
-    const response = await sendWebTeamRecords(teamLog, () => postAtomicSyncBatch(journal.objects, {
-        key_epoch: state.keyEpoch, ...(teamLog.length ? { team_log: teamLog } : {}),
-        ...(journal.check_token ? { check_seq: journal.check_seq, check_token: journal.check_token } : {}),
-    }), _sodium);
+    const response = await sendWebTeamRecords(teamLog, async () => {
+        try {
+            return await postAtomicSyncBatch(journal.objects, {
+                key_epoch: state.keyEpoch, ...(teamLog.length ? { team_log: teamLog } : {}),
+                ...(journal.check_token ? { check_seq: journal.check_seq, check_token: journal.check_token } : {}),
+            });
+        } catch (err) {
+            endSessionIfKeyEpochStale(err);  // R13 d13-tle1: the journal stays for the next sign-in
+            throw err;
+        }
+    }, _sodium);
     const acceptedIds = new Set((response?.accepted || []).map(item => item.id));
     if ((response?.conflicts || []).length ||
             journal.objects.some(obj => !acceptedIds.has(obj.id))) {
@@ -8293,6 +8313,7 @@ async function pushEncryptedVaultObjectLocked(vaultObj) {
                 },
             });
     } catch (err) {
+        endSessionIfKeyEpochStale(err);
         // R13 tl5 (stateful-deep 48930588678): a set-aside edit restored with
         // the new key it needs went out as one atomic batch; the server
         // refused the batch for the edit's version conflict (409), which the

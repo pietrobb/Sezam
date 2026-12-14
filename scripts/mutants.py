@@ -2138,6 +2138,32 @@ MUTANTS = (
         ("tests/test_r13_web_key_store_own_password_change.py",),
         "Review 2 of WP8 (B1): the originals a pending journal sealed again count as another KEK's: the sign-in "
         "asks for the old password for nothing",
+    ),
+    # R13 d13-tle1 (product part): a /api/sync POST refused for a stale key
+    # epoch ends the session, named, as the pull's newer epoch does.
+    Mutant(
+        "KE1", "open", "web/static/js/app.js",
+        "    } catch (err) {\n        endSessionIfKeyEpochStale(err);\n        // R13 tl5",
+        "    } catch (err) {\n        // R13 tl5",
+        ("tests/test_r13_web_stale_key_epoch.py",),
+        "R13 d13-tle1: a save or Retry refused 409 stale_key_epoch shows the server's raw text and the "
+        "session goes on; every Retry repeats the same 409",
+    ),
+    Mutant(
+        "KE2", "open", "web/static/js/app.js",
+        "            endSessionIfKeyEpochStale(err);  // R13 d13-tle1: the journal stays for the next sign-in\n",
+        "",
+        ("tests/test_r13_web_stale_key_epoch.py",),
+        "R13 d13-tle1: a member removal's re-key batch refused 409 stale_key_epoch is shown raw and the session "
+        "goes on",
+    ),
+    Mutant(
+        "KE3", "branch", "web/static/js/app.js",
+        "    if (!err || err.status !== 409 || err.code !== 'stale_key_epoch') return;\n",
+        "    if (!err || err.status !== 409) return;\n",
+        ("tests/test_r13_web_stale_key_epoch.py", "tests/test_r13_web_refused_write_named.py"),
+        "R13 d13-tle1: every 409 of a write (a version conflict, a team-log refusal) ends the session as a "
+        "stale key epoch",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

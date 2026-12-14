@@ -180,7 +180,7 @@ const context = {
       if (failure.mode === 'before') throw new Error('network down (injected)');
       // 'status': the server answers failure.status without handling it.
       if (failure.mode === 'status') {
-        return new Response(JSON.stringify({ detail: failure.detail || 'injected' }),
+        return new Response(JSON.stringify({ detail: failure.detail || 'injected', ...(failure.code ? { code: failure.code } : {}) }),
           { status: failure.status, headers: { 'Content-Type': 'application/json' } });
       }
       // 'patch': the server's reply with failure.patch over it (an unsigned field lies).
