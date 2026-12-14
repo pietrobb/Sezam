@@ -1240,19 +1240,50 @@ Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`
 `tests/test_r13_web_refused_write_named.py`,
 `tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB13
 (WB8b, WB8c), WB14 až WB30; program `SecondAdminMachine-r13-d11-saq3-…`
-v `tests/property_programs.json`. Program `SecondAdminMachine-r13-sadk2-…`
-je od základu ebed27d v `tests/known_open_programs.json` (strict xfail, review
-B3-1 WP8, B3): po reseed-authority (c48dc15) dostane premenovanie stránky W
-`error.session_ended`, leží v odloženom zázname pod starým KEK (D2) a kontrola
-(b) orákula saved-copy ho pri prijatí obnoveného servera počíta za stratené
-(„W: the restored server was accepted without […] in the downloaded file,
-which only the page held“), rovnako s WP8 aj bez neho; k obnove odložených
-zmien program už nedôjde. S balíkom set-aside-check (kolo D) padá na jeho
-vlastnej kontrole po výslovnom „use the server's version“. Opravu (obnova
-pečatí z drženého kľúča) drží mimo orákula test
-`test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore`.
+a `SecondAdminMachine-r13-sadk2-…` v `tests/property_programs.json`.
+Program sadk2 bol od základu ebed27d v `tests/known_open_programs.json`
+(strict xfail, review B3-1 WP8, B3) pre falošný poplach orákula, nie pre chybu
+produktu. Po reseed-authority (c48dc15) dostane premenovanie priečinka na
+stránke W `error.session_ended` a leží v odloženom zázname pod starým KEK
+(D2). Kontrola (b) orákula saved-copy ho pri prijatí obnoveného servera
+počítala za stratené; s balíkom set-aside-check jeho vlastná kontrola tiež.
+Stopa (web log, odložený záznam v IndexedDB, front, server) ukázala toto:
+obnova so starým heslom premenovanie z drženého kľúča vymenenej generácie
+zapečatí znova pod aktuálny kľúč priečinka a pošle ho. Obnovený server však
+drží novšiu kópiu priečinka (verzia 3, pôvodné meno, po reseede
+pre-kľúčovaná pod ten istý aktuálny kľúč, nad základom premenovania, verziou
+2). Zápis preto čaká ako konflikt a settle zvolí „use the server's version“
+práve pre tento objekt. Je to rozhodnutie používateľa, nie strata (skutočné
+tlačidlo pred zahodením lokálnu verziu exportuje; akcia testovacej karty
+volá zahodenie priamo a export orákulum nekontroluje). Kontrola odložených
+zápisov však zápis sledovala len medzi krokmi a obnovu aj voľbu nevidela.
+Teraz voľba „use the server's version“ zápis, ktorý orákulum drží ako
+odložený, uvoľní, ale len keď bol jeho objekt v zozname konfliktov stránky
+a stránka pre ten objekt pri voľbe ukazovala práve tento zápis (jeho stav,
+nie kópiu servera) (`_web_discarded_set_aside`; mutanty SA7, SA8, SA9).
+Zápis, ktorý obnova zahodí, je naďalej „is gone“, aj keď používateľ medzitým
+rieši konflikt iného objektu (aj keď stránka zahodené premenovanie pri voľbe
+ešte ukazuje), aj keď obnova nechá v konflikte ten istý priečinok s kópiou
+servera (bez premenovania) ako lokálnou verziou (testy
+`test_sadk2_*` v `tests/test_r13_web_set_aside_held_not_lost.py`). Že obnova
+v programe pečatí z drženého kľúča pod iný kľúč, overuje
+`test_sadk2_the_restore_reseals_the_rename_and_the_choice_for_it_discards_it`;
+mimo orákula ju drží
+`tests/test_r13_web_key_store.py::test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore`.
 
 Ostáva:
+- Zápis, ktorý čaká vo fronte stránky (aj obnovený z odloženého záznamu), a
+  re-key priečinka nad jeho základom (iné zariadenie, alebo reseed obnoveného
+  servera ako v sadk2) sa stretnú ako konflikt, hoci re-key obsah nezmenil.
+  Jadro (`decide`) pozná len verziu a hash, nie obsah. Web nemá „ponechať
+  moje“: Retry proti novšej verzii nikdy neuspeje a „Použiť verziu servera“
+  lokálnu verziu exportuje a zahodí. Zmenu treba urobiť znova ručne.
+- Kontrola odložených zápisov po kroku (`_check_web_set_aside_held`) berie
+  zápis ako znova zaradený do frontu podľa id objektu, nie podľa obsahu:
+  obnova, ktorá zápis zahodí a ten istý objekt nechá vo fronte alebo
+  v konflikte bez neho, prejde, ak k nej dôjde v kroku programu (nie v settle).
+  Poctivá stránka to nerobí; je to medzera orákula z a32f7f5, nie chyba
+  produktu (review 1 sadk2, N1).
 - `TeamLogMachine-r12-run48687804982-tl` nie je trieda úložiska kľúčov
   (náhrobky zapečatené vyradeným kľúčom); opravil ho plán WP3 (vyššie).
 - Po zmene hesla na inom zariadení web nemá transakciu, v ktorej by kľúče

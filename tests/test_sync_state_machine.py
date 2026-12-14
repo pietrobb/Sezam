@@ -2471,7 +2471,10 @@ class SyncMachine(RuleBasedStateMachine):
         settle. Once queued again (by object id) the write is the queue's: the
         normal checks own it from there, a user's "use the server" choice
         included, and _check_nothing_lost still wants it at the end, since an
-        exempted write is never traced."""
+        exempted write is never traced. A choice met between two checks (the
+        settle's restore, then "use the server's version") discharges it only
+        for the objects that choice was made for, and only when the page
+        showed the held write there at the choice (_web_discarded_set_aside)."""
         if not self.web_set_aside_held or self.web is None:
             return
         for e in [e for e in self.web_set_aside_held if e in self.server_known.get(self.events[e].obj, ())]:
@@ -2960,13 +2963,42 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _web_use_server(self) -> None:
         conflicts = list(self.web_view["conflicts"])
+        # The page's view at the choice, read only when a write is held set
+        # aside (review 2, N3: no new decrypt check on other choices).
+        shown = self._web_snap(self.web_view) if self.web_set_aside_held else {}
         known_before = set(self.knowledge[WEB])
         result = self._web_do("use_server", f"use the server's version of {conflicts}", confirm=True)
         after = self._web_snap(result["view"])
         for obj in conflicts:
             lost = {e for e in known_before if self.events[e].obj == obj}
             self.traced |= lost - self._kept_server_copy(obj, after.get(obj))
+        self._web_discarded_set_aside(conflicts, shown)
         self._web_pulled(result)
+
+    def _web_discarded_set_aside(self, conflicts: list[str], shown: dict[str, tuple]) -> None:
+        """Oracle narrowed (INV-7, R13 sadk2): a write held set aside
+        (_web_held_set_aside) whose object was in the page's conflict list
+        when the user chose "use the server's version", and which the page
+        showed for that object at the choice (``shown``, its view just
+        before), was discarded by that choice, not lost. The restore queued it
+        again and its push met a newer server copy (sadk2: the restored
+        server's copy re-sealed by a re-key above the edit's base), and the
+        user dropped the local version of that very object, as the page
+        showed it; the settle only met it between two follow-up checks.
+        Only the objects of that list, and only when the page showed the held
+        write's own state there: a held write of any other object (a restore
+        that dropped it while another object was in conflict), or one whose
+        object is in conflict but shown without it (a restore that dropped it
+        and put the server's copy in conflict as the local version), is still
+        followed by _check_web_set_aside_held, and named gone."""
+        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts
+                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}
+        for e in sorted(decided):
+            del self.web_set_aside_held[e]
+        self.traced |= decided
+        if decided:
+            coverage_event("a write held set aside is discarded by the user's choice for its object")
+            self.log.append(f"W: the held set-aside write(s) {sorted(decided)} discarded by that choice")
 
     @precondition(lambda self: self.web is not None)
     @rule()

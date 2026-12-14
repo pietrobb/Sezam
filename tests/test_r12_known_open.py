@@ -79,19 +79,19 @@ phone off, on 06c2adf and on e4c47a2):
         TeamLogMachine-r13-ph5-resync-hold-gives-way-to-servers-copy.
 
 Known open on ebed27d, not caused by WP8 (review B3-1 of WP8, B3):
-  sadk2  SecondAdminMachine-r13-sadk2-web-restore-reseals-from-the-kept-key,
-        pinned by WP8 on its earlier base 3d157e3. On ebed27d W's rename gets
-        error.session_ended (reseed-authority, c48dc15), waits in the page's
-        set-aside record under the old KEK (D2), and the saved-copy oracle's
-        check (b) counts it lost when W accepts the restored server ('W: the
-        restored server was accepted without [...] in the downloaded file,
-        which only the page held'): the same failure with and without WP8, an
-        oracle false positive (pin-reconcile section 6), so the program no
-        longer reaches the restore it pinned. The set-aside-check package
-        (round D) does not make it pass either: it then trips that package's
-        own check after an explicit 'use the server's version'. The restore's
-        reseal is pinned outside the oracle by
-        tests/test_r13_web_key_store.py::test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore.
+  sadk2  fixed in R13 (an oracle false positive): on ebed27d W's rename gets
+        error.session_ended (reseed-authority, c48dc15) and waits in the
+        page's set-aside record under the old KEK (D2); the saved-copy check
+        (b) counted it lost, and with the set-aside-check package its own
+        check did, after the settle's "use the server's version" for that
+        very object: the restore seals the rename again from the kept key
+        under the folder's current key and posts it, the restored server's
+        copy, re-keyed above the rename's base, is newer (a conflict), and
+        the user's choice discards it. The choice for that object discharges
+        the held write (_web_use_server); property_programs.json
+        SecondAdminMachine-r13-sadk2-web-restore-reseals-from-the-kept-key,
+        tests/test_r13_web_set_aside_held_not_lost.py (the path with its own
+        eyes; a dropped rename is still named gone).
 
 The programs live in known_open_programs.json, not property_programs.json,
 whose programs must pass. Strict xfail: once a fix makes one pass, this

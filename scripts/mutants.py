@@ -1864,6 +1864,40 @@ MUTANTS = (
         (SAT + "::test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step",),
         "R13 set-aside-check: a write exempted as set aside is followed only at the settle, not after each step",
     ),
+    # R13 sadk2: a write held set aside is discharged by "use the server's
+    # version" only when its own object was in the conflict list.
+    Mutant(
+        "SA7", "open", "tests/test_sync_state_machine.py",
+        "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts\n"
+        "                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+        "        decided = set(self.web_set_aside_held) if conflicts else set()\n",
+        (SAT + "::test_sadk2_a_choice_for_another_object_does_not_excuse_the_dropped_rename",),
+        "R13 sadk2: any 'use the server's version' choice excuses every write held set aside, also one the "
+        "restore dropped while another object was in conflict",
+    ),
+    # R13 sadk2 review 1 (B1): the choice discharges a held write only when
+    # the page showed that write for its object at the choice.
+    Mutant(
+        "SA8", "open", "tests/test_sync_state_machine.py",
+        "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts\n"
+        "                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+        "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts}\n",
+        (SAT + "::test_sadk2_a_conflict_for_the_same_object_without_the_rename_is_still_caught",),
+        "R13 sadk2: the discharge ignores what the conflicted copy holds; a restore that dropped the rename and "
+        "left its folder in conflict with the server's copy is excused by the choice for that folder",
+    ),
+    # R13 sadk2 review 2 (B1): the choice discharges a held write only when
+    # its own object was in the conflict list, even if the page shows it.
+    Mutant(
+        "SA9", "open", "tests/test_sync_state_machine.py",
+        "        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts\n"
+        "                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+        "        decided = {e for e in self.web_set_aside_held\n"
+        "                   if tuple(self.events[e].state) == shown.get(self.events[e].obj)}\n",
+        (SAT + "::test_sadk2_a_rename_shown_but_not_in_conflict_is_still_caught",),
+        "R13 sadk2: the discharge ignores which object the choice was made for; a restore that dropped the "
+        "rename, still shown by the page, is excused by the choice for another object in conflict",
+    ),
     # R13 removed-holds-key (pin-reconcile review 1, B1): the key of an
     # envelope the server lost is noted by the full resync, and a member the
     # log removed is queued for the re-key.
