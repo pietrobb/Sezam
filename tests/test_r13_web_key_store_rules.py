@@ -218,3 +218,74 @@ def test_an_old_password_dialog_answered_by_another_session_declines_nothing():
       return { asked, offered, kept: [...records.keys()].filter(k => k.startsWith('key_store:')).length };
     """)
     assert result == {"asked": 1, "offered": 0, "kept": 1}, result
+
+
+DEAD = SETUP + """
+  state.username = 'me';
+  state.kek = oldKek;
+  await keepWebKeys([['K', key, 'kek']], null, sodium);
+  const [original] = [...records.keys()].filter(k => k.startsWith('key_store:'));
+  const thirdKek = sodium.randombytes_buf(32);
+  const id = k => webKeyStoreKekId(k, sodium);
+  const journal = to => ({ username: 'me', user_id: 'ME', argon2_salt: 'AA11', key_store_from: id(oldKek),
+                           key_store_to: id(to), key_store_copied: [original], key_store_put: [] });
+  const saveJournal = async j => records.set('pending_kek_rotation:me', { id: 'pending_kek_rotation:me', journal: j });
+  kekRotationRecordId = name => `pending_kek_rotation:${name}`;
+  const others = async () => (await webKeyStoreOtherRecords(sodium)).map(r => r.id);
+"""
+
+
+def test_the_originals_a_journal_sealed_again_are_hidden_only_under_its_new_kek():
+    """Review B3-1 of WP8 (B1, mutant WB26): while a journal of the page's
+    password change is pending, the originals it sealed again are not another
+    KEK's only while the session is under the journal's new KEK (the settle's
+    case: their copy is the current one). Under any other KEK (the password
+    changed elsewhere since) they are, for the old-password question."""
+    result = _run(FUNCTIONS + ["webKeyStoreOtherRecords", "loadKekRotationJournal"],
+                  f"(async () => {{ {DEAD}\n" + """
+      state.kek = newKek;
+      await saveJournal(journal(newKek));
+      const underTo = await others();
+      state.kek = thirdKek;
+      await saveJournal(journal(newKek));
+      const elsewhere = await others();
+      return { underTo, elsewhere, original };
+    })()""")
+    assert result["underTo"] == [], "the originals of the change the session is under were offered"
+    assert result["elsewhere"] == [result["original"]], "a pending journal hid the originals under another KEK"
+
+
+def test_only_a_journal_no_sign_in_can_finish_is_dropped_and_only_it():
+    """Review B3-1 of WP8 (B1): dropDeadKekRotationJournal clears a journal
+    whose old and new KEK both differ from the sign-in's and whose salt is not
+    the server's; it keeps one the sign-in is under (its old KEK: the change
+    may still be resumed; its new KEK) or whose salt the server serves (the
+    settle's), and one written before the key store. It deletes no kept key.
+    Mutants WB28 (the old KEK's sign-in drops it), WB29 (the server's salt
+    not checked)."""
+    result = _run(FUNCTIONS + ["dropDeadKekRotationJournal", "loadKekRotationJournal",
+                               "clearKekRotationJournal"], f"(async () => {{ {DEAD}\n" + """
+      const meta = { argon2_salt: 'BB22' };
+      const run = async (kek, j, m = meta) => {
+        state.kek = kek;
+        await saveJournal(j);
+        const dropped = await dropDeadKekRotationJournal('me', m, sodium);
+        return { dropped, stays: records.has('pending_kek_rotation:me') };
+      };
+      const legacy = journal(newKek);
+      delete legacy.key_store_from; delete legacy.key_store_to;
+      return {
+        underFrom: await run(oldKek, journal(newKek)),
+        underTo: await run(newKek, journal(newKek)),
+        servedSalt: await run(thirdKek, journal(newKek), { argon2_salt: 'aa11' }),
+        legacy: await run(thirdKek, legacy),
+        dead: await run(thirdKek, journal(newKek)),
+        kept: [...records.keys()].filter(k => k.startsWith('key_store:')),
+        original,
+      };
+    })()""")
+    keeps = {"dropped": False, "stays": True}
+    assert result["underFrom"] == keeps, "a change the old password's sign-in may still resume was dropped"
+    assert result["underTo"] == keeps and result["servedSalt"] == keeps and result["legacy"] == keeps, result
+    assert result["dead"] == {"dropped": True, "stays": False}, "a journal no sign-in can finish stays"
+    assert result["kept"] == [result["original"]], "dropping the journal deleted a kept key"

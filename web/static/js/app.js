@@ -1808,6 +1808,11 @@ async function handleLogin(e) {
         // replaced: the previous password seals them again, before the pull
         // that reads them; declined, they go. Never fails the sign-in.
         try {
+            await dropDeadKekRotationJournal(username, meta, _sodium);
+        } catch (journalErr) {
+            console.warn('A password change no sign-in can finish was not dropped:', journalErr.message || journalErr);
+        }
+        try {
             await offerWebKeysOfOldKek(_sodium);
         } catch (keyStoreErr) {
             console.warn('Keys kept under the previous password not offered:', keyStoreErr.message || keyStoreErr);
@@ -7150,15 +7155,42 @@ async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
 /**
  * This account's kept keys under another KEK: not the current KEK's, not
  * those of a password change of this browser still in flight (its journal's
- * new KEK), and not the originals that journal sealed again (its clear takes
- * them once the server took the change, or keeps them if it refused it).
+ * new KEK), and, while the session is under that new KEK, not the originals
+ * that journal sealed again (its clear takes them once the server took the
+ * change, or keeps them if it refused it). Review B3-1 of WP8 (B1): under any
+ * other KEK they are another KEK's like the rest, for the old-password
+ * question (a journal no sign-in can finish hid them for good).
  */
 async function webKeyStoreOtherRecords(_sodium) {
-    const keep = new Set([webKeyStoreKekId(state.kek, _sodium)]);
+    const current = webKeyStoreKekId(state.kek, _sodium);
+    const keep = new Set([current]);
     const journal = state.username ? await loadKekRotationJournal(state.username) : null;
     if (journal?.key_store_to) keep.add(journal.key_store_to);
-    const copied = new Set(Array.isArray(journal?.key_store_copied) ? journal.key_store_copied : []);
+    const copied = new Set(journal?.key_store_to === current && Array.isArray(journal.key_store_copied)
+        ? journal.key_store_copied : []);
     return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id) && !copied.has(r.id));
+}
+
+/**
+ * Review B3-1 of WP8 (B1, x1 and D2): a journal of this page's password
+ * change that no sign-in can finish any more. The sign-in's KEK is neither
+ * its old nor its new one (the password changed elsewhere since) and the
+ * server's salt is not its own (the server never took it), so neither
+ * resumeKekRotation (its new password) nor settleUnfinishedKekRotation (its
+ * key material served) ever clears it. It goes, and only it: the records it
+ * sealed again and its copies are then another KEK's, which the old-password
+ * question seals again or drops (offerWebKeysOfOldKek). A journal written
+ * before the key store (no key_store_* ids) stays as it was.
+ */
+async function dropDeadKekRotationJournal(username, meta, _sodium) {
+    const journal = await loadKekRotationJournal(username);
+    if (typeof journal?.key_store_from !== 'string' || typeof journal.key_store_to !== 'string') return false;
+    const current = webKeyStoreKekId(state.kek, _sodium);
+    if (current === journal.key_store_from || current === journal.key_store_to) return false;
+    if (!meta?.argon2_salt ||
+            String(journal.argon2_salt).toLowerCase() === String(meta.argon2_salt).toLowerCase()) return false;
+    await clearKekRotationJournal(username);
+    return true;
 }
 
 /** The KEK ids of webKeyStoreOtherRecords. */
@@ -7309,6 +7341,8 @@ async function clearKekRotationJournal(username, journal = null, drop = null) {
     const listed = !journal ? null
         : drop === 'key_store_from' ? journal.key_store_copied
         : drop === 'key_store_to' ? journal.key_store_put : null;
+    // Only the journal's own KEK's records, whatever its lists say (a
+    // defence against a journal edited in IndexedDB; review B3-1 note 2).
     const prefix = journal && drop ? `key_store:${journal.user_id}:${journal[drop]}:` : null;
     const ids = Array.isArray(listed) ? listed.filter(id => typeof id === 'string' && id.startsWith(prefix)) : [];
     await idbKeysRequest('readwrite', store => {
@@ -9918,6 +9952,9 @@ async function saveWebTeamLedger(ledger, _sodium) {
  * refuses the request, not the records: another device of this account may
  * have put the same record in the log (desktop: _note_not_taken). */
 async function noteWebTeamRecordsSent(records, err, _sodium) {
+    // After a stale key epoch (endSessionIfKeyEpochStale) the session is
+    // already over (no KEK): the ledger is left as it was. Nothing landed,
+    // and the next sign-in's journal sends the records again.
     if (!records.length || !state.kek || !_sodium) return;
     const TL = globalThis.SezamTeamLog;
     const refused = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 && err.status !== 409;

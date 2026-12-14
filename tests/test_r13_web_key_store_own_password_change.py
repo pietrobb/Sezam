@@ -25,14 +25,15 @@ import pytest
 from sezam import cli
 from sezam.crypto.keys import compute_fingerprint
 from sezam.vault.revocation import grant_member
-from tests.test_integration_client_server import PASSWORD, _vault, server  # noqa: F401  (fixture)
+from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 from tests.test_r13_web_key_store import _entry_key, _kept
 from tests.test_review_web import pytestmark  # noqa: F401
-from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401  (fixture)
+from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _ops
 from tests.web_tab import WebTab
 
 NEW = "Web-Own-Change-2026!"
+ELSEWHERE = "Desktop-Third-2026!"
 
 
 def _keks(idb: dict) -> set[str]:
@@ -236,10 +237,15 @@ def _shared(view) -> list:
 
 
 def _lose_key(db, key: str) -> None:
-    """The server loses the key's object and every envelope or archive naming it."""
+    """The server loses the key's object and every envelope or archive naming
+    it (in its payload, or as its parent: a member's envelope names the key
+    only there; review B3-1 of WP8, note 1)."""
     db._storage["vault_objects"] = [o for o in db._storage["vault_objects"]
                                    if o["object_type"] in ("entry", "node")
-                                   or (o["id"] != key and key not in str(o.get("payload", "")))]
+                                   or (o["id"] != key and o.get("parent_ref") != key
+                                       and key not in str(o.get("payload", "")))]
+    assert not any(o["object_type"] not in ("entry", "node") and o.get("parent_ref") == key
+                   for o in db._storage["vault_objects"])
 
 
 @pytest.mark.parametrize("refusal", ["conflict", "stale_key_epoch"])
@@ -348,3 +354,54 @@ def test_a_change_settled_after_its_resume_failed_drops_the_originals_without_as
     assert not any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"]), "not settled"
     kept = _kept(idb)
     assert kept.get(key) and not old & _keks(idb), f"D2: a key under the old KEK after the settle: {kept}"
+
+
+def test_a_change_the_server_never_saw_hides_nothing_after_a_change_elsewhere(team, server, tmp_path):  # noqa: F811
+    """Review B3-1 of WP8 (B1, x1 and D2): the anchor publication's POST never
+    reached the server, so its journal is pending; then the password is
+    changed on bob's desktop (P0 -> P3) and the server loses the shared
+    folder's key. The journal can never finish: its new password is not the
+    account's (resumeKekRotation) and the server does not serve its key
+    material (settleUnfinishedKekRotation). The sign-in with P3 drops that
+    dead journal, so the records it sealed again count as another KEK's: it
+    asks for the old password, which seals the kept key again under P3, and
+    the entry whose key the server lost opens. On the parent the pending
+    journal hid them for good: nothing was asked, the entry stayed encrypted
+    at every sign-in and P0 still opened the kept key. Mutant WB27 (the dead
+    journal kept, its copies under a password the server never took); WB26
+    (the originals hidden under any KEK) is killed by
+    tests/test_r13_web_key_store_rules.py, as this test cannot tell it once
+    the dead journal is gone."""
+    url, db = server
+    _, admin, client, bob, _ = team
+    idb, old, fingerprint, key = _bob_keeps_the_shared_key(team, url, tmp_path)
+    tab = WebTab(url, tmp_path / "b.log", idb)
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        published = tab.do("founder", open=True, fingerprint=fingerprint, password=PASSWORD, new_password=NEW,
+                           fail={"method": "POST", "path": "/api/sync", "mode": "before"})
+        assert (published["error"] or "").startswith("team.saved_publish_failed"), published
+    finally:
+        idb = tab.close()
+    assert any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"]), "no journal pending"
+    copies = _keks(idb) - old
+    assert copies, "no copy under the journal's KEK"
+    _confirm_founder(admin, bob)
+    proof = bob.change_password(PASSWORD, ELSEWHERE)
+    proof[:] = b"\x00" * len(proof)
+    bob.unlock(ELSEWHERE)
+    _client(bob, url).push()
+    _lose_key(db, key)
+    for name in ("c", "d"):
+        tab = WebTab(url, tmp_path / f"{name}.log", idb)
+        try:
+            login = tab.do("login", username="bob", password=ELSEWHERE, confirm=True, old_password=PASSWORD)
+            assert login["error"] is None and login["alerts"] == [], login
+            assert ("shared", False, "shared-secret") in _shared(login["view"]), \
+                f"x1: the kept key is not used: {_shared(login['view'])}"
+        finally:
+            idb = tab.close()
+        assert not any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"]), "the dead journal stays"
+        kept = _kept(idb)
+        assert key in kept and len(_keks(idb)) == 1 and not (old | copies) & _keks(idb), \
+            f"D2: a kept key under the old KEK or the dead journal's: {kept}"

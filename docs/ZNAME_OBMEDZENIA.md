@@ -1265,6 +1265,22 @@ Ostáva:
   záznam mimo transakcie, ktorá zapisuje: záznam, ktorý iná karta medzi nimi
   zapíše pod to isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke
   riziko; obe karty držia kľúč, ktorý otvorili).
+- Žurnál, ktorý už žiadne prihlásenie nedokončí (review B3-1 WP8, B1): POST
+  zmeny hesla stránky zlyhal pred serverom a heslo sa potom zmenilo inde.
+  Prihlásenie, ktorého KEK nie je ani starý, ani nový KEK žurnálu, a soľ
+  servera nie je soľ žurnálu, žurnál zahodí (`dropDeadKekRotationJournal`)
+  a nič iné: originály, ktoré prebalil, aj jeho kópie sú potom záznamy pod
+  iným KEK a otázka na staré heslo ich prebalí, alebo pri odmietnutí zmaže.
+  Originály, ktoré čakajúci žurnál prebalil, sa skrývajú pred otázkou aj pred
+  mazaním len v relácii pod jeho novým KEK (prípad `settleUnfinishedKekRotation`).
+  Predtým ich čakajúci žurnál skrýval pod každým KEK: nikdy sa neponúkli,
+  nezmazali ani nepoužili, staré heslo ich otváralo a kľúč, ktorý server
+  stratil, ostal pri každom prihlásení nepoužiteľný (x1). Test
+  `test_a_change_the_server_never_saw_hides_nothing_after_a_change_elsewhere`,
+  mutanty WB26 až WB29. Ak bola zmena stránky prijatá (stratená odpoveď) a heslo
+  sa potom zmenilo inde, otázka prijme staré heslo zmeny stránky aj heslo pred
+  ňou (prebalí sa to, ktoré si prehliadač pamätá a ktoré používateľ zadá; zvyšok
+  sa potom zmaže).
 - Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
   do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
   zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je

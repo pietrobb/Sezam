@@ -2173,6 +2173,39 @@ MUTANTS = (
         ("tests/test_r13_web_refused_write_named.py", "tests/test_r13_web_item_in_queued_folder.py"),
         "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is never sent again "
         "against the same log, even once the folder went out (Retry stuck for good)",
+    ),
+    # Review B3-1 of WP8 (B1): a journal no sign-in can finish hides nothing.
+    Mutant(
+        "WB26", "open", "web/static/js/app.js",
+        "    const copied = new Set(journal?.key_store_to === current && Array.isArray(journal.key_store_copied)\n",
+        "    const copied = new Set(Array.isArray(journal?.key_store_copied)\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review B3-1 of WP8 (B1, x1/D2): a pending journal hides the originals it sealed again under any KEK: "
+        "after a password change elsewhere they are never offered, dropped or used",
+    ),
+    Mutant(
+        "WB27", "open", "web/static/js/app.js",
+        "            await dropDeadKekRotationJournal(username, meta, _sodium);\n",
+        "",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review B3-1 of WP8 (B1, D2): a journal no sign-in can finish stays for good, with its copies under a "
+        "password the server never took",
+    ),
+    Mutant(
+        "WB28", "open", "web/static/js/app.js",
+        "    if (current === journal.key_store_from || current === journal.key_store_to) return false;\n",
+        "    if (current === journal.key_store_to) return false;\n",
+        ("tests/test_r13_web_key_store_rules.py", "tests/test_r13_web_key_store_own_password_change.py"),
+        "Review B3-1 of WP8 (B1): a sign-in with the old password drops the journal of a change still in flight "
+        "(its new password can no longer finish it)",
+    ),
+    Mutant(
+        "WB29", "open", "web/static/js/app.js",
+        "    if (!meta?.argon2_salt ||\n"
+        "            String(journal.argon2_salt).toLowerCase() === String(meta.argon2_salt).toLowerCase()) return false;\n",
+        "    if (!meta?.argon2_salt) return false;\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review B3-1 of WP8 (B1): a journal whose key material the server serves is dropped as dead",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
