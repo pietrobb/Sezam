@@ -146,6 +146,9 @@ def test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore(
     try:
         login = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True)
         assert login["error"] is None and login["view"]["set_aside"], login
+        # Review 2 of WP8 (mutant WB22): with set-aside changes the sign-in
+        # does not ask for the old password itself; their restore asks.
+        assert "key_store.old_password_wrong" not in login["alerts"], login["alerts"]
         restored = tab.do("restore_only", password=PASSWORD)["error"]
         assert restored.startswith("QUEUED"), restored
         assert json.loads(restored[len("QUEUED"):]) == [[entry, new]], "the restore re-signed the old key's blob"
@@ -164,7 +167,7 @@ def test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore(
     laptop.lock()
 
 
-def _changed_elsewhere(url, db, tmp_path, prune: bool):
+def _changed_elsewhere(url, db, tmp_path, prune: bool, laptops: list | None = None):
     """The page kept the keys of e1's folder; then the password is changed on
     the desktop (nothing unsent here: nothing set aside), and with `prune`
     the server loses e1's key (a reseed without it). Returns (profile, old KEK ids, e1's key)."""
@@ -185,6 +188,8 @@ def _changed_elsewhere(url, db, tmp_path, prune: bool):
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     laptop.lock()
+    if laptops is not None:
+        laptops.append(laptop)
     if prune:
         db._storage["vault_objects"] = [o for o in db._storage["vault_objects"] if o["id"] != key]
     return idb, set().union(*before.values()), key
@@ -246,5 +251,69 @@ def test_after_a_password_change_elsewhere_the_old_password_seals_the_kept_keys_
         # Nothing is left under the old KEK: nothing is asked again.
         assert again["error"] is None and again["alerts"] == [], again
         assert [(e["name"], e["password"]) for e in again["view"]["entries"]] == [("e1", "e1-secret")]
+    finally:
+        tab.kill()
+
+
+THIRD_PASSWORD = "Third-Password-2026!"
+
+
+def test_the_old_password_seals_its_keys_again_and_an_even_older_kek_goes(server, tmp_path):  # noqa: F811
+    """Review 2 of WP8 (mutant WB20), C10 / D2: two password changes elsewhere,
+    and a wrong answer in between, leave kept keys under two old KEKs. The
+    user gives the newer old password: its records are sealed under the
+    current KEK, and the records under the even older KEK go (the user
+    answered the question once; the old password opens nothing)."""
+    url, db = server
+    laptops: list = []
+    idb, first_keks, key = _changed_elsewhere(url, db, tmp_path, prune=False, laptops=laptops)
+    tab = WebTab(url, tmp_path / "tab2.log", idb)
+    try:
+        wrong = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True,
+                       old_password="Not-The-Previous-2026!")
+        assert wrong["alerts"] == ["key_store.old_password_wrong"], wrong
+    finally:
+        idb = tab.close()
+    second_keks = _kept(idb)[key] - first_keks
+    assert first_keks & _kept(idb)[key] and second_keks, _kept(idb)
+    (laptop,) = laptops
+    laptop.unlock(NEW_PASSWORD)
+    _client(laptop, url).pull()
+    proof = laptop.change_password(NEW_PASSWORD, THIRD_PASSWORD)
+    proof[:] = b"\x00" * len(proof)
+    laptop.unlock(THIRD_PASSWORD)
+    _client(laptop, url).push()
+    laptop.lock()
+    db._storage["vault_objects"] = [o for o in db._storage["vault_objects"] if o["id"] != key]
+    tab = WebTab(url, tmp_path / "tab3.log", idb)
+    try:
+        login = tab.do("login", username="admin", password=THIRD_PASSWORD, confirm=True, old_password=NEW_PASSWORD)
+        assert login["error"] is None and login["alerts"] == [], login
+        assert [(e["name"], e["password"]) for e in login["view"]["entries"]] == [("e1", "e1-secret")]
+    finally:
+        idb = tab.close()
+    kept = _kept(idb)
+    assert kept.get(key) and not (first_keks | second_keks) & kept[key], kept
+    assert all(not first_keks & keks for keks in kept.values()), f"D2: a key under the oldest KEK: {kept}"
+
+
+def test_a_lock_while_the_old_password_is_asked_declines_nothing(server, tmp_path):  # noqa: F811
+    """Review 2 of WP8 (mutant WB21): the vault is locked while the sign-in's
+    old-password dialog is open. That answers the dialog but declines
+    nothing: the kept keys stay for the next sign-in, which seals them again
+    with the old password; the key the server lost still opens."""
+    url, db = server
+    idb, old_keks, key = _changed_elsewhere(url, db, tmp_path, prune=True)
+    tab = WebTab(url, tmp_path / "tab2.log", idb)
+    try:
+        tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True, lock_in_dialog=True)
+    finally:
+        idb = tab.close()
+    assert old_keks & _kept(idb).get(key, set()), f"a lock in the dialog dropped the kept key: {_kept(idb)}"
+    tab = WebTab(url, tmp_path / "tab3.log", idb)
+    try:
+        login = tab.do("login", username="admin", password=NEW_PASSWORD, confirm=True, old_password=PASSWORD)
+        assert login["error"] is None and login["alerts"] == [], login
+        assert [(e["name"], e["password"]) for e in login["view"]["entries"]] == [("e1", "e1-secret")]
     finally:
         tab.kill()

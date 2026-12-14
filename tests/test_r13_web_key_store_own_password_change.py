@@ -137,3 +137,214 @@ def test_an_anchor_publication_with_a_new_password_seals_the_kept_keys_under_it(
     kept = _kept(idb)
     assert kept and len(_keks(idb)) == 1, kept
     assert not old & _keks(idb), f"D2: kept keys under the old KEK after the change: {kept}"
+
+
+def test_a_key_kept_after_the_journal_was_written_survives_its_resume(team, server, tmp_path):  # noqa: F811
+    """Review 2 of WP8 (B1, x1): the anchor publication's POST never reaches
+    the server, so the session goes on under the old KEK and a key its pull
+    keeps then (a newly shared folder) is under the old KEK only. The next
+    sign-in with the new password finishes the change (resumeKekRotation); its
+    clear takes only the records the journal sealed again, so the interim key
+    is still there for the old-password question, which seals it under the new
+    KEK. The server has lost that key meanwhile: the entry still opens. On the
+    parent the clear dropped every record under the old KEK (mutant WB14)."""
+    url, db = server
+    _, admin, client, bob, _ = team
+    _found_with_bob(client, bob)
+    folder = _ops(admin)
+    admin.create_entry(folder, "shared", [{"key": "password", "value": "shared-secret"}])
+    bob_id = bob.db.get_meta("user_id")
+    grant_member(admin, client, bob_id, folder, "read")
+    assert client.push()["conflicts"] == []
+    fingerprint = compute_fingerprint(admin.keypair.signing_pk, admin.keypair.encryption_pk)
+    tab = WebTab(url, tmp_path / "a.log")
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        assert tab.do("founder", open=True, fingerprint=fingerprint)["error"] is None
+    finally:
+        idb = tab.close()
+    old = _keks(idb)
+    assert len(old) == 1, old
+    before = set(_kept(idb))
+    tab = WebTab(url, tmp_path / "b.log", idb)
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        published = tab.do("founder", open=True, fingerprint=fingerprint, password=PASSWORD, new_password=NEW,
+                           fail={"method": "POST", "path": "/api/sync", "mode": "before"})
+        assert (published["error"] or "").startswith("team.saved_publish_failed"), published
+        envelopes = {o["id"] for o in db._storage["vault_objects"] if o["object_type"] == "envelope"}
+        folder2 = admin.create_node("Ops2")
+        admin.create_entry(folder2, "s2", [{"key": "password", "value": "s2-secret"}])
+        grant_member(admin, client, bob_id, folder2, "read")
+        assert client.push()["conflicts"] == []
+        view = tab.do("refresh")["view"]
+        assert ("s2", "s2-secret") in [(e["name"], e["password"]) for e in view["entries"]], view["entries"]
+    finally:
+        idb = tab.close()
+    assert any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"]), "no journal pending"
+    kept = _kept(idb)
+    (k2,) = set(kept) - before
+    assert kept[k2] == old, f"the interim key is not under the old KEK only: {kept}"
+    # The server loses every object that lets bob open K2 but the entry.
+    lost = {o["id"] for o in db._storage["vault_objects"]
+            if o["object_type"] not in ("entry", "node") and (o["id"] == k2 or k2 in str(o.get("payload", "")))}
+    lost |= {o["id"] for o in db._storage["vault_objects"] if o["object_type"] == "envelope"
+             and o["id"] not in envelopes and o.get("target_user_id") == bob_id}
+    assert lost
+    db._storage["vault_objects"] = [o for o in db._storage["vault_objects"] if o["id"] not in lost]
+    tab = WebTab(url, tmp_path / "c.log", idb)
+    try:
+        login = tab.do("login", username="bob", password=NEW, confirm=True, old_password=PASSWORD)
+        assert login["error"] is None and login["alerts"] == [], login
+        entries = [(e["name"], e["undecryptable"], e["password"]) for e in login["view"]["entries"]]
+        assert ("s2", False, "s2-secret") in entries, f"x1: the interim key is gone: {entries}"
+    finally:
+        idb = tab.close()
+    assert not any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"])
+    kept = _kept(idb)
+    assert kept.get(k2) and not old & _keks(idb), f"D2: a key under the old KEK after the question: {kept}"
+
+
+# Review 2 of WP8 (B2): the journal's other branches, each with a mutant.
+
+
+def _bob_keeps_the_shared_key(team, url, tmp_path):
+    """Bob's page pins the founder and keeps the shared folder's key. Returns
+    (profile, the KEK ids it is under, the founder's fingerprint, the key's id)."""
+    _, admin, client, bob, _ = team
+    _found_with_bob(client, bob)
+    folder = _ops(admin)
+    admin.create_entry(folder, "shared", [{"key": "password", "value": "shared-secret"}])
+    grant_member(admin, client, bob.db.get_meta("user_id"), folder, "read")
+    assert client.push()["conflicts"] == []
+    fingerprint = compute_fingerprint(admin.keypair.signing_pk, admin.keypair.encryption_pk)
+    tab = WebTab(url, tmp_path / "a.log")
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        assert tab.do("founder", open=True, fingerprint=fingerprint)["error"] is None
+    finally:
+        idb = tab.close()
+    old = _keks(idb)
+    assert len(old) == 1, old
+    (key,) = [k for k, keks in _kept(idb).items() if keks == old and k == admin.db.fetchone(
+        "SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]]
+    return idb, old, fingerprint, key
+
+
+def _shared(view) -> list:
+    return [(e["name"], e["undecryptable"], e["password"]) for e in view["entries"]]
+
+
+def _lose_key(db, key: str) -> None:
+    """The server loses the key's object and every envelope or archive naming it."""
+    db._storage["vault_objects"] = [o for o in db._storage["vault_objects"]
+                                   if o["object_type"] in ("entry", "node")
+                                   or (o["id"] != key and key not in str(o.get("payload", "")))]
+
+
+@pytest.mark.parametrize("refusal", ["conflict", "stale_key_epoch"])
+def test_a_change_the_server_refused_keeps_the_kept_keys_under_the_old_password(refusal, team, server, tmp_path):  # noqa: F811
+    """The server refuses the anchor publication's password change (a 409, or
+    a stale key epoch: another device changed the password first): the
+    account KEK is still the old one, so the records under it stay and the
+    journal's copies under the new KEK (which never took effect) go with it.
+    Mutants WB15 (409: the originals dropped instead, x1), WB16 (stale epoch:
+    the same), WB17 (the copies kept)."""
+    url, db = server
+    idb, old, fingerprint, key = _bob_keeps_the_shared_key(team, url, tmp_path)
+    before = sorted(row["id"] for row in idb["keys"] if row["id"].startswith("key_store:"))
+    detail = ("Stale key epoch; another device changed the key material first." if refusal == "stale_key_epoch"
+              else "Atomic batch conflict")
+    tab = WebTab(url, tmp_path / "b.log", idb)
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        published = tab.do("founder", open=True, fingerprint=fingerprint, password=PASSWORD, new_password=NEW,
+                           fail={"method": "POST", "path": "/api/sync", "mode": "status", "status": 409,
+                                 "detail": detail})
+        assert published["error"], published
+    finally:
+        idb = tab.close()
+    assert not any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"])
+    after = sorted(row["id"] for row in idb["keys"] if row["id"].startswith("key_store:"))
+    assert after == before, f"a refused change moved the kept keys: {before} -> {after}"
+    _lose_key(db, key)
+    tab = WebTab(url, tmp_path / "c.log", idb)
+    try:
+        login = tab.do("login", username="bob", password=PASSWORD, confirm=True)
+        assert login["error"] is None and login["alerts"] == [], login
+        assert ("shared", False, "shared-secret") in _shared(login["view"]), _shared(login["view"])
+    finally:
+        tab.kill()
+
+
+def test_a_sign_in_with_the_old_password_keeps_the_copies_of_a_change_still_in_flight(team, server, tmp_path):  # noqa: F811
+    """The anchor publication's POST never reached the server; the user signs
+    in again with the old password (the server's). The journal is pending: its
+    copies under the new KEK are neither offered nor dropped (no password
+    state of this browser derives that KEK yet). The next sign-in with the new
+    password finishes the change, and the key the server lost meanwhile opens
+    from the copy. Mutant WB18 (the copies counted as another KEK's: dropped
+    at the old-password sign-in, then the resume dropped the originals, x1)."""
+    url, db = server
+    idb, old, fingerprint, key = _bob_keeps_the_shared_key(team, url, tmp_path)
+    tab = WebTab(url, tmp_path / "b.log", idb)
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        published = tab.do("founder", open=True, fingerprint=fingerprint, password=PASSWORD, new_password=NEW,
+                           fail={"method": "POST", "path": "/api/sync", "mode": "before"})
+        assert (published["error"] or "").startswith("team.saved_publish_failed"), published
+    finally:
+        idb = tab.close()
+    copies = _keks(idb) - old
+    assert copies, "no copy under the new KEK with the journal"
+    tab = WebTab(url, tmp_path / "c.log", idb)
+    try:
+        login = tab.do("login", username="bob", password=PASSWORD, confirm=True)
+        assert login["error"] is None and login["alerts"] == [], login
+    finally:
+        idb = tab.close()
+    assert any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"]), "the journal is gone"
+    assert copies <= _kept(idb).get(key, set()), f"the journal's copy was dropped: {_kept(idb)}"
+    _lose_key(db, key)
+    tab = WebTab(url, tmp_path / "d.log", idb)
+    try:
+        login = tab.do("login", username="bob", password=NEW, confirm=True)
+        assert login["error"] is None and login["alerts"] == [], login
+        assert ("shared", False, "shared-secret") in _shared(login["view"]), _shared(login["view"])
+    finally:
+        idb = tab.close()
+    assert not any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"])
+    assert not old & _keks(idb), f"D2: a key under the old KEK after the change: {_kept(idb)}"
+
+
+def test_a_change_settled_after_its_resume_failed_drops_the_originals_without_asking(team, server, tmp_path):  # noqa: F811
+    """The anchor publication's reply is lost (the server took the change);
+    the next sign-in's resume fails too (its POST never arrives), so the
+    sign-in settles the journal once it sees the server serves its key
+    material (settleUnfinishedKekRotation). The originals the journal sealed
+    again go with it, and nothing asks for the old password: they have their
+    copy. Mutant WB19 (the settle kept them: the old password opened them,
+    D2), WB24 (the originals the pending journal sealed again counted as
+    another KEK's: the sign-in asked for the old password for nothing)."""
+    url, db = server
+    idb, old, fingerprint, key = _bob_keeps_the_shared_key(team, url, tmp_path)
+    tab = WebTab(url, tmp_path / "b.log", idb)
+    try:
+        assert tab.do("login", username="bob", password=PASSWORD)["error"] is None
+        published = tab.do("founder", open=True, fingerprint=fingerprint, password=PASSWORD, new_password=NEW,
+                           fail={"method": "POST", "path": "/api/sync", "mode": "after"})
+        assert "reply lost" in (published["error"] or ""), published
+    finally:
+        idb = tab.close()
+    tab = WebTab(url, tmp_path / "c.log", idb)
+    try:
+        login = tab.do("login", username="bob", password=NEW, confirm=True,
+                       fail={"method": "POST", "path": "/api/sync", "mode": "before"})
+        assert login["error"] is None and login["alerts"] == [], login
+        assert ("shared", False, "shared-secret") in _shared(login["view"]), _shared(login["view"])
+        assert any(c.get("status") == "injected before" for c in login["calls"]), "the resume did not fail"
+    finally:
+        idb = tab.close()
+    assert not any(row["id"].startswith("pending_kek_rotation:") for row in idb["keys"]), "not settled"
+    kept = _kept(idb)
+    assert kept.get(key) and not old & _keks(idb), f"D2: a key under the old KEK after the settle: {kept}"

@@ -586,11 +586,15 @@ hesla): KEK odvodí so stavmi hesla, ktoré si prehliadač pamätá (`kdf_states
 a záznamy toho KEK prebalí; zrušený dialóg ich zmaže (`forgetWebKeysOfOldKek`), nesprávne
 heslo ich nechá na ďalšie prihlásenie. Vlastná zmena hesla stránky (`handleOrgRecovery`,
 `publishWebTeamAnchorLocked`) prebalí záznamy pod nový KEK v transakcii, ktorá ukladá
-žurnál (`journalWebKeyStore`, `saveKekRotationJournal`; žurnál nesie `key_store_from`
-a `key_store_to`); po prijatí serverom (aj v `resumeKekRotation`
-a `settleUnfinishedKekRotation`) `clearKekRotationJournal` zmaže záznamy starého KEK,
-po odmietnutí (409, stará epocha) kópie pod novým. Záznamy pod novým KEK žurnálu, ktorý
-ešte čaká, sa neponúkajú ani nemažú. Pečatenie sa nemení: tímový
+žurnál (`journalWebKeyStore`, `saveKekRotationJournal`; žurnál nesie `key_store_from`,
+`key_store_to` a zoznamy id `key_store_copied` (originály, ktoré prebalil)
+a `key_store_put` (kópie, ktoré zapísal)); po prijatí serverom (aj v `resumeKekRotation`
+a `settleUnfinishedKekRotation`) `clearKekRotationJournal` zmaže len originály zo
+`key_store_copied`, po odmietnutí (409, stará epocha) len kópie z `key_store_put`
+(review 2 WP8, B1: kľúč uložený pod starým KEK až po zápise žurnálu, keď jeho POST
+zlyhal a relácia pokračovala, ostane na otázku na staré heslo). Záznamy pod novým KEK
+žurnálu, ktorý ešte čaká, ani originály, ktoré prebalil, sa neponúkajú ani nemažú
+(`webKeyStoreOtherRecords`). Pečatenie sa nemení: tímový
 priečinok pečatí aktuálny kľúč z denníka. Zápis, ktorý server odmietol pre denník,
 nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šifrový text
 (okrem `waits_for_team_log` a `refused_by_server`) sa proti tej istej hlave denníka znova

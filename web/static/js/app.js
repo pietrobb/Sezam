@@ -7127,23 +7127,29 @@ async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
     return from.length;
 }
 
-/** The KEK ids this account's kept keys are under, but the current KEK's and a password change of this browser still in flight (its journal's new KEK). */
-async function webKeyStoreOtherKekIds(_sodium) {
+/**
+ * This account's kept keys under another KEK: not the current KEK's, not
+ * those of a password change of this browser still in flight (its journal's
+ * new KEK), and not the originals that journal sealed again (its clear takes
+ * them once the server took the change, or keeps them if it refused it).
+ */
+async function webKeyStoreOtherRecords(_sodium) {
     const keep = new Set([webKeyStoreKekId(state.kek, _sodium)]);
     const journal = state.username ? await loadKekRotationJournal(state.username) : null;
     if (journal?.key_store_to) keep.add(journal.key_store_to);
-    const other = new Set();
-    for (const record of Object.values(await webKeyStoreRecords())) {
-        if (!keep.has(record.kek_id)) other.add(record.kek_id);
-    }
-    return other;
+    const copied = new Set(Array.isArray(journal?.key_store_copied) ? journal.key_store_copied : []);
+    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id) && !copied.has(r.id));
+}
+
+/** The KEK ids of webKeyStoreOtherRecords. */
+async function webKeyStoreOtherKekIds(_sodium) {
+    return new Set((await webKeyStoreOtherRecords(_sodium)).map(r => r.kek_id));
 }
 
 /** D2: with no set-aside change left to restore (whose prompt asks for the old password), records under another KEK go. */
 async function forgetWebKeysOfOldKek(_sodium) {
     if ((await listSetAsideRecords()).changes.length) return 0;
-    const other = await webKeyStoreOtherKekIds(_sodium);
-    const old = Object.values(await webKeyStoreRecords()).filter(r => other.has(r.kek_id)).map(r => r.id);
+    const old = (await webKeyStoreOtherRecords(_sodium)).map(r => r.id);
     if (old.length) await idbKeysRequest('readwrite', store => { old.forEach(id => store.delete(id)); return null; });
     return old.length;
 }
@@ -7248,9 +7254,12 @@ async function adoptWebKeysFromStore(_sodium) {
 // D2 (review 1 of WP8, B2): a password change made on this page seals the
 // keys this browser kept again under the new KEK in the transaction that
 // saves its journal (`keyRecords`, webKeysSealedAgain), and the records under
-// the old KEK go in the one that clears it once the server took the change
-// (journal.key_store_from); a change the server refused takes the new copies
-// with it (journal.key_store_to). The old password opens nothing kept here.
+// the old KEK it sealed again go in the one that clears it once the server
+// took the change (journal.key_store_copied); a change the server refused
+// takes the new copies with it (journal.key_store_put). Review 2 of WP8 (B1):
+// only those: a key kept under the old KEK after the journal was written
+// (its POST failed and the session went on) stays for the old-password
+// question (offerWebKeysOfOldKek). The old password opens nothing kept here.
 async function saveKekRotationJournal(journal, keyRecords = []) {
     await idbKeysRequest('readwrite', store => {
         keyRecords.forEach(record => store.put(record));
@@ -7262,7 +7271,10 @@ async function saveKekRotationJournal(journal, keyRecords = []) {
 async function journalWebKeyStore(journal, oldKek, newKek, _sodium) {
     journal.key_store_from = webKeyStoreKekId(oldKek, _sodium);
     journal.key_store_to = webKeyStoreKekId(newKek, _sodium);
-    return (await webKeysSealedAgain(oldKek, newKek, _sodium)).put;
+    const { put, from } = await webKeysSealedAgain(oldKek, newKek, _sodium);
+    journal.key_store_copied = from;
+    journal.key_store_put = put.map(record => record.id);
+    return put;
 }
 
 async function loadKekRotationJournal(username) {
@@ -7270,11 +7282,15 @@ async function loadKekRotationJournal(username) {
     return record && record.journal ? record.journal : null;
 }
 
-// `drop`: the journal's key_store_from (the server took the change) or
-// key_store_to (it refused it): those kept keys go with the journal.
+// `drop`: the journal's key_store_from (the server took the change: the
+// originals it sealed again go) or key_store_to (it refused it: its copies
+// go), with the journal. Only the ids the journal lists (review 2 of WP8, B1).
 async function clearKekRotationJournal(username, journal = null, drop = null) {
-    const kekId = journal && drop ? journal[drop] : null;
-    const ids = kekId ? Object.keys(await webKeyStoreRecords(kekId, journal.user_id)) : [];
+    const listed = !journal ? null
+        : drop === 'key_store_from' ? journal.key_store_copied
+        : drop === 'key_store_to' ? journal.key_store_put : null;
+    const prefix = journal && drop ? `key_store:${journal.user_id}:${journal[drop]}:` : null;
+    const ids = Array.isArray(listed) ? listed.filter(id => typeof id === 'string' && id.startsWith(prefix)) : [];
     await idbKeysRequest('readwrite', store => {
         ids.forEach(id => store.delete(id));
         return store.delete(kekRotationRecordId(username));

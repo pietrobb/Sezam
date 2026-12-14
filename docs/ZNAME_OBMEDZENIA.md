@@ -1241,7 +1241,22 @@ Ostáva:
   recovery na inom zariadení), dialóg zruší a kľúče sa zmažú (D2 má prednosť
   pred R1); kľúč, ktorý server ešte posiela, sa pri tom istom prihlásení
   uloží znova pod novým KEK. Staré heslo sa dá odvodiť len so stavom hesla,
-  ktorý si prehliadač pamätá (`kdf_states`, najviac 8).
+  ktorý si prehliadač pamätá (`kdf_states`, najviac 8). Keď sú záznamy pod
+  KEK starším ako 8 zapamätaných stavov a novší starý stav sa pamätá, každá
+  odpoveď je „nesprávne heslo“ a otázka sa vracia pri každom prihlásení, kým
+  ju používateľ nezruší (vtedy sa zmažú). Odvodenie skúša každý zapamätaný
+  stav po jednom (Argon2), na pomalom zariadení to môže trvať sekundy.
+- Vlastná zmena hesla stránky (review 2 WP8, B1): čistenie žurnálu maže len
+  záznamy, ktoré žurnál prebalil (originály) alebo zapísal (kópie). Kľúč,
+  ktorý stránka uložila pod starým KEK až potom (POST zmeny zlyhal a relácia
+  pokračovala), ostane a ďalšie prihlásenie s novým heslom sa naň opýta
+  (`offerWebKeysOfOldKek`). Ak opakovanie žurnálu dostane 409, hoci zmenu už
+  prijal skorší pokus so stratenou odpoveďou (kľúč sa medzitým zmenil inde),
+  zmažú sa kópie; originály ostanú pod starým KEK a otázka na staré heslo ich
+  zachráni, len kým si prehliadač pamätá jeho stav. Prebalenie číta cieľový
+  záznam mimo transakcie, ktorá zapisuje: záznam, ktorý iná karta medzi nimi
+  zapíše pod to isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke
+  riziko; obe karty držia kľúč, ktorý otvorili).
 - Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
   do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
   zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je

@@ -2050,6 +2050,94 @@ MUTANTS = (
         "        if (false) {\n            twice.add(dekId);\n",
         ("tests/test_r13_web_key_store_rules.py",),
         "Review 1 of WP8 (B4 B): of two kept records that would both open, the first opens (not fail closed)",
+    ),
+    # Review 2 of WP8: the journal's clear takes only what it sealed again,
+    # and every branch of the journal and of the old-password question.
+    Mutant(
+        "WB14", "revert", "web/static/js/app.js",
+        "    const ids = Array.isArray(listed) ? listed.filter(id => typeof id === 'string' && id.startsWith(prefix)) : [];\n",
+        "    const ids = journal && drop ? Object.keys(await webKeyStoreRecords(journal[drop], journal.user_id)) : [];\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B1, x1): the journal's clear drops every record under the old KEK, a key kept after "
+        "the journal was written (its POST failed, the session went on) too; the server lost it",
+    ),
+    Mutant(
+        "WB15", "branch", "web/static/js/app.js",
+        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username, journal, 'key_store_to');\n",
+        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B2 R2, x1): a password change the server refused (409) drops the records under the "
+        "account's KEK, which is still the old one; only copies under a KEK that never took effect remain",
+    ),
+    Mutant(
+        "WB16", "branch", "web/static/js/app.js",
+        "            await clearKekRotationJournal(journal.username, journal, 'key_store_to');\n            throw new KeyEpochChangedError();\n",
+        "            await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n            throw new KeyEpochChangedError();\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B2 E, x1): the same on a stale key epoch (another device changed the password first)",
+    ),
+    Mutant(
+        "WB17", "open", "web/static/js/app.js",
+        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username, journal, 'key_store_to');\n",
+        "        if (err && err.status === 409) {\n            await clearKekRotationJournal(journal.username);\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B2 R): a refused password change leaves its copies under a KEK that never took effect",
+    ),
+    Mutant(
+        "WB18", "open", "web/static/js/app.js",
+        "    if (journal?.key_store_to) keep.add(journal.key_store_to);\n",
+        "",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B2 P, x1): a sign-in with the old password while a change is in flight counts its "
+        "copies as another KEK's and drops them; the resume then drops the originals",
+    ),
+    Mutant(
+        "WB19", "open", "web/static/js/app.js",
+        "        await clearKekRotationJournal(journal.username, journal, 'key_store_from');\n        return true;",
+        "        await clearKekRotationJournal(journal.username);\n        return true;",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B2 S, D2): a change settled after its resume failed keeps the records under the old "
+        "KEK (the old password opens them)",
+    ),
+    Mutant(
+        "WB20", "open", "web/static/js/app.js",
+        "    // The user gave the password once: what an even older one sealed goes.\n    await forgetWebKeysOfOldKek(_sodium);\n",
+        "    // The user gave the password once: what an even older one sealed goes.\n",
+        ("tests/test_r13_web_key_store.py",),
+        "Review 2 of WP8 (B2 O, D2): after the old password sealed its records again, records under an even "
+        "older KEK stay",
+    ),
+    Mutant(
+        "WB21", "open", "web/static/js/app.js",
+        "    if (session !== state.sessionSerial || !state.kek) return 0;\n",
+        "",
+        ("tests/test_r13_web_key_store_rules.py", "tests/test_r13_web_key_store.py"),
+        "Review 2 of WP8 (B2 L, x1): an old-password dialog the end of its session answered counts as a "
+        "decline and drops the kept keys (of the session that holds the state by then)",
+    ),
+    Mutant(
+        "WB22", "open", "web/static/js/app.js",
+        "async function offerWebKeysOfOldKek(_sodium) {\n    if ((await listSetAsideRecords()).changes.length) return 0;\n",
+        "async function offerWebKeysOfOldKek(_sodium) {\n",
+        ("tests/test_r13_web_key_store.py",),
+        "Review 2 of WP8 (B2 N): with set-aside changes the sign-in asks for the old password too (asked twice; "
+        "the restore asks for it)",
+    ),
+    Mutant(
+        "WB23", "open", "web/static/js/app.js",
+        "    takeKeptWebKeys(fromStore, refusedTeamKeys, supersededOk, candidateDeks, candidateSuperseded, _sodium);\n",
+        "    takeKeptWebKeys(fromStore, new Set(), supersededOk, candidateDeks, candidateSuperseded, _sodium);\n",
+        ("tests/test_r13_web_key_store_rules.py",),
+        "Review 2 of WP8 (B2 C2): the pull's kept keys skip its refused team keys (a log that is not the "
+        "confirmed one, or one that lets this account not hold the key)",
+    ),
+    Mutant(
+        "WB24", "open", "web/static/js/app.js",
+        "    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id) && !copied.has(r.id));\n",
+        "    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id));\n",
+        ("tests/test_r13_web_key_store_own_password_change.py",),
+        "Review 2 of WP8 (B1): the originals a pending journal sealed again count as another KEK's: the sign-in "
+        "asks for the old password for nothing",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

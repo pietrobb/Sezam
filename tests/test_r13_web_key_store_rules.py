@@ -26,6 +26,7 @@ from tests.test_web_old_kek_records import FAKE_IDB
 FUNCTIONS = [
     "syncCoreTeam", "idbKeysRequest", "listSetAsideRecords", "keepWebKeys", "webKeysFromStore",
     "rewrapWebKeysOfOldKek", "webKeyStoreKekId", "takeKeptWebKeys", "adoptWebKeysFromStore",
+    "offerWebKeysOfOldKek", "forgetWebKeysOfOldKek",
 ]
 
 SETUP = FAKE_IDB + """
@@ -166,3 +167,54 @@ def test_a_restore_adopts_no_kept_key_a_log_that_is_not_the_confirmed_one_names(
       return { ring: Object.keys(state.deks).sort(), apart: Object.keys(state.supersededDeks) };
     """)
     assert result == {"ring": ["P"], "apart": []}, result
+
+
+def test_the_pull_passes_its_refused_team_keys_to_the_kept_key_rule():
+    """Review 2 of WP8 (mutant WB23): the pull hands takeKeptWebKeys the same
+    set of refused team keys it strips from the server's copies (every key a
+    log names that is not the confirmed one, or that the log lets this
+    account not hold), so a kept key under such a log never enters the key
+    ring there either (review 1 B4 C at its real place; the helper's own rule
+    is test_a_kept_key_the_log_refuses_never_goes_into_the_key_ring)."""
+    from tests.test_review_web import _function
+
+    pull = _function("pullAndBuildTreeLocked")
+    refused = pull.index("const refusedTeamKeys = new Set(")
+    strip = pull.index("for (const id of refusedTeamKeys) {\n        delete candidateDeks[id];", refused)
+    take = pull.index("takeKeptWebKeys(fromStore, refusedTeamKeys, supersededOk, candidateDeks, "
+                      "candidateSuperseded, _sodium);")
+    assert refused < strip < take
+    assert pull.count("takeKeptWebKeys(") == 1
+    # Nothing between the rule and the stripping widens or empties the set.
+    between = pull[refused:take]
+    assert "refusedTeamKeys = " not in between.replace("const refusedTeamKeys = new Set(", "", 1)
+    assert "refusedTeamKeys.delete(" not in between and "refusedTeamKeys.clear(" not in between
+
+
+def test_an_old_password_dialog_answered_by_another_session_declines_nothing():
+    """Review 2 of WP8 (mutant WB21): the sign-in's old-password dialog is
+    answered (null) because the session ended while it was open (a lock); by
+    then another sign-in may hold the page's state. The answer is not a
+    decline: no kept key is dropped. (Through the page, a lock also clears
+    the account from the state, so test_a_lock_while_the_old_password_is_asked_declines_nothing
+    cannot tell the guard from that; here the next session holds the state.)"""
+    result = _go("""
+      state.kek = oldKek;
+      await keepWebKeys([['K', key, 'kek']], null, sodium);
+      state.kek = newKek;
+      state.username = 'me'; state.sessionSerial = 1;
+      records.set('kdf_states:ME', { id: 'kdf_states:ME', states: 'aa' });
+      parsePreAnchor = () => [{ check: new Uint8Array(32).fill(1), salt: new Uint8Array(16), time_cost: 3,
+                                memory_cost: 65536, parallelism: 1 }];
+      preAnchorCheck = () => new Uint8Array(32).fill(2);
+      loadKekRotationJournal = async () => null;
+      const call = globalThis.SezamSyncCore.call;
+      globalThis.SezamSyncCore = { ...globalThis.SezamSyncCore,
+        call: (op, args) => op === 'account_kdf_refusal' ? null : call(op, args) };
+      globalThis.t = k => k;
+      let asked = 0;
+      askWebPassword = async () => { asked += 1; state.sessionSerial = 2; return null; };
+      const offered = await offerWebKeysOfOldKek(sodium);
+      return { asked, offered, kept: [...records.keys()].filter(k => k.startsWith('key_store:')).length };
+    """)
+    assert result == {"asked": 1, "offered": 0, "kept": 1}, result
