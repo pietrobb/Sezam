@@ -220,11 +220,15 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   odmietnutý ťah) ju použije, len ak drží pin checkpointu a prehrá sa; kópia, ktorá pin drží, ostáva
   vedľa novšej (nasledovaný fork), kým sa checkpoint neposunie. Stránka zatvorená počas obnovy
   servera tak po otvorení nasleduje fork alebo ponúkne cestu von ako otvorená
-  (`tests/test_team_log_web_pull.py`, `test_a_page_closed_before_the_restore_*`). Stratené záznamy
-  z uchovanej kópie späť nedáva (R9-E ostáva otvorenej stránke): kópia môže niesť rotáciu identity
-  tohto účtu, ktorej kľúč drží len iné zariadenie; vrátená by vyradila kľúč, ktorým obnovený server
-  účet prihlasuje, a keď to zariadenie prevezme kľúče servera, kľúč z denníka nedrží nikto
-  (program `r13-tl-b-restore-rotation-rekey-lock`). Späť ich dá zariadenie, ktoré denník drží. Cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
+  (`tests/test_team_log_web_pull.py`, `test_a_page_closed_before_the_restore_*`). Review 4: z
+  uchovanej kópie dá stratené záznamy aj späť (R9-E) ako otvorená stránka; predtým stránka zatvorená
+  počas obnovy, ktorá denník len skrátila, odmietala „went back“, kým sa neozvalo zariadenie, ktoré
+  denník drží, a bez neho čakala natrvalo
+  (`test_a_page_closed_through_a_restore_that_only_shortened_the_log_puts_it_back`). Späť nedá
+  (otvorená ani znovu načítaná, `webTeamLogPutBack`) rotáciu identity tohto účtu na kľúče, ktoré
+  prehliadač nedrží, ani nič za ňou: vrátená by vyradila kľúč, ktorým obnovený server účet
+  prihlasuje, a keď zariadenie s novým kľúčom prevezme kľúče servera, kľúč z denníka nedrží nikto
+  (program `r13-tl-b-restore-rotation-rekey-lock`). Tú vráti zariadenie, ktoré nový kľúč drží. Cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
   servera (z prehratia podpísaných záznamov), odtlačok napísaný používateľom, vzdané hashe v
   `given_up` (`tests/test_r13_web_follow_server_after_restore.py`). Telefón (kópiu drží v
   nastaveniach aj po odmietnutí): Nastavenia → „Nasledovať denník servera“, vzdané hashe v

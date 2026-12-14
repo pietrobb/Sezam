@@ -2600,7 +2600,7 @@ MUTANTS = (
     ),
     Mutant(
         "FW3", "revert", "web/static/js/app.js",
-        "    local ??= await webKeptTeamLog(pin, _sodium);\n",
+        "    local ??= kept;\n",
         "",
         ("tests/test_r13_web_follow_server_after_restore.py", "tests/test_team_log_web_pull.py"),
         "review 2 and 3 of d14-tl: a session without its own copy (a refused pull dropped it, a reload) "
@@ -2648,14 +2648,50 @@ MUTANTS = (
     ),
     Mutant(
         "FW11", "open", "web/static/js/app.js",
-        "    if (local && (!head || head.seq < local.team.headSeq)) {\n        // R9-E:",
-        "    local ??= await webKeptTeamLog(pin, _sodium);\n    if (local && (!head || head.seq < local.team.headSeq)) {\n        // R9-E:",
-        ("tests/test_team_log_web_pull.py::test_a_reloaded_page_puts_nothing_back_from_its_kept_copy",),
-        "review 3 of d14-tl: a reloaded page puts back from its kept copy what the server lost, an identity "
-        "rotation of its account too, whose key only another device holds (the account locked out)",
+        "    if (cut < 0) return copy;\n",
+        "    return copy;\n",
+        ("tests/test_team_log_web_pull.py::"
+         "test_a_reloaded_page_puts_back_nothing_of_its_own_rotation_to_keys_it_does_not_hold",
+         "tests/test_team_log_web_pull.py::"
+         "test_an_open_page_puts_back_nothing_of_its_own_rotation_to_keys_it_does_not_hold"),
+        "review 3 and 4 of d14-tl: a page puts back what the server lost past an identity rotation of its "
+        "account whose key only another device holds (the account locked out)",
     ),
-    # Review 3 of d14-tl (non-blocking): the page offers "Follow the
-    # server's team log" only for a lost change of another account.
+    # Review 4 of d14-tl: a page closed through a restore that only shortened
+    # the log puts the lost records back from its kept copy, as an open page.
+    Mutant(
+        "FW12", "revert", "web/static/js/app.js",
+        "    const own = local || kept;\n",
+        "    const own = local;\n",
+        ("tests/test_r13_web_follow_server_after_restore.py::"
+         "test_a_page_closed_through_a_restore_that_only_shortened_the_log_puts_it_back",
+         "tests/test_team_log_web_pull.py::test_a_reloaded_page_puts_back_from_its_kept_copy"),
+        "review 4 of d14-tl: a reloaded page puts nothing back: it refuses 'went back' until a device "
+        "holding the log syncs, for good if none does (x1)",
+    ),
+    Mutant(
+        "FW13", "open", "web/static/js/app.js",
+        "            !(held && body.data.signing_pk === held[0] && body.data.encryption_pk === held[1]);\n",
+        "            true;\n",
+        ("tests/test_team_log_web_pull.py::test_a_page_puts_back_its_own_rotation_to_keys_it_holds",),
+        "review 4 of d14-tl: a rotation to the keys this browser holds is cut too: the server's log never "
+        "names the keys the page signs with",
+    ),
+    Mutant(
+        "FW14", "open", "web/static/js/app.js",
+        "        if (seq < from) return false;\n",
+        "",
+        ("tests/test_team_log_web_pull.py::test_a_rotation_the_server_still_has_does_not_stop_the_put_back",),
+        "review 4 of d14-tl: a rotation the server still has stops the put-back of what it lost after it",
+    ),
+    Mutant(
+        "FW15", "open", "web/static/js/app.js",
+        "        console.warn(`This browser's kept copy of the team log is not used: ${err.message}`);\n        return null;\n",
+        "        throw err;\n",
+        ("tests/test_team_log_web_pull.py::test_a_kept_copy_that_no_longer_replays_leaves_the_pin_alone",),
+        "review 4 of d14-tl (X53): a kept copy that no longer replays fails the pull instead of leaving "
+        "the pin alone",
+    ),
     Mutant(
         "FW9", "open", "web/static/js/app.js",
         "        if (!split.refusal.includes('once its author makes that change again')) return { refusal: split.refusal };\n",

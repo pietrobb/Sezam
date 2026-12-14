@@ -178,3 +178,40 @@ def test_a_page_closed_before_the_restore_follows_a_fork_its_author_makes_again(
         tab.kill()
     laptop.lock()
     second.lock()
+
+
+# Review 4 of d14-tl: a restore that only shortened the log (no fork). An
+# open page and a desktop put the lost records back themselves (R9-E); a page
+# closed through the restore held only the pin and refused "went back (head
+# 3 < 5)" with no way out it could take: follow-server is for a fork, forget
+# for a lost cause. Only a sync of a device that still held the records freed
+# it; with that device lost (the usual reason a restore loses records for
+# good) it waited until the admin made some team change. Now it puts them
+# back from the copy it kept, as an open page does.
+
+
+def test_a_page_closed_through_a_restore_that_only_shortened_the_log_puts_it_back(server, tmp_path):  # noqa: F811
+    url, db = server
+    laptop, second, _desk, _bob, _fp, idb = _closed_through_a_restore(url, db, tmp_path)
+    restored = len(db._storage["team_log"])  # the laptop, which holds the records, never syncs
+    tab = WebTab(url, tmp_path / "tab2.log", idb=idb)
+    try:
+        reopened = tab.do("login", username="carol", password=PASSWORD)
+        assert reopened["error"] is None and not reopened["view"]["teamLogRefused"], reopened
+        assert not reopened["alerts"], reopened["alerts"]
+        assert len(db._storage["team_log"]) == restored + 2, "the page did not put the hand-over back"
+        after = tab.do("refresh")
+        assert after["error"] is None and not after["view"]["teamLogRefused"], after
+        # The laptop syncs later: what it holds is on the server again.
+        lc = _client(laptop, url)
+        lc.pull()
+        lc.push()
+        assert len(db._storage["team_log"]) == restored + 2
+        idb = tab.close()
+        tab = WebTab(url, tmp_path / "tab3.log", idb=idb)
+        again = tab.do("login", username="carol", password=PASSWORD)
+        assert again["error"] is None and not again["view"]["teamLogRefused"], again
+    finally:
+        tab.kill()
+    laptop.lock()
+    second.lock()

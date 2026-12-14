@@ -16,9 +16,12 @@ user reached none of their own secrets:
 * checkpoint_damaged: the sync checkpoint this browser holds (with its team
   log pin) does not open. Same cause and way out as anchor_damaged; review 9
   (R17-R9c): before, "Invalid encrypted sync checkpoint" on every sign-in.
-* server_went_back: the server serves a log shorter than this browser saw (a
-  lying or restored server; never forgotten). Way out: once the server serves
-  the log again, the next pull follows it.
+* server_went_back: the server serves a log shorter than this browser saw and
+  does not take the lost records back (a lying server; never forgotten). Way
+  out: once the server serves the log again, the next pull follows it. Review
+  4 of d14-tl: a restored server that takes them back gets them from the
+  page itself, reloaded or open, and the team opens at once
+  (tests/test_r13_web_follow_server_after_restore.py).
 
 Each state is a real server, a desktop admin and member, and the unmodified
 web client (tests/web_tab.py) the member signed in with before.
@@ -93,11 +96,20 @@ def _enter(state, db, bob, genesis, profile):
         stored[field] = stored[field][:-1] + flipped
         row["__json"] = json.dumps(stored)
         return None
+    from server.app import team_log
+    from server.app.errors import TEAM_LOG_HEAD_MOVED, ApiError
+
     honest = list(db._storage["team_log"])
     db._storage["team_log"] = honest[:-1]
     _forget_server_cache()
 
+    async def takes_nothing_back(cur, records, user_id):
+        raise ApiError(409, TEAM_LOG_HEAD_MOVED, {"message": "a lying server takes nothing back"})
+    lying = pytest.MonkeyPatch()
+    lying.setattr(team_log, "prepare_restore", takes_nothing_back)
+
     def undo():
+        lying.undo()
         db._storage["team_log"] = honest
         _forget_server_cache()
     return undo
@@ -117,6 +129,8 @@ def test_the_web_vault_opens_and_only_the_team_waits(team, server, tmp_path, sta
         assert ("RISK:" in refusal) is (state == "anchor_names_other"), refusal
         if state in DAMAGED:
             assert "confirming the team's founder again" in refusal, refusal
+        if state == "server_went_back":  # the page offered the record back; the server took nothing
+            assert any(c["path"] == "/api/team-log/restore" and c["status"] == 409 for c in login["calls"]), login
 
         # The personal tree takes writes; the team refuses them, naming why.
         written = tab.do("save_object", mode="entry", name="written", parent=mine,

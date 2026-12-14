@@ -9668,25 +9668,24 @@ async function syncWebTeamLog(head, local, pin, _sodium) {
     };
     // R17-R9s T4: a head that is no head is refused before it is used at all.
     refuse(core.call('team_log_head_check', { head: head ?? null }) || {});
-    if (local && (!head || head.seq < local.team.headSeq)) {
+    // Review 3 of d14-tl: a reloaded page (no session copy) follows a fork,
+    // gives lost records up or (review 4) puts them back from its kept copy,
+    // as an open one does; before, it held only the pin and refused for
+    // good after a restore it was closed through ("differs", or "went back"
+    // until a device holding the log synced).
+    const kept = local ? null : await webKeptTeamLog(pin, _sodium);
+    const own = local || kept;
+    if (own && (!head || head.seq < own.team.headSeq)) {
         // R9-E: a server restored from a backup lost records this browser
         // accepted. It puts them back onto a prefix of its own copy; any
         // other server log (fork, another genesis, a refused upload) stays
-        // a mismatch below.
-        const restored = await restoreWebTeamLog(head, local, pin, _sodium);
+        // a mismatch below. Never past this account's identity rotation to
+        // keys this browser does not hold (webTeamLogPutBack).
+        const putBack = webTeamLogPutBack(own, head, _sodium);
+        const restored = putBack ? await restoreWebTeamLog(head, putBack, pin, _sodium) : false;
         if (restored !== false) head = restored;
     }
-    // Review 3 of d14-tl: a reloaded page (no session copy) follows a fork
-    // or gives lost records up from its kept copy as an open one would;
-    // before, it held only the pin and refused "differs" for good after a
-    // restore it was closed through. Not for the R9-E put-back above: a
-    // copy kept across a reload may hold this account's identity rotation
-    // whose key only another device holds; put back, it retires the key the
-    // restored server signs the account in with, and once that device takes
-    // the server's keys over nobody holds the key the log names (program
-    // r13-tl-b-restore-rotation-rekey-lock). A device that holds the log
-    // puts it back, as before.
-    local ??= await webKeptTeamLog(pin, _sodium);
+    local ??= kept;
     // U7b (core/src/teamlog/follow.rs): what the core makes of the head.
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const plan = core.call('team_log_follow_plan', {
@@ -9755,6 +9754,32 @@ async function webKeptTeamLog(pin, _sodium) {
         console.warn(`This browser's kept copy of the team log is not used: ${err.message}`);
         return null;
     }
+}
+
+/**
+ * Review 4 of d14-tl: what of `copy` ({records, team}) this browser puts
+ * back onto a server whose head is `head`: all of it, cut before the first
+ * identity rotation (member.keys) of this account past the head to keys
+ * this browser does not hold. Put back, that rotation retires the key the
+ * restored server signs the account in with; once the device holding the
+ * new key takes the server's keys over, nobody holds the key the log names
+ * (program r13-tl-b-restore-rotation-rekey-lock). That device puts it back.
+ * {records, team}, or null: nothing to put back.
+ */
+function webTeamLogPutBack(copy, head, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const from = Number.isSafeInteger(head?.seq) ? head.seq + 1 : 0;
+    const held = webHeldTeamKeys(_sodium);
+    const cut = copy.records.findIndex((record, seq) => {
+        if (seq < from) return false;
+        const body = TL.parseBody(record.body, seq);
+        return body.type === 'member.keys' && body.data?.user_id === state.userId &&
+            !(held && body.data.signing_pk === held[0] && body.data.encryption_pk === held[1]);
+    });
+    if (cut < 0) return copy;
+    if (cut <= from) return null;
+    const records = copy.records.slice(0, cut);
+    return { records, team: TL.replay(records, _sodium) };
 }
 
 /** This browser's identity keys as the team log names them, or null. */
