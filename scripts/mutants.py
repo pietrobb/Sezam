@@ -2206,6 +2206,15 @@ MUTANTS = (
         "    if (!meta?.argon2_salt) return false;\n",
         ("tests/test_r13_web_key_store_rules.py",),
         "Review B3-1 of WP8 (B1): a journal whose key material the server serves is dropped as dead",
+    ),
+    # Review B3-1 of WP8 (B2): R3 for an item whose folder is on the server.
+    Mutant(
+        "WB30", "open", "web/static/js/app.js",
+        "        const queuedParent = obj.parent_ref && state.outbox?.[obj.parent_ref] ? obj.parent_ref : null;\n",
+        "        const queuedParent = obj.parent_ref || null;\n",
+        ("tests/test_r13_web_refused_write_named.py",),
+        "Review B3-1 of WP8 (B2): every parent counts as queued at a refusal, so the same refused ciphertext of "
+        "an item whose folder is on the server is sent again at every Retry (R3 off)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

@@ -99,6 +99,29 @@ def test_a_refused_ciphertext_is_not_sent_again_against_the_same_log():
     assert result["queued"] == []
 
 
+def test_a_refused_item_whose_folder_is_on_the_server_is_not_sent_again_against_the_same_log():
+    """R3 for an item with a parent (review B3-1 of WP8, B2): its folder is on
+    the server, not queued here, so the refusal was the log's, not the
+    queue's; the same ciphertext waits, named, as one with no parent does.
+    Mutant WB30 (every parent counted as queued at the refusal: R3 off for
+    almost every item)."""
+    result = _run(PUSH, STUBS + """
+        const item = { ...obj('E1', 'b2xk'), parent_ref: 'FOLDER_ON_SERVER' };
+        refusal = { error: 'sealed with an old key generation' };
+        const first = await attempt(() => pushEncryptedVaultObject(item));
+        refusal = null;
+        const again = await attempt(() => pushEncryptedVaultObject(item));
+        const sentAgain = posts.length;
+        const resealed = await attempt(() => pushEncryptedVaultObject({ ...item, payload: 'bmV3' }));
+        return { first: first && first.pending, again, sentAgain, resealed, posts, queued: Object.keys(state.outbox) };
+    """)
+    assert result["first"] == "sealed_with_old_generation"
+    assert result["again"] and result["again"]["pending"] == "sealed_with_old_generation", result["again"]
+    assert result["sentAgain"] == 1, "the refused ciphertext went out again"
+    assert result["resealed"] is None and result["posts"] == [["b2xk"], ["bmV3"]]
+    assert result["queued"] == []
+
+
 def test_the_answer_after_a_refreshed_token_names_the_conflict(monkeypatch):
     """d11-saq3: the push's token was revoked, the refresh worked, and the
     repeated push's 409 was read raw: '[object Object]'."""

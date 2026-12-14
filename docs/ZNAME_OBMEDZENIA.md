@@ -1291,7 +1291,8 @@ Ostáva:
   vytvorenom offline pod tímovým priečinkom, „sealed with another folder's
   team key“). Keď ten priečinok odíde, rovnaký šifrový text sa pošle znova
   (`webSendsRefusedAgain`; test `tests/test_r13_web_item_in_queued_folder.py`,
-  mutant WB25). Iná zmena stromu na serveri (napr. priečinok, ktorý medzitým
+  mutant WB25). Položka, ktorej priečinok je na serveri (nie vo fronte), sa
+  proti tomu istému denníku znova nepošle (mutant WB30). Iná zmena stromu na serveri (napr. priečinok, ktorý medzitým
   poslalo iné zariadenie) pamäť nezruší; rozhodne pull s novou hlavou
   denníka alebo nové prihlásenie.
 - Pomenované stavy a pamäť odmietnutého šifrového textu sú len v pamäti
