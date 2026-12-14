@@ -17,7 +17,9 @@ from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
 from .rekey_abandon import UNPULLED, meet_server
-from .rekey_trash import below_deleted_folder, refused_server_copy, trash_below_deleted_folder
+from .rekey_trash import (
+    below_deleted_folder, refused_server_copy, supersede_refused_folder_above, trash_below_deleted_folder,
+)
 from .sync_limits import (
     SyncUnitTooLarge,
     object_json_bytes,
@@ -1073,6 +1075,7 @@ class PushMixin:
                         (obj["id"], obj["version"]),
                     )
                     sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
+                    self._rebased_on_own_write |= supersede_refused_folder_above(self, obj["id"])  # d14-sa r2
                 if obj and obj["object_type"] == "audit" and conflict.get("error") == "admin only":
                     # Only an admin's device can send it again; this one stops.
                     self._db.execute(

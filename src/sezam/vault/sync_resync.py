@@ -8,7 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from . import key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, saved_copy, sync_reask
+from . import (
+    key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, resync_went_back, saved_copy, sync_reask,
+)
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
@@ -525,38 +527,30 @@ class ResyncMixin:
     def _kept_below_a_refused_folder(self, kept_sent: dict, server_copies: dict) -> set[str]:
         """Of this device's own confirmed copies kept (R16-N8), those whose
         server copy, the same version or a newer one, was refused only for
-        being below a refused folder: left as they are, not queued on it,
-        and named (RESYNC_LEFT_UNSENT_META) so that copy replaces them once
-        a pull takes it. In the full resync's transaction.
+        being below a refused folder: left as they are, the server's copy
+        they build on, not queued on the server's. Once a pull lets the
+        server's copy in it is judged and applied as any pulled copy; an edit
+        made here meanwhile is a change of this copy, which the server's
+        newer one turns into a conflict the pull names.
 
         R13 d14-sa review 1 (B1): queued with the server's copy as its base,
         the older copy either superseded the other device's change on the
         next push (R18-H3), or, once a pull let the server's copy in, was a
         conflict on every push that the pull took as explained: one change
-        'sezam push' never sent. A copy refused on its own still goes back,
-        and so does a newer own copy over an older server one (a rollback).
+        'sezam push' never sent. Review 2 (B1): named as a row a full resync
+        left (RESYNC_LEFT_UNSENT_META, the server's copy its base), an edit
+        made on it was sent as a change of the server's copy it never saw.
+        A copy refused on its own still goes back, and so does a newer own
+        copy over an older server one (a rollback).
         """
         from .sync_writers import BELOW_REFUSED_WRITES_META
 
         below = self._db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
-        left = dict(self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {})
-        waits = set()
-        for table, data in (("nodes", "NULL"), ("entries", "encrypted_data")):
-            for obj_id, version in kept_sent[table].items():
-                server_copy = server_copies.get(obj_id)
-                if obj_id not in below or server_copy is None or int(server_copy.get("version") or 0) < version:
-                    continue
-                row = self._db.fetchone(
-                    f"SELECT encrypted_meta, {data} AS encrypted_data FROM {table} WHERE id = ?", (obj_id,))
-                left[obj_id] = [
-                    int(server_copy.get("version") or 0), (server_copy.get("payload_hash") or "").lower(), version,
-                    row_payload_hash(row["encrypted_meta"], row["encrypted_data"]),
-                    server_copy.get("parent_ref") or "",
-                ]
-                waits.add(obj_id)
-        if waits:
-            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, left)
-        return waits
+        return {
+            obj_id for table in ("nodes", "entries") for obj_id, version in kept_sent[table].items()
+            if obj_id in below and obj_id in server_copies
+            and int(server_copies[obj_id].get("version") or 0) >= version
+        }
 
     @oplock.held
     def full_resync(
@@ -692,6 +686,8 @@ class ResyncMixin:
             }
             for table in ("nodes", "entries")
         }
+        # R13 d14-sa review 2 (B3): and the folders a server confirmed.
+        confirmed_folders = resync_went_back.confirmed_folders(self._db)
         own_sent_keys = {
             row["id"]: row["dek_id"] for table in ("nodes", "entries") for row in self._db.fetchall(
                 f"SELECT t.id, t.dek_id FROM {table} t JOIN object_sent_version s "
@@ -781,6 +777,10 @@ class ResyncMixin:
                 }
                 for table in own_sent
             }
+            server_copies = {obj["id"]: obj for obj in objects}
+            waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)
+            went_back = resync_went_back.to_send_again(
+                self, confirmed_folders, unauthorized, objects, set(ids_by_type["dek"]), waits_for_its_folder)
             for obj in self._order_pulled_objects(objects):
                 if obj["id"] in unauthorized and obj["object_type"] in ("node", "entry"):
                     continue  # Review 7c10379 H4: its author could not write it there.
@@ -831,7 +831,7 @@ class ResyncMixin:
                   + list(kept_sent["entries"]))
             prune("audit_log", ids_by_type["audit"])
             prune("nodes", [i for i in ids_by_type["node"] if i not in unauthorized] + held_ids + (
-                [own_root["id"]] if own_root else []) + list(kept_sent["nodes"]))
+                [own_root["id"]] if own_root else []) + list(kept_sent["nodes"]) + list(went_back))
             self._db.execute(
                 "DELETE FROM object_server_seq WHERE object_id NOT IN "
                 "(SELECT id FROM nodes UNION SELECT id FROM entries)"
@@ -872,8 +872,6 @@ class ResyncMixin:
                 "DELETE FROM entry_history WHERE entry_id NOT IN (SELECT id FROM entries) "
                 "OR dek_id NOT IN (SELECT id FROM deks UNION SELECT id FROM key_store)"
             )
-            server_copies = {obj["id"]: obj for obj in objects}
-            waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)
             for table, kept in kept_sent.items():
                 for obj_id, version in kept.items():
                     self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))
@@ -887,6 +885,7 @@ class ResyncMixin:
                             parent=server_copy.get("parent_ref") or "",
                         )
             self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)
+            resync_went_back.send_again(self, went_back, confirmed_folders)
             self._validate_audit_dag()
             if self.has_pending_key_change() and self._dek_mgr is not None:
                 # SM40: allowed with a change that re-wraps the server's DEKs,

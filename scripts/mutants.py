@@ -2775,8 +2775,8 @@ MUTANTS = (
     ),
     Mutant(
         "DS4", "open", "src/sezam/vault/sync_resync.py",
-        "                if obj_id not in below or server_copy is None or int(server_copy.get(\"version\") or 0) < version:\n",
-        "                if obj_id not in below or server_copy is None:\n",
+        "            and int(server_copies[obj_id].get(\"version\") or 0) >= version\n",
+        "",
         ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
         "x1: an own newer copy over an older server copy below a refused folder waits instead of going back: "
         "the server keeps the copy on the retired key",
@@ -2805,6 +2805,125 @@ MUTANTS = (
         ("tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py",),
         "x1 / INV-1: only the folders taken stand for the batch; a folder above it the same pass applies is "
         "walked from its stale local row (a different team folder than the next pull's)",
+    ),
+    # R13 d14-sa review 2: a copy held back only for its folder is never
+    # superseded unseen; a folder the server went back on goes back up; a
+    # change below a folder that stays refused sends this device's folder.
+    Mutant(
+        "DS8", "revert", "src/sezam/vault/rekey_trash.py",
+        "    if object_id in (db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}):\n"
+        "        return False\n",
+        "",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1 / data loss: a copy refused only for its folder (never judged) is superseded by R18-H3: the other device's newer edit replaced with no conflict naming it",
+    ),
+    Mutant(
+        "DS9", "revert", "src/sezam/vault/sync_resync.py",
+        "            waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)\n",
+        "            waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)\n"
+        "            self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, {**left_unsent, **{\n"
+        "                i: [int(server_copies[i].get(\"version\") or 0), server_copies[i][\"payload_hash\"], v, row_payload_hash(\n"
+        "                    *self._db.fetchone(f\"SELECT encrypted_meta, {'NULL' if t == 'nodes' else 'encrypted_data'} FROM {t} \"\n"
+        "                                       \"WHERE id = ?\", (i,))), server_copies[i].get(\"parent_ref\") or \"\"]\n"
+        "                for t in kept_sent for i, v in kept_sent[t].items() if i in waits_for_its_folder}})\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1 / data loss: the own copy kept below a refused folder is named as a row the resync left, the server's copy its base: an edit made on it replaces the other device's edit unseen",
+    ),
+    Mutant(
+        "DS10", "open", "src/sezam/vault/sync_resync.py",
+        "            if obj_id in below and obj_id in server_copies\n",
+        "            if obj_id in server_copies\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1: a copy refused on its own (a removed member's write above the own copy) makes the own copy wait for a copy no pull lets in; the server keeps the refused copy",
+    ),
+    Mutant(
+        "DS11", "open", "src/sezam/vault/sync_resync.py",
+        "            and int(server_copies[obj_id].get(\"version\") or 0) >= version\n",
+        "            and int(server_copies[obj_id].get(\"version\") or 0) > version\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "the own copy the server holds unchanged below a refused folder is queued and sent again: a conflict over a copy that is the device's own",
+    ),
+    Mutant(
+        "DS12", "revert", "src/sezam/vault/sync_push.py",
+        "                    self._rebased_on_own_write |= supersede_refused_folder_above(self, obj[\"id\"])  # d14-sa r2\n",
+        "",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1: a change below a folder whose server copy stays refused conflicts on every push, nothing named ('sezam push' never sends it)",
+    ),
+    Mutant(
+        "DS13", "open", "src/sezam/vault/rekey_trash.py",
+        "\"SELECT 1 FROM nodes WHERE id = ? AND version <= ?\"",
+        "\"SELECT 1 FROM nodes WHERE id = ? AND ? IS NOT NULL\"",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "a folder already sealed above the refused copy is sealed again over that stale copy: the change below sends the folder twice",
+    ),
+    Mutant(
+        "DS14", "branch", "src/sezam/vault/rekey_trash.py",
+        "    for _ in range(64):\n"
+        "        if folder not in below:\n"
+        "            break\n"
+        "        folder = below[folder].get(\"parent_ref\")\n"
+        "    return folder\n",
+        "    return folder\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1: the folder refused on its own two levels up is not found; the change below a folder held back below it conflicts on every push",
+    ),
+    Mutant(
+        "DS15", "revert", "src/sezam/vault/sync_resync.py",
+        "            went_back = resync_went_back.to_send_again(\n",
+        "            went_back = {}\n"
+        "            _ = resync_went_back.to_send_again(\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1 (review 1 V2): no device sends again a folder the restored server serves older and refused; what waits below it waits for good, the devices diverge silently",
+    ),
+    Mutant(
+        "DS16", "open", "src/sezam/vault/resync_went_back.py",
+        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]] or obj[\"id\"] in blocking)\n",
+        "        and (True or obj[\"id\"] in blocking)\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "data loss: a newer folder copy the log does not take yet (a key it does not name yet) is superseded by this device's older copy; once the log comes the change is gone",
+    ),
+    Mutant(
+        "DS17", "revert", "src/sezam/vault/resync_went_back.py",
+        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]] or obj[\"id\"] in blocking)\n",
+        "        and (int(obj.get(\"version\") or 0) < confirmed[obj[\"id\"]])\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "x1: the folder above this device's own waiting copies, newer on the server than every device's (a removed member's write), is never sent again",
+    ),
+    Mutant(
+        "DS18", "open", "src/sezam/vault/resync_went_back.py",
+        "            return teamlog.may_write(team, current, client._user_id)\n",
+        "            return True\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "INV-1 / stuck: a member the log gives no write access sends a folder again; the server refuses it on every push",
+    ),
+    Mutant(
+        "DS19", "open", "src/sezam/vault/resync_went_back.py",
+        "            f\"SELECT n.id, n.version FROM nodes n WHERE NOT {outbox.queued('n')} AND NOT EXISTS \"\n",
+        "            \"SELECT n.id, n.version FROM nodes n WHERE NOT EXISTS \"\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "rule (b): unsent work on a folder is sent by the full resync instead of staying in the saved copy",
+    ),
+    Mutant(
+        "DS20", "open", "src/sezam/vault/resync_went_back.py",
+        "        if obj[\"id\"] in unauthorized and obj[\"id\"] in confirmed\n",
+        "        if obj[\"id\"] in confirmed\n",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py", "tests/test_r13_d14_sa_item_below_a_resealed_folder.py",),
+        "x1: a folder the full resync applies (not refused) is sent again over the server's copy; the item below a folder taken to seal again is not the server's",
+    ),
+    Mutant(
+        "DS21", "revert", "src/sezam/vault/resync_went_back.py",
+        "max(version, confirmed[obj_id])",
+        "confirmed[obj_id]",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "the folder sent again over a newer refused copy is sealed at or below it: refused as a conflict, left to R18-H3",
+    ),
+    Mutant(
+        "DS22", "revert", "src/sezam/vault/resync_went_back.py",
+        "        client._set_base(obj_id, version, server_copy.get(\"payload_hash\"), parent=parent)\n",
+        "",
+        ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
+        "the folder sent again builds on this device's version, not the server's copy: a conflict on its first push",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

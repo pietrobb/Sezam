@@ -15,6 +15,8 @@ key from the dek_archive row the re-key left under its successor
 
 from __future__ import annotations
 
+from typing import Optional
+
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
 from . import outbox, pending_states
@@ -36,11 +38,67 @@ def below_deleted_folder(db, obj: dict) -> bool:
 
 def refused_server_copy(db, object_id: str, conflict: dict) -> bool:
     """The server's copy in a push ``conflict`` is the one this device's pull
-    did not apply (sync_writers REFUSED_COPIES_META)."""
-    from .sync_writers import REFUSED_COPIES_META
+    refused on its own (sync_writers REFUSED_COPIES_META).
 
+    R13 d14-sa review 2 (B1): not one refused only for the folder above it
+    (BELOW_REFUSED_WRITES_META): the core never judged that copy (core
+    authority.rs returns at parent_blocked before any author check), and it
+    can be another device's newer edit. Superseded, that edit was gone from
+    every device with no conflict naming it. Its folder let in, the pull
+    judges it and names the conflict."""
+    from .sync_writers import BELOW_REFUSED_WRITES_META, REFUSED_COPIES_META
+
+    if object_id in (db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}):
+        return False
     copy = (db.get_meta_json(REFUSED_COPIES_META) or {}).get(object_id)
     return copy is not None and [conflict.get("server_version"), conflict.get("server_payload_hash")] == list(copy)
+
+
+def refused_folder_above(db, object_id: str) -> Optional[str]:
+    """The folder whose server copy the pulls refused on its own above the
+    copy of ``object_id`` held back below a refused folder: its parent, or
+    above through the folders held back alike (BELOW_REFUSED_WRITES_META)."""
+    from .sync_writers import BELOW_REFUSED_WRITES_META
+
+    below = db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}
+    folder = (below.get(object_id) or {}).get("parent_ref")
+    for _ in range(64):
+        if folder not in below:
+            break
+        folder = below[folder].get("parent_ref")
+    return folder
+
+
+def supersede_refused_folder_above(client, object_id: str) -> bool:
+    """A queued change of ``object_id`` conflicts with a server copy this
+    device holds back below a folder its pull refused on its own (the
+    copy's parent, or above through folders held back alike): this device's
+    copy of that folder supersedes the refused one, as R18-H3 supersedes a
+    refused copy of the object changed. Once it is the server's, the next
+    pull judges the copy held back and names the conflict. In the push's
+    transaction; whether the folder was queued.
+
+    R13 d14-sa review 2 (B1): refused_server_copy no longer supersedes a copy
+    held back only for its folder, so a change below a folder whose server
+    copy stays refused (one no device sends again: resync_went_back sends
+    only a newer one) conflicted on every push with nothing named. The user's
+    change in the folder is what R18-H3 acts on: the folder this device holds
+    goes up above the refused one (changed here too, R18-H3 seals it above
+    that copy all the same)."""
+    from .sync_writers import IGNORED_WRITES_META, REFUSED_COPIES_META
+
+    db = client._db
+    folder = refused_folder_above(db, object_id)  # None unless that copy waits below one
+    copies = db.get_meta_json(REFUSED_COPIES_META) or {}
+    if folder not in copies:
+        return False
+    version, payload_hash = copies[folder]
+    # Held here, and not sealed above that copy already (sent since).
+    if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND version <= ?", (folder, version)) is None:
+        return False
+    parent = (db.get_meta_json(IGNORED_WRITES_META) or {}).get(folder)
+    client._rebase_local(folder, "node", version, payload_hash, parent or "")
+    return True
 
 
 def _subtree(db, refused: list[dict]) -> list[tuple[str, str]]:
