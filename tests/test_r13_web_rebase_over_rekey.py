@@ -368,3 +368,40 @@ def test_a_re_key_keeps_every_key_of_the_items_data(server, tmp_path, by):  # no
     assert json.loads(_plaintexts(laptop, _server_object(db, entry), new_dek)[1]) == json.loads(data)
     laptop.lock()
     alice.lock()
+
+
+@pytest.mark.parametrize("archive", ["served", "withheld"])
+def test_the_rebase_takes_the_team_logs_key(server, tmp_path, archive):  # noqa: F811
+    """Review 2 B3: Ops is a team-log folder (its keys are folder.key records).
+    Bob's removal re-keys it while the page holds a queued edit; the edit is
+    rebased under the key the log names for the folder now, Alice reads it and
+    Bob gets nothing. With the archive withheld (a server need not serve it;
+    nor is there one the page can prove when another admin re-keyed), only the
+    log names the new key: the page must take the key from the log (the
+    core's reseal_targets with the team), not from the archives alone."""
+    url, db = server
+    laptop, alice, _alice_id, bob_id, folder, entry, old_dek, tab = _shared(url, tmp_path)
+    try:
+        assert [key for key, _ in _client(laptop, url).team_state().folders[folder]] == [old_dek]
+        _queue_edit(tab, entry, "web-edit")
+        desk, new_dek = _remove_bob(laptop, url, folder, old_dek, bob_id)
+        assert [key for key, _ in desk.team_state().folders[folder]][-1] == new_dek  # the log's key now
+        if archive == "withheld":
+            assert any(obj["object_type"] == "dek_archive" for obj in db._storage["vault_objects"])
+            db._storage["vault_objects"][:] = [
+                obj for obj in db._storage["vault_objects"] if obj["object_type"] != "dek_archive"]
+        refreshed = tab.do("refresh")
+        assert refreshed["error"] is None and not refreshed["view"]["conflicts"], refreshed
+        retried = tab.do("retry")
+        assert retried["error"] is None, retried
+        assert not retried["view"]["dirty"] and not retried["view"]["conflicts"], retried
+    finally:
+        tab.kill()
+    assert _server_entry_dek(db, entry) == new_dek
+    _bob_gets_nothing(db, bob_id, new_dek)
+    desk.pull()
+    assert _entry_value(laptop, "Ops", "vpn", "password") == "web-edit"
+    _client(alice, url).pull()
+    assert alice.get_field_value(entry, "password") == "web-edit"
+    laptop.lock()
+    alice.lock()

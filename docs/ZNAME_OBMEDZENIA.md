@@ -1520,6 +1520,30 @@ Ostáva:
   `test_a_change_of_who_may_write_is_no_re_key` (zmena politiky v oboch
   smeroch ostáva konfliktom, rovnaká politika je re-key) a prípad `notes`;
   mutanty WB54 (bez kontroly politiky), WB55 (zlúčený pohľad).
+- **B3, kľúč z denníka:** priečinok testov s reálnym serverom je tímový
+  (kľúče sú záznamy `folder.key`), ale re-key po odobratí člena pošle aj
+  archív, ktorý stránka overí, takže denník aj archív menujú ten istý
+  kľúč. V pulle navyše prepečatenie fronty (`resealQueuedUnderSuccessors`,
+  to isté volanie jadra s denníkom) presunie zmenu pod aktuálny kľúč skôr,
+  než príde rebase; vlastná voľba kľúča rebasu (`webSealingKeyNow`) je druhá
+  línia a platí aj pre „Keep my changes“. Test s reálnym serverom
+  `test_the_rebase_takes_the_team_logs_key[served|withheld]` (tímový
+  priečinok, odobratie Boba počas úpravy vo fronte, archív doručený aj
+  zadržaný serverom): úprava ide pod kľúč, ktorý menuje denník, číta ju
+  Alice, Bob nič. Voľbu rebasu samotnú pripína
+  `test_the_rebase_seals_under_the_key_the_team_log_names` (denník menuje
+  nový kľúč, archív žiadny) a prípady „čakaj“: kópia servera pod nahradeným
+  kľúčom, ktorý stránka ešte drží, s novým kľúčom priečinka, ktorý tu nie je
+  (podľa archívu aj podľa denníka), ostáva konfliktom; pod nahradeným kľúčom
+  by zmena išla k odobratému členovi. Mutanty WB56 („čakaj“ ako „zapečať pod
+  kľúčom zmeny“, M18 recenzie) a WB57 (denník sa ignoruje, M19).
+- Ostáva: odmietnutý push si odloží kópiu základu, ale jeho odpoveď menuje
+  len verziu servera (bez obsahu). Konflikt, ktorý Retry stretol a ktorého
+  rebase sa vtedy nedal (napríklad kľúč ešte nebol tu), sa rebasuje až po
+  pulle, ktorý kópiu servera doručí znova (plný pull, reload); dovtedy ostáva
+  konfliktom s cestami von. Retry po svojom pulle odmietnutie denníkom pri
+  odosielaní rebasovanej zmeny nehlási ako hlavná slučka (upozornenie
+  namiesto súhrnu); zmena ostáva vo fronte a ďalší Retry ju spracuje.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

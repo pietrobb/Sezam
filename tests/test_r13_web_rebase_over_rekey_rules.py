@@ -88,7 +88,8 @@ const page = code => vm.runInContext(code, context);
   context.saveWebDirtyState = async () => {};
   context.renderWebSyncConflicts = () => {};
   let successors = { [OLD]: NEW };
-  context.resealContext = () => ({ trusted: false, successors, held: Object.keys(page('state').deks) });
+  let trusted = false;
+  context.resealContext = () => ({ trusted, successors, held: Object.keys(page('state').deks) });
   const base = item(2, OLD, 'v1');
   const local = { ...item(3, OLD, 'web-edit'), base_version: 2, base_payload_hash: base.payload_hash };
   // `seen` (the newest copy the page has seen of the id) is the server's
@@ -121,6 +122,26 @@ const page = code => vm.runInContext(code, context);
   out.no_base = await rebase(item(3, NEW, 'v1'), { withBase: false });
   successors = { [OLD]: LATER };  // the folder's newest key is not here yet
   out.waits = await rebase(item(3, NEW, 'v1'));
+  // Review 2 B3: a 'wait' is no key to seal under. The page still holds the
+  // replaced key (no log retired it) and the server's newer copy is sealed
+  // under it with the base's content; the folder's newest key is not here:
+  // sealed under the replaced key, the change would go to the removed member.
+  out.waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
+  // ... and the key comes from the team log the page trusts (the core's
+  // reseal_targets with the team), also where no archive proves it (another
+  // admin's re-key, an archive the server does not serve).
+  successors = {};
+  trusted = true;
+  context.SezamTeamLog = { mayHoldKey: () => true };
+  const teamOf = gens => ({ folders: { [F]: gens.map(k => [k]) },
+                            dekIndex: Object.fromEntries(gens.map((k, i) => [k, [F, i]])) });
+  page('state').teamLog = { team: teamOf([OLD, NEW]) };
+  out.team_rekeyed = await rebase(item(3, NEW, 'v1'));
+  page('state').teamLog = { team: teamOf([OLD, LATER]) };
+  out.team_waits_old_key = await rebase(item(3, OLD, 'v1'), { deks: { [OLD]: keys[OLD] } });
+  page('state').teamLog = null;
+  delete context.SezamTeamLog;
+  trusted = false;
   successors = { [OLD]: NEW };
   // Review 1 B2 (A1): "the same content" is all of it, not the fields alone:
   // another member's rename, tag or meta change is a real change.
@@ -289,7 +310,8 @@ def test_the_page_rebases_only_over_the_same_content():
                                         "base_payload_hash": "h3-01JD00000000000000000000NW-v1"}
     # Everything else stays the conflict it was: nothing sealed, the change as queued.
     stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
-             "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes")
+             "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
+             "team_waits_old_key")
     for case in stays:
         assert out[case]["count"] == 0 and out[case]["conflict"], (case, out[case])
         assert out[case]["sealed"] == [], (case, out[case])
@@ -377,3 +399,16 @@ def test_a_change_of_who_may_write_is_no_re_key():
     for case in ("policy_changed", "policy_opened"):
         assert out[case]["count"] == 0 and out[case]["conflict"] and out[case]["sealed"] == [], (case, out[case])
     assert out["policy_default"]["count"] == 1 and not out["policy_default"]["conflict"], out["policy_default"]
+
+
+def test_the_rebase_seals_under_the_key_the_team_log_names():
+    """Review 2 B3: with a team log the page trusts, the key the change goes
+    out under is the one the log names for the folder now (the core's
+    reseal_targets with the team), with no archive to prove it. In a pull the
+    queue's reseal already moves the change there; this is the rebase's own
+    choice, as Keep uses it too."""
+    out = _outcome()
+    team = out["team_rekeyed"]
+    assert team["count"] == 1 and not team["conflict"], team
+    [sealed] = team["sealed"]
+    assert sealed["key"] == "01JD00000000000000000000NW" and sealed["version"] == 4, sealed

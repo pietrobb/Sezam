@@ -2468,6 +2468,23 @@ MUTANTS = (
         "N4 review 2 (notes): the server's copy is compared in the merged view the page edits (the data's "
         "fields only): a change of the phone's notes is rebased over",
     ),
+    Mutant(
+        "WB56", "open", "web/static/js/app.js",
+        "    return to.send === 'as_is' ? dekId : to.key;\n",
+        "    return to.send === 'reseal' ? to.key : dekId;\n",
+        (REBASE_RULES,),
+        "N4 review 2 B3 (M18): the core's 'wait' (the folder's newest key is not here) is taken as 'seal under "
+        "the key the change has': a rebase over a copy under the replaced key goes to the removed member",
+    ),
+    Mutant(
+        "WB57", "revert", "web/static/js/app.js",
+        "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
+        "    const team = null;\n",
+        (f"{REBASE_RULES}::test_the_rebase_seals_under_the_key_the_team_log_names",
+         f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content"),
+        "N4 review 2 B3 (M19): the rebase's key ignores the team log (archives only): with no archive the page "
+        "proves, the change is sealed under the key the log replaced",
+    ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
         "KP1", "revert", "mobile/lib/services/sync_service.dart",
