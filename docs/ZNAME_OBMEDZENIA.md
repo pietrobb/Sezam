@@ -1793,6 +1793,13 @@ Ostáva:
   prípad lži `short_hash` (63 hex znakov) a mutant WB83. Pomocník
   `WebTab.keep_mine` klikne len na tlačidlo lišty zobrazenej teraz (nie na
   staré z predošlej lišty) a bez konfliktu hlási, že tlačidlo nie je.
+- **Stráže, ktoré nový výber kľúča v teste pravidiel zakryl:** mutanty WB33
+  (kópia, ktorú stránka neotvorí), WB34 (kópia v inom priečinku) a WB63
+  (rebase pri odmietnutom denníku) po oprave B1 prežili, lebo harness kľúč
+  zápisu do F nenašiel a nezapečatilo sa nič ani bez stráže. Nové prípady
+  `unopened_held_key` (hlavička menuje držaný kľúč NEW, ktorý kópiu
+  neotvorí), `moved_key_found` (kľúč F sa nájde) a `log_refused_personal`
+  (osobný strom, kde zápis pri odmietnutom denníku ide von) ich zabíjajú.
 - **Ostáva:**
   - pri presune *bez* tímového denníka berie zápis kľúč kópie, ktorú stránka
     drží (ako každá úprava webu); server, ktorý stránke podstrčí kópiu

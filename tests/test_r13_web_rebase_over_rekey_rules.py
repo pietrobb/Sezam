@@ -132,6 +132,19 @@ const page = code => vm.runInContext(code, context);
   out.edited = await rebase(item(3, NEW, 'desk-edit'));
   out.unopened = await rebase(item(3, OTHER, 'v1'));
   out.moved = await rebase(item(3, NEW, 'v1', { parent_ref: '01JF0000000000000000000002' }));
+  // Review 7 B1 masked the two guards above in this harness (a key a write
+  // into F takes cannot be found here, so nothing is sealed either way):
+  // the server copy names a key the page holds (NEW) but NEW does not open
+  // it, and F's own key is found (nearestFolderDekId: NEW) for the move.
+  out.unopened_held_key = await rebase({ ...item(3, NEW, 'v1'), payload_hash: 'h3-forged',
+    payload: b64(context.encryptEntryPayload({ name: 'vpn', tags: [], fields: [{ key: 'password', value: 'v1',
+      sensitive: true }] }, NEW, E, 3, key(9), s)) });
+  {
+    const nearest = context.nearestFolderDekId;
+    context.nearestFolderDekId = folder => (folder === F ? NEW : nearest(folder));
+    out.moved_key_found = await rebase(item(3, NEW, 'v1', { parent_ref: '01JF0000000000000000000002' }));
+    context.nearestFolderDekId = nearest;
+  }
   out.deleted = await rebase(item(3, NEW, 'v1', { is_deleted: 1 }));
   out.no_base = await rebase(item(3, NEW, 'v1'), { withBase: false });
   // Review 7 B1: the server's copy under a key that is no successor of the
@@ -228,6 +241,20 @@ const page = code => vm.runInContext(code, context);
   // ... and while the page refuses the team log, no writer is judged.
   page('state').teamLogRefusal = { teamLogCause: 'forked' };
   out.log_refused = await rebase(item(3, NEW, 'v1'));
+  {
+    // ... also in this account's personal tree (where a write still goes out
+    // under a refused log, INV-7 rule 1, and the key is found): nothing is
+    // built on while the log is refused.
+    const nodes = page('state').nodes;
+    const allows = context.assertTeamLogAllowsWrite;
+    page('state').nodes = { [F]: { ...nodes[F], personal: true, dekId: NEW } };
+    context.assertTeamLogAllowsWrite = () => {};
+    context.webPersonalTree = () => ({ tree: [F] });
+    out.log_refused_personal = await rebase(item(3, NEW, 'v1'));
+    delete context.webPersonalTree;
+    context.assertTeamLogAllowsWrite = allows;
+    page('state').nodes = nodes;
+  }
   page('state').teamLogRefusal = null;
   // Review 1 B2 (A1): "the same content" is all of it, not the fields alone:
   // another member's rename, tag or meta change is a real change.
@@ -440,7 +467,8 @@ def test_the_page_rebases_only_over_the_same_content():
     stays = ("edited", "unopened", "moved", "deleted", "no_base", "waits", "renamed", "tagged", "meta",
              "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
              "team_waits_old_key", "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
-             "nothing_applied", "log_refused", "tombstone_base", "team_other_key", "untrusted_team_folder")
+             "nothing_applied", "log_refused", "tombstone_base", "team_other_key", "untrusted_team_folder",
+             "unopened_held_key", "moved_key_found", "log_refused_personal")
     # Review 4 B1: the replaced key's copy with the base's content, signed by
     # this account, is rebased (so foreign_signer_old_key stays for its signer).
     assert out["own_signer_old_key"]["count"] == 1 and not out["own_signer_old_key"]["conflict"], out
