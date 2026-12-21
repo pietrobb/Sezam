@@ -11936,15 +11936,29 @@ async function handleModalSave(e) {
             // parent or other content (keys in canonical order) stops the save.
             const canonical = v => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
                 ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v);
-            const savedCopy = () => {
+            // Review 2 B1: the desktop re-seals an item through its model
+            // (EntryMeta, EntryField): a field without sort_order gets 0 (the
+            // page's and the phone's have none), a created_at or modified_at
+            // the opened copy lacks (the phone writes none) gets the time of
+            // the re-seal. Both copies are read so; no client shows either.
+            const asStored = (p, opened) => {
+                if (!p || typeof p !== 'object') return p;
+                const out = { ...p };
+                for (const k of ['created_at', 'modified_at']) if (!(k in opened)) delete out[k];
+                if (Array.isArray(p.fields)) out.fields = p.fields.map(f =>
+                    (f && typeof f === 'object' && f.sort_order === undefined ? { ...f, sort_order: 0 } : f));
+                return out;
+            };
+            const savedCopy = opened => {
                 const held = entryId ? (state.nodes[entryId] || state.entries[entryId]) : null;
-                return held ? { version: held.version,
-                    content: JSON.stringify([held.parent_ref || null, canonical(storedPayload(held))]) } : null;
+                const payload = held ? storedPayload(held) : null;
+                return held ? { version: held.version, payload,
+                    content: JSON.stringify([held.parent_ref || null, canonical(asStored(payload, opened || payload))]) } : null;
             };
             const before = savedCopy();
             const openedBase = entryId ? webBaseNow(entryId) : {};
             await pullAndBuildTree();
-            const after = savedCopy();
+            const after = savedCopy(before?.payload);
             const changed = after?.version !== before?.version && after?.content !== before?.content;
             // R13 d15-tl review 1 B1: the item really changed meanwhile (an
             // edit, a move or a delete by another device). The re-key the

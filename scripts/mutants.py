@@ -3602,8 +3602,8 @@ MUTANTS = (
     ),
     Mutant(
         "DW3", "open", "web/static/js/app.js",
-        "                    content: JSON.stringify([held.parent_ref || null, canonical(storedPayload(held))]) } : null;\n",
-        "                    content: JSON.stringify(canonical(storedPayload(held))) } : null;\n",
+        "                    content: JSON.stringify([held.parent_ref || null, canonical(asStored(payload, opened || payload))]) } : null;\n",
+        "                    content: JSON.stringify(canonical(asStored(payload, opened || payload))) } : null;\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "lost change (deep d15-tl): the web's save after its pull moves back an item another device moved meanwhile",
     ),
@@ -3627,6 +3627,36 @@ MUTANTS = (
         "    const base = (['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {});\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "data loss (d15-tl review 1 B1): the web's edit goes out on the base of the pulled copy and overwrites another device's change unseen",
+    ),
+    Mutant(
+        "DW7", "revert", "web/static/js/app.js",
+        "                    content: JSON.stringify([held.parent_ref || null, canonical(asStored(payload, opened || payload))]) } : null;\n",
+        "                    content: JSON.stringify([held.parent_ref || null, canonical(payload)]) } : null;\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "data loss (d15-tl review 2 B1): the desktop's re-seal of an entry the web or the phone wrote last counts as another device's change: a false conflict whose only way out drops the web's edit",
+    ),
+    Mutant(
+        "DW8", "open", "web/static/js/app.js",
+        "                if (Array.isArray(p.fields)) out.fields = p.fields.map(f =>\n"
+        "                    (f && typeof f === 'object' && f.sort_order === undefined ? { ...f, sort_order: 0 } : f));\n",
+        "                if (Array.isArray(p.fields)) out.fields = p.fields.map((f, i) =>\n"
+        "                    (f && typeof f === 'object' && Number(f.sort_order) === i ? (({ sort_order: _s, ...g }) => g)(f) : f));\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "data loss (d15-tl review 2 B1): sort_order read as the field's place, not the desktop's default 0: a re-sealed entry of two or more fields the web wrote is a false conflict that drops the web's edit",
+    ),
+    Mutant(
+        "DW9", "revert", "web/static/js/app.js",
+        "                for (const k of ['created_at', 'modified_at']) if (!(k in opened)) delete out[k];\n",
+        "                for (const k of ['created_at', 'modified_at']) if (false && !(k in opened)) delete out[k];\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "data loss (d15-tl review 2 B1): the times the desktop's re-seal writes into an entry the phone wrote count as another device's change: a false conflict whose only way out drops the web's edit",
+    ),
+    Mutant(
+        "DW10", "open", "web/static/js/app.js",
+        "                if (Array.isArray(p.fields)) out.fields = p.fields.map(f =>\n",
+        "                if (Array.isArray(p.fields)) out.fields = [].map(f =>\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "data loss (d15-tl review 2 B1, attack): the normalisation hides the fields: another device's edit of a value meanwhile is overwritten unseen",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
