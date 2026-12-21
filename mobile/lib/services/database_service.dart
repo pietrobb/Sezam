@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'below_refused.dart';
 import 'key_store.dart';
 import 'sync_core.dart';
 
@@ -765,10 +766,53 @@ class DatabaseService {
     return rows.isEmpty ? null : rows.first;
   }
 
-  /// Server copies held aside while a conflicting local object stays dirty.
+  /// Server copies held aside while a conflicting local object stays dirty,
+  /// then (web-p7 review 2 B1) the queued changes whose push conflicted below
+  /// a folder the pulls refused (field below_refused_folder; no server copy).
   Future<List<Map<String, dynamic>>> getSyncConflicts() async {
     final db = await database;
+    return [
+      ...await getSyncConflictShadows(),
+      ...await belowRefusedConflictRows(db),
+    ];
+  }
+
+  /// The server copies held aside only (the state hash counts them).
+  Future<List<Map<String, dynamic>>> getSyncConflictShadows() async {
+    final db = await database;
     return db.query('sync_conflicts', orderBy: 'detected_at ASC');
+  }
+
+  /// web-p7 review 2 B1: [id]'s queued write goes behind the others (the
+  /// folders put back above it go out first); what was sent of it stays.
+  Future<void> requeueBehind(String id) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'outbox',
+        columns: ['body'],
+        where: "kind = 'write' AND object_id = ?",
+        whereArgs: [id],
+      );
+      if (rows.isEmpty) return;
+      await _dropWrite(txn, id);
+      await txn.insert('outbox', {
+        'kind': 'write',
+        'object_id': id,
+        'body': rows.first['body'],
+      });
+    });
+  }
+
+  /// web-p7 review 2 B1, 'Use the server's version' of a new folder or item
+  /// below a refused folder: it never reached the server and goes here.
+  Future<void> dropNewBelowRefused(String id) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
+      await _dropWrite(txn, id);
+      await dropBelowRefusedConflict(txn, id);
+    });
   }
 
   /// Hold [serverRow] (a clean row: the verified server copy) aside as the

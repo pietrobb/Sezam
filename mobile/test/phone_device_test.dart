@@ -38,6 +38,8 @@ void main() {
         var unlocked = false;
         // The conflicts the last command resolved (the Sync's dialog).
         final resolved = <String>[];
+        // web-p7 review 2 B1: what the last pull gave the conflict dialog.
+        var pulledConflicts = <String>[];
 
         Future<Map<String, dynamic>> view() async {
           if (!unlocked) return {'unlocked': false};
@@ -153,6 +155,7 @@ void main() {
             // conflict dialog's choice for every conflict held.
             case 'sync':
               final cycle = await sync.sync();
+              pulledConflicts = [for (final c in cycle.pull.conflicts) c.id];
               final useServer = cmd['keep'] != 'mine';
               final held = await DatabaseService().getSyncConflicts();
               var unresolved = 0;
@@ -176,7 +179,9 @@ void main() {
                   ? null
                   : 'push: ${cycle.push.errors.join('; ')}';
             case 'pull':
-              await sync.pull();
+              pulledConflicts = [
+                for (final c in (await sync.pull()).conflicts) c.id,
+              ];
               await vault.reloadData();
               return null;
             case 'push':
@@ -208,6 +213,7 @@ void main() {
           if (cmd['action'] == 'quit') break;
           String? error;
           resolved.clear();
+          pulledConflicts = [];
           try {
             error = await run(cmd);
             await net.settle();
@@ -221,6 +227,7 @@ void main() {
             'error': error,
             'view': await view(),
             'resolved': resolved,
+            'pulled_conflicts': pulledConflicts,
           });
           File('$dir/res$n.json.tmp').writeAsStringSync(out);
           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');

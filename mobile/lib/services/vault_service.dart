@@ -18,6 +18,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../models/vault_models.dart';
+import 'below_refused.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
 import 'key_store.dart';
@@ -2031,72 +2032,208 @@ class VaultService {
         _ensureUnlocked();
         final row = await _db.getObject(objectId);
         if (row == null || row['queued'] != 1) return false;
-        // S1: rebased on the server copy held aside, as (version, hash). With
-        // no such copy the hash is unknown and the server answers a conflict.
-        final shadow = await _db.getSyncConflict(objectId);
-        final serverHash = shadow?['server_version'] == serverVersion
-            ? shadow!['server_payload_hash'] as String?
-            : null;
-        final version = serverVersion + 1;
-        if ((row['is_deleted'] as int? ?? 0) == 1) {
-          final payload = row['payload'] as Uint8List;
-          final payloadHash = _crypto.sha256Hex(payload);
-          // Capability run 567: the phone moves nothing, so a delete kept on
-          // top of the server copy stays where that copy is. Its own older
-          // parent read as a move; with that parent moved below the folder
-          // meanwhile, the server refused it (folder_move_cycle) every push.
-          final serverRow = serverHash == null ? null : shadow!['server_row'];
-          final String? parentRef = serverRow is String
-              ? (jsonDecode(serverRow) as Map)['parent_ref'] as String?
-              : row['parent_ref'] as String?;
-          await assertTrustedTeamWrites([
-            {...row, 'parent_ref': parentRef},
-          ]);
-          await _db.upsertObject(
-            id: objectId,
-            objectType: row['object_type'] as String,
-            payload: payload,
-            ownerId: row['owner_id'] as String?,
-            parentRef: parentRef,
-            targetUserId: row['target_user_id'] as String?,
-            version: version,
-            commitSeq: row['commit_seq'] as int?,
-            isDeleted: 1,
-            payloadHash: payloadHash,
-            clientSignature: _crypto.signSyncObject(
-              id: objectId,
-              objectType: row['object_type'] as String,
-              parentRef: parentRef,
-              targetUserId: row['target_user_id'] as String?,
-              isDeleted: 1,
-              version: version,
-              payloadHashHex: payloadHash,
-              signingSecretKey: _signingSecretKey!,
-            ),
-            queued: true,
-            writePolicy: row['write_policy'] as String?,
-            accessLevel: row['access_level'] as String?,
-            rebaseOn: (version: serverVersion, hash: serverHash),
-          );
-          return true;
+        // web-p7 review 2 B1: below a folder the pulls refused.
+        final below = await belowRefusedConflict(await _db.database, objectId);
+        if (below == null) {
+          return _keepOverServerCopy(objectId, serverVersion, row);
         }
-        if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
-          await updateEntry(
-            entryId: objectId,
-            rebaseOn: (version: serverVersion, hash: serverHash),
-          );
-          return true;
-        }
-        return false;
+        return _keepBelowRefused(objectId, serverVersion, below.folders);
       });
+
+  Future<bool> _keepOverServerCopy(
+    String objectId,
+    int serverVersion,
+    Map<String, dynamic> row,
+  ) async {
+    // S1: rebased on the server copy held aside, as (version, hash). With
+    // no such copy the hash is unknown and the server answers a conflict.
+    final shadow = await _db.getSyncConflict(objectId);
+    final serverHash = shadow?['server_version'] == serverVersion
+        ? shadow!['server_payload_hash'] as String?
+        : null;
+    final version = serverVersion + 1;
+    if ((row['is_deleted'] as int? ?? 0) == 1) {
+      final payload = row['payload'] as Uint8List;
+      final payloadHash = _crypto.sha256Hex(payload);
+      // Capability run 567: the phone moves nothing, so a delete kept on
+      // top of the server copy stays where that copy is. Its own older
+      // parent read as a move; with that parent moved below the folder
+      // meanwhile, the server refused it (folder_move_cycle) every push.
+      final serverRow = serverHash == null ? null : shadow!['server_row'];
+      final String? parentRef = serverRow is String
+          ? (jsonDecode(serverRow) as Map)['parent_ref'] as String?
+          : row['parent_ref'] as String?;
+      await assertTrustedTeamWrites([
+        {...row, 'parent_ref': parentRef},
+      ]);
+      await _db.upsertObject(
+        id: objectId,
+        objectType: row['object_type'] as String,
+        payload: payload,
+        ownerId: row['owner_id'] as String?,
+        parentRef: parentRef,
+        targetUserId: row['target_user_id'] as String?,
+        version: version,
+        commitSeq: row['commit_seq'] as int?,
+        isDeleted: 1,
+        payloadHash: payloadHash,
+        clientSignature: _crypto.signSyncObject(
+          id: objectId,
+          objectType: row['object_type'] as String,
+          parentRef: parentRef,
+          targetUserId: row['target_user_id'] as String?,
+          isDeleted: 1,
+          version: version,
+          payloadHashHex: payloadHash,
+          signingSecretKey: _signingSecretKey!,
+        ),
+        queued: true,
+        writePolicy: row['write_policy'] as String?,
+        accessLevel: row['access_level'] as String?,
+        rebaseOn: (version: serverVersion, hash: serverHash),
+      );
+      return true;
+    }
+    if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
+      await updateEntry(
+        entryId: objectId,
+        rebaseOn: (version: serverVersion, hash: serverHash),
+      );
+      return true;
+    }
+    return false;
+  }
 
   /// Conflict "use server version": the verified server copy replaces this
   /// device's change of that one object. False when only a full resync can.
   Future<bool> takeServerVersion(String objectId) async {
     _ensureUnlocked();
+    final db = await _db.database;
+    if (await belowRefusedConflict(db, objectId) != null) {
+      // web-p7 review 2 B1: a new folder or item goes; an edit or delete has
+      // no copy here to go back to. No server copy below the refused folder
+      // is taken, not even one the pull held aside (judged in the server's
+      // tree, the refused folder's copy in it).
+      final row = (await _db.getObject(objectId))!;
+      if (row['base_version'] != null) throw KeepMineRequired(objectId);
+      await _db.dropNewBelowRefused(objectId);
+      await reloadData();
+      return true;
+    }
     if (!await _db.takeServerConflictCopy(objectId)) return false;
     await reloadData();
     return true;
+  }
+
+  /// web-p7 review 2 B1, 'Keep mine' of a change below folders the pulls
+  /// refused ([folders], topmost first; the user's choice, never automatic:
+  /// a log tail the server held back can make a member's real move look
+  /// refused). Each folder goes out again as this phone took it: the same
+  /// plaintext, parent and key,
+  /// one version above the refused copy and on its (version, hash), only
+  /// where the log lets this account write it. (A folder queued here is a
+  /// delete: the phone moves and renames nothing, and a folder it made or
+  /// brought back has no refused copy; the delete goes on top.) The change
+  /// goes out behind them, on the refused copy of itself, if the pulls
+  /// refused one.
+  Future<bool> _keepBelowRefused(
+    String objectId,
+    int serverVersion,
+    List<({String id, int version, String hash})> folders,
+  ) async {
+    for (final folder in folders) {
+      // (Held here: refusedFoldersAbove walks this phone's rows.)
+      final row = (await _db.getObject(folder.id))!;
+      await _resealOver(row, (version: folder.version, hash: folder.hash));
+    }
+    final own = await refusedCopyOf(await _db.database, objectId);
+    final row = (await _db.getObject(objectId))!;
+    var kept = true;
+    if (own != null) {
+      if (row['object_type'] == 'entry' &&
+          (row['is_deleted'] as int? ?? 0) == 0) {
+        await updateEntry(entryId: objectId, rebaseOn: own);
+      } else {
+        await _resealOver(row, own);
+      }
+    } else if (await _db.getSyncConflict(objectId) != null) {
+      // A server copy the pull took and held aside: kept on top of it.
+      kept = await _keepOverServerCopy(objectId, serverVersion, row);
+    }
+    await _db.requeueBehind(objectId);
+    await dropBelowRefusedConflict(await _db.database, objectId);
+    return kept;
+  }
+
+  /// [row] (a folder, or a tombstone) sealed and signed again by this
+  /// account one version above [over] and on it, as this phone holds it.
+  Future<void> _resealOver(
+    Map<String, dynamic> row,
+    ({int version, String hash}) over,
+  ) async {
+    final id = row['id'] as String;
+    final type = row['object_type'] as String;
+    final parentRef = row['parent_ref'] as String?;
+    final deleted = row['is_deleted'] as int? ?? 0;
+    final version = over.version + 1;
+    var payload = row['payload'] as Uint8List;
+    if (deleted == 0) {
+      if (type != 'node') throw StateError('Cannot keep $id here');
+      final meta = _crypto.decryptEnvelope(
+        payload,
+        id,
+        row['version'] as int,
+        _deks,
+        expectedBlobKind: BlobKind.nodeMeta,
+      );
+      // The key it is sealed with here (one a re-key replaced goes out
+      // under its successor at the push: resealUnsentOnCurrentKeys).
+      final dekId = _crypto.envelopeDekId(payload);
+      final dek = _deks[dekId];
+      if (dek == null) throw StateError('Cannot keep $id here');
+      payload = _crypto.encryptEnvelope(
+        meta,
+        dek,
+        dekId,
+        id,
+        version,
+        BlobKind.nodeMeta,
+      );
+    }
+    await _assertTeamLogAllows(
+      id: id,
+      objectType: type,
+      parentRef: parentRef,
+      payload: payload,
+      isDeleted: deleted,
+    );
+    final payloadHash = _crypto.sha256Hex(payload);
+    await _db.upsertObject(
+      id: id,
+      objectType: type,
+      payload: payload,
+      ownerId: row['owner_id'] as String?,
+      parentRef: parentRef,
+      targetUserId: row['target_user_id'] as String?,
+      version: version,
+      commitSeq: row['commit_seq'] as int?,
+      isDeleted: deleted,
+      payloadHash: payloadHash,
+      clientSignature: _crypto.signSyncObject(
+        id: id,
+        objectType: type,
+        parentRef: parentRef,
+        targetUserId: row['target_user_id'] as String?,
+        isDeleted: deleted,
+        version: version,
+        payloadHashHex: payloadHash,
+        signingSecretKey: _signingSecretKey!,
+      ),
+      queued: true,
+      writePolicy: row['write_policy'] as String?,
+      accessLevel: row['access_level'] as String?,
+      rebaseOn: over,
+    );
   }
 
   /// This account's signing keys: today's, each the trusted team log names

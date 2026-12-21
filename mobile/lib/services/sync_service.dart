@@ -22,6 +22,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/vault_models.dart';
 import 'auth_service.dart';
+import 'below_refused.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
 import 'key_store.dart';
@@ -1153,6 +1154,12 @@ class SyncService {
           );
         }
       });
+      // web-p7 review 2 B1: a conflict below a folder the pulls refused is
+      // one the user resolves (getSyncConflicts names it).
+      await noteConflictsBelowRefused(db, [
+        for (final c in conflicts)
+          if (c is Map) Map<String, dynamic>.from(c),
+      ]);
       acceptedCount += accepted.length;
       conflictCount += conflicts.length;
       errors.addAll(
@@ -1676,7 +1683,7 @@ class SyncService {
         if (!isServerConfirmedRow(row)) continue;
         objects[row['id'] as String] = stateObject(row);
       }
-      for (final conflict in await _db.getSyncConflicts()) {
+      for (final conflict in await _db.getSyncConflictShadows()) {
         // The server copy's signed fields (server_row; none kept before it).
         final raw = conflict['server_row'];
         final server = raw is String
@@ -2624,6 +2631,9 @@ class SyncService {
       }
     }
     final refusalReasons = <String, String>{};
+    // web-p7 review 2 B1: (version, hash) of each copy the log refuses
+    // (below_refused.dart).
+    final refusedHeld = <String, List<Object?>>{};
     if (teamLog != null) {
       final held = {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
@@ -2662,6 +2672,14 @@ class SyncService {
             }.contains(refusalReasons[pullObj.id]) &&
             pullObj.isDeleted == 0) {
           noWriteAccess[pullObj.id] = served[pullObj.id];
+        }
+      }
+      // (Only a folder or item copy this phone holds is ever asked for: the
+      // walk goes up its own tree, the copy of a change is its own.)
+      for (final item in verified) {
+        final pullObj = item['object'] as PullObject;
+        if (refused.contains(pullObj.id)) {
+          refusedHeld[pullObj.id] = [pullObj.version, pullObj.payloadHash];
         }
       }
       verified.removeWhere(
@@ -2853,6 +2871,14 @@ class SyncService {
     // R1 (review C11): every key this pull's rows open is kept now; a later
     // pull or full resync may take the row that opens it.
     await _vault.keepAllOpenable();
+    await noteRefusedCopies(await _db.database, refusedHeld, {
+      for (final row in rowsToApply) row['id'] as String,
+    }, fullResync: fullResync);
+    final belowRefused = fullResync
+        ? const <PullConflict>[]
+        : (await belowRefusedConflictRows(
+            await _db.database,
+          )).map(PullConflict.fromMap).toList();
     // After the commit: a revived copy lost to a crash here is judged again.
     if (noWriteAccess.isEmpty) {
       await _db.deleteSetting(teamLogNoWriteAccessSetting);
@@ -2895,7 +2921,7 @@ class SyncService {
     return PullResult(
       newObjects: verified.length - conflicts.length,
       maxCommitSeq: maxSeq,
-      conflicts: conflicts,
+      conflicts: [...conflicts, ...belowRefused],
       equivocations: equivocations,
       heldForRetiredKey: {
         for (final MapEntry(key: id, value: obj) in heldForRetiredKey.entries)
@@ -3837,11 +3863,16 @@ class PullConflict {
   final int localVersion;
   final int serverVersion;
 
+  /// web-p7 review 2 B1: the folder above whose server copy the pulls
+  /// refused ('Keep my changes' puts it back where this phone holds it).
+  final String? belowRefusedFolder;
+
   const PullConflict({
     required this.id,
     required this.objectType,
     required this.localVersion,
     required this.serverVersion,
+    this.belowRefusedFolder,
   });
 
   factory PullConflict.fromMap(Map<String, dynamic> value) => PullConflict(
@@ -3849,6 +3880,7 @@ class PullConflict {
     objectType: value['object_type'] as String,
     localVersion: value['local_version'] as int,
     serverVersion: value['server_version'] as int,
+    belowRefusedFolder: value['below_refused_folder'] as String?,
   );
 }
 

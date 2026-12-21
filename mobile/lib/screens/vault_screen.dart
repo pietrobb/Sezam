@@ -17,6 +17,7 @@ import '../services/sync_service.dart';
 import '../services/sync_limits.dart';
 import '../services/sync_recovery.dart';
 import '../services/auth_service.dart';
+import '../services/below_refused.dart' show KeepMineRequired;
 import '../services/clipboard_service.dart';
 import 'settings_screen.dart';
 import 'server_connect_screen.dart';
@@ -282,7 +283,12 @@ class _VaultScreenState extends State<VaultScreen>
               (conflict) =>
                   '${conflict.objectType} ${conflict.id}: '
                   'local v${conflict.localVersion} / '
-                  'server v${conflict.serverVersion}',
+                  'server v${conflict.serverVersion}'
+                  '${conflict.belowRefusedFolder == null ? '' : '\n'
+                            'The server holds a copy of folder '
+                            '${conflict.belowRefusedFolder} the team log '
+                            'refused. Keep my changes puts that folder back '
+                            'where this phone holds it.'}',
             ),
           ].join('\n\n'),
         ),
@@ -301,10 +307,18 @@ class _VaultScreenState extends State<VaultScreen>
     if (useServer == null || !mounted) return;
 
     var unresolved = 0;
+    KeepMineRequired? keepMine;
     for (final conflict in conflicts) {
-      final resolved = useServer
-          ? await _vault.takeServerVersion(conflict.id)
-          : await _vault.keepLocalChange(conflict.id, conflict.serverVersion);
+      final bool resolved;
+      try {
+        resolved = useServer
+            ? await _vault.takeServerVersion(conflict.id)
+            : await _vault.keepLocalChange(conflict.id, conflict.serverVersion);
+      } on KeepMineRequired catch (e) {
+        // web-p7 review 2 B1: only Keep my changes ends this one.
+        keepMine = e;
+        continue;
+      }
       if (!resolved) unresolved++;
     }
     if (!useServer) {
@@ -316,6 +330,14 @@ class _VaultScreenState extends State<VaultScreen>
     }
     if (!mounted) return;
     setState(() {});
+    if (keepMine != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(keepMine.toString()),
+          duration: const Duration(seconds: 8),
+        ),
+      );
+    }
     if (unresolved == 0) return;
     if (useServer) {
       // Shadows from before the per-object copy was stored: only a full
@@ -446,7 +468,9 @@ class _VaultScreenState extends State<VaultScreen>
     if (!mounted) return;
     void refused(String error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
     }
 
     try {
