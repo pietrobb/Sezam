@@ -371,9 +371,12 @@ def _stale_removed_members(vault: Vault) -> set[str]:
     found = set()
     for folder, users in team.stale.items():
         removed = {u for u in users if (m := team.members.get(u)) is None or not m.active}
+        # R13 d15-sa review 5 B1: a row of the key is not enough; one this
+        # device does not open queued the removal again on every push, whose
+        # re-key then raised CryptoError.
         if removed and vault.db.fetchone(
             "SELECT 1 FROM deks WHERE id = ?", (teamlog.current_key(team, folder),)
-        ):
+        ) and vault.opens_key(teamlog.current_key(team, folder)):
             found |= removed
     return found
 
@@ -580,6 +583,7 @@ def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
     if refused:
         result["queue_refused"] = refused
     result["handover_rekeyed"] = finish_handover_rekeys(vault, client)
+    result["rekeys_not_here"] = rekeys_this_device_cannot_make(vault)
     batch = pending_states.rekey_batch(vault.db)
     if batch and not result.get("rekey_waits") and not result.get("rollback_warning"):
         # Deep run d11 (saq1), plan WP6: a re-key made above (after the
@@ -596,6 +600,27 @@ def push_with_queued_revocations(vault: Vault, client: SyncClient) -> dict:
     result["blocked"] = blocked
     result["too_large"] = too_large
     return result
+
+
+def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
+    """R13 d15-sa review 5 B1: the team folders that wait for a re-key this
+    admin device cannot make, because it does not open the folder's current
+    key ({folder: {"dek_id", "holders"}}, holders: who else the log lets hold
+    it). They are left out of the re-key (it raised CryptoError on every push
+    before); the way out is the admin role to one of the holders
+    (hand_over_admin lets it go), whose push makes the re-key."""
+    from .key_wait import holders_of
+
+    team = local_team_state(vault.db)
+    me = vault.db.get_meta("user_id")
+    if team is None or not teamlog.is_admin(team, me):
+        return {}
+    waiting = {}
+    for folder in sorted(folder for folder, users in team.stale.items() if users):
+        key = teamlog.current_key(team, folder)
+        if vault.holds_unopenable_key(key):
+            waiting[folder] = {"dek_id": key, "holders": [u for u in holders_of(team, key) if u != me]}
+    return waiting
 
 
 ORG_RECOVERY_REWRAP_WARNING = (
@@ -649,6 +674,13 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     lines += [
         (True, f"Warning: the re-key of revoked user {user_id} waits: {reason}")
         for user_id, reason in too_large.items()
+    ]
+    lines += [
+        (True, f"Warning: team folder {folder} waits for a re-key this device cannot make (it does not "
+               f"open the folder's key {wait['dek_id']}). Hand the admin role to a member who holds it "
+               f"('sezam team-log hand-over USER_ID'; the team log lets "
+               f"{', '.join(wait['holders']) or 'nobody else'} hold it); their next push re-keys it.")
+        for folder, wait in (result.get("rekeys_not_here") or {}).items()
     ]
     lines += [
         (False, f"Re-keyed {count} folder(s) after revoking user {user_id}.")

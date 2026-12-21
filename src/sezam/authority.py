@@ -78,6 +78,8 @@ VAULT: dict[str, Op] = {
     "find_entry_by_path": read("tests/test_trash_history_review_m2.py"),
     "get_field_value": read("tests/test_review9_team_identity.py"),
     "get_tree": read("tests/test_vault.py"),
+    "holds_unopenable_key": read("tests/test_r13_d15_sa_web_lost_rekey.py",
+                                 note="a row of a key this vault does not open (a re-key from it is not made here)"),
     "grant_folder_access": Op(
         "an access envelope with the folder key, and the log's access.set", LOG_ADMIN, (PUSH, APPEND),
         tests=("tests/test_grant_folder_access.py", "tests/test_review9_desktop_tree_authority.py"),
@@ -90,6 +92,7 @@ VAULT: dict[str, Op] = {
     "lock": local("forgets the unlocked keys", "tests/test_e2e_scenarios.py"),
     "move_entry": pushed("moves an entry (re-sealed to the target folder's key)", "tests/test_sync_state_machine.py"),
     "move_node": pushed("moves a folder (re-sealed to the target's key)", "tests/test_review9_move_node_reseal.py"),
+    "opens_key": read("tests/test_r13_d15_sa_web_lost_rekey.py"),
     "org_recovery": Op(
         "the KEK from the recovery shares; a new password and key material, pushed",
         "whoever holds the threshold of recovery shares", (PUSH, "POST /api/org-recovery/keypair"),

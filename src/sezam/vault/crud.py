@@ -3449,6 +3449,25 @@ class Vault:
                 )
         return [envelope_id for envelope_id, _, _ in sealed]
 
+    def holds_unopenable_key(self, dek_id: str) -> bool:
+        """A row of ``dek_id`` this vault holds but does not open (R13 d15-sa
+        review 5 B1): a re-key from it can never be made here. No row is
+        not this: the key may still come with a pull."""
+        return bool(self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,))) and not self.opens_key(dek_id)
+
+    def opens_key(self, dek_id: str) -> bool:
+        """Whether this vault opens ``dek_id`` now (a row of it is not enough:
+        R13 d15-sa review 5 B1, a new admin held the former admin's row of a
+        folder's current key, which only that account's KEK opens)."""
+        from nacl.exceptions import CryptoError
+
+        self._require_unlocked()
+        try:
+            self.dek_mgr.unlock_dek(dek_id)  # cached by the key manager
+        except (KeyError, CryptoError, ValueError):
+            return False
+        return True
+
     def settle_handover_envelopes(self, envelope_ids: list[str], landed: bool) -> None:
         """After a handover request failed: its envelopes are the server's if
         the unit landed (a lost reply), else they never existed."""
@@ -3668,11 +3687,24 @@ class Vault:
                     or revoked_user_id in team.stale.get(folder, set())
                 ):
                     dek_id = teamlog.current_key(team, folder)
-                    if dek_id not in listed and self._db.fetchone(
+                    if dek_id in listed or not self._db.fetchone(
                         "SELECT 1 FROM deks WHERE id = ?", (dek_id,)
                     ):
-                        rows.append({"dek_id": dek_id, "sealed_here": 1})
-                        listed.add(dek_id)
+                        continue
+                    if not self.opens_key(dek_id):
+                        # R13 d15-sa review 5 B1: a row this vault holds but
+                        # cannot open (another account's, its only envelope
+                        # withdrawn): every push raised CryptoError and nothing
+                        # of this device went out. The folder waits for a
+                        # device that opens the key (hand_over_admin lets the
+                        # role go to a member who may hold it).
+                        logger.warning(
+                            "Folder %s waits for its re-key after removing %s: this device does not open "
+                            "its key %s", folder, revoked_user_id, dek_id,
+                        )
+                        continue
+                    rows.append({"dek_id": dek_id, "sealed_here": 1})
+                    listed.add(dek_id)
         return self._rekey_rows(rows, revoked_user_id, team, withheld)
 
     def _rekey_rows(

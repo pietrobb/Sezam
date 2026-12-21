@@ -190,12 +190,14 @@ Local changes; the push sends them and the server decides there.
 | `get_tree` | — | — | — | test_vault.py |
 | `grant_folder_access` | an access envelope with the folder key, and the log's access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py<br>test_review9_desktop_tree_authority.py |
 | `held_kdf` | — (a copy of the unlocked KEK, for re-sending a lost rotation with its own salt) | — | — | test_lost_rotation_sent_again_sm23b.py |
+| `holds_unopenable_key` | — (a row of a key this vault does not open (a re-key from it is not made here)) | — | — | test_r13_d15_sa_web_lost_rekey.py |
 | `key_change_unpushed` | — | — | — | test_inv7_unlock_never_blocked.py |
 | `list_entries` | — | — | — | test_gui_e2e_flow.py |
 | `list_nodes` | — | — | — | test_gui_e2e_flow.py |
 | `lock` | forgets the unlocked keys | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
 | `move_entry` | moves an entry (re-sealed to the target folder's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `move_node` | moves a folder (re-sealed to the target's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review9_move_node_reseal.py |
+| `opens_key` | — | — | — | test_r13_d15_sa_web_lost_rekey.py |
 | `org_recovery` | the KEK from the recovery shares; a new password and key material, pushed | whoever holds the threshold of recovery shares | `POST /api/sync`<br>`POST /api/org-recovery/keypair` | test_review8_org_recovery_lost_answer_h9.py |
 | `org_recovery_configured` | — | — | — | test_org_recovery_resetup_review_n4.py |
 | `password_form` | — | — | — | test_password_nfc_review_m8.py |

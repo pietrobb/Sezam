@@ -15,6 +15,12 @@ every sync of Bob's raised that CryptoError on the re-key of K1 (x1).
 - B1, root: the page signs the desktop's 'rekey' audit record in the same
   atomic batch (buildWebRekeyBatch), so an admin desktop of the account puts
   the lost member.remove and folder.key back (_own_rekey_removal);
+- B1, defensive (the put-back fails closed on several inputs): the handover
+  seals the folder's current key to the new admin when this vault holds no
+  envelope of it for them, and a re-key the admin cannot make (it does not
+  open the folder's key) no longer raises out of every push: the folder is
+  named as waiting, with the way out (the role to a member who holds the
+  key, which hand_over_admin now lets go);
 - B2: a new tab revoking again before any desktop put the re-key back
   re-keyed from K1 and left the item on K2 for good; it now seals again the
   copies this account sealed with its own lost successor of the old key.
@@ -167,6 +173,74 @@ def test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed(server, tmp_
     assert _reads(run.bob, run.folder) == ["ops-pw"]
     assert _reads(run.laptop, run.folder) == ["ops-pw"]
     _carol_holds_nothing_current(run)
+
+
+def _no_put_back(monkeypatch) -> None:
+    """The put-back fails closed (no verified record: one the server withheld,
+    a page without the account's audit key, a backward clock jump)."""
+    monkeypatch.setattr("sezam.vault.sync_push.put_back_lost_own_rekeys", lambda _client: 0)
+
+
+def test_the_handover_seals_the_key_the_new_admin_lost(server, tmp_path, monkeypatch):  # noqa: F811
+    _no_put_back(monkeypatch)
+    run = _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch)
+    assert _state(run.db).members[run.carol_id].active  # not put back
+    laptop_id = run.laptop.db.get_meta("user_id")
+    _hand_over_to_bob(run)
+    assert [o for o in run.db._storage["vault_objects"]
+            if o["object_type"] == "envelope" and o.get("target_user_id") == run.bob_id
+            and o.get("parent_ref") == run.k1 and not o.get("is_deleted") and o.get("owner_id") == laptop_id]
+    client = _client(run.bob, run.url)
+    client.pull()
+    assert revocation.revoke_member(run.bob, client, run.carol_id) == 1
+    _bob_syncs(run)
+    _carol_holds_nothing_current(run)
+    assert not _state(run.db).stale.get(run.folder)
+
+
+def test_a_re_key_the_admin_cannot_make_names_the_way_out_and_blocks_nothing(
+        server, tmp_path, monkeypatch):  # noqa: F811
+    """A new admin who holds the folder's key only as the former admin's row
+    (a handover that sealed nothing, as before this fix): the removal goes,
+    the folder waits, every other change of theirs goes out, and the role
+    goes back to the former admin, whose push re-keys the folder."""
+    _no_put_back(monkeypatch)
+    run = _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch)
+    real = run.laptop.seal_handover_envelopes
+    monkeypatch.setattr(run.laptop, "seal_handover_envelopes",
+                        lambda user, pk, keys: real(user, pk, [k for k in keys if k != run.k1]))
+    _hand_over_to_bob(run)
+    monkeypatch.setattr(run.laptop, "seal_handover_envelopes", real)
+    client = _client(run.bob, run.url)
+    client.pull()
+    assert run.bob.db.fetchone("SELECT 1 FROM deks WHERE id = ?", (run.k1,))  # the former admin's row
+    assert revocation.revoke_member(run.bob, client, run.carol_id) == 0  # RekeyPending (CryptoError) before
+    assert not run.bob.opens_key(run.k1) and run.bob.holds_unopenable_key(run.k1)
+    assert run.folder in _state(run.db).stale
+    assert revocation._stale_removed_members(run.bob) == set()
+    own = run.bob.create_node("bob-own")
+    run.bob.create_entry(own, "bob-note", SECRET)
+    result = _sync(run.bob, run.url)
+    assert _client(run.bob, run.url).dirty_object_count() == 0
+    laptop_id = run.laptop.db.get_meta("user_id")
+    assert result["rekeys_not_here"] == {run.folder: {"dek_id": run.k1, "holders": [laptop_id]}}
+    assert any(run.folder in line and "hand-over" in line for _warn, line in revocation.push_report(run.bob, result))
+    # The way out: the role back to the member who holds the key.
+    client = _client(run.bob, run.url)
+    client.pull()
+    team_migration.hand_over_admin(run.bob, client, laptop_id, lambda _fp: True)
+    for _ in range(2):
+        for vault in (run.laptop, run.phone, run.bob):
+            _sync(vault, run.url)
+    team = _state(run.db)
+    assert teamlog.is_admin(team, laptop_id) and not team.stale.get(run.folder)
+    assert teamlog.current_key(team, run.folder) not in (run.k1, run.k2)
+    assert _reads(run.bob, run.folder) == ["ops-pw"]
+    _carol_holds_nothing_current(run)
+    for vault in (run.laptop, run.phone):  # a member's audit records are the admin's to send
+        _sync(vault, run.url)  # the reads above made audit records
+        assert _client(vault, run.url).dirty_object_count() == 0
+    assert {o["id"] for o in run.db._storage["vault_objects"]} >= {own}
 
 
 LOST_SUCCESSOR = """(async () => {

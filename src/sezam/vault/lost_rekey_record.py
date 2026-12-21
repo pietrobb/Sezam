@@ -74,16 +74,21 @@ record of the re-key; it is
 put back without asking even if the admin, seeing the member listed after
 the loss, meant to keep them (they can add them again). The push names it.
 
-Not covered (review 4 B2): only the desktop's re-key signs the 'rekey'
-record. The web page's revocation (buildWebRekeyBatch) and the phone's sign
-none, so a removal they made whose records the server lost with its log is
-not put back here (no own record names the member, nothing goes back; the
-earlier form of this module put a web-made one back from its archive's
-tag alone, which review 2 and 3 B1 showed any holder of the new key can
-forge). The member is then listed again and the server lets them pull; the
-ways out are the page's own Revoke retry while its journal survives, or the
-admin revoking them again. A backward wall-clock jump between the key's ULID
-time and the record's timestamp also fails closed: nothing goes back.
+The web page (review 5 B1, correcting review 4's "not covered"): its
+revocation (buildWebRekeyBatch) now signs the same 'rekey' record in its
+atomic batch, so a removal it made whose records the server lost with its
+log is put back here too. Without that record (the page signed none before,
+or the record is withheld) it was an x1, not a gap: a reader who had not
+pulled since the grant lost the folder, and once handed the admin role
+every sync of theirs raised CryptoError. What does not rest on the record:
+the handover seals the folder's current key to the new admin when this vault
+holds no envelope of it for them (team_migration.hand_over_admin), a re-key
+the admin cannot make leaves the rest of its push going and names the way
+out (revocation.rekeys_this_device_cannot_make: the role to a member who
+holds the key), and a new tab revoking again before the put-back seals
+again the copies the lost re-key sealed (review 5 B2). The phone revokes
+no member. A backward wall-clock jump between the key's ULID time and the
+record's timestamp fails closed: nothing goes back.
 """
 
 from __future__ import annotations

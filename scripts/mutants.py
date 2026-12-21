@@ -3867,7 +3867,35 @@ MUTANTS = (
         "                    true;",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "security (d15-sa review 5 B2): a copy below a folder the authority check holds back is signed again",
-    ))
+    ),
+    Mutant(
+        "DT34", "revert", "src/sezam/vault/team_migration.py",
+        "        or not vault.db.fetchone(\n            \"SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?\", (key, user_id))\n",
+        "",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 5 B1): the handover seals nothing for a key the new admin may hold by access but lost the envelope of",
+    ),
+    Mutant(
+        "DT35", "revert", "src/sezam/vault/crud.py",
+        "                    if not self.opens_key(dek_id):\n",
+        "                    if False:\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 5 B1): a re-key the admin cannot make raises CryptoError out of every push",
+    ),
+    Mutant(
+        "DT36", "revert", "src/sezam/vault/revocation.py",
+        "        ) and vault.opens_key(teamlog.current_key(team, folder)):\n",
+        "        ):\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 5 B1: a removed member whose folder this device cannot re-key is queued again on every push",
+    ),
+    Mutant(
+        "DT37", "revert", "src/sezam/vault/team_migration.py",
+        "            vault.holds_unopenable_key(key := teamlog.current_key(state, folder))\n            and teamlog.may_hold_key(state, user_id, key))\n",
+        "            False)\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 5 B1): a folder waiting for a re-key this device cannot make refuses the handover to the member who can (no way out)",
+    ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
