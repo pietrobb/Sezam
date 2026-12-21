@@ -8705,10 +8705,12 @@ function webBaseNow(id) {
     return base ? { base_version: base.version, base_payload_hash: base.payload_hash } : {};
 }
 
-async function pushVaultObject(obj) {
+async function pushVaultObject(obj, openedOn = null) {
     // Keep the exact encrypted payload until the server explicitly accepts it.
     // A later full resync can therefore export every unsynchronised change.
-    const base = ['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {};
+    // openedOn (handleModalSave): the base of the copy the user edited, taken
+    // before a pull that changed it - the server judges the edit on that copy.
+    const base = openedOn || (['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {});
     try {
         await pushEncryptedVaultObject({ ...await sealVaultObject(obj), ...base });
     } catch (err) {
@@ -11940,10 +11942,21 @@ async function handleModalSave(e) {
                     content: JSON.stringify([held.parent_ref || null, canonical(storedPayload(held))]) } : null;
             };
             const before = savedCopy();
+            const openedBase = entryId ? webBaseNow(entryId) : {};
             await pullAndBuildTree();
             const after = savedCopy();
-            if (after?.version !== before?.version && after?.content !== before?.content) throw err;
-            await saveModalObject(mode, entryId, name, parentRef);
+            const changed = after?.version !== before?.version && after?.content !== before?.content;
+            // R13 d15-tl review 1 B1: the item really changed meanwhile (an
+            // edit, a move or a delete by another device). The re-key the
+            // page waited for is out, so its refusal is no longer true; the
+            // edit goes out on the copy the user opened (its version and
+            // base), under the key the pulled log names: the server answers
+            // with the conflict, the edit is queued and the banner offers its
+            // way out. A queued change of the item keeps the queue's base,
+            // which this save cannot name: refused as before.
+            if (changed && !(before && openedBase.base_version != null)) throw err;
+            await saveModalObject(mode, entryId, name, parentRef,
+                changed ? { version: before.version, base: openedBase } : null);
         }
 
         closeEntryModal();
@@ -12072,7 +12085,7 @@ function webLevelsBelow(nodeId) {
 }
 
 /** Seal and send what the entry/folder modal holds (handleModalSave). */
-async function saveModalObject(mode, entryId, name, parentRef) {
+async function saveModalObject(mode, entryId, name, parentRef, openedOn = null) {
     if (mode === 'personal') {
         // Create personal folder with its own DEK
         await createPersonalFolder(name);
@@ -12080,7 +12093,7 @@ async function saveModalObject(mode, entryId, name, parentRef) {
         // Save folder
         const id = entryId || generateULID();
         const existingNode = entryId ? state.nodes[entryId] : null;
-        const version = existingNode ? (existingNode.version || 1) + 1 : 1;
+        const version = openedOn ? openedOn.version + 1 : existingNode ? (existingNode.version || 1) + 1 : 1;
         const isPersonalRoot = !!(existingNode && existingNode.personal);
         const folderDekId = isPersonalRoot
             ? existingNode.dekId
@@ -12103,7 +12116,7 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             parent_ref: parentRef,
             version: version,
             dekId: folderDekId,
-        });
+        }, openedOn?.base);
     } else {
         // Save entry
         const tags = document.getElementById('modal-tags').value
@@ -12126,7 +12139,7 @@ async function saveModalObject(mode, entryId, name, parentRef) {
         if (existingEntry && !canEditObject(existingEntry)) {
             throw new Error(t('entry.read_only_error'));
         }
-        const version = existingEntry ? (existingEntry.version || 1) + 1 : 1;
+        const version = openedOn ? openedOn.version + 1 : existingEntry ? (existingEntry.version || 1) + 1 : 1;
         if (!existingEntry || existingEntry.parent_ref !== parentRef) webRequireWithinDepth(parentRef);
 
         // Every descendant of a personal root inherits its private DEK;
@@ -12151,7 +12164,7 @@ async function saveModalObject(mode, entryId, name, parentRef) {
             version: version,
             dekId: entryDekId,
             write_policy: writePolicy,
-        });
+        }, openedOn?.base);
     }
 }
 

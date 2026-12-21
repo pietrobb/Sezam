@@ -3588,15 +3588,15 @@ MUTANTS = (
     ),
     Mutant(
         "DW1", "revert", "web/static/js/app.js",
-        "            if (after?.version !== before?.version && after?.content !== before?.content) throw err;\n",
-        "            if (after?.version !== before?.version) throw err;\n",
+        "            const changed = after?.version !== before?.version && after?.content !== before?.content;\n",
+        "            const changed = after?.version !== before?.version;\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
-        "stuck (deep d15-tl): a web edit of an item the landed re-key sealed again is refused as 'folder waits for a re-key' after the re-key is out; nothing is saved",
+        "stuck (deep d15-tl): a web edit of an item the landed re-key sealed again is not saved: it goes out over the copy the user opened and ends in a conflict the user never had",
     ),
     Mutant(
         "DW2", "open", "web/static/js/app.js",
-        "            if (after?.version !== before?.version && after?.content !== before?.content) throw err;\n",
-        "            if (after?.version !== before?.version && !after) throw err;\n",
+        "            const changed = after?.version !== before?.version && after?.content !== before?.content;\n",
+        "            const changed = after?.version !== before?.version && !after;\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "data loss (deep d15-tl): the web's save after its pull overwrites another device's edit of the item it never showed",
     ),
@@ -3606,6 +3606,27 @@ MUTANTS = (
         "                    content: JSON.stringify(canonical(storedPayload(held))) } : null;\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "lost change (deep d15-tl): the web's save after its pull moves back an item another device moved meanwhile",
+    ),
+    Mutant(
+        "DW4", "open", "web/static/js/app.js",
+        "            const changed = after?.version !== before?.version && after?.content !== before?.content;\n",
+        "            const changed = after && after?.version !== before?.version && after?.content !== before?.content;\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "lost delete (d15-tl review 1 B2): the web's save after its pull brings back an entry another device deleted meanwhile, no conflict shown",
+    ),
+    Mutant(
+        "DW5", "revert", "web/static/js/app.js",
+        "            if (changed && !(before && openedBase.base_version != null)) throw err;\n",
+        "            if (changed) throw err;\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "stuck (d15-tl review 1 B1): an item another device changed after the landed re-key: the page tells the user to wait for that re-key, nothing is queued, no way out",
+    ),
+    Mutant(
+        "DW6", "open", "web/static/js/app.js",
+        "    const base = openedOn || (['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {});\n",
+        "    const base = (['node', 'entry'].includes(obj.object_type) ? webBaseNow(obj.id) : {});\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "data loss (d15-tl review 1 B1): the web's edit goes out on the base of the pulled copy and overwrites another device's change unseen",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

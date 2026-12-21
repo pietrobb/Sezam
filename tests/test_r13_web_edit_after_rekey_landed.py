@@ -91,17 +91,22 @@ def test_a_web_edit_of_an_item_the_landed_rekey_sealed_again_goes_out(
     laptop.lock()
 
 
-@pytest.mark.parametrize("meanwhile", ["edited", "moved", "moved_folder"])
-def test_a_real_change_of_the_item_meanwhile_still_stops_the_save(
+@pytest.mark.parametrize("meanwhile", ["edited", "moved", "moved_folder", "deleted", "deleted_folder"])
+def test_a_real_change_of_the_item_meanwhile_queues_the_edit_as_a_conflict(
     server, tmp_path, monkeypatch, meanwhile  # noqa: F811
 ):
-    """Attack on the rule above: the re-key landed and the laptop also changed
-    the entry (its content, or its folder), or moved the subfolder the page
-    renames (the same name: only its parent differs). The page's save must
-    not undo that change unseen (R18-M9): it stops, nothing goes out, the
-    laptop's change stays."""
+    """Attack on the rule above (and review 1 B1, B2): the re-key landed and
+    the laptop also changed the item (its content, its folder, the parent of
+    the subfolder the page renames - the same name: only its parent differs)
+    or deleted it (the entry, or the subfolder the page renames). The page must not
+    undo that change unseen (R18-M9), nor tell the user to wait for a re-key
+    that is out: the edit goes out on the copy the user opened, the server
+    answers with the conflict, the edit is queued and the banner offers its
+    way out (Use server). Nothing on the server changes; taken, the way out
+    ends synced with the laptop's change."""
     url, db = server
     laptop, desk, folder, entry, _old, nodes = _team_with_entry(url, tmp_path, monkeypatch, "lowered")
+    changed = nodes["Sub"] if meanwhile in ("moved_folder", "deleted_folder") else entry
 
     tab = WebTab(url, tmp_path / "tab.log")
     try:
@@ -111,20 +116,35 @@ def test_a_real_change_of_the_item_meanwhile_still_stops_the_save(
             laptop.update_entry(entry, fields=[{"key": "password", "value": "laptop-edit", "sensitive": True}])
         elif meanwhile == "moved":
             laptop.move_entry(entry, nodes["Other"])
-        else:
+        elif meanwhile == "moved_folder":
             laptop.move_node(nodes["Sub"], nodes["Sub2"])
+        elif meanwhile == "deleted":
+            laptop.delete_entry(entry)
+        else:
+            laptop.delete_node(nodes["Sub"])
         desk.push()
-        changed = nodes["Sub"] if meanwhile == "moved_folder" else entry
-        on_server = _version(db, changed)
+        on_server = {o["id"]: (o["version"], bool(o.get("is_deleted"))) for o in db._storage["vault_objects"]}
 
         if meanwhile == "moved_folder":
             saved = tab.do("save_object", mode="folder", id=changed, name="Sub", parent=folder)
+        elif meanwhile == "deleted_folder":
+            saved = tab.do("save_object", mode="folder", id=changed, name="Sub renamed", parent=folder)
         else:
             saved = tab.do("save_object", mode="entry", id=entry, name="db01", parent=folder,
                            fields=[{"key": "password", "value": "from-the-web"}])
-        assert saved["error"], saved
-        assert not saved["view"]["dirty"], saved
-        assert _version(db, changed) == on_server
+        assert "Sync conflict" in (saved["error"] or ""), saved
+        assert "waits for a re-key" not in saved["error"], saved
+        # Only the edit is queued (a folder gone meanwhile gets no new key).
+        assert saved["view"]["dirty"] == [changed], saved
+        assert saved["view"]["conflicts"] == [changed], saved
+        assert {o["id"]: (o["version"], bool(o.get("is_deleted")))
+                for o in db._storage["vault_objects"]} == on_server
+
+        way_out = tab.do("use_server")
+        assert way_out["error"] is None, way_out
+        assert not way_out["view"]["dirty"] and not way_out["view"]["conflicts"], way_out
+        assert {o["id"]: (o["version"], bool(o.get("is_deleted")))
+                for o in db._storage["vault_objects"]} == on_server
     finally:
         tab.kill()
 
@@ -133,6 +153,39 @@ def test_a_real_change_of_the_item_meanwhile_still_stops_the_save(
         assert _entry_value(laptop, "Team", "db01", "password") == "laptop-edit"
     elif meanwhile == "moved":
         assert _entry_value(laptop, "Other", "db01", "password") == "first"
-    else:
+    elif meanwhile == "moved_folder":
         assert laptop.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (nodes["Sub"],))[0] == nodes["Sub2"]
+    else:
+        table, obj = ("entries", entry) if meanwhile == "deleted" else ("nodes", nodes["Sub"])
+        assert laptop.db.fetchone(f"SELECT is_deleted FROM {table} WHERE id = ?", (obj,))[0] == 1
+    laptop.lock()
+
+
+def test_while_the_log_still_waits_the_page_names_the_wait(server, tmp_path, monkeypatch):  # noqa: F811
+    """Review 1 N3: the text 'folder waits for a re-key' reaches the user only
+    while the pulled log still waits (the re-key not sent): nothing goes out,
+    nothing is queued; the laptop's next push sends the re-key, and the same
+    edit then goes out under the new key."""
+    url, db = server
+    laptop, desk, folder, entry, old_dek, _nodes = _team_with_entry(url, tmp_path, monkeypatch, "lowered")
+    tab = WebTab(url, tmp_path / "tab.log")
+    try:
+        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        before = _version(db, entry)
+        edit = dict(mode="entry", id=entry, name="db01", parent=folder,
+                    fields=[{"key": "password", "value": "from-the-web"}])
+        saved = tab.do("save_object", **edit)
+        assert "folder waits for a re-key" in (saved["error"] or ""), saved
+        assert not saved["view"]["dirty"] and _version(db, entry) == before, saved
+
+        revocation.push_with_queued_revocations(laptop, desk)
+        new_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
+        assert new_dek != old_dek
+        saved = tab.do("save_object", **edit)
+        assert saved["error"] is None and not saved["view"]["dirty"], saved
+        assert _entry_dek(db, entry) == new_dek
+    finally:
+        tab.kill()
+    desk.pull()
+    assert _entry_value(laptop, "Team", "db01", "password") == "from-the-web"
     laptop.lock()
