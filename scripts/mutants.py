@@ -3585,6 +3585,27 @@ MUTANTS = (
         "    if held is None:\n        return False\n",
         ("tests/test_r13_d14_sa_r4_lost_downgrade.py",),
         "x1 stuck (review 4 B2, Q1): a refusal with no log meta (a retired key, another folder's key, a cycle) is never refused for good; neither way out sends the folder again",
+    ),
+    Mutant(
+        "DW1", "revert", "web/static/js/app.js",
+        "            if (after?.version !== before?.version && after?.content !== before?.content) throw err;\n",
+        "            if (after?.version !== before?.version) throw err;\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "stuck (deep d15-tl): a web edit of an item the landed re-key sealed again is refused as 'folder waits for a re-key' after the re-key is out; nothing is saved",
+    ),
+    Mutant(
+        "DW2", "open", "web/static/js/app.js",
+        "            if (after?.version !== before?.version && after?.content !== before?.content) throw err;\n",
+        "            if (after?.version !== before?.version && !after) throw err;\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "data loss (deep d15-tl): the web's save after its pull overwrites another device's edit of the item it never showed",
+    ),
+    Mutant(
+        "DW3", "open", "web/static/js/app.js",
+        "                    content: JSON.stringify([held.parent_ref || null, canonical(storedPayload(held))]) } : null;\n",
+        "                    content: JSON.stringify(canonical(storedPayload(held))) } : null;\n",
+        ("tests/test_r13_web_edit_after_rekey_landed.py",),
+        "lost change (deep d15-tl): the web's save after its pull moves back an item another device moved meanwhile",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

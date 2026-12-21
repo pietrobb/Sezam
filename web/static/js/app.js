@@ -11928,10 +11928,21 @@ async function handleModalSave(e) {
             // the save is sealed again under the folder's current key - unless
             // the object itself changed meanwhile, which the user sees first.
             if (!err.teamLogRefused || err === state.teamLogRefusal) throw err;
-            const savedVersion = () => (entryId ? (state.nodes[entryId] || state.entries[entryId])?.version : null);
-            const before = savedVersion();
+            // R13 deep d15-tl: the re-key the page had not pulled seals every
+            // item of the folder again, one version up with the same content;
+            // that copy is no change the user has to see first. Only another
+            // parent or other content (keys in canonical order) stops the save.
+            const canonical = v => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
+                ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v);
+            const savedCopy = () => {
+                const held = entryId ? (state.nodes[entryId] || state.entries[entryId]) : null;
+                return held ? { version: held.version,
+                    content: JSON.stringify([held.parent_ref || null, canonical(storedPayload(held))]) } : null;
+            };
+            const before = savedCopy();
             await pullAndBuildTree();
-            if (savedVersion() !== before) throw err;
+            const after = savedCopy();
+            if (after?.version !== before?.version && after?.content !== before?.content) throw err;
             await saveModalObject(mode, entryId, name, parentRef);
         }
 
