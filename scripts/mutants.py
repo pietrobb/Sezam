@@ -3818,7 +3818,56 @@ MUTANTS = (
         "        if isinstance(removed, str):\n            named.append(removed)\n",
         ("tests/test_r13_d15_sa_lost_rekey_record.py",),
         "security (d15-sa review 4 B1): a handover re-key's own record ({\"former_admin\": ...}) no longer decides 'nobody'; a later removal record in the window, with a tag forged by a holder of the handover key, puts the handover re-key back as a removal it never made",
-    ),)
+    ),
+    Mutant(
+        "DT27", "revert", "web/static/js/app.js",
+        "    if (auditKey) {\n",
+        "    if (auditKey && false) {\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 5 B1): the page's re-key signs no 'rekey' record; its removal lost with the log is never put back and the new admin, a reader who had not pulled, cannot sync",
+    ),
+    Mutant(
+        "DT28", "revert", "web/static/js/app.js",
+        "(sealedWith === oldDekId ? notToSeal.has(syncObj.id) : !lostCopy)) continue;",
+        "(sealedWith !== oldDekId || notToSeal.has(syncObj.id))) continue;",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 5 B2): a new tab revoking again re-keys from the old key and leaves the copies the lost re-key sealed on its key for good",
+    ),
+    Mutant(
+        "DT29", "open", "web/static/js/app.js",
+        "const lostCopy = lostSuccessors.has(sealedWith) && syncObj.signer === state.userId &&",
+        "const lostCopy = lostSuccessors.has(sealedWith) &&",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 5 B2): a member's copy under the lost key is signed again as the admin's own",
+    ),
+    Mutant(
+        "DT30", "open", "web/static/js/app.js",
+        "if (archive.object_type !== 'dek_archive' || archive.signer !== state.userId ||",
+        "if (archive.object_type !== 'dek_archive' ||",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 5 B2): an archive another account signed under the key proves the successor",
+    ),
+    Mutant(
+        "DT31", "open", "web/static/js/app.js",
+        "keyId === oldDekId || lostSuccessors.has(keyId) || !ownKeyIds.has(keyId) ||",
+        "keyId === oldDekId || lostSuccessors.has(keyId) ||",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 5 B2): a key held only through an envelope (not this account's) counts as its own lost successor",
+    ),
+    Mutant(
+        "DT32", "open", "web/static/js/app.js",
+        "                        state.syncObjects[keyId]?.parent_ref !== folder) continue;",
+        "                        false) continue;",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 5 B2): another folder's key counts as this folder's lost successor",
+    ),
+    Mutant(
+        "DT33", "open", "web/static/js/app.js",
+        "                    !notToSeal.has(syncObj.parent_ref);",
+        "                    true;",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 5 B2): a copy below a folder the authority check holds back is signed again",
+    ))
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.

@@ -137,6 +137,7 @@
     "web audit_dag": 1,
     "web audit_message": 1,
     "web audit_parse": 1,
+    "web audit_payload": 1,
     "web auth_challenge_message": 1,
     "web authority_log_admins": 1,
     "web authority_personal_tree": 1,

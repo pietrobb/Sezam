@@ -4690,6 +4690,42 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         // pull ending between its awaits wipes the key buffers it lets go of
         // (R17-R9c) - the archive then wrapped 32 zero bytes. Its own copy.
         const oldDek = Uint8Array.from(heldDek);
+        // R13 d15-sa review 5 B2: this account's own earlier re-key of the old
+        // key whose records the server's team log lost (the reply was lost,
+        // then the log): the server's copies are sealed with that newer key,
+        // which no log names. Re-keyed again from the old key (a new tab, a
+        // new browser), they stayed on it and nobody read them again. They
+        // are sealed again here too, only under an own key (this KEK opens
+        // it, the log does not know it, its signed key object names this
+        // folder) that an archive this account signed under it proves
+        // replaced the old key, and only copies this account signed.
+        const lostSuccessors = new Set();
+        const ownKeyIds = new Set(state.kekDekIds || []);
+        for (const replaced = [oldDek]; replaced.length;) {
+            const wrapped = replaced.shift();
+            for (const archive of activeObjects) {
+                const keyId = archive.parent_ref;
+                const key = state.deks[keyId];
+                if (archive.object_type !== 'dek_archive' || archive.signer !== state.userId ||
+                        keyId === oldDekId || lostSuccessors.has(keyId) || !ownKeyIds.has(keyId) ||
+                        !(key instanceof Uint8Array) || (team && Object.hasOwn(team.dekIndex, keyId)) ||
+                        state.syncObjects[keyId]?.parent_ref !== folder) continue;
+                let archived;
+                try {
+                    archived = unwrapDEK(base64ToBytes(archive.payload), key, archive.id,
+                        Number(archive.version) || 1, _sodium);
+                } catch (err) {
+                    console.warn(`Archive ${archive.id} under ${keyId} does not open`, err);
+                    continue;
+                }
+                const same = archived.length === wrapped.length && _sodium.memcmp(archived, wrapped);
+                _sodium.memzero(archived);
+                if (same) {
+                    lostSuccessors.add(keyId);
+                    replaced.push(key);
+                }
+            }
+        }
 
         const newDekId = generateULID();
         const newDek = _sodium.randombytes_buf(32);
@@ -4715,8 +4751,13 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
             }, archivedOldDek));
 
             for (const syncObj of activeObjects) {
+                // The authority check holds such a copy back for its key the
+                // log does not know; never one below a folder it holds back.
+                const sealedWith = encryptedPayloadDekId(syncObj);
+                const lostCopy = lostSuccessors.has(sealedWith) && syncObj.signer === state.userId &&
+                    !notToSeal.has(syncObj.parent_ref);
                 if (!['node', 'entry'].includes(syncObj.object_type) ||
-                        encryptedPayloadDekId(syncObj) !== oldDekId || notToSeal.has(syncObj.id)) continue;
+                        (sealedWith === oldDekId ? notToSeal.has(syncObj.id) : !lostCopy)) continue;
                 const oldPayload = base64ToBytes(syncObj.payload);
                 const version = syncObj.version + 1;
                 let newPayload;
@@ -4872,6 +4913,44 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         }), state.keypair.signingSk, _sodium);
         after = TL.applyRecord(after, record, _sodium);
         teamLog.push(record);
+    }
+
+    // R13 d15-sa review 5 B1: the desktop's re-key signs one 'rekey' audit
+    // record right after its keys (crud._rekey_rows): {"revoked_user": X,
+    // "folders_rekeyed": n} under the account's audit key, signed by its
+    // identity key. Only that record proves whom a re-key removed when the
+    // server took the batch, the reply was lost and the server then lost its
+    // team log: an admin desktop of the account puts the member.remove and
+    // the folder.key back from it (lost_rekey_record). The page signed none,
+    // so its removal was lost for good: the log kept the old key and the
+    // member, the new key and what is sealed with it stayed outside the log
+    // (a reader who had not pulled since the grant lost the folder, and once
+    // made admin could not sync at all). The same record, after the keys, in
+    // the same atomic batch (an empty rebuilt batch makes none). An account
+    // whose audit key this browser does not open (made on the web) signs
+    // none, as before.
+    const auditKey = objects.length ? Object.values(state.syncObjects).find(obj => obj.object_type === 'dek' &&
+        !obj.is_deleted && obj.scope === 'audit' && new Set(state.kekDekIds || []).has(obj.id) &&
+        state.deks[obj.id] instanceof Uint8Array && state.deks[obj.id].length === 32) : null;
+    if (auditKey) {
+        const audits = activeObjects.filter(obj => obj.object_type === 'audit').map(parseCanonicalAuditRecord);
+        const children = new Set(audits.flatMap(audit => audit.parent_ids));
+        const rekeyRecord = {
+            id: generateULID(), actor_id: state.userId, action: 'rekey', timestamp: Date.now(),
+            parent_ids: audits.map(audit => audit.id).filter(id => !children.has(id)).sort(),
+        };
+        rekeyRecord.encrypted_details_bytes = encryptEnvelope(
+            { revoked_user: revokedUserId, folders_rekeyed: affectedDekIds.length + logFolders.length },
+            BLOB_KIND.AUDIT_DETAILS, auditKey.id, rekeyRecord.id, 1, state.deks[auditKey.id], _sodium);
+        const auditSignature = _sodium.crypto_sign_detached(buildAuditCanonical(rekeyRecord),
+            state.keypair.signingSk);
+        objects.push(await buildSignedSyncObject(_sodium, { id: rekeyRecord.id, object_type: 'audit', version: 2 },
+            new TextEncoder().encode(globalThis.SezamSyncCore.call('audit_payload', {
+                id: rekeyRecord.id, actor_id: rekeyRecord.actor_id, parent_ids: rekeyRecord.parent_ids,
+                action: rekeyRecord.action, timestamp: rekeyRecord.timestamp,
+                encrypted_details: bytesToHex(rekeyRecord.encrypted_details_bytes),
+                signature: bytesToHex(auditSignature),
+            }))));
     }
 
     if (writeGrantIds.length) {
