@@ -95,12 +95,19 @@ def test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write
 RETRY = r"""
 globalThis.WEB_MAX_OBJECT_VERSION = 2147483647;
 globalThis.pendingWebRevocations = async () => [];
-globalThis.pullAndBuildTree = async () => {};
+let pulledYet = false;
+globalThis.pullAndBuildTree = async () => { pulledYet = true; };
 globalThis.resealUnderFolderSuccessor = async (o) => o;
 globalThis.webPushOrder = (objects) => objects;
 let reason = '';
+// Review 2: a gate's refusal (N1), not the write rule's verdict; and one the
+// pull of Retry ends (RY7: the move was undone, the log moved on).
+let gate = false;
+let endsOnPull = false;
 globalThis.assertTeamLogAllowsWrite = (o) => {
-    if (o.id === 'X') throw teamLogRefusedError(reason);
+    if (o.id === 'X' && !(endsOnPull && pulledYet)) {
+        throw Object.assign(teamLogRefusedError(reason), gate ? {} : { writeRule: true });
+    }
 };
 const held = { id: 'X', object_type: 'entry', parent_ref: 'SUB', version: 1, payload: 'x1',
                payload_hash: 'b'.repeat(64), is_deleted: 0 };
@@ -108,6 +115,7 @@ const edit = { id: 'X', object_type: 'entry', parent_ref: 'SUB', version: 2, bas
                base_payload_hash: 'b'.repeat(64) };
 const retry = async (why, taken = held, change = edit) => {
     reason = why;
+    pulledYet = false;
     state.teamLogRefusal = null;
     state.syncConflicts = {};
     state.syncObjects = taken ? { X: taken } : {};

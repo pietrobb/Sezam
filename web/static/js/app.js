@@ -3767,11 +3767,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         blockedWrites = unauthorizedWrites(
             candidateSyncObjects, state.userId, teamUsable?.team || null, acceptedBefore, teamAdmins);
         // (Review 1 B5: a copy refused that is the one taken - the log refuses
-        // its signer now - is kept apart too; it is replaced by itself.)
-        const fresh = [...blockedWrites].filter(id => {
-            const copy = candidateSyncObjects[id];
-            return copy && ['node', 'entry'].includes(copy.object_type) && !refusedNow[id];
-        });
+        // its signer now - is kept apart too; it is replaced by itself. The
+        // core blocks folders and items only.)
+        const fresh = [...blockedWrites].filter(id => candidateSyncObjects[id] && !refusedNow[id]);
         if (!fresh.length) break;
         // The topmost first: what is below one the page took before may be
         // refused only for the tree it moved, and is judged again in the tree
@@ -3803,10 +3801,11 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     // A copy an earlier pull refused that this one takes (the log lets it in
     // now) is shown, not the copy shown before it: nothing pulls it again.
-    // (A full pull holds none of those records: it starts from nothing.)
+    // (A full pull holds none of those records: it starts from nothing. Not
+    // refused now, the candidate is that copy, or a copy this pull served,
+    // which is decrypted with the rest anyway.)
     const takenNow = Object.keys(state.refusedCopies || {}).filter(id =>
-        !refusedNow[id] && candidateSyncObjects[id] && !reconciledDirtyState.outbox[id] &&
-        candidateSyncObjects[id] === state.refusedCopies[id].copy);
+        !refusedNow[id] && candidateSyncObjects[id] && !reconciledDirtyState.outbox[id]);
     for (const id of takenNow) {
         const copy = candidateSyncObjects[id];
         if (!copy.is_deleted) (copy.object_type === 'node' ? nodeObjs : entryObjs).push(copy);
@@ -6607,7 +6606,10 @@ async function retryAllWebDirtyObjects() {
                 // taken: no server version), its Keep sealed again under the key
                 // a write into its folder takes now; and a delete (Use the
                 // server's version drops it). A key is never one (it would drop it).
-                const copy = ['node', 'entry'].includes(object.object_type) &&
+                // Review 2 N1: only the write rule's verdict; a gate (the founder
+                // not confirmed here, the confirmed log not downloaded, the
+                // folder's current key not here) waits, named, as before.
+                const copy = err.writeRule && ['node', 'entry'].includes(object.object_type) &&
                     !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal)
                     ? state.syncObjects?.[object.id] || (object.base_version == null
                         ? { id: object.id, version: null, payload_hash: null } : null)
@@ -11205,7 +11207,9 @@ function assertTeamLogAllowsWrite(vaultObj) {
         objects: webWriteState(objects, vaultObj.id, dekId),
         ...globalThis.SezamTeamLog.teamArgument(team),
     });
-    if (refusal) throw teamLogRefusedError(refusal);
+    // web-p7 review 2 N1: the rule's own verdict (Retry names only such a
+    // refusal a conflict; a gate above waits for what clears it).
+    if (refusal) throw Object.assign(teamLogRefusedError(refusal), { writeRule: true });
 }
 
 // What the core's push rule reads: the folders, the keys and who signed
