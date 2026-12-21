@@ -1879,23 +1879,87 @@ Ostáva:
   aplikoval tento pull“: `writesNotToSeal(state.syncObjects)` súdi uložené
   kópie proti nim samým, takže presun, ktorý pull odmietol, nevidí. Preto
   automatický rebase smie pečatiť len pod nástupcom vlastného kľúča zmeny.
-- **Ostáva (existovalo už na a32f7f5, x1, samostatná úloha):**
-  - P7: keď stránka stiahne odmietnutý podvrhnutý presun (Carol so
-    serverom, ako vyššie), aj bežná online úprava x sa zapečatí pod kľúčom
-    Ops: Bob ju prečíta, Alice x stratí. Príčina: web drží odmietnuté
-    (`byTeamLog`) kópie v `state.syncObjects`, `resolveWriteDekId` /
-    `webTeamFolderAbove` chodia po nich, nie po pohľade, ktorý pull prijal,
-    a `writesNotToSeal` / `assertTeamLogAllowsWrite` súdia s predchádzajúcim
-    stavom = súčasným, takže ďalší pull presun „vyperie“. Oprava patrí do
-    pullu a cesty zápisu (kľúč zápisu z prijatého pohľadu, odmietnuté kópie
-    oddelene ako na desktope) s vlastným testom.
-  - „Keep my changes“ (výslovná voľba) po takom podvrhnutom presune zdedí
-    ten istý kľúč (Ops): nie horšie než bežná úprava (P7), ale treba to
-    vedieť; po oprave P7 sa opraví aj Keep.
-  - P5: server presunie len Sub do Ops a x nechá vo verzii 1; úprava vo
-    fronte je potom pri každom Retry odmietnutá („sealed with another
-    folder's team key“) bez konfliktu, aj na a32f7f5. Cesta von závisí od
-    cesty zápisu odmietnutého denníkom; patrí do tej istej úlohy.
+- **Ostáva (existovalo už na a32f7f5, x1):** P7, „Keep my changes“ po
+  podvrhnutom presune a P5; opravené v úlohe web-p7 (nasledujúca časť).
+
+### web-p7: odmietnuté kópie oddelene, P7 a P5 (recenzia 9 balíka web-rebase, N1)
+
+- **P7 (x1 a únik, existovalo na a32f7f5 aj f9e3773):** Carol (Fin len
+  číta, v Ops píše) so serverom podvrhne presun Fin/Sub do Ops (a x pod
+  kľúčom Ops). Pull stránky obe kópie odmietol (denník), ale uložil ich
+  v `state.syncObjects`. Kľúč zápisu (`resolveWriteDekId` →
+  `webTeamFolderAbove`) chodil po uložených kópiách, takže aj bežná online
+  úprava x išla podpísaná adminom pod kľúčom Ops: Bob (Ops, nikdy vo Fin)
+  ju prečítal, Alice (zápis vo Fin) x stratila (`TeamKeyRefused`). Ďalší
+  delta pull súdil uloženú kópiu proti nej samej (predchádzajúci stav =
+  súčasný) a plný pull („Use the server's version“, reload) súdil bez
+  predchádzajúceho stavu: oba presun „vyprali“ a pohľad potom ukázal Sub
+  v Ops. Sonda (delta pull, dva pully, plný pull, reload, podvrh len Sub)
+  poslala úpravu vo všetkých piatich prípadoch pod kľúčom Ops.
+- **Oprava (pull):** kópie priečinkov a položiek, ktoré pravidlo autority
+  odmietne, sú oddelene v `state.refusedCopies` (ako desktop, ktorý ich
+  preskočí); `state.syncObjects` drží kópiu prijatú predtým. Všetko, čo
+  zápis berie (strom priečinka, kľúč, kto smie písať: `resolveWriteDekId`,
+  `assertTeamLogAllowsWrite`, `writesNotToSeal`, re-key, rebase), číta len
+  prijaté kópie. Každý pull súdi proti kópiám prijatým predtým, plný pull
+  proti tým, ktoré stránka držala (okrem stavu servera, ktorý používateľ
+  výslovne prijal pri obnove). Odmietnutá kópia sa nahradí prijatou a zvyšok
+  sa súdi znova v tom strome (najvyššia odmietnutá najprv: poctivá úprava
+  x pod Sub sa neodmietne kvôli podvrhnutému presunu Sub; čo je pod
+  odmietnutou kópiou, ktorú stránka nikdy neprijala, ostáva odmietnuté
+  s ňou). Pohľad ukáže prijatú kópiu aj po reloade; kópiu, ktorú skorší
+  pull odmietol a neskorší prijme (denník ju teraz pustí), ukáže namiesto
+  tej, ktorú ukazoval predtým. Hash stavu ostáva hashom servera (odmietnuté
+  kópie v ňom sú).
+- **Cesta von:** server súdi zápis vo svojom (podvrhnutom) strome, preto
+  úpravu x pod kľúčom Fin odmietne („sealed with another folder's team
+  key“): konflikt s Keep a „Use the server's version“. „Keep my changes“
+  (výslovná voľba) postaví zmenu na kópiu servera, ktorú stránka drží, a
+  vráti nad ňou priečinky, ktorých kópiu odmietol denník (Sub tak, ako ho
+  stránka prijala: ten istý obsah, rodič a kľúč, o verziu vyššie nad
+  odmietnutou kópiou, podpis admina), ak pravidlo zápisu účtu dovolí ich
+  zapísať. Potom Alice úpravu prečíta, Bob nie. Nie automaticky: odmietnutie
+  môže spôsobiť aj denník, ktorého koniec server zadržal (skutočný presun
+  člena, ktorému admin zápis dal), ako pri desktopovom `refused_for_good`.
+  Úprava nad kópiou x, ktorú denník odmietol (podvrh na mieste), ide hneď:
+  stavia na kópii servera a nahradí ju (ako desktopový R18-H3).
+- **P5 (zaseknuté):** desktop admina presunie Sub do Ops, server nechá x vo
+  verzii 1 (pod kľúčom Fin). Úprava vo fronte bola pri každom Retry
+  odmietnutá pravidlom zápisu bez konfliktu: žiadne Keep ani „Use the
+  server's version“. Teraz je to po pulle Retry konflikt s kópiou, ktorú
+  stránka prijala: Keep ju zapečatí pod kľúčom, ktorý teraz dostane zápis
+  do Sub (Ops, presun je skutočný), „Use the server's version“ ju zahodí.
+  Výnimka: odmietnutie, ktoré ukončí re-key iného zariadenia („folder
+  waits for a re-key“, „sealed with an old key generation“), čaká ako
+  predtým. Pri podvrhnutom presune samotného Sub stránka drží Sub vo Fin,
+  úprava ide pod kľúčom Fin a Keep vráti Sub (žiadny podvrhnutý presun sa
+  nenasleduje).
+- **Testy:** `tests/test_r13_web_refused_copies_apart.py` (reálny server,
+  12 červených na f9e3773: úprava po podvrhnutom presune pri delta pulle,
+  dvoch pulloch, „Use the server's version“ a reloade, podvrh len Sub, P9
+  s Keep, „Use the server's version“ v P9, poctivá úprava pod podvrhnutým
+  presunom, P5 s Keep aj „Use the server's version“, P5 s podvrhnutým Sub,
+  kópia, ktorú denník pustí neskôr;
+  zelené aj na f9e3773: podvrh x na mieste a skutočný presun člena, ktorý
+  píše v oboch stromoch, stránka nasleduje);
+  `tests/test_r13_web_refused_copies_rules.py` (pravidlá Keep a Retry).
+  Mutanty WB86 až WB99.
+- **Desktop a telefón:** sonda (reálny server, ten istý podvrh, potom
+  úprava x) únik nenašla: obe odmietnuté kópie preskočia, Sub
+  ostane vo Fin, úprava x ide pod kľúčom Fin a server ju odmietne ako
+  konflikt.
+- **Ostáva:**
+  - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
+    porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
+    vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón).
+  - Desktop: úprava x po podvrhnutom presune je pri každom pushi konflikt
+    bez konfliktu pullu, ktorý by sa dal vyriešiť (Sub je odmietnutý
+    s „no write access“ od aktívneho člena, `refused_for_good` čaká na
+    denník); únik nie je. Samostatná úloha.
+  - Telefón: po takom konflikte pushu dá ďalší pull na tej istej sekvencii
+    „STATE MISMATCH“ (riadok upravený vo fronte mení hash stavu; sonda to
+    ukáže aj bez podvrhu pri pulle bez pushu); cesta
+    von je dialóg plného resyncu s exportom. Samostatná úloha.
 
 ### Integrácia int7 (int7-fix: čo recenzenti balíka nespustili)
 

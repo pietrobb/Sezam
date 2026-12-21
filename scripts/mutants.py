@@ -84,6 +84,9 @@ KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
 REBASE_MOVE = "tests/test_r13_web_rebase_over_a_move.py"
 REBASE_FORGED_MOVE = "tests/test_r13_web_rebase_over_a_forged_move.py"
 TRIALS = "tests/test_r13_web_rebase_trials_throw_page_faults.py"
+# web-p7 (web-rebase review 9 N1, P7 and P5): refused copies kept apart.
+APART = "tests/test_r13_web_refused_copies_apart.py"
+APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2356,13 +2359,9 @@ MUTANTS = (
     ),
     Mutant(
         "WB42", "open", "web/static/js/app.js",
-        "            const next = await rebasedOnWebServerCopy(local, conflict.server_object, context, _sodium, conflict.seen);\n"
-        "            if (!next) continue;\n            state.outbox[id] = next;\n            delete state.syncConflicts[id];\n"
-        "            kept += 1;\n",
+        "            const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);\n",
         "            const next = await rebasedOnWebServerCopy(local, { version: local.base_version, payload_hash: "
-        "local.base_payload_hash }, context, _sodium);\n"
-        "            if (!next) continue;\n            state.outbox[id] = next;\n            delete state.syncConflicts[id];\n"
-        "            kept += 1;\n",
+        "local.base_payload_hash }, context, _sodium);\n",
         (REBASE_RULES, REBASE),
         "N4: 'Keep my changes' seals the change on its own base again, not on the server's version: refused "
         "as a conflict on every Retry",
@@ -2846,6 +2845,121 @@ MUTANTS = (
         "typeof err !== 'object');\n",
         (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
         "int7-fix review 1 (N2, AH6): a throw that is no Error object is taken for a key the page cannot tell",
+    ),
+    # web-p7 (review 9 N1, P7): the copies the team log refuses stay apart from those the page took.
+    Mutant(
+        "WB86", "revert", "web/static/js/app.js",
+        "            if (acceptedBefore?.[id]) candidateSyncObjects[id] = acceptedBefore[id];\n"
+        "            else delete candidateSyncObjects[id];\n",
+        "",
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
+        "web-p7 (P7): a refused copy is stored with the copies taken: the next edit follows Carol's forged "
+        "move into Ops's key (Bob reads it, Alice loses x: x1)",
+    ),
+    Mutant(
+        "WB87", "revert", "web/static/js/app.js",
+        "    const acceptedBefore = serverStateTaken ? null : heldCopies;\n",
+        "    const acceptedBefore = state.syncObjects;\n",
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",
+         f"{APART}::test_use_the_servers_version_over_a_forged_move_takes_no_move"),
+        "web-p7 (P7): a full pull (Use the server's version, a reload) judges with nothing before it and "
+        "takes the forged move",
+    ),
+    Mutant(
+        "WB88", "revert", "web/static/js/app.js",
+        "        const top = fresh.filter(id => !below(id));\n",
+        "        const top = fresh;\n",
+        (f"{APART}::test_an_honest_edit_below_a_forged_move_is_shown",),
+        "web-p7: an honest copy below a refused folder is judged in the forged tree and refused with it",
+    ),
+    Mutant(
+        "WB98", "open", "web/static/js/app.js",
+        "        const replaced = new Set(fresh.filter(id => acceptedBefore?.[id]));\n",
+        "        const replaced = new Set(fresh);\n",
+        ("tests/test_review7_forged_root_folder_web_h4.py::"
+         "test_web_does_not_show_a_members_folder_sealed_with_the_shared_key",),
+        "web-p7: an item below a refused folder the page never took is judged again without it and shown "
+        "(a read member's folder sealed with the shared key: review 7c10379 H4 again)",
+    ),
+    Mutant(
+        "WB99", "revert", "web/static/js/app.js",
+        "        if (!copy.is_deleted) (copy.object_type === 'node' ? nodeObjs : entryObjs).push(copy);\n",
+        "",
+        (f"{APART}::test_a_copy_the_log_lets_in_later_is_shown",),
+        "web-p7: a copy an earlier pull refused and this one takes is not shown: the page keeps the copy shown "
+        "before (undecryptable once its key is gone, seed SecondAdminMachine@40)",
+    ),
+    Mutant(
+        "WB89", "revert", "web/static/js/app.js",
+        "            if (refusedNow[list[i].id] && !reconciledDirtyState.outbox[list[i].id]) list.splice(i, 1);\n",
+        "",
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
+        "web-p7: the refused copy is decrypted for the view: the page shows Carol's forged Sub in Ops",
+    ),
+    Mutant(
+        "WB90", "revert", "web/static/js/app.js",
+        "    const pulled = refused?.byTeamLog ? refused.copy : state.syncObjects?.[id];\n",
+        "    const pulled = state.syncObjects?.[id];\n",
+        (f"{APART}::test_an_edit_over_a_forged_copy_in_place_replaces_it",),
+        "web-p7: an edit over a copy the log refused is made on the copy taken before: a conflict on every "
+        "save instead of replacing the refused copy",
+    ),
+    Mutant(
+        "WB91", "revert", "web/static/js/app.js",
+        "            await restoreRefusedFoldersAbove(next, _sodium);\n",
+        "",
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
+        "web-p7 (P7): Keep does not put the refused folder back: the server judges the edit in its forged "
+        "tree and refuses it on every Retry (stuck)",
+    ),
+    Mutant(
+        "WB92", "revert", "web/static/js/app.js",
+        "                ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || conflict.server_object\n",
+        "                ? conflict.server_object\n",
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
+        "web-p7 (P7): Keep over the server's team-log refusal has no base: the conflict stays for good",
+    ),
+    Mutant(
+        "WB93", "open", "web/static/js/app.js",
+        "        if (!webWriteRuleTakes(folder)) continue;  // the log does not let this account write it there\n",
+        "",
+        (f"{APART_RULES}::test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write",),
+        "web-p7: Keep queues a folder the write rule refuses (refused on every Retry, nothing offered)",
+    ),
+    Mutant(
+        "WB94", "open", "web/static/js/app.js",
+        "        if (refusedCopies[cur]?.byTeamLog && !state.outbox[cur]) due.unshift(cur);\n",
+        "        if (refusedCopies[cur] && !state.outbox[cur]) due.unshift(cur);\n",
+        (f"{APART_RULES}::test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write",),
+        "web-p7: Keep puts back a folder over a copy held only for a folder that has not come (one a pull may "
+        "still take): another member's real move gone with nothing named",
+    ),
+    Mutant(
+        "WB95", "open", "web/static/js/app.js",
+        "        if (!taken || taken.is_deleted || taken.object_type !== 'node' || !taken.payload || "
+        "!refused?.payload_hash) continue;\n",
+        "        if (!taken) continue;\n",
+        (f"{APART_RULES}::test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write",),
+        "web-p7: Keep puts back a folder the page took deleted, or builds on a refused copy with no hash (the "
+        "server refuses the base with 422 on every Retry)",
+    ),
+    # web-p7 (web-rebase P5): a queued change the write rule refuses for good is a conflict.
+    Mutant(
+        "WB96", "revert", "web/static/js/app.js",
+        "                if (pulled && held?.payload_hash && !held.is_deleted) {\n",
+        "                if (false) {\n",
+        (f"{APART}::test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out",
+         f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"),
+        "web-p5: a queued edit below a folder moved elsewhere (its re-seal held back) is refused with no "
+        "conflict on every Retry: no Keep, no 'Use the server's version' (stuck)",
+    ),
+    Mutant(
+        "WB97", "open", "web/static/js/app.js",
+        "                    !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal)\n",
+        "                    true\n",
+        (f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it",),
+        "web-p5: a change that waits for another device's re-key is shown as a conflict ('Use the server's "
+        "version' drops it before the re-key comes)",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
