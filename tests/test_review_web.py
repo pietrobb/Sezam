@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -92,13 +93,30 @@ HELPERS = [
     "endSessionIfKeyEpochStale",
     # N4 (sadk2 reviews, review 1 of web-rebase): a conflict's base copy and the newest copy seen.
     "webChangeBaseCopy", "webNewestSeen", "webIsNewestSeen",
+    # N4 review 6 B1 (web-rebase): the object version the server can hold.
+    "webObjectVersion",
 ]
+
+# Top-level constants of the page those helpers read, added the same way.
+HELPER_CONSTANTS = [
+    # N4 review 6 B1: webObjectVersion's ceiling.
+    "WEB_MAX_OBJECT_VERSION",
+]
+
+
+def _constant(name: str) -> str:
+    """Source of a top-level one-line ``const NAME = ...;``."""
+    match = re.search(rf"^const {name} = [^;\n]+;$", APP, re.M)
+    assert match, name
+    return match.group(0)
 
 
 def _with_helpers(source: str) -> str:
     while missing := [h for h in HELPERS if f"{h}(" in source and f"function {h}(" not in source]:
         source += "\n" + "\n".join(_function(h) for h in missing)
-    return source
+    constants = [c for c in HELPER_CONSTANTS
+                 if re.search(rf"\b{c}\b", source) and not re.search(rf"\bconst {c}\b", source)]
+    return "\n".join(_constant(c) for c in constants) + "\n" + source
 
 
 def _run(functions: list[str], script: str, state: dict | None = None):
