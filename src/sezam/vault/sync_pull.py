@@ -21,6 +21,7 @@ from .personal_root import (
 )
 from . import key_store, oplock, outbox, pending_states, sync_core, sync_reask
 from .sealed import open_sealed
+from .rekey_trash import conflicts_below_refused, resolve_below_refused
 from .sync_writers import WRITES_AUDITED_META
 from .team_log_state import log_retired_signing_keys
 
@@ -625,7 +626,7 @@ class PullMixin:
                 "detected_at": row["detected_at"],
             }
             for row in rows
-        ]
+        ] + conflicts_below_refused(self._db)  # web-p7 review 1 B4
 
     def resolve_conflict(self, object_id: str, keep: str) -> None:
         """Settle a pull conflict by keeping the local or the server copy.
@@ -637,6 +638,8 @@ class PullMixin:
         """
         if keep not in ("local", "server"):
             raise ValueError("keep must be 'local' or 'server'")
+        if resolve_below_refused(self, object_id, keep):  # web-p7 review 1 B4
+            return
         shadow = self._db.fetchone(
             "SELECT object_type, server_version, server_payload, server_parent_ref, "
             "server_is_deleted, server_payload_hash FROM sync_conflicts WHERE object_id = ?",

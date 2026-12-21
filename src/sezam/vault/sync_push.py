@@ -19,7 +19,8 @@ from .personal_root import in_personal_tree, personal_root_ids, personal_roots_r
 from .rekey_abandon import UNPULLED, meet_server
 from .lost_rekey_record import put_back_lost_own_rekeys
 from .rekey_trash import (
-    below_deleted_folder, refused_server_copy, supersede_refused_folder_above, trash_below_deleted_folder,
+    below_deleted_folder, note_conflict_below_refused, refused_server_copy, supersede_refused_folder_above,
+    trash_below_deleted_folder,
 )
 from .sync_limits import (
     SyncUnitTooLarge,
@@ -1077,7 +1078,10 @@ class PushMixin:
                         (obj["id"], obj["version"]),
                     )
                     sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
-                    self._rebased_on_own_write |= supersede_refused_folder_above(self, obj["id"])  # d14-sa r2
+                    if supersede_refused_folder_above(self, obj["id"]):  # d14-sa r2
+                        self._rebased_on_own_write = True
+                    else:  # web-p7 review 1 B4: a conflict the user resolves
+                        note_conflict_below_refused(self._db, obj, conflict)
                 if obj and obj["object_type"] == "audit" and conflict.get("error") == "admin only":
                     # Only an admin's device can send it again; this one stops.
                     self._db.execute(

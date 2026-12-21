@@ -87,8 +87,9 @@ TRIALS = "tests/test_r13_web_rebase_trials_throw_page_faults.py"
 # web-p7 (web-rebase review 9 N1, P7 and P5): refused copies kept apart.
 APART = "tests/test_r13_web_refused_copies_apart.py"
 APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
-# web-p7 review 1: the takeover, the new item in a moved folder.
+# web-p7 review 1: the takeover, the new item in a moved folder, the desktop under P7.
 APART_R1 = "tests/test_r13_web_refused_copies_review1.py"
+DESK_BELOW_REFUSED = "tests/test_r13_desktop_conflict_below_refused_folder.py"
 KEEP_RULES = f"{APART_RULES}::test_keep_seals_a_refused_new_item_again_and_builds_an_edit_on_the_copy_the_page_holds"
 RESTORE_RULES = f"{APART_RULES}::test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write"
 RETRY_RULES = f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"
@@ -2966,7 +2967,7 @@ MUTANTS = (
         "web-p5: a change that waits for another device's re-key is shown as a conflict ('Use the server's "
         "version' drops it before the re-key comes)",
     ),
-    # web-p7 review 1 (B1-B3, B5): the takeover, new items in moved folders.
+    # web-p7 review 1 (B1-B5): the takeover, new items in moved folders, the desktop under P7.
     Mutant(
         "WB100", "revert", "web/static/js/app.js",
         '    const acceptedBefore = takeoverHeld || heldCopies;\n',
@@ -3134,6 +3135,69 @@ MUTANTS = (
         '            if (refusedNow[list[i].id]) list.splice(i, 1);\n',
         (f"{APART_R1}::test_a_queued_edit_is_shown_as_queued_over_refused_copies",),
         'web-p7 review 1 B5 (RX13): a change queued here over a refused copy is not shown (the copy taken before is)',
+    ),
+    Mutant(
+        "WD1", "revert", "src/sezam/vault/sync_push.py",
+        '                        note_conflict_below_refused(self._db, obj, conflict)\n',
+        '                        pass\n',
+        (DESK_BELOW_REFUSED,),
+        "web-p7 review 1 B4: the desktop's change below a refused folder conflicts on every push, 'No sync conflicts' (stuck)",
+    ),
+    Mutant(
+        "WD2", "revert", "src/sezam/vault/rekey_trash.py",
+        '    if not chosen and not refused_for_good(client, client.team_state(), folder):\n',
+        '    if not refused_for_good(client, client.team_state(), folder):\n',
+        (f"{DESK_BELOW_REFUSED}::test_keep_local_puts_the_folder_back_and_the_edit_ends_saved_in_fin",),
+        'web-p7 review 1 B4: --keep local waits for a log that never comes (refused_for_good): the edit conflicts on every push',
+    ),
+    Mutant(
+        "WD3", "revert", "src/sezam/vault/sync_pull.py",
+        '        ] + conflicts_below_refused(self._db)  # web-p7 review 1 B4\n',
+        '        ]\n',
+        (DESK_BELOW_REFUSED,),
+        "web-p7 review 1 B4: the conflict below a refused folder is not listed ('No sync conflicts')",
+    ),
+    Mutant(
+        "WD4", "revert", "src/sezam/vault/rekey_trash.py",
+        '    if local and object_id not in (db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}):\n',
+        '    if False:\n',
+        (f"{DESK_BELOW_REFUSED}::test_a_new_item_below_a_forged_folder_move",),
+        'web-p7 review 1 B4: a new item below a forged folder move conflicts on every push with nothing named',
+    ),
+    Mutant(
+        "WD5", "open", "src/sezam/vault/rekey_trash.py",
+        '    if keep == "server" and not created and (\n',
+        '    if False and (\n',
+        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_no_refused_copy",),
+        "web-p7 review 1 B4: --keep server applies the copy the log refused (Carol's x, under Ops's key)",
+    ),
+    Mutant(
+        "WD6", "open", "src/sezam/vault/rekey_trash.py",
+        '    created = base["base_version"] is None  # never on the server\n',
+        '    created = False\n',
+        (f"{DESK_BELOW_REFUSED}::test_a_new_item_below_a_forged_folder_move",),
+        'web-p7 review 1 B4: --keep server of a new item finds no copy to take back: the item cannot be dropped',
+    ),
+    Mutant(
+        "WD7", "open", "src/sezam/vault/rekey_trash.py",
+        '            (client._apply_node if node else client._apply_entry)(\n',
+        '            (lambda *a: None)(\n',
+        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_back_the_copy_the_edit_was_made_on",),
+        'web-p7 review 1 B4: --keep server drops the change but keeps the edited copy here (never sent: diverged)',
+    ),
+    Mutant(
+        "WD8", "open", "src/sezam/vault/rekey_trash.py",
+        '    if held is None or row is None or not outbox.has_write(db, object_id):\n',
+        '    if held is None or row is None:\n',
+        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_no_refused_copy",),
+        'web-p7 review 1 B4: a change no longer queued is still named a conflict',
+    ),
+    Mutant(
+        "WD9", "open", "src/sezam/vault/rekey_trash.py",
+        '    pending_states.refuse_if_blocked(db, pending_states.RESOLVE_CONFLICT, object_id=object_id)\n    node = noted',
+        '    node = noted',
+        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_no_refused_copy",),
+        'web-p7 review 1 B4: a conflict below a refused folder is resolved while its change is part of a pending re-key',
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

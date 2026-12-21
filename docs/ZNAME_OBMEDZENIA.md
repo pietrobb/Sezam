@@ -1902,8 +1902,9 @@ Ostáva:
   zápis berie (strom priečinka, kľúč, kto smie písať: `resolveWriteDekId`,
   `assertTeamLogAllowsWrite`, `writesNotToSeal`, re-key, rebase), číta len
   prijaté kópie. Každý pull súdi proti kópiám prijatým predtým, plný pull
-  proti tým, ktoré stránka držala (okrem stavu servera, ktorý používateľ
-  výslovne prijal pri obnove). Odmietnutá kópia sa nahradí prijatou a zvyšok
+  proti tým, ktoré stránka držala, a stav servera, ktorý používateľ
+  výslovne prijal pri obnove, proti kópiám, ktoré stránka pri tom odložila
+  (recenzia 1, B1, nižšie). Odmietnutá kópia sa nahradí prijatou a zvyšok
   sa súdi znova v tom strome (najvyššia odmietnutá najprv: poctivá úprava
   x pod Sub sa neodmietne kvôli podvrhnutému presunu Sub; čo je pod
   odmietnutou kópiou, ktorú stránka nikdy neprijala, ostáva odmietnuté
@@ -1948,14 +1949,51 @@ Ostáva:
   úprava x) únik nenašla: obe odmietnuté kópie preskočia, Sub
   ostane vo Fin, úprava x ide pod kľúčom Fin a server ju odmietne ako
   konflikt.
+- **Recenzia 1 balíka web-p7 (opravené):**
+  - B1 (únik a x1): obnova, ktorú používateľ prijal (otázka ROLLBACK, jediná
+    cesta von zo SM71, ktorú si klamúci server vynúti), súdila stav servera
+    bez histórie (`previous` = null) aj v rekurzívnom plnom pulle, takže
+    podvrhnutý presun Sub v obnovenom stave prijala: ďalšia úprava x išla
+    pod kľúčom Ops, Alice x stratila. Teraz sa súdi proti kópiám, ktoré
+    stránka odložila (`state.serverTakeover.held`), ako desktopový
+    `full_resync(confirmed=True)` súdi proti svojim riadkom; odmietnuté
+    kópie sú oddelene ako pri každom pulle. Platí pre obnovu pri delta pulle
+    aj pri plnom pulle (reload).
+  - B2 (zaseknuté aj pri poctivom serveri): nová položka vo fronte v Sub,
+    ktorý desktop admina naozaj presunul do Ops, bola pri každom Retry
+    odmietnutá („sealed with another folder's team key“) bez konfliktu.
+    Teraz je to po pulle Retry konflikt bez verzie servera: Keep ju zapečatí
+    znova pod kľúčom, ktorý v strome prijatom stránkou dostane zápis do jej
+    priečinka (Ops), o verziu vyššie nad každou, ktorú stránka podpísala;
+    „Use the server's version“ ju zahodí. To isté pre zmazanie, ktoré
+    pravidlo odmietne (stratený prístup): konflikt, „Use the server's
+    version“ ho zahodí. Kľúč (dek) konfliktom nie je (zahodenie by ho
+    stratilo).
+  - B3: nová položka v Sub po podvrhnutom presune: server ju odmietol, Keep
+    bol ponúknutý, ale nič neurobil (žiadna kópia servera, na ktorej
+    stavať), každé Retry ju odmietlo znova. Teraz ju Keep zapečatí znova pod
+    kľúčom Fin a vráti Sub, kam ho stránka prijala: skončí uložená vo Fin,
+    Bob ju neprečíta.
+  - B4 (desktop, OPERATOR RULE): úprava x po podvrhnutom presune bola pri
+    každom pushi konflikt, ktorý nič nepomenovalo (`sezam conflicts`: „No
+    sync conflicts“). Teraz je to konflikt (`get_pull_conflicts`, pole
+    `below_refused_folder`): `sezam conflicts resolve ID --keep local`
+    (voľba používateľa, nie podmienená `refused_for_good`) vráti priečinok
+    zariadenia nad odmietnutou kópiou a zmena skončí uložená vo Fin (Alice
+    ju prečíta, Bob nie); `--keep server` zmenu zahodí a vráti kópiu, na
+    ktorej bola urobená, ak ju server drží (podvrhnutý len Sub). Ak server
+    drží len kópiu, ktorú denník odmietol (podvrhnutý aj x), zariadenie
+    kópiu, na ktorej bola zmena urobená, nemá: `--keep server` odmietne a
+    pomenuje `--keep local` (zahodenie samotné by nechalo zmenu neodoslanú
+    a po pustení kópie denníkom by pull hlásil ekvivokáciu, sonda). Nová
+    položka pod takým priečinkom: `--keep local` ju uloží vo Fin, `--keep
+    server` ju zahodí.
+  - B5: každá nová podmienka má mutant (WB100 až WB123, WD1 až WD9), ktorý
+    test zabije; podmienky, ktoré sa ukázali ekvivalentné, sú odstránené.
 - **Ostáva:**
   - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
     porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
     vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón).
-  - Desktop: úprava x po podvrhnutom presune je pri každom pushi konflikt
-    bez konfliktu pullu, ktorý by sa dal vyriešiť (Sub je odmietnutý
-    s „no write access“ od aktívneho člena, `refused_for_good` čaká na
-    denník); únik nie je. Samostatná úloha.
   - Telefón: po takom konflikte pushu dá ďalší pull na tej istej sekvencii
     „STATE MISMATCH“ (riadok upravený vo fronte mení hash stavu; sonda to
     ukáže aj bez podvrhu pri pulle bez pushu); cesta

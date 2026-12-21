@@ -15,6 +15,8 @@ key from the dek_archive row the re-key left under its successor
 
 from __future__ import annotations
 
+import base64
+import time
 from typing import Optional
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
@@ -103,7 +105,35 @@ def refused_for_good(client, team, folder_id: str) -> bool:
     return client._signer_id(held) in removed
 
 
-def supersede_refused_folder_above(client, object_id: str) -> bool:
+def _refused_folder_held_above(db, object_id: str, local: bool = False) -> Optional[tuple[str, int, str]]:
+    """The folder above ``object_id``'s held-back server copy whose server copy
+    the pulls refused on its own, with that copy's (version, hash), while this
+    device holds the folder at or below that version (not sealed above it yet).
+    With ``local``, for a change whose server copy is not held back (a new
+    folder or item: web-p7 review 1 B4), the first folder above this device's
+    copy whose server copy the pulls refused."""
+    from .sync_writers import BELOW_REFUSED_WRITES_META, REFUSED_COPIES_META
+
+    folder = refused_folder_above(db, object_id)  # None unless that copy waits below one
+    copies = db.get_meta_json(REFUSED_COPIES_META) or {}
+    if local and object_id not in (db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}):
+        row = db.fetchone("SELECT node_id AS parent FROM entries WHERE id = ? UNION ALL "
+                          "SELECT parent_id FROM nodes WHERE id = ?", (object_id, object_id))
+        folder = row["parent"] if row else None
+        for _ in range(64):
+            if folder is None or folder in copies:
+                break
+            row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))
+            folder = row["parent_id"] if row else None
+    if folder not in copies:
+        return None
+    version, payload_hash = copies[folder]
+    if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND version <= ?", (folder, version)) is None:
+        return None
+    return folder, version, payload_hash
+
+
+def supersede_refused_folder_above(client, object_id: str, chosen: bool = False) -> bool:
     """A queued change of ``object_id`` conflicts with a server copy this
     device holds back below a folder its pull refused on its own (the
     copy's parent, or above through folders held back alike): this device's
@@ -118,21 +148,139 @@ def supersede_refused_folder_above(client, object_id: str) -> bool:
     only a newer one) conflicted on every push with nothing named. The user's
     change in the folder is what R18-H3 acts on: the folder this device holds
     goes up above the refused one (changed here too, R18-H3 seals it above
-    that copy all the same)."""
-    from .sync_writers import REFUSED_COPIES_META
+    that copy all the same).
 
+    On its own only for a copy refused for good (refused_for_good): a log
+    tail the server held back can be what refused a member's real move. With
+    ``chosen`` (the user's ``conflicts resolve --keep local``, web-p7 review 1
+    B4) also for one that may wait for the log."""
     db = client._db
-    folder = refused_folder_above(db, object_id)  # None unless that copy waits below one
-    copies = db.get_meta_json(REFUSED_COPIES_META) or {}
-    if folder not in copies or not refused_for_good(client, client.team_state(), folder):
+    held = _refused_folder_held_above(db, object_id, local=chosen)
+    if held is None:
         return False
-    version, payload_hash = copies[folder]
-    # Held here, and not sealed above that copy already (sent since).
-    if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND version <= ?", (folder, version)) is None:
+    folder, version, payload_hash = held
+    if not chosen and not refused_for_good(client, client.team_state(), folder):
         return False
     # As R18-H3 over a refused copy: its parent is not where the folder was
     # here (review 3, B2 R6); the base keeps no parent, the row's is judged.
     client._rebase_local(folder, "node", version, payload_hash)
+    return True
+
+
+# web-p7 review 1 B4 (OPERATOR RULE): {object id: {object_type, server_version,
+# server_payload_hash, detected_at}}: a queued change whose push conflicted
+# with a copy held back below a folder the pulls refused, which the push did
+# not supersede (refused_for_good: the log may still let it in). No pull
+# conflict named it: the change conflicted on every push, "No sync
+# conflicts", and only a full resync (the change into a file) ended it. It is
+# a conflict the user resolves now (conflicts_below_refused, resolve_below_refused).
+BELOW_REFUSED_CONFLICTS_META = "push_conflicts_below_refused_folders"
+
+
+def note_conflict_below_refused(db, obj: dict, conflict: dict) -> None:
+    """In the push's transaction, after supersede_refused_folder_above declined."""
+    if _refused_folder_held_above(db, obj["id"], local=True) is None:
+        return
+    noted = db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}
+    version = conflict.get("server_version")
+    noted[obj["id"]] = {
+        "object_type": obj["object_type"],
+        # Unsigned, shown only (the base the change builds on comes from the
+        # refused copy this device's pull stored, never from this reply).
+        "server_version": version if isinstance(version, int) and not isinstance(version, bool) else 0,
+        "server_payload_hash": conflict.get("server_payload_hash") if isinstance(
+            conflict.get("server_payload_hash"), str) else None,
+        "detected_at": (noted.get(obj["id"]) or {}).get("detected_at") or int(time.time() * 1000),
+    }
+    db.set_meta_json(BELOW_REFUSED_CONFLICTS_META, noted)
+
+
+def _below_refused_still(db, object_id: str, noted: dict):
+    """(the refused folder above, this device's row) of a noted change while
+    it still waits so: queued, below that folder; else None."""
+    held = _refused_folder_held_above(db, object_id, local=True)
+    table = "nodes" if noted["object_type"] == "node" else "entries"
+    row = db.fetchone(f"SELECT version, base_version, base_hash FROM {table} WHERE id = ?", (object_id,))
+    if held is None or row is None or not outbox.has_write(db, object_id):
+        return None
+    return held[0], row
+
+
+def conflicts_below_refused(db) -> list[dict]:
+    """The noted changes that still wait below a refused folder, as
+    get_pull_conflicts names a conflict (no server copy to take: the server's
+    copy is one the pulls refused)."""
+    out = []
+    for object_id, noted in (db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}).items():
+        still = _below_refused_still(db, object_id, noted)
+        if still is None:
+            continue
+        folder, row = still
+        out.append({
+            "id": object_id, "object_type": noted["object_type"], "local_version": row["version"],
+            "server_version": noted["server_version"], "server_payload": b"", "server_parent_ref": None,
+            "server_is_deleted": 0, "server_payload_hash": noted["server_payload_hash"],
+            "server_commit_seq": None, "detected_at": noted["detected_at"], "below_refused_folder": folder,
+        })
+    return out
+
+
+def resolve_below_refused(client, object_id: str, keep: str) -> bool:
+    """``conflicts resolve`` of a change conflicts_below_refused names; whether
+    it was one. ``local``: this device's copy of the refused folder above
+    supersedes the server's (the user's choice, as the web's Keep my changes
+    puts it back), and the next push and pull send the change on top of it.
+    ``server``: the change is dropped and this device's copy goes back to the
+    one it was made on, when the server's copy held back below that folder is
+    that one (the same version and hash: the folder alone is refused). Any
+    other server copy is not taken (it would follow the refused folder, or is
+    refused itself) and this device no longer holds the copy the change was
+    made on: dropped alone, the change would stay here unsent and its version
+    meet the server's as an equivocation once the log let that copy in
+    (probe of review 1). Then only ``local`` (or a full resync) ends it."""
+    from .sync_writers import BELOW_REFUSED_WRITES_META
+
+    db = client._db
+    noted = (db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}).get(object_id)
+    still = None if noted is None else _below_refused_still(db, object_id, noted)
+    if still is None:
+        return False
+    pending_states.refuse_if_blocked(db, pending_states.RESOLVE_CONFLICT, object_id=object_id)
+    node = noted["object_type"] == "node"
+    table = "nodes" if node else "entries"
+    base = still[1]
+    created = base["base_version"] is None  # never on the server
+    copy = (db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}).get(object_id) or {}
+    if keep == "server" and not created and (
+        [copy.get("version"), copy.get("payload_hash")] != [base["base_version"], base["base_hash"]]
+    ):
+        raise RuntimeError(
+            f"The server's copy of {object_id} is not one this device may take (the team log refused it, "
+            "or the folder above it), and the copy your change was made on is not held here. Keep your "
+            f"copy: 'sezam conflicts resolve {object_id} --keep local' (it puts the folder back), "
+            "then 'sezam push'."
+        )
+    with db.transaction(immediate=True):
+        if keep == "local":
+            supersede_refused_folder_above(client, object_id, chosen=True)  # held: _below_refused_still
+        elif created:  # the new folder or item is dropped here (it never reached the server)
+            outbox.drop_write(db, object_id)
+            db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (object_id,))
+        else:
+            outbox.drop_write(db, object_id)
+            # The copy this device held before the change (resolve_conflict's way).
+            db.execute("PRAGMA defer_foreign_keys = ON")
+            db.execute(f"UPDATE {table} SET version = 0 WHERE id = ?", (object_id,))
+            (client._apply_node if node else client._apply_entry)(
+                object_id, copy.get("parent_ref"), base64.b64decode(copy["payload"]), copy["version"],
+                copy.get("is_deleted") or 0,
+            )
+            client._resolve_entry_deks()
+            client._detach_orphan_deks()
+            client._reattach_orphans()
+        left = db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}
+        left.pop(object_id, None)
+        db.set_meta_json(BELOW_REFUSED_CONFLICTS_META, left)
     return True
 
 
