@@ -17,6 +17,7 @@ from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
 from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
 from .rekey_abandon import UNPULLED, meet_server
+from .lost_rekey_record import put_back_lost_own_rekeys
 from .rekey_trash import (
     below_deleted_folder, refused_server_copy, supersede_refused_folder_above, trash_below_deleted_folder,
 )
@@ -380,6 +381,7 @@ class PushMixin:
             self._refresh_team_log()
         self.continue_identity_in_log()
         self.fold_unlogged_folder_keys()
+        put_back_lost_own_rekeys(self)  # R13 d15-sa: the records a lost log took
         self.flush_team_log()
         # A re-key's new key goes to the log's recipients as the log is now;
         # a member removed meanwhile gets nothing the batch holds (R17-N8).

@@ -58,6 +58,16 @@ def _lose_the_log(db) -> None:
     _forget_server_cache()
 
 
+def _the_phone_cannot_make_the_re_key_again(monkeypatch) -> None:
+    """The lost re-key stays out of the log until the laptop, which holds its
+    records, makes them again. Since R13 d15-sa an admin device of the account
+    whose own key and archive name the re-key puts it back itself
+    (lost_rekey_record, tests/test_r13_d15_sa_lost_rekey_record.py); here the
+    phone stands for a device that cannot (as for another admin's re-key), so
+    that the rotation still meets a key the log lacks."""
+    monkeypatch.setattr("sezam.vault.sync_push.put_back_lost_own_rekeys", lambda _client: 0)
+
+
 def _rotate(vault, client, url) -> SyncClient:
     client.prepare_key_change()
     vault.change_password(PASSWORD, PASSWORD, rotate_identity=True)
@@ -186,6 +196,7 @@ def test_a_rotation_keeps_out_an_envelope_on_a_rekey_the_put_back_log_lacks(
     assert len(on_the_rekey) == 1
 
     _lose_the_log(db)
+    _the_phone_cannot_make_the_re_key_again(monkeypatch)
     phone_client = _client(phone, url)
     phone_client.push()
     phone_client.pull()
@@ -229,6 +240,7 @@ def test_this_accounts_own_envelope_on_such_a_key_stays_out_too(server, tmp_path
     assert revocation.revoke_member(laptop, laptop_client, carol_id) == 1
     key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
     _lose_the_log(db)
+    _the_phone_cannot_make_the_re_key_again(monkeypatch)
     phone_client = _client(phone, url)
     phone_client.push()
     phone_client.pull()

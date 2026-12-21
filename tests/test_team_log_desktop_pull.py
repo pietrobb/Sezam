@@ -427,6 +427,9 @@ def test_a_key_the_log_does_not_know_never_becomes_the_folders_key(shared, serve
     phone_client.pull()
     _lying_server(monkeypatch)
     monkeypatch.setattr("sezam.vault.sync_push.rekey_changes", lambda *_a: [])
+    # Nor does it come later (R13 d15-sa: an admin device puts back its own
+    # re-key the log lacks; here the record never reaches the log).
+    monkeypatch.setattr("sezam.vault.sync_push.put_back_lost_own_rekeys", lambda _client: 0)
     assert phone.rekey_after_revocation(bob_id) == 1
     phone_client.push()
     unlogged = phone.dek_mgr.get_dek_for_node(ops)[0]

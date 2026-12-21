@@ -3657,6 +3657,55 @@ MUTANTS = (
         "                if (Array.isArray(p.fields)) out.fields = [].map(f =>\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "data loss (d15-tl review 2 B1, attack): the normalisation hides the fields: another device's edit of a value meanwhile is overwritten unseen",
+    ),
+    Mutant(
+        "DT1", "revert", "src/sezam/vault/sync_push.py",
+        "        put_back_lost_own_rekeys(self)  # R13 d15-sa: the records a lost log took\n",
+        "",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "x1 (d15-sa): a re-key the server took while its team log records were lost stays out of the log; the new admin cannot open the folder's key the log names and every sync of theirs raises CryptoError",
+    ),
+    Mutant(
+        "DT2", "open", "src/sezam/vault/lost_rekey_record.py",
+        "        user_id in removed or not (team.access.get(folder, {}).get(user_id) or teamlog.is_admin(team, user_id))\n",
+        "        False\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "security (d15-sa): a key sealed to the member its re-key removed, or to an account the log gives no access, becomes the folder's current key",
+    ),
+    Mutant(
+        "DT3", "open", "src/sezam/vault/lost_rekey_record.py",
+        "if hmac.compare_digest(replaced, current_raw)]\n",
+        "if True]\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "security (d15-sa): an own key whose archive does not open to the folder's current key is logged as that folder's next key",
+    ),
+    Mutant(
+        "DT4", "open", "src/sezam/vault/lost_rekey_record.py",
+        "        for obj in reply.get(\"objects\") or []\n    ):\n        return []\n",
+        "        for obj in reply.get(\"objects\") or []\n    ) and False:\n        return []\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "x1 data loss (d15-sa): a key the server never took (an abandoned batch) is logged current; what the server holds is sealed with the key before it",
+    ),
+    Mutant(
+        "DT5", "revert", "src/sezam/vault/lost_rekey_record.py",
+        "    return [[\"member.remove\", {\"user_id\": user_id}] for user_id in removed] + [\n",
+        "    return [\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "security (d15-sa): the re-key goes back without the removal it made; the removed member keeps write access in the log and may hold the new key",
+    ),
+    Mutant(
+        "DT6", "open", "src/sezam/vault/lost_rekey_record.py",
+        "        if new_id in team.dek_index or new_id in batch_new:\n",
+        "        if new_id in team.dek_index:\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "stuck (d15-sa): a key this device's pending batch still sends with its record is logged a second time; the batch's folder.key is refused (dek_reused) on every push",
+    ),
+    Mutant(
+        "DT7", "open", "src/sezam/vault/lost_rekey_record.py",
+        "    if not removed and not tagged & set(team.stale.get(folder, ())):\n",
+        "    if False:\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "stuck (d15-sa, pinned SecondAdminMachine@46, @60, d9-sa93): a handover's re-key the log does not owe goes back over another device's pending re-key of the same folder, refused (folder_key_moved) on every push",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

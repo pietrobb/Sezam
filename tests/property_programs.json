@@ -26602,5 +26602,176 @@
     ]
    }
   ]
+ },
+ "SecondAdminMachine-r13-d15-sa-admin-puts-back-a-re-key-the-lost-log-took": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R13 deep run on 8d7f1a7 (d15-sa, SEZAM_STATEFUL_EXAMPLES=300): B removed m7 and re-keyed team folder F1 (K1 -> K2); the server took the batch and its member.remove and folder.key but the reply was lost. The server then lost its team log and A put back its own copy, which ended before those two records; B's batch was later closed as sent (the server held K2), so nothing sent them again. The log named K1 current and m7 a writer while the server's F1 copies were sealed with K2; m6's K1 envelope was withdrawn and its K2 envelope held. After A handed the admin role to m6 and m6 removed m7, m6 had to re-key K1, which it could not open: every sync of m6 raised CryptoError 'No authorized team envelope opens this key' (x1). Now the admin's push puts the lost records back (lost_rekey_record) from what this account made: its own key K2, whose archive opens to exactly the log's current key, and the archive's removal tag (m7). tests/test_r13_d15_sa_lost_rekey_record.py pins it outside the oracle (mutants DT1-DT7).",
+  "steps": [
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "grant self"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "ai_on",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": true,
+     "trigger": "gone"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": true,
+     "trigger": "gone"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "add folder"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }
