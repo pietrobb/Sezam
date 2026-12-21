@@ -3400,6 +3400,9 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     data.objects = pagedObjects;
     // R11-P0-1: the server's whole state is in: what it lost goes to a file.
+    // web-p7 review 1 B1: the copies set aside stay what authority is judged
+    // against (as the desktop's full resync judges against its rows).
+    let takeoverHeld = isFullPull ? state.serverTakeover?.held || null : null;
     if (isFullPull) await saveWebServerTakeover(data.objects);
     // Review 1141a20 (R9-G): the last page's head, as on the desktop. Objects
     // of a later page can need log records the first page's head has not
@@ -3712,7 +3715,6 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         // server changing anything; a lower seq is still a rollback.
         served: withheld === 0,
     };
-    let serverStateTaken = false;
     try {
         if (restoredDetail) throw new Error(restoredDetail);
         checkPulledStateAgainstCheckpoint(state.syncCheckpoint, pulledSeqs);
@@ -3731,13 +3733,13 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             throw new Error(`${err.message}. ${t('sync.rollback_cancelled')}`);
         }
         setAsideWebCopiesForServerState();
-        serverStateTaken = true;
         state.syncCheckpoint = null;
         state.fullPullHeld = null;  // M7: an accepted restore takes the server's state
         if (!isFullPull || Object.keys(keptHeld).length) {
             state.syncObjects = null;
             return pullAndBuildTreeLocked(session);
         }
+        takeoverHeld = state.serverTakeover.held;
         await saveWebServerTakeover(data.objects);
     }
     const syncPosition = syncPositionAfter(isFullPull ? 0 : sinceSeq, pulledSeqs);
@@ -3754,18 +3756,21 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     // judged against the copies taken before (a full pull: those it held,
     // unless the user took the server's state); a refused one is replaced by
     // the copy taken before (or dropped) and the rest judged again in that tree.
-    const acceptedBefore = serverStateTaken ? null : heldCopies;
+    // The server's state the user took at a restore is judged against the
+    // copies set aside (B1: with none, a forged move in the restored state
+    // was taken and the next edit sealed under the forged tree's key).
+    const acceptedBefore = takeoverHeld || heldCopies;
     const teamAdmins = teamUsable?.team ? webLogAdmins(teamUsable) : null;
     const refusedNow = {};
     let blockedWrites = null;
     for (let pass = 0; pass < 64; pass++) {
         blockedWrites = unauthorizedWrites(
             candidateSyncObjects, state.userId, teamUsable?.team || null, acceptedBefore, teamAdmins);
+        // (Review 1 B5: a copy refused that is the one taken - the log refuses
+        // its signer now - is kept apart too; it is replaced by itself.)
         const fresh = [...blockedWrites].filter(id => {
             const copy = candidateSyncObjects[id];
-            const taken = acceptedBefore?.[id];
-            return copy && ['node', 'entry'].includes(copy.object_type) && !refusedNow[id] &&
-                !(taken && webHeldDecision(taken, copy, 0) === 'same');
+            return copy && ['node', 'entry'].includes(copy.object_type) && !refusedNow[id];
         });
         if (!fresh.length) break;
         // The topmost first: what is below one the page took before may be
@@ -3798,7 +3803,8 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     // A copy an earlier pull refused that this one takes (the log lets it in
     // now) is shown, not the copy shown before it: nothing pulls it again.
-    const takenNow = isFullPull ? [] : Object.keys(state.refusedCopies || {}).filter(id =>
+    // (A full pull holds none of those records: it starts from nothing.)
+    const takenNow = Object.keys(state.refusedCopies || {}).filter(id =>
         !refusedNow[id] && candidateSyncObjects[id] && !reconciledDirtyState.outbox[id] &&
         candidateSyncObjects[id] === state.refusedCopies[id].copy);
     for (const id of takenNow) {
@@ -4086,11 +4092,12 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
             delete candidateNodes[id];
         }
     }
-    for (const [id, refused] of Object.entries(refusedNow)) {
-        if (reconciledDirtyState.outbox[id]) continue;
+    for (const id of Object.keys(refusedNow)) {
+        // Review 1 B5: whatever refused it, the copy shown is the change
+        // queued here (decrypted as it is, above), or the one taken (the one
+        // candidateSyncObjects holds now), or none.
         delete candidateEntries[id];
         delete candidateNodes[id];
-        if (!refused.byTeamLog) continue;
         const entry = decryptedEntries.find(e => e.id === id);
         const node = entry ? null : decryptedNodes.find(n => n.id === id);
         if (entry) candidateEntries[id] = entry;
@@ -6596,13 +6603,19 @@ async function retryAllWebDirtyObjects() {
                 // server's version" drops it. Before, it was refused with no
                 // conflict on every Retry and nothing offered a way out. A
                 // refusal another device's re-key ends still waits as before.
-                const held = ['node', 'entry'].includes(object.object_type) && !object.is_deleted &&
+                // Review 1 B2: so is a new folder or item (no base, no copy
+                // taken: no server version), its Keep sealed again under the key
+                // a write into its folder takes now; and a delete (Use the
+                // server's version drops it). A key is never one (it would drop it).
+                const copy = ['node', 'entry'].includes(object.object_type) &&
                     !['folder waits for a re-key', 'sealed with an old key generation'].includes(err.refusal)
-                    ? state.syncObjects?.[object.id] : null;
-                if (pulled && held?.payload_hash && !held.is_deleted) {
+                    ? state.syncObjects?.[object.id] || (object.base_version == null
+                        ? { id: object.id, version: null, payload_hash: null } : null)
+                    : null;
+                if (pulled && copy) {
                     state.syncConflicts[object.id] ??= {
-                        local_object: object, server_object: held, detected_at: Date.now(),
-                        seen: webNewestSeen(null, [held]),
+                        local_object: object, server_object: copy, detected_at: Date.now(),
+                        seen: webNewestSeen(null, [copy]),
                     };
                     await saveWebDirtyState(state.outbox, state.syncConflicts, _sodium);
                     renderWebSyncConflicts();
@@ -6813,7 +6826,25 @@ async function keepWebConflictedChanges(ids) {
             const server = conflict.server_object.version == null && ['node', 'entry'].includes(local.object_type)
                 ? (refused?.byTeamLog ? refused.copy : state.syncObjects?.[id]) || conflict.server_object
                 : conflict.server_object;
-            const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);
+            // Review 1 B2, B3: a new folder or item (no base, and no copy of
+            // it on the server) has no copy to build on: refused by the write
+            // rule below a folder another device moved, or by the server below a
+            // folder whose server copy the log refused, it is sealed again
+            // under the key a write into its folder takes in the tree this
+            // page took, one above every version of it this page signed.
+            let next = null;
+            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {
+                const payloadData = openWebCopyOrNull(local, { ...(state.supersededDeks || {}), ...state.deks }, _sodium);
+                context.pass ??= resealContext(_sodium);
+                const to = payloadData ? webRebaseWriteKey(local, payloadData, context.pass) : null;
+                const version = Math.max(Number(local.version), ...(state.outboxSent?.[id] || []).map(([v]) => Number(v))) + 1;
+                if (state.deks[to] && version <= WEB_MAX_OBJECT_VERSION) {
+                    const sealed = { ...local, ...await sealVaultObject({ ...local, payloadData, dekId: to, version }) };
+                    if (webWriteRuleTakes(sealed)) next = sealed;
+                }
+            } else {
+                next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);
+            }
             if (!next) continue;
             await restoreRefusedFoldersAbove(next, _sodium);
             state.outbox[id] = next;

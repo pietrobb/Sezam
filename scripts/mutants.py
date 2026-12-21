@@ -87,6 +87,11 @@ TRIALS = "tests/test_r13_web_rebase_trials_throw_page_faults.py"
 # web-p7 (web-rebase review 9 N1, P7 and P5): refused copies kept apart.
 APART = "tests/test_r13_web_refused_copies_apart.py"
 APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
+# web-p7 review 1: the takeover, the new item in a moved folder.
+APART_R1 = "tests/test_r13_web_refused_copies_review1.py"
+KEEP_RULES = f"{APART_RULES}::test_keep_seals_a_refused_new_item_again_and_builds_an_edit_on_the_copy_the_page_holds"
+RESTORE_RULES = f"{APART_RULES}::test_keep_puts_back_only_a_folder_the_log_refused_and_the_rule_lets_it_write"
+RETRY_RULES = f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2359,8 +2364,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB42", "open", "web/static/js/app.js",
-        "            const next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);\n",
-        "            const next = await rebasedOnWebServerCopy(local, { version: local.base_version, payload_hash: "
+        "                next = await rebasedOnWebServerCopy(local, server, context, _sodium, conflict.seen);\n",
+        "                next = await rebasedOnWebServerCopy(local, { version: local.base_version, payload_hash: "
         "local.base_payload_hash }, context, _sodium);\n",
         (REBASE_RULES, REBASE),
         "N4: 'Keep my changes' seals the change on its own base again, not on the server's version: refused "
@@ -2858,8 +2863,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB87", "revert", "web/static/js/app.js",
-        "    const acceptedBefore = serverStateTaken ? null : heldCopies;\n",
-        "    const acceptedBefore = state.syncObjects;\n",
+        "    const acceptedBefore = takeoverHeld || heldCopies;\n",
+        "    const acceptedBefore = takeoverHeld || state.syncObjects;\n",
         (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",
          f"{APART}::test_use_the_servers_version_over_a_forged_move_takes_no_move"),
         "web-p7 (P7): a full pull (Use the server's version, a reload) judges with nothing before it and "
@@ -2946,7 +2951,7 @@ MUTANTS = (
     # web-p7 (web-rebase P5): a queued change the write rule refuses for good is a conflict.
     Mutant(
         "WB96", "revert", "web/static/js/app.js",
-        "                if (pulled && held?.payload_hash && !held.is_deleted) {\n",
+        "                if (pulled && copy) {\n",
         "                if (false) {\n",
         (f"{APART}::test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out",
          f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"),
@@ -2960,6 +2965,175 @@ MUTANTS = (
         (f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it",),
         "web-p5: a change that waits for another device's re-key is shown as a conflict ('Use the server's "
         "version' drops it before the re-key comes)",
+    ),
+    # web-p7 review 1 (B1-B3, B5): the takeover, new items in moved folders.
+    Mutant(
+        "WB100", "revert", "web/static/js/app.js",
+        '    const acceptedBefore = takeoverHeld || heldCopies;\n',
+        '    const acceptedBefore = heldCopies;\n',
+        (f"{APART_R1}::test_a_restore_taken_with_a_forged_move_takes_no_move",),
+        "web-p7 review 1 B1: the restore the user takes is judged with no history: Carol's forged move in the restored state is taken and the admin's next edit goes out under Ops's key (Alice loses x)",
+    ),
+    Mutant(
+        "WB101", "revert", "web/static/js/app.js",
+        '    let takeoverHeld = isFullPull ? state.serverTakeover?.held || null : null;\n',
+        '    let takeoverHeld = null;\n',
+        (f"{APART_R1}::test_a_restore_taken_with_a_forged_move_takes_no_move[tab]",),
+        "web-p7 review 1 B1: the takeover's recursive full pull judges with no history and takes the forged move",
+    ),
+    Mutant(
+        "WB102", "revert", "web/static/js/app.js",
+        '        takeoverHeld = state.serverTakeover.held;\n',
+        '',
+        (f"{APART_R1}::test_a_restore_taken_with_a_forged_move_takes_no_move[reload]",),
+        "web-p7 review 1 B1: a full pull's takeover (a reload over a restored server) judges with no history and takes the forged move",
+    ),
+    Mutant(
+        "WB103", "revert", "web/static/js/app.js",
+        '                        ? { id: object.id, version: null, payload_hash: null } : null)\n',
+        '                        ? null : null)\n',
+        (f"{APART_R1}::test_a_queued_new_item_below_a_folder_moved_elsewhere_gets_a_way_out", RETRY_RULES),
+        'web-p7 review 1 B2: a queued new item below a folder moved for real is refused on every Retry with no conflict (stuck)',
+    ),
+    Mutant(
+        "WB104", "open", "web/static/js/app.js",
+        '                    ? state.syncObjects?.[object.id] || (object.base_version == null\n',
+        '                    ? state.syncObjects?.[object.id] || (true\n',
+        (RETRY_RULES,),
+        'web-p7 review 1 B2: an edit with no copy taken is named a conflict with no server version (Keep has nothing to build on)',
+    ),
+    Mutant(
+        "WB105", "open", "web/static/js/app.js",
+        "                const copy = ['node', 'entry'].includes(object.object_type) &&\n",
+        '                const copy = true &&\n',
+        (RETRY_RULES,),
+        "web-p7 review 1 B5 (RX9): a queued key the rule refuses is a conflict: 'Use the server's version' drops the key",
+    ),
+    Mutant(
+        "WB106", "revert", "web/static/js/app.js",
+        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
+        '            if (false) {\n',
+        (f"{APART_R1}::test_a_new_item_below_a_forged_folder_move_is_saved_in_fin", KEEP_RULES),
+        'web-p7 review 1 B3: Keep of a new item below a forged folder move does nothing; every Retry refuses it again',
+    ),
+    Mutant(
+        "WB107", "open", "web/static/js/app.js",
+        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
+        "            if (local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep of a new item whose id the server holds seals it again with no base (the server refuses it)',
+    ),
+    Mutant(
+        "WB108", "open", "web/static/js/app.js",
+        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
+        "            if (server.version == null && ['node', 'entry'].includes(local.object_type)) {\n",
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep of an edit over a team-log refusal drops its base (an edit sealed as a new item)',
+    ),
+    Mutant(
+        "WB109", "open", "web/static/js/app.js",
+        "            if (server.version == null && local.base_version == null && ['node', 'entry'].includes(local.object_type)) {\n",
+        '            if (server.version == null && local.base_version == null) {\n',
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep seals a key as a new item',
+    ),
+    Mutant(
+        "WB110", "open", "web/static/js/app.js",
+        '                const to = payloadData ? webRebaseWriteKey(local, payloadData, context.pass) : null;\n',
+        '                const to = webRebaseWriteKey(local, payloadData, context.pass);\n',
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep seals again a new item this page does not open',
+    ),
+    Mutant(
+        "WB111", "open", "web/static/js/app.js",
+        '                if (state.deks[to] && version <= WEB_MAX_OBJECT_VERSION) {\n',
+        '                if (version <= WEB_MAX_OBJECT_VERSION) {\n',
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep seals a new item under a key this page does not hold (or none)',
+    ),
+    Mutant(
+        "WB112", "open", "web/static/js/app.js",
+        '                if (state.deks[to] && version <= WEB_MAX_OBJECT_VERSION) {\n',
+        '                if (state.deks[to]) {\n',
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep seals a new item above the top version the server takes (refused, 422, on every Retry)',
+    ),
+    Mutant(
+        "WB113", "open", "web/static/js/app.js",
+        '                    if (webWriteRuleTakes(sealed)) next = sealed;\n',
+        '                    next = sealed;\n',
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep drops the conflict of a new item the write rule refuses (refused on every Retry, nothing offered)',
+    ),
+    Mutant(
+        "WB114", "open", "web/static/js/app.js",
+        '                const version = Math.max(Number(local.version), ...(state.outboxSent?.[id] || []).map(([v]) => Number(v))) + 1;\n',
+        '                const version = Number(local.version) + 1;\n',
+        (KEEP_RULES,),
+        'web-p7 review 1: Keep signs a second copy of a version of a new item this page sent',
+    ),
+    Mutant(
+        "WB115", "open", "web/static/js/app.js",
+        '            delete state.webPendingWrites?.[id];\n            kept += 1;\n',
+        '            kept += 1;\n',
+        (KEEP_RULES,),
+        'web-p7 review 1 B5 (RX6): a kept change still shows the refusal the banner named',
+    ),
+    Mutant(
+        "WB116", "open", "web/static/js/app.js",
+        '        if (!Number.isSafeInteger(version) || version > WEB_MAX_OBJECT_VERSION) continue;\n        const meta = openWebCopyOrNull(taken',
+        '        const meta = openWebCopyOrNull(taken',
+        (RESTORE_RULES,),
+        "web-p7 review 1 B5 (RX7): Keep puts a folder back above a refused copy's lied top version (refused on every Retry)",
+    ),
+    Mutant(
+        "WB117", "open", "web/static/js/app.js",
+        "        if (!dekId || !state.deks[dekId]) continue;  // the folder's key now is not here\n",
+        '        if (!dekId) continue;\n',
+        (RESTORE_RULES,),
+        'web-p7 review 1 B5 (RX8): Keep puts a folder back under a key this page does not hold',
+    ),
+    Mutant(
+        "WB118", "revert", "web/static/js/app.js",
+        '        ...Object.fromEntries(Object.entries(state.refusedCopies || {}).map(([id, refused]) => [id, refused.copy])) };\n',
+        ' };\n',
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
+        "web-p7 review 1 B5 (RX2): a delta pull's state drops the copies refused before (the state hash is not the server's)",
+    ),
+    Mutant(
+        "WB119", "revert", "web/static/js/app.js",
+        '    state.refusedCopies = refusedNow;\n',
+        '    state.refusedCopies = {};\n',
+        (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
+        'web-p7 review 1 B5 (RX3): the refused copies are forgotten: Keep has no server copy to build on',
+    ),
+    Mutant(
+        "WB120", "open", "web/static/js/app.js",
+        '        if (!meta) continue;  // not opened here: nothing to put back\n',
+        '',
+        (RESTORE_RULES,),
+        'web-p7 review 1 B5 (RX14): Keep puts back a folder this page cannot open',
+    ),
+    Mutant(
+        "WB121", "open", "web/static/js/app.js",
+        '            base_version: Number(refused.version), base_payload_hash: refused.payload_hash,\n',
+        '            base_version: Number(taken.version), base_payload_hash: taken.payload_hash,\n',
+        (RESTORE_RULES, f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder"),
+        "web-p7 review 1 B5 (RX15): the folder put back builds on the copy taken, not the server's: a conflict on every Retry",
+    ),
+    Mutant(
+        "WB122", "open", "web/static/js/app.js",
+        "            const server = conflict.server_object.version == null && ['node', 'entry'].includes(local.object_type)\n",
+        "            const server = ['node', 'entry'].includes(local.object_type)\n",
+        (KEEP_RULES, KEEP_LIES),
+        "web-p7 review 1 B5 (RX5): Keep builds on the page's copy even when the conflict names the server's version",
+    ),
+    Mutant(
+        "WB123", "open", "web/static/js/app.js",
+        '            if (refusedNow[list[i].id] && !reconciledDirtyState.outbox[list[i].id]) list.splice(i, 1);\n',
+        '            if (refusedNow[list[i].id]) list.splice(i, 1);\n',
+        (f"{APART_R1}::test_a_queued_edit_is_shown_as_queued_over_refused_copies",),
+        'web-p7 review 1 B5 (RX13): a change queued here over a refused copy is not shown (the copy taken before is)',
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
