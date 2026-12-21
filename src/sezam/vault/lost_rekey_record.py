@@ -36,11 +36,23 @@ this account made and the log lets it decide:
   nobody (a handover's) stays as before: another device of the account may
   re-key the same folder meanwhile (pinned SecondAdminMachine@46, @60), and
   the new admin's handover re-key comes again;
-- every envelope of the new key this vault holds is for a member the log
-  then lets hold it, never for the member it removed; otherwise nothing is
-  put back (a key a member the log no longer lets in may hold never becomes
-  current; a member granted the new key again, as a readmission does, was
-  not left removed).
+- no envelope of the new key this vault holds is for the member it removed
+  (a member granted the new key again, as a readmission does, was not left
+  removed): otherwise nothing is put back;
+- the new key becomes current only if every envelope of it this vault holds
+  is for a member the log (with this device's queued changes) lets hold it,
+  and the folder waits for a re-key for nobody but the members the lost
+  re-key removed. Review 1 B1: A revoked m6 after the loss, and the lost
+  batch had sealed the new key to m6 while m6 was in (A's removal had
+  already taken that envelope row out here); put back, the log said the
+  folder was re-keyed past m6 and m6 held its current key for good. Then
+  only the proven member.remove goes back, and the revocation re-key from
+  the log's current key (which this device opens, checked first) re-keys
+  the folder for all of them.
+
+The member.remove is the account's own decision, proven by the tag; it is
+put back without asking even if the admin, seeing the member listed after
+the loss, meant to keep them (they can add them again). The push names it.
 """
 
 from __future__ import annotations
@@ -78,12 +90,31 @@ def _own_successors(client, team) -> dict[str, bytearray]:
     return found
 
 
+def _team_with_queue(client, team):
+    """The log as this device's queued changes leave it (a member.remove
+    queued, not sent yet, already leaves the folder waiting), or None when
+    the rules refuse the queue (the push's flush refuses it the same way)."""
+    pending = client.pending_team_changes()
+    if not pending:
+        return team
+    try:
+        return teamlog.replay(client.team_log_records(pending), team)
+    except teamlog.TeamLogError:
+        return None
+
+
 def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytearray]) -> list[list]:
     """The records of this account's re-key of ``folder``'s current key the
-    log lacks: [member.remove..., folder.key], or [] when there is none."""
+    log lacks: [member.remove..., folder.key], or [] when there is none; only
+    [member.remove...] when someone else the log does not let hold the
+    folder's key may hold the new one. ``team`` is the log with this device's
+    queued changes."""
     db, dek_mgr = client._db, client._dek_mgr
     current = teamlog.current_key(team, folder)
     try:
+        # Cached by the key manager: not zeroed here. This device opens the
+        # current key, so the revocation re-key a removal-only put-back leaves
+        # owed is one it can make (never rekey_after_revocation's unopenable key).
         current_raw = dek_mgr.unlock_dek(current)
     except (KeyError, CryptoError, ValueError):
         return []
@@ -98,7 +129,8 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
         if user_id != me and any(archive_removed(archive_id, new_id, bytes(new_raw), user_id) for archive_id in archives)
     }
     removed = sorted(user_id for user_id in tagged if team.members[user_id].active)
-    if not removed and not tagged & set(team.stale.get(folder, ())):
+    stale = set(team.stale.get(folder, ()))
+    if not removed and not tagged & stale:
         # Only a removal's re-key the log still owes: one that removed nobody
         # the log lets in (a handover's, untagged) stays as before.
         return []
@@ -106,10 +138,9 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
         r["user_id"] for r in db.fetchall(
             "SELECT DISTINCT user_id FROM access_envelopes WHERE dek_id = ? AND user_id != ?", (new_id, me))
     }
-    if any(
-        user_id in removed or not (team.access.get(folder, {}).get(user_id) or teamlog.is_admin(team, user_id))
-        for user_id in holders
-    ):
+    if holders & set(removed):
+        # The member the re-key removed holds the new key again (a readmission
+        # the log lost): not left removed, nothing goes back.
         return []
     reply = client._request("POST", "/api/objects/held", {"ids": [new_id]}, auth=True) or {}
     if not any(
@@ -117,9 +148,17 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
         for obj in reply.get("objects") or []
     ):
         return []
-    return [["member.remove", {"user_id": user_id}] for user_id in removed] + [
-        ["folder.key", {"folder": folder, "dek_id": new_id, "prev_dek_id": current}]
-    ]
+    removals = [["member.remove", {"user_id": user_id}] for user_id in removed]
+    if stale - tagged or any(
+        not (team.access.get(folder, {}).get(user_id) or teamlog.is_admin(team, user_id)) for user_id in holders
+    ):
+        # Review 1 B1: someone the log does not let hold the folder's key may
+        # hold the new key (the lost batch sealed it while they were in; a
+        # removal since took the envelope row out here): it never becomes
+        # current. The proven removal goes back alone, and the revocation
+        # re-key from the current key re-keys the folder for all of them.
+        return removals
+    return removals + [["folder.key", {"folder": folder, "dek_id": new_id, "prev_dek_id": current}]]
 
 
 def put_back_lost_own_rekeys(client) -> int:
@@ -133,17 +172,17 @@ def put_back_lost_own_rekeys(client) -> int:
     successors = _own_successors(client, team)
     if not successors:
         return 0
-    pending = client.pending_team_changes()
-    queued = {data.get("folder") for kind, data in pending if kind == "folder.key"}
-    # One removal re-keyed every folder of the member: removed once.
-    removing = {data.get("user_id") for kind, data in pending if kind == "member.remove"}
     put_back = 0
     try:
-        for folder in sorted(set(team.folders) - queued):
-            changes = [
-                change for change in _lost_rekey(client, team, folder, me, successors)
-                if change[0] != "member.remove" or change[1]["user_id"] not in removing
-            ]
+        for folder in sorted(team.folders):
+            # The log with what is queued, again after each put-back: one
+            # removal re-keyed every folder of the member, it goes once; a
+            # queued folder.key moved the folder's current key, so a lost
+            # re-key can only follow it (prev), never go over it.
+            queued_team = _team_with_queue(client, team)
+            if queued_team is None:
+                break
+            changes = _lost_rekey(client, queued_team, folder, me, successors)
             if not changes:
                 continue
             try:
@@ -153,11 +192,10 @@ def put_back_lost_own_rekeys(client) -> int:
                 continue
             logger.warning(
                 "Put back the re-key of folder %s that the server's team log lost (%s)",
-                folder, ", ".join(kind for kind, _ in changes),
+                folder, ", ".join(
+                    f"{kind} {data['user_id']}" if kind == "member.remove" else kind for kind, data in changes),
             )
             put_back += 1
-            successors.pop(changes[-1][1]["dek_id"], None)
-            removing |= {data["user_id"] for kind, data in changes if kind == "member.remove"}
     finally:
         for raw in successors.values():
             raw[:] = bytes(len(raw))
