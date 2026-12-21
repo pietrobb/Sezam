@@ -15,13 +15,17 @@ and reload; the conflict was gone, so "Use the server's version" had nothing
 to drop and the edit stayed queued for good (INV-7). On a32f7f5 the same
 steps leave a conflict whose "Use the server's version" empties the queue.
 
-Now the rebase and Keep seal under the key a write into the item's folder
-takes now (resolveWriteDekId, the phone's _writeDekId): Fin's key, or the
-root's. The automatic rebase also needs the server's copy under that same
-key, and neither drops a conflict for a write the core's rule refuses. Each
-case ends with the edit sent under the new tree's key (Alice reads it when it
-is in Fin, Bob gets nothing) or with a conflict whose "Use the server's
-version" empties the queue, never with a refusal and no conflict.
+Now Keep seals under the key a write into the item's folder takes now
+(resolveWriteDekId, the phone's _writeDekId): Fin's key, or the root's, and
+neither Keep nor the rebase drops a conflict for a write the core's rule
+refuses. Review 8 B1: the automatic rebase follows a re-key only (it seals
+only under the core's successor of the change's own key), never a move: the
+page stores a folder move even when its pull refused it (a forged move, see
+tests/test_r13_web_rebase_over_a_forged_move.py), so a move stays a conflict
+the user resolves. Each case ends with a conflict that offers Keep and Use
+server: Keep sends the edit under the new tree's key (Alice reads it when it
+is in Fin, Bob gets nothing), "Use the server's version" empties the queue
+and leaves the move's copy; never a refusal and no conflict.
 """
 
 from __future__ import annotations
@@ -97,41 +101,60 @@ def _bob_gets_nothing(db, bob, bob_id, x, moved_key):
     assert seen != "web-edit", seen
 
 
+@pytest.mark.parametrize("way", ["keep", "use_server"])
 @pytest.mark.parametrize("target", ["fin", "root"])
-def test_a_queued_edit_goes_out_over_a_folder_move(server, tmp_path, target):  # noqa: F811
+def test_a_queued_edit_over_a_folder_move_is_a_conflict_with_both_ways_out(server, tmp_path, target, way):  # noqa: F811
     """Red on 27dc50a: no conflict, and every Retry, refresh and reload is
-    refused ("sealed with another folder's team key") with x queued for good."""
+    refused ("sealed with another folder's team key") with x queued for good.
+    Red on d43642d: the automatic rebase sent the edit under the move's key
+    with no conflict (review 8 B1: the same path sends it under a forged
+    move's key)."""
     url, db = server
     laptop, alice, bob, bob_id, desk, x, k_ops, moved_key, tab = _moved_under_a_queued_edit(
         url, db, tmp_path, target)
+    moved = dict(_server_object(db, x))
     try:
         refreshed = tab.do("refresh")
         assert refreshed["error"] is None, refreshed
+        # A move is no re-key: a conflict, with both ways out offered.
+        assert refreshed["view"]["conflicts"] == [x] and refreshed["view"]["dirty"] == [x], refreshed
+        assert refreshed["retry_offered"] and refreshed["keep_offered"], refreshed
+        # Retry sends the edit as queued (under Ops's key): the core's rule
+        # refuses it, and the conflict stays with its ways out (INV-7).
         retried = tab.do("retry")
-        _no_refusal_for_good(retried)
-        if retried["view"]["dirty"]:
-            # The other allowed end: a conflict whose way out works.
-            assert retried["view"]["conflicts"] == [x], retried
+        assert retried["view"]["conflicts"] == [x] and retried["keep_offered"], retried
+        assert _server_object(db, x)["payload_hash"] == moved["payload_hash"]  # nothing sent
+        if way == "use_server":
             used = tab.do("use_server")
             assert used["error"] is None and not used["view"]["dirty"], used
-            pytest.fail("the move's copy only sealed x again: the edit should go out")
-        assert not retried["view"]["conflicts"], retried
-        # ... and it stays out after a reload.
+            assert not used["view"]["conflicts"], used
+        else:
+            kept = tab.do("keep_mine", confirm=True)
+            _no_refusal_for_good(kept)
+            assert kept["error"] is None, kept
+            again = tab.do("retry")
+            assert again["error"] is None and not again["view"]["dirty"], again
+            assert not again["view"]["conflicts"], again
+        # ... and the queue stays empty after a reload.
         idb = tab.close()
         tab = WebTab(url, tmp_path / "tab2.log", idb=idb)
         assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
-        again = tab.do("retry")
-        assert again["error"] is None and not again["view"]["dirty"], again
+        reloaded = tab.do("retry")
+        assert reloaded["error"] is None and not reloaded["view"]["dirty"], reloaded
     finally:
         tab.kill()
-    # Sent under the new tree's key, never the old tree's (Bob's).
+    # Never under the old tree's key (Bob's): the move's key either way.
     assert _server_entry_dek(db, x) == moved_key
-    assert _server_object(db, x)["version"] >= 3
     desk.pull()
-    assert laptop.get_field_value(x, "password") == "web-edit"
     _client(alice, url).pull()
-    if target == "fin":
-        assert alice.get_field_value(x, "password") == "web-edit"
+    if way == "use_server":
+        assert _server_object(db, x)["payload_hash"] == moved["payload_hash"]
+        assert laptop.get_field_value(x, "password") == "v1"
+    else:
+        assert _server_object(db, x)["version"] >= 3
+        assert laptop.get_field_value(x, "password") == "web-edit"
+        if target == "fin":
+            assert alice.get_field_value(x, "password") == "web-edit"
     _client(bob, url).pull()
     _bob_gets_nothing(db, bob, bob_id, x, moved_key)
     for vault in (laptop, alice, bob):

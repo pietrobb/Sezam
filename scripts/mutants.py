@@ -78,6 +78,7 @@ REBASE = "tests/test_r13_web_rebase_over_rekey.py"
 REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
 REBASE_MOVE = "tests/test_r13_web_rebase_over_a_move.py"
+REBASE_FORGED_MOVE = "tests/test_r13_web_rebase_over_a_forged_move.py"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2324,7 +2325,8 @@ MUTANTS = (
         "    if (!state.deks[own]) return null;  // the folder's new key is not here yet\n",
         "",
         (REBASE_RULES,),
-        "N4: a change is rebased while the folder's new key is not here yet (the core's wait ignored)",
+        "N4: a change is rebased or kept while the folder's new key is not here yet (the core's wait ignored; "
+        "review 8: on the automatic path own === to also waits, Keep's case keep.waits kills it)",
     ),
     Mutant(
         "WB39", "open", "web/static/js/app.js",
@@ -2670,8 +2672,8 @@ MUTANTS = (
     ),
     Mutant(
         "WB79", "open", "web/static/js/app.js",
-        "    if (sameKey && webSealingKeyNow(sealingDekId(server), context.pass) !== to) return null;\n",
-        "",
+        "    if (sameKey && (own !== to || webSealingKeyNow(sealingDekId(server), context.pass) !== to)) return null;\n",
+        "    if (sameKey && own !== to) return null;\n",
         (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
         "N4 review 7 B1: the automatic rebase builds on a copy under a key that does not lead to the folder's "
         "current key, as if it were a re-key",
@@ -2699,6 +2701,26 @@ MUTANTS = (
         (f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content",),
         "N4 review 7 B1: the write key skips the folder's rule (the team log's current key, the personal "
         "tree's key) and takes the held copy's key as it is",
+    ),
+    # N4 review 8 B1: the automatic rebase follows a re-key only, never a move (honest or forged).
+    Mutant(
+        "WB84", "open", "web/static/js/app.js",
+        "    if (sameKey && (own !== to || webSealingKeyNow(sealingDekId(server), context.pass) !== to)) return null;\n",
+        "    if (sameKey && webSealingKeyNow(sealingDekId(server), context.pass) !== to) return null;\n",
+        (REBASE_FORGED_MOVE, REBASE_MOVE,
+         f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now"),
+        "N4 review 8 B1: the automatic rebase seals under a key that is no successor of the change's own: a "
+        "read member of the folder forges its move into a tree she writes in and the page sends the edit there "
+        "(its readers read it, the folder's writers lose the item: x1)",
+    ),
+    # N4 review 8 note E1: Keep seals nothing under a write key the page does not hold.
+    Mutant(
+        "WB85", "open", "web/static/js/app.js",
+        "    if (!to || !state.deks[to]) return null;\n",
+        "    if (!to) return null;\n",
+        (f"{REBASE_RULES}::test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now",),
+        "N4 review 8 (E1): Keep seals under a folder write key the page does not hold (sealVaultObject throws "
+        "inside Keep; in the harness the stub seals and the conflict is dropped)",
     ),
     # N4 review 7 note D14: the refusal's hash is 64 hex characters, not any hex.
     Mutant(

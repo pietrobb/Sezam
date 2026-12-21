@@ -1384,15 +1384,19 @@ Teraz:
   aktuálny kľúč denníka, v osobnom strome jeho kľúč, inak kľúč kópie, ktorú
   stránka drží, dovedený k nástupcovi, ktorého určí jadro `reseal_targets`;
   po re-key je to nový kľúč priečinka, po presune do iného stromu kľúč
-  toho stromu). Automatický rebase len vtedy, keď kľúč kópie servera vedie
-  k tomu istému kľúču (WB79), a konflikt nahradí len zápis, ktorý prijme
-  pravidlo zápisu jadra (`authority_write_refusal`, WB80).
+  toho stromu). Automatický rebase len vtedy, keď je tento kľúč nástupcom
+  vlastného kľúča zmeny podľa jadra (re-key po odobratí, reseedu alebo
+  odovzdaní; nikdy presun do iného stromu, revízia 8, B1, WB84) a kľúč
+  kópie servera vedie k tomu istému kľúču (WB79), a konflikt nahradí len
+  zápis, ktorý prijme pravidlo zápisu jadra (`authority_write_refusal`, WB80).
   Úprava ostáva vo fronte a Retry ju pošle s kontrolou verzie servera; Retry,
   ktorý konflikt stretol sám, ju po svojom pulle pošle hneď (WB40).
 - Konflikt ostáva presne ako doteraz pri: inom obsahu (skutočná úprava, aj
   keď ju re-key potom zapečatil znova: porovnáva sa so základom úpravy, nie
   s predposlednou kópiou), kópii, ktorú stránka neotvorí (WB33), presune na
-  serveri (iný rodič, WB34), náhrobku na serveri (WB35), chýbajúcej kópii
+  serveri (iný rodič, WB34; aj presun nadradeného priečinka do iného
+  kľúčového stromu, ktorý položku zapečatil znova pod kľúčom toho stromu,
+  revízia 8), náhrobku na serveri (WB35), chýbajúcej kópii
   základu (WB39) a novom kľúči priečinka, ktorý tu ešte nie je (čakanie
   jadra, WB38).
 
@@ -1772,8 +1776,10 @@ Ostáva:
     pravidlo zápisu jadra, to isté, ktoré spúšťa push
     (`assertTeamLogAllowsWrite` → `authority_write_refusal`). Zápis, ktorý
     odmietne, konflikt nenahradí (WB80); inú chybu vyhodí ako push.
-- **Výsledok:** úprava z fronty nad presunom priečinka do Fin alebo do koreňa
-  trezoru (osobný strom) odíde pod kľúčom nového stromu: Alice (Fin) ju
+- **Výsledok** (revízia 8 to zmenila: presun je už len konflikt s Keep
+  a „Use the server's version“, automaticky sa nerebasuje): úprava z fronty
+  nad presunom priečinka do Fin alebo do koreňa trezoru (osobný strom)
+  odíde pod kľúčom nového stromu: Alice (Fin) ju
   prečíta, Bob (len Ops) nedostane nič. „Keep my changes“ nad skutočnou
   úpravou plus presunom zmenu pošle pod kľúčom Fin. Nikdy „žiadny konflikt
   a odmietnutie navždy“.
@@ -1811,6 +1817,85 @@ Ostáva:
   - Retry po vlastnom pulle pošle rebasovaný zápis bez
     `resealUnderFolderSuccessor`/`webSendsRefusedAgain` hlavnej slučky;
     pri inej chybe než konflikt ju vyhodí (zdokumentované od revízie 2).
+
+### Revízia 8 (recenzia 8 balíka web-rebase)
+
+- **B1, automatický rebase na podvrhnutom presune (produktová chyba z
+  revízie 7, 6e05118; na a32f7f5 ostáva konflikt a nič sa nepošle; x1):**
+  admin zdieľa Fin s Alice (zápis) a Carol (čítanie) a Ops s Carol (zápis)
+  a Bobom (čítanie); Fin/Sub (bez vlastného kľúča) drží položku x a stránka
+  admina má vo fronte offline úpravu x. Carol (Fin len číta, v Ops píše
+  a drží kľúč Ops) so serverom podvrhne presun: Sub o verziu vyššie
+  s rodičom Ops a x o verziu vyššie s presne tým istým obsahom, obe pod
+  kľúčom Ops a podpísané Carol. Pull stránky obe kópie odmietne (denník:
+  Carol vo Fin nepíše) a pohľad drží Sub vo Fin, ale stránka ich uloží
+  v `state.syncObjects`. Výber kľúča rebase z revízie 7
+  (`webRebaseWriteKey` → `resolveWriteDekId` → `webTeamFolderAbove`
+  nad `state.syncObjects`) išiel za uloženým Sub do Ops, takže kľúč zápisu
+  bol kľúč Ops = kľúč podvrhnutej kópie, a kontrola autority rebase
+  (`writesNotToSeal(state.syncObjects)`) aj `webWriteRuleTakes` súdia
+  uložené kópie proti nim samým (predchádzajúci stav = súčasný), takže
+  presun z Fin nevidia. Stránka úpravu rebasovala a Retry poslal x v3
+  podpísanú adminom pod kľúčom Ops: Bob (nikdy nebol vo Fin) prečítal nové
+  heslo a Alice (zápis vo Fin) x stratila (`TeamKeyRefused`), aj keď sa
+  server potom správa poctivo, lebo kópiu nesie podpis admina. Stráž „pohľad
+  túto verziu prijal“ nestačí: ďalší pull súdi znova s predchádzajúcim
+  stavom = `state.syncObjects` a odmietnutý presun „vyperie“.
+- **Oprava** (`rebasedOnWebServerCopy`): automatický rebase pečatí len pod
+  nástupcom vlastného kľúča zmeny, ktorého určí jadro
+  (`own === to`, `own` = `webSealingKeyNow` kľúča zmeny), a len keď kópia
+  servera ide pod ten istý kľúč. To je presne re-key (po odobratí člena,
+  reseede, odovzdaní roly), čo N4 rieši; nikdy iný kľúčový strom. Presun
+  priečinka (poctivý aj podvrhnutý) je konflikt, ktorý vyrieši používateľ:
+  „Keep my changes“ (výslovná voľba, pod kľúčom, ktorý by teraz dostal zápis
+  do priečinka) alebo „Use the server's version“ (vyprázdni frontu).
+  Prečo: kľúč zápisu stránky ide za presunom priečinka, ktorý stránka
+  uloží aj vtedy, keď ho jej pull odmietol, a stráž autority v rebase nie
+  je verdikt pullu. Mutant WB84 (bez `own !== to`), WB79 upravený (bez
+  kontroly kľúča kópie servera).
+- **Testy:** `tests/test_r13_web_rebase_over_a_forged_move.py` (reálny server,
+  červený na d43642d: podvrhnutý presun od Carol; konflikt ostáva, Retry nič
+  nepošle, x ostáva kópiou Carol, „Use the server's version“ frontu
+  vyprázdni, Bob úpravu nikdy neprečíta); `tests/test_r13_web_rebase_over_a_move.py`
+  teraz pre poctivý presun do Fin aj do koreňa očakáva konflikt s ponúknutým
+  Keep aj Retry: Keep pošle úpravu pod kľúčom nového stromu (Alice ju vo Fin
+  prečíta, Bob nič), „Use the server's version“ frontu vyprázdni a nechá
+  kópiu presunu; aj po reloade. V teste pravidiel prípad `no_successor`
+  ostáva konfliktom (nič sa nezapečatí).
+- **Poznámka E1:** stráž `!state.deks[to]` je na automatickej ceste po
+  oprave nedosiahnuteľná (`to === own` a `own` musí byť v `state.deks`),
+  pre Keep je poslednou obranou pred pečatením: `resolveWriteDekId` v
+  tímovom priečinku bez jeho aktuálneho kľúča vyhodí chybu (konflikt
+  ostáva) a inde menuje kľúče, ktoré stránka drží, takže na stránke ju
+  dnes nedosiahne žiadna známa cesta. Prípad `keep.write_key_not_held`
+  (pravidlo zápisu nahradené tak, že menuje kľúč, ktorý tu nie je: Keep
+  nič nezapečatí, konflikt ostáva) a mutant WB85 ju pripínajú.
+- **Čakanie jadra (WB38):** keďže automatický rebase pečatí len pod `own`,
+  čakanie na nástupcu vlastného kľúča zmeny (`own` tu nie je) je tam aj
+  čakaním na `to`; pre Keep ostáva potrebné: prípad `keep.waits` (kľúč
+  zmeny OLD vedie k LATER, ktorý tu ešte nie je, kópia, ktorú stránka drží,
+  je pod NEW: Keep nič nezapečatí pod NEW, konflikt ostáva).
+- **Oprava popisu:** kontrola autority v rebase nesúdi „kópiu, ktorú
+  aplikoval tento pull“: `writesNotToSeal(state.syncObjects)` súdi uložené
+  kópie proti nim samým, takže presun, ktorý pull odmietol, nevidí. Preto
+  automatický rebase smie pečatiť len pod nástupcom vlastného kľúča zmeny.
+- **Ostáva (existovalo už na a32f7f5, x1, samostatná úloha):**
+  - P7: keď stránka stiahne odmietnutý podvrhnutý presun (Carol so
+    serverom, ako vyššie), aj bežná online úprava x sa zapečatí pod kľúčom
+    Ops: Bob ju prečíta, Alice x stratí. Príčina: web drží odmietnuté
+    (`byTeamLog`) kópie v `state.syncObjects`, `resolveWriteDekId` /
+    `webTeamFolderAbove` chodia po nich, nie po pohľade, ktorý pull prijal,
+    a `writesNotToSeal` / `assertTeamLogAllowsWrite` súdia s predchádzajúcim
+    stavom = súčasným, takže ďalší pull presun „vyperie“. Oprava patrí do
+    pullu a cesty zápisu (kľúč zápisu z prijatého pohľadu, odmietnuté kópie
+    oddelene ako na desktope) s vlastným testom.
+  - „Keep my changes“ (výslovná voľba) po takom podvrhnutom presune zdedí
+    ten istý kľúč (Ops): nie horšie než bežná úprava (P7), ale treba to
+    vedieť; po oprave P7 sa opraví aj Keep.
+  - P5: server presunie len Sub do Ops a x nechá vo verzii 1; úprava vo
+    fronte je potom pri každom Retry odmietnutá („sealed with another
+    folder's team key“) bez konfliktu, aj na a32f7f5. Cesta von závisí od
+    cesty zápisu odmietnutého denníkom; patrí do tej istej úlohy.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

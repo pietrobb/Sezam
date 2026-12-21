@@ -9034,8 +9034,9 @@ function webWriteRuleTakes(next) {
  * of it, as the desktop's _rebase_local), built on its (version, hash), under
  * the key a write into its folder takes now (webRebaseWriteKey: the folder's
  * current key after a re-key, the new tree's key after a move). With
- * `sameKey` (the automatic rebase) only where the server's copy goes out
- * under that same key: a copy under another tree's key is no re-key. Null
+ * `sameKey` (the automatic rebase) only where that key is the core's
+ * successor of the change's own key and the server's copy goes out under it:
+ * a copy under another tree's key is no re-key (N4 review 8 B1). Null
  * when this page cannot open the change, does not hold that key yet, or the
  * core's write rule refuses the result. The server's version check still
  * decides when it is sent.
@@ -9060,7 +9061,13 @@ async function rebasedOnWebServerCopy(local, server, context, _sodium, seen = nu
     // key, which the core's rule then refused on every Retry).
     const to = webRebaseWriteKey(local, payloadData, context.pass);
     if (!to || !state.deks[to]) return null;
-    if (sameKey && webSealingKeyNow(sealingDekId(server), context.pass) !== to) return null;
+    // N4 review 8 B1: the automatic rebase only follows a re-key, never a
+    // move: it seals only under the core's successor of the change's own key
+    // (`own`). The write key follows a folder move the page stores even when
+    // its pull refused it (a read member of the folder with the server forged
+    // Sub's move into a tree she writes in), so a copy under another tree's
+    // key is a conflict the user resolves (Keep or "Use the server's version").
+    if (sameKey && (own !== to || webSealingKeyNow(sealingDekId(server), context.pass) !== to)) return null;
     // Above every version this page sent, holds or has seen of it (N4 review
     // 1 B1): it never signs a second copy of a version it knows.
     const held = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
@@ -9116,9 +9123,13 @@ async function rebaseWebConflictsOverUnchangedContent(_sodium) {
         // rule accepts (writesNotToSeal: the verified signer, the team log).
         // A read-only member, or the member just removed (under the replaced
         // key), with the server, could otherwise serve the base's plaintext
-        // above a real edit, and the page would sign over it. The copy judged
-        // is the one this pull applied (its verified signer); another one
-        // cannot be judged and is not built on.
+        // above a real edit, and the page would sign over it. The copy must
+        // be the one the page stores of the id (with the signer its pull
+        // verified); writesNotToSeal judges it against the stored copies
+        // themselves, not against the state before the pull, so it does not
+        // see a move the pull refused: the automatic rebase therefore only
+        // ever seals under the successor of the change's own key (review 8
+        // B1, rebasedOnWebServerCopy).
         if (!webIsAppliedCopy(state.syncObjects?.[id], server)) continue;
         notToSeal ??= writesNotToSeal(state.syncObjects, state.userId);
         if (notToSeal.has(id)) continue;

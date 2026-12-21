@@ -23,7 +23,10 @@ each guard of the rebase has its case:
 * review 7 B1: both seal under the key a write into the folder takes now
   (a move into another key tree: that tree's key), the automatic rebase only
   over a copy under that key, and neither drops a conflict for a write the
-  core's write rule refuses.
+  core's write rule refuses;
+* review 8 B1: the automatic rebase seals only under the core's successor
+  of the change's own key (a re-key), never another tree's (a move, honest
+  or forged): a move is a conflict for Keep or "Use the server's version".
 """
 
 from __future__ import annotations
@@ -149,8 +152,11 @@ const page = code => vm.runInContext(code, context);
   out.no_base = await rebase(item(3, NEW, 'v1'), { withBase: false });
   // Review 7 B1: the server's copy under a key that is no successor of the
   // change's own (a folder moved into another key tree sealed the item again
-  // under that tree's key, OTHER): never rebased under the change's old key;
-  // under the key a write into the folder takes now, the copy's own.
+  // under that tree's key, OTHER): never rebased under the change's old key.
+  // Review 8 B1: nor under the key a write into the folder takes now (the
+  // copy's own, OTHER): the page stores a move even when its pull refused it
+  // (a forged one), so the automatic rebase follows a re-key only; a move is
+  // a conflict the user resolves (Keep, "Use the server's version").
   out.no_successor = await rebase(item(3, OTHER, 'v1'), { deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } });
   // ... and only for a write the core's write rule takes (the push's check):
   // one it refuses is never queued in the conflict's place.
@@ -402,6 +408,29 @@ const page = code => vm.runInContext(code, context);
       { held: item(3, OTHER, 'desk-edit'), deks: { [NEW]: keys[NEW], [OTHER]: keys[OTHER] } }),
   };
   {
+    // Review 8 note E1: Keep where the successor of the change's own key is
+    // here (the archive OLD -> NEW) but the key the write rule names for the
+    // folder (resolveWriteDekId, stubbed: LATER) is not. In the page that
+    // rule throws for a team folder whose current key is not here and names
+    // held keys elsewhere; the guard is Keep's last line before sealing:
+    // nothing is sealed under a key the page does not hold, the conflict stays.
+    const resolve = context.resolveWriteDekId;
+    context.resolveWriteDekId = () => LATER;
+    out.keep.write_key_not_held = await keep(edited);
+    context.resolveWriteDekId = resolve;
+  }
+  {
+    // Review 8: the automatic rebase seals only under `own` (so its key wait
+    // is also `to`'s); the core's wait on the change's own key is Keep's.
+    // The change's key OLD leads to LATER (not here yet) while the copy the
+    // page holds is under NEW: Keep waits (nothing sealed under NEW, which
+    // LATER's re-key replaced), the conflict stays.
+    const before = successors;
+    successors = { [OLD]: LATER };
+    out.keep.waits = await keep(edited, [E], { held: item(3, NEW, 'desk-edit') });
+    successors = before;
+  }
+  {
     // ... and Keep drops no conflict for a write the core's rule refuses.
     const allows = context.assertTeamLogAllowsWrite;
     context.assertTeamLogAllowsWrite = () => {
@@ -468,6 +497,7 @@ def test_the_page_rebases_only_over_the_same_content():
              "rolled_back", "named_above", "equivocated", "nothing_seen", "policy_changed", "policy_opened", "notes", "waits_old_key",
              "team_waits_old_key", "equivocated_x_first", "foreign_signer", "foreign_signer_old_key", "not_applied",
              "nothing_applied", "log_refused", "tombstone_base", "team_other_key", "untrusted_team_folder",
+             "no_successor",
              "unopened_held_key", "moved_key_found", "log_refused_personal")
     # Review 4 B1: the replaced key's copy with the base's content, signed by
     # this account, is rebased (so foreign_signer_old_key stays for its signer).
@@ -488,11 +518,16 @@ def test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now():
     left (INV-7), and with no team log it went to the old tree's members.
     Now the key is the one a write into the folder takes now (resolveWriteDekId),
     the automatic rebase needs the server's copy under that key, and a write
-    the core's rule refuses keeps its conflict."""
+    the core's rule refuses keeps its conflict.
+    Review 8 B1: the automatic rebase seals only under the core's successor
+    of the change's own key: a copy under another tree's key (a move, honest
+    or forged by a read member with the server) stays a conflict, nothing
+    sealed; Keep (the user's choice) seals under the folder's write key."""
     out = _outcome()
     moved = out["no_successor"]
-    assert moved["count"] == 1 and not moved["conflict"], moved
-    assert [x["key"] for x in moved["sealed"]] == ["01JD00000000000000000000OT"], moved
+    assert moved["count"] == 0 and moved["conflict"] and moved["sealed"] == [], moved
+    assert moved["queued"] == {"version": 3, "base_version": 2,
+                               "base_payload_hash": "h2-01JD00000000000000000000OL-v1"}, moved
     # The team log's folder: its current key, also from the replaced key's copy.
     team = out["team_old_key_copy"]
     assert team["count"] == 1 and [x["key"] for x in team["sealed"]] == ["01JD00000000000000000000NW"], team
@@ -507,6 +542,11 @@ def test_the_rebase_takes_the_key_a_write_into_the_folder_takes_now():
                                  "queued": [4, 3, "h3-01JD00000000000000000000OT-desk-edit"]}, keep["moved_key"]
     assert keep["write_refused"]["conflict"] and keep["write_refused"]["queued"] == [
         3, 2, "h2-01JD00000000000000000000OL-v1"], keep["write_refused"]
+    # Review 8 note E1: the folder's write key not held here: nothing sealed.
+    not_held = keep["write_key_not_held"]
+    assert not_held == {"conflict": True, "sealed": [], "queued": [3, 2, "h2-01JD00000000000000000000OL-v1"]}, not_held
+    # ... and Keep waits for the successor of the change's own key (the core's wait).
+    assert keep["waits"] == not_held, keep["waits"]
 
 
 def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
