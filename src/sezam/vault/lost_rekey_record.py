@@ -40,12 +40,21 @@ this account made and the log lets it decide:
   every remaining member of the folder, and any of them can sign an archive
   under it carrying a tag for anyone (review 2 B1: a reader, with a lying
   server, made the admin remove a member of their choice, or put back a
-  handover's re-key). It counts only from this account's own archive of this
-  very re-key: none whose copy here another account signed
-  (sync_common.FOREIGN_ARCHIVES_META, recorded when pulled, kept once seen,
-  whoever signs a later version), and only one that opens to the log's
-  current key (a copy this account sent again as its own, as a reseed does,
-  proves nothing of a tag it did not make);
+  handover's re-key); and the signer of an archive proves nothing either
+  (review 3 B1: a reseed re-sent Bob's archive under the admin's signature,
+  a new admin device never saw Bob's, and it removed the member Bob chose).
+  So the tag only links the new key to a member, and counts only for the
+  member this account's own signed record of that re-key names. The re-key
+  signs one 'rekey' audit record right after its keys, {"revoked_user": X}
+  under the account's audit key, signed over its id, time and detail; it
+  goes everywhere with that signature (a reseed re-sends only records that
+  verify) and nobody else can make one. Its record is the first verified
+  'rekey' record of this account at or after the new key's ULID time,
+  within REKEY_RECORD_WINDOW_MS. The log has no time, so "after
+  X's last admission" follows from the order instead: an admission before
+  the removal is older than the record, and one after it would follow the
+  lost member.remove in the log, so it was lost too (one that gave X the
+  folder again sealed the new key to X: the envelope check below);
 - no envelope of the new key this vault holds is for the member it removed
   (a member granted the new key again, as a readmission does, was not left
   removed): otherwise nothing is put back;
@@ -60,23 +69,40 @@ this account made and the log lets it decide:
   the log's current key (which this device opens, checked first) re-keys
   the folder for all of them.
 
-The member.remove is the account's own decision, proven by the tag; it is
+The member.remove is the account's own decision, proven by its own signed
+record of the re-key; it is
 put back without asking even if the admin, seeing the member listed after
 the loss, meant to keep them (they can add them again). The push names it.
+
+Not covered (review 4 B2): only the desktop's re-key signs the 'rekey'
+record. The web page's revocation (buildWebRekeyBatch) and the phone's sign
+none, so a removal they made whose records the server lost with its log is
+not put back here (no own record names the member, nothing goes back; the
+earlier form of this module put a web-made one back from its archive's
+tag alone, which review 2 and 3 B1 showed any holder of the new key can
+forge). The member is then listed again and the server lets them pull; the
+ways out are the page's own Revoke retry while its journal survives, or the
+admin revoking them again. A backward wall-clock jump between the key's ULID
+time and the record's timestamp also fails closed: nothing goes back.
 """
 
 from __future__ import annotations
 
 import hmac
 
+import json
+from typing import Optional
+
 from nacl.exceptions import CryptoError
+from ulid import ULID
 
 from .. import teamlog
+from ..crypto.aead import BlobKind, decrypt, parse_envelope
+from ..models import bytes_to_ulid, ulid_to_bytes
 from . import pending_states
 from .dek import archive_removed
-from .key_resend import _archives_opening
 from .reseal_plan import confirmed_team
-from .sync_common import FOREIGN_ARCHIVES_META, logger
+from .sync_common import logger
 
 
 def _own_successors(client, team) -> dict[str, bytearray]:
@@ -99,6 +125,51 @@ def _own_successors(client, team) -> dict[str, bytearray]:
         except (KeyError, CryptoError, ValueError):
             continue
     return found
+
+
+# A re-key makes its keys, then signs its one 'rekey' record (crud._rekey_rows).
+REKEY_RECORD_WINDOW_MS = 15 * 60 * 1000
+
+
+def _own_rekey_removal(client, new_id: str) -> Optional[str]:
+    """The member this account's own signed record of the re-key that made
+    ``new_id`` names as removed, or None (a handover's re-key names a former
+    admin; no record here; none verifies).
+
+    Review 3 B1: a removal tag is no proof (any holder of the new key makes
+    one, and a reseed re-sends the archive under this account's signature).
+    The re-key signs one 'rekey' audit record right after it made its keys
+    (detail {"revoked_user": X}, under the account's audit key), signed over
+    its id, time and detail; a reseed re-sends only records that verify
+    (reseed.py, _verify_audit_payload). The record of this re-key is the first such
+    record of this account at or after the key was made (the key's ULID time,
+    the same device's clock in the same call), within the window."""
+    db, dek_mgr, me = client._db, client._dek_mgr, client._user_id
+    try:
+        start = ULID.from_str(new_id).milliseconds
+    except ValueError:
+        return None
+    end = start + REKEY_RECORD_WINDOW_MS
+    named = []
+    for row in db.fetchall(
+        "SELECT id, parent_ids, actor_id, action, encrypted_details, timestamp, signature FROM audit_log "
+        "WHERE actor_id = ? AND action = 'rekey' AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp, id",
+        (me, start, end),
+    ):
+        try:
+            # Its own signature (the actor, action and time are signed).
+            record = client._verify_audit_payload(row["id"], client._serialize_audit_row(row))
+            blob = record["encrypted_details"]
+            detail = json.loads(decrypt(
+                blob, dek_mgr.unlock_dek(bytes_to_ulid(parse_envelope(blob).dek_id)), ulid_to_bytes(row["id"]), 1,
+                expected_blob_kind=BlobKind.AUDIT_DETAILS,
+            ))
+        except (KeyError, CryptoError, ValueError):
+            continue
+        removed = detail.get("revoked_user") if isinstance(detail, dict) else None
+        named.append(removed if isinstance(removed, str) else None)
+    # The first verified record is this re-key's: it decides.
+    return named[0] if named else None
 
 
 def _team_with_queue(client, team):
@@ -134,17 +205,17 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
         return []
     new_id = found[0]
     new_raw = dek_mgr.unlock_dek(new_id)
-    # Review 2 B1: the lost batch sealed the new key to every remaining member
-    # of the folder, so any of them can make a removal tag (keyed by it) and
-    # sign an archive carrying it. Only this account's own archive of this very
-    # re-key counts: none another account signed here, and only one that opens
-    # to the log's current key (a copy this account sent again, as a reseed
-    # does, is no proof of the tag).
-    foreign = set(db.get_meta_json(FOREIGN_ARCHIVES_META) or [])
-    archives = [a for a in _archives_opening(db, new_id, bytes(new_raw), bytes(current_raw)) if a not in foreign]
+    # Review 2 and 3 B1: any member holding the new key can make a removal
+    # tag and sign an archive carrying it, and a reseed re-sends that archive
+    # under this account's signature. The tag counts only for the member this
+    # account's own signed record of the re-key names, which nobody else can
+    # make or re-sign.
+    recorded = _own_rekey_removal(client, new_id)
+    archives = [r["id"] for r in db.fetchall("SELECT id FROM dek_archive WHERE replaced_by = ?", (new_id,))]
     tagged = {
         user_id for user_id in team.members
-        if user_id != me and any(archive_removed(archive_id, new_id, bytes(new_raw), user_id) for archive_id in archives)
+        if user_id != me and user_id == recorded
+        and any(archive_removed(archive_id, new_id, bytes(new_raw), user_id) for archive_id in archives)
     }
     removed = sorted(user_id for user_id in tagged if team.members[user_id].active)
     stale = set(team.stale.get(folder, ()))

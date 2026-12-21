@@ -195,6 +195,20 @@ def test_only_this_accounts_own_re_key_of_the_current_key_goes_back(loopback_ser
             ]
         finally:
             lost_rekey_record.archive_removed = tag
+        # Review 3 B1: the tag counts only for the member this account's own
+        # signed record of the re-key names. A record naming nobody (a
+        # handover's names a former admin) or naming this account itself
+        # (with a tag for it too): nothing.
+        recorded = lost_rekey_record._own_rekey_removal
+        assert recorded(client, new_id) == m7
+        lost_rekey_record.archive_removed = lambda a, n, raw, u: u == me or tag(a, n, raw, u)
+        try:
+            for name in (None, me):
+                lost_rekey_record._own_rekey_removal = lambda *_a, name=name: name
+                assert lost_rekey_record._lost_rekey(client, team, folder, me, successors) == [], name
+        finally:
+            lost_rekey_record.archive_removed = tag
+            lost_rekey_record._own_rekey_removal = recorded
         # Two own keys that both replaced the current key: which one was the
         # lost re-key is unknown, nothing is logged (the first one here opens
         # nothing, as an arbitrary pick would show).
@@ -439,21 +453,18 @@ def test_a_member_holding_the_new_key_cannot_make_the_admin_remove_anyone(
         vault.lock()
 
 
-def test_a_removal_tag_counts_only_from_this_accounts_own_archive_of_the_re_key(
+def test_a_removal_tag_counts_only_for_the_member_this_accounts_own_record_names(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
-    """The two checks behind it: Bob's archive is recorded as another
-    account's when pulled; and the same tag in a copy this account sent again
-    as its own (a reseed re-sends every archive it holds) does not open to the
-    folder's current key, so it is no proof either."""
+    """The phone holds both archives of K2: the real one (Carol's tag) and
+    Bob's (Dave's tag, garbage payload). Whoever signed an archive here, its
+    tag only links K2 to a member: the admin's own signed record of the re-key
+    names Carol, so only Carol's removal and K2 go back."""
     from sezam.vault import lost_rekey_record
-    from sezam.vault.sync_common import FOREIGN_ARCHIVES_META
 
     case = _a_forged_removal_tag(server, tmp_path, monkeypatch)
     phone, client, folder, key = case["phone"], case["phone_client"], case["folder"], case["key"]
-    foreign = phone.db.get_meta_json(FOREIGN_ARCHIVES_META) or []
-    assert case["forged_id"] in foreign, "recorded as Bob's"
-    assert case["real_id"] not in foreign
+    assert lost_rekey_record._own_rekey_removal(client, key) == case["carol_id"]
     team = confirmed_team(phone.db)
     successors = lost_rekey_record._own_successors(client, team)
     expected = [
@@ -462,24 +473,22 @@ def test_a_removal_tag_counts_only_from_this_accounts_own_archive_of_the_re_key(
     ]
     try:
         assert lost_rekey_record._lost_rekey(client, team, folder, client._user_id, successors) == expected
-        phone.db.set_meta_json(FOREIGN_ARCHIVES_META, [])  # as if this account had signed it
-        assert lost_rekey_record._lost_rekey(client, team, folder, client._user_id, successors) == expected
     finally:
-        phone.db.set_meta_json(FOREIGN_ARCHIVES_META, foreign)
         for raw in successors.values():
             raw[:] = bytes(len(raw))
     for vault in case["vaults"]:
         vault.lock()
 
 
-def test_an_archive_another_account_signed_gives_no_tag_even_when_it_opens(
+def test_a_forged_archive_that_opens_removes_nobody(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
     """Bob's archive wraps K1 under K2 as the real one does (Bob opens K1 from
     the real archive), and the lying server serves it in the real one's place:
     it is the only archive of K2 the phone holds and it opens to the log's
-    current key. Bob signed it, so it proves nothing this account did: nobody
-    is removed and the lost re-key does not go back on Bob's word."""
+    current key. Its tag names Dave and the admin's own record of the re-key
+    names Carol, so it proves nothing this account did: nobody is removed and
+    the lost re-key does not go back on Bob's word."""
     case = _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=True)
     db = case["db"]
     case["phone_client"].push()
@@ -488,5 +497,154 @@ def test_an_archive_another_account_signed_gives_no_tag_even_when_it_opens(
     assert state.members[case["dave_id"]].active, "Bob's forged tag removed Dave"
     assert not [r for r in db._storage["team_log"] if json.loads(r["body"])["type"] == "member.remove"]
     assert teamlog.current_key(state, case["folder"]) != case["key"]
+    for vault in case["vaults"]:
+        vault.lock()
+
+
+def test_a_reseed_and_a_new_admin_device_never_remove_the_member_a_forged_tag_names(
+    server, tmp_path, monkeypatch  # noqa: F811
+):
+    """Review 3 B1 (attack). Bob's archive opens (K1 under K2, Dave's tag) and
+    the lying server serves it in the real one's place: the phone records it
+    as Bob's and puts nothing back. The server then loses its database and
+    the admin reseeds from the phone (the way out the rollback error names):
+    the reseed re-sends Bob's archive under the admin's own signature. A new
+    admin device (the tablet) pulls only that copy, so nothing there says
+    Bob made it. The tag counts only for the member the admin's own signed
+    record of the re-key names (Carol), which Bob cannot make: Dave stays
+    active. The laptop, which made the re-key, follows the documented way out
+    (a full resync) and its push puts Carol's removal and the re-key back."""
+    from sezam import cli
+    from sezam.vault.reseed import reseed_server
+    from tests.test_ai_r3_reseed import _wipe
+    from tests.test_integration_client_server import PASSWORD, _vault
+
+    case = _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=True)
+    url, db = server
+    phone, folder, key = case["phone"], case["folder"], case["key"]
+    admin_id = phone.db.get_meta("user_id")
+
+    def log():
+        return teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in sorted(db._storage["team_log"],
+                                                                                  key=lambda r: r["seq"])])
+
+    case["phone_client"].push()
+    assert log().members[case["dave_id"]].active and log().members[case["carol_id"]].active
+    _wipe(db)
+    reseed_server(phone, url, PASSWORD)
+    [archive] = [o for o in db._storage["vault_objects"]
+                 if o["object_type"] == "dek_archive" and o.get("parent_ref") == key]
+    assert archive["id"] == case["forged_id"] and archive["signature_user_id"] == admin_id, "re-signed by the reseed"
+
+    tablet = _vault(tmp_path / "tablet", "admin")
+    cli._server_connect_flow(url, tablet, PASSWORD)
+    tablet_client = _client(tablet, url)
+    tablet_client.pull()
+    tablet_client.push()
+    state = log()
+    assert state.members[case["dave_id"]].active, "Bob's forged tag removed Dave"
+    assert not [r for r in db._storage["team_log"] if json.loads(r["body"])["type"] == "member.remove"]
+
+    laptop = case["vaults"][0]
+    laptop_client = _client(laptop, url)
+    laptop_client.full_resync(confirmed=True)
+    laptop_client.push()
+    for client in (tablet_client, _client(phone, url), laptop_client):
+        client.pull()
+        client.push()
+    state = log()
+    assert state.members[case["dave_id"]].active, "Bob's forged tag removed Dave"
+    assert not state.members[case["carol_id"]].active, "the admin's own removal goes back"
+    assert teamlog.current_key(state, folder) == key and not state.stale.get(folder)
+    removals = [json.loads(r["body"])["data"]["user_id"] for r in db._storage["team_log"]
+                if json.loads(r["body"])["type"] == "member.remove"]
+    assert removals == [case["carol_id"]]
+    for vault in (*case["vaults"], tablet):
+        vault.lock()
+
+
+def test_the_removal_counts_only_from_the_first_own_signed_record_after_the_key_was_made(
+    server, tmp_path, monkeypatch  # noqa: F811
+):
+    """Review 3 B1: which record is the re-key's. Bob's tag for Dave sits in an
+    archive the phone holds (as after a reseed, signed by the admin). The
+    admin's own records naming Dave that are not this re-key's never count:
+    one made before the key (an earlier removal of Dave, readmitted since),
+    one made after the re-key's own record, one past the window, and a row
+    naming Dave whose signature does not verify. Nor does Bob's own signed
+    'rekey' record naming Dave."""
+    from types import SimpleNamespace
+
+    from ulid import ULID
+
+    from sezam.vault import audit as audit_module, lost_rekey_record
+    from sezam.vault.audit import AuditLog
+
+    case = _a_forged_removal_tag(server, tmp_path, monkeypatch)
+    phone, client, folder, key = case["phone"], case["phone_client"], case["folder"], case["key"]
+    me, dave_id, carol_id = client._user_id, case["dave_id"], case["carol_id"]
+    made = ULID.from_str(key).milliseconds
+    [own] = phone.db.fetchall("SELECT id, timestamp FROM audit_log WHERE action = 'rekey'")
+    assert own["timestamp"] >= made
+
+    def record(at_ms: int, user_id: str, vault=phone) -> str:
+        monkeypatch.setattr(audit_module, "time", SimpleNamespace(time=lambda: at_ms / 1000))
+        # Bob seals his record's detail with K2, which the phone opens too.
+        audit_dek_id, audit_dek = phone.dek_mgr.get_audit_dek() if vault is phone else (key, vault.dek_mgr.unlock_dek(key))
+        try:
+            record_id = AuditLog(vault.db).append(
+                actor_id=vault.db.get_meta("user_id"), action="rekey", signing_key=vault._keypair.to_nacl_signing_key(),
+                detail_plaintext=json.dumps({"revoked_user": user_id, "folders_rekeyed": 1}).encode(),
+                audit_dek=audit_dek, audit_dek_id=audit_dek_id,
+            )
+        finally:
+            monkeypatch.undo()
+        if vault is not phone:
+            row = vault.db.fetchone("SELECT * FROM audit_log WHERE id = ?", (record_id,))
+            phone.db.execute(
+                "INSERT INTO audit_log (id, parent_ids, actor_id, action, encrypted_details, timestamp, signature) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)", tuple(row[c] for c in (
+                    "id", "parent_ids", "actor_id", "action", "encrypted_details", "timestamp", "signature")))
+        return record_id
+
+    team = confirmed_team(phone.db)
+    successors = lost_rekey_record._own_successors(client, team)
+    expected = [
+        ["member.remove", {"user_id": carol_id}],
+        ["folder.key", {"folder": folder, "dek_id": key, "prev_dek_id": teamlog.current_key(team, folder)}],
+    ]
+    try:
+        record(made - 1, dave_id)  # before the key: an earlier removal of Dave
+        record(own["timestamp"] + 60_000, dave_id)  # after the re-key's own record
+        forged = record(made, dave_id)  # first in time, but its signature is not the admin's
+        phone.db.execute("UPDATE audit_log SET signature = ? WHERE id = ?", (bytes(64), forged))
+        record(made, dave_id, case["bob"])  # Bob's own signed 'rekey' record: not this account's
+        assert lost_rekey_record._own_rekey_removal(client, key) == carol_id
+        assert lost_rekey_record._lost_rekey(client, team, folder, me, successors) == expected
+        # Review 4: an own record that names nobody removed (a handover's,
+        # {"former_admin": ...}) and comes first decides: nobody.
+        monkeypatch.setattr(audit_module, "time", SimpleNamespace(time=lambda: made / 1000))
+        audit_dek_id, audit_dek = phone.dek_mgr.get_audit_dek()
+        handover = AuditLog(phone.db).append(
+            actor_id=me, action="rekey", signing_key=phone._keypair.to_nacl_signing_key(),
+            detail_plaintext=json.dumps({"former_admin": dave_id, "folders_rekeyed": 1}).encode(),
+            audit_dek=audit_dek, audit_dek_id=audit_dek_id,
+        )
+        monkeypatch.undo()
+        assert lost_rekey_record._own_rekey_removal(client, key) is None
+        assert lost_rekey_record._lost_rekey(client, team, folder, me, successors) == []
+        phone.db.execute("DELETE FROM audit_dag_edges WHERE child_id = ? OR parent_id = ?", (handover, handover))
+        phone.db.execute("DELETE FROM audit_log WHERE id = ?", (handover,))
+        # Without the re-key's own record (and the later one: neither
+        # verifies any more), a record past the window is no record of it:
+        # nothing goes back.
+        phone.db.execute("UPDATE audit_log SET signature = ? WHERE action = 'rekey' AND timestamp >= ?",
+                         (bytes(64), made))
+        record(made + lost_rekey_record.REKEY_RECORD_WINDOW_MS + 1, dave_id)
+        assert lost_rekey_record._own_rekey_removal(client, key) is None
+        assert lost_rekey_record._lost_rekey(client, team, folder, me, successors) == []
+    finally:
+        for raw in successors.values():
+            raw[:] = bytes(len(raw))
     for vault in case["vaults"]:
         vault.lock()

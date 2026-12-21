@@ -18,10 +18,6 @@ logger = logging.getLogger("sezam.vault.sync_client")
 _CHECKPOINT_META_KEY = "sync_checkpoint"
 # Archived DEK ids `sezam server reseed` still has to push.
 RESEED_ARCHIVES_META = "reseed_archive_ids"
-# Archive ids whose copy here another account signed (d15-sa review 2 B1): a
-# removal tag only this account's own archive carries counts
-# (lost_rekey_record). Kept once seen, whoever signs a later version.
-FOREIGN_ARCHIVES_META = "foreign_archive_ids"
 # Salt whose KDF params the server already holds (lockout review N2).
 KDF_REPORTED_META_KEY = "kdf_params_reported_salt"
 # {user_id: fingerprint} this admin confirmed out of band before sharing.
