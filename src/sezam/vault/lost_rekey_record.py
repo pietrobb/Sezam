@@ -28,14 +28,24 @@ this account made and the log lets it decide:
 - the server holds the new key (its word only decides whether to try; the
   records are the admin's own decision and the log's rules judge them);
 - only a removal's re-key the log still owes: the archive's removal tag
-  (dek.archive_removed, keyed by the new key, which only this account holds)
-  names a member the log still lets in, who is removed with it (the re-key
-  was this account's removal of them, lost with the log; the server's
-  account status, restored with the log, is no proof either way), or one it
-  removed who leaves the folder waiting for the re-key. A re-key that removed
-  nobody (a handover's) stays as before: another device of the account may
-  re-key the same folder meanwhile (pinned SecondAdminMachine@46, @60), and
-  the new admin's handover re-key comes again;
+  (dek.archive_removed, keyed by the new key) names a member the log still
+  lets in, who is removed with it (the re-key was this account's removal of
+  them, lost with the log; the server's account status, restored with the
+  log, is no proof either way), or one it removed who leaves the folder
+  waiting for the re-key. A re-key that removed nobody (a handover's) stays
+  as before: another device of the account may re-key the same folder
+  meanwhile (pinned SecondAdminMachine@46, @60), and the new admin's handover
+  re-key comes again;
+- the tag is no secret of this account: the lost batch sealed the new key to
+  every remaining member of the folder, and any of them can sign an archive
+  under it carrying a tag for anyone (review 2 B1: a reader, with a lying
+  server, made the admin remove a member of their choice, or put back a
+  handover's re-key). It counts only from this account's own archive of this
+  very re-key: none whose copy here another account signed
+  (sync_common.FOREIGN_ARCHIVES_META, recorded when pulled, kept once seen,
+  whoever signs a later version), and only one that opens to the log's
+  current key (a copy this account sent again as its own, as a reseed does,
+  proves nothing of a tag it did not make);
 - no envelope of the new key this vault holds is for the member it removed
   (a member granted the new key again, as a readmission does, was not left
   removed): otherwise nothing is put back;
@@ -64,8 +74,9 @@ from nacl.exceptions import CryptoError
 from .. import teamlog
 from . import pending_states
 from .dek import archive_removed
+from .key_resend import _archives_opening
 from .reseal_plan import confirmed_team
-from .sync_common import logger
+from .sync_common import FOREIGN_ARCHIVES_META, logger
 
 
 def _own_successors(client, team) -> dict[str, bytearray]:
@@ -123,7 +134,14 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
         return []
     new_id = found[0]
     new_raw = dek_mgr.unlock_dek(new_id)
-    archives = [r["id"] for r in db.fetchall("SELECT id FROM dek_archive WHERE replaced_by = ?", (new_id,))]
+    # Review 2 B1: the lost batch sealed the new key to every remaining member
+    # of the folder, so any of them can make a removal tag (keyed by it) and
+    # sign an archive carrying it. Only this account's own archive of this very
+    # re-key counts: none another account signed here, and only one that opens
+    # to the log's current key (a copy this account sent again, as a reseed
+    # does, is no proof of the tag).
+    foreign = set(db.get_meta_json(FOREIGN_ARCHIVES_META) or [])
+    archives = [a for a in _archives_opening(db, new_id, bytes(new_raw), bytes(current_raw)) if a not in foreign]
     tagged = {
         user_id for user_id in team.members
         if user_id != me and any(archive_removed(archive_id, new_id, bytes(new_raw), user_id) for archive_id in archives)

@@ -23,6 +23,7 @@ from .key_rotation import (
 
 from .sync_common import (
     DETACHED_DEKS_META,
+    FOREIGN_ARCHIVES_META,
     STALE_OWN_WRAPS_META,
     logger,
 )
@@ -754,6 +755,13 @@ class ApplyMixin:
         replaced_by = obj.get("parent_ref", "")
         archived_at = obj.get("timestamp") or int(time.time() * 1000)
         self._pulled_archive_successors.add(replaced_by)
+        if self._signer_id(obj) != self._user_id:
+            # R13 d15-sa review 2 B1: a member holding the new key (a lying
+            # server stores it) can sign an archive carrying anyone's removal
+            # tag; the lost re-key put-back counts only this account's own.
+            foreign = self._db.get_meta_json(FOREIGN_ARCHIVES_META) or []
+            if obj_id not in foreign:
+                self._db.set_meta_json(FOREIGN_ARCHIVES_META, foreign + [obj_id])
 
         if existing:
             self._db.execute(

@@ -337,3 +337,156 @@ def test_a_device_of_the_admin_puts_back_the_re_key_and_the_removal_a_lost_log_t
     assert [json.loads(r["body"])["type"] for r in db._storage["team_log"]].count("member.remove") == 1
     for vault in (laptop, phone, bob, carol):
         vault.lock()
+
+
+
+def _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=False):  # noqa: F811
+    """Review 2 B1 (attack). The laptop removes Carol and re-keys the folder
+    (K1 -> K2); Bob (read access) holds K2 through his envelope. Bob signs a
+    dek_archive under K2 whose id is Dave's removal tag (keyed by K2, which
+    Bob holds), with a garbage payload; a lying server stores it after losing
+    its log. The phone puts its shorter copy of the log back and pulls Bob's
+    archive; its next push runs the put-back.
+
+    ``opens``: Bob's archive wraps K1 under K2 (Bob opens K1 from the real
+    archive), and the server serves it instead of the real one."""
+    import base64
+
+    from sezam.crypto.aead import decrypt_dek_wrap, encrypt_dek_wrap
+    from sezam.models import ulid_to_bytes
+
+    from sezam.vault import revocation
+    from sezam.vault.dek import removal_archive_id
+    from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log
+    from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+
+    url, db = server
+    laptop, phone = _two_devices(url, tmp_path)
+    laptop_client, phone_client = _client(laptop, url), _client(phone, url)
+    folder = _folder(laptop)
+    laptop.create_entry(folder, "vpn", SECRET)
+    laptop_client.push()
+    bob_id, bob = _join(url, laptop_client, tmp_path, monkeypatch, "bob")
+    carol_id, carol = _join(url, laptop_client, tmp_path, monkeypatch, "carol")
+    dave_id, dave = _join(url, laptop_client, tmp_path, monkeypatch, "dave")
+    for member in (bob_id, carol_id):
+        revocation.grant_member(laptop, laptop_client, member, folder, confirm_fingerprint=lambda _fp: True)
+    other = laptop.create_node("G", None)
+    laptop_client.push()
+    revocation.grant_member(laptop, laptop_client, dave_id, other, confirm_fingerprint=lambda _fp: True)
+    phone_client.pull()  # the phone's copy of the log ends here
+    assert revocation.revoke_member(laptop, laptop_client, carol_id) == 1
+    key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
+    bob_client = _client(bob, url)
+    bob_client.pull()
+    k2 = bob.dek_mgr.unlock_dek(key)  # Bob holds the new key through his envelope
+    forged_id = removal_archive_id(key, bytes(k2), dave_id)
+    [real] = [o for o in db._storage["vault_objects"]
+              if o["object_type"] == "dek_archive" and o.get("parent_ref") == key]
+    payload = b"x" * 72
+    if opens:
+        k1 = decrypt_dek_wrap(envelope_blob=bytes(real["payload"]), wrapping_key=bytes(k2),
+                              dek_archive_id=ulid_to_bytes(real["id"]), version=1)
+        payload = encrypt_dek_wrap(dek_to_wrap=bytes(k1), wrapping_key=bytes(k2), wrapping_key_id=ulid_to_bytes(key),
+                                   dek_archive_id=ulid_to_bytes(forged_id))
+    forged = bob_client._make_sync_object(
+        id=forged_id, object_type="dek_archive", payload=payload, parent_ref=key, version=1)
+
+    _lose_the_log(db)
+    # The lying server stores Bob's signed archive, as it would an admin's.
+    row = dict(real)
+    row.update(
+        id=forged_id, payload=base64.b64decode(forged["payload"]), payload_hash=forged["payload_hash"],
+        client_signature=bytes.fromhex(forged["signature"]), signature_user_id=bob_id, owner_id=bob_id,
+        commit_seq=max(o.get("commit_seq") or 0 for o in db._storage["vault_objects"]) + 1,
+    )
+    db._storage["vault_objects"].append(row)
+    if opens:
+        db._storage["vault_objects"].remove(real)
+    phone_client = _client(phone, url)
+    phone_client.push()  # puts its shorter copy back
+    phone_client.pull()
+    assert ({forged_id} if opens else {real["id"], forged_id}) == {
+        r["id"] for r in phone.db.fetchall("SELECT id FROM dek_archive WHERE replaced_by = ?", (key,))}
+    return {
+        "db": db, "folder": folder, "key": key, "phone": phone, "phone_client": phone_client,
+        "bob": bob, "bob_client": bob_client, "carol_id": carol_id, "dave_id": dave_id,
+        "forged_id": forged_id, "real_id": real["id"], "vaults": (laptop, phone, bob, carol, dave),
+    }
+
+
+def test_a_member_holding_the_new_key_cannot_make_the_admin_remove_anyone(
+    server, tmp_path, monkeypatch  # noqa: F811
+):
+    """The phone's put-back removes Carol (its own tag) and nobody else: Dave
+    stays active, and K2 becomes the folder's current key."""
+    from tests.test_r13_rotation_meets_a_key_the_log_lost import _log_keys, _reads
+
+    case = _a_forged_removal_tag(server, tmp_path, monkeypatch)
+    db, folder, key = case["db"], case["folder"], case["key"]
+    case["phone_client"].push()
+    state = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in sorted(db._storage["team_log"],
+                                                                               key=lambda r: r["seq"])])
+    assert state.members[case["dave_id"]].active, "Bob's forged tag removed Dave"
+    assert not state.members[case["carol_id"]].active, "the admin's own removal goes back"
+    assert teamlog.current_key(state, folder) == key and key in _log_keys(db)
+    removals = [json.loads(r["body"])["data"]["user_id"] for r in db._storage["team_log"]
+                if json.loads(r["body"])["type"] == "member.remove"]
+    assert removals == [case["carol_id"]]
+    case["bob_client"].pull()
+    assert _reads(case["bob"], folder) == ["ops-pw"]
+    for vault in case["vaults"]:
+        vault.lock()
+
+
+def test_a_removal_tag_counts_only_from_this_accounts_own_archive_of_the_re_key(
+    server, tmp_path, monkeypatch  # noqa: F811
+):
+    """The two checks behind it: Bob's archive is recorded as another
+    account's when pulled; and the same tag in a copy this account sent again
+    as its own (a reseed re-sends every archive it holds) does not open to the
+    folder's current key, so it is no proof either."""
+    from sezam.vault import lost_rekey_record
+    from sezam.vault.sync_common import FOREIGN_ARCHIVES_META
+
+    case = _a_forged_removal_tag(server, tmp_path, monkeypatch)
+    phone, client, folder, key = case["phone"], case["phone_client"], case["folder"], case["key"]
+    foreign = phone.db.get_meta_json(FOREIGN_ARCHIVES_META) or []
+    assert case["forged_id"] in foreign, "recorded as Bob's"
+    assert case["real_id"] not in foreign
+    team = confirmed_team(phone.db)
+    successors = lost_rekey_record._own_successors(client, team)
+    expected = [
+        ["member.remove", {"user_id": case["carol_id"]}],
+        ["folder.key", {"folder": folder, "dek_id": key, "prev_dek_id": teamlog.current_key(team, folder)}],
+    ]
+    try:
+        assert lost_rekey_record._lost_rekey(client, team, folder, client._user_id, successors) == expected
+        phone.db.set_meta_json(FOREIGN_ARCHIVES_META, [])  # as if this account had signed it
+        assert lost_rekey_record._lost_rekey(client, team, folder, client._user_id, successors) == expected
+    finally:
+        phone.db.set_meta_json(FOREIGN_ARCHIVES_META, foreign)
+        for raw in successors.values():
+            raw[:] = bytes(len(raw))
+    for vault in case["vaults"]:
+        vault.lock()
+
+
+def test_an_archive_another_account_signed_gives_no_tag_even_when_it_opens(
+    server, tmp_path, monkeypatch  # noqa: F811
+):
+    """Bob's archive wraps K1 under K2 as the real one does (Bob opens K1 from
+    the real archive), and the lying server serves it in the real one's place:
+    it is the only archive of K2 the phone holds and it opens to the log's
+    current key. Bob signed it, so it proves nothing this account did: nobody
+    is removed and the lost re-key does not go back on Bob's word."""
+    case = _a_forged_removal_tag(server, tmp_path, monkeypatch, opens=True)
+    db = case["db"]
+    case["phone_client"].push()
+    state = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in sorted(db._storage["team_log"],
+                                                                               key=lambda r: r["seq"])])
+    assert state.members[case["dave_id"]].active, "Bob's forged tag removed Dave"
+    assert not [r for r in db._storage["team_log"] if json.loads(r["body"])["type"] == "member.remove"]
+    assert teamlog.current_key(state, case["folder"]) != case["key"]
+    for vault in case["vaults"]:
+        vault.lock()

@@ -3769,6 +3769,27 @@ MUTANTS = (
         "",
         ("tests/test_r13_d15_sa_lost_rekey_record.py",),
         "x1 data loss (d15-sa review 1 B2 A9): an object of the key's id that is not a key (the server's word) counts as the key held; a key the server never took is logged current",
+    ),
+    Mutant(
+        "DT17", "open", "src/sezam/vault/sync_apply.py",
+        "        if self._signer_id(obj) != self._user_id:\n            # R13 d15-sa review 2 B1",
+        "        if False:\n            # R13 d15-sa review 2 B1",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "security (d15-sa review 2 B1): an archive another account signed is not recorded as theirs; a member holding the new key forges a removal tag (a lying server stores it) and the admin's put-back removes the member they chose",
+    ),
+    Mutant(
+        "DT18", "open", "src/sezam/vault/lost_rekey_record.py",
+        " if a not in foreign]\n",
+        "]\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "security (d15-sa review 2 B1): a removal tag from an archive another account signed counts; a member holding the new key makes the admin remove the member they chose",
+    ),
+    Mutant(
+        "DT19", "open", "src/sezam/vault/lost_rekey_record.py",
+        "_archives_opening(db, new_id, bytes(new_raw), bytes(current_raw))",
+        "[r[\"id\"] for r in db.fetchall(\"SELECT id FROM dek_archive WHERE replaced_by = ?\", (new_id,))]",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py",),
+        "security (d15-sa review 2 B1): a removal tag from an archive that does not open to the folder's current key counts (a forged one this account sent again as its own, as a reseed does)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
