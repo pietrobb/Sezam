@@ -3209,6 +3209,20 @@ MUTANTS = (
     ),
     # web-p7 review 2 (B1 phone, B2 guards, N1 gates).
     Mutant(
+        'WD10', 'open', 'src/sezam/vault/rekey_trash.py',
+        '            row = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))\n            folder = row["parent_id"] if row else None\n',
+        '            folder = None\n',
+        (DESK_BELOW_REFUSED_R2,),
+        'web-p7 review 2 RZ2: a new item two levels below the refused folder (Sub/N/y) is never named: it conflicts on every push (stuck)',
+    ),
+    Mutant(
+        'WD11', 'open', 'src/sezam/vault/rekey_trash.py',
+        '    if held is None or row is None or not outbox.has_write(db, object_id):\n',
+        '    if row is None or not outbox.has_write(db, object_id):\n',
+        (f"{DESK_BELOW_REFUSED_R2}::test_no_conflict_once_the_folder_is_no_longer_refused",),
+        'web-p7 review 2 RZ4: a change stays named a conflict (or the listing fails) once its folder is no longer refused',
+    ),
+    Mutant(
         'WB124', 'open', 'web/static/js/app.js',
         "                const copy = err.writeRule && ['node', 'entry'].includes(object.object_type) &&\n",
         "                const copy = ['node', 'entry'].includes(object.object_type) &&\n",
@@ -3976,8 +3990,8 @@ MUTANTS = (
     ),
     Mutant(
         "DS12", "revert", "src/sezam/vault/sync_push.py",
-        "                    self._rebased_on_own_write |= supersede_refused_folder_above(self, obj[\"id\"])  # d14-sa r2\n",
-        "",
+        "                    if supersede_refused_folder_above(self, obj[\"id\"]):  # d14-sa r2\n",
+        "                    if False:\n",
         ("tests/test_r13_d14_sa_r2_waits_end_synced.py",),
         "x1: a change below a folder whose server copy stays refused conflicts on every push, nothing named ('sezam push' never sends it)",
     ),
@@ -4065,8 +4079,8 @@ MUTANTS = (
     ),
     Mutant(
         "DS24", "open", "src/sezam/vault/rekey_trash.py",
-        "    if folder not in copies or not refused_for_good(client, client.team_state(), folder):\n",
-        "    if folder not in copies:\n",
+        "    if not chosen and not refused_for_good(client, client.team_state(), folder):\n",
+        "    if not chosen and False:\n",
         ("tests/test_r13_d14_sa_r3_log_withheld.py",),
         "x1 data loss (review 3 B1): a change below a folder the withheld log takes later sends this device's folder over it at push; the other device's rename (and its edit, by R18-H3 next) is gone, nothing named",
     ),

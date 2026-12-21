@@ -1947,8 +1947,10 @@ Ostáva:
   Mutanty WB86 až WB99.
 - **Desktop a telefón:** sonda (reálny server, ten istý podvrh, potom
   úprava x) únik nenašla: obe odmietnuté kópie preskočia, Sub
-  ostane vo Fin, úprava x ide pod kľúčom Fin a server ju odmietne ako
-  konflikt.
+  ostane vo Fin a úprava x ide pod kľúčom Fin. Server ju však odmietne pri
+  každom pushi a pôvodne to nič nepomenovalo: obe zariadenia boli zaseknuté
+  (cesta von len plný resync so zmenou v súbore). Desktop opravuje
+  recenzia 1 (B4), telefón recenzia 2 (B1), obe nižšie.
 - **Recenzia 1 balíka web-p7 (opravené):**
   - B1 (únik a x1): obnova, ktorú používateľ prijal (otázka ROLLBACK, jediná
     cesta von zo SM71, ktorú si klamúci server vynúti), súdila stav servera
@@ -1990,14 +1992,61 @@ Ostáva:
     server` ju zahodí.
   - B5: každá nová podmienka má mutant (WB100 až WB123, WD1 až WD9), ktorý
     test zabije; podmienky, ktoré sa ukázali ekvivalentné, sú odstránené.
+- **Recenzia 2 balíka web-p7 (opravené):**
+  - B1 (telefón, OPERATOR RULE): úprava x na telefóne po podvrhnutom
+    presune bola pri každom pushi konflikt, `getSyncConflicts()` bol prázdny,
+    takže ani „Keep my changes“, ani „Use the server's version“ nič
+    neurobili; x na serveri ostal Carolin. Teraz pull telefónu drží (verziu,
+    hash) každej kópie, ktorú denník odmietol (nie kópiu samotnú), push
+    zapíše konflikt zmeny vo fronte pod takým priečinkom (len priečinok
+    alebo položka) a `getSyncConflicts()` aj dialóg konfliktu ho ukážu
+    (pole `below_refused_folder`), kým je zmena vo fronte a priečinok
+    odmietnutý. „Keep my changes“ (voľba používateľa) dá do fronty znova
+    každý odmietnutý priečinok nad zmenou tak, ako ho telefón prijal (ten
+    istý obsah, rodič a kľúč, o verziu vyššie nad
+    odmietnutou kópiou a na jej (verzii, hashi), len ak to denník účtu
+    dovolí), zmenu postaví na odmietnutej kópii seba samej (ak ju pull
+    odmietol) a pošle ju za nimi: x skončí pod kľúčom Fin, Sub vo Fin,
+    Alice úpravu prečíta, Bob nie (podvrhnutý x aj len Sub, aj zmazanie x).
+    „Use the server's version“ novú položku alebo priečinok zahodí; úpravu
+    alebo zmazanie odmietne a pomenuje Keep: telefón kópiu, na ktorej bola
+    zmena urobená, nedrží (riadok vo fronte má len jej verziu a hash) a
+    kópiu servera pod odmietnutým priečinkom neberie (ani tú, ktorú pull
+    odložil ako konflikt: súdená bola v strome servera s odmietnutým
+    priečinkom v ňom).
+  - B2: každá stráž má test a mutant: web WB124 až WB133 (Keep nechá zmenu
+    priečinka vo fronte, napr. premenovanie offline; Retry, ktorého pull
+    odmietnutie ukončí, zmenu pošle; cyklus odmietnutých priečinkov sa
+    odmietne celý; kópia pustená neskôr sa neukáže nad zmenou vo fronte a
+    jej náhrobok položku skryje; úprava stavia na odmietnutej kópii len pri
+    odmietnutí denníkom; Keep chodí po strome stránky a neznámy kľúč ho
+    nezhodí), desktop WD10 a WD11 (nová položka dve úrovne pod odmietnutým
+    priečinkom je pomenovaná; po vrátení priečinka už konfliktom nie je),
+    telefón PQ1 až PQ16. Ekvivalentné podmienky webu sú odstránené (filter
+    typu v `fresh`, test identity v `takenNow`).
+  - N1: Retry robí konflikt len z verdiktu pravidla zápisu (`writeRule`);
+    brána (zakladateľ nepotvrdený na tomto zariadení, potvrdený denník
+    nestiahnutý, aktuálny kľúč priečinka tu nie je) čaká pomenovaná ako na
+    f9e3773 a ďalšie Retry zmenu pošle.
 - **Ostáva:**
   - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
     porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
     vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón).
-  - Telefón: po takom konflikte pushu dá ďalší pull na tej istej sekvencii
-    „STATE MISMATCH“ (riadok upravený vo fronte mení hash stavu; sonda to
-    ukáže aj bez podvrhu pri pulle bez pushu); cesta
-    von je dialóg plného resyncu s exportom. Samostatná úloha.
+  - Telefón (samostatná úloha N1 recenzie 1, nie zaseknutie tejto opravy):
+    pull na tej istej sekvencii po úprave, ktorú telefón urobil po
+    poslednom pulle, dá „STATE MISMATCH“ (hash stavu počíta riadok upravený
+    vo fronte s novým obsahom; sonda to ukáže aj bez podvrhu). Pri P7 to
+    nastane, ak telefón stiahne podvrhnuté kópie skôr, ako sa úprava
+    urobí; cesta von je dialóg plného resyncu s exportom a importom zmien.
+    Keď úprava predchádza pullu podvrhu (test), konflikt sa vyrieši ako
+    vyššie.
+  - Telefón súdi kópie pullu v strome po pulle vrátane odmietnutých kópií
+    (`teamLogRefusedPulls`, `after`): Carolin x pod kľúčom Ops pri
+    zmazanom x na telefóne neodmietne, ale len ho odloží ako konflikt (bez
+    úniku: telefón ho nepoužije, „Keep my changes“ zmazanie pošle nad ním).
+  - Člen bez práva zápisu do Ops (Alice) by pri P7 vrátenie Sub zo serverom
+    podvrhnutého Ops nedostal cez server; jej cesta von je zahodenie zmeny,
+    kým Keep admina Sub nevráti. Len pri klamúcom serveri.
 
 ### Integrácia int7 (int7-fix: čo recenzenti balíka nespustili)
 
