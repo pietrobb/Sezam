@@ -79,6 +79,7 @@ REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
 REBASE_MOVE = "tests/test_r13_web_rebase_over_a_move.py"
 REBASE_FORGED_MOVE = "tests/test_r13_web_rebase_over_a_forged_move.py"
+TRIALS = "tests/test_r13_web_rebase_trials_throw_page_faults.py"
 # R1 on the phone (review C11): the real server case and the store's rules.
 PHONE_KEY_STORE = ("tests/test_r13_phone_key_store.py::"
                    "test_the_phone_keeps_a_team_key_through_a_full_resync_and_a_password_change")
@@ -2732,6 +2733,115 @@ MUTANTS = (
         (f"{KEEP_LIES}::test_a_lied_refusal_never_makes_keep_unsendable",),
         "N4 review 7 (D14): Keep builds on a refusal's short hex hash: the server refuses the base (422) on "
         "every Retry",
+    ),
+    # int7-fix: the rebase's two trials take only their own outcomes as "no"
+    # (swallowing_catch_js back to the ceiling of review 10).
+    Mutant(
+        "IF1", "open", "web/static/js/app.js",
+        "    } catch (err) {\n        if (err instanceof ReferenceError) throw err;\n        return null;\n",
+        "    } catch (err) {\n        return null;\n",
+        (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
+        "int7-fix: the trial decrypt (openWebCopyOrNull) takes a fault of the page for a copy that does not "
+        "open (the conflict stays and nothing says why)",
+    ),
+    Mutant(
+        "IF2", "open", "web/static/js/app.js",
+        "        if (!webWriteKeyUnknown(err)) throw err;\n",
+        "",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: webRebaseWriteKey takes any error of resolveWriteDekId for a key the page cannot tell",
+    ),
+    Mutant(
+        "IF3", "revert", "web/static/js/app.js",
+        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
+        "    return !!(err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: the folder's current key not held yet (or a refused log) fails the rebase, and the pull "
+        "it runs in, instead of keeping the conflict",
+    ),
+    Mutant(
+        "IF4", "revert", "web/static/js/app.js",
+        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
+        "    return !!(err?.teamLogRefused || err?.folderKeyUnknown);\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: a folder key dated in the future fails the rebase, and the pull it runs in",
+    ),
+    Mutant(
+        "IF5", "revert", "web/static/js/app.js",
+        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
+        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture);\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: a folder the page does not show fails the rebase, and the pull it runs in",
+    ),
+    Mutant(
+        "IF6", "revert", "web/static/js/app.js",
+        "            throw Object.assign(new Error('Folder hierarchy contains a cycle.'), { folderKeyUnknown: true });\n",
+        "            throw new Error('Folder hierarchy contains a cycle.');\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: a folder walk that does not end (a cycle the server serves) fails the rebase and its pull",
+    ),
+    Mutant(
+        "IF7", "revert", "web/static/js/app.js",
+        "        if (!node) throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });\n",
+        "        if (!node) throw new Error('Parent folder is unavailable.');\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: a folder the page does not show fails the rebase and its pull",
+    ),
+    Mutant(
+        "IF8", "revert", "web/static/js/app.js",
+        "                throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });\n",
+        "                throw new Error('Parent folder is unavailable.');\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: this account's own folder it cannot read fails the rebase and its pull",
+    ),
+    Mutant(
+        "IF9", "revert", "web/static/js/app.js",
+        "                throw Object.assign(new Error('Personal folder key is unavailable.'), { folderKeyUnknown: true });\n",
+        "                throw new Error('Personal folder key is unavailable.');\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix: a personal folder whose key is not here fails the rebase and its pull",
+    ),
+    # int7-fix review 1 B1/B2/N2: the trial's rethrow stays the one class a
+    # copy's data cannot cause, on both of its calls.
+    Mutant(
+        "IF10", "open", "web/static/js/app.js",
+        "        if (err instanceof ReferenceError) throw err;\n",
+        "        if (err instanceof ReferenceError || err instanceof SyntaxError) throw err;\n",
+        (f"{TRIALS}::test_a_copy_sealed_with_the_right_key_that_holds_no_copy_does_not_open",),
+        "int7-fix review 1 (B1, AH1): a copy whose plaintext is not JSON, sealed by a write member, fails "
+        "every pull instead of keeping the conflict",
+    ),
+    Mutant(
+        "IF11", "open", "web/static/js/app.js",
+        "        if (err instanceof ReferenceError) throw err;\n",
+        "        if (err instanceof ReferenceError || err instanceof RangeError) throw err;\n",
+        (f"{TRIALS}::test_a_copy_sealed_with_the_right_key_that_holds_no_copy_does_not_open",),
+        "int7-fix review 1 (B1, AH2): a copy whose plaintext is shorter than its frame fails every pull "
+        "instead of keeping the conflict",
+    ),
+    Mutant(
+        "IF14", "open", "web/static/js/app.js",
+        "        if (err instanceof ReferenceError) throw err;\n",
+        "        if (err instanceof ReferenceError || err instanceof TypeError) throw err;\n",
+        (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
+        "int7-fix review 1 (B1): a 53-byte envelope with no ciphertext (libsodium's TypeError), which a "
+        "server can serve, fails every pull instead of keeping the conflict",
+    ),
+    Mutant(
+        "IF12", "open", "web/static/js/app.js",
+        "        if (err instanceof ReferenceError) throw err;\n",
+        "        if (err instanceof ReferenceError && whole) throw err;\n",
+        (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
+        "int7-fix review 1 (B2, AH8): rebasedOnWebServerCopy's decrypt of the change (without whole) takes "
+        "a ReferenceError of the page for a copy that does not open",
+    ),
+    Mutant(
+        "IF13", "revert", "web/static/js/app.js",
+        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);\n",
+        "    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown || "
+        "typeof err !== 'object');\n",
+        (f"{TRIALS}::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
+        "int7-fix review 1 (N2, AH6): a throw that is no Error object is taken for a key the page cannot tell",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

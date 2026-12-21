@@ -1897,6 +1897,38 @@ Ostáva:
     folder's team key“) bez konfliktu, aj na a32f7f5. Cesta von závisí od
     cesty zápisu odmietnutého denníkom; patrí do tej istej úlohy.
 
+### Integrácia int7 (int7-fix: čo recenzenti balíka nespustili)
+
+- **Nález**: celá sada na f9e3773 (balík N4 na r13fix 8d7f1a7) mala 6
+  zlyhaní. Päť testov, ktoré vyberajú `reconcileWebDirtyState` a
+  `pushEncryptedVaultObjectLocked` po mene do holého JS kontextu, padlo na
+  „ReferenceError: webObjectVersion is not defined“ (revízia 6 pridala
+  `webObjectVersion` a konštantu `WEB_MAX_OBJECT_VERSION`, ale nie do
+  `HELPERS` v `tests/test_review_web.py`). Aj
+  `test_its_conflict_is_not_cleared_by_the_accepted_push` ({'conflict':
+  False}) bola tá istá chyba harnessu, nie zmena správania: výnimka padla
+  pred zápisom konfliktu; s pomocníkom test prejde bez zmeny. Šieste:
+  ráčna `swallowing_catch_js` povolila 34 > strop 32 z review 10, lebo
+  balík zaregistroval dve prehĺtajúce výnimky (`openWebCopyOrNull`,
+  `webRebaseWriteKey`).
+- **Oprava**: harness dostal `webObjectVersion` a `HELPER_CONSTANTS`
+  (`WEB_MAX_OBJECT_VERSION`). V `web/static/js/app.js` oba pokusy berú
+  ako „nie“ len vlastný výsledok: `openWebCopyOrNull` vráti null pre
+  kópiu, ktorá sa kľúčmi neotvorí (aj TypeError libsodium pri príliš krátkom
+  šifrovanom texte) a pre kópiu zapečatenú správnym kľúčom, ktorej text nie
+  je JSON (SyntaxError) alebo je kratší než jeho rámec (RangeError): to môže
+  zapečatiť člen s právom zápisu a pull by inak padal pri každom pokuse.
+  Vyhodí len `ReferenceError` (meno, ktoré stránka nedefinuje; jediná trieda,
+  ktorú dáta kópie nespôsobia), pri oboch volaniach (s `whole` aj bez);
+  iná chyba stránky ostáva null, teda konflikt ostane (zlyhá bezpečne);
+  `webRebaseWriteKey` vráti null len keď stránka kľúč teraz nevie určiť
+  (`webWriteKeyUnknown`: `teamLogRefused`, `folderKeyFromFuture`, alebo
+  `folderKeyUnknown`, ktorým `resolveInheritedPersonalDekId` označí
+  nezobrazený priečinok, vlastný nečitateľný, chýbajúci kľúč osobného
+  priečinka a cyklus), inak chybu vyhodí ako push. Obe výnimky z registra
+  `docs/METRICS_RATCHET.json` zmizli (povolené 32). Test
+  `tests/test_r13_web_rebase_trials_throw_page_faults.py`, mutanty IF1-IF14.
+
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
 Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:

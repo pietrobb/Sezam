@@ -8928,11 +8928,21 @@ function openWebCopy(obj, keys, _sodium, whole = false) {
  * openWebCopy, or null when `keys` do not open the copy: a trial, as the
  * archive's openArchive (a copy sealed under a key this page does not hold,
  * or may not use, is an expected outcome; the caller then keeps what it had).
+ * Only the copy's own failures are that outcome: a key not held, an envelope
+ * the keys do not open, a frame, header or plaintext that is none (libsodium
+ * throws a TypeError for a ciphertext too short, JSON.parse a SyntaxError for
+ * a plaintext that is not JSON, unpadPlaintext a RangeError for one shorter
+ * than its frame: all data a write member can seal). A ReferenceError (a name
+ * the page does not define) is the one class a copy's data cannot cause: it is
+ * thrown, not taken for a copy that does not open (int7-fix: the catch
+ * swallowed every error). Any other fault of the page stays null, which keeps
+ * the conflict (fails closed).
  */
 function openWebCopyOrNull(obj, keys, _sodium, whole = false) {
     try {
         return openWebCopy(obj, keys, _sodium, whole);
-    } catch {
+    } catch (err) {
+        if (err instanceof ReferenceError) throw err;
         return null;
     }
 }
@@ -8993,7 +9003,9 @@ function webSealingKeyNow(dekId, pass) {
  * core names (webSealingKeyNow). Not the change's own key: a folder moved into
  * another tree seals its items again under that tree's key, which is no
  * successor of the old one. Null when the page cannot tell now (the folder's
- * current key not here yet, a folder it does not see): the conflict stays.
+ * current key not here yet, a folder it does not see: webWriteKeyUnknown): the
+ * conflict stays. Any other error is thrown, as at push (int7-fix: the catch
+ * swallowed every error).
  */
 function webRebaseWriteKey(local, payloadData, pass) {
     const copy = state.syncObjects?.[local.id] || state.fullPullHeld?.[local.id];
@@ -9006,9 +9018,22 @@ function webRebaseWriteKey(local, payloadData, pass) {
             parent_ref: held ? held.parent_ref || null : local.parent_ref || null,
             tier: payloadData?.tier,
         }) || null;
-    } catch {
+    } catch (err) {
+        if (!webWriteKeyUnknown(err)) throw err;
         return null;
     }
+}
+
+/**
+ * Whether `err`, thrown while resolveWriteDekId finds the key a write into a
+ * folder takes, says only that this page cannot tell that key now: the
+ * folder's current key not held yet or a log it refused (teamLogRefused), a
+ * key dated in the future (folderKeyFromFuture), a folder it does not show,
+ * its own folder it cannot read, a personal folder's key not here or a
+ * folder walk that does not end (folderKeyUnknown).
+ */
+function webWriteKeyUnknown(err) {
+    return !!(err?.teamLogRefused || err?.folderKeyFromFuture || err?.folderKeyUnknown);
 }
 
 /**
@@ -11574,11 +11599,14 @@ function resolveInheritedPersonalDekId(parentRef) {
     let nodeId = parentRef;
 
     while (nodeId) {
-        if (visited.has(nodeId)) throw new Error('Folder hierarchy contains a cycle.');
+        // folderKeyUnknown (webWriteKeyUnknown): the page cannot tell the key here.
+        if (visited.has(nodeId)) {
+            throw Object.assign(new Error('Folder hierarchy contains a cycle.'), { folderKeyUnknown: true });
+        }
         visited.add(nodeId);
 
         const node = state.nodes[nodeId] || trashedNode(nodeId);
-        if (!node) throw new Error('Parent folder is unavailable.');
+        if (!node) throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });
         if (node._undecryptable) {
             // Review 2052248 #8: a team member cannot read the admin's folders
             // above a shared one. Another user's folder is never OUR personal
@@ -11586,14 +11614,14 @@ function resolveInheritedPersonalDekId(parentRef) {
             // INV-3: "another user's" is who signed it (a personal folder is
             // signed by its author only, TL7), never the server's owner_id.
             if (!node.signer || node.signer === state.userId) {
-                throw new Error('Parent folder is unavailable.');
+                throw Object.assign(new Error('Parent folder is unavailable.'), { folderKeyUnknown: true });
             }
             nodeId = node.parent_ref;
             continue;
         }
         if (node.personal) {
             if (!node.dekId || !state.deks[node.dekId]) {
-                throw new Error('Personal folder key is unavailable.');
+                throw Object.assign(new Error('Personal folder key is unavailable.'), { folderKeyUnknown: true });
             }
             return node.dekId;
         }
