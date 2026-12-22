@@ -2120,6 +2120,8 @@ Ostáva:
     server: reťaz 63 nič nezmaže a nič nepresunie; audit spustený pri
     odmietnutej reťazi nič nezmaže, ďalší pull nič nevezme a úprava x admina
     skončí po `--keep local` uložená vo Fin). Mutanty DS34 až DS36.
+    Oprava bola neúplná (recenzia 5, B1 nižšie): audit stále mazal riadok
+    kvôli kópii, ktorú zariadenie ešte nestiahlo.
   - B3: dve stráže recenzie 3 na telefóne nemali test. Keep zmazania, ktorého
     verziu servera telefón nedrží (bez hashu), sa na nej nepostaví (inak
     HTTP 426 pre celý push pri každom Sync), a zmazanie vo fronte riadku,
@@ -2128,13 +2130,55 @@ Ostáva:
     sekvencii). Test `tests/test_r13_phone_delete_keep_review4.py` (reálny
     server, oba prípady skončia synchronizované a x zmazaný), mutanty PQ32 a
     PQ33.
+- **Recenzia 5 balíka web-p7 (opravené):**
+  - B1 (x1, strata dát na desktope, existovalo na f9e3773): audit
+    (`_audit_applied_writes`) súdi celý stav servera od nuly a zmaže každý
+    držaný riadok (aj jeho históriu), ktorého kópiu na serveri odmietne.
+    Je pre kópie, ktoré použil starší klient: tam je držaný riadok presne
+    tá kópia. Bokom však dal len kópiu, ktorú `REFUSED_COPIES_META` už
+    zaznamenal, takže súdil aj podvrhnutú kópiu, ktorú zariadenie ešte
+    nestiahlo. Carol (Fin len číta, v Ops píše) so serverom znova podpísala
+    x admina na mieste a kópia prišla medzi stiahnutím delta pullu a
+    snímkou auditu (súbežný commit; klamúci server ju môže dať len do
+    snímky). Audit ju odmietol a zmazal vlastný x v1 admina na notebooku aj
+    na desktope Alice; ďalší pull odmietnutie zaznamenal a x sa už nevrátil
+    („Entry not found“). Netreba ani meniť značku auditu: stačí poctivý
+    prijatý presun, ktorý ide príliš hlboko (Carol presunie Ops/F pod
+    Ops/C1..C61 admina), audit sa spustí a zmazal x admina spolu s y (y
+    právom). Teraz audit dá bokom aj kópiu, ktorú zariadenie nedrží (jeho
+    riadok stojí na inej kópii: základ riadku vo fronte, inak verzia a
+    hash riadku). Takú kópiu tu nikto nepoužil; posúdi ju ďalší delta pull
+    ako každú inú. Čo použil starší klient, audit stále posúdi a odstráni,
+    aj pod zmenou vo fronte (jej základ je tá kópia).
+  - B2: kontrola hĺbky pullu ráta len presuny, ktoré pull prijal; presun
+    zadržaný pod priečinkom, ktorý zariadenie nepozná, nepristane, takže
+    audit nespustí (stráž commitu recenzie 4, teraz s testom).
+  - Test `tests/test_r13_desktop_audit_copy_not_held.py` (reálny server):
+    audit s kópiou Carol pred jeho snímkou na notebooku admina, na desktope
+    Alice a so zmenou admina vo fronte nič nezmaže, x ostane čitateľný,
+    ďalší pull kópiu Carol odmietne a úprava admina skončí uložená pod
+    kľúčom Fin (Alice ju prečíta, Bob vlastným kľúčom Ops nie); audit po
+    prijatom hlbokom presune F odstráni len y a x admina ponechá; podvrh,
+    ktorý použil starší klient, audit odstráni aj so zmenou vo fronte;
+    zadržaný presun G (61 priečinkov obsahu pod ním) pod dva nové
+    zadržané priečinky audit nespustí a G ostane vo Fin. Mutanty DS37 až
+    DS39 (DS38 je AD1 recenzie 5).
 - **Ostáva:**
   - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
     porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
-    vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón).
-    Audit desktopu ho už nevynúti (recenzia 4, B2: audit nezmaže riadok
-    kvôli kópii, ktorú pull odmietol); plný resync, ktorý používateľ spustí
-    sám, súdi stav servera od nuly ako nové zariadenie (vlastná úloha).
+    vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón), a
+    ďalšia úprava ide pod kľúčom toho stromu (únik; vlastná úloha, potrebuje
+    vlastníka). Audit desktopu ho už nevynúti (recenzia 5: audit nezmaže
+    riadok kvôli kópii, ktorú pull odmietol, ani kvôli kópii, ktorú
+    zariadenie nedrží); plný resync, ktorý používateľ spustí sám, súdi stav
+    servera od nuly ako nové zariadenie (vlastná úloha).
+  - Databáza, ktorú synchronizoval starší klient (pred kontrolou H4) a
+    ktorá použila podvrhnutú kópiu existujúcej poctivej položky (podpis na
+    mieste): audit položku zmaže, lebo poslednú poctivú kópiu nedrží ani
+    server. Týka sa len databáz zo starších klientov; súčasný klient takú
+    kópiu nepoužije.
+  - Každý pull môže teraz stáť jedno posúdenie jadrom na odmietnutú kópiu
+    (recenzia 5, N1): klamúci server môže veľký trezor spomaliť.
   - Člen bez práva zápisu do Ops (Alice) pri P7: jej Keep zariadenie dovolí
     (v strome, ktorý prijalo, je Sub vo Fin), ale server, ktorý súdi vo
     svojom podvrhnutom strome, vrátenie Sub od nej odmietne. Na telefóne to
