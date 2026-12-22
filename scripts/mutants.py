@@ -113,10 +113,11 @@ PHONE_KEEP = f"{PHONE_BELOW_REFUSED}::test_keep_mine_puts_the_folder_back_and_th
 PHONE_STATE_HASH = "tests/test_r13_phone_state_hash_queued_change.py"
 PHONE_USUAL_ORDER = f"{PHONE_STATE_HASH}::test_the_usual_order_forgery_pulled_before_the_edit_ends_saved_in_fin"
 PHONE_R3 = "tests/test_r13_phone_keep_below_refused_review3.py"
-# web-p7 review 4: a forged chain deeper than a pass bound (B1, B2).
+# web-p7 review 4: a forged chain deeper than a pass bound (B1, B2); the phone's delete guards (B3).
 WEB_DEEP_CHAIN = "tests/test_r13_web_forged_deep_chain.py"
 PHONE_DEEP_CHAIN = "tests/test_r13_phone_forged_deep_chain.py"
 DESK_DEEP_CHAIN = "tests/test_r13_desktop_forged_deep_chain.py"
+PHONE_DELETE_R4 = "tests/test_r13_phone_delete_keep_review4.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -3524,6 +3525,20 @@ MUTANTS = (
         '  for (var pass = 0; pass < 2; pass++) {\n    final after = {\n',
         (PHONE_DEEP_CHAIN,),
         "web-p7 review 4 B1: the phone's pull stops re-judging early and applies a forged move it did not judge (x gone, a new item dropped)",
+    ),
+    Mutant(
+        'PQ32', 'revert', 'mobile/lib/services/vault_service.dart',
+        '      if (serverHash == null) return false; // web-p7 review 3 B1 (below)\n',
+        '',
+        (f"{PHONE_DELETE_R4}::test_a_kept_delete_never_rebases_on_a_server_copy_it_holds_no_hash_of",),
+        'web-p7 review 4 B3 (AH2): Keep of a delete rebases on a server version with no hash: HTTP 426 on every later push',
+    ),
+    Mutant(
+        'PQ33', 'revert', 'mobile/lib/services/sync_service.dart',
+        "    'is_deleted': 0,\n",
+        "    'is_deleted': row['is_deleted'],\n",
+        (f"{PHONE_DELETE_R4}::test_a_delete_the_server_refuses_at_the_same_seq_then_the_pull_passes",),
+        'web-p7 review 4 B3 (AH5): a queued delete of a confirmed row counts as deleted: STATE MISMATCH after a refused push',
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(
