@@ -120,6 +120,8 @@ DESK_DEEP_CHAIN = "tests/test_r13_desktop_forged_deep_chain.py"
 # web-p7 review 5: the desktop's audit and a copy it never applied (B1); held-back moves (B2).
 DESK_AUDIT_NOT_HELD = "tests/test_r13_desktop_audit_copy_not_held.py"
 PHONE_DELETE_R4 = "tests/test_r13_phone_delete_keep_review4.py"
+# web-p7 review 7: a member who may not write the tree a forged move put her folder in (B1-B3).
+DESK_DROP = "tests/test_r13_desktop_member_drops_refused_change.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -3184,37 +3186,37 @@ MUTANTS = (
         'web-p7 review 1 B4: a new item below a forged folder move conflicts on every push with nothing named',
     ),
     Mutant(
-        "WD5", "open", "src/sezam/vault/rekey_trash.py",
-        '    if keep == "server" and not created and (\n',
-        '    if False and (\n',
-        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_no_refused_copy",),
-        "web-p7 review 1 B4: --keep server applies the copy the log refused (Carol's x, under Ops's key)",
+        "WD5", "open", "src/sezam/vault/drop_refused.py",
+        '    taken = [copy.get("version"), copy.get("payload_hash")] == [base["base_version"], base["base_hash"]]\n',
+        '    taken = True\n',
+        (f"{DESK_BELOW_REFUSED}::test_keep_server_without_the_copy_held",),
+        "web-p7 review 1 B4 (review 7: with no copy held): --keep server applies a server copy that is not the change's base (Carol's x, under Ops's key)",
     ),
     Mutant(
-        "WD6", "open", "src/sezam/vault/rekey_trash.py",
+        "WD6", "open", "src/sezam/vault/drop_refused.py",
         '    created = base["base_version"] is None  # never on the server\n',
         '    created = False\n',
         (f"{DESK_BELOW_REFUSED}::test_a_new_item_below_a_forged_folder_move",),
         'web-p7 review 1 B4: --keep server of a new item finds no copy to take back: the item cannot be dropped',
     ),
     Mutant(
-        "WD7", "open", "src/sezam/vault/rekey_trash.py",
+        "WD7", "open", "src/sezam/vault/drop_refused.py",
         '            (client._apply_node if node else client._apply_entry)(\n',
         '            (lambda *a: None)(\n',
-        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_back_the_copy_the_edit_was_made_on",),
+        (f"{DESK_BELOW_REFUSED}::test_keep_server_without_the_copy_held",),
         'web-p7 review 1 B4: --keep server drops the change but keeps the edited copy here (never sent: diverged)',
     ),
     Mutant(
         "WD8", "open", "src/sezam/vault/rekey_trash.py",
-        '    if held is None or row is None or not outbox.has_write(db, object_id):\n',
-        '    if held is None or row is None:\n',
-        (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_no_refused_copy",),
+        '    if row is None or not outbox.has_write(db, object_id):\n        return None\n    if noted.get("kept"):\n',
+        '    if row is None:\n        return None\n    if noted.get("kept"):\n',
+        (f"{DESK_BELOW_REFUSED}::test_a_change_no_longer_queued_is_no_conflict",),
         'web-p7 review 1 B4: a change no longer queued is still named a conflict',
     ),
     Mutant(
         "WD9", "open", "src/sezam/vault/rekey_trash.py",
-        '    pending_states.refuse_if_blocked(db, pending_states.RESOLVE_CONFLICT, object_id=object_id)\n    node = noted',
-        '    node = noted',
+        '    pending_states.refuse_if_blocked(db, pending_states.RESOLVE_CONFLICT, object_id=object_id)\n    if keep == "server":',
+        '    if keep == "server":',
         (f"{DESK_BELOW_REFUSED}::test_keep_server_takes_no_refused_copy",),
         'web-p7 review 1 B4: a conflict below a refused folder is resolved while its change is part of a pending re-key',
     ),
@@ -3228,8 +3230,8 @@ MUTANTS = (
     ),
     Mutant(
         'WD11', 'open', 'src/sezam/vault/rekey_trash.py',
-        '    if held is None or row is None or not outbox.has_write(db, object_id):\n',
-        '    if row is None or not outbox.has_write(db, object_id):\n',
+        '    if held is None:\n        return None\n    return held[0], row\n',
+        '    if False:\n        return None\n    return held[0], row\n',
         (f"{DESK_BELOW_REFUSED_R2}::test_no_conflict_once_the_folder_is_no_longer_refused",),
         'web-p7 review 2 RZ4: a change stays named a conflict (or the listing fails) once its folder is no longer refused',
     ),
@@ -5034,6 +5036,71 @@ MUTANTS = (
         "            if held is not None and held[0] != server[0]:\n",
         (f"{DESK_AUDIT_NOT_HELD}::test_the_audit_keeps_a_row_whose_server_copy_it_never_applied",),
         "x1 data loss (web-p7 review 6 B1, review 6's AM3): the audit compares the held copy's version only; a forged copy at the row's own version (a new payload) is judged and the member's own row deleted for good",
+    ),
+    # web-p7 review 7 B2: the desktop drops a change below a refused copy.
+    Mutant(
+        "DS41", "revert", "src/sezam/vault/rekey_trash.py",
+        '    again = [i for i, n in noted.items() if n.get("kept") and obj["id"] in (i, *n["kept"])]\n',
+        "    again = []\n",
+        (f"{DESK_DROP}::test_keep_server_drops_the_change_and_ends_synced",),
+        "web-p7 review 7 B2: a change kept and refused again is named no longer while every push fails",
+    ),
+    Mutant(
+        "DS42", "revert", "src/sezam/vault/rekey_trash.py",
+        '        return (noted["kept"][0], row) if noted.get("refused_again") else None\n',
+        '        return None\n',
+        (f"{DESK_DROP}::test_keep_server_drops_the_change_and_ends_synced",),
+        "web-p7 review 7 B2: after --keep local the conflict vanishes while the server refuses it on every push",
+    ),
+    Mutant(
+        "DS43", "open", "src/sezam/vault/rekey_trash.py",
+        '    if noted.get("kept"):  # review 7 B2: the server refused it again\n',
+        "    if False:\n",
+        (f"{DESK_DROP}::test_keep_server_drops_the_change_and_ends_synced",),
+        "web-p7 review 7 B2: --keep local of a change the server refused again re-seals it once more (a loop, no way out named)",
+    ),
+    Mutant(
+        "DS44", "revert", "src/sezam/vault/drop_refused.py",
+        '    targets = [object_id] + [f for f in noted.get("kept") or () if outbox.has_write(db, f)]\n',
+        "    targets = [object_id]\n",
+        (f"{DESK_DROP}::test_keep_server_drops_the_change_and_ends_synced",),
+        "web-p7 review 7 B2: the folder --keep local put back stays queued after --keep server, refused for good",
+    ),
+    Mutant(
+        "DS45", "revert", "src/sezam/vault/db.py",
+        "        if set(queued_base.NEEDED_TABLES) <= tables:  # web-p7 review 7 B2\n",
+        "        if False:\n",
+        (f"{DESK_DROP}::test_keep_server_drops_the_change_and_ends_synced",),
+        "web-p7 review 7 B2: no copy held for a change: --keep server of an item forged too finds nothing to go back to (stuck)",
+    ),
+    Mutant(
+        "DS46", "revert", "src/sezam/vault/queued_base.py",
+        '    if held.get("sent"):\n',
+        "    if False:\n",
+        (f"{DESK_DROP}::test_a_full_resync_after_the_drop_keeps_s2",),
+        "web-p7 review 7 B2: after --keep local and --keep server a full resync drops the member's own folder S2",
+    ),
+    Mutant(
+        "DS47", "revert", "src/sezam/vault/sync_resync.py",
+        "                        server_copy is not None and resync_went_back.resend_refused(self, server_copy, objects)\n",
+        "                        False\n",
+        (f"{DESK_DROP}::test_the_full_resync_queues_no_refused_copy_and_ends_synced",
+         f"{DESK_DROP}::test_the_admin_keeps_the_put_back_after_a_resync"),
+        "web-p7 review 7 B2: the full resync queues the member's own S2 again over the refused copy: refused for good",
+    ),
+    Mutant(
+        "DS48", "revert", "src/sezam/vault/resync_went_back.py",
+        "    return left != into and teamlog.move_refusal(team, client._user_id, left, into) is not None\n",
+        "    return left != into\n",
+        (f"{DESK_DROP}::test_the_admin_keeps_the_put_back_after_a_resync",),
+        "web-p7 review 7 B2: the full resync sends no folder back even for a writer of both trees (the admin's S2 stays in Ops on the server)",
+    ),
+    Mutant(
+        "DS49", "revert", "src/sezam/vault/sync_resync.py",
+        "        drop_refused.put_back_for_resync(self)\n",
+        "",
+        (f"{DESK_DROP}::test_the_full_resync_queues_no_refused_copy_and_ends_synced",),
+        "web-p7 review 7 B2: the full resync leaves the unsent edit shown, not queued, and S2 put back queued",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

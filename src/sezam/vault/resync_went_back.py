@@ -42,6 +42,8 @@ whatever its version; once its folder is let in, the pull judges it.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from .. import teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
@@ -77,6 +79,36 @@ def _team_folder_lets_write(client, team, folder_id: str) -> bool:
     parents = {row["id"]: row["parent_id"] for row in client._db.fetchall("SELECT id, parent_id FROM nodes")}
     folder = teamlog.team_folder_above(team, parents, folder_id)
     return folder is not None and teamlog.may_write(team, folder, client._user_id)
+
+
+def resend_refused(client, server_copy: dict, objects: list[dict]) -> bool:
+    """web-p7 review 7 B2: the server refuses this device's copy of a folder
+    or item sent over ``server_copy`` (the full resync's snapshot,
+    ``objects``): it leaves the team folder the server's copy is in, judged
+    in the server's tree (the snapshot's folders over the rows held here),
+    for another one, and the log does not let this account write the folder
+    it leaves (core move_refusal, as the server judges the push). Alice, who
+    may write Fin and not Ops, under Carol's forged move of her S2 into Ops:
+    R16-N8 queued her own S2 again on every full resync, and the server
+    refused it for good. Kept as it is held here, not queued (a writer of
+    both folders still sends it back). The server's parents decide only
+    that nothing is sent."""
+    team = client.team_state()
+    if team is None:
+        return False
+    db = client._db
+    table, column = ("nodes", "parent_id") if server_copy.get("object_type") == "node" else ("entries", "node_id")
+    row = db.fetchone(f"SELECT {column} AS parent FROM {table} WHERE id = ?", (server_copy["id"],))
+    if row is None:
+        return False
+    held = {r["id"]: r["parent_id"] for r in db.fetchall("SELECT id, parent_id FROM nodes")}
+    served = {**held, **{o["id"]: o.get("parent_ref") for o in objects if o.get("object_type") == "node"}}
+
+    def team_folder(parents: dict, parent) -> Optional[str]:
+        return None if parent is None else teamlog.team_folder_above(team, parents, parent)
+
+    left, into = team_folder(served, server_copy.get("parent_ref")), team_folder(held, row["parent"])
+    return left != into and teamlog.move_refusal(team, client._user_id, left, into) is not None
 
 
 def _name_key(db, folder_id: str) -> str:

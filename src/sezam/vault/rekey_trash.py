@@ -15,7 +15,6 @@ key from the dek_archive row the re-key left under its successor
 
 from __future__ import annotations
 
-import base64
 import time
 from typing import Optional
 
@@ -179,9 +178,19 @@ BELOW_REFUSED_CONFLICTS_META = "push_conflicts_below_refused_folders"
 
 def note_conflict_below_refused(db, obj: dict, conflict: dict) -> None:
     """In the push's transaction, after supersede_refused_folder_above declined."""
+    noted = db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}
+    # web-p7 review 7 B2: a change kept ('--keep local') that the server
+    # refuses again, itself or the folder put back for it (a member who may
+    # not write the tree the server's copy is in). It was named no longer
+    # while every push failed; it is a conflict again, and '--keep server'
+    # drops it (drop_refused.drop_change).
+    again = [i for i, n in noted.items() if n.get("kept") and obj["id"] in (i, *n["kept"])]
+    for object_id in again:
+        noted[object_id]["refused_again"] = True
+    if again:
+        db.set_meta_json(BELOW_REFUSED_CONFLICTS_META, noted)
     if _refused_folder_held_above(db, obj["id"], local=True) is None:
         return
-    noted = db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}
     version = conflict.get("server_version")
     noted[obj["id"]] = {
         "object_type": obj["object_type"],
@@ -197,11 +206,16 @@ def note_conflict_below_refused(db, obj: dict, conflict: dict) -> None:
 
 def _below_refused_still(db, object_id: str, noted: dict):
     """(the refused folder above, this device's row) of a noted change while
-    it still waits so: queued, below that folder; else None."""
-    held = _refused_folder_held_above(db, object_id, local=True)
+    it still waits so: queued, below that folder; else None. Review 7 B2: a
+    change kept ('--keep local') waits so once the server refused it again."""
     table = "nodes" if noted["object_type"] == "node" else "entries"
     row = db.fetchone(f"SELECT version, base_version, base_hash FROM {table} WHERE id = ?", (object_id,))
-    if held is None or row is None or not outbox.has_write(db, object_id):
+    if row is None or not outbox.has_write(db, object_id):
+        return None
+    if noted.get("kept"):
+        return (noted["kept"][0], row) if noted.get("refused_again") else None
+    held = _refused_folder_held_above(db, object_id, local=True)
+    if held is None:
         return None
     return held[0], row
 
@@ -221,24 +235,25 @@ def conflicts_below_refused(db) -> list[dict]:
             "server_version": noted["server_version"], "server_payload": b"", "server_parent_ref": None,
             "server_is_deleted": 0, "server_payload_hash": noted["server_payload_hash"],
             "server_commit_seq": None, "detected_at": noted["detected_at"], "below_refused_folder": folder,
+            "kept_refused": bool(noted.get("kept")),
         })
     return out
 
 
-def resolve_below_refused(client, object_id: str, keep: str) -> bool:
-    """``conflicts resolve`` of a change conflicts_below_refused names; whether
-    it was one. ``local``: this device's copy of the refused folder above
+def resolve_below_refused(client, object_id: str, keep: str):
+    """``conflicts resolve`` of a change conflicts_below_refused names; False
+    if it is none. ``local``: this device's copy of the refused folder above
     supersedes the server's (the user's choice, as the web's Keep my changes
     puts it back), and the next push and pull send the change on top of it.
-    ``server``: the change is dropped and this device's copy goes back to the
-    one it was made on, when the server's copy held back below that folder is
-    that one (the same version and hash: the folder alone is refused). Any
-    other server copy is not taken (it would follow the refused folder, or is
-    refused itself) and this device no longer holds the copy the change was
-    made on: dropped alone, the change would stay here unsent and its version
-    meet the server's as an equivocation once the log let that copy in
-    (probe of review 1). Then only ``local`` (or a full resync) ends it."""
-    from .sync_writers import BELOW_REFUSED_WRITES_META
+    ``server`` (web-p7 review 7 B2): the change is dropped, and the folder
+    ``local`` put back for it, each back to the copy this device held when
+    it was queued, after the vault is saved to a file
+    (drop_refused.drop_change, which returns that file). Before, ``server``
+    took back only a held-back server copy that was the change's base, and
+    otherwise named ``local``: for a member who may not write the tree the
+    server's copy is in, the server refused ``local`` on every push and
+    nothing ended it."""
+    from .drop_refused import drop_change
 
     db = client._db
     noted = (db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}).get(object_id)
@@ -246,40 +261,20 @@ def resolve_below_refused(client, object_id: str, keep: str) -> bool:
     if still is None:
         return False
     pending_states.refuse_if_blocked(db, pending_states.RESOLVE_CONFLICT, object_id=object_id)
-    node = noted["object_type"] == "node"
-    table = "nodes" if node else "entries"
-    base = still[1]
-    created = base["base_version"] is None  # never on the server
-    copy = (db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}).get(object_id) or {}
-    if keep == "server" and not created and (
-        [copy.get("version"), copy.get("payload_hash")] != [base["base_version"], base["base_hash"]]
-    ):
+    if keep == "server":
+        return drop_change(client, object_id, noted, still[1])
+    if noted.get("kept"):  # review 7 B2: the server refused it again
         raise RuntimeError(
-            f"The server's copy of {object_id} is not one this device may take (the team log refused it, "
-            "or the folder above it), and the copy your change was made on is not held here. Keep your "
-            f"copy: 'sezam conflicts resolve {object_id} --keep local' (it puts the folder back), "
-            "then 'sezam push'."
+            f"The server refused your copy of {object_id} again: the team log gives this account no "
+            "write access where the server holds it (or the folder above it). Drop your change: "
+            f"'sezam conflicts resolve {object_id} --keep server' saves the vault to a file first, and "
+            "this device keeps the copy it held."
         )
     with db.transaction(immediate=True):
-        if keep == "local":
-            supersede_refused_folder_above(client, object_id, chosen=True)  # held: _below_refused_still
-        elif created:  # the new folder or item is dropped here (it never reached the server)
-            outbox.drop_write(db, object_id)
-            db.execute(f"UPDATE {table} SET is_deleted = 1 WHERE id = ?", (object_id,))
-        else:
-            outbox.drop_write(db, object_id)
-            # The copy this device held before the change (resolve_conflict's way).
-            db.execute("PRAGMA defer_foreign_keys = ON")
-            db.execute(f"UPDATE {table} SET version = 0 WHERE id = ?", (object_id,))
-            (client._apply_node if node else client._apply_entry)(
-                object_id, copy.get("parent_ref"), base64.b64decode(copy["payload"]), copy["version"],
-                copy.get("is_deleted") or 0,
-            )
-            client._resolve_entry_deks()
-            client._detach_orphan_deks()
-            client._reattach_orphans()
+        folder = still[0]
+        supersede_refused_folder_above(client, object_id, chosen=True)  # held: _below_refused_still
         left = db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}
-        left.pop(object_id, None)
+        left[object_id] = {**noted, "kept": [folder], "refused_again": False}
         db.set_meta_json(BELOW_REFUSED_CONFLICTS_META, left)
     return True
 

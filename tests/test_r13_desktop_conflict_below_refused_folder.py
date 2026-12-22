@@ -18,18 +18,19 @@ a conflict the user resolves:
   device's Sub supersedes the refused copy, and the edit ends saved under
   Fin's key, Sub in Fin: Alice reads it, Bob never does;
 * ``--keep server``: the change is dropped and x goes back to the copy it was
-  made on, where the server holds that copy (only Sub forged); where it does
-  not (x forged too) the device does not hold that copy, and the refusal
-  names ``--keep local``;
+  made on, the copy this device held when the edit was queued (review 7 B2;
+  before, with x forged too, the refusal named only ``--keep local``);
 * the same for a new item in Sub: kept, it ends saved in Fin; with
   ``--keep server`` it is dropped.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from sezam.vault import oplock, outbox, pending_states
+from sezam.vault import oplock, outbox, pending_states, queued_base
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
 from tests.test_r13_web_refused_copies_apart import _forge_move, _team
@@ -100,25 +101,66 @@ def test_keep_server_takes_back_the_copy_the_edit_was_made_on(server, tmp_path):
 
 
 def test_keep_server_takes_no_refused_copy(server, tmp_path):  # noqa: F811
-    """x forged too: the server's x is Carol's copy the log refused, and the
-    device does not hold the copy the edit was made on: nothing is taken (it
-    would follow Carol's tree), the conflict stays, the refusal names Keep."""
+    """x forged too: the server's x is Carol's copy the log refused; nothing
+    of it is taken (it would follow Carol's tree). Review 7 B2: the change is
+    dropped, after the vault is saved to a file, and x goes back to the copy
+    this device held when the edit was queued (before, the refusal named
+    only --keep local, and for a member who may not write where the server
+    holds x the server refused that for good). Nothing is sent."""
     url, db = server
     t = _team(url, tmp_path)
     laptop = t["laptop"]
     desk = _edit_conflicts(url, db, t, only_sub=False)
-    with pytest.raises(RuntimeError, match="--keep local"):
-        desk.resolve_conflict(t["x"], "server")
-    assert _named(desk, t["x"], t["sub"]) == [(True, True)] and outbox.has_write(laptop.db, t["x"])
-    assert [f["value"] for f in laptop.read_entry(t["x"])["fields"]] == ["desk-edit"]
     # As any conflict: not while the change is part of a re-key still pending.
     with oplock.exclusive(laptop.db.path):  # INV-6
         pending_states.set_rekey_batch(laptop.db, {"object_ids": [t["x"]]})
-    with pytest.raises(RuntimeError, match="pending re-key"):
-        desk.resolve_conflict(t["x"], "local")
+    for keep in ("local", "server"):
+        with pytest.raises(RuntimeError, match="pending re-key"):
+            desk.resolve_conflict(t["x"], keep)
     with oplock.exclusive(laptop.db.path):
         pending_states.clear_rekey_batch(laptop.db)
-    # A change no longer queued (any other way out) is no conflict any more.
+    assert _named(desk, t["x"], t["sub"]) == [(True, True)] and outbox.has_write(laptop.db, t["x"])
+    carols = dict(_server_object(db, t["x"]))
+    saved = desk.resolve_conflict(t["x"], "server")
+    assert saved and Path(saved).is_file(), saved
+    assert desk.get_pull_conflicts() == [] and not outbox.has_write(laptop.db, t["x"])
+    assert [f["value"] for f in laptop.read_entry(t["x"])["fields"]] == ["v1"]
+    _sync(desk)
+    assert desk.get_pull_conflicts() == []
+    assert laptop.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (t["sub"],))[0] == t["fin"]
+    assert _server_object(db, t["x"])["payload_hash"] == carols["payload_hash"]
+
+
+@pytest.mark.parametrize("only_sub", [False, True])
+def test_keep_server_without_the_copy_held(server, tmp_path, only_sub):  # noqa: F811
+    """A change queued by an older Sezam holds no copy it was made on
+    (queued_base.py). Only Sub forged: the server's x held back below Sub is
+    that copy and is taken. x forged too: nothing is taken (Carol's x would
+    follow her tree), nothing changes, and the refusal names the resync."""
+    url, db = server
+    t = _team(url, tmp_path)
+    laptop = t["laptop"]
+    desk = _edit_conflicts(url, db, t, only_sub=only_sub)
+    with oplock.exclusive(laptop.db.path):
+        laptop.db.execute("DELETE FROM vault_meta WHERE key = ?", (queued_base.PREFIX + t["x"],))
+    if only_sub:
+        desk.resolve_conflict(t["x"], "server")
+        assert desk.get_pull_conflicts() == [] and not outbox.has_write(laptop.db, t["x"])
+        assert [f["value"] for f in laptop.read_entry(t["x"])["fields"]] == ["v1"]
+        _sync(desk)
+    else:
+        with pytest.raises(RuntimeError, match="full-resync"):
+            desk.resolve_conflict(t["x"], "server")
+        assert _named(desk, t["x"], t["sub"]) == [(True, True)] and outbox.has_write(laptop.db, t["x"])
+        assert [f["value"] for f in laptop.read_entry(t["x"])["fields"]] == ["desk-edit"]
+
+
+def test_a_change_no_longer_queued_is_no_conflict(server, tmp_path):  # noqa: F811
+    """A change no longer queued (any other way out) is no conflict any more."""
+    url, db = server
+    t = _team(url, tmp_path)
+    laptop = t["laptop"]
+    desk = _edit_conflicts(url, db, t, only_sub=False)
     with oplock.exclusive(laptop.db.path):
         outbox.drop_write(laptop.db, t["x"])
     assert desk.get_pull_conflicts() == []

@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import (
-    key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, resync_went_back, saved_copy, sync_reask,
+    drop_refused, key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, resync_went_back,
+    saved_copy, sync_reask,
 )
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
@@ -676,6 +677,10 @@ class ResyncMixin:
             i for i in ((own_root["id"], own_root["dek_id"]) if own_root else ())
             if i and (own_root_sent or outbox.has_write(self._db, i))
         ]
+        # web-p7 review 7 B2: a change below a copy the pulls refused goes
+        # back to the copy held when it was queued (it is in the file now),
+        # before this device's own copies are read (once the snapshot verified).
+        drop_refused.put_back_for_resync(self)
         # This device's copies the server confirmed (sent, not unsent work).
         own_sent = {
             table: {
@@ -875,10 +880,12 @@ class ResyncMixin:
             for table, kept in kept_sent.items():
                 for obj_id, version in kept.items():
                     self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))
-                    if obj_id in waits_for_its_folder:
+                    server_copy = server_copies.get(obj_id)
+                    if obj_id in waits_for_its_folder or (  # web-p7 review 7 B2: kept, not sent
+                        server_copy is not None and resync_went_back.resend_refused(self, server_copy, objects)
+                    ):
                         continue
                     outbox.queue_write(self._db, obj_id)
-                    server_copy = server_copies.get(obj_id)
                     if server_copy is not None:
                         self._set_base(
                             obj_id, server_copy.get("version", 1), server_copy["payload_hash"],

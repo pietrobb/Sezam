@@ -14,7 +14,7 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
 
-from . import oplock
+from . import oplock, queued_base
 from .inuse import InUseLock, VaultInUse
 from .schema import (
     KEY_STORE_SQL,
@@ -365,6 +365,8 @@ class VaultDB:
         present = [table for table in _ORDERED_TABLES if table in tables]
         if present:
             self._conn.executescript(_order_triggers_sql(present))
+        if set(queued_base.NEEDED_TABLES) <= tables:  # web-p7 review 7 B2
+            self._conn.executescript(queued_base.TRIGGERS_SQL)
 
     def _write_ordered(self, key: Optional[str]) -> bool:
         return oplock.held_here(self.path) or (key in BRAKE_KEYS and self._braking())

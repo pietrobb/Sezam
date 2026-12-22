@@ -3199,13 +3199,15 @@ def conflicts_resolve(object_id: str, keep: str):
     vault = _open_vault()
     _unlock_vault(vault)
     try:
-        _conflict_client(vault).resolve_conflict(object_id, keep)
+        saved = _conflict_client(vault).resolve_conflict(object_id, keep)
     except (KeyError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
     finally:
         vault.lock()
     if keep == "local":
         click.echo("Kept the local copy; run 'sezam push' to send it.")
+    elif saved:  # web-p7 review 7 B2: a change below a copy the team log refused
+        click.echo(f"Dropped your change; this device keeps the copy it held. The vault was saved to {saved}.")
     else:
         click.echo("Took the server copy.")
 

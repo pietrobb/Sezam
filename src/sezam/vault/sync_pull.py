@@ -628,18 +628,21 @@ class PullMixin:
             for row in rows
         ] + conflicts_below_refused(self._db)  # web-p7 review 1 B4
 
-    def resolve_conflict(self, object_id: str, keep: str) -> None:
+    def resolve_conflict(self, object_id: str, keep: str) -> Optional[str]:
         """Settle a pull conflict by keeping the local or the server copy.
 
         ``"local"`` re-seals the local copy one version above the server's,
         so the next push supersedes the server copy instead of conflicting
         on every sync. ``"server"`` replaces the local copy with the verified
-        server copy kept in the conflict shadow.
+        server copy kept in the conflict shadow. Below a copy the pulls
+        refused (web-p7 review 7 B2) it drops the change and returns the
+        file the vault was saved to first.
         """
         if keep not in ("local", "server"):
             raise ValueError("keep must be 'local' or 'server'")
-        if resolve_below_refused(self, object_id, keep):  # web-p7 review 1 B4
-            return
+        below = resolve_below_refused(self, object_id, keep)  # web-p7 review 1 B4
+        if below:
+            return below if isinstance(below, str) else None
         shadow = self._db.fetchone(
             "SELECT object_type, server_version, server_payload, server_parent_ref, "
             "server_is_deleted, server_payload_hash FROM sync_conflicts WHERE object_id = ?",
