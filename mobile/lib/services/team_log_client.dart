@@ -979,7 +979,11 @@ Set<String> teamLogRefusedPulls(
       if (row['object_type'] == 'node' || row['object_type'] == 'entry') row,
   ];
   final refused = <String>{};
-  for (var pass = 0; pass < 64; pass++) {
+  // Until no fresh refusal is left (review 4 B1): each pass refuses at least
+  // one row not refused before, so this ends within one pass per judged row.
+  // Cut off after 64 passes the rest was taken: a forged chain of 64 refused
+  // folders applied Sub below it (x vanished, a new item in Sub was dropped).
+  for (var pass = 0; pass <= judgedAll.length; pass++) {
     final after = {
       ...held,
       for (final row in pulled)

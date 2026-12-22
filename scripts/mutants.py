@@ -113,7 +113,9 @@ PHONE_KEEP = f"{PHONE_BELOW_REFUSED}::test_keep_mine_puts_the_folder_back_and_th
 PHONE_STATE_HASH = "tests/test_r13_phone_state_hash_queued_change.py"
 PHONE_USUAL_ORDER = f"{PHONE_STATE_HASH}::test_the_usual_order_forgery_pulled_before_the_edit_ends_saved_in_fin"
 PHONE_R3 = "tests/test_r13_phone_keep_below_refused_review3.py"
-# web-p7 review 4: a forged chain the pull refuses steers the desktop's audit (B2).
+# web-p7 review 4: a forged chain deeper than a pass bound (B1, B2).
+WEB_DEEP_CHAIN = "tests/test_r13_web_forged_deep_chain.py"
+PHONE_DEEP_CHAIN = "tests/test_r13_phone_forged_deep_chain.py"
 DESK_DEEP_CHAIN = "tests/test_r13_desktop_forged_deep_chain.py"
 
 MUTANTS = (
@@ -3299,6 +3301,13 @@ MUTANTS = (
         "web-p7 review 2 RY15: Keep walks the refused copy's tree and puts back a folder of the forged tree",
     ),
     Mutant(
+        'WB134', 'revert', 'web/static/js/app.js',
+        '    for (let pass = 0; pass <= judgedCopies; pass++) {\n',
+        '    for (let pass = 0; pass < 2; pass++) {\n',
+        (f"{WEB_DEEP_CHAIN}::test_the_online_edit_below_a_chain_of_64_refused_folders_ends_saved_in_fin",),
+        "web-p7 review 4 B1: the pull's re-judging stops early and takes what it did not judge: the edit goes out under Ops's key",
+    ),
+    Mutant(
         'PQ1', 'revert', 'mobile/lib/services/sync_service.dart',
         '      await noteConflictsBelowRefused(db, [\n',
         '      if (false) await noteConflictsBelowRefused(db, [\n',
@@ -3475,7 +3484,7 @@ MUTANTS = (
     ),
     Mutant(
         'PQ26', 'revert', 'mobile/lib/services/team_log_client.dart',
-        '  for (var pass = 0; pass < 64; pass++) {\n    final after = {\n',
+        '  for (var pass = 0; pass <= judgedAll.length; pass++) {\n    final after = {\n',
         '  for (var pass = 0; pass < 1; pass++) {\n    final after = {\n',
         (f"{PHONE_R3}::test_carols_x_is_not_taken_when_the_phone_deleted_x",
          f"{PHONE_R3}::test_an_honest_item_pulled_with_the_forged_move_is_taken"),
@@ -3508,6 +3517,13 @@ MUTANTS = (
         '      if (true &&\n',
         (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
         "web-p7 review 3 B5: after a Keep the server refused again, Use the server's version names Keep again (a loop, no way out)",
+    ),
+    Mutant(
+        'PQ31', 'revert', 'mobile/lib/services/team_log_client.dart',
+        '  for (var pass = 0; pass <= judgedAll.length; pass++) {\n    final after = {\n',
+        '  for (var pass = 0; pass < 2; pass++) {\n    final after = {\n',
+        (PHONE_DEEP_CHAIN,),
+        "web-p7 review 4 B1: the phone's pull stops re-judging early and applies a forged move it did not judge (x gone, a new item dropped)",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

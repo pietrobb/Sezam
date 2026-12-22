@@ -3763,7 +3763,13 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     const teamAdmins = teamUsable?.team ? webLogAdmins(teamUsable) : null;
     const refusedNow = {};
     let blockedWrites = null;
-    for (let pass = 0; pass < 64; pass++) {
+    // Until no fresh refusal is left (review 4 B1): each pass refuses at least
+    // one copy not refused before, so this ends within one pass per judged
+    // copy. Cut off after 64 passes it took what it had not judged yet: a
+    // forged chain of 64 refused folders took Sub below it, and the admin's
+    // edit went out under Ops's key.
+    const judgedCopies = Object.keys(candidateSyncObjects).length;
+    for (let pass = 0; pass <= judgedCopies; pass++) {
         blockedWrites = unauthorizedWrites(
             candidateSyncObjects, state.userId, teamUsable?.team || null, acceptedBefore, teamAdmins);
         // (Review 1 B5: a copy refused that is the one taken - the log refuses
