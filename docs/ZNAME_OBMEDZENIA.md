@@ -2180,7 +2180,88 @@ Ostáva:
     príliš úzko a položka o členovi, ktorému admin vzal zápis, pripisovala
     podvrhu niečo, čo spôsobí aj samotné odobratie zápisu; obe opravené
     nižšie.
+- **Recenzia 7 balíka web-p7 (opravené, pravidlo operátora):** druhá obeť
+  P7, Alice, ktorá píše vo Fin a nie v Ops, keď Carol so serverom podvrhne
+  presun jej vlastného priečinka S2 do Ops (a prípadne x2 pod kľúčom Ops).
+  Server jej odmieta úpravu x2 pri každom pushi a rovnako S2 vrátený cez
+  Keep: odchod z Ops potrebuje zápis v Ops (`move_refusal` jadra). Na
+  telefóne ani na desktope nemala žiadnu cestu, ktorá skončí
+  synchronizovaná:
+  - B1 (telefón): Keep zaradil S2 vrátený do Fin, server ho odmietal,
+    „Use the server's version“ dalo „2 conflict(s) not resolved“ a plný
+    resync nechal S2 vo fronte a v konflikte natrvalo; bez Keep a s
+    podvrhnutým x2 dávalo „Use the server's version“ KeepMineRequired
+    dookola (B3). Tvrdenie „ak bol podvrhnutý len Sub, plný resync to
+    ukončí“ prestalo platiť, len čo používateľ stlačil Keep.
+  - B2 (desktop, nebolo popísané): `--keep local` uspel, potom server S2 aj
+    x2 odmietal pri každom pushi a konflikt z `get_pull_conflicts()` zmizol
+    (x2 ostal vo fronte, „no conflicts“); `--keep server` hádzal KeyError
+    alebo „not one this device may take“; plný resync S2 znova zaradil
+    (R16-N8 posiela vlastnú potvrdenú kópiu späť cez odmietnutú, aj keď
+    ju denník tomuto účtu nedovolí: príčina už na f9e3773) a pri
+    podvrhnutom x2 nechal ukázanú neodoslanú úpravu „alice-desk“ mimo
+    fronty.
+  - B3 (telefón): člen, ktorému admin vzal zápis, kým mal zmenu vo fronte,
+    dostával „N conflict(s) not resolved“ navždy.
+  - Oprava (zvolená používateľom, nič nenasleduje podvrhnutý presun):
+    - Každé zariadenie si odkladá riadok tak, ako bol v chvíli, keď sa
+      jeho zápis zaradil do fronty (zápis sa zaraďuje pred zmenou riadku),
+      kým zápis z fronty neodíde: desktop `src/sezam/vault/queued_base.py`
+      (TEMP spúšťače pri každom otvorení, vo `vault_meta`, bez novej
+      verzie schémy), telefón `mobile/lib/services/queued_base.dart`
+      (nastavenie na riadok). Je to kópia, ktorú zariadenie držalo: kópia
+      servera, ktorú prijalo, alebo jeho vlastná potvrdená. Vracia sa len
+      vlastný skorší stav zariadenia, žiadnym dátam servera sa neverí.
+    - „Use the server's version“ (telefón) a `conflicts resolve ID --keep
+      server` (desktop) zmenu pod odmietnutou kópiou zahodia: najprv ju
+      zapíšu do súboru (telefón: export ako pri plnom resyncu, desktop:
+      kópia trezoru, ktorej cestu príkaz vypíše), potom zmena a každý
+      priečinok, ktorý pre ňu vrátil Keep, prejde späť na kópiu odloženú
+      pri zaradení. Odmietnutá kópia servera sa nevezme nikdy. KeepMineRequired
+      je preč (zmena sa dá vždy zahodiť); Keep ostáva pre toho, kto smie
+      zapisovať v oboch stromoch (admin).
+    - Desktop: zmena, ktorú `--keep local` vrátil a server ju (alebo
+      priečinok vrátený pre ňu) odmietne znova, je znova konflikt
+      (`kept_refused`), a ďalší `--keep local` ju odmietne s odkazom na
+      `--keep server`.
+    - Plný resync (oba): zmena vo fronte pod kópiou, ktorú pull odmietol,
+      alebo nad vlastnou odmietnutou kópiou, sa pred posúdením vráti na
+      odloženú kópiu (je v súbore, pravidlo b) a ostane, ako ju zariadenie
+      drží, nezaradená. Desktop navyše nezaradí vlastnú kópiu (R16-N8), ak
+      by ju presúval z tímového priečinka, v ktorom je kópia servera, a
+      denník tomuto účtu zápis tam nedáva (`resend_refused`); kto smie
+      zapisovať v oboch, pošle ju späť ako predtým.
+  - Testy (reálny server): `tests/test_r13_desktop_member_drops_refused_change.py`
+    ({zápis, odobratý zápis} × {len S2, S2 aj x2} × {`--keep server`,
+    `--keep local` a potom `--keep server`, plný resync, `--keep local` a
+    potom plný resync}; plný resync po zahodení; admin pri resyncu S2 vráti)
+    a `tests/test_r13_phone_member_drops_refused_change.py` ({len S2, S2 aj
+    x2} × {Keep najprv, nie} × {Use server, plný resync}; člen s odobratým
+    zápisom; zmena bez odloženej kópie). Každá cesta skončí bez fronty, bez
+    konfliktu, s čistým pushom a pullom, S2 vo Fin a x2 „a1“; na server od
+    Alice nič nepríde (S2 ostane kópia Carol v Ops, x2 kópia servera) a Bob
+    neprečíta nič od Alice. Existujúce testy, ktoré čakali KeepMineRequired
+    alebo „--keep local“ v chybe, teraz overujú zahodenie (silnejší
+    koncový stav). Mutanty DS41 až DS49 a PQ34 až PQ41 (PQ24, PQ29, PQ30 a
+    WD5 až WD9, WD11 nasledujú nové riadky). Konflikt, ktorý dialóg
+    telefónu ukázal a ktorý už vyriešilo zahodenie zmeny pod ním (S2 po
+    x2), sa počíta ako vyriešený, nie ako dôvod na plný resync.
 - **Ostáva:**
+  - Zmena zaradená starším Sezamom nemá odloženú kópiu. Telefón ju cez
+    „Use the server's version“ nezahodí (zahodená tak, ako je, by zmenila
+    stav, ktorý checkpoint na tej istej sekvencii počíta: STATE MISMATCH) a
+    aplikácia ponúkne plný resync: položka bez kópie potom z telefónu odíde
+    (jej zmena je v súbore exportu), kým ju pull neprinesie v kópii, ktorú
+    prijme. Desktop takú zmenu tiež nezahodí a odkáže na plný resync, ktorý
+    ju však spracuje ako pred touto opravou (pri podvrhnutom x2 môže ukázať
+    neodoslanú úpravu mimo fronty). Priečinok bez nej
+    ostane, ako ho zariadenie drží, nezaradený: keď ho potom admin naozaj
+    vráti na tej istej verzii, zariadenie ohlási equivocation a ponechá
+    svoju kópiu (rovnaký obsah a rodič) do ďalšej zmeny priečinka (telefón
+    po plnom resyncu; desktop ho nechá ako predtým).
+  - Zahodenie na webe (N1 recenzie 7, len zobrazenie): po „Use the server's
+    version“ ukáže stránka zahodenú hodnotu, kým sa neobnoví; skončí
+    synchronizovaná a nič neunikne.
   - Každé zariadenie, ktoré nedrží kópiu priečinka spred podvrhu, nemá s
     čím porovnať: nový prehliadač (bez checkpointu), nové zariadenie, plný
     resync, ktorý používateľ spustí sám, ale aj zariadenie synchronizované
@@ -2212,34 +2293,13 @@ Ostáva:
     položky (recenzia 6, N1).
   - Každý pull môže teraz stáť jedno posúdenie jadrom na odmietnutú kópiu
     (recenzia 5, N1): klamúci server môže veľký trezor spomaliť.
-  - Člen bez práva zápisu do Ops (Alice) pri P7: jej Keep zariadenie dovolí
-    (v strome, ktorý prijalo, je Sub vo Fin), ale server, ktorý súdi vo
-    svojom podvrhnutom strome, vrátenie Sub od nej odmietne. Na telefóne to
-    pull nezablokuje (B2) a zmena ostane pomenovaná ako konflikt; „Use the
-    server's version“ ponúkne plný resync. Ak bol podvrhnutý len Sub, plný
-    resync to ukončí (zmena v súbore exportu, x zo servera). Ak Carol
-    podvrhla aj x, server inú kópiu x než tú odmietnutú nedrží a telefón nie
-    (riadok vo fronte drží len jej zmenu): zmena Alice čaká, kým Keep admina
-    Sub a x nevráti; ostatné zmeny sa synchronizujú. Server tu odmieta
-    oprávnený zápis (len pri klamúcom serveri a členovi, ktorý podvrh
-    podpíše); klient ho k zápisu donútiť nemôže. Keep admina pritom nemusí
-    prísť: zariadenie admina, ktoré poctivú kópiu nikdy nedržalo, nevidí
-    žiadny konflikt (sonda R6Q, prvá položka). Toto čakanie nemá cestu von,
-    ktorú by Alice zvolila sama a skončila synchronizovaná (pravidlo
-    operátora ho nepripúšťa); „Use the server's version“ by mohla aspoň
-    zahodiť zmenu vo fronte, nechať kópiu, ktorú telefón prijal, a skončiť
-    synchronizovaná (recenzia 6, N3; vlastná úloha, potrebuje vlastníka,
-    spolu s prvou položkou).
-  - Člen, ktorému admin vzal zápis, kým mal na telefóne zmenu vo fronte pod
-    podvrhnutým presunom (test B5, sonda): Keep sa odmietne a „Use the
-    server's version“ ponúkne plný resync, ten však zmenu drží vo fronte
-    ďalej (denník teraz odmietne aj jeho vlastnú kópiu na serveri, takže ju
-    plný resync nechá, ako ju telefón drží). Zmenu nemôže nikdy odoslať
-    (zápis nemá); potrebuje cestu „zahodiť zmenu“ a vziať kópiu servera
-    (recenzia 6, N3; vlastná úloha, potrebuje vlastníka; pravidlo
-    operátora toto čakanie nepripúšťa). Ostatné zmeny sa synchronizujú.
-    Opravené tvrdenie: to, že telefón po odobratí zápisu položku vôbec
-    neukáže, nespôsobuje podvrh (nasledujúca položka).
+  - Člen bez práva zápisu do Ops (Alice) pri P7 (recenzia 7, opravené
+    vyššie): jej zmenu server neprijme (súdi vo svojom podvrhnutom strome a
+    klient ho k zápisu donútiť nemôže), no Alice ju zahodí sama a skončí
+    synchronizovaná (zmena v súbore, S2 vo Fin, x2 kópia, ktorú držala). Jej
+    úprava sa dostane na server až po Keep admina, ktorý ani nemusí prísť
+    (sonda R6Q, prvá položka); to je obmedzenie R6Q, nie čakanie bez cesty
+    von. Rovnako člen, ktorému admin vzal zápis, kým mal zmenu vo fronte.
   - Telefón po odobratí zápisu, bez akéhokoľvek podvrhu (recenzia 6, N2;
     existovalo už na f9e3773, x1, mimo tohto balíka): keď admin urobí Alice
     vo Fin len čitateľkou, jej telefón prestane ukazovať jej vlastný S2 aj
