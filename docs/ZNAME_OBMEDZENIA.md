@@ -2087,10 +2087,54 @@ Ostáva:
     server), mutanty PQ17 až PQ30 (PQ3, PQ8, PQ11, PQ13, PQ15 nasledujú
     zmenené riadky). `tests/test_crypto.py::...::test_conflict_shadow_participates_in_rollback_state_hash`,
     ktorý commit recenzie 2 (50eaa24) rozbil, je opäť zelený.
+- **Recenzia 4 balíka web-p7 (opravené):**
+  - B1 (x1 a únik): opätovné posudzovanie odmietnutých kópií pri pulle
+    (web `pullAndBuildTreeLocked`, telefón `teamLogRefusedPulls`) skončilo
+    po 64 prechodoch a čo ešte neposúdilo, prijalo. Každý prechod odmietne
+    len najvyššie nové odmietnutie. Carol so serverom znova podpísala 64
+    priečinkov, ktoré obeť drží, ako reťaz do Ops (O1 v Ops, každý O_i pod
+    O_(i-1)) a Sub pod jej koniec: Sub sa nikdy neposúdil. Na webe ostal
+    podvrhnutý Sub v `state.syncObjects`, kľúč zápisu bol kľúč Ops a úprava
+    x admina po Keep išla pod kľúčom Ops (Bob ju prečítal vlastným kľúčom
+    Ops; klamúci server by ju vzal bez kliknutia). Na telefóne sa podvrhnutý
+    presun použil: x z telefónu zmizol a nová položka v Sub sa po odmietnutí
+    serverom zahodila (regresia commitu recenzie 3, jeho rodič presun
+    odmietol). Teraz sa posudzuje, kým neostane žiadne nové odmietnutie
+    (každý prechod pridá aspoň jednu kópiu, takže skončí najviac po jednom
+    prechode na posúdenú kópiu). Testy `tests/test_r13_web_forged_deep_chain.py`
+    a `tests/test_r13_phone_forged_deep_chain.py` (reálny server, reťaz 64
+    priečinkov: online úprava, Keep, nová položka; Sub ostane vo Fin, úprava
+    aj nová položka pod kľúčom Fin, Alice ich prečíta, Bob nie, nič sa
+    nezahodí). Mutanty WB134 a PQ31 (hranica 2 prechodov).
+  - B2 (x1, strata dát na desktope, existovalo na f9e3773): kontrola hĺbky
+    pullu (`_audit_when_a_move_goes_too_deep`) rátala aj odmietnuté
+    podvrhnuté presuny. Pri reťazi 63 priečinkov zmazala značku auditu a
+    audit (`_audit_applied_writes`) súdil celý podvrhnutý stav servera od
+    nuly: zmazal Sub a x člena aj všetkých 63 priečinkov
+    (`removed_unauthorized=65`) a ďalší pull, bez záznamov o odmietnutí,
+    vzal 61 podvrhnutých priečinkov na ich podvrhnutých miestach. Teraz
+    kontrola hĺbky ráta len presuny, ktoré pull prijal, a audit každú kópiu,
+    ktorú pull tu odmietol (tá istá verzia a obsah), súdi v strome, ktorý
+    zariadenie drží (jeho riadok), a záznamy pullov o jej odmietnutí
+    ponechá. Test `tests/test_r13_desktop_forged_deep_chain.py` (reálny
+    server: reťaz 63 nič nezmaže a nič nepresunie; audit spustený pri
+    odmietnutej reťazi nič nezmaže, ďalší pull nič nevezme a úprava x admina
+    skončí po `--keep local` uložená vo Fin). Mutanty DS34 až DS36.
+  - B3: dve stráže recenzie 3 na telefóne nemali test. Keep zmazania, ktorého
+    verziu servera telefón nedrží (bez hashu), sa na nej nepostaví (inak
+    HTTP 426 pre celý push pri každom Sync), a zmazanie vo fronte riadku,
+    ktorý server potvrdil, sa v hashi stavu počíta ako živá kópia (inak
+    „STATE MISMATCH“ po pushi, ktorý server odmietne na tej istej
+    sekvencii). Test `tests/test_r13_phone_delete_keep_review4.py` (reálny
+    server, oba prípady skončia synchronizované a x zmazaný), mutanty PQ32 a
+    PQ33.
 - **Ostáva:**
   - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
     porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
     vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón).
+    Audit desktopu ho už nevynúti (recenzia 4, B2: audit nezmaže riadok
+    kvôli kópii, ktorú pull odmietol); plný resync, ktorý používateľ spustí
+    sám, súdi stav servera od nuly ako nové zariadenie (vlastná úloha).
   - Člen bez práva zápisu do Ops (Alice) pri P7: jej Keep zariadenie dovolí
     (v strome, ktorý prijalo, je Sub vo Fin), ale server, ktorý súdi vo
     svojom podvrhnutom strome, vrátenie Sub od nej odmietne. Na telefóne to
