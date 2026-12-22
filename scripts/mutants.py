@@ -3602,8 +3602,8 @@ MUTANTS = (
     ),
     Mutant(
         "DW3", "open", "web/static/js/app.js",
-        "                    content: JSON.stringify([held.parent_ref || null, canonical(asStored(payload, opened || payload))]) } : null;\n",
-        "                    content: JSON.stringify(canonical(asStored(payload, opened || payload))) } : null;\n",
+        "                    content: webCanonicalContent([held.parent_ref || null, asStored(payload, opened || payload)]) } : null;\n",
+        "                    content: webCanonicalContent(asStored(payload, opened || payload)) } : null;\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "lost change (deep d15-tl): the web's save after its pull moves back an item another device moved meanwhile",
     ),
@@ -3630,8 +3630,8 @@ MUTANTS = (
     ),
     Mutant(
         "DW7", "revert", "web/static/js/app.js",
-        "                    content: JSON.stringify([held.parent_ref || null, canonical(asStored(payload, opened || payload))]) } : null;\n",
-        "                    content: JSON.stringify([held.parent_ref || null, canonical(payload)]) } : null;\n",
+        "                    content: webCanonicalContent([held.parent_ref || null, asStored(payload, opened || payload)]) } : null;\n",
+        "                    content: webCanonicalContent([held.parent_ref || null, payload]) } : null;\n",
         ("tests/test_r13_web_edit_after_rekey_landed.py",),
         "data loss (d15-tl review 2 B1): the desktop's re-seal of an entry the web or the phone wrote last counts as another device's change: a false conflict whose only way out drops the web's edit",
     ),

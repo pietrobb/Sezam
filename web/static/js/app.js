@@ -12022,9 +12022,8 @@ async function handleModalSave(e) {
             // R13 deep d15-tl: the re-key the page had not pulled seals every
             // item of the folder again, one version up with the same content;
             // that copy is no change the user has to see first. Only another
-            // parent or other content (keys in canonical order) stops the save.
-            const canonical = v => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object'
-                ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v);
+            // parent or other content (keys in canonical order: the page's
+            // webCanonicalContent, as the rebase compares copies) stops the save.
             // Review 2 B1: the desktop re-seals an item through its model
             // (EntryMeta, EntryField): a field without sort_order gets 0 (the
             // page's and the phone's have none), a created_at or modified_at
@@ -12042,7 +12041,7 @@ async function handleModalSave(e) {
                 const held = entryId ? (state.nodes[entryId] || state.entries[entryId]) : null;
                 const payload = held ? storedPayload(held) : null;
                 return held ? { version: held.version, payload,
-                    content: JSON.stringify([held.parent_ref || null, canonical(asStored(payload, opened || payload))]) } : null;
+                    content: webCanonicalContent([held.parent_ref || null, asStored(payload, opened || payload)]) } : null;
             };
             const before = savedCopy();
             const openedBase = entryId ? webBaseNow(entryId) : {};

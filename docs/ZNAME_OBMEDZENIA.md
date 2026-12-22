@@ -1929,6 +1929,21 @@ Ostáva:
   `docs/METRICS_RATCHET.json` zmizli (povolené 32). Test
   `tests/test_r13_web_rebase_trials_throw_page_faults.py`, mutanty IF1-IF14.
 
+### Integrácia int8 (int8-fix: čo recenzenti balíka d15-tl nespustili)
+
+- **Nález 1**: `tests/test_core_ratchet.py::test_no_side_writes_a_core_rule_again`
+  padol na „web/static/js/app.js: canonical (team_log_canonical)“. Balík
+  d15-tl porovnával v `handleModalSave` kópiu pred pullom a po ňom vlastnou
+  funkciou `canonical` (kľúče v poradí, potom `JSON.stringify`), ktorá
+  nesie meno pravidla jadra a jadro nevolá.
+- **Oprava 1**: porovnanie berie `webCanonicalContent`, ktorým stránka už
+  porovnáva kópie pri rebase (`webCopiesHoldTheSameContent`, N4); vlastná
+  kópia zmizla. Pre hodnoty z `JSON.parse` (dešifrované a overené kópie
+  stránky, bez `undefined`, dátumov a funkcií) dávajú obe funkcie rovnakú
+  rovnosť, takže správanie d15-tl ostáva (testy
+  `tests/test_r13_web_edit_after_rekey_landed.py`, mutanty DW1-DW10; texty
+  DW3 a DW7 idú za novým riadkom, mutácia je tá istá).
+
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
 Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:
