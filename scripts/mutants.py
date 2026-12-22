@@ -125,6 +125,7 @@ DESK_DROP = "tests/test_r13_desktop_member_drops_refused_change.py"
 PHONE_DROP = "tests/test_r13_phone_member_drops_refused_change.py"
 # web-p7 review 8: the resync's put-back guards (B2); the drop follows the change's base (B1).
 DESK_RESYNC_UNPUSHED = "tests/test_r13_desktop_resync_unpushed_below_refused.py"
+DESK_FOLLOWS = "tests/test_r13_desktop_drop_follows_base.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -3211,8 +3212,8 @@ MUTANTS = (
     ),
     Mutant(
         "WD8", "open", "src/sezam/vault/rekey_trash.py",
-        '    if row is None or not outbox.has_write(db, object_id):\n        return None\n    if noted.get("kept"):\n',
-        '    if row is None:\n        return None\n    if noted.get("kept"):\n',
+        '    if row is None or not outbox.has_write(db, object_id):\n        return None\n    if _shadowed(db, object_id):',
+        '    if row is None:\n        return None\n    if _shadowed(db, object_id):',
         (f"{DESK_BELOW_REFUSED}::test_a_change_no_longer_queued_is_no_conflict",),
         'web-p7 review 1 B4: a change no longer queued is still named a conflict',
     ),
@@ -5160,8 +5161,8 @@ MUTANTS = (
     ),
     Mutant(
         "DS49", "revert", "src/sezam/vault/sync_resync.py",
-        "        drop_refused.put_back_for_resync(self)\n",
-        "",
+        "        put_back = drop_refused.put_back_for_resync(self)\n",
+        '        put_back = {"nodes": {}, "entries": {}}\n',
         (f"{DESK_DROP}::test_the_full_resync_queues_no_refused_copy_and_ends_synced",),
         "web-p7 review 7 B2: the full resync leaves the unsent edit shown, not queued, and S2 put back queued",
     ),
@@ -5178,6 +5179,65 @@ MUTANTS = (
         "                    or False)\n",
         (f"{DESK_RESYNC_UNPUSHED}::test_a_full_resync_puts_back_an_unpushed_change_of_a_refused_copy",),
         "x1 (web-p7 review 8 B2, AH2): an unpushed edit below a refused folder is not put back; the full resync drops x2 from the device",
+    ),
+    Mutant(
+        "DS52", "revert", "src/sezam/vault/queued_base.py",
+        '    if row is not None and row["object_type"] in ("node", "entry"):\n',
+        "    if False:\n",
+        (f"{DESK_FOLLOWS}::test_the_drop_takes_the_admins_repair",),
+        "web-p7 review 8 B1 (a): the drop goes back to the copy held at queue time over the verified copy the pull holds (the admin's repair): Alice stale for good",
+    ),
+    Mutant(
+        "DS53", "revert", "src/sezam/vault/sync_pull.py",
+        "                queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over\n"
+        "                    self._db, object_id, object_type, server_version, payload,\n"
+        '                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])\n',
+        "",
+        (f"{DESK_FOLLOWS}::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
+        "web-p7 review 8 B1 (b): --keep local over an honest conflict does not move the copy held; the drop goes back to v1 while the server holds v2",
+    ),
+    Mutant(
+        "DS54", "revert", "src/sezam/vault/sync_apply.py",
+        "                    queued_base.follow(self._db, obj_id, object_type, version, payload, parent_ref,\n"
+        "                                       is_deleted, payload_hash)\n",
+        "",
+        (f"{DESK_FOLLOWS}::test_the_drop_after_an_own_push_whose_reply_was_lost",),
+        "web-p7 review 8 B1 (c): a pull that adopts the device's own landed write as the base does not move the copy held; the drop goes back to v1",
+    ),
+    Mutant(
+        "DS55", "revert", "src/sezam/vault/rekey_trash.py",
+        "    if _shadowed(db, object_id):  # review 8 B1: the pull conflict names it (listed once)\n",
+        "    if False:\n",
+        (f"{DESK_FOLLOWS}::test_the_drop_takes_the_admins_repair",),
+        "web-p7 review 8 B1 (a): get_pull_conflicts() lists the change twice (the shadow and below the refused folder)",
+    ),
+    Mutant(
+        "DS56", "revert", "src/sezam/vault/rekey_trash.py",
+        '    if noted is not None and keep == "server" and _shadowed(db, object_id):\n',
+        "    if False:\n",
+        (f"{DESK_FOLLOWS}::test_the_drop_takes_the_admins_repair",),
+        "web-p7 review 8 B1 (a): --keep server of a kept change over the admin's repair saves no file and leaves the folders --keep local put back to the regular path",
+    ),
+    Mutant(
+        "DS57", "revert", "src/sezam/vault/sync_resync.py",
+        "            kept_back = drop_refused.kept_put_back(put_back, unauthorized)\n",
+        '            kept_back = {"nodes": {}, "entries": {}}\n',
+        (f"{DESK_FOLLOWS}::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
+        "x1 (web-p7 review 8 B1 (b)): the full resync prunes the verified copy put back below the refused folder: x2 gone from the device",
+    ),
+    Mutant(
+        "DS58", "revert", "src/sezam/vault/drop_refused.py",
+        "    return {t: {i: v for i, v in put_back[t].items() if i in refused} for t in put_back}\n",
+        "    return {t: dict(put_back[t]) for t in put_back}\n",
+        (f"{DESK_FOLLOWS}::test_a_full_resync_before_the_pull_takes_the_admins_repair",),
+        "web-p7 review 8 B1: the full resync keeps the older copy put back over the server copy the snapshot takes (its version, not the server's)",
+    ),
+    Mutant(
+        "DS59", "revert", "src/sezam/vault/drop_refused.py",
+        '    if "server" not in held:\n',
+        "    if True:\n",
+        (f"{DESK_FOLLOWS}::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
+        "web-p7 review 8 B1: a verified server copy held is put back as a row (no such fields): the drop fails",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

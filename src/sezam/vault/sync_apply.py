@@ -14,7 +14,7 @@ from typing import Optional
 from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import key_store, outbox, pending_states, sync_core
+from . import key_store, outbox, pending_states, queued_base, sync_core
 from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
 from .key_rotation import (
@@ -90,6 +90,9 @@ class ApplyMixin:
                 )
                 if decision in ("sent", "adopt_as_base"):
                     self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
+                    # Review 8 B1: a drop goes back to the copy the change now builds on.
+                    queued_base.follow(self._db, obj_id, object_type, version, payload, parent_ref,
+                                       is_deleted, payload_hash)
                 # Stateful test SecondAdminMachine@40: the server holds this
                 # very change (here a delete another device made too), but the
                 # row also rides in this device's unsent re-key batch - its

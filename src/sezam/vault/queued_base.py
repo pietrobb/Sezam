@@ -14,6 +14,17 @@ copy this device held: the server's copy it took, or its own one the server
 confirmed. Only this device's own earlier state is ever put back; no server
 data is trusted for it. The triggers are TEMP (per connection, made at each
 open, as INV-6's): an existing vault needs no new schema version.
+
+Review 8 B1: the trigger fires on the first INSERT only, and a rebase
+re-queues with INSERT OR IGNORE, so that copy did not follow the change's
+base. The drop then went back to a copy older than one the device had taken
+since, and the member stayed stale for good with nothing queued or listed.
+Now the copy held is the last verified copy the change builds on: a rebase
+onto a verified server copy (the pull conflict's shadow kept over, a pulled
+copy adopted as the base) makes that copy the one held (follow), and a
+verified copy the pull holds now (the conflict shadow) goes first
+(verified_copy). A rebase onto a copy the pulls refused never does: the
+held copy stays the older verified one.
 """
 
 from __future__ import annotations
@@ -57,19 +68,58 @@ def copy_of(db: Any, object_id: str) -> Optional[dict]:
     if not raw or not outbox.has_write(db, object_id):
         return None
     held = json.loads(raw)
+    if "server" in held:  # a verified server copy (follow)
+        held["server"]["payload"] = bytes.fromhex(held["server"]["payload"])
+        return held
     held["meta"] = bytes.fromhex(held["meta"])
     held["data"] = None if held.get("data") is None else bytes.fromhex(held["data"])
     return held
 
 
+def follow(db: Any, object_id: str, object_type: str, version: int, payload: bytes,
+           parent_ref: Optional[str], is_deleted, payload_hash: Optional[str]) -> None:
+    """Review 8 B1: the queued change of ``object_id`` now builds on this
+    verified server copy (the pull judged it; never a copy it refused): it
+    becomes the copy held, so a drop goes back to it. In the caller's
+    transaction, after the rebase queued the write."""
+    if not outbox.has_write(db, object_id):
+        return
+    db.set_meta(PREFIX + object_id, json.dumps({
+        "object_type": object_type, "version": version, "hash": payload_hash,
+        "server": {"payload": payload.hex(), "parent_ref": parent_ref, "is_deleted": 1 if is_deleted else 0},
+    }))
+
+
+def verified_copy(db: Any, object_id: str) -> Optional[dict]:
+    """Review 8 B1: what a drop of the queued change of ``object_id`` goes
+    back to. The verified server copy the pull holds for it now (its
+    conflict shadow: newer than any copy the change was made on), as the
+    phone's takeServerVersion takes it first; else copy_of."""
+    if not outbox.has_write(db, object_id):
+        return None
+    row = db.fetchone(
+        "SELECT object_type, server_version, server_payload, server_parent_ref, server_is_deleted, "
+        "server_payload_hash FROM sync_conflicts WHERE object_id = ?", (object_id,))
+    if row is not None and row["object_type"] in ("node", "entry"):
+        return {
+            "object_type": row["object_type"], "version": row["server_version"],
+            "hash": row["server_payload_hash"],
+            "server": {"payload": bytes(row["server_payload"]), "parent_ref": row["server_parent_ref"],
+                       "is_deleted": row["server_is_deleted"]},
+        }
+    return copy_of(db, object_id)
+
+
 def put_back(db: Any, object_id: str, held: dict) -> None:
-    """``object_id`` becomes ``held`` (copy_of) again and its write leaves the
-    outbox: the change is dropped. What this device sent above that version
-    (writes the server refused) is forgotten, so neither a later rebase nor
-    a full resync counts it as the server's; that version is again one it
-    sent when it was (a rebase forgot it: a later full resync then took the
-    member's own folder for none of hers and dropped it). In the caller's
-    transaction."""
+    """``object_id`` becomes ``held`` (copy_of, a row this device held) again
+    and its write leaves the outbox: the change is dropped. What this device
+    sent above that version (writes the server refused) is forgotten, as
+    hygiene: the client keeps such rows elsewhere too, and no case is known
+    where one left changes an outcome (review 8, AH6). That version is again
+    one it sent when it was (a rebase forgot it: a later full resync then
+    took the member's own folder for none of hers and dropped it). A
+    verified server copy (follow, verified_copy) is applied instead
+    (drop_refused.back_to). In the caller's transaction."""
     if held["object_type"] == "node":
         db.execute(
             "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, dek_id = ?, version = ?, is_deleted = ?, "

@@ -212,12 +212,21 @@ def _below_refused_still(db, object_id: str, noted: dict):
     row = db.fetchone(f"SELECT version, base_version, base_hash FROM {table} WHERE id = ?", (object_id,))
     if row is None or not outbox.has_write(db, object_id):
         return None
+    if _shadowed(db, object_id):  # review 8 B1: the pull conflict names it (listed once)
+        return None
     if noted.get("kept"):
         return (noted["kept"][0], row) if noted.get("refused_again") else None
     held = _refused_folder_held_above(db, object_id, local=True)
     if held is None:
         return None
     return held[0], row
+
+
+def _shadowed(db, object_id: str) -> bool:
+    """A queued change the pull holds a verified server copy of (its
+    conflict shadow)."""
+    return outbox.has_write(db, object_id) and db.fetchone(
+        "SELECT 1 FROM sync_conflicts WHERE object_id = ?", (object_id,)) is not None
 
 
 def conflicts_below_refused(db) -> list[dict]:
@@ -246,9 +255,12 @@ def resolve_below_refused(client, object_id: str, keep: str):
     supersedes the server's (the user's choice, as the web's Keep my changes
     puts it back), and the next push and pull send the change on top of it.
     ``server`` (web-p7 review 7 B2): the change is dropped, and the folder
-    ``local`` put back for it, each back to the copy this device held when
-    it was queued, after the vault is saved to a file
-    (drop_refused.drop_change, which returns that file). Before, ``server``
+    ``local`` put back for it, each back to the last verified copy it
+    builds on (review 8 B1: the pull's conflict shadow first, then the copy
+    held, which a rebase onto a verified copy moves), after the vault is
+    saved to a file (drop_refused.drop_change, which returns that file).
+    A noted change the pull holds a shadow of is listed once, as the pull
+    conflict; ``local`` of it is the regular rebase. Before, ``server``
     took back only a held-back server copy that was the change's base, and
     otherwise named ``local``: for a member who may not write the tree the
     server's copy is in, the server refused ``local`` on every push and
@@ -257,6 +269,15 @@ def resolve_below_refused(client, object_id: str, keep: str):
 
     db = client._db
     noted = (db.get_meta_json(BELOW_REFUSED_CONFLICTS_META) or {}).get(object_id)
+    if noted is not None and keep == "server" and _shadowed(db, object_id):
+        # Review 8 B1: the pull holds a verified server copy of it (an honest
+        # change since, the admin's repair): the drop takes that copy, and
+        # puts back the folders '--keep local' put back for it. Before, the
+        # regular path left them queued, or the drop went back to an older copy.
+        pending_states.refuse_if_blocked(db, pending_states.RESOLVE_CONFLICT, object_id=object_id)
+        table = "nodes" if noted["object_type"] == "node" else "entries"
+        return drop_change(client, object_id, noted, db.fetchone(
+            f"SELECT version, base_version, base_hash FROM {table} WHERE id = ?", (object_id,)))
     still = None if noted is None else _below_refused_still(db, object_id, noted)
     if still is None:
         return False

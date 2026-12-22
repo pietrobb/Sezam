@@ -680,7 +680,7 @@ class ResyncMixin:
         # web-p7 review 7 B2: a change below a copy the pulls refused goes
         # back to the copy held when it was queued (it is in the file now),
         # before this device's own copies are read (once the snapshot verified).
-        drop_refused.put_back_for_resync(self)
+        put_back = drop_refused.put_back_for_resync(self)
         # This device's copies the server confirmed (sent, not unsent work).
         own_sent = {
             table: {
@@ -832,11 +832,13 @@ class ResyncMixin:
             for envelope_id, grant in unsent_grants.items():
                 outbox.put(self._db, outbox.TEAM_GRANT, grant, envelope_id)
             prune("dek_archive", ids_by_type["dek_archive"])
+            kept_back = drop_refused.kept_put_back(put_back, unauthorized)
             prune("entries", [i for i in ids_by_type["entry"] if i not in unauthorized] + held_ids
-                  + list(kept_sent["entries"]))
+                  + list(kept_sent["entries"]) + list(kept_back["entries"]))
             prune("audit_log", ids_by_type["audit"])
             prune("nodes", [i for i in ids_by_type["node"] if i not in unauthorized] + held_ids + (
-                [own_root["id"]] if own_root else []) + list(kept_sent["nodes"]) + list(went_back))
+                [own_root["id"]] if own_root else []) + list(kept_sent["nodes"]) + list(went_back)
+                + list(kept_back["nodes"]))
             self._db.execute(
                 "DELETE FROM object_server_seq WHERE object_id NOT IN "
                 "(SELECT id FROM nodes UNION SELECT id FROM entries)"
@@ -877,6 +879,9 @@ class ResyncMixin:
                 "DELETE FROM entry_history WHERE entry_id NOT IN (SELECT id FROM entries) "
                 "OR dek_id NOT IN (SELECT id FROM deks UNION SELECT id FROM key_store)"
             )
+            for table, kept in kept_back.items():  # review 8 B1: as the device holds them, not sent
+                for obj_id, version in kept.items():
+                    self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))
             for table, kept in kept_sent.items():
                 for obj_id, version in kept.items():
                     self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))

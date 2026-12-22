@@ -19,7 +19,7 @@ from ..models import bytes_to_ulid, ulid_to_bytes
 from .personal_root import (
     drop_unsent_root, is_personal_root, make_prejoin_root_personal, new_pristine_root, served_root_to_adopt,
 )
-from . import key_store, oplock, outbox, pending_states, sync_core, sync_reask
+from . import key_store, oplock, outbox, pending_states, queued_base, sync_core, sync_reask
 from .sealed import open_sealed
 from .rekey_trash import conflicts_below_refused, resolve_below_refused
 from .sync_writers import WRITES_AUDITED_META
@@ -683,6 +683,9 @@ class PullMixin:
                     object_id, object_type, server_version, shadow["server_payload_hash"],
                     server_parent=shadow["server_parent_ref"] or "",
                 )
+                queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over
+                    self._db, object_id, object_type, server_version, payload,
+                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])
             # Keeping the server's delete of a folder that holds unsent work
             # here left that work refused on every push (stateful test SM3).
             self._revive_folders_of_unsent()
