@@ -123,6 +123,8 @@ PHONE_DELETE_R4 = "tests/test_r13_phone_delete_keep_review4.py"
 # web-p7 review 7: a member who may not write the tree a forged move put her folder in (B1-B3).
 DESK_DROP = "tests/test_r13_desktop_member_drops_refused_change.py"
 PHONE_DROP = "tests/test_r13_phone_member_drops_refused_change.py"
+# web-p7 review 8: the resync's put-back guards (B2); the drop follows the change's base (B1).
+DESK_RESYNC_UNPUSHED = "tests/test_r13_desktop_resync_unpushed_below_refused.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -5162,6 +5164,20 @@ MUTANTS = (
         "",
         (f"{DESK_DROP}::test_the_full_resync_queues_no_refused_copy_and_ends_synced",),
         "web-p7 review 7 B2: the full resync leaves the unsent edit shown, not queued, and S2 put back queued",
+    ),
+    Mutant(
+        "DS50", "revert", "src/sezam/vault/drop_refused.py",
+        '                if (row["object_id"] in refused | noted\n',
+        '                if (row["object_id"] in noted\n',
+        (f"{DESK_RESYNC_UNPUSHED}::test_a_full_resync_puts_back_an_unpushed_change_of_a_refused_copy",),
+        "x1 (web-p7 review 8 B2, AH1): an unpushed edit of a copy the pull refused in place is not put back; the full resync drops x2 from the device",
+    ),
+    Mutant(
+        "DS51", "revert", "src/sezam/vault/drop_refused.py",
+        '                    or _refused_folder_held_above(db, row["object_id"], local=True) is not None)\n',
+        "                    or False)\n",
+        (f"{DESK_RESYNC_UNPUSHED}::test_a_full_resync_puts_back_an_unpushed_change_of_a_refused_copy",),
+        "x1 (web-p7 review 8 B2, AH2): an unpushed edit below a refused folder is not put back; the full resync drops x2 from the device",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
