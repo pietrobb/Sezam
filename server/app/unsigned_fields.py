@@ -458,6 +458,15 @@ _HELD_NOT_ASKED = {key: Field(UNREAD, "this client never calls /api/objects/held
 _ANCHOR_NOTE = {key: Field(UNREAD, "the name is the core's anchor-pin answer, not the server's") for key in (
     "DELETE /api/users/{user_id} .note", "PATCH /api/users/{user_id}/reactivate .note")}
 
+# R13 int8-fix: the page reads no created_at of a server reply (its user list,
+# share list and org-recovery status show none). The one ``['created_at'`` in
+# its sources is handleModalSave's list of the time keys of a decrypted
+# entry's own payload (storedPayload of the copy it opened and of the one after
+# its pull), which the desktop's re-seal stamps; PullObject has no created_at.
+_ENTRY_TIME = {key: Field(UNREAD, "the name is a field of a decrypted entry (handleModalSave compares the "
+                                  "copies before and after its pull), not the server's") for key in (
+    "UserInfo.created_at", "ShareInfo.created_at", "OrgRecoveryStatusResponse.created_at")}
+
 CLIENT_FIELDS: dict[str, dict[str, Field]] = {
     "web": {
         "VerifyResponse.is_admin": Field(
@@ -518,6 +527,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **_pull_fields(("verifyObjectSignature", "pullAndBuildTreeLocked"), "pullAndBuildTreeLocked",
                        "syncWebTeamLog", Field(HINT, _HELD_SEQ + _NO_BOUND, ("webPulledIsStale",))),
         "PullObject.modified_at": Field(UNREAD, "the name is a field of a decrypted entry, not the server's"),
+        **_ENTRY_TIME,
         **_ANCHOR_NOTE,
         **_log_fields("syncWebTeamLog", "webTeamLogRefusal", "replay"),
         **_HELD_NOT_ASKED,

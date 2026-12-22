@@ -1943,6 +1943,20 @@ Ostáva:
   rovnosť, takže správanie d15-tl ostáva (testy
   `tests/test_r13_web_edit_after_rekey_landed.py`, mutanty DW1-DW10; texty
   DW3 a DW7 idú za novým riadkom, mutácia je tá istá).
+- **Nález 2**: `tests/test_unsigned_fields.py::test_every_field_a_client_reads_is_classified_for_that_client`
+  padol na „read by web, not classified“ pre `UserInfo.created_at`,
+  `ShareInfo.created_at` a `OrgRecoveryStatusResponse.created_at`. Skener
+  hľadá v zdrojoch webu `.created_at` alebo `['created_at'`; jediný výskyt je
+  zoznam `['created_at', 'modified_at']` v `handleModalSave` (d15-tl recenzia
+  2): časy, ktoré desktop pri novom zapečatení zapíše do vlastného obsahu
+  dešifrovanej položky (`storedPayload` kópie pred pullom a po ňom).
+  Odpoveď servera stránka nečíta: zoznam používateľov, zdieľaní ani stav
+  obnovy organizácie žiadny `created_at` neukazuje a `PullObject` také pole
+  nemá.
+- **Oprava 2**: `server/app/unsigned_fields.py` zaraďuje tieto tri mená pre
+  web ako UNREAD s týmto dôvodom (ako `PullObject.modified_at`: meno poľa
+  dešifrovanej položky, nie servera). Nijaký údaj servera nedostal dôveru a
+  `KNOWN_CLIENT_DECIDES` ostáva prázdne.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
