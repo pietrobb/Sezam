@@ -24,6 +24,7 @@ from typing import Optional
 
 from .. import teamlog
 from . import outbox, sync_core
+from .schema import row_payload_hash
 from .sync_common import (
     CONFIRMED_MEMBER_KEYS_META,
     logger,
@@ -493,6 +494,20 @@ class WritersMixin:
         UNKNOWN_KEY_WRITES_META, BELOW_REFUSED_WRITES_META, CYCLE_REFUSED_WRITES_META,
     )
 
+    def _held_copy(self, obj: dict) -> Optional[list]:
+        """[version, payload hash] of the server copy the row held for `obj`
+        stands on: its base if a write of it is queued, else the row itself;
+        None if this device holds no row of it."""
+        table, data = ("nodes", "NULL") if obj["object_type"] == "node" else ("entries", "encrypted_data")
+        row = self._db.fetchone(
+            f"SELECT version, base_version, base_hash, encrypted_meta, {data} AS encrypted_data "
+            f"FROM {table} WHERE id = ?", (obj["id"],))
+        if row is None:
+            return None
+        if outbox.has_write(self._db, obj["id"]):
+            return [row["base_version"], row["base_hash"]]
+        return [row["version"], row_payload_hash(row["encrypted_meta"], row["encrypted_data"])]
+
     def _without_copies_refused_here(self, objects: list[dict]) -> tuple[list[dict], dict]:
         """web-p7 review 4 B2: the server's state the audit judges, without
         the copies a pull here refused (the very copy: same version and
@@ -501,14 +516,27 @@ class WritersMixin:
         audit judged a forged chain the pull had refused as the server's
         truth: everything below it was too deep and this member's own Sub
         and x were deleted, and with no record left the next pull took the
-        forged moves. Returns the copies to judge and, per meta, what the
-        pulls noted for those set apart (to keep over the judgment)."""
+        forged moves. Review 5 B1: also the copies this device does not
+        hold (its row stands on another copy): never applied here, they are
+        the next delta pull's to judge, and before, a forged one the audit
+        fetched first deleted the member's own row for good. Returns the
+        copies to judge and, per meta, what the pulls noted for those set
+        apart (to keep over the judgment)."""
         refused = self._db.get_meta_json(REFUSED_COPIES_META) or {}
-        apart = {
-            obj["id"] for obj in objects
-            if obj.get("object_type") in ("node", "entry") and obj.get("id") in refused
-            and list(refused[obj["id"]]) == [obj.get("version"), obj.get("payload_hash")]
-        }
+        apart = set()
+        for obj in objects:
+            if obj.get("object_type") not in ("node", "entry"):
+                continue
+            server = [obj.get("version"), obj.get("payload_hash")]
+            if obj.get("id") in refused and list(refused[obj["id"]]) == server:
+                apart.add(obj["id"])
+                continue
+            # web-p7 review 5 B1: a copy this device does not hold (another
+            # than its row's) was never applied here: the next delta pull
+            # judges it, and the audit never deletes the row held for it.
+            held = self._held_copy(obj)
+            if held is not None and held != server:
+                apart.add(obj["id"])
         noted = {
             key: {i: v for i, v in (self._db.get_meta_json(key) or {}).items() if i in apart}
             for key in self._REFUSAL_METAS

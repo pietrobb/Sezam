@@ -117,6 +117,8 @@ PHONE_R3 = "tests/test_r13_phone_keep_below_refused_review3.py"
 WEB_DEEP_CHAIN = "tests/test_r13_web_forged_deep_chain.py"
 PHONE_DEEP_CHAIN = "tests/test_r13_phone_forged_deep_chain.py"
 DESK_DEEP_CHAIN = "tests/test_r13_desktop_forged_deep_chain.py"
+# web-p7 review 5: the desktop's audit and a copy it never applied (B1); held-back moves (B2).
+DESK_AUDIT_NOT_HELD = "tests/test_r13_desktop_audit_copy_not_held.py"
 PHONE_DELETE_R4 = "tests/test_r13_phone_delete_keep_review4.py"
 
 MUTANTS = (
@@ -5003,6 +5005,28 @@ MUTANTS = (
         "            for key, rows in noted.items():\n                if False:\n",
         (f"{DESK_DEEP_CHAIN}::test_the_audit_judges_the_refused_copies_in_the_tree_held",),
         "web-p7 review 4 B2: the audit forgets the refusals the pulls noted: the change below the forged move is named no conflict (stuck)",
+    ),
+    Mutant(
+        "DS37", "revert", "src/sezam/vault/sync_writers.py",
+        "            if held is not None and held != server:\n",
+        "            if False:\n",
+        (f"{DESK_AUDIT_NOT_HELD}::test_the_audit_keeps_a_row_whose_server_copy_it_never_applied",
+         f"{DESK_AUDIT_NOT_HELD}::test_the_audit_after_a_taken_deep_move_removes_only_what_is_too_deep"),
+        "x1 data loss (web-p7 review 5 B1): the audit judges a server copy this device never applied and deletes the member's own row and its history for good",
+    ),
+    Mutant(
+        "DS38", "revert", "src/sezam/vault/sync_writers.py",
+        '            taken = held | set(verdict["blocked"])\n',
+        '            taken = set(verdict["blocked"])\n',
+        (f"{DESK_AUDIT_NOT_HELD}::test_a_held_back_move_of_a_deep_subtree_does_not_audit",),
+        "web-p7 review 5 B2: the depth check counts moves held back below an unknown folder, which never land",
+    ),
+    Mutant(
+        "DS39", "revert", "src/sezam/vault/sync_writers.py",
+        '        if outbox.has_write(self._db, obj["id"]):\n            return [row["base_version"], row["base_hash"]]\n',
+        '        if False:\n            return [row["base_version"], row["base_hash"]]\n',
+        (f"{DESK_AUDIT_NOT_HELD}::test_the_audit_removes_a_forgery_an_older_client_applied_under_a_queued_edit",),
+        "web-p7 review 5 B1: a queued edit on a forgery an older client applied hides it from the audit (the row, not its base, is taken as the copy held)",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
