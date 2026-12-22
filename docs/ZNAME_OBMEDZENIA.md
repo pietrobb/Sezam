@@ -2163,20 +2163,53 @@ Ostáva:
     zadržaný presun G (61 priečinkov obsahu pod ním) pod dva nové
     zadržané priečinky audit nespustí a G ostane vo Fin. Mutanty DS37 až
     DS39 (DS38 je AD1 recenzie 5).
+- **Recenzia 6 balíka web-p7 (opravené):**
+  - B1: stráž auditu z recenzie 5 porovnáva [verziu, hash obsahu] držanej
+    kópie s kópiou servera, no každý podvrh v testoch bol o verziu vyššie,
+    takže porovnanie len verzie (AM3 recenzie 6) testy prežilo. Klamúci
+    server však môže dať kópiu x, ktorú Carol znova podpísala na tej istej
+    verzii (v1, nový obsah, nový commit): s porovnaním len verzie ju audit
+    odmietne a zmaže vlastný x člena natrvalo (x1). Test
+    `tests/test_r13_desktop_audit_copy_not_held.py` má teraz aj tento
+    prípad (notebook admina, desktop Alice, zmena admina vo fronte): nič sa
+    nezmaže, x v1 ostane čitateľný, ďalší pull kópiu odmietne
+    (`REFUSED_COPIES_META` == [1, digest]) a úprava admina skončí uložená
+    pod kľúčom Fin. Mutant DS40 (AM3) je zabitý; na 8b196c8 sú nové
+    prípady červené (x zmazaný).
+  - B2: obmedzenie „nový prehliadač alebo nové zariadenie“ bolo opísané
+    príliš úzko a položka o členovi, ktorému admin vzal zápis, pripisovala
+    podvrhu niečo, čo spôsobí aj samotné odobratie zápisu; obe opravené
+    nižšie.
 - **Ostáva:**
-  - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
-    porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
-    vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón), a
-    ďalšia úprava ide pod kľúčom toho stromu (únik; vlastná úloha, potrebuje
-    vlastníka). Audit desktopu ho už nevynúti (recenzia 5: audit nezmaže
-    riadok kvôli kópii, ktorú pull odmietol, ani kvôli kópii, ktorú
-    zariadenie nedrží); plný resync, ktorý používateľ spustí sám, súdi stav
-    servera od nuly ako nové zariadenie (vlastná úloha).
+  - Každé zariadenie, ktoré nedrží kópiu priečinka spred podvrhu, nemá s
+    čím porovnať: nový prehliadač (bez checkpointu), nové zariadenie, plný
+    resync, ktorý používateľ spustí sám, ale aj zariadenie synchronizované
+    celý čas, ktoré poctivú kópiu nestiahlo skôr, než ju server podvrhol
+    (okno je čas, keď bolo zariadenie offline cez poctivý zápis aj
+    podvrh); notebook admina nevynímajúc. Podvrhnutý presun od člena,
+    ktorý píše v cieľovom strome, tam vyzerá ako jeho vlastný priečinok
+    (desktop, web aj telefón). Sonda R6Q recenzie 6
+    (`test_r6q_device_that_missed_the_honest_copy`, rovnako na f9e3773 aj v
+    tomto balíku): Alice vytvorí S2 vo Fin s položkou x2, Carol (Fin číta,
+    v Ops píše) so serverom podvrhne presun S2 do Ops. Notebook admina,
+    synchronizovaný celý čas, no S2 v1 nikdy nestiahol, vezme S2 v Ops a
+    jeho nová položka z v S2 ide pod kľúčom Ops: Bob ju prečíta („admin-z“,
+    únik) a Alice, ktorá vo Fin píše, dostane KeyError (vymknutá z
+    položky, ktorá patrí do jej stromu). Admin nevidí nič na vyriešenie
+    (žiadny konflikt), takže ani Keep, na ktorý čaká Alice (nižšie), nemusí
+    prísť. Bez podpísanej histórie (poslednej poctivej kópie, ktorú server
+    nevie zatajiť) to klient uzavrieť nevie: otvorené x1 (únik aj
+    vymknutie), potrebuje vlastnú úlohu a vlastníka. Audit desktopu ho už
+    nevynúti (recenzia 5: audit nezmaže riadok kvôli kópii, ktorú pull
+    odmietol, ani kvôli kópii, ktorú zariadenie nedrží).
   - Databáza, ktorú synchronizoval starší klient (pred kontrolou H4) a
     ktorá použila podvrhnutú kópiu existujúcej poctivej položky (podpis na
     mieste): audit položku zmaže, lebo poslednú poctivú kópiu nedrží ani
     server. Týka sa len databáz zo starších klientov; súčasný klient takú
-    kópiu nepoužije.
+    kópiu nepoužije. Naopak klamúci server môže starší podvrh v takej
+    databáze udržať: vynechá ho zo snímky auditu (šlo to už na f9e3773,
+    snímka nemá overený hash stavu) alebo dá inú podpísanú kópiu tej
+    položky (recenzia 6, N1).
   - Každý pull môže teraz stáť jedno posúdenie jadrom na odmietnutú kópiu
     (recenzia 5, N1): klamúci server môže veľký trezor spomaliť.
   - Člen bez práva zápisu do Ops (Alice) pri P7: jej Keep zariadenie dovolí
@@ -2189,15 +2222,31 @@ Ostáva:
     (riadok vo fronte drží len jej zmenu): zmena Alice čaká, kým Keep admina
     Sub a x nevráti; ostatné zmeny sa synchronizujú. Server tu odmieta
     oprávnený zápis (len pri klamúcom serveri a členovi, ktorý podvrh
-    podpíše); klient ho k zápisu donútiť nemôže.
+    podpíše); klient ho k zápisu donútiť nemôže. Keep admina pritom nemusí
+    prísť: zariadenie admina, ktoré poctivú kópiu nikdy nedržalo, nevidí
+    žiadny konflikt (sonda R6Q, prvá položka). Toto čakanie nemá cestu von,
+    ktorú by Alice zvolila sama a skončila synchronizovaná (pravidlo
+    operátora ho nepripúšťa); „Use the server's version“ by mohla aspoň
+    zahodiť zmenu vo fronte, nechať kópiu, ktorú telefón prijal, a skončiť
+    synchronizovaná (recenzia 6, N3; vlastná úloha, potrebuje vlastníka,
+    spolu s prvou položkou).
   - Člen, ktorému admin vzal zápis, kým mal na telefóne zmenu vo fronte pod
     podvrhnutým presunom (test B5, sonda): Keep sa odmietne a „Use the
     server's version“ ponúkne plný resync, ten však zmenu drží vo fronte
     ďalej (denník teraz odmietne aj jeho vlastnú kópiu na serveri, takže ju
-    plný resync nechá, ako ju telefón drží), a po odobratí zápisu telefón
-    položku vôbec neukáže. Zmenu nemôže nikdy odoslať (zápis nemá);
-    potrebuje cestu „zahodiť zmenu“ a vziať kópiu servera (vlastná úloha).
-    Ostatné zmeny sa synchronizujú.
+    plný resync nechá, ako ju telefón drží). Zmenu nemôže nikdy odoslať
+    (zápis nemá); potrebuje cestu „zahodiť zmenu“ a vziať kópiu servera
+    (recenzia 6, N3; vlastná úloha, potrebuje vlastníka; pravidlo
+    operátora toto čakanie nepripúšťa). Ostatné zmeny sa synchronizujú.
+    Opravené tvrdenie: to, že telefón po odobratí zápisu položku vôbec
+    neukáže, nespôsobuje podvrh (nasledujúca položka).
+  - Telefón po odobratí zápisu, bez akéhokoľvek podvrhu (recenzia 6, N2;
+    existovalo už na f9e3773, x1, mimo tohto balíka): keď admin urobí Alice
+    vo Fin len čitateľkou, jej telefón prestane ukazovať jej vlastný S2 aj
+    x2 (sonda `test_r6p_demotion_view`: z 5 uzlov a 2 položiek ostanú 4 a
+    1); desktop Alice x2 číta ďalej a plný resync ich nevráti. Zdá sa, že
+    telefón súdi každú držanú kópiu podľa súčasného denníka, takže zápis
+    spred odobratia práva odmietne. Vlastná úloha, potrebuje vlastníka.
   - Desktop člena (nájdené pri sonde B4 recenzie 3, nie je v tomto balíku):
     keď desktop Alice stiahne naraz Sub, ktorý Carol znova podpísala na
     mieste, a poctivú úpravu x od admina pod ním, ukáže x v1 (sonda; pull
