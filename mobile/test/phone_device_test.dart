@@ -178,6 +178,15 @@ void main() {
               return cycle.push.errors.isEmpty
                   ? null
                   : 'push: ${cycle.push.errors.join('; ')}';
+            // web-p7 review 3 B1: the dialog's 'Keep my changes' of one
+            // conflict, with the server version the dialog was given.
+            case 'keep':
+              final kept = await vault.keepLocalChange(
+                cmd['id'] as String,
+                cmd['server_version'] as int,
+              );
+              await vault.reloadData();
+              return kept ? null : 'not kept';
             case 'pull':
               pulledConflicts = [
                 for (final c in (await sync.pull()).conflicts) c.id,

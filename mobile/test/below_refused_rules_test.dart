@@ -113,9 +113,15 @@ void main() {
     expect([
       for (final c in await db.getSyncConflictShadows()) c['object_id'],
     ], isNot(contains(id('X'))));
-    // The folder sent above the refused copy: no conflict any more.
+    // The folder put back above the refused copy (a Keep, whose push the
+    // server refused again: a note left after a Keep is a new one): still a
+    // conflict while noted (web-p7 review 3 B5: Use the server's version
+    // then offers the full resync), with no folder left to put back.
     await row('F', null, 3);
-    expect(await listed(), isEmpty);
+    expect(await listed(), [id('X')]);
+    final again = await belowRefusedConflict(await db.database, id('X'));
+    expect(again!.folders, isEmpty);
+    expect(again.nearest, id('F'));
     await row('F', null, 1);
     expect(await listed(), [id('X')]);
     // A later pull took a copy of the folder.

@@ -288,7 +288,11 @@ class _VaultScreenState extends State<VaultScreen>
                             'The server holds a copy of folder '
                             '${conflict.belowRefusedFolder} the team log '
                             'refused. Keep my changes puts that folder back '
-                            'where this phone holds it.'}',
+                            'where this phone holds it.'}'
+                  '${!conflict.serverCopyRefused ? '' : '\n'
+                            "The server's copy of it is one the team log "
+                            'refused. Keep my changes replaces it with '
+                            'yours.'}',
             ),
           ].join('\n\n'),
         ),

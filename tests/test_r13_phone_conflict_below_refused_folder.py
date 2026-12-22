@@ -159,9 +159,9 @@ def test_a_new_item_below_a_forged_folder_move(server, tmp_path, keep):  # noqa:
 
 
 def test_keep_mine_of_a_delete_below_the_forged_move(server, tmp_path):  # noqa: F811
-    """The phone deletes x (Carol's x forged too; the pull holds her copy
-    aside as a conflict, the phone's copy being a tombstone): Keep puts Sub
-    back and the delete goes on top of Carol's x; nothing is left queued."""
+    """The phone deletes x (Carol's x forged too; the pull refuses her copy,
+    judged in the tree this phone took, review 3 B4): Keep puts Sub back and
+    the delete goes on top of Carol's x; nothing is left queued."""
     url, db = server
     t = _team(url, tmp_path)
     phone = _phone(url, tmp_path, db, t, only_sub=False)

@@ -955,6 +955,17 @@ Future<LocalTeamLog> _catchUpTeamLog(
 /// rows after the pull, a removal or move against what this device held
 /// ([held]). A refused change is not applied; the copy held stays.
 /// [reasons], when given, gets why each refused folder/item was refused.
+///
+/// web-p7 review 3 B4: judged in the tree of the copies taken, as the web's
+/// pull. The rows after the pull held the refused copies too: Carol's x
+/// under Ops's key below her forged move of Sub into Ops was judged in Ops
+/// (where she writes) once this phone held no live x to move it from (its
+/// delete queued), and was held aside as a conflict 'Use the server's
+/// version' could take. Now a refused copy is replaced by the copy held (or
+/// left out) and the rest judged again in that tree, the topmost refusal
+/// first: what is below a folder this phone held may be refused only for
+/// the tree that folder's refused copy put it in (an honest edit below the
+/// forged move is taken); below one it never held, it stays refused with it.
 Set<String> teamLogRefusedPulls(
   List<Map<String, dynamic>> pulled,
   Map<String, Map<String, dynamic>> held,
@@ -963,19 +974,58 @@ Set<String> teamLogRefusedPulls(
   String? ownEncryptionPk,
   Map<String, String>? reasons,
 }) {
-  final after = {...held, for (final row in pulled) row['id'] as String: row};
-  final judged = [
+  final judgedAll = [
     for (final row in pulled)
       if (row['object_type'] == 'node' || row['object_type'] == 'entry') row,
   ];
-  final verdicts = teamLogVerdicts(
-    judged,
-    held,
-    team,
-    ownUserId: ownUserId,
-    sealing: false,
-    after: after,
-  );
+  final refused = <String>{};
+  for (var pass = 0; pass < 64; pass++) {
+    final after = {
+      ...held,
+      for (final row in pulled)
+        if (!refused.contains(row['id'])) row['id'] as String: row,
+    };
+    final judged = [
+      for (final row in judgedAll)
+        if (!refused.contains(row['id'])) row,
+    ];
+    final verdicts = teamLogVerdicts(
+      judged,
+      held,
+      team,
+      ownUserId: ownUserId,
+      sealing: false,
+      after: after,
+    );
+    final fresh = <String, String>{
+      for (var i = 0; i < judged.length; i++)
+        if (verdicts[i].refusal != null)
+          judged[i]['id'] as String: verdicts[i].refusal!,
+    };
+    if (fresh.isEmpty) break;
+    final replaced = {
+      for (final id in fresh.keys)
+        if (held.containsKey(id)) id,
+    };
+    bool below(String id) {
+      final seen = <String>{};
+      var cur = after[id]?['parent_ref'] as String?;
+      while (cur != null && seen.add(cur) && seen.length < 64) {
+        if (replaced.contains(cur)) return true;
+        cur = after[cur]?['parent_ref'] as String?;
+      }
+      return false;
+    }
+
+    final top = [
+      for (final id in fresh.keys)
+        if (!below(id)) id,
+    ];
+    for (final id in top.isEmpty ? fresh.keys : top) {
+      _noted(reasons, id, fresh[id]);
+      refused.add(id);
+    }
+  }
   return {
     for (final row in pulled)
       if (row['object_type'] == 'envelope' &&
@@ -992,10 +1042,7 @@ Set<String> teamLogRefusedPulls(
                 : team.members[row['target_user_id']]?.encryptionPk ?? '',
           ))
         row['id'] as String,
-    for (var i = 0; i < judged.length; i++)
-      if (_noted(reasons, judged[i]['id'] as String, verdicts[i].refusal) !=
-          null)
-        judged[i]['id'] as String,
+    ...refused,
   };
 }
 

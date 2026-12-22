@@ -109,6 +109,10 @@ DESK_BELOW_REFUSED_R2 = "tests/test_r13_desktop_below_refused_review2.py"
 PHONE_BELOW_REFUSED = "tests/test_r13_phone_conflict_below_refused_folder.py"
 PHONE_BELOW_REFUSED_RULES = f"{PHONE_BELOW_REFUSED}::test_the_phone_below_refused_rules"
 PHONE_KEEP = f"{PHONE_BELOW_REFUSED}::test_keep_mine_puts_the_folder_back_and_the_edit_ends_saved_in_fin"
+# web-p7 review 3: the phone's state hash (B2), Keep and Use server (B1, B3-B5).
+PHONE_STATE_HASH = "tests/test_r13_phone_state_hash_queued_change.py"
+PHONE_USUAL_ORDER = f"{PHONE_STATE_HASH}::test_the_usual_order_forgery_pulled_before_the_edit_ends_saved_in_fin"
+PHONE_R3 = "tests/test_r13_phone_keep_below_refused_review3.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -3308,8 +3312,8 @@ MUTANTS = (
     ),
     Mutant(
         'PQ3', 'open', 'mobile/lib/services/below_refused.dart',
-        "    if (copy != null && (row['version'] as int) <= copy.version) {\n",
-        '    if (copy != null) {\n',
+        "        pending: (row['version'] as int) <= copy.version,\n",
+        '        pending: true,\n',
         (PHONE_BELOW_REFUSED_RULES,),
         'web-p7 review 2 B1: a folder already sent above the refused copy is put back again over that stale copy',
     ),
@@ -3343,9 +3347,9 @@ MUTANTS = (
     ),
     Mutant(
         'PQ8', 'revert', 'mobile/lib/services/sync_service.dart',
-        '      for (final conflict in await _db.getSyncConflictShadows()) {\n',
-        '      for (final conflict in await _db.getSyncConflicts()) {\n',
-        (PHONE_KEEP,),
+        "        if (conflict.containsKey('below_refused_folder')) continue;\n",
+        '',
+        (PHONE_USUAL_ORDER,),
         'web-p7 review 2 B1: the state hash counts a named conflict that holds no server copy: STATE MISMATCH at the next pull',
     ),
     Mutant(
@@ -3364,8 +3368,8 @@ MUTANTS = (
     ),
     Mutant(
         'PQ11', 'revert', 'mobile/lib/services/vault_service.dart',
-        "    if (own != null) {\n      if (row['object_type'] == 'entry' &&\n",
-        "    if (false) {\n      if (row['object_type'] == 'entry' &&\n",
+        "    if (own != null) {\n      await noteStateBeforeKeep(db, objectId, own, await _counted(row));\n",
+        "    if (false) {\n      await noteStateBeforeKeep(db, objectId, own, await _counted(row));\n",
         (f"{PHONE_KEEP}[False]",),
         "web-p7 review 2 B1: Keep does not build the edit on Carol's refused copy: it conflicts on every push (stuck)",
     ),
@@ -3378,8 +3382,8 @@ MUTANTS = (
     ),
     Mutant(
         'PQ13', 'open', 'mobile/lib/services/vault_service.dart',
-        "      if (row['base_version'] != null) throw KeepMineRequired(objectId);\n",
-        '',
+        "      if (row['base_version'] == null) {\n        await _db.dropNewBelowRefused(objectId);\n",
+        "      if (true) {\n        await _db.dropNewBelowRefused(objectId);\n",
         (f"{PHONE_BELOW_REFUSED}::test_use_server_takes_no_refused_copy_and_names_keep",),
         "web-p7 review 2 B1: Use the server's version deletes this phone's copy of an edited item (data loss)",
     ),
@@ -3394,8 +3398,8 @@ MUTANTS = (
         'PQ15', 'revert', 'mobile/lib/services/vault_service.dart',
         '      kept = await _keepOverServerCopy(objectId, serverVersion, row);\n',
         '',
-        (f"{PHONE_BELOW_REFUSED}::test_keep_mine_of_a_delete_below_the_forged_move",),
-        'web-p7 review 2 B1: Keep below a refused folder ignores the server copy held aside: the delete conflicts again',
+        (f"{PHONE_R3}::test_an_honest_edit_below_a_folder_refused_in_place_is_a_conflict_either_way[mine]",),
+        'web-p7 review 2 B1: Keep below a refused folder ignores the server copy held aside: the edit conflicts again',
     ),
     Mutant(
         'PQ16', 'revert', 'mobile/lib/services/sync_service.dart',
@@ -3403,6 +3407,105 @@ MUTANTS = (
         '      conflicts: conflicts,\n',
         (PHONE_KEEP,),
         "web-p7 review 2 B1: the app's conflict dialog is never shown for a change below a refused folder (stuck)",
+    ),
+    Mutant(
+        'PQ17', 'revert', 'mobile/lib/services/sync_service.dart',
+        "            kept[row['id']] ?? confirmedStateObject(row);\n",
+        '            stateObject(row);\n',
+        (PHONE_USUAL_ORDER, f"{PHONE_STATE_HASH}::test_a_pull_after_an_edit_at_the_same_seq_passes"),
+        'web-p7 review 3 B2: a queued edit counts with its new payload: STATE MISMATCH at every pull at the same seq (stuck)',
+    ),
+    Mutant(
+        'PQ18', 'revert', 'mobile/lib/services/sync_service.dart',
+        "              'payload_hash':\n                  object['state_payload_hash'] as String? ??\n",
+        "              'payload_hash':\n",
+        (PHONE_USUAL_ORDER,),
+        "web-p7 review 3 B2: the base's hash is not counted as is (the queued payload is hashed): STATE MISMATCH",
+    ),
+    Mutant(
+        'PQ19', 'revert', 'mobile/lib/services/below_refused.dart',
+        "    if (row['base_version'] != on[0] || row['base_hash'] != on[1]) continue;\n",
+        '',
+        (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
+        'web-p7 review 3 B2: what was counted before a Keep stands after the row was sent and edited again: STATE MISMATCH',
+    ),
+    Mutant(
+        'PQ20', 'revert', 'mobile/lib/services/sync_service.dart',
+        "      final kept = await statesBeforeKeep(await _db.database);\n      for (final row in await _db.getAllObjects()) {\n",
+        "      final kept = <String, Map<String, dynamic>>{};\n      for (final row in await _db.getAllObjects()) {\n",
+        (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
+        'web-p7 review 3 B2: a Keep built on refused copies counts as those copies: STATE MISMATCH after a push refused again',
+    ),
+    Mutant(
+        'PQ21', 'revert', 'mobile/lib/services/below_refused.dart',
+        '  if (above.isEmpty && own == null) return null;\n',
+        '  if (!above.any((f) => f.pending) && own == null) return null;\n',
+        (f"{PHONE_R3}::test_two_changes_below_the_forged_move_and_one_keep_end_saved[only_sub]",),
+        'web-p7 review 3 B1: the second Keep below a folder the first one put back leaves the refused path (stuck)',
+    ),
+    Mutant(
+        'PQ22', 'revert', 'mobile/lib/services/vault_service.dart',
+        '    if (serverHash == null) return false;\n    if (row[\'object_type\'] == \'entry\' && _entries.containsKey(objectId)) {\n',
+        "    if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {\n",
+        (f"{PHONE_R3}::test_a_keep_never_rebases_on_a_server_copy_it_holds_no_hash_of",),
+        'web-p7 review 3 B1: Keep rebases on a server version with no hash: HTTP 426 on every later push (cannot sync for good)',
+    ),
+    Mutant(
+        'PQ23', 'revert', 'mobile/lib/services/below_refused.dart',
+        "    if ((await _refusedAbove(txn, id)).isEmpty &&\n        await refusedCopyOf(txn, id) == null) {\n",
+        "    if ((await _refusedAbove(txn, id)).isEmpty) {\n",
+        (f"{PHONE_R3}::test_an_item_forged_in_place_is_a_conflict_keep_ends_saved",),
+        'web-p7 review 3 B3: a push conflict over a copy of its own the pulls refused is not noted (stuck)',
+    ),
+    Mutant(
+        'PQ24', 'revert', 'mobile/lib/services/below_refused.dart',
+        '  return built ? null : own;\n',
+        '  return null;\n',
+        (f"{PHONE_R3}::test_an_item_forged_in_place_is_a_conflict_keep_ends_saved",),
+        'web-p7 review 3 B3: a change over a copy of its own the pulls refused is never listed (stuck)',
+    ),
+    Mutant(
+        'PQ25', 'revert', 'mobile/lib/services/vault_service.dart',
+        '    final held = await _db.getSyncConflict(objectId) == null\n        ? await belowRefusedConflict(db, objectId)\n        : null;\n',
+        '    final held = await belowRefusedConflict(db, objectId);\n',
+        (f"{PHONE_R3}::test_an_honest_edit_below_a_folder_refused_in_place_is_a_conflict_either_way[server]",),
+        "web-p7 review 3 B4: Use the server's version refuses an honest copy held aside; Keep overwrites it",
+    ),
+    Mutant(
+        'PQ26', 'revert', 'mobile/lib/services/team_log_client.dart',
+        '  for (var pass = 0; pass < 64; pass++) {\n    final after = {\n',
+        '  for (var pass = 0; pass < 1; pass++) {\n    final after = {\n',
+        (f"{PHONE_R3}::test_carols_x_is_not_taken_when_the_phone_deleted_x",
+         f"{PHONE_R3}::test_an_honest_item_pulled_with_the_forged_move_is_taken"),
+        "web-p7 review 3 B4: the pull judges in the tree after it, refused copies in: Carol's x is held aside, an honest edit refused",
+    ),
+    Mutant(
+        'PQ27', 'open', 'mobile/lib/services/team_log_client.dart',
+        '    for (final id in top.isEmpty ? fresh.keys : top) {\n',
+        '    for (final id in fresh.keys) {\n',
+        (f"{PHONE_R3}::test_an_honest_item_pulled_with_the_forged_move_is_taken",),
+        'web-p7 review 3 B4: what is below a refused folder this phone held is refused with it: an honest edit is lost here',
+    ),
+    Mutant(
+        'PQ28', 'open', 'mobile/lib/services/vault_service.dart',
+        '    await _assertTeamLogAllows(\n      id: id,\n      objectType: type,\n      parentRef: parentRef,\n',
+        '    if (false) await _assertTeamLogAllows(\n      id: id,\n      objectType: type,\n      parentRef: parentRef,\n',
+        (f"{PHONE_R3}::test_keep_refused_by_the_write_rule_queues_nothing_and_names_no_keep",),
+        'web-p7 review 3 B5 (review MA1): Keep re-signs a folder the log does not let this account write',
+    ),
+    Mutant(
+        'PQ29', 'revert', 'mobile/lib/services/vault_service.dart',
+        '      if ((held.folders.isNotEmpty || held.own != null) &&\n          await _keepRefusal(objectId) == null) {\n',
+        '      if (held.folders.isNotEmpty || held.own != null) {\n',
+        (f"{PHONE_R3}::test_keep_refused_by_the_write_rule_queues_nothing_and_names_no_keep",),
+        "web-p7 review 3 B5: Use the server's version names a Keep the log refuses (no way out offered)",
+    ),
+    Mutant(
+        'PQ30', 'revert', 'mobile/lib/services/vault_service.dart',
+        '      if ((held.folders.isNotEmpty || held.own != null) &&\n',
+        '      if (true &&\n',
+        (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
+        "web-p7 review 3 B5: after a Keep the server refused again, Use the server's version names Keep again (a loop, no way out)",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

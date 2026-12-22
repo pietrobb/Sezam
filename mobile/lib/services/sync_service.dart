@@ -252,7 +252,11 @@ String computeStateHash(
             {
               'id': object['id'] as String,
               'version': object['version'] as int,
-              'payload_hash': crypto.sha256Hex(object['payload'] as Uint8List),
+              // web-p7 review 3 B2: a queued change counts as the copy it
+              // builds on (confirmedStateObject), whose hash goes as is.
+              'payload_hash':
+                  object['state_payload_hash'] as String? ??
+                  crypto.sha256Hex(object['payload'] as Uint8List),
               'parent_ref': object['parent_ref'],
               'is_deleted': deleted(object['is_deleted']),
               'object_type': object['object_type'] as String,
@@ -261,6 +265,35 @@ String computeStateHash(
         ],
       })
       as String;
+}
+
+/// web-p7 review 3 B2: the state hash fields of a vault_objects row as the
+/// server confirmed it. A queued change of a row the server confirmed (it
+/// keeps its commit_seq) counts as the copy it builds on: its base version
+/// and hash (the hash as is), with the row's parent, type and target, live
+/// (the phone moves nothing; a delete is made on a live copy). Counted with
+/// its new payload, the state at an unchanged seq changed here, not on the
+/// server: a pull at the same seq after an edit (after a push the server
+/// refused, the forged move of P7 pulled before the edit) said STATE
+/// MISMATCH on every Sync, and the conflict dialog was never reached.
+Map<String, dynamic> confirmedStateObject(Map<String, Object?> row) {
+  final base = row['base_version'];
+  final hash = row['base_hash'];
+  if (row['queued'] != 1 ||
+      row['commit_seq'] == null ||
+      base is! int ||
+      hash is! String) {
+    return stateObject(row);
+  }
+  return {
+    'id': row['id'] as String,
+    'version': base,
+    'state_payload_hash': hash,
+    'parent_ref': row['parent_ref'],
+    'is_deleted': 0,
+    'object_type': row['object_type'],
+    'target_user_id': row['target_user_id'],
+  };
 }
 
 /// The state hash fields of a vault_objects row or a server copy.
@@ -1518,10 +1551,12 @@ class SyncService {
         );
       }
       if (checkpoint != null) {
+        final kept = await statesBeforeKeep(await _db.database);
         final stateHash = await _computeStateHash(
           replacements: [
             for (final row in changed)
-              if (isServerConfirmedRow(row)) stateObject(row),
+              if (isServerConfirmedRow(row))
+                kept[row['id']] ?? confirmedStateObject(row),
           ],
         );
         checkpointKey = _checkpointKey(checkpointUserId);
@@ -1679,11 +1714,16 @@ class SyncService {
   }) async {
     final objects = <String, Map<String, dynamic>>{};
     if (!replaceAll) {
+      final kept = await statesBeforeKeep(await _db.database);
       for (final row in await _db.getAllObjects()) {
         if (!isServerConfirmedRow(row)) continue;
-        objects[row['id'] as String] = stateObject(row);
+        objects[row['id'] as String] =
+            kept[row['id']] ?? confirmedStateObject(row);
       }
-      for (final conflict in await _db.getSyncConflictShadows()) {
+      for (final conflict in await _db.getSyncConflicts()) {
+        // web-p7 review 2 B1: a named conflict below a refused folder holds
+        // no server copy (getSyncConflictShadows: the copies held aside).
+        if (conflict.containsKey('below_refused_folder')) continue;
         // The server copy's signed fields (server_row; none kept before it).
         final raw = conflict['server_row'];
         final server = raw is String
@@ -2626,7 +2666,7 @@ class SyncService {
       for (final row in await _db.getAllObjects()) {
         if (heldIds.contains(row['id'])) {
           heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add(stateObject(row));
+          stateReplacements.add(confirmedStateObject(row));
         }
       }
     }
@@ -2692,7 +2732,7 @@ class SyncService {
             if (held[id] != null) held[id]!,
         ]) {
           heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add(stateObject(row));
+          stateReplacements.add(confirmedStateObject(row));
         }
       }
     }
@@ -3867,12 +3907,17 @@ class PullConflict {
   /// refused ('Keep my changes' puts it back where this phone holds it).
   final String? belowRefusedFolder;
 
+  /// web-p7 review 3 B3: the server's copy of this object is one the pulls
+  /// refused ('Keep my changes' replaces it with this phone's change).
+  final bool serverCopyRefused;
+
   const PullConflict({
     required this.id,
     required this.objectType,
     required this.localVersion,
     required this.serverVersion,
     this.belowRefusedFolder,
+    this.serverCopyRefused = false,
   });
 
   factory PullConflict.fromMap(Map<String, dynamic> value) => PullConflict(
@@ -3881,6 +3926,7 @@ class PullConflict {
     localVersion: value['local_version'] as int,
     serverVersion: value['server_version'] as int,
     belowRefusedFolder: value['below_refused_folder'] as String?,
+    serverCopyRefused: value['server_copy_refused'] == true,
   );
 }
 

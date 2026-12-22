@@ -25,7 +25,7 @@ import 'key_store.dart';
 import 'sync_checkpoint.dart';
 import 'sync_core.dart';
 import 'sync_limits.dart';
-import 'sync_service.dart' show SyncService;
+import 'sync_service.dart' show SyncService, confirmedStateObject;
 import 'team_log.dart';
 import 'team_log_client.dart';
 import 'unsent_changes.dart';
@@ -2032,12 +2032,15 @@ class VaultService {
         _ensureUnlocked();
         final row = await _db.getObject(objectId);
         if (row == null || row['queued'] != 1) return false;
-        // web-p7 review 2 B1: below a folder the pulls refused.
-        final below = await belowRefusedConflict(await _db.database, objectId);
-        if (below == null) {
+        // web-p7 review 2 B1: below a folder the pulls refused, or (review 3
+        // B3) over a copy of its own they refused, while that record stands
+        // (review 3 B1: also once another conflict's Keep put the folder
+        // back, which only skips that folder).
+        final plan = await keepBelowRefusedPlan(await _db.database, objectId);
+        if (plan == null) {
           return _keepOverServerCopy(objectId, serverVersion, row);
         }
-        return _keepBelowRefused(objectId, serverVersion, below.folders);
+        return _keepBelowRefused(objectId, serverVersion, plan);
       });
 
   Future<bool> _keepOverServerCopy(
@@ -2045,8 +2048,7 @@ class VaultService {
     int serverVersion,
     Map<String, dynamic> row,
   ) async {
-    // S1: rebased on the server copy held aside, as (version, hash). With
-    // no such copy the hash is unknown and the server answers a conflict.
+    // S1: rebased on the server copy held aside, as (version, hash).
     final shadow = await _db.getSyncConflict(objectId);
     final serverHash = shadow?['server_version'] == serverVersion
         ? shadow!['server_payload_hash'] as String?
@@ -2066,6 +2068,7 @@ class VaultService {
       await assertTrustedTeamWrites([
         {...row, 'parent_ref': parentRef},
       ]);
+      if (serverHash == null) return false; // web-p7 review 3 B1 (below)
       await _db.upsertObject(
         id: objectId,
         objectType: row['object_type'] as String,
@@ -2094,6 +2097,11 @@ class VaultService {
       );
       return true;
     }
+    // web-p7 review 3 B1: never a rebase on a server copy this phone holds
+    // no hash of. The server refuses a base given by version only (426) for
+    // the whole request: two changes below one refused folder and one Keep
+    // locked every later push out. The change keeps its base, held aside.
+    if (serverHash == null) return false;
     if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
       await updateEntry(
         entryId: objectId,
@@ -2109,65 +2117,172 @@ class VaultService {
   Future<bool> takeServerVersion(String objectId) async {
     _ensureUnlocked();
     final db = await _db.database;
-    if (await belowRefusedConflict(db, objectId) != null) {
-      // web-p7 review 2 B1: a new folder or item goes; an edit or delete has
-      // no copy here to go back to. No server copy below the refused folder
-      // is taken, not even one the pull held aside (judged in the server's
-      // tree, the refused folder's copy in it).
+    // web-p7 review 3 B4: a server copy the pull took and held aside (judged
+    // against the copies this phone took, teamLogRefusedPulls) is taken as
+    // any, below a refused folder too (an honest edit by another device).
+    final held = await _db.getSyncConflict(objectId) == null
+        ? await belowRefusedConflict(db, objectId)
+        : null;
+    if (held != null) {
+      // web-p7 review 2 B1: no copy held aside. A new folder or item goes;
+      // an edit or delete has no copy here to go back to (a queued row keeps
+      // only its base's version and hash), and the server's is one the pulls
+      // refused or below one.
       final row = (await _db.getObject(objectId))!;
-      if (row['base_version'] != null) throw KeepMineRequired(objectId);
-      await _db.dropNewBelowRefused(objectId);
-      await reloadData();
-      return true;
+      if (row['base_version'] == null) {
+        await _db.dropNewBelowRefused(objectId);
+        await reloadData();
+        return true;
+      }
+      // Only Keep ends it while Keep puts a folder back or builds the change
+      // on its refused copy, and the log lets it. Review 3 B5: else Keep is
+      // no way out (the log refuses it, or it was made and the server
+      // refused the push again): false, and the app offers the full resync
+      // (the change into the export file, the server's state taken).
+      if ((held.folders.isNotEmpty || held.own != null) &&
+          await _keepRefusal(objectId) == null) {
+        throw KeepMineRequired(objectId);
+      }
+      return false;
     }
     if (!await _db.takeServerConflictCopy(objectId)) return false;
+    await dropBelowRefusedConflict(db, objectId);
     await reloadData();
     return true;
   }
 
+  /// What 'Keep my changes' of [objectId] below refused folders would sign
+  /// and the log refuses (the first refusal), else null: each folder put
+  /// back, and the change itself as it is queued (once built on the refused
+  /// copy it differs only in version).
+  Future<TeamLogRefused?> _keepRefusal(String objectId) async {
+    final plan = await keepBelowRefusedPlan(await _db.database, objectId);
+    if (plan == null) return null;
+    try {
+      await _keepWrites(plan);
+      final row = (await _db.getObject(objectId))!;
+      await _assertTeamLogAllows(
+        id: objectId,
+        objectType: row['object_type'] as String,
+        parentRef: row['parent_ref'] as String?,
+        payload: row['payload'] as Uint8List,
+        isDeleted: row['is_deleted'] as int? ?? 0,
+      );
+      return null;
+    } on TeamLogRefused catch (e) {
+      return e;
+    }
+  }
+
   /// web-p7 review 2 B1, 'Keep mine' of a change below folders the pulls
-  /// refused ([folders], topmost first; the user's choice, never automatic:
-  /// a log tail the server held back can make a member's real move look
-  /// refused). Each folder goes out again as this phone took it: the same
-  /// plaintext, parent and key,
-  /// one version above the refused copy and on its (version, hash), only
-  /// where the log lets this account write it. (A folder queued here is a
-  /// delete: the phone moves and renames nothing, and a folder it made or
-  /// brought back has no refused copy; the delete goes on top.) The change
-  /// goes out behind them, on the refused copy of itself, if the pulls
-  /// refused one.
+  /// refused ([plan]: those not put back yet, topmost first, and the copy of
+  /// the change itself the pulls refused; the user's choice, never
+  /// automatic: a log tail the server held back can make a member's real
+  /// move look refused). Each folder goes out again as this phone took it:
+  /// the same plaintext, parent and key, one version above the refused copy
+  /// and on its (version, hash), only where the log lets this account write
+  /// it. (A folder queued here is a delete: the phone moves and renames
+  /// nothing, and a folder it made or brought back has no refused copy; the
+  /// delete goes on top.) The change goes out behind them, on the refused
+  /// copy of itself, if the pulls refused one, else on the copy the pull
+  /// held aside, else on its own base (the server's copy is the one it was
+  /// made on: only a folder above was forged).
+  /// Review 3 B5: every folder it puts back is judged first; one the log
+  /// refuses refuses the Keep (TeamLogRefused, named) and nothing is queued.
+  /// (The change is judged when it is built again, as any edit.)
   Future<bool> _keepBelowRefused(
     String objectId,
     int serverVersion,
-    List<({String id, int version, String hash})> folders,
+    ({
+      List<({String id, int version, String hash})> folders,
+      ({int version, String hash})? own,
+    })
+    plan,
   ) async {
-    for (final folder in folders) {
-      // (Held here: refusedFoldersAbove walks this phone's rows.)
-      final row = (await _db.getObject(folder.id))!;
-      await _resealOver(row, (version: folder.version, hash: folder.hash));
+    final db = await _db.database;
+    final folders = await _keepWrites(plan);
+    for (final (row, over, write) in folders) {
+      await noteStateBeforeKeep(
+        db,
+        row['id'] as String,
+        over,
+        await _counted(row),
+      );
+      await write();
     }
-    final own = await refusedCopyOf(await _db.database, objectId);
+    final own = plan.own;
     final row = (await _db.getObject(objectId))!;
     var kept = true;
     if (own != null) {
+      await noteStateBeforeKeep(db, objectId, own, await _counted(row));
       if (row['object_type'] == 'entry' &&
           (row['is_deleted'] as int? ?? 0) == 0) {
         await updateEntry(entryId: objectId, rebaseOn: own);
       } else {
-        await _resealOver(row, own);
+        await (await _resealOver(row, own))();
       }
     } else if (await _db.getSyncConflict(objectId) != null) {
       // A server copy the pull took and held aside: kept on top of it.
       kept = await _keepOverServerCopy(objectId, serverVersion, row);
     }
     await _db.requeueBehind(objectId);
-    await dropBelowRefusedConflict(await _db.database, objectId);
+    await dropBelowRefusedConflict(db, objectId);
     return kept;
   }
 
+  /// The folders 'Keep my changes' puts back for [plan] ((its row, the
+  /// refused copy, the write) each), each judged by the log first; nothing
+  /// written.
+  Future<
+    List<
+      (
+        Map<String, dynamic>,
+        ({int version, String hash}),
+        Future<void> Function(),
+      )
+    >
+  >
+  _keepWrites(
+    ({
+      List<({String id, int version, String hash})> folders,
+      ({int version, String hash})? own,
+    })
+    plan,
+  ) async {
+    final out =
+        <
+          (
+            Map<String, dynamic>,
+            ({int version, String hash}),
+            Future<void> Function(),
+          )
+        >[];
+    for (final folder in plan.folders) {
+      // (Held here: refusedFoldersAbove walks this phone's rows.)
+      final row = (await _db.getObject(folder.id))!;
+      final over = (version: folder.version, hash: folder.hash);
+      out.add((row, over, await _resealOver(row, over)));
+    }
+    return out;
+  }
+
+  /// What the state hash counts for [row] now (review 3 B2), to keep before
+  /// it is built on a copy the pulls refused.
+  Future<Map<String, Object?>> _counted(Map<String, dynamic> row) async {
+    final kept = (await statesBeforeKeep(await _db.database))[row['id']];
+    final state = kept ?? confirmedStateObject(row);
+    return {
+      for (final MapEntry(:key, :value) in state.entries)
+        if (key != 'id' && key != 'payload') key: value,
+      if (state['payload'] is Uint8List)
+        'state_payload_hash': _crypto.sha256Hex(state['payload'] as Uint8List),
+    };
+  }
+
   /// [row] (a folder, or a tombstone) sealed and signed again by this
-  /// account one version above [over] and on it, as this phone holds it.
-  Future<void> _resealOver(
+  /// account one version above [over] and on it, as this phone holds it:
+  /// judged by the log here, written by the returned call.
+  Future<Future<void> Function()> _resealOver(
     Map<String, dynamic> row,
     ({int version, String hash}) over,
   ) async {
@@ -2208,7 +2323,7 @@ class VaultService {
       isDeleted: deleted,
     );
     final payloadHash = _crypto.sha256Hex(payload);
-    await _db.upsertObject(
+    return () => _db.upsertObject(
       id: id,
       objectType: type,
       payload: payload,
