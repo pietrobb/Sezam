@@ -347,3 +347,33 @@ fn the_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer() {
     assert_eq!(ask(writer.clone(), no_signer, R), json!(NO_WRITE));
     assert_eq!(ask(writer, held, R), json!(NO_WRITE));
 }
+
+#[test]
+fn a_held_copy_naming_no_signer_under_a_key_with_a_parent_stays_part_of_the_folder() {
+    // phone-demote review 3 N1 (AM2): only an account's own key (no parent)
+    // says who signed a held copy naming no signer. A key record with a
+    // parent says nothing about the copy, so the copy's signer is not known
+    // and the copy stays part of F1: a reader's pulled move out of it is
+    // refused, and so is W's after F1's next key.
+    let mut held = item(SUB, W, Some(OWN_KEY), false);
+    held.as_object_mut().unwrap().remove("signer");
+    let ask = |team: Value, mover: &str, key_signer: &str| {
+        let mut objects = tree();
+        objects.push(json!({"id": F2, "object_type": "node", "parent_ref": null}));
+        objects.push(held.clone());
+        let mut k = key(OWN_KEY, key_signer);
+        k["parent_ref"] = json!(SUB);
+        objects.push(k);
+        call(
+            "authority_write_refusal",
+            json!({"writes": [item(F2, mover, Some(D2), false)], "objects": objects,
+                   "team": team, "sealing": false}),
+        )[0]["refusal"]
+            .clone()
+    };
+    let mut writer = demoted(false);
+    writer["access"][F1][W] = json!("write");
+    writer["access"][F2][R] = json!("write");
+    assert_eq!(ask(writer, R, R), json!(NO_WRITE));
+    assert_eq!(ask(demoted(true), W, W), json!(NO_WRITE));
+}

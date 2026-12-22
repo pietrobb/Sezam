@@ -117,7 +117,15 @@ priečinky a položky, ktoré člen zapísal, a člen na novom zariadení neotvo
 ktorého full resync ich zahodil, ich nechal na starom kľúči natrvalo (x1). Cena: kópiu, ktorú taký člen
 podpíše po znížení tým istým kľúčom, server nevezme (push), no klamúci server ju môže podať a do re-keyu
 ju klienti vezmú; je to zápis pod kľúčom, pod ktorým denník členovi zápis dal, a podpísané údaje nenesú
-čas (rovnako `former_admins`). Vektory `downgrade_*`, `a_reader_who_lost_access_never_wrote`.
+čas (rovnako `former_admins`). Re-key zníženia takú kópiu prezapečatí a podpíše adminom, takže ostane
+natrvalo. To isté okno berie aj stiahnuté zmazania a presuny von z priečinka, ktoré člen podpíše po znížení,
+a to pri hocičích položkách v ňom (`tombstone_refusal` a `move_refusal` so `sealing=False` dávajú pre
+bývalého zapisovateľa None); re-key ich nevráti, lebo položka už v priečinku nie je. Aj to treba klamúci
+server (server všetko odmietne, push). Obálka platí na úrovni `write` len členovi zníženému na `read`;
+bývalý zapisovateľ, ktorému denník nedáva úroveň (`write`→žiadny prístup), neotvorí kľúč obálkou žiadnej
+úrovne, ani keď kľúč sám vytvoril ako admin (review 3 B1, vektor
+`former_admin_key_author_write_to_none_opens_nothing`). Vektory `downgrade_*`,
+`a_reader_who_lost_access_never_wrote`.
 
 Presun von z tímového priečinka (review 1 B1) je odobratie z neho, a stiahnutý presun sa posudzuje
 ako stiahnutá kópia (`move_refusal(..., sealing=False)`: `wrote_there`, teda aj presun člena zníženého

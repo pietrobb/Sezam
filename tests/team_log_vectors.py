@@ -362,6 +362,23 @@ def build_vectors() -> dict:
         _q("tombstone_refusal", B.uid, K[1], False, answer=None),
         _q("move_refusal", B.uid, F1, None, False, False, B.uid, K[1], answer=None),
     ]))
+    # Review 3 B1: B made F1's key as an admin, wrote there, lost the admin
+    # role and then F1 altogether. B may still hold the key (B made it) and
+    # is a former writer, but the log gives B no level: an envelope at any
+    # level is refused, so a new device of B's opens nothing in F1. Only a
+    # member lowered to read keeps the write-level envelope until the re-key.
+    s.append(_good("former_admin_key_author_write_to_none_opens_nothing",
+                   Log().genesis().member(B, "admin").member(C)
+                   .key(F1, 0, K[1], None, by=B).access(F1, B, "write").access(F1, C, "read")
+                   .add("member.role", A, {"user_id": B.uid, "role": "member"})
+                   .access(F1, B, None), [
+        _q("is_admin", B.uid, answer=False),
+        _q("is_stale", F1, answer=True),
+        _q("may_hold_key", B.uid, K[1], answer=True),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=None),
+        _q("envelope_valid", A.uid, B.uid, K[1], "write", B.epk, answer=False),
+        _q("envelope_valid", A.uid, B.uid, K[1], "read", B.epk, answer=False),
+    ]))
     s.append(_good("downgrade_then_rekey_ends_the_writers_items",
                    basic().access(F1, B, "read").key(F1, 1, K[2], K[1]), [
         _q("is_stale", F1, answer=False),

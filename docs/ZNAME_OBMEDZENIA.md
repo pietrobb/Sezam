@@ -2195,8 +2195,10 @@ PD1 až PD9.
 
 Ostáva (cena, rovnaká ako pri `former_admins`): kópiu, ktorú taký člen
 podpíše po znížení tým istým kľúčom, server nevezme, no klamúci server ju
-môže podať a do re-keyu zníženia ju klienti vezmú (a re-key ju prezapečatí
-pod admina). Podpísané údaje nenesú čas, takže ju od zápisu spred zníženia
+môže podať a do re-keyu zníženia ju klienti vezmú; re-key ju prezapečatí
+a podpíše adminom, takže ostane natrvalo. To isté okno berie aj stiahnuté
+zmazania a presuny von z priečinka, ktoré člen podpíše po znížení, pri
+hocičích položkách v ňom, a re-key ich nevráti. Podpísané údaje nenesú čas, takže ju od zápisu spred zníženia
 nerozlíšia; člen mohol taký obsah zapísať aj tesne pred znížením. Okno
 trvá do najbližšieho pushu admina. Člen odobratý z organizácie
 (`member.remove`) túto výnimku nemá, kým nie je aktívny (ako `former_admins`;
@@ -2245,3 +2247,14 @@ ak ani ten nie je známy, je časťou priečinka. Presun von, ktorý Alice
 urobila, kým zapisovala, desktop nasleduje aj po re-keyi. Test
 `tests/test_r13_demoted_writer_held_signer.py`, `core/tests/authority_write.rs`,
 mutanty PD23 až PD28.
+
+Revízia 3 (review 3 B1, N1, N2): podmienku obálky, že úroveň `write` platí
+len členovi, ktorému denník dáva `read`, netestovalo nič. Bez nej by bývalý
+admin, ktorý kľúč Fin sám vytvoril, zapisoval tam a potom stratil rolu aj
+prístup k Fin, otvoril na novom zariadení či stránke kľúč Fin obálkou na
+`write` (`may_hold_key` je pravda, lebo kľúč vytvoril). Teraz to drží vektor
+`former_admin_key_author_write_to_none_opens_nothing` (obálka na `write` aj
+`read` neplatí), mutant PD29. Odvodený podpisovateľ držanej kópie bez
+podpisovateľa sa berie len z vlastného kľúča účtu (bez rodiča): prípad v
+`core/tests/authority_write.rs` a `tests/test_r13_demoted_writer_held_signer.py`,
+mutant PD30. Kód sa nemení.

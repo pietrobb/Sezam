@@ -124,11 +124,12 @@ def test_the_page_judges_a_held_own_key_copy_by_its_keys_signer():
         assert _refusal(out) == (refusal, refusal is not None), args
 
 
-def _write_input(state: str, mover: str, held_signer: str | None) -> dict:
+def _write_input(state: str, mover: str, held_signer: str | None,
+                 key_signer: str = W, key_parent: str | None = None) -> dict:
     """authority_write_refusal's pulled rule (sealing false), OWN_KEY's record
-    among the objects (signed by W)."""
+    among the objects (signed by W, an account's own key: no parent)."""
     objects = NODES + [_entry(SUB, held_signer, OWN_KEY),
-                       {"id": OWN_KEY, "object_type": "dek", "parent_ref": None, "signer": W}]
+                       {"id": OWN_KEY, "object_type": "dek", "parent_ref": key_parent, "signer": key_signer}]
     return {"writes": [_entry(F2, mover, D2)], "objects": objects, "team": _team_state(state), "sealing": False}
 
 
@@ -137,6 +138,11 @@ WRITE_CASES = (
     (("window", R, None), NO_WRITE),
     (("rekeyed", W, None), None),
     (("writer", R, W), NO_WRITE),
+    # Review 3 N1 (AM2): a key record with a parent is no account's own key
+    # and says nothing about who signed the copy: its signer is not known and
+    # the copy stays part of F1, for a reader's move and W's after the re-key.
+    (("writer", R, None, R, SUB), NO_WRITE),
+    (("rekeyed", W, None, W, SUB), NO_WRITE),
 )
 
 

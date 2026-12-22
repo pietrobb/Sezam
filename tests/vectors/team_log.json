@@ -1464,6 +1464,143 @@
    ]
   },
   {
+   "name": "former_admin_key_author_write_to_none_opens_nothing",
+   "records": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"encryption_pk\":\"d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934\",\"org\":\"01JG0000000000000000000001\",\"signing_pk\":\"cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70\",\"user_id\":\"01JM0000000000000000000001\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"seq\":0,\"type\":\"genesis\",\"v\":2}",
+     "sig": "ca77f67567b7c1e89e7c32210c9caab8d035735596dfe03dd13fa45f482a460d276ec2063fe321a5cf7e0daaef25a7ae39f16fecf7c4627b42b50ad2e60ac20a"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"encryption_pk\":\"134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d\",\"role\":\"admin\",\"signing_pk\":\"6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676\",\"seq\":1,\"type\":\"member.add\",\"v\":2}",
+     "sig": "5e9886f01c01e1c47e7699715cdee67e4ba653dd2313c3ed1a77b3fe95d5fe7547c6957cc015ec7deb6f85a91c982f30af45a4dbcb4a3ba4d0b8b70ca8115805"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"encryption_pk\":\"03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043\",\"role\":\"member\",\"signing_pk\":\"f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"e0bb858da124829b7ab607d64d3f21fed803cd69495da6fbec93556e1e389b79\",\"seq\":2,\"type\":\"member.add\",\"v\":2}",
+     "sig": "dd9379a64a129e9905f95af4616cc4dd09ab57d0c6fba6d48144fa4cf27bd0d2510e5d13e6cac1a2bc25789a05b04cb2f7867d98bc9ff66c51ec7c127294d107"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000002\",\"data\":{\"dek_id\":\"01JD0000000000000000000001\",\"folder\":\"01JF0000000000000000000001\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"32db13e33c420ff2bc8b4fd8d7d92120fc00e05f659238fdc2c188bcf5015ab6\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "c2a8b864b3699cd43a25aa5fcd1ba32687abd61ca3e63ef424678d8a16b95c8af014fc0367524223e03ee7f805bf2b70d08df50702e50fb9d4d6476baa3a7004"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"write\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"82a1ce579ea5aa45d3ed76d85c1d3075123e6f6887f2bdc9ab613c658e788151\",\"seq\":4,\"type\":\"access.set\",\"v\":2}",
+     "sig": "a04471bba76620f70d307ec89d500a654e193f7cf1b6f2b4ef7ae30857aae0edffd97da3fb8434e4b41138da3cd872f86f298835aac4f3f3547de85840e63f0f"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"read\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"1a7f497d45963046a8e97c1a317930d49a541409d1d22ff44a98cf38db07086e\",\"seq\":5,\"type\":\"access.set\",\"v\":2}",
+     "sig": "d0d6ddd9ce3d7a734500273ec3dbc674eab0182dca968a86839797a2b494bd85204d3dcc97cfa62542fa1102ab1f88ba7306a253f5117b95c3679543104d1209"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"role\":\"member\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"63f85e6b6f22c4d574823080a764ffddfe65e537f342344b1fad32a77509f471\",\"seq\":6,\"type\":\"member.role\",\"v\":2}",
+     "sig": "c3d55c96f6465409ad7541548f3113d601766bcae96c8ffb108103bd022e76cd7696a2bf96741038b2f59d9b650c67ee75922ae0873ca10adf5300e523ade904"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":null,\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"7cd17a41e4d027a73f57f3c0d36a810622a28811c05700f5912a4c8c94da8cdd\",\"seq\":7,\"type\":\"access.set\",\"v\":2}",
+     "sig": "af2ab865624d55939c7e46709466ed9cdd7c78fbcab9817963addc68e6f5801ef5d5c6f01ede725291ae2cf9963e4db31f3e0f060fb819d0c58baefff801b501"
+    }
+   ],
+   "state": {
+    "rules": 2,
+    "org": "01JG0000000000000000000001",
+    "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+    "head_seq": 7,
+    "head_hash": "cda5a33b9983bd857a85ba8936bfcf3ce5cf2a2b1e7d12358c869a1256783f6c",
+    "members": {
+     "01JM0000000000000000000001": {
+      "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70",
+      "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+      "role": "admin",
+      "active": 1
+     },
+     "01JM0000000000000000000002": {
+      "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146",
+      "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+      "role": "member",
+      "active": 1
+     },
+     "01JM0000000000000000000003": {
+      "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223",
+      "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+      "role": "member",
+      "active": 1
+     }
+    },
+    "folders": {
+     "01JF0000000000000000000001": [
+      "01JD0000000000000000000001"
+     ]
+    },
+    "access": {
+     "01JF0000000000000000000001": {
+      "01JM0000000000000000000003": "read"
+     }
+    },
+    "stale": {
+     "01JF0000000000000000000001": [
+      "01JM0000000000000000000002"
+     ]
+    }
+   },
+   "questions": [
+    {
+     "fn": "is_admin",
+     "args": [
+      "01JM0000000000000000000002"
+     ],
+     "answer": false
+    },
+    {
+     "fn": "is_stale",
+     "args": [
+      "01JF0000000000000000000001"
+     ],
+     "answer": true
+    },
+    {
+     "fn": "may_hold_key",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": true
+    },
+    {
+     "fn": "item_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JE0000000000000000000001",
+      "01JF0000000000000000000001",
+      "01JD0000000000000000000001",
+      false,
+      false
+     ],
+     "answer": null
+    },
+    {
+     "fn": "envelope_valid",
+     "args": [
+      "01JM0000000000000000000001",
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001",
+      "write",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d"
+     ],
+     "answer": false
+    },
+    {
+     "fn": "envelope_valid",
+     "args": [
+      "01JM0000000000000000000001",
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001",
+      "read",
+      "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d"
+     ],
+     "answer": false
+    }
+   ]
+  },
+  {
    "name": "downgrade_then_rekey_ends_the_writers_items",
    "records": [
     {

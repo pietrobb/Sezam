@@ -4272,6 +4272,24 @@ MUTANTS = (
         py=(HELD_SIGNER + "::test_a_move_asked_without_sealing_is_a_push_on_the_python_binding",),
         web=(HELD_SIGNER + "::test_a_move_asked_without_sealing_is_a_push_on_the_page",),
     ),
+    Mutant(
+        "PD29", "open", RULES,
+        '        || (logged == Some("read")\n            && level == Some("write")\n',
+        '        || (level == Some("write")\n',
+        CORE_VECTORS,
+        "security (phone-demote review 3 B1, AM1): a former writer the log gives no level (a former admin who made the key, lowered from write to none) opens the folder's key with a write-level envelope",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD30", "open", "core/src/authority.rs",
+        '                        .filter(|k| k.parent().is_none())\n',
+        '                        .filter(|_| true)\n',
+        ("authority_write",),
+        "security (phone-demote review 3 N1, AM2): authority_write_refusal takes a key record with a parent as the signer of a held copy naming none (a reader's pulled move out of the folder taken)",
+        py=(HELD_SIGNER + "::test_the_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer",),
+        web=(HELD_SIGNER + "::test_the_pages_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer",),
+    ),
 )
 
 # Review 10 section 7 point 5: these run on every pull request too (the
