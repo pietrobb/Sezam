@@ -77,6 +77,7 @@ SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
+HELD_SIGNER = "tests/test_r13_demoted_writer_held_signer.py"
 REBASE = "tests/test_r13_web_rebase_over_rekey.py"
 REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
@@ -390,8 +391,8 @@ MUTANTS = (
     ),
     Mutant(
         "T1", "revert", "core/src/authority.rs",
-        "            if rec.is_deleted { copy } else { held },\n",
-        "            held,\n",
+        "        let held = if rec.is_deleted { copy } else { held };\n",
+        "        let held = held;\n",
         ("authority_tombstone",),
         "f30b363 (U9): a tombstone over one held deleted is judged by that copy's key",
         py=("tests/test_r11_p2_4_core_vectors_on_bindings.py::test_the_python_binding_answers_the_tombstone_vectors",),
@@ -4143,7 +4144,7 @@ MUTANTS = (
     ),
     Mutant(
         "PD15", "revert", RULES,
-        '        None => wrote_there(state, folder, signer, false),\n',
+        '        None => signer.is_none_or(|s| wrote_there(state, folder, s, false)),\n',
         '        None => true,\n',
         CORE_VECTORS,
         'x1 (phone-demote review 1 B1): after the re-key a held copy of her own key in the folder she left while she could write keeps her move out refused',
@@ -4152,7 +4153,7 @@ MUTANTS = (
     ),
     Mutant(
         "PD16", "open", RULES,
-        '        None => wrote_there(state, folder, signer, false),\n',
+        '        None => signer.is_none_or(|s| wrote_there(state, folder, s, false)),\n',
         '        None => false,\n',
         CORE_VECTORS,
         "security (phone-demote review 1 B1): leaving a copy of a writer's own key removes nothing from the folder (a reader's move out taken)",
@@ -4215,7 +4216,63 @@ MUTANTS = (
             MOVED + "::test_carol_pulling_only_after_the_rekey_follows_the_move"),
         web=(MOVE_RULE + "::test_the_page_follows_a_move_made_while_she_could_write",
              "tests/test_authority_vectors.py::test_the_web_gives_the_vectors_answers"),
-    ))
+    ),
+    Mutant(
+        "PD23", "open", RULES,
+        '        None => signer.is_none_or(|s| wrote_there(state, folder, s, false)),\n',
+        '        None => signer.is_none_or(|s| wrote_there(state, folder, s, true)),\n',
+        CORE_VECTORS + ("authority_write",),
+        "security (phone-demote review 2 B1, AMb): in the window a former writer's own-key copy is no part of the folder (a reader's move out of it taken)",
+        py=("tests/test_team_log_vectors.py", HELD_SIGNER + "::test_the_python_binding_judges_a_held_own_key_copy_by_its_keys_signer"),
+        web=(HELD_SIGNER + "::test_the_page_judges_a_held_own_key_copy_by_its_keys_signer",),
+    ),
+    Mutant(
+        "PD24", "open", "core/src/authority.rs",
+        '            h.signer\n                .as_deref()\n                .or_else(|| self.sealed_by(h)?.as_deref())\n',
+        '            rec.signer\n                .as_deref()\n                .or_else(|| self.sealed_by(h)?.as_deref())\n',
+        ("authority_write",),
+        "security (phone-demote review 2 B1, AMk): the held copy is judged as signed by the move's author (a reader's move out of a writer's own-key copy taken)",
+        py=(HELD_SIGNER + "::test_the_python_binding_judges_a_held_own_key_copy_by_its_keys_signer",),
+        web=(HELD_SIGNER + "::test_the_page_judges_a_held_own_key_copy_by_its_keys_signer",),
+    ),
+    Mutant(
+        "PD25", "revert", "core/src/authority.rs",
+        '                .or_else(|| self.sealed_by(h)?.as_deref())\n',
+        '                .or_else(|| None)\n',
+        ("authority_write",),
+        "x1 (phone-demote review 2 B1): a desktop's held own-key copy names no signer and stays part of the folder: her move out made while she could write is refused after the re-key",
+        py=(HELD_SIGNER + "::test_the_python_binding_judges_a_held_own_key_copy_by_its_keys_signer",
+            HELD_SIGNER + "::test_her_own_move_made_while_she_could_write_is_followed_after_the_rekey"),
+        web=(HELD_SIGNER + "::test_the_page_judges_a_held_own_key_copy_by_its_keys_signer",),
+    ),
+    Mutant(
+        "PD26", "open", RULES,
+        '        None => signer.is_none_or(|s| wrote_there(state, folder, s, false)),\n',
+        '        None => signer.is_some_and(|s| wrote_there(state, folder, s, false)),\n',
+        ("authority_write",),
+        "security (phone-demote review 2 B1): a held own-key copy whose signer is not known is no part of the folder (a missing signer defaults to allow)",
+        py=(HELD_SIGNER + "::test_the_python_binding_judges_a_held_own_key_copy_by_its_keys_signer",),
+        web=(HELD_SIGNER + "::test_the_page_judges_a_held_own_key_copy_by_its_keys_signer",),
+    ),
+    Mutant(
+        "PD27", "revert", "core/src/authority.rs",
+        '                        .filter(|k| k.parent().is_none())\n',
+        '                        .filter(|_| false)\n',
+        ("authority_write",),
+        "x1 (phone-demote review 2 B1): authority_write_refusal's pulled rule takes a held own-key copy naming no signer as part of the folder: her move out made while she could write is refused after the re-key",
+        py=(HELD_SIGNER + "::test_the_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer",),
+        web=(HELD_SIGNER + "::test_the_pages_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer",),
+    ),
+    Mutant(
+        "PD28", "open", "core/src/teamlog/ops.rs",
+        '                arg_bool(args, 4, name, Some(true))?,\n',
+        '                arg_bool(args, 4, name, Some(false))?,\n',
+        CORE_VECTORS,
+        "security (phone-demote review 2 N2, AMm): move_refusal asked without `sealing` is judged as a pulled move (a member made a reader may push her move out)",
+        py=(HELD_SIGNER + "::test_a_move_asked_without_sealing_is_a_push_on_the_python_binding",),
+        web=(HELD_SIGNER + "::test_a_move_asked_without_sealing_is_a_push_on_the_page",),
+    ),
+)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.

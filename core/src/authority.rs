@@ -275,11 +275,20 @@ impl<'a> Ctx<'a> {
         // U9 (SM18): a tombstone over one held here is judged by the key that
         // copy is sealed with, as a live one's is: who removed a team folder's
         // object again needs the log's write access there too.
+        let held = if rec.is_deleted { copy } else { held };
+        // phone-demote review 2 B1: the desktop's held row names no signer; a
+        // copy under an account's own key was taken only signed by that key's
+        // owner (own_dek), so that owner signed it.
+        let held_signer = held.and_then(|h| {
+            h.signer
+                .as_deref()
+                .or_else(|| self.sealed_by(h)?.as_deref())
+        });
         team_write_verdict(
             team,
             rec,
             self.snap.team_folder_above(team, rec.parent()).as_deref(),
-            if rec.is_deleted { copy } else { held },
+            held.map(|h| (h, held_signer)),
             left.as_deref(),
             own_dek,
             None,
@@ -294,22 +303,24 @@ fn known(team: &State, dek_id: Option<&str>) -> bool {
 /// The log's verdict on one folder/item write `rec`, by its signer: None
 /// when the log has no say (outside every team folder, sealed with a key it
 /// does not know); Some(None) valid; Some(Some(why)). `folder`: the team
-/// folder at or above its parent; `held`: the live copy before it and `left`
-/// the team folder that copy was in; `own_dek`: its key names no folder and
+/// folder at or above its parent; `held`: the live copy before it with its
+/// signer (None: not known) and `left` the team folder that copy was in;
+/// `own_dek`: its key names no folder and
 /// its author signed it. `push`: None for a pulled copy; for a write about to
 /// be sent or taken (sealing), the signer of the held copy's key.
 fn team_write_verdict(
     team: &State,
     rec: &Obj,
     folder: Option<&str>,
-    held: Option<&Obj>,
+    held: Option<(&Obj, Option<&str>)>,
     left: Option<&str>,
     own_dek: bool,
     push: Option<Option<&str>>,
 ) -> Option<Option<&'static str>> {
+    let (held, held_signer) = (held.map(|(h, _)| h), held.and_then(|(_, s)| s));
     let author = rec.signer.as_deref().unwrap_or_default();
     let stored = held.and_then(|h| h.dek_id.as_deref());
-    let left_copy = held.map(|h| (h.signer.as_deref().unwrap_or_default(), stored));
+    let left_copy = held.map(|_| (held_signer, stored));
     let authors_key = push.is_none_or(|signer| signer == Some(author));
     if rec.is_deleted {
         if folder.is_none() && !known(team, stored) && (push.is_none() || left.is_none()) {
@@ -405,11 +416,20 @@ pub fn write_refusals(
             });
             let stored_signer =
                 key(held.and_then(|h| h.dek_id.as_deref())).and_then(|k| k.signer.as_deref());
+            // As unauthorized_writes: a held copy naming no signer was signed
+            // by the owner of the account's own key it is sealed with.
+            let held_signer = held.and_then(|h| {
+                h.signer.as_deref().or_else(|| {
+                    key(h.dek_id.as_deref())
+                        .filter(|k| k.parent().is_none())
+                        .and_then(|k| k.signer.as_deref())
+                })
+            });
             team_write_verdict(
                 team,
                 rec,
                 after.team_folder_above(team, rec.parent()).as_deref(),
-                held,
+                held.map(|h| (h, held_signer)),
                 left.as_deref(),
                 own_dek,
                 sealing.then_some(stored_signer),

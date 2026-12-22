@@ -342,6 +342,12 @@ def build_vectors() -> dict:
         _q("move_refusal", B.uid, F1, F2, False, False, B.uid, K[1], answer=None),
         _q("move_refusal", B.uid, F1, F2, False, True, B.uid, K[1], answer=NO_WRITE),
         _q("move_refusal", C.uid, F1, F2, False, False, B.uid, K[1], answer=NO_WRITE),
+        # Review 2 B1: so is B's own copy under a key the log does not know.
+        _q("move_refusal", C.uid, F1, F2, False, False, B.uid, K[9], answer=NO_WRITE),
+        # Review 2 N2: asked without `sealing`, the move is a push (B's is not
+        # taken), with or without the own-personal flag.
+        _q("move_refusal", B.uid, F1, F2, answer=NO_WRITE),
+        _q("move_refusal", B.uid, F1, F2, False, answer=NO_WRITE),
         # B's envelope says write until the downgrade's re-key seals one at
         # read; a reader's never says more than the log.
         _q("envelope_valid", A.uid, B.uid, K[1], "write", B.epk, answer=True),

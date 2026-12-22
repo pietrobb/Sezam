@@ -1267,6 +1267,38 @@
      "answer": "team log gives no write access here"
     },
     {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000009"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
      "fn": "envelope_valid",
      "args": [
       "01JM0000000000000000000001",

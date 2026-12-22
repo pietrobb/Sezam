@@ -311,7 +311,7 @@ pub fn ask(state: &State, name: &str, args: &[Value]) -> Result<Value, String> {
             // copy's signer and its key): a pulled move asks sealing false.
             n(3, 7)?;
             let held = match args.len() {
-                7 => Some((s(5)?, o(6)?)),
+                7 => Some((Some(s(5)?), o(6)?)),
                 6 => {
                     return Err(format!(
                         "{name}: the held copy needs its signer and its key"

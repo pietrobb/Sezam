@@ -272,14 +272,20 @@ pub fn tombstone_refusal(
 /// re-key ended the exception, a device that still held a demoted writer's
 /// item in the folder she had moved it out of while she could write refused
 /// that move and every later version of the item for good).
-fn held_there(state: &State, folder: &str, signer: &str, dek_id: Option<&str>) -> bool {
+///
+/// `signer` None: the copy's signer is not known (phone-demote review 2 B1:
+/// the desktop's held row keeps none, and judged as signed by nobody every
+/// copy under its own personal key counted as no part of the folder, so a
+/// reader's forged move out of a writer's valid copy was taken); such a copy
+/// is part of the folder.
+fn held_there(state: &State, folder: &str, signer: Option<&str>, dek_id: Option<&str>) -> bool {
     let Some(dek_id) = dek_id else { return true };
     match state.dek_index.get(dek_id) {
         Some((key_folder, _)) if key_folder == folder => {
             key_generation(state, folder, dek_id).0 == "current"
         }
         Some(_) => true,
-        None => wrote_there(state, folder, signer, false),
+        None => signer.is_none_or(|s| wrote_there(state, folder, s, false)),
     }
 }
 
@@ -291,7 +297,7 @@ fn held_there(state: &State, folder: &str, signer: &str, dek_id: Option<&str>) -
 /// was lowered from write there while the folder's current key was
 /// current), and `held`, the copy left (its signer and key), is judged too:
 /// leaving a copy that is no part of the folder any more removes nothing
-/// from it (held_there).
+/// from it (held_there; its signer None: not known).
 pub fn move_refusal(
     state: &State,
     user_id: &str,
@@ -299,7 +305,7 @@ pub fn move_refusal(
     new_folder: Option<&str>,
     own_personal: bool,
     sealing: bool,
-    held: Option<(&str, Option<&str>)>,
+    held: Option<(Option<&str>, Option<&str>)>,
 ) -> Option<&'static str> {
     if own_personal && new_folder.is_none() {
         return None;

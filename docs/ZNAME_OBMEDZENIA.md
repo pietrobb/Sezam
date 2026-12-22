@@ -2222,9 +2222,26 @@ odmietla a x2 nechala živú). Test
 `downgrade_then_rekey_a_move_out_of_the_old_key`, `core/tests/authority_write.rs`,
 mutanty PD10 až PD22.
 
-Cena navyše: zariadenie, ktoré drží kópiu pod nahradeným kľúčom priečinka
-(nestiahlo re-key, ktorý ju prezapečatil), vezme od klamúceho servera aj
-presun von, ktorý podpísal čitateľ (napr. Carol do Ops, kde má kľúč). Tú
-kópiu by samo odmietlo (stará generácia), takže z priečinka neodoberá nič,
-čo by ukazovalo ako platné; položka ostane v cieľovom priečinku pod jeho
-pravidlami.
+Cena navyše: zariadenie, ktoré drží kópiu pod nahradeným kľúčom priečinka,
+vezme od klamúceho servera aj presun von, ktorý podpísal čitateľ (napr.
+Carol do Ops, kde zapisuje). Treba na to dve veci: akýkoľvek `folder.key`
+toho priečinka (re-key zníženia, ale aj odobratia člena či odovzdania) a
+server, ktorý zariadeniu prezapečatenú kópiu z toho re-keyu zadrží.
+Telefón kópiu pod starou generáciou pri každom načítaní sám odmietne, takže
+mu nezmizne nič, čo ukazoval ako platné. Zariadenie, ktoré kópiu znovu
+neposudzuje (desktop na delta pulle), ju do presunu ukazuje (Dave číta x2 = a1 vo
+Fin/S2), presun vezme a jeho full resync položku nechá v cieľovom priečinku
+pod jeho pravidlami. Kópiu pod aktuálnym kľúčom priečinka čitateľ von
+nepresunie (v okne ani po re-keyi).
+
+Revízia 2 (review 2 B1): revízia 1 posudzovala kópiu pod kľúčom, ktorý
+denník nepozná, podľa jej podpisovateľa, no desktop si pri riadku
+podpisovateľa nedrží. Každá taká kópia teda nebola časťou priečinka a
+desktop Alice (zapisuje Fin, p1 vo Fin/S2 pod jej osobným kľúčom, platná
+kópia) vzal od klamúceho servera Carolin presun p1 do Ops (94d4098 ho
+odmietal). Teraz je kópia bez podpisovateľa podpísaná vlastníkom vlastného
+kľúča účtu, ktorým je zapečatená (inú takú kópiu `item_refusal` neberie), a
+ak ani ten nie je známy, je časťou priečinka. Presun von, ktorý Alice
+urobila, kým zapisovala, desktop nasleduje aj po re-keyi. Test
+`tests/test_r13_demoted_writer_held_signer.py`, `core/tests/authority_write.rs`,
+mutanty PD23 až PD28.

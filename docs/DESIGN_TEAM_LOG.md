@@ -128,9 +128,18 @@ kópiu by `item_refusal` odmietol), jej opustenie z priečinka nič neodoberá. 
 priečinka, pod kľúčom iného priečinka alebo bez kľúča je časťou priečinka, a pre push každá. Predtým
 zariadenie, ktoré ešte držalo položku v priečinku, z ktorého ju člen presunul, kým mohol zapisovať,
 odmietlo ten presun a každú ďalšiu verziu: telefón člena ju po re-keyi stratil natrvalo, čitateľov full
-resync ju zmazal (x1). Cena: zariadenie, ktoré drží kópiu pod nahradeným kľúčom (nestiahlo re-key, ktorý
-položku prezapečatil), vezme od klamúceho servera aj presun von, ktorý podpísal čitateľ; tú kópiu by samo
-odmietlo. Vektory `downgrade_*` (otázky `move_refusal` s `sealing=False`),
+resync ju zmazal (x1). Kópia, ktorej podpisovateľa zariadenie nevie (desktop si pri riadku podpisovateľa
+nedrží), je pod vlastným kľúčom účtu podpísaná vlastníkom toho kľúča (`personal_dek_signers`; inú takú
+kópiu `item_refusal` neberie), a ak ani ten nie je známy, je časťou priečinka (review 2 B1: posudzovaná ako
+podpísaná nikým, platná kópia zapisovateľa pod jeho osobným kľúčom nebola časťou priečinka a desktop vzal
+od klamúceho servera čitateľov presun von). Cena: zariadenie, ktoré drží kópiu pod nahradeným kľúčom
+priečinka, vezme od klamúceho servera aj presun von, ktorý podpísal čitateľ. Stačí na to akýkoľvek
+`folder.key` toho priečinka (zníženie, odobratie člena, odovzdanie), po ktorom server zariadeniu
+prezapečatenú kópiu z re-keyu zadrží. Telefón takú kópiu pri každom načítaní sám odmietne (stará
+generácia), takže nezmizne nič, čo ukazoval ako platné; zariadenie, ktoré kópiu znovu neposudzuje
+(desktop na delta pulle), ju do presunu ukazuje (napr. x2 = a1 v Fin/S2), presun potom vezme a jeho full resync
+položku nechá v cieľovom priečinku. Kópiu pod aktuálnym kľúčom priečinka čitateľ von nepresunie nikde.
+Vektory `downgrade_*` (otázky `move_refusal` s `sealing=False`),
 `downgrade_then_rekey_a_move_out_of_the_old_key`.
 
 ### 4.3 Rozhodovacie funkcie
