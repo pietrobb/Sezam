@@ -2028,25 +2028,96 @@ Ostáva:
     brána (zakladateľ nepotvrdený na tomto zariadení, potvrdený denník
     nestiahnutý, aktuálny kľúč priečinka tu nie je) čaká pomenovaná ako na
     f9e3773 a ďalšie Retry zmenu pošle.
+- **Recenzia 3 balíka web-p7 (opravené, telefón):**
+  - B2 (OPERATOR RULE, N1 recenzie 1): hash stavu telefónu počítal zmenu vo
+    fronte riadku, ktorý server potvrdil (riadok drží `commit_seq`), s jej
+    novým obsahom. Stav na nezmenenej sekvencii sa tak zmenil tu, nie na
+    serveri: pull na tej istej sekvencii po úprave dal „STATE MISMATCH“ aj
+    bez podvrhu. Aplikácia najprv pushuje, takže to prišlo po každom pushi,
+    ktorý server odmietol: pri P7 v bežnom poradí (telefón stiahne podvrh
+    skôr, ako sa úprava urobí) zlyhal každý Sync, dialóg konfliktu sa nikdy
+    neukázal (len „Sync failed“; „STATE MISMATCH“ dialóg plného resyncu
+    neponúkne) a ani plný resync to neukončil. Doterajší zápis („cesta von je
+    dialóg plného resyncu“) bol nesprávny. Teraz sa zmena vo fronte počíta
+    ako kópia, na ktorej stavia (`base_version` a `base_hash` tak, ako sú, s
+    rodičom, typom a cieľom riadku, živá: telefón nič nepresúva), a riadok,
+    ktorý „Keep my changes“ postavil na kópii odmietnutej denníkom (priečinok
+    vrátený, zmena na odmietnutej kópii seba samej), tak, ako ho hash rátal
+    pred Keep (tú kópiu checkpoint telefónu nedrží; inak po pushi, ktorý
+    server odmietne znova, „STATE MISMATCH“). Test
+    `tests/test_r13_phone_state_hash_queued_change.py`: bez podvrhu pull po
+    úprave a push, ktorý server odmietne na tej istej sekvencii; P7 v
+    bežnom poradí (podvrhnutý x aj len Sub) skončí uložené vo Fin, Alice
+    úpravu prečíta, Bob nie; Keep a znova odmietnutý push.
+  - B1 (OPERATOR RULE): dve zmeny pod tým istým odmietnutým priečinkom a
+    jedno „Keep my changes“ zamkli push telefónu natrvalo (HTTP 426 pri
+    každom Sync, nič sa neodoslalo). Prvé Keep vrátilo Sub; pre druhú zmenu
+    sa Sub už nerátal ako odmietnutý a zmena sa postavila na kópii servera
+    danej len verziou (bez hashu), ktorú server odmietne pre celý request.
+    Teraz zmena, ktorej konflikt je zapísaný, ostáva na ceste pod
+    odmietnutým priečinkom, kým záznam odmietnutia stojí (priečinok už
+    vrátený sa preskočí, zmena stavia na odmietnutej kópii seba samej), a
+    žiadne Keep nepostaví zmenu na kópii servera, ktorej hash telefón nedrží
+    (zmena ostane odložená ako konflikt).
+  - B3: položka podvrhnutá na mieste (Carol znova podpíše x v tom istom
+    priečinku pod kľúčom Fin): denník ju odmietne, nad ňou nie je odmietnutý
+    priečinok a úprava telefónu bola konflikt pri každom pushi, ktorý nič
+    nepomenovalo. Teraz je to konflikt (pole `server_copy_refused`) a Keep
+    zmenu postaví na odmietnutej kópii a nahradí ju (ako web a desktop).
+  - B4: pull telefónu súdil kópie v strome po pulle vrátane odmietnutých
+    kópií. Teraz ich súdi v strome kópií, ktoré prijal (ako web): odmietnutá
+    kópia sa nahradí tou, ktorú telefón drží, a zvyšok sa súdi znova,
+    najvyššie odmietnutie najprv. Carolin x pod podvrhnutým presunom sa tak
+    odmietne aj vtedy, keď telefón x zmazal (predtým ho len odložil ako
+    konflikt), a poctivá úprava Alice stiahnutá spolu s podvrhnutým presunom
+    Sub sa prijme (predtým ju telefón odmietol a držal v1). „Use the server's
+    version“ vezme kópiu, ktorú pull prijal a odložil, aj pod odmietnutým
+    priečinkom (poctivá úprava iného zariadenia; predtým KeepMineRequired a
+    Keep, jediná voľba, úpravu laptopu prepísal).
+  - B5: Keep pred zápisom posúdi každý priečinok, ktorý vráti; ak ho denník
+    účtu zapísať nedovolí (Alice smie Fin už len čítať), Keep sa odmietne
+    pomenovane („Tímový denník túto zmenu nedovolí … Nič sa neuložilo.“) a
+    nič sa nedá do fronty ani nepošle. „Use the server's version“ úpravy
+    alebo zmazania hlási KeepMineRequired, len keď Keep niečo urobí (vráti
+    priečinok, postaví zmenu na odmietnutej kópii) a denník ho dovolí; inak
+    (Keep denník odmietne, alebo bol urobený a server push odmietol znova)
+    zmena ostane nevyriešená a aplikácia ponúkne plný resync: zmena ide do
+    súboru exportu a telefón vezme stav servera.
+  - Test `tests/test_r13_phone_keep_below_refused_review3.py` (reálny
+    server), mutanty PQ17 až PQ30 (PQ3, PQ8, PQ11, PQ13, PQ15 nasledujú
+    zmenené riadky). `tests/test_crypto.py::...::test_conflict_shadow_participates_in_rollback_state_hash`,
+    ktorý commit recenzie 2 (50eaa24) rozbil, je opäť zelený.
 - **Ostáva:**
   - Nový prehliadač (bez checkpointu) a nové zariadenie nemajú s čím
     porovnať: podvrhnutý presun od člena, ktorý píše v cieľovom strome,
     vyzerá ako jeho vlastný priečinok tam (rovnako desktop a telefón).
-  - Telefón (samostatná úloha N1 recenzie 1, nie zaseknutie tejto opravy):
-    pull na tej istej sekvencii po úprave, ktorú telefón urobil po
-    poslednom pulle, dá „STATE MISMATCH“ (hash stavu počíta riadok upravený
-    vo fronte s novým obsahom; sonda to ukáže aj bez podvrhu). Pri P7 to
-    nastane, ak telefón stiahne podvrhnuté kópie skôr, ako sa úprava
-    urobí; cesta von je dialóg plného resyncu s exportom a importom zmien.
-    Keď úprava predchádza pullu podvrhu (test), konflikt sa vyrieši ako
-    vyššie.
-  - Telefón súdi kópie pullu v strome po pulle vrátane odmietnutých kópií
-    (`teamLogRefusedPulls`, `after`): Carolin x pod kľúčom Ops pri
-    zmazanom x na telefóne neodmietne, ale len ho odloží ako konflikt (bez
-    úniku: telefón ho nepoužije, „Keep my changes“ zmazanie pošle nad ním).
-  - Člen bez práva zápisu do Ops (Alice) by pri P7 vrátenie Sub zo serverom
-    podvrhnutého Ops nedostal cez server; jej cesta von je zahodenie zmeny,
-    kým Keep admina Sub nevráti. Len pri klamúcom serveri.
+  - Člen bez práva zápisu do Ops (Alice) pri P7: jej Keep zariadenie dovolí
+    (v strome, ktorý prijalo, je Sub vo Fin), ale server, ktorý súdi vo
+    svojom podvrhnutom strome, vrátenie Sub od nej odmietne. Na telefóne to
+    pull nezablokuje (B2) a zmena ostane pomenovaná ako konflikt; „Use the
+    server's version“ ponúkne plný resync. Ak bol podvrhnutý len Sub, plný
+    resync to ukončí (zmena v súbore exportu, x zo servera). Ak Carol
+    podvrhla aj x, server inú kópiu x než tú odmietnutú nedrží a telefón nie
+    (riadok vo fronte drží len jej zmenu): zmena Alice čaká, kým Keep admina
+    Sub a x nevráti; ostatné zmeny sa synchronizujú. Server tu odmieta
+    oprávnený zápis (len pri klamúcom serveri a členovi, ktorý podvrh
+    podpíše); klient ho k zápisu donútiť nemôže.
+  - Člen, ktorému admin vzal zápis, kým mal na telefóne zmenu vo fronte pod
+    podvrhnutým presunom (test B5, sonda): Keep sa odmietne a „Use the
+    server's version“ ponúkne plný resync, ten však zmenu drží vo fronte
+    ďalej (denník teraz odmietne aj jeho vlastnú kópiu na serveri, takže ju
+    plný resync nechá, ako ju telefón drží), a po odobratí zápisu telefón
+    položku vôbec neukáže. Zmenu nemôže nikdy odoslať (zápis nemá);
+    potrebuje cestu „zahodiť zmenu“ a vziať kópiu servera (vlastná úloha).
+    Ostatné zmeny sa synchronizujú.
+  - Desktop člena (nájdené pri sonde B4 recenzie 3, nie je v tomto balíku):
+    keď desktop Alice stiahne naraz Sub, ktorý Carol znova podpísala na
+    mieste, a poctivú úpravu x od admina pod ním, ukáže x v1 (sonda; pull
+    odmieta aj to, čo je pod odmietnutou kópiou priečinka, ako
+    `unauthorized_writes` s below_refused). Či ju neskorší pull vezme,
+    sonda neoverila; po Keep admina (Sub vrátený) ju Alice prečíta. Web to
+    rieši výmenou odmietnutej kópie za prijatú a novým posúdením, telefón
+    teraz tiež (B4); desktop potrebuje to isté (vlastná úloha).
 
 ### Integrácia int7 (int7-fix: čo recenzenti balíka nespustili)
 
