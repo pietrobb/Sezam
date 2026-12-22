@@ -2212,12 +2212,16 @@ Ostáva:
       (nastavenie na riadok). Je to kópia, ktorú zariadenie držalo: kópia
       servera, ktorú prijalo, alebo jeho vlastná potvrdená. Vracia sa len
       vlastný skorší stav zariadenia, žiadnym dátam servera sa neverí.
+      Oprava recenzie 8 (B1, nižšie): na desktope to platilo len do
+      prvého rebase; odložená kópia je teraz posledná overená kópia, na
+      ktorej zmena stojí, nie kópia z chvíle zaradenia.
     - „Use the server's version“ (telefón) a `conflicts resolve ID --keep
       server` (desktop) zmenu pod odmietnutou kópiou zahodia: najprv ju
       zapíšu do súboru (telefón: export ako pri plnom resyncu, desktop:
       kópia trezoru, ktorej cestu príkaz vypíše), potom zmena a každý
       priečinok, ktorý pre ňu vrátil Keep, prejde späť na kópiu odloženú
-      pri zaradení. Odmietnutá kópia servera sa nevezme nikdy. KeepMineRequired
+      pri zaradení (na desktope po recenzii 8 na poslednú overenú kópiu,
+      na ktorej zmena stojí). Odmietnutá kópia servera sa nevezme nikdy. KeepMineRequired
       je preč (zmena sa dá vždy zahodiť); Keep ostáva pre toho, kto smie
       zapisovať v oboch stromoch (admin).
     - Desktop: zmena, ktorú `--keep local` vrátil a server ju (alebo
@@ -2246,7 +2250,72 @@ Ostáva:
     WD5 až WD9, WD11 nasledujú nové riadky). Konflikt, ktorý dialóg
     telefónu ukázal a ktorý už vyriešilo zahodenie zmeny pod ním (S2 po
     x2), sa počíta ako vyriešený, nie ako dôvod na plný resync.
+- **Recenzia 8 balíka web-p7 (opravené, desktop):** zahodenie zmeny
+  (`--keep server` aj vrátenie pri plnom resyncu) vracalo kópiu z chvíle,
+  keď sa zápis prvý raz zaradil do fronty. Spúšťač beží len pri vložení do
+  fronty a rebase zápis zaraďuje znova cez INSERT OR IGNORE, takže
+  odložená kópia nesledovala základ zmeny. Zahodenie potom vrátilo
+  staršiu kópiu, než akú zariadenie medzitým prevzalo, zmazalo tieň
+  konfliktu (`sync_conflicts`) s novšou kópiou a žiadny ďalší pull ju už
+  nepriniesol: Alice ukazovala „a1“, server mal „admin-v2“, bez fronty a
+  bez konfliktu, natrvalo (na fe49e21 to bolo zaseknuté, teraz falošne
+  synchronizované). Telefón to robil správne (`takeServerVersion` vezme
+  odloženú kópiu servera skôr).
+  - Cesta (a), admin opraví: `--keep local` Alice server odmietne znova,
+    potom admin (píše v oboch stromoch a S2 mal pred podvrhom) vráti S2 do
+    Fin a upraví x2 („admin-v2“). Pull Alice dostal overenú kópiu ako tieň
+    konfliktu; `get_pull_conflicts()` vypísal x2 dvakrát, `--keep server`
+    išiel cestou pod odmietnutou kópiou, vrátil x2 v1 „a1“ a druhý záznam
+    hodil KeyError.
+  - Cesta (b), Keep pri poctivom konflikte, potom podvrh: Alice si
+    ponechá úpravu nad poctivou v2 admina (rebase na v2), potom Carol so
+    serverom podvrhne S2. `--keep server` aj plný resync skončili s x2 v1
+    „a1“; poctivú v2 pull drží bokom pod podvrhnutým S2, takže ju neprinesie.
+  - Cesta (c), rebase pullom: push „alice-lost“ prejde, odpoveď sa
+    stratí, Alice upraví x2 znova a pull vezme jej vlastný zápis v2 za
+    základ (adopt_as_base); potom podvrh a zahodenie vrátilo v1 „a1“.
+  - Oprava: zahodenie vezme najprv overenú kópiu servera, ktorú pull pre
+    zmenu drží teraz (tieň konfliktu, `queued_base.verified_copy`), ako
+    telefón; inak odloženú kópiu. Rebase na overenú kópiu servera (Keep
+    nad tieňom v `resolve_conflict`, prevzatie stiahnutej kópie za základ v
+    `sync_apply`) z nej urobí odloženú kópiu (`queued_base.follow`). Rebase
+    na kópiu, ktorú pull odmietol (R18-H3, zozbieraný tombstone), nie:
+    ostane staršia overená. Zmena s tieňom aj poznámkou sa vypíše raz (ako
+    konflikt pullu); `--keep server` ju zahodí cez `drop_change` (najprv
+    súbor, potom tieň, zmena aj priečinky vrátené cez Keep naraz),
+    `--keep local` urobí bežný rebase na tieň. Plný resync nechá riadok,
+    ktorý vrátil a ktorého kópiu servera snímka odmieta (denník alebo
+    odmietnutý priečinok nad ním), tak, ako ho zariadenie drží, nezaradený
+    (`drop_refused.kept_put_back`): je to overená kópia, na ktorej zmena
+    stála; bez toho by x2 zo zariadenia zmizol. Odmietnutá kópia sa
+    nevezme nikdy a nič navyše sa neodošle.
+  - Testy (reálny server, `tests/test_r13_desktop_drop_follows_base.py`):
+    (a) {len S2, S2 aj x2} × {`--keep server`, plný resync} a plný resync
+    pred pullom opravy; (b) {len S2, S2 aj x2} × {`--keep server`, plný
+    resync}; (c) {`--keep server`, plný resync}. Každá cesta skončí s x2 =
+    poctivá kópia servera (ukázaná aj prečítaná), S2 vo Fin, bez fronty,
+    bez konfliktu, s dvoma čistými synchronizáciami; od Alice na server nič
+    nepríde a Bob nič od nej neprečíta. Mutanty DS52 až DS59 (DS49
+    nasleduje zmenený riadok).
+  - B2 recenzie 8, dve stráže vrátenia pri plnom resyncu bez testu
+    (`tests/test_r13_desktop_resync_unpushed_below_refused.py`, mutanty
+    DS50 a DS51): úprava x2, ktorú Alice nikdy neposlala (žiadna poznámka
+    pushu), a potom plný resync. Keď Carol x2 znova podpíše na mieste (S2
+    poctivý), vráti sa x2 pre vlastnú odmietnutú kópiu; keď je podvrhnutý
+    S2, vráti sa pre odmietnutý priečinok nad ním. Bez ktorejkoľvek
+    podmienky x2 zo zariadenia zmizol. Teraz obe skončia s x2 „a1“,
+    synchronizované; pri podpise na mieste ide jej vlastná potvrdená kópia
+    „a1“ späť cez kópiu Carol (R16-N8), pri podvrhnutom S2 sa nepošle nič.
 - **Ostáva:**
+  - Plný resync po podvrhnutom presune priečinka (nájdené pri recenzii 8,
+    rovnako na f9e3773, patrí k R6Q nižšie): položky v priečinku, ktorých
+    posledná kópia nie je vlastná kópia tohto zariadenia (x2 upravený
+    adminom, v2 „admin-v2“, Alice bez úpravy), resync zo zariadenia
+    zahodí: kópia servera je pod odmietnutým priečinkom a R16-N8 drží len
+    vlastné potvrdené kópie (sonda `test_resync_no_edit` recenzie 8 balíka:
+    „Entry not found“). Cez zahodenie zmeny to už nenastane (kópia vrátená pre zmenu
+    ostane), ale resync bez zmeny vo fronte áno. Otvorené x1, vlastník
+    rovnaký ako pri R6Q.
   - Zmena zaradená starším Sezamom nemá odloženú kópiu. Telefón ju cez
     „Use the server's version“ nezahodí (zahodená tak, ako je, by zmenila
     stav, ktorý checkpoint na tej istej sekvencii počíta: STATE MISMATCH) a
@@ -2259,6 +2328,12 @@ Ostáva:
     vráti na tej istej verzii, zariadenie ohlási equivocation a ponechá
     svoju kópiu (rovnaký obsah a rodič) do ďalšej zmeny priečinka (telefón
     po plnom resyncu; desktop ho nechá ako predtým).
+  - Zahodenie zmeny na desktope vráti aj každý priečinok, ktorý pre ňu
+    vrátil `--keep local`, takže aj premenovanie toho priečinka, ak ho
+    používateľ medzitým zaradil (N3 recenzie 8): je v uloženom súbore,
+    ale príkaz vypíše len zahodenú zmenu. Telefón vracia S2 a x2 v dvoch
+    transakciách (N4 recenzie 8): pád medzi nimi nechá S2 vrátený a x2 vo
+    fronte; x2 sa potom vypíše znova a dá sa zahodiť (nič sa nestratí).
   - Zahodenie na webe (N1 recenzie 7, len zobrazenie): po „Use the server's
     version“ ukáže stránka zahodenú hodnotu, kým sa neobnoví; skončí
     synchronizovaná a nič neunikne.
