@@ -4926,13 +4926,23 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     // member, the new key and what is sealed with it stayed outside the log
     // (a reader who had not pulled since the grant lost the folder, and once
     // made admin could not sync at all). The same record, after the keys, in
-    // the same atomic batch (an empty rebuilt batch makes none). An account
-    // whose audit key this browser does not open (made on the web) signs
-    // none, as before.
-    const auditKey = objects.length ? Object.values(state.syncObjects).find(obj => obj.object_type === 'dek' &&
-        !obj.is_deleted && obj.scope === 'audit' && new Set(state.kekDekIds || []).has(obj.id) &&
-        state.deks[obj.id] instanceof Uint8Array && state.deks[obj.id].length === 32) : null;
-    if (auditKey) {
+    // the same atomic batch (an empty rebuilt batch makes none).
+    // Review 6 B1: the key that seals the details only has to be this
+    // account's own (the record is proven by its signature; the reader opens
+    // the details with the key their envelope names). The server's 'audit'
+    // label is unsigned and missing on a server from before it (legacy rows
+    // carry no scope) and on an account made on the web (no audit key): the
+    // page then signed no record and the item the lost re-key sealed was
+    // lost after a handover. So: the labelled audit key when it is this
+    // KEK's, opened and names no folder (a folder's key is its members'),
+    // else the account's own root key (this KEK's, opened); neither: none.
+    const ownKekKeys = new Set(state.kekDekIds || []);
+    const heldOwnKey = id => ownKekKeys.has(id) && state.deks[id] instanceof Uint8Array && state.deks[id].length === 32;
+    const labelledAuditKey = Object.values(state.syncObjects).find(obj => obj.object_type === 'dek' &&
+        !obj.is_deleted && obj.scope === 'audit' && !obj.parent_ref && heldOwnKey(obj.id));
+    const auditKeyId = !objects.length ? null : labelledAuditKey ? labelledAuditKey.id :
+        heldOwnKey(state.rootDekId) ? state.rootDekId : null;
+    if (auditKeyId) {
         const audits = activeObjects.filter(obj => obj.object_type === 'audit').map(parseCanonicalAuditRecord);
         const children = new Set(audits.flatMap(audit => audit.parent_ids));
         const rekeyRecord = {
@@ -4941,7 +4951,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         };
         rekeyRecord.encrypted_details_bytes = encryptEnvelope(
             { revoked_user: revokedUserId, folders_rekeyed: affectedDekIds.length + logFolders.length },
-            BLOB_KIND.AUDIT_DETAILS, auditKey.id, rekeyRecord.id, 1, state.deks[auditKey.id], _sodium);
+            BLOB_KIND.AUDIT_DETAILS, auditKeyId, rekeyRecord.id, 1, state.deks[auditKeyId], _sodium);
         const auditSignature = _sodium.crypto_sign_detached(buildAuditCanonical(rekeyRecord),
             state.keypair.signingSk);
         objects.push(await buildSignedSyncObject(_sodium, { id: rekeyRecord.id, object_type: 'audit', version: 2 },

@@ -46,7 +46,8 @@ this account made and the log lets it decide:
   So the tag only links the new key to a member, and counts only for the
   member this account's own signed record of that re-key names. The re-key
   signs one 'rekey' audit record right after its keys, {"revoked_user": X}
-  under the account's audit key, signed over its id, time and detail; it
+  under a key of the account's own (the details' envelope names it: the
+  audit key, or the page's root key), signed over its id, time and detail; it
   goes everywhere with that signature (a reseed re-sends only records that
   verify) and nobody else can make one. Its record is the first verified
   'rekey' record of this account at or after the new key's ULID time,
@@ -86,9 +87,15 @@ holds no envelope of it for them (team_migration.hand_over_admin), a re-key
 the admin cannot make leaves the rest of its push going and names the way
 out (revocation.rekeys_this_device_cannot_make: the role to a member who
 holds the key), and a new tab revoking again before the put-back seals
-again the copies the lost re-key sealed (review 5 B2). The phone revokes
-no member. A backward wall-clock jump between the key's ULID time and the
-record's timestamp fails closed: nothing goes back.
+again the copies the lost re-key sealed (review 5 B2). The page seals the
+record's details with the audit key the server labels so when that key is
+its account's own and names no folder, else with the account's own root key
+(review 6 B1: a server from before the label stores the audit key with no
+scope, and an account made on the web has no audit key; the page signed no
+record there and the item the lost re-key sealed was lost after a
+handover). The phone revokes no member. What still fails closed: a record
+the server withholds (a lying server), and a backward wall-clock jump
+between the key's ULID time and the record's timestamp: nothing goes back.
 """
 
 from __future__ import annotations
@@ -144,7 +151,8 @@ def _own_rekey_removal(client, new_id: str) -> Optional[str]:
     Review 3 B1: a removal tag is no proof (any holder of the new key makes
     one, and a reseed re-sends the archive under this account's signature).
     The re-key signs one 'rekey' audit record right after it made its keys
-    (detail {"revoked_user": X}, under the account's audit key), signed over
+    (detail {"revoked_user": X}, under a key of the account's own, opened by
+    the key the details' envelope names), signed over
     its id, time and detail; a reseed re-sends only records that verify
     (reseed.py, _verify_audit_payload). The record of this re-key is the first such
     record of this account at or after the key was made (the key's ULID time,

@@ -3821,8 +3821,8 @@ MUTANTS = (
     ),
     Mutant(
         "DT27", "revert", "web/static/js/app.js",
-        "    if (auditKey) {\n",
-        "    if (auditKey && false) {\n",
+        "    if (auditKeyId) {\n",
+        "    if (auditKeyId && false) {\n",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "x1 (d15-sa review 5 B1): the page's re-key signs no 'rekey' record; its removal lost with the log is never put back and the new admin, a reader who had not pulled, cannot sync",
     ),
@@ -3895,6 +3895,62 @@ MUTANTS = (
         "            False)\n",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "x1 (d15-sa review 5 B1): a folder waiting for a re-key this device cannot make refuses the handover to the member who can (no way out)",
+    ),
+    Mutant(
+        "DT38", "revert", "web/static/js/app.js",
+        "        heldOwnKey(state.rootDekId) ? state.rootDekId : null;\n",
+        "        null;\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 6 B1): with no labelled audit key (a server from before the label, an account made on the web) the page signs no re-key record; the item its lost re-key sealed is lost after a handover",
+    ),
+    Mutant(
+        "DT39", "open", "web/static/js/app.js",
+        "heldOwnKey(state.rootDekId) ? state.rootDekId",
+        "state.deks[state.rootDekId] ? state.rootDekId",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 6 B1): a root key that is not this account's own (an admin's shared root) seals the removal details",
+    ),
+    Mutant(
+        "DT40", "open", "web/static/js/app.js",
+        "const heldOwnKey = id => ownKekKeys.has(id) && state.deks[id]",
+        "const heldOwnKey = id => state.deks[id]",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 6 B2, Z5): a key held through an envelope, labelled 'audit' by the server, seals the removal details to its other holders",
+    ),
+    Mutant(
+        "DT41", "open", "web/static/js/app.js",
+        "obj.scope === 'audit' && !obj.parent_ref && heldOwnKey(obj.id)",
+        "obj.scope === 'audit' && heldOwnKey(obj.id)",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 6 B2, Z5): a folder's key of this account, labelled 'audit' by a lying server, seals the removal details to that folder's members",
+    ),
+    Mutant(
+        "DT42", "open", "web/static/js/app.js",
+        "!obj.is_deleted && obj.scope === 'audit' && !obj.parent_ref",
+        "obj.scope === 'audit' && !obj.parent_ref",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z11): a deleted audit key seals the removal details",
+    ),
+    Mutant(
+        "DT43", "open", "web/static/js/app.js",
+        "ownKekKeys.has(id) && state.deks[id] instanceof Uint8Array && state.deks[id].length === 32;",
+        "ownKekKeys.has(id);",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z12): an audit key the page does not hold is taken; sealing under it throws and the whole revocation fails",
+    ),
+    Mutant(
+        "DT44", "open", "web/static/js/app.js",
+        "const auditKeyId = !objects.length ? null :",
+        "const auditKeyId = false ? null :",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z6): an empty rebuilt batch (nothing re-keyed) signs a re-key record",
+    ),
+    Mutant(
+        "DT45", "open", "web/static/js/app.js",
+        ".map(audit => audit.id).filter(id => !children.has(id)).sort()",
+        ".map(audit => audit.id).sort()",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z7): the record's parents are every audit record, not the leaves",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

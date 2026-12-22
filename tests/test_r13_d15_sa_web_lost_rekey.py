@@ -23,7 +23,12 @@ every sync of Bob's raised that CryptoError on the re-key of K1 (x1).
   key, which hand_over_admin now lets go);
 - B2: a new tab revoking again before any desktop put the re-key back
   re-keyed from K1 and left the item on K2 for good; it now seals again the
-  copies this account sealed with its own lost successor of the old key.
+  copies this account sealed with its own lost successor of the old key;
+- review 6 B1: with no labelled audit key on the server (a server from
+  before the label, an account made on the web) the page signed no record,
+  nothing was put back, and after the handover the item was lost for good:
+  the details now go under the account's own root key there (each guard
+  of that key choice has its own case).
 """
 
 from __future__ import annotations
@@ -33,6 +38,8 @@ import json
 from types import SimpleNamespace
 
 from sezam import teamlog
+from sezam.crypto.aead import parse_envelope
+from sezam.models import bytes_to_ulid
 from sezam.vault import lost_rekey_record, revocation, team_migration
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_rotation_meets_a_key_the_log_lost import SECRET, _join, _lose_the_log, _reads
@@ -71,10 +78,15 @@ def _sync(vault, url) -> dict:
     return revocation.push_with_queued_revocations(vault, client)
 
 
-def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_first=False):  # noqa: F811
+def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_first=False,  # noqa: F811
+                                      unlabelled_audit_key=False):
     """Steps 1-4 of the module docstring; ``new_tab_first``: right after the
     phone put its copy back, the admin opens a new tab and revokes Carol
-    again (before any desktop pushed the lost re-key back)."""
+    again (before any desktop pushed the lost re-key back);
+    ``unlabelled_audit_key``: the server holds the account's audit key with
+    no scope label, as a server from before the label does (legacy rows
+    carry no scope, sync_resync; the label stays empty until a key epoch
+    change or a reseed sends the key again)."""
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     laptop_client = _client(laptop, url)
@@ -87,6 +99,12 @@ def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_
     revocation.grant_member(laptop, laptop_client, carol_id, folder, "write", confirm_fingerprint=lambda _fp: True)
     _client(phone, url).pull()
     k1 = teamlog.current_key(_state(db), folder)
+    if unlabelled_audit_key:
+        audit_keys = [o for o in db._storage["vault_objects"]
+                      if o["object_type"] == "dek" and o.get("dek_scope") == "audit"]
+        assert audit_keys
+        for row in audit_keys:
+            row["dek_scope"] = None
     tab = WebTab(url, tmp_path / "a.log")
     try:
         assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
@@ -158,6 +176,35 @@ def test_the_pages_lost_removal_is_put_back_and_the_new_admin_syncs(server, tmp_
     assert _removals(run.db, run.carol_id) == 1
 
 
+def test_an_unlabelled_audit_key_still_gives_the_record_and_the_item_survives_the_handover(
+        server, tmp_path, monkeypatch):  # noqa: F811
+    """Review 6 B1 (x1, honest server): the server holds the account's audit
+    key with no scope label. The page picked its audit key by the label
+    alone, signed no record, nothing was put back, and after the handover
+    the server's only copy of the item stayed under K2: Bob read [] for good.
+    The page now seals the details with the account's own root key."""
+    run = _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, unlabelled_audit_key=True)
+    client = _client(run.laptop, run.url)
+    client.pull()
+    assert lost_rekey_record._own_rekey_removal(client, run.k2) == run.carol_id  # None before
+    root = run.laptop.db.fetchone("SELECT id FROM deks WHERE scope = 'root'")["id"]
+    details = [bytes(r["encrypted_details"]) for r in run.laptop.db.fetchall(
+        "SELECT encrypted_details FROM audit_log WHERE action = 'rekey'")]
+    assert [bytes_to_ulid(parse_envelope(d).dek_id) for d in details] == [root]  # the page's, under its root key
+    team = _state(run.db)
+    assert teamlog.current_key(team, run.folder) == run.k2 and not team.members[run.carol_id].active
+    _client(run.bob, run.url).pull()
+    assert _reads(run.bob, run.folder) == ["ops-pw"]
+    _hand_over_to_bob(run)
+    _bob_syncs(run)
+    assert _reads(run.bob, run.folder) == ["ops-pw"]  # [] before: the item was lost
+    for vault in (run.laptop, run.phone):
+        _sync(vault, run.url)
+        assert _client(vault, run.url).dirty_object_count() == 0
+    _carol_holds_nothing_current(run)
+    assert _removals(run.db, run.carol_id) == 1
+
+
 def test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed(server, tmp_path, monkeypatch):  # noqa: F811
     """B2: the new tab re-keys K1 -> K3 while the server's item is the lost
     page's copy under K2; it is sealed again under K3, so Bob reads it."""
@@ -177,7 +224,7 @@ def test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed(server, tmp_
 
 def _no_put_back(monkeypatch) -> None:
     """The put-back fails closed (no verified record: one the server withheld,
-    a page without the account's audit key, a backward clock jump)."""
+    a backward clock jump between the key and the record)."""
     monkeypatch.setattr("sezam.vault.sync_push.put_back_lost_own_rekeys", lambda _client: 0)
 
 
@@ -284,3 +331,67 @@ def test_the_re_key_seals_again_only_this_accounts_copies_under_its_own_lost_suc
     assert _resealed("as made") == sorted([ITEM, "LOST_OWN"])
     for variant in ("archive by bob", "not own", "other folder"):
         assert _resealed(variant) == [ITEM], variant
+
+
+AUDIT_KEY = """(async () => {
+    const variant = VARIANT;
+    BLOB_KIND.AUDIT_DETAILS = 99;
+    const sealedUnder = [];
+    encryptEnvelope = (detail, kind, keyId) => {
+        if (kind === 99) sealedUnder.push([keyId, detail.revoked_user]);
+        return new Uint8Array(60);
+    };
+    buildAuditCanonical = () => new Uint8Array(8);
+    parseCanonicalAuditRecord = obj => ({ id: obj.id, parent_ids: obj.parents });
+    const core = globalThis.SezamSyncCore;
+    globalThis.SezamSyncCore = { ...core, call: (op, args) => op === 'audit_payload'
+        ? JSON.stringify({ parent_ids: args.parent_ids }) : core.call(op, args) };
+    if (variant === 'no folder') {
+        delete state.syncObjects.E_C1; delete state.syncObjects.E_C9; delete state.syncObjects.E_C8;
+    }
+    state.rootDekId = ids.K8;
+    state.kekDekIds = variant === 'root not own' ? [] : [ids.K8];
+    const AUD = '01JR00000000000000000000AU';
+    state.syncObjects[AUD] = rec(AUD, 'dek', variant === 'names a folder' ? ids.OTHER : null, ids.A, null,
+        { scope: ['unlabelled', 'root not own'].includes(variant) ? null : 'audit',
+          is_deleted: variant === 'deleted' ? 1 : 0 });
+    if (variant !== 'not held') state.deks[AUD] = new Uint8Array(32).fill(5);
+    if (variant !== 'through an envelope') state.kekDekIds.push(AUD);
+    // Earlier records of the account: R2 is R1's child, the one leaf.
+    state.syncObjects.R1 = rec('R1', 'audit', null, ids.A, null, { parents: [] });
+    state.syncObjects.R2 = rec('R2', 'audit', null, ids.A, null, { parents: ['R1'] });
+    const batch = await attempt();
+    if (typeof batch === 'string') return batch;
+    const records = batch.objects.filter(o => o.object_type === 'audit');
+    return { sealedUnder, objects: batch.objects.length,
+             parents: records.map(o => JSON.parse(new TextDecoder().decode(o.payload)).parent_ids) };
+})()"""
+
+
+def _audit_key(variant: str, log=None) -> dict:
+    from tests.test_team_log_web_rekey import _run as _run_rekey, _team
+
+    return _run_rekey(AUDIT_KEY.replace("VARIANT", json.dumps(variant)), log or _team())
+
+
+def test_the_pages_re_key_record_is_sealed_with_a_key_of_its_own_account():
+    """Review 6 B1/B2: the details go under the labelled audit key when it is
+    this KEK's, opened and names no folder; else under the account's own root
+    key (a server from before the label, an account made on the web); never
+    under a key held through an envelope, a folder's key the server labels
+    'audit', a deleted or unopened key. The parents are the leaves."""
+    from tests.team_log_vectors import C, K
+
+    aud = "01JR00000000000000000000AU"
+    made = _audit_key("labelled")
+    assert made["sealedUnder"] == [[aud, C.uid]] and made["parents"] == [["R2"]]
+    for variant in ("unlabelled", "through an envelope", "names a folder", "deleted", "not held"):
+        result = _audit_key(variant)
+        assert result["sealedUnder"] == [[K[8], C.uid]] and result["parents"] == [["R2"]], variant
+    # No key of its own: no record (fail closed, as before).
+    assert _audit_key("root not own")["sealedUnder"] == []
+    # Nothing re-keyed (only the member.remove): no record.
+    from tests.team_log_vectors import B, F1, Log
+
+    no_folder = Log().genesis().member(B).member(C).key(F1, 0, K[1], None).access(F1, B, "write")
+    assert _audit_key("no folder", no_folder) == {"sealedUnder": [], "objects": 0, "parents": []}
