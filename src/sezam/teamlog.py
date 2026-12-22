@@ -367,17 +367,25 @@ def signing_key_retired(state: Optional[TeamState], user_id: str, pk_hex: str) -
     return state is not None and _ask(state, "signing_key_retired", user_id, pk_hex)
 
 
-def tombstone_refusal(state: TeamState, user_id: str, stored_dek_id: Optional[str]) -> Optional[str]:
-    """A deletion of an object sealed with a team key needs write access there."""
-    return _ask(state, "tombstone_refusal", user_id, stored_dek_id)
+def tombstone_refusal(
+    state: TeamState, user_id: str, stored_dek_id: Optional[str], sealing: bool = True,
+) -> Optional[str]:
+    """A deletion of an object sealed with a team key needs write access there
+    (``sealing`` false: a pulled one, judged as a live copy is)."""
+    return _ask(state, "tombstone_refusal", user_id, stored_dek_id, bool(sealing))
 
 
 def move_refusal(
     state: TeamState, user_id: str, old_folder: Optional[str], new_folder: Optional[str],
-    own_personal: bool = False,
+    own_personal: bool = False, sealing: bool = True,
+    held_signer: Optional[str] = None, held_dek_id: Optional[str] = None,
 ) -> Optional[str]:
-    """A folder/item leaving the team folder ``old_folder`` is a removal from it."""
-    return _ask(state, "move_refusal", user_id, old_folder, new_folder, bool(own_personal))
+    """A folder/item leaving the team folder ``old_folder`` is a removal from it
+    (``sealing`` false: a pulled move; ``held_signer``/``held_dek_id``: the
+    copy it left, which a pulled move does not remove when it is no part of
+    that folder any more)."""
+    held = () if held_signer is None else (held_signer, held_dek_id)
+    return _ask(state, "move_refusal", user_id, old_folder, new_folder, bool(own_personal), bool(sealing), *held)
 
 
 def write_refusal(

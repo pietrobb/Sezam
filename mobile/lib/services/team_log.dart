@@ -404,23 +404,37 @@ class TeamLog {
       s.ask('admin_policy_refusal', []) as String?;
 
   /// A deletion of an object sealed with a team key needs write access there.
+  /// [sealing] false: a pulled one, judged as a live copy is.
   static String? tombstoneRefusal(
     TeamState s,
     String userId,
-    String? storedDekId,
-  ) => s.ask('tombstone_refusal', [userId, storedDekId]) as String?;
+    String? storedDekId, [
+    bool sealing = true,
+  ]) => s.ask('tombstone_refusal', [userId, storedDekId, sealing]) as String?;
 
   /// Leaving the team folder [oldFolder] is a removal from it (needs write access there).
   /// [ownPersonal] (TL7): the stored object is [userId]'s own, sealed with a key of
   /// theirs the log does not know; it may leave for outside every team folder.
+  /// [sealing] false: a pulled move; [heldSigner] and [heldDekId]: the copy it
+  /// left, no removal when it is no part of that folder any more.
   static String? moveRefusal(
     TeamState s,
     String userId,
     String? oldFolder,
     String? newFolder, [
     bool ownPersonal = false,
+    bool sealing = true,
+    String? heldSigner,
+    String? heldDekId,
   ]) =>
-      s.ask('move_refusal', [userId, oldFolder, newFolder, ownPersonal])
+      s.ask('move_refusal', [
+            userId,
+            oldFolder,
+            newFolder,
+            ownPersonal,
+            sealing,
+            if (heldSigner != null) ...[heldSigner, heldDekId],
+          ])
           as String?;
 
   // ── Forks and restores ──────────────────────────────────────────────

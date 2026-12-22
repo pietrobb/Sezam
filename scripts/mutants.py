@@ -75,6 +75,8 @@ SERVER_TL = (
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
+MOVED = "tests/test_r13_demoted_writer_moved_item.py"
+MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
 REBASE = "tests/test_r13_web_rebase_over_rekey.py"
 REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
@@ -4093,7 +4095,127 @@ MUTANTS = (
         "security (phone-demote): a write envelope for any reader of the folder is valid",
         py=("tests/test_team_log_vectors.py",),
         web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
-    ),)
+    ),
+    Mutant(
+        "PD10", "revert", RULES,
+        '                && !wrote_there(state, old, user_id, sealing)\n',
+        '                && !may_write(state, old, user_id)\n',
+        CORE_VECTORS,
+        "x1 (phone-demote review 1 B1): a move a member made out of the folder before she was made a reader is refused by every device still holding the item there (her phone, Carol's pull and full resync)",
+        py=("tests/test_team_log_vectors.py", MOVED + "::test_carol_follows_the_move_in_the_window_and_after_the_rekey",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD11", "open", RULES,
+        '                && !wrote_there(state, old, user_id, sealing)\n',
+        '                && !wrote_there(state, old, user_id, false)\n',
+        CORE_VECTORS,
+        'security (phone-demote review 1 B1): a member made a reader may push a move out of the folder',
+        py=("tests/test_team_log_vectors.py", MOVED + "::test_her_move_out_of_the_folder_after_she_was_made_a_reader_is_refused",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD12", "revert", RULES,
+        '            key_generation(state, folder, dek_id).0 == "current"\n',
+        '            true\n',
+        CORE_VECTORS,
+        "x1 (phone-demote review 1 B1): after the re-key a device still holding the item under the folder's replaced key refuses her earlier move out of it and every later version (gone from her phone for good)",
+        py=("tests/test_team_log_vectors.py", MOVED + "::test_carol_pulling_only_after_the_rekey_follows_the_move",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD13", "open", RULES,
+        '            key_generation(state, folder, dek_id).0 == "current"\n',
+        '            false\n',
+        CORE_VECTORS,
+        "security (phone-demote review 1 B1): a reader's move out of the folder of an item under its current key is taken",
+        py=("tests/test_team_log_vectors.py", MOVED + "::test_a_readers_move_out_of_the_folder_stays_refused",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD14", "open", RULES,
+        '        Some(_) => true,\n',
+        '        Some(_) => false,\n',
+        CORE_VECTORS,
+        "security (phone-demote review 1 B1): leaving a copy under another folder's key removes nothing from the folder",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD15", "revert", RULES,
+        '        None => wrote_there(state, folder, signer, false),\n',
+        '        None => true,\n',
+        CORE_VECTORS,
+        'x1 (phone-demote review 1 B1): after the re-key a held copy of her own key in the folder she left while she could write keeps her move out refused',
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD16", "open", RULES,
+        '        None => wrote_there(state, folder, signer, false),\n',
+        '        None => false,\n',
+        CORE_VECTORS,
+        "security (phone-demote review 1 B1): leaving a copy of a writer's own key removes nothing from the folder (a reader's move out taken)",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD17", "open", RULES,
+        '                && (sealing || held.is_none_or(|(s, d)| held_there(state, old, s, d))) =>\n',
+        '                && held.is_none_or(|(s, d)| held_there(state, old, s, d)) =>\n',
+        CORE_VECTORS,
+        "security (phone-demote review 1 B1): a push's move out of a copy under the folder's replaced key is taken",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD18", "open", RULES,
+        '    let Some(dek_id) = dek_id else { return true };\n',
+        '    let Some(dek_id) = dek_id else { return false };\n',
+        CORE_VECTORS,
+        'security (phone-demote review 1 B1): leaving a held copy that names no key removes nothing from the folder',
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD19", "open", RULES,
+        '                && (sealing || held.is_none_or(|(s, d)| held_there(state, old, s, d))) =>\n',
+        '                && (sealing || held.is_some_and(|(s, d)| held_there(state, old, s, d))) =>\n',
+        CORE_VECTORS,
+        'security (phone-demote review 1 B1): a pulled move out of a team folder with no held copy given is taken',
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD20", "revert", RULES,
+        '    (!own_rekey && !wrote_there(state, folder, user_id, sealing))\n',
+        '    (!own_rekey && !may_write(state, folder, user_id))\n',
+        CORE_VECTORS,
+        'phone-demote review 1 B2: a deletion a member made before she was made a reader is refused by every device that pulls it after (Carol keeps the item live)',
+        py=("tests/test_team_log_vectors.py", MOVED + "::test_a_deletion_she_made_before_she_was_made_a_reader_is_followed",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD21", "open", "core/src/authority.rs",
+        '        own_personal,\n        push.is_some(),\n        left_copy,\n    ) {\n',
+        '        own_personal,\n        false,\n        left_copy,\n    ) {\n',
+        ("authority_write",),
+        "security (phone-demote review 1 B1): a push's move out of a team folder is judged as a pulled copy (a member made a reader moves her items out)",
+        py=(MOVE_RULE + "::test_the_python_binding_follows_a_move_made_while_she_could_write",
+            MOVED + "::test_her_move_out_of_the_folder_after_she_was_made_a_reader_is_refused"),
+        web=(MOVE_RULE + "::test_the_page_follows_a_move_made_while_she_could_write",),
+    ),
+    Mutant(
+        "PD22", "revert", "core/src/authority.rs",
+        '        push.is_some(),\n        left_copy,\n    ) {\n',
+        '        push.is_some(),\n        None,\n    ) {\n',
+        ("authority_write",),
+        'x1 (phone-demote review 1 B1): a pulled move is judged without the copy it left: after the re-key her earlier move out stays refused',
+        py=(MOVE_RULE + "::test_the_python_binding_follows_a_move_made_while_she_could_write",
+            MOVED + "::test_carol_pulling_only_after_the_rekey_follows_the_move"),
+        web=(MOVE_RULE + "::test_the_page_follows_a_move_made_while_she_could_write",
+             "tests/test_authority_vectors.py::test_the_web_gives_the_vectors_answers"),
+    ))
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.

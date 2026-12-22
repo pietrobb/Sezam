@@ -199,3 +199,63 @@ fn the_team_folder_above_a_node() {
     assert_eq!(above(json!(TOP)), Value::Null);
     assert_eq!(above(Value::Null), Value::Null);
 }
+
+const F2: &str = "01JF0000000000000000000002";
+const D2: &str = "01JD0000000000000000000002";
+const D3: &str = "01JD0000000000000000000003";
+
+/// Team 1 with a second team folder F2 (key D2, W writes there) and W made
+/// a reader of F1: in the window before F1's next key, or after it (`rekeyed`:
+/// D3 replaced D1 and W is no former writer of F1 any more).
+fn demoted(rekeyed: bool) -> Value {
+    let mut t = team();
+    t["access"][F1][W] = json!("read");
+    t["access"][F2] = json!({W: "write"});
+    t["folders"][F2] = json!([{"author": "01JM0000000000000000000001", "dek_id": D2}]);
+    t["dek_index"][D2] = json!([F2, 0]);
+    if rekeyed {
+        t["folders"][F1]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"author": "01JM0000000000000000000001", "dek_id": D3}));
+        t["dek_index"][D3] = json!([F1, 1]);
+    } else {
+        t["former_writers"] = json!({F1: [W]});
+        t["stale"] = json!({F1: ["01JM0000000000000000000001"]});
+    }
+    t
+}
+
+fn moved_to_f2(team: Value, held: Value, sealing: bool) -> Value {
+    let mut objects = tree();
+    objects.push(json!({"id": F2, "object_type": "node", "parent_ref": null}));
+    objects.push(held);
+    call(
+        "authority_write_refusal",
+        json!({"writes": [item(F2, W, Some(D2), false)], "objects": objects, "team": team,
+               "sealing": sealing}),
+    )[0]["refusal"]
+        .clone()
+}
+
+#[test]
+fn a_move_out_made_while_its_author_could_write_is_followed_and_never_pushed_again() {
+    // phone-demote review 1 B1: W moved the item from F1 to F2 while W could
+    // write F1. Pulled in the window (W lowered while D1 is current), or after
+    // F1's next key by a device still holding the item under D1, it is taken;
+    // pushed by W now, it is not.
+    let held = item(SUB, W, Some(D1), false);
+    assert_eq!(
+        moved_to_f2(demoted(false), held.clone(), false),
+        Value::Null
+    );
+    assert_eq!(
+        moved_to_f2(demoted(false), held.clone(), true),
+        json!(NO_WRITE)
+    );
+    assert_eq!(moved_to_f2(demoted(true), held.clone(), false), Value::Null);
+    assert_eq!(moved_to_f2(demoted(true), held, true), json!(NO_WRITE));
+    // Held under F1's current key, it is part of F1: W may not take it out.
+    let current = item(SUB, "01JM0000000000000000000001", Some(D3), false);
+    assert_eq!(moved_to_f2(demoted(true), current, false), json!(NO_WRITE));
+}

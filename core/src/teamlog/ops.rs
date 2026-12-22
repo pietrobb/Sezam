@@ -307,13 +307,26 @@ pub fn ask(state: &State, name: &str, args: &[Value]) -> Result<Value, String> {
             ))
         }
         "move_refusal" => {
-            n(3, 4)?;
+            // (user, left, new folder, own personal, sealing, the held
+            // copy's signer and its key): a pulled move asks sealing false.
+            n(3, 7)?;
+            let held = match args.len() {
+                7 => Some((s(5)?, o(6)?)),
+                6 => {
+                    return Err(format!(
+                        "{name}: the held copy needs its signer and its key"
+                    ))
+                }
+                _ => None,
+            };
             json!(rules::move_refusal(
                 state,
                 s(0)?,
                 o(1)?,
                 o(2)?,
                 arg_bool(args, 3, name, Some(false))?,
+                arg_bool(args, 4, name, Some(true))?,
+                held,
             ))
         }
         "envelope_valid" => {

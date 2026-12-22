@@ -182,9 +182,14 @@ const SezamTeamLog = (() => {
   const adminPolicyRefusal = (state) => ask(state, 'admin_policy_refusal');
   // Capability run 294: the log rotated userId away from signing key pkHex.
   const signingKeyRetired = (state, userId, pkHex) => !!state && ask(state, 'signing_key_retired', userId, pkHex);
-  const tombstoneRefusal = (state, userId, storedDekId) => ask(state, 'tombstone_refusal', userId, storedDekId);
-  const moveRefusal = (state, userId, oldFolder, newFolder, ownPersonal = false) =>
-    ask(state, 'move_refusal', userId, oldFolder, newFolder, !!ownPersonal);
+  // sealing=false: a pulled deletion or move; heldSigner/heldDekId: the copy
+  // a pulled move left (no removal when it is no part of that folder any more).
+  const tombstoneRefusal = (state, userId, storedDekId, sealing = true) =>
+    ask(state, 'tombstone_refusal', userId, storedDekId, !!sealing);
+  const moveRefusal = (state, userId, oldFolder, newFolder, ownPersonal = false, sealing = true,
+    heldSigner = null, heldDekId = null) =>
+    ask(state, 'move_refusal', userId, oldFolder, newFolder, !!ownPersonal, !!sealing,
+      ...(heldSigner == null ? [] : [heldSigner, heldDekId]));
 
   // ── Forks and restores ──────────────────────────────────────────────
   const readmitted = (bodies, index) => call('team_log_readmitted', { bodies, index });

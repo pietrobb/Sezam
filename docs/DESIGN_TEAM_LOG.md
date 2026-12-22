@@ -109,14 +109,29 @@ Do toho re-keyu (phone-demote) jadro drží `former_writers` (priečinok → čl
 vzal `write` počas jeho aktuálneho kľúča, ako `former_admins`): stiahnutá kópia aktívneho člena
 (`item_refusal(..., sealing=False)`, `tombstone_refusal` stiahnutej kópie) zapečatená aktuálnym kľúčom
 je zapísaná, kým mohol zapisovať; nový zápis nie (push, `sealing`). Jeho obálka na ten kľúč (úroveň
-`write`, kým re-key nezapečatí novú na `read`) platí (`envelope_valid`). `folder.key` to končí, aj
-`member.remove` (len aktívny člen). Predtým pravidlo pýtalo len dnešný prístup: každé zariadenie, ktoré
+`write`, kým re-key nezapečatí novú na `read`) platí (`envelope_valid`). `folder.key` to končí;
+odobratý člen (`member.remove`) výnimku nemá, kým nie je aktívny (znovu pridaný pred re-keyom ju má
+opäť, ako `former_admins`: jeho kópie pod tým kľúčom zapísal, kým mohol). Predtým pravidlo pýtalo len dnešný prístup: každé zariadenie, ktoré
 kópiu posúdilo znova (mobil pri každom načítaní, full resync, nový prehliadač či zariadenie), odmietlo
 priečinky a položky, ktoré člen zapísal, a člen na novom zariadení neotvoril kľúč priečinka; re-key admina,
 ktorého full resync ich zahodil, ich nechal na starom kľúči natrvalo (x1). Cena: kópiu, ktorú taký člen
 podpíše po znížení tým istým kľúčom, server nevezme (push), no klamúci server ju môže podať a do re-keyu
 ju klienti vezmú; je to zápis pod kľúčom, pod ktorým denník členovi zápis dal, a podpísané údaje nenesú
 čas (rovnako `former_admins`). Vektory `downgrade_*`, `a_reader_who_lost_access_never_wrote`.
+
+Presun von z tímového priečinka (review 1 B1) je odobratie z neho, a stiahnutý presun sa posudzuje
+ako stiahnutá kópia (`move_refusal(..., sealing=False)`: `wrote_there`, teda aj presun člena zníženého
+počas aktuálneho kľúča); push ostáva na `may_write`. Stiahnutý presun posudzuje aj kópiu, ktorú
+zariadenie v opúšťanom priečinku drží: ak už nie je časťou priečinka (zapečatená jeho nahradenou
+generáciou kľúča, alebo kľúčom, ktorý denník nepozná, a jej podpisovateľ tam zapisovať nemôže; takú
+kópiu by `item_refusal` odmietol), jej opustenie z priečinka nič neodoberá. Kópia pod aktuálnym kľúčom
+priečinka, pod kľúčom iného priečinka alebo bez kľúča je časťou priečinka, a pre push každá. Predtým
+zariadenie, ktoré ešte držalo položku v priečinku, z ktorého ju člen presunul, kým mohol zapisovať,
+odmietlo ten presun a každú ďalšiu verziu: telefón člena ju po re-keyi stratil natrvalo, čitateľov full
+resync ju zmazal (x1). Cena: zariadenie, ktoré drží kópiu pod nahradeným kľúčom (nestiahlo re-key, ktorý
+položku prezapečatil), vezme od klamúceho servera aj presun von, ktorý podpísal čitateľ; tú kópiu by samo
+odmietlo. Vektory `downgrade_*` (otázky `move_refusal` s `sealing=False`),
+`downgrade_then_rekey_a_move_out_of_the_old_key`.
 
 ### 4.3 Rozhodovacie funkcie
 

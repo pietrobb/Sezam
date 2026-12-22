@@ -2191,7 +2191,7 @@ Telefón, desktop aj stránka sa rozhodujú tým istým pravidlom jadra, oprava
 je len v jadre (a v zrkadlách stavu: `teamlog.py`, `teamlog.js`,
 `team_log.dart`). Test `tests/test_r13_demoted_writer_keeps_her_items.py`,
 vektory `downgrade_*` a `a_reader_who_lost_access_never_wrote`, mutanty
-PD1 až PD7.
+PD1 až PD9.
 
 Ostáva (cena, rovnaká ako pri `former_admins`): kópiu, ktorú taký člen
 podpíše po znížení tým istým kľúčom, server nevezme, no klamúci server ju
@@ -2199,5 +2199,32 @@ môže podať a do re-keyu zníženia ju klienti vezmú (a re-key ju prezapečat
 pod admina). Podpísané údaje nenesú čas, takže ju od zápisu spred zníženia
 nerozlíšia; člen mohol taký obsah zapísať aj tesne pred znížením. Okno
 trvá do najbližšieho pushu admina. Člen odobratý z organizácie
-(`member.remove`) túto výnimku nemá (ako `former_admins`); jeho prípad tento
-balík nemení.
+(`member.remove`) túto výnimku nemá, kým nie je aktívny (ako `former_admins`;
+znovu pridaný pred re-keyom ju má opäť); jeho prípad tento balík nemení.
+
+Revízia 1 (review 1 B1, B2): to isté platí pre presun von a pre zmazanie.
+Ops je druhý tímový priečinok (Alice zapisuje, Carol číta); Alice presunie
+x2 z Fin/S2 do Ops, kým do Fin zapisuje, a admin ju potom urobí čitateľkou
+Fin. Stiahnutý presun von sa posudzoval dnešným prístupom k priečinku, kde
+zariadenie držalo kópiu (`move_refusal` pýtal `may_write`): telefón Alice
+nechal x2 v S2 aj po plnom resyncu a po jej úprave v Ops a re-keyi zníženia
+x2 z telefónu zmizlo natrvalo; Carolin delta pull presun aj každú ďalšiu
+verziu preskočil a jej full resync (v okne aj po re-keyi) x2 zmazal (x1).
+Teraz sa stiahnutý presun posudzuje ako stiahnutá kópia (`wrote_there`) a
+opustenie kópie, ktorá už nie je časťou priečinka (pod jeho nahradenou
+generáciou kľúča, alebo pod kľúčom, ktorý denník nepozná, od člena, ktorý
+tam zapisovať nemôže), z neho nič neodoberá (DESIGN_TEAM_LOG §4.2). Push
+ostáva na `may_write`; presun čitateľa von z kópie pod aktuálnym kľúčom
+priečinka sa odmieta v okne aj po re-keyi. Zmazanie, ktoré Alice urobila
+pred znížením, zariadenie stiahnuté až po ňom nasleduje (Carol ho predtým
+odmietla a x2 nechala živú). Test
+`tests/test_r13_demoted_writer_moved_item.py`, vektory `downgrade_*` a
+`downgrade_then_rekey_a_move_out_of_the_old_key`, `core/tests/authority_write.rs`,
+mutanty PD10 až PD22.
+
+Cena navyše: zariadenie, ktoré drží kópiu pod nahradeným kľúčom priečinka
+(nestiahlo re-key, ktorý ju prezapečatil), vezme od klamúceho servera aj
+presun von, ktorý podpísal čitateľ (napr. Carol do Ops, kde má kľúč). Tú
+kópiu by samo odmietlo (stará generácia), takže z priečinka neodoberá nič,
+čo by ukazovalo ako platné; položka ostane v cieľovom priečinku pod jeho
+pravidlami.

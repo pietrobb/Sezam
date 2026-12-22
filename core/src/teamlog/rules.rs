@@ -263,22 +263,53 @@ pub fn tombstone_refusal(
         .then_some("team log gives no write access here")
 }
 
+/// Whether the copy held in team folder `folder`, signed by `signer` and
+/// sealed with `dek_id`, is still part of it for a pulled copy's rule: not
+/// under a key generation of the folder the log replaced, and not under a
+/// key the log does not know whose signer could not have written there
+/// (item_refusal would refuse either). Leaving a copy that is not is no
+/// removal from the folder (phone-demote review 1 B1: once the downgrade's
+/// re-key ended the exception, a device that still held a demoted writer's
+/// item in the folder she had moved it out of while she could write refused
+/// that move and every later version of the item for good).
+fn held_there(state: &State, folder: &str, signer: &str, dek_id: Option<&str>) -> bool {
+    let Some(dek_id) = dek_id else { return true };
+    match state.dek_index.get(dek_id) {
+        Some((key_folder, _)) if key_folder == folder => {
+            key_generation(state, folder, dek_id).0 == "current"
+        }
+        Some(_) => true,
+        None => wrote_there(state, folder, signer, false),
+    }
+}
+
 /// A folder/item leaving the team folder `old_folder` is a removal from it;
 /// leaving needs write access in the folder left. `own_personal` (TL7): the
 /// account's own object under a key the log does not know may leave for
-/// outside every team folder.
+/// outside every team folder. `sealing`: a new write (push); a pulled copy
+/// counts as a live copy's does (wrote_there: a move made by a member who
+/// was lowered from write there while the folder's current key was
+/// current), and `held`, the copy left (its signer and key), is judged too:
+/// leaving a copy that is no part of the folder any more removes nothing
+/// from it (held_there).
 pub fn move_refusal(
     state: &State,
     user_id: &str,
     old_folder: Option<&str>,
     new_folder: Option<&str>,
     own_personal: bool,
+    sealing: bool,
+    held: Option<(&str, Option<&str>)>,
 ) -> Option<&'static str> {
     if own_personal && new_folder.is_none() {
         return None;
     }
     match old_folder {
-        Some(old) if Some(old) != new_folder && !may_write(state, old, user_id) => {
+        Some(old)
+            if Some(old) != new_folder
+                && !wrote_there(state, old, user_id, sealing)
+                && (sealing || held.is_none_or(|(s, d)| held_there(state, old, s, d))) =>
+        {
             Some("team log gives no write access here")
         }
         _ => None,

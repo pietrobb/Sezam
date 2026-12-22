@@ -309,6 +309,7 @@ fn team_write_verdict(
 ) -> Option<Option<&'static str>> {
     let author = rec.signer.as_deref().unwrap_or_default();
     let stored = held.and_then(|h| h.dek_id.as_deref());
+    let left_copy = held.map(|h| (h.signer.as_deref().unwrap_or_default(), stored));
     let authors_key = push.is_none_or(|signer| signer == Some(author));
     if rec.is_deleted {
         if folder.is_none() && !known(team, stored) && (push.is_none() || left.is_none()) {
@@ -328,6 +329,8 @@ fn team_write_verdict(
             left,
             folder,
             own_personal,
+            true,
+            left_copy,
         ));
     }
     let dek_id = rec.dek_id.as_deref();
@@ -335,7 +338,15 @@ fn team_write_verdict(
     // its author holds that key to seal the next version). A push also
     // needs the author's own key (the server's rule, review c78fd19).
     let own_personal = stored.is_some() && stored == dek_id && !known(team, stored) && authors_key;
-    if let Some(why) = rules::move_refusal(team, author, left, folder, own_personal) {
+    if let Some(why) = rules::move_refusal(
+        team,
+        author,
+        left,
+        folder,
+        own_personal,
+        push.is_some(),
+        left_copy,
+    ) {
         return Some(Some(why));
     }
     if folder.is_none() && !known(team, dek_id) {

@@ -615,6 +615,43 @@
       false
      ],
      "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": null
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false
+     ],
+     "answer": "team log gives no write access here"
     }
    ]
   },
@@ -1173,6 +1210,63 @@
      "answer": "team log gives no write access here"
     },
     {
+     "fn": "tombstone_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001",
+      false
+     ],
+     "answer": null
+    },
+    {
+     "fn": "tombstone_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JD0000000000000000000001",
+      false
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": null
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      true,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
      "fn": "envelope_valid",
      "args": [
       "01JM0000000000000000000001",
@@ -1312,6 +1406,28 @@
       true
      ],
      "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "tombstone_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001",
+      false
+     ],
+     "answer": null
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      null,
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": null
     }
    ]
   },
@@ -1444,6 +1560,240 @@
       "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d"
      ],
      "answer": true
+    },
+    {
+     "fn": "tombstone_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001",
+      false
+     ],
+     "answer": "team log gives no write access here"
+    }
+   ]
+  },
+  {
+   "name": "downgrade_then_rekey_a_move_out_of_the_old_key",
+   "records": [
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"encryption_pk\":\"d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934\",\"org\":\"01JG0000000000000000000001\",\"signing_pk\":\"cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70\",\"user_id\":\"01JM0000000000000000000001\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"seq\":0,\"type\":\"genesis\",\"v\":2}",
+     "sig": "ca77f67567b7c1e89e7c32210c9caab8d035735596dfe03dd13fa45f482a460d276ec2063fe321a5cf7e0daaef25a7ae39f16fecf7c4627b42b50ad2e60ac20a"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"encryption_pk\":\"134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d\",\"role\":\"member\",\"signing_pk\":\"6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676\",\"seq\":1,\"type\":\"member.add\",\"v\":2}",
+     "sig": "a82da3ea336540a379ec7121fab5f8ec57c54e16d445cd5ed1b34c2b6cace90dc27adefadea4e35fc74218dea5d02aa8eb562d58ace7dedb3f5e4a1918843a08"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"encryption_pk\":\"03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043\",\"role\":\"member\",\"signing_pk\":\"f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"4c6af3d1229a9362d57d71d61bf6425ce71366885aadc2c6ec17b4fb6a930fad\",\"seq\":2,\"type\":\"member.add\",\"v\":2}",
+     "sig": "a93adadb9afa582ec46c2a163c17e7c0c6054b442ac9cd04e8872021b29942c9d43ef3c14ae81d4b7c17e9126ed8b7917527461cee539d49d1dc3bbedc776e0c"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000001\",\"folder\":\"01JF0000000000000000000001\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"8568d6717ac9183eeef193f7213ff03988ae5f0362472dfb0ac17e4276ba336e\",\"seq\":3,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "a58d248e932d82c59bf0db328c2f7a663a715d03c91f034bde3e25234ddab6d93c5ec9bc53f838044e408e4b918803aa46e0a9c2ac759e23a4d135922d9a7d03"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"write\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"eb5dbc4b8c958bbce1b9e448996085448ecc7cb9ce8bfc564469f6d0e58ab2d8\",\"seq\":4,\"type\":\"access.set\",\"v\":2}",
+     "sig": "35e626a9b69b7c5517ec2d6d4fcf02d8359f0f1b6c44dab9a01b7a445f4ed10ccfa0c1592f1527361714b41f99733d4fce310ad7441ddaff98520b04fddecb07"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"read\",\"user_id\":\"01JM0000000000000000000003\"},\"prev\":\"16d746c01500f3ccc1575b82620184ec9077c016a61e48144c8392cd43bcdc59\",\"seq\":5,\"type\":\"access.set\",\"v\":2}",
+     "sig": "4019757bd37642857f679f5b431bdb63765d6ffbeb600f66ca5bc3dd0b309fc53403ddec4063ff424e1caf531caa8ff159fe6d7596f88b03687731094489380d"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"folder\":\"01JF0000000000000000000001\",\"level\":\"read\",\"user_id\":\"01JM0000000000000000000002\"},\"prev\":\"7fedcad6e7bb32e91f0a5261fccc2ed5b4ab9db3717407aebaeaf378d1433a2f\",\"seq\":6,\"type\":\"access.set\",\"v\":2}",
+     "sig": "e794ad39b718931b8172a125a21cbf7f25b738ad2f87d37d926c6d6c88b886970aa0cc7ccdf84d591dba81cc6f30441f8b54d001147c3b70efc995244a372102"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000002\",\"folder\":\"01JF0000000000000000000001\",\"gen\":1,\"prev_dek_id\":\"01JD0000000000000000000001\"},\"prev\":\"2d0ac31bbd2c744b1a6414dbbf01be2bc818d29bc4113d1e0bf8d801aef96396\",\"seq\":7,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "9b4567ab76759c69a9a9c89ce019eb1c49bdb61db6a488eda5f72b1f33859d2d50bcb7367b8d36f33b18898bcdf96a5696a72100804a679c2679c0e96134e509"
+    },
+    {
+     "body": "{\"author\":\"01JM0000000000000000000001\",\"data\":{\"dek_id\":\"01JD0000000000000000000003\",\"folder\":\"01JF0000000000000000000002\",\"gen\":0,\"prev_dek_id\":null},\"prev\":\"456550918a826b96b79082e813d06c034fa447c87458338ec54395570b14cdb1\",\"seq\":8,\"type\":\"folder.key\",\"v\":2}",
+     "sig": "852a7c9fccc3feb7fcf20efe2eb9b7a5bce26701eaecd72bd3dfd631ce07dcf6a5e36c1fc183bc90139bb22bcd253a697e3c2fcfcb317bc2c2e273e95c7f3b06"
+    }
+   ],
+   "state": {
+    "rules": 2,
+    "org": "01JG0000000000000000000001",
+    "genesis_hash": "759938b5d638fef30a03637cc19c81a37be1456ec50eb441e6fe9064f6460676",
+    "head_seq": 8,
+    "head_hash": "bcb434b7bce09b687f4b4246135a27d6a4c4ef0c0ec845409e161d7ee0b00089",
+    "members": {
+     "01JM0000000000000000000001": {
+      "signing_pk": "cc095fd068538b07d5c2c2baf654d70e2581c89bc87903e87bc72f4990a19b70",
+      "encryption_pk": "d168cb4e4452870a5b4bcf6e02c7b8285d06eb4791213d30ab3feaf975ae2934",
+      "role": "admin",
+      "active": 1
+     },
+     "01JM0000000000000000000002": {
+      "signing_pk": "6b269b230a587d0747bbd9470c6867b2ecc84861359f67f5c979e1a58a151146",
+      "encryption_pk": "134399a8f0bfb4f988125e3f4b09da2c0489b83402248b25604c299c9ce15f6d",
+      "role": "member",
+      "active": 1
+     },
+     "01JM0000000000000000000003": {
+      "signing_pk": "f85f1398180595f61d60fb17f647ad1884c00513be29616845767152812e8223",
+      "encryption_pk": "03d713193af5cc06614ed57d395c2946274497cfd51c0872ec2e9907078c7043",
+      "role": "member",
+      "active": 1
+     }
+    },
+    "folders": {
+     "01JF0000000000000000000001": [
+      "01JD0000000000000000000001",
+      "01JD0000000000000000000002"
+     ],
+     "01JF0000000000000000000002": [
+      "01JD0000000000000000000003"
+     ]
+    },
+    "access": {
+     "01JF0000000000000000000001": {
+      "01JM0000000000000000000002": "read",
+      "01JM0000000000000000000003": "read"
+     }
+    },
+    "stale": {}
+   },
+   "questions": [
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": null
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": null
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000009"
+     ],
+     "answer": null
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      true,
+      "01JM0000000000000000000002",
+      "01JD0000000000000000000001"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000001",
+      "01JD0000000000000000000002"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000001",
+      "01JD0000000000000000000002"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000001",
+      "01JD0000000000000000000009"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000001",
+      "01JD0000000000000000000003"
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000001",
+      null
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000003",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002",
+      false,
+      false,
+      "01JM0000000000000000000002",
+      null
+     ],
+     "answer": "team log gives no write access here"
+    },
+    {
+     "fn": "move_refusal",
+     "args": [
+      "01JM0000000000000000000002",
+      "01JF0000000000000000000001",
+      "01JF0000000000000000000002"
+     ],
+     "answer": "team log gives no write access here"
     }
    ]
   },
