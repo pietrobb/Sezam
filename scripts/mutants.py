@@ -122,6 +122,7 @@ DESK_AUDIT_NOT_HELD = "tests/test_r13_desktop_audit_copy_not_held.py"
 PHONE_DELETE_R4 = "tests/test_r13_phone_delete_keep_review4.py"
 # web-p7 review 7: a member who may not write the tree a forged move put her folder in (B1-B3).
 DESK_DROP = "tests/test_r13_desktop_member_drops_refused_change.py"
+PHONE_DROP = "tests/test_r13_phone_member_drops_refused_change.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -3400,7 +3401,7 @@ MUTANTS = (
         'PQ13', 'open', 'mobile/lib/services/vault_service.dart',
         "      if (row['base_version'] == null) {\n        await _db.dropNewBelowRefused(objectId);\n",
         "      if (true) {\n        await _db.dropNewBelowRefused(objectId);\n",
-        (f"{PHONE_BELOW_REFUSED}::test_use_server_takes_no_refused_copy_and_names_keep",),
+        (f"{PHONE_BELOW_REFUSED}::test_use_server_takes_no_refused_copy_and_drops_the_change",),
         "web-p7 review 2 B1: Use the server's version deletes this phone's copy of an edited item (data loss)",
     ),
     Mutant(
@@ -3474,11 +3475,13 @@ MUTANTS = (
         'web-p7 review 3 B3: a push conflict over a copy of its own the pulls refused is not noted (stuck)',
     ),
     Mutant(
-        'PQ24', 'revert', 'mobile/lib/services/below_refused.dart',
-        '  return built ? null : own;\n',
-        '  return null;\n',
-        (f"{PHONE_R3}::test_an_item_forged_in_place_is_a_conflict_keep_ends_saved",),
-        'web-p7 review 3 B3: a change over a copy of its own the pulls refused is never listed (stuck)',
+        # Review 7: PQ24's line (_ownRefusedPending, which only fed the
+        # KeepMineRequired of 'Use the server's version') is gone with it.
+        'PQ24', 'revert', 'mobile/lib/services/sync_service.dart',
+        '    if (held != null) return held;\n',
+        '',
+        (f"{PHONE_DROP}::test_the_full_resync_keeps_no_refused_change_queued",),
+        "web-p7 review 7 B1: the full resync keeps a folder Keep put back queued (refused for good), or loses the item",
     ),
     Mutant(
         'PQ25', 'revert', 'mobile/lib/services/vault_service.dart',
@@ -3510,18 +3513,19 @@ MUTANTS = (
         'web-p7 review 3 B5 (review MA1): Keep re-signs a folder the log does not let this account write',
     ),
     Mutant(
-        'PQ29', 'revert', 'mobile/lib/services/vault_service.dart',
-        '      if ((held.folders.isNotEmpty || held.own != null) &&\n          await _keepRefusal(objectId) == null) {\n',
-        '      if (held.folders.isNotEmpty || held.own != null) {\n',
-        (f"{PHONE_R3}::test_keep_refused_by_the_write_rule_queues_nothing_and_names_no_keep",),
-        "web-p7 review 3 B5: Use the server's version names a Keep the log refuses (no way out offered)",
+        # Review 7 B1: PQ29's and PQ30's lines (KeepMineRequired) are gone.
+        'PQ29', 'revert', 'mobile/lib/services/sync_service.dart',
+        "    if (row == null || row['queued'] != 1) return row;\n",
+        '    return row;\n',
+        (f"{PHONE_DROP}::test_the_full_resync_keeps_no_refused_change_queued",),
+        "web-p7 review 7 B1: the full resync keeps a refused change queued: the same conflict on every Sync for good",
     ),
     Mutant(
         'PQ30', 'revert', 'mobile/lib/services/vault_service.dart',
-        '      if ((held.folders.isNotEmpty || held.own != null) &&\n',
-        '      if (true &&\n',
-        (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes",),
-        "web-p7 review 3 B5: after a Keep the server refused again, Use the server's version names Keep again (a loop, no way out)",
+        '      return _dropBelowRefused(objectId);\n',
+        '      return false;\n',
+        (f"{PHONE_STATE_HASH}::test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes", PHONE_DROP),
+        "web-p7 review 7 B1, B3: Use the server's version of a change below a refused copy is never resolved (stuck for good)",
     ),
     Mutant(
         'PQ31', 'revert', 'mobile/lib/services/team_log_client.dart',
@@ -3543,6 +3547,63 @@ MUTANTS = (
         "    'is_deleted': row['is_deleted'],\n",
         (f"{PHONE_DELETE_R4}::test_a_delete_the_server_refuses_at_the_same_seq_then_the_pull_passes",),
         'web-p7 review 4 B3 (AH5): a queued delete of a confirmed row counts as deleted: STATE MISMATCH after a refused push',
+    ),
+    # web-p7 review 7 B1, B3: the phone drops a change below a refused copy.
+    Mutant(
+        'PQ34', 'revert', 'mobile/lib/services/vault_service.dart',
+        '    final targets = [...await foldersPutBackAbove(db, objectId), objectId];\n',
+        '    final targets = [objectId];\n',
+        (f"{PHONE_DROP}::test_use_server_of_the_change_first_drops_the_folder_put_back_too",),
+        "web-p7 review 7 B1: the folder Keep put back stays queued after the drop, refused on every push for good",
+    ),
+    Mutant(
+        'PQ35', 'revert', 'mobile/lib/services/database_service.dart',
+        '      if (queued) await keepQueuedBase(txn, id);\n',
+        '',
+        (f"{PHONE_DROP}::test_use_server_drops_the_change_and_ends_synced",),
+        "web-p7 review 7 B1: no copy held for an edit: the drop loses the item on this phone (x2 gone)",
+    ),
+    Mutant(
+        'PQ36', 'revert', 'mobile/lib/services/database_service.dart',
+        '      if (rows.isEmpty) return;\n      await _unqueue(txn, id);\n',
+        '      if (rows.isEmpty) return;\n      await _dropWrite(txn, id);\n',
+        (f"{PHONE_DROP}::test_use_server_drops_the_change_and_ends_synced[keep_then_server-x2_forged]",),
+        "web-p7 review 7 B1: Keep's requeue forgets the copy the change was made on: the drop loses the item",
+    ),
+    Mutant(
+        'PQ37', 'revert', 'mobile/lib/services/vault_service.dart',
+        '    lastDropExport = await export([\n',
+        '    lastDropExport = null;\n    if (false) await export([\n',
+        (PHONE_DROP,),
+        "web-p7 review 7 B1: the dropped change is not exported (the user's data lost)",
+    ),
+    Mutant(
+        'PQ41', 'revert', 'mobile/lib/services/vault_service.dart',
+        "    if (current?['queued'] != 1 &&\n        await _db.getSyncConflict(objectId) == null) {\n",
+        '    if (false) {\n',
+        (f"{PHONE_DROP}::test_use_server_of_the_change_first_drops_the_folder_put_back_too",),
+        "web-p7 review 7 B1: a conflict the dialog listed and the drop above resolved counts as not resolved: the app sends the user to a full resync",
+    ),
+    Mutant(
+        'PQ38', 'revert', 'mobile/lib/services/vault_service.dart',
+        '    if (export == null || targets.any((id) => held[id] == null)) return false;\n',
+        '    if (export == null) return false;\n',
+        (f"{PHONE_DROP}::test_a_change_with_no_copy_held",),
+        "web-p7 review 7 B1: a change with no copy held (an older Sezam's queue) is dropped as it is: STATE MISMATCH on every later pull, or a folder deleted",
+    ),
+    Mutant(
+        'PQ39', 'revert', 'mobile/lib/services/sync_service.dart',
+        "    if (row['base_version'] == null || row['object_type'] == 'entry') {\n      return null;\n    }\n    return {\n",
+        "    if (row['base_version'] == null || row['object_type'] == 'entry') {\n      return row;\n    }\n    return {\n",
+        (f"{PHONE_DROP}::test_a_change_with_no_copy_held",),
+        "web-p7 review 7 B1: the full resync keeps an item edit with no copy held queued: the same conflict for good",
+    ),
+    Mutant(
+        'PQ40', 'revert', 'mobile/lib/services/sync_service.dart',
+        "    return {\n      for (final MapEntry(:key, :value) in row.entries)\n        if (key != 'queued') key: value,\n    };\n  }\n",
+        "    return row;\n  }\n",
+        (f"{PHONE_DROP}::test_a_change_with_no_copy_held",),
+        "web-p7 review 7 B1: the full resync keeps a folder put back with no copy held queued: refused on every push for good",
     ),
     # R1 on the phone (plan 3.7 / WP10, review C11): its append-only key store.
     Mutant(

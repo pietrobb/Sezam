@@ -187,6 +187,11 @@ void main() {
               );
               await vault.reloadData();
               return kept ? null : 'not kept';
+            // web-p7 review 7 B1: its 'Use server versions' of one conflict.
+            case 'use_server':
+              final taken = await vault.takeServerVersion(cmd['id'] as String);
+              await vault.reloadData();
+              return taken ? null : 'not resolved';
             case 'pull':
               pulledConflicts = [
                 for (final c in (await sync.pull()).conflicts) c.id,

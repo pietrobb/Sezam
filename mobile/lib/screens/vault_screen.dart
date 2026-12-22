@@ -17,7 +17,6 @@ import '../services/sync_service.dart';
 import '../services/sync_limits.dart';
 import '../services/sync_recovery.dart';
 import '../services/auth_service.dart';
-import '../services/below_refused.dart' show KeepMineRequired;
 import '../services/clipboard_service.dart';
 import 'settings_screen.dart';
 import 'server_connect_screen.dart';
@@ -292,7 +291,12 @@ class _VaultScreenState extends State<VaultScreen>
                   '${!conflict.serverCopyRefused ? '' : '\n'
                             "The server's copy of it is one the team log "
                             'refused. Keep my changes replaces it with '
-                            'yours.'}',
+                            'yours.'}'
+                  // web-p7 review 7 B1: what 'Use server versions' does here.
+                  '${conflict.belowRefusedFolder == null && !conflict.serverCopyRefused ? '' : '\n'
+                            'Use server versions drops your change (saved to '
+                            'a file first); this phone keeps the copy it held, '
+                            "not the server's refused one."}',
             ),
           ].join('\n\n'),
         ),
@@ -311,18 +315,11 @@ class _VaultScreenState extends State<VaultScreen>
     if (useServer == null || !mounted) return;
 
     var unresolved = 0;
-    KeepMineRequired? keepMine;
+    _vault.lastDropExport = null;
     for (final conflict in conflicts) {
-      final bool resolved;
-      try {
-        resolved = useServer
-            ? await _vault.takeServerVersion(conflict.id)
-            : await _vault.keepLocalChange(conflict.id, conflict.serverVersion);
-      } on KeepMineRequired catch (e) {
-        // web-p7 review 2 B1: only Keep my changes ends this one.
-        keepMine = e;
-        continue;
-      }
+      final resolved = useServer
+          ? await _vault.takeServerVersion(conflict.id)
+          : await _vault.keepLocalChange(conflict.id, conflict.serverVersion);
       if (!resolved) unresolved++;
     }
     if (!useServer) {
@@ -334,10 +331,12 @@ class _VaultScreenState extends State<VaultScreen>
     }
     if (!mounted) return;
     setState(() {});
-    if (keepMine != null) {
+    final dropped = _vault.lastDropExport;
+    if (dropped != null) {
+      // web-p7 review 7 B1: a change below a refused copy was dropped.
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(keepMine.toString()),
+          content: Text('Your change was dropped; it is saved in $dropped.'),
           duration: const Duration(seconds: 8),
         ),
       );

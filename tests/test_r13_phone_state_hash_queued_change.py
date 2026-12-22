@@ -133,12 +133,15 @@ def test_a_push_the_server_refuses_at_the_same_seq_then_the_pull_passes(server, 
     assert _reads(t["alice"], url, t["x"]) == "phone-edit"
 
 
-def test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes(server, tmp_path, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("way", ["keep", "drop"])
+def test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes(server, tmp_path, monkeypatch, way):  # noqa: F811
     """P7 (x forged), the usual order; the server refuses the push after
     Keep (its seq unchanged). Keep built Sub and x on the copies the pulls
     refused, which this phone's checkpoint does not hold: counted as those,
     the pull at the same seq said STATE MISMATCH. It passes, and once the
-    server takes the push, x ends saved in Fin."""
+    server takes the push, x ends saved in Fin. Review 7 B1 (`drop`): 'Use
+    the server's version' then drops x and Sub put back, each back to the
+    copy held, and the pulls at the same seq pass; nothing is sent."""
     url, db = server
     t = _team(url, tmp_path)
     refusing = _Refusing(monkeypatch)
@@ -154,11 +157,22 @@ def test_keep_then_a_push_refused_at_the_same_seq_then_the_pull_passes(server, t
             r = phone.do("pull")
             assert r["error"] is None, r
             assert _parent(r["view"], t["sub"]) == t["fin"] and _value(r["view"], t["x"]) == "phone-edit"
-        # Named again; Keep was made, so 'Use the server's version' offers the
-        # full resync (unresolved here) instead of naming Keep once more.
-        r = phone.do("sync", keep="server")
-        assert r["error"] == "refused: 2 conflict(s) not resolved", r
+        # Named again (the change and the folder put back).
         assert sorted(r["view"]["conflicts"]) == sorted([t["sub"], t["x"]]), r["view"]
+        if way == "drop":
+            carols = dict(_server_object(db, t["x"]))
+            r = phone.do("sync", keep="server")
+            assert MISMATCH not in str(r["error"]) and t["x"] in r["resolved"], r
+            for _ in range(2):
+                r = phone.do("pull")
+                assert r["error"] is None, r
+                assert r["view"]["dirty"] == [] and r["view"]["conflicts"] == [], r["view"]
+            assert _parent(r["view"], t["sub"]) == t["fin"] and _value(r["view"], t["x"]) == "v1"
+            refusing.on = False
+            r = phone.do("sync")
+            assert r["error"] is None and r["view"]["dirty"] == [], r
+            assert _server_object(db, t["x"])["payload_hash"] == carols["payload_hash"]
+            return
         refusing.on = False
         r = phone.do("sync", keep="mine")
         assert r["error"] is None and r["view"]["dirty"] == [], r

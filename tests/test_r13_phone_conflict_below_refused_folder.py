@@ -114,24 +114,29 @@ def test_keep_mine_puts_the_folder_back_and_the_edit_ends_saved_in_fin(server, t
     _saved_in_fin(db, t, url, t["x"], "phone-edit")
 
 
-def test_use_server_takes_no_refused_copy_and_names_keep(server, tmp_path):  # noqa: F811
+def test_use_server_takes_no_refused_copy_and_drops_the_change(server, tmp_path):  # noqa: F811
     """x forged too: the server's x is Carol's copy the log refused. The phone
-    takes nothing (it would follow Carol's tree) and holds no copy the edit
-    was made on: the refusal names Keep, and Keep then ends it saved in Fin."""
+    takes nothing of it (it would follow Carol's tree). Review 7 B1, B3: the
+    change is dropped (exported first) and x goes back to the copy the phone
+    held when the edit was queued; before, the refusal named Keep, which the
+    server refuses for good to a member who may not write where it holds x."""
     url, db = server
     t = _team(url, tmp_path)
     phone = _phone(url, tmp_path, db, t, only_sub=False)
     try:
         assert phone.do("edit_entry", id=t["x"], name="x", value="phone-edit")["error"] is None
         _conflicts_on_every_push(phone, t["x"], t["sub"], t["fin"])
+        carols = dict(_server_object(db, t["x"]))
         r = phone.do("sync", keep="server")
-        assert r["error"] and "Keep my changes" in r["error"], r
-        assert r["view"]["dirty"] == [t["x"]] and r["view"]["conflicts"] == [t["x"]], r["view"]
-        assert _value(r["view"], t["x"]) == "phone-edit" and _parent(r["view"], t["sub"]) == t["fin"]
-        _synced(phone)
+        assert t["x"] in r["resolved"], r
+        assert r["view"]["dirty"] == [] and r["view"]["conflicts"] == [], r["view"]
+        assert _value(r["view"], t["x"]) == "v1" and _parent(r["view"], t["sub"]) == t["fin"]
+        assert list(tmp_path.rglob("sezam_unsent_*.json")), "the change was not exported"
+        r = phone.do("sync")
+        assert r["error"] is None and r["view"]["dirty"] == [] and r["view"]["conflicts"] == [], r
     finally:
         phone.close()
-    _saved_in_fin(db, t, url, t["x"], "phone-edit")
+    assert _server_object(db, t["x"])["payload_hash"] == carols["payload_hash"]
 
 
 @pytest.mark.parametrize("keep", ["mine", "server"])

@@ -145,18 +145,13 @@ def test_an_item_forged_in_place_is_a_conflict_keep_ends_saved(server, tmp_path,
         assert phone.do("edit_entry", id=t["x"], name="x", value="phone-edit")["error"] is None
         shown = []
         for _ in range(3):
-            # 'Use the server's version': the server's x is Carol's copy the
-            # log refused; Keep would build on it, so only Keep ends it.
-            r = phone.do("sync", keep="server")
+            # The server's x is Carol's copy the log refused; Keep builds on it.
+            r = phone.do("sync", keep="mine")
             assert "MISMATCH" not in str(r["error"]), r
             shown.append(r["pulled_conflicts"])
-            if "KeepMineRequired" in str(r["error"]):
+            if r["view"]["dirty"] == []:
                 break
         assert [t["x"]] in shown, shown  # the app's dialog is given it
-        assert "KeepMineRequired" in str(r["error"]), r
-        assert r["view"]["dirty"] == [t["x"]] and _value(r["view"], t["x"]) == "phone-edit", r["view"]
-        r = phone.do("sync", keep="mine")
-        assert r["view"]["dirty"] == [], r
         r = phone.do("sync", keep="mine")
         assert r["error"] is None and r["view"]["dirty"] == [], r
         assert _value(r["view"], t["x"]) == "phone-edit"
@@ -202,12 +197,14 @@ def test_an_honest_edit_below_a_folder_refused_in_place_is_a_conflict_either_way
     assert _reads(t["bob"], url, t["x"]) != want
 
 
-def test_carols_x_is_not_taken_when_the_phone_deleted_x(server, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("keep", ["mine", "server"])
+def test_carols_x_is_not_taken_when_the_phone_deleted_x(server, tmp_path, keep):  # noqa: F811
     """The phone deletes x; Carol forges Sub's move and x under Ops's key.
     With no live x held, her x was judged in the tree after the pull (Sub in
     Ops, where she writes) and held aside as a conflict. Judged in the tree
-    taken, it is refused: 'Use the server's version' takes nothing (it names
-    Keep), and Keep sends the delete on top of it."""
+    taken, it is refused: nothing of it is taken. Keep sends the delete on
+    top of it; 'Use the server's version' (review 7 B1) drops the delete and
+    x is back as the phone held it, not Carol's."""
     url, db = server
     t = _team(url, tmp_path)
     phone = _phone(url, tmp_path, db, t, only_sub=False)
@@ -216,17 +213,19 @@ def test_carols_x_is_not_taken_when_the_phone_deleted_x(server, tmp_path):  # no
         phone.do("push")
         r = phone.do("pull")
         assert r["error"] is None, r
-        r = phone.do("sync", keep="server")
-        assert r["error"] and "KeepMineRequired" in r["error"], r
         assert r["view"]["dirty"] == [t["x"]] and _value(r["view"], t["x"]) is None, r["view"]
-        r = phone.do("sync", keep="mine")
-        r = phone.do("sync", keep="mine")
-        assert r["error"] is None and r["view"]["dirty"] == [], r
-        assert _value(r["view"], t["x"]) is None
+        carols = dict(_server_object(db, t["x"]))
+        r = phone.do("sync", keep=keep)
+        r = phone.do("sync", keep=keep)
+        assert r["error"] is None and r["view"]["dirty"] == [] and r["view"]["conflicts"] == [], r
+        assert _value(r["view"], t["x"]) == (None if keep == "mine" else "v1")
     finally:
         phone.close()
     row = _server_object(db, t["x"])
-    assert row["is_deleted"] and row["signature_user_id"] == _admin(t), row
+    if keep == "mine":
+        assert row["is_deleted"] and row["signature_user_id"] == _admin(t), row
+    else:
+        assert row["payload_hash"] == carols["payload_hash"], row
 
 
 def _alice_folder(t, url):
@@ -330,10 +329,10 @@ def test_keep_refused_by_the_write_rule_queues_nothing_and_names_no_keep(server,
         s2_row = _server_object(db, s2)
         assert s2_row["signature_user_id"] == t["carol_id"] and s2_row["parent_ref"] == t["ops"], s2_row
         r = phone.do("sync", keep="server")
-        # Not KeepMineRequired (which names the Keep the log refuses): left
-        # unresolved, and the app offers the full resync.
-        assert r["error"] == "refused: 1 conflict(s) not resolved", r
-        assert r["view"]["dirty"] == [x2], r["view"]  # the change is kept
+        # Review 7 B3: the change is dropped (the user's choice, exported
+        # first). Before, it was left unresolved on every Sync for good.
+        assert x2 in r["resolved"], r
+        assert r["view"]["dirty"] == [] and r["view"]["conflicts"] == [], r["view"]
     finally:
         phone.close()
     s2_row = _server_object(db, s2)

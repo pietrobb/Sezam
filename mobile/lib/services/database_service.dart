@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'below_refused.dart';
 import 'key_store.dart';
+import 'queued_base.dart';
 import 'sync_core.dart';
 
 /// The vault database is of another schema version than this app's
@@ -67,7 +68,14 @@ Future<void> _queueWrite(DatabaseExecutor db, String id) => db.rawInsert(
   [id],
 );
 
-Future<void> _dropWrite(DatabaseExecutor db, String id) => db.delete(
+Future<void> _dropWrite(DatabaseExecutor db, String id) async {
+  await _unqueue(db, id);
+  await forgetQueuedBase(db, id); // web-p7 review 7 B1
+}
+
+/// The write of [id] leaves the outbox to be queued again at once (behind
+/// others): the copy it was made on stays kept (queued_base.dart).
+Future<void> _unqueue(DatabaseExecutor db, String id) => db.delete(
   'outbox',
   where: "kind = 'write' AND object_id = ?",
   whereArgs: [id],
@@ -442,6 +450,9 @@ class DatabaseService {
           throw StaleRowException(id, replacesVersion, current);
         }
       }
+      // web-p7 review 7 B1: the copy a change is made on is kept until it
+      // is sent (queued_base.dart).
+      if (queued) await keepQueuedBase(txn, id);
       // A server copy is its own base. A local change keeps the base of the
       // row it replaces, unless it is rebased on a newer server copy
       // (conflict "keep mine").
@@ -595,6 +606,7 @@ class DatabaseService {
     final db = await database;
     // The base stays the server copy the deleted row was (or was built on).
     await db.transaction((txn) async {
+      await keepQueuedBase(txn, id); // web-p7 review 7 B1
       final deleted = await txn.update(
         'vault_objects',
         {
@@ -702,6 +714,7 @@ class DatabaseService {
   }) async {
     final db = await database;
     await db.transaction((txn) async {
+      await keepQueuedBase(txn, id); // web-p7 review 7 B1
       final revived = await txn.update(
         'vault_objects',
         {
@@ -725,7 +738,7 @@ class DatabaseService {
       );
       for (final row in below) {
         final child = row['object_id'] as String;
-        await _dropWrite(txn, child);
+        await _unqueue(txn, child);
         await _queueWrite(txn, child);
       }
     });
@@ -795,7 +808,7 @@ class DatabaseService {
         whereArgs: [id],
       );
       if (rows.isEmpty) return;
-      await _dropWrite(txn, id);
+      await _unqueue(txn, id);
       await txn.insert('outbox', {
         'kind': 'write',
         'object_id': id,
@@ -812,6 +825,32 @@ class DatabaseService {
       await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
       await _dropWrite(txn, id);
       await dropBelowRefusedConflict(txn, id);
+    });
+  }
+
+  /// web-p7 review 7 B1, B3: 'Use the server's version' of a change below a
+  /// copy the pulls refused drops it: [id] becomes [held] again (the row it
+  /// was when the change was queued, queued_base.dart). Nothing of the
+  /// server's refused copy is taken.
+  Future<void> dropChangeBelowRefused(
+    String id,
+    Map<String, Object?> held,
+  ) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert(
+        'vault_objects',
+        held,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await _dropWrite(txn, id);
+      await txn.delete(
+        'sync_conflicts',
+        where: 'object_id = ?',
+        whereArgs: [id],
+      );
+      await dropBelowRefusedConflict(txn, id);
+      await forgetStateBeforeKeep(txn, id);
     });
   }
 
@@ -1111,6 +1150,7 @@ class DatabaseService {
       await txn.delete('vault_objects');
       await txn.delete('sync_conflicts');
       await txn.delete('outbox', where: "kind = 'write'");
+      await forgetQueuedBases(txn); // web-p7 review 7 B1
       for (final object in objects) {
         final queued = object['queued'] == 1;
         await txn.insert(

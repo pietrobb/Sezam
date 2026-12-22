@@ -28,6 +28,7 @@ import 'database_service.dart';
 import 'key_store.dart';
 import 'key_rotation.dart';
 import 'key_vouchers.dart';
+import 'queued_base.dart';
 import 'sync_checkpoint.dart';
 import 'sync_core.dart';
 import 'sync_limits.dart';
@@ -310,7 +311,12 @@ Map<String, dynamic> stateObject(Map<String, Object?> row) => {
 class SyncService {
   static final SyncService _instance = SyncService._();
   factory SyncService() => _instance;
-  SyncService._();
+  SyncService._() {
+    // web-p7 review 7 B1: 'Use the server's version' of a change below a
+    // refused copy writes it to an export file before it drops it.
+    _vault.exportBeforeDrop = (rows) async =>
+        (await _exportDirtyObjects(rows: rows))?.path;
+  }
 
   /// SharedPreferences key of the account name this phone signs in with.
   static const usernamePrefKey = 'sezam_username';
@@ -2018,6 +2024,30 @@ class SyncService {
     );
   }
 
+  /// web-p7 review 7 B1: the row of a copy a full resync refuses that this
+  /// phone keeps ([row]: the one it holds). Its queued change is in the
+  /// export file (rule b), so the row goes back to the copy held when the
+  /// change was queued (queued_base.dart): kept queued, a folder 'Keep my
+  /// changes' put back went out over the refused copy again, which the
+  /// server refuses for good to a member who may not write where it is, and
+  /// an edit stayed queued in the same conflict. A new folder or item, and
+  /// an item with no copy held, are only in the file; a folder with none
+  /// held (queued by an older Sezam) stays as it is here, not queued.
+  Future<Map<String, Object?>?> _heldThroughResync(
+    Map<String, Object?>? row,
+  ) async {
+    if (row == null || row['queued'] != 1) return row;
+    final held = await queuedBaseOf(await _db.database, row['id']! as String);
+    if (held != null) return held;
+    if (row['base_version'] == null || row['object_type'] == 'entry') {
+      return null;
+    }
+    return {
+      for (final MapEntry(:key, :value) in row.entries)
+        if (key != 'queued') key: value,
+    };
+  }
+
   /// Pull new objects from server since last known commit_seq.
   Future<PullResult> pull() => _exclusive(() => _pull(fullResync: false));
 
@@ -2727,10 +2757,9 @@ class SyncService {
       );
       stateReplacements.removeWhere((r) => refused.contains(r['id']));
       if (fullResync) {
-        for (final row in [
-          for (final id in refused)
-            if (held[id] != null) held[id]!,
-        ]) {
+        for (final id in refused) {
+          final row = await _heldThroughResync(held[id]);
+          if (row == null) continue;
           heldBack.add(Map<String, dynamic>.from(row));
           stateReplacements.add(confirmedStateObject(row));
         }

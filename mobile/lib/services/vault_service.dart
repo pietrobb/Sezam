@@ -22,6 +22,7 @@ import 'below_refused.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
 import 'key_store.dart';
+import 'queued_base.dart';
 import 'sync_checkpoint.dart';
 import 'sync_core.dart';
 import 'sync_limits.dart';
@@ -2112,11 +2113,26 @@ class VaultService {
     return false;
   }
 
+  /// web-p7 review 7 B1: set by SyncService: writes the rows 'Use the
+  /// server's version' drops below a refused copy to an export file first
+  /// (as the full resync does); the file, or null.
+  Future<String?> Function(List<Map<String, dynamic>> rows)? exportBeforeDrop;
+
+  /// The export file of the change 'Use the server's version' dropped last.
+  String? lastDropExport;
+
   /// Conflict "use server version": the verified server copy replaces this
   /// device's change of that one object. False when only a full resync can.
   Future<bool> takeServerVersion(String objectId) async {
     _ensureUnlocked();
     final db = await _db.database;
+    // web-p7 review 7 B1: resolved meanwhile (a folder Keep put back, dropped
+    // with the change below it that the dialog listed first).
+    final current = await _db.getObject(objectId);
+    if (current?['queued'] != 1 &&
+        await _db.getSyncConflict(objectId) == null) {
+      return true;
+    }
     // web-p7 review 3 B4: a server copy the pull took and held aside (judged
     // against the copies this phone took, teamLogRefusedPulls) is taken as
     // any, below a refused folder too (an honest edit by another device).
@@ -2124,26 +2140,21 @@ class VaultService {
         ? await belowRefusedConflict(db, objectId)
         : null;
     if (held != null) {
-      // web-p7 review 2 B1: no copy held aside. A new folder or item goes;
-      // an edit or delete has no copy here to go back to (a queued row keeps
-      // only its base's version and hash), and the server's is one the pulls
-      // refused or below one.
+      // web-p7 review 2 B1: no copy held aside. A new folder or item goes.
       final row = (await _db.getObject(objectId))!;
       if (row['base_version'] == null) {
         await _db.dropNewBelowRefused(objectId);
         await reloadData();
         return true;
       }
-      // Only Keep ends it while Keep puts a folder back or builds the change
-      // on its refused copy, and the log lets it. Review 3 B5: else Keep is
-      // no way out (the log refuses it, or it was made and the server
-      // refused the push again): false, and the app offers the full resync
-      // (the change into the export file, the server's state taken).
-      if ((held.folders.isNotEmpty || held.own != null) &&
-          await _keepRefusal(objectId) == null) {
-        throw KeepMineRequired(objectId);
-      }
-      return false;
+      // Review 7 B1, B3: an edit or delete is dropped (the user's choice),
+      // exported first, and so is every folder 'Keep my changes' put back
+      // for it. The server's copy is one the pulls refused, or below one:
+      // it is not taken. Before, this raised KeepMineRequired, and for a
+      // member who may not write the tree the server's copy is in (the
+      // server refuses Keep for good), or one the log refuses Keep, no way
+      // ended synced.
+      return _dropBelowRefused(objectId);
     }
     if (!await _db.takeServerConflictCopy(objectId)) return false;
     await dropBelowRefusedConflict(db, objectId);
@@ -2151,27 +2162,26 @@ class VaultService {
     return true;
   }
 
-  /// What 'Keep my changes' of [objectId] below refused folders would sign
-  /// and the log refuses (the first refusal), else null: each folder put
-  /// back, and the change itself as it is queued (once built on the refused
-  /// copy it differs only in version).
-  Future<TeamLogRefused?> _keepRefusal(String objectId) async {
-    final plan = await keepBelowRefusedPlan(await _db.database, objectId);
-    if (plan == null) return null;
-    try {
-      await _keepWrites(plan);
-      final row = (await _db.getObject(objectId))!;
-      await _assertTeamLogAllows(
-        id: objectId,
-        objectType: row['object_type'] as String,
-        parentRef: row['parent_ref'] as String?,
-        payload: row['payload'] as Uint8List,
-        isDeleted: row['is_deleted'] as int? ?? 0,
-      );
-      return null;
-    } on TeamLogRefused catch (e) {
-      return e;
+  /// web-p7 review 7 B1, B3: [objectId]'s change below a copy the pulls
+  /// refused, and the folders Keep put back above it, go back to the copy
+  /// held when each was queued (queued_base.dart). False (nothing changed,
+  /// the app offers the full resync) when one has none held (queued by an
+  /// older Sezam): dropped as it is, it changed the state this phone's
+  /// checkpoint counts at the same seq (STATE MISMATCH on the next pull).
+  Future<bool> _dropBelowRefused(String objectId) async {
+    final db = await _db.database;
+    final targets = [...await foldersPutBackAbove(db, objectId), objectId];
+    final held = {for (final id in targets) id: await queuedBaseOf(db, id)};
+    final export = exportBeforeDrop;
+    if (export == null || targets.any((id) => held[id] == null)) return false;
+    lastDropExport = await export([
+      for (final id in targets) (await _db.getObject(id))!,
+    ]);
+    for (final id in targets) {
+      await _db.dropChangeBelowRefused(id, held[id]!);
     }
+    await reloadData();
+    return true;
   }
 
   /// web-p7 review 2 B1, 'Keep mine' of a change below folders the pulls

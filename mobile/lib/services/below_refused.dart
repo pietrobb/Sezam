@@ -18,10 +18,11 @@
 ///   as this phone took them, one version above the refused copy and on its
 ///   (version, hash), and the change behind them (VaultService);
 /// * 'Use the server's version' drops a new folder or item (never on the
-///   server). An edit or delete is refused and names Keep: the server's copy
-///   is one the pulls refused, or below one, and this phone does not hold
-///   the copy the change was made on (a queued row keeps only its base's
-///   version and hash), so nothing it could go back to is here.
+///   server). Review 7 B1, B3: an edit or delete is dropped too, exported
+///   first, with the folders Keep put back for it: each goes back to the
+///   copy this phone held when it was queued (queued_base.dart). Before, it
+///   raised KeepMineRequired (nothing to go back to was held), and a member
+///   whose Keep the server refuses for good had no way out.
 library;
 
 import 'dart:convert';
@@ -44,21 +45,6 @@ const stateBeforeKeepSetting = 'state_before_refused_rebase';
 /// {id: {object_type, server_version, server_payload_hash, detected_at}}:
 /// queued changes whose push conflicted below a refused folder.
 const belowRefusedConflictsSetting = 'push_conflicts_below_refused';
-
-/// 'Use the server's version' of an edit or delete below a refused folder:
-/// the server's copy is not one this phone may take, and the copy the change
-/// was made on is not held here; only Keep ends it.
-class KeepMineRequired implements Exception {
-  KeepMineRequired(this.objectId);
-  final String objectId;
-
-  @override
-  String toString() =>
-      "The server's copy of $objectId is not one this phone may take (the "
-      'team log refused it, or the folder above it), and the copy your '
-      "change was made on is not held here. Choose 'Keep my changes': it "
-      'puts the folder back where this phone holds it and sends your change.';
-}
 
 Future<Map<String, dynamic>> _read(DatabaseExecutor db, String key) async {
   final rows = await db.query('settings', where: 'key = ?', whereArgs: [key]);
@@ -140,6 +126,14 @@ Future<void> noteStateBeforeKeep(
   await _write(db, stateBeforeKeepSetting, before);
 }
 
+/// web-p7 review 7 B1: [id]'s change was dropped; its row counts itself.
+Future<void> forgetStateBeforeKeep(DatabaseExecutor db, String id) async {
+  final before = await _read(db, stateBeforeKeepSetting);
+  if (before.remove(id) != null) {
+    await _write(db, stateBeforeKeepSetting, before);
+  }
+}
+
 /// The state hash fields kept by [noteStateBeforeKeep] of each queued row
 /// still built on that refused copy (its base is that copy); a row sent,
 /// taken or built on another copy since counts itself.
@@ -211,19 +205,16 @@ Future<List<({String id, int version, String hash})>> refusedFoldersAbove(
     if (f.pending) (id: f.id, version: f.version, hash: f.hash),
 ];
 
-/// web-p7 review 3 B3: the copy of [id] itself the pulls refused (Carol
-/// re-signs x in place) while its queued change is not built on it yet.
-Future<({int version, String hash})?> _ownRefusedPending(
+/// web-p7 review 7 B1: the folders above [id] (topmost first) whose server
+/// copy the pulls refused and that 'Keep my changes' put back (sealed above
+/// that copy), still queued.
+Future<List<String>> foldersPutBackAbove(
   DatabaseExecutor db,
   String id,
-) async {
-  final own = await refusedCopyOf(db, id);
-  final row = await _row(db, id);
-  if (own == null || row == null) return null;
-  final built =
-      row['base_version'] == own.version && row['base_hash'] == own.hash;
-  return built ? null : own;
-}
+) async => [
+  for (final f in await _refusedAbove(db, id))
+    if (!f.pending && await _queued(db, f.id)) f.id,
+];
 
 /// After a push: [conflicts] (the server's unsigned replies) of queued
 /// changes below a refused folder, or over a copy of their own the pulls
@@ -265,13 +256,12 @@ Future<void> noteConflictsBelowRefused(
 /// that record stands: a note is made by a push the server refused, and
 /// Keep drops it, so one left after a Keep is a push the server refused
 /// again): (the note, the folders above not put back yet, topmost first,
-/// its own refused copy when not built on it yet, the nearest refused
-/// folder above, whether its own copy was refused); else null.
+/// the nearest refused folder above, whether its own copy was refused);
+/// else null.
 Future<
   ({
     Map<String, dynamic> note,
     List<({String id, int version, String hash})> folders,
-    ({int version, String hash})? own,
     String? nearest,
     bool ownRefused,
   })?
@@ -288,7 +278,6 @@ belowRefusedConflict(DatabaseExecutor db, String id) async {
       for (final f in above)
         if (f.pending) (id: f.id, version: f.version, hash: f.hash),
     ],
-    own: await _ownRefusedPending(db, id),
     nearest: above.isEmpty ? null : above.last.id,
     ownRefused: ownRefused,
   );
