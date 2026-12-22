@@ -1957,6 +1957,10 @@ Ostáva:
   web ako UNREAD s týmto dôvodom (ako `PullObject.modified_at`: meno poľa
   dešifrovanej položky, nie servera). Nijaký údaj servera nedostal dôveru a
   `KNOWN_CLIENT_DECIDES` ostáva prázdne.
+- Poradie kľúčov v `webCanonicalContent`, na ktorom stoja obe porovnania
+  kópií (rebase aj uloženie po pulle), nepripínal žiadny test (mutant IG1
+  prežil testy d15-tl aj rebase), ani poradie zoznamu (IG2). Pripína ich
+  `tests/test_r13_web_canonical_content.py`.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

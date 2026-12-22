@@ -3986,6 +3986,20 @@ MUTANTS = (
         "    if team is None:\n        return {}\n    waiting = {}",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "d15-sa review 6 B2 (Z3): a member is told to hand over an admin role it does not hold",
+    ),
+    Mutant(
+        "IG1", "open", "web/static/js/app.js",
+        "        return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${webCanonicalContent(value[key])}`).join(',')}}`;\n",
+        "        return `{${Object.keys(value).map(key => `${JSON.stringify(key)}:${webCanonicalContent(value[key])}`).join(',')}}`;\n",
+        ("tests/test_r13_web_canonical_content.py",),
+        "data loss (int8-fix): the save after the pull compares the copies in the order their writer gave the keys: the desktop's re-seal of an entry the web wrote is a false conflict whose only way out drops the web's edit",
+    ),
+    Mutant(
+        "IG2", "open", "web/static/js/app.js",
+        "    if (Array.isArray(value)) return `[${value.map(webCanonicalContent).join(',')}]`;\n",
+        "    if (Array.isArray(value)) return `[${value.map(webCanonicalContent).sort().join(',')}]`;\n",
+        ("tests/test_r13_web_canonical_content.py",),
+        "lost change (int8-fix): a list's order is no content: another device's reorder of an item's fields meanwhile counts as the re-key's re-seal and the web's save undoes it unseen",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
