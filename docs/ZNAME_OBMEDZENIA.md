@@ -1961,6 +1961,16 @@ Ostáva:
   kópií (rebase aj uloženie po pulle), nepripínal žiadny test (mutant IG1
   prežil testy d15-tl aj rebase), ani poradie zoznamu (IG2). Pripína ich
   `tests/test_r13_web_canonical_content.py`.
+- **Nález 3**: mutanty d15-tl DW7, DW8 a DW9 (normalizácia
+  `asStored`: `sort_order` 0, časy nového zapečatenia) na integrácii
+  prežili už na 94d4098, nielen tu. Na r13fix 8d7f1a7, kde balík vznikol,
+  desktop pri re-key zapisoval položku cez svoj model; N4 recenzia 2 B1
+  (800ec86) to zmenila: re-key zapečatí presne otvorené bajty. Normalizácia
+  tak ostala len pre re-key staršieho desktopu, a ten žiadny test nerobil.
+  Test `test_an_older_desktops_rekey_through_its_model_is_no_change`
+  (v `tests/test_r13_web_edit_after_rekey_landed.py`) taký re-key napodobní
+  (šifrovanie re-key ide cez `EntryMeta`/`EntryData`, ako pred 800ec86) a
+  DW7-DW9 opäť zabije; správanie d15-tl sa nemení.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
