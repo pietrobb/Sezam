@@ -246,8 +246,6 @@ class WritersMixin:
 
         team = self.team_state()
         previous = self._authority_previous(judged)
-        if not full:
-            self._audit_when_a_move_goes_too_deep(judged, previous)
         # Review 1141a20 H6: with a team log only the accounts it made admin
         # are admins, and no unsigned access_level grants write.
         with_team = {} if team is None else {
@@ -269,6 +267,12 @@ class WritersMixin:
             **with_team,
         )
         held = set(verdict["held"])
+        if not full:
+            # web-p7 review 4 B2: only the moves taken can take a subtree too
+            # deep; a refused one never lands (a forged chain of 63 refused
+            # moves had the audit delete this member's own Sub and x).
+            taken = held | set(verdict["blocked"])
+            self._audit_when_a_move_goes_too_deep([obj for obj in judged if obj["id"] not in taken], previous)
         by_id = {obj["id"]: obj for obj in judged}
         for obj_id in verdict["held"]:
             obj = by_id[obj_id]
@@ -456,7 +460,11 @@ class WritersMixin:
         self._db.execute("BEGIN IMMEDIATE")
         try:
             self._db.execute("PRAGMA defer_foreign_keys = ON")
-            forged = sorted(self._unauthorized_writes(objects, full=True))
+            judged, noted = self._without_copies_refused_here(objects)
+            forged = sorted(self._unauthorized_writes(judged, full=True))
+            for key, rows in noted.items():
+                if rows:
+                    self._db.set_meta_json(key, {**(self._db.get_meta_json(key) or {}), **rows})
             removed = 0
             if forged:
                 marks = ",".join("?" for _ in forged)
@@ -478,3 +486,31 @@ class WritersMixin:
         if removed:
             logger.warning("Removed %d folder(s)/item(s) their authors could not write there", removed)
         return removed
+
+    # What a pull here noted for each copy it refused, kept over the audit.
+    _REFUSAL_METAS = (
+        REFUSED_COPIES_META, IGNORED_WRITES_META, DEFERRED_WRITES_META, LOG_REFUSED_WRITES_META,
+        UNKNOWN_KEY_WRITES_META, BELOW_REFUSED_WRITES_META, CYCLE_REFUSED_WRITES_META,
+    )
+
+    def _without_copies_refused_here(self, objects: list[dict]) -> tuple[list[dict], dict]:
+        """web-p7 review 4 B2: the server's state the audit judges, without
+        the copies a pull here refused (the very copy: same version and
+        payload). Each is judged in the tree this device holds (its row,
+        walked only), and what the pulls noted for it stays. Before, the
+        audit judged a forged chain the pull had refused as the server's
+        truth: everything below it was too deep and this member's own Sub
+        and x were deleted, and with no record left the next pull took the
+        forged moves. Returns the copies to judge and, per meta, what the
+        pulls noted for those set apart (to keep over the judgment)."""
+        refused = self._db.get_meta_json(REFUSED_COPIES_META) or {}
+        apart = {
+            obj["id"] for obj in objects
+            if obj.get("object_type") in ("node", "entry") and obj.get("id") in refused
+            and list(refused[obj["id"]]) == [obj.get("version"), obj.get("payload_hash")]
+        }
+        noted = {
+            key: {i: v for i, v in (self._db.get_meta_json(key) or {}).items() if i in apart}
+            for key in self._REFUSAL_METAS
+        }
+        return [obj for obj in objects if obj.get("id") not in apart], noted

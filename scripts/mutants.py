@@ -113,6 +113,8 @@ PHONE_KEEP = f"{PHONE_BELOW_REFUSED}::test_keep_mine_puts_the_folder_back_and_th
 PHONE_STATE_HASH = "tests/test_r13_phone_state_hash_queued_change.py"
 PHONE_USUAL_ORDER = f"{PHONE_STATE_HASH}::test_the_usual_order_forgery_pulled_before_the_edit_ends_saved_in_fin"
 PHONE_R3 = "tests/test_r13_phone_keep_below_refused_review3.py"
+# web-p7 review 4: a forged chain the pull refuses steers the desktop's audit (B2).
+DESK_DEEP_CHAIN = "tests/test_r13_desktop_forged_deep_chain.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -4950,7 +4952,27 @@ MUTANTS = (
         py=(HELD_SIGNER + "::test_the_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer",),
         web=(HELD_SIGNER + "::test_the_pages_write_refusal_judges_a_held_own_key_copy_by_its_keys_signer",),
     ),
-)
+    Mutant(
+        "DS34", "revert", "src/sezam/vault/sync_writers.py",
+        '            self._audit_when_a_move_goes_too_deep([obj for obj in judged if obj["id"] not in taken], previous)\n',
+        "            self._audit_when_a_move_goes_too_deep(judged, previous)\n",
+        (f"{DESK_DEEP_CHAIN}::test_a_forged_chain_of_63_refused_moves_deletes_nothing",),
+        "web-p7 review 4 B2: the depth check counts refused forged moves and has the pull judge the server's whole state again",
+    ),
+    Mutant(
+        "DS35", "revert", "src/sezam/vault/sync_writers.py",
+        "            judged, noted = self._without_copies_refused_here(objects)\n",
+        "            judged, noted = objects, {}\n",
+        (f"{DESK_DEEP_CHAIN}::test_the_audit_judges_the_refused_copies_in_the_tree_held",),
+        "x1 data loss (web-p7 review 4 B2): the audit judges the forged copies a pull refused and deletes the member's own Sub and x",
+    ),
+    Mutant(
+        "DS36", "revert", "src/sezam/vault/sync_writers.py",
+        "            for key, rows in noted.items():\n                if rows:\n",
+        "            for key, rows in noted.items():\n                if False:\n",
+        (f"{DESK_DEEP_CHAIN}::test_the_audit_judges_the_refused_copies_in_the_tree_held",),
+        "web-p7 review 4 B2: the audit forgets the refusals the pulls noted: the change below the forged move is named no conflict (stuck)",
+    ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.
