@@ -27,8 +27,11 @@ every sync of Bob's raised that CryptoError on the re-key of K1 (x1).
 - review 6 B1: with no labelled audit key on the server (a server from
   before the label, an account made on the web) the page signed no record,
   nothing was put back, and after the handover the item was lost for good:
-  the details now go under the account's own root key there (each guard
-  of that key choice has its own case).
+  the details now go under the account's own root key there;
+- review 6 B2: each new guard's own case (the key that seals the details,
+  an empty batch, the record's parents, a two-step lost chain, an archive
+  opening to another key, the handover to a member without the folder, no
+  row of the key, a member's push).
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ from __future__ import annotations
 import base64
 import json
 from types import SimpleNamespace
+
+import pytest
 
 from sezam import teamlog
 from sezam.crypto.aead import parse_envelope
@@ -79,14 +84,15 @@ def _sync(vault, url) -> dict:
 
 
 def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_first=False,  # noqa: F811
-                                      unlabelled_audit_key=False):
+                                      unlabelled_audit_key=False, with_dan=False):
     """Steps 1-4 of the module docstring; ``new_tab_first``: right after the
     phone put its copy back, the admin opens a new tab and revokes Carol
     again (before any desktop pushed the lost re-key back);
     ``unlabelled_audit_key``: the server holds the account's audit key with
     no scope label, as a server from before the label does (legacy rows
     carry no scope, sync_resync; the label stays empty until a key epoch
-    change or a reseed sends the key again)."""
+    change or a reseed sends the key again); ``with_dan``: a member with no
+    folder at all joins too."""
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     laptop_client = _client(laptop, url)
@@ -95,6 +101,9 @@ def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_
     laptop_client.push()
     bob_id, bob = _join(url, laptop_client, tmp_path, monkeypatch, "bob")
     carol_id, carol = _join(url, laptop_client, tmp_path, monkeypatch, "carol")
+    dan_id = _join(url, laptop_client, tmp_path, monkeypatch, "dan")[0] if with_dan else None
+    if dan_id:
+        team_migration.add_member(laptop, laptop_client, dan_id, lambda _fp: True)
     revocation.grant_member(laptop, laptop_client, bob_id, folder, "read", confirm_fingerprint=lambda _fp: True)
     revocation.grant_member(laptop, laptop_client, carol_id, folder, "write", confirm_fingerprint=lambda _fp: True)
     _client(phone, url).pull()
@@ -131,7 +140,7 @@ def _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, *, new_tab_
         for vault in (phone, laptop):
             _sync(vault, url)
     return SimpleNamespace(url=url, db=db, laptop=laptop, phone=phone, bob=bob, bob_id=bob_id, carol=carol,
-                           carol_id=carol_id, folder=folder, k1=k1, k2=k2)
+                           carol_id=carol_id, dan_id=dan_id, folder=folder, k1=k1, k2=k2)
 
 
 def _hand_over_to_bob(run) -> None:
@@ -252,7 +261,7 @@ def test_a_re_key_the_admin_cannot_make_names_the_way_out_and_blocks_nothing(
     the folder waits, every other change of theirs goes out, and the role
     goes back to the former admin, whose push re-keys the folder."""
     _no_put_back(monkeypatch)
-    run = _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch)
+    run = _web_revocation_lost_with_the_log(server, tmp_path, monkeypatch, with_dan=True)
     real = run.laptop.seal_handover_envelopes
     monkeypatch.setattr(run.laptop, "seal_handover_envelopes",
                         lambda user, pk, keys: real(user, pk, [k for k in keys if k != run.k1]))
@@ -272,10 +281,35 @@ def test_a_re_key_the_admin_cannot_make_names_the_way_out_and_blocks_nothing(
     laptop_id = run.laptop.db.get_meta("user_id")
     assert result["rekeys_not_here"] == {run.folder: {"dek_id": run.k1, "holders": [laptop_id]}}
     assert any(run.folder in line and "hand-over" in line for _warn, line in revocation.push_report(run.bob, result))
-    # The way out: the role back to the member who holds the key.
     client = _client(run.bob, run.url)
     client.pull()
+    # Review 6 B2: not to a member the log does not let hold the key (Dan
+    # has no folder): they could not make the re-key either.
+    with pytest.raises(RuntimeError, match="wait for a re-key"):
+        team_migration.hand_over_admin(run.bob, client, run.dan_id, lambda _fp: True)
+    # Review 6 B2: no row of the key at all is no key this device cannot
+    # open (it may still come with a pull): nothing is named, the handover
+    # still waits for the re-key.
+    row = dict(run.bob.db.fetchone("SELECT * FROM deks WHERE id = ?", (run.k1,)))
+    run.bob.db.execute("PRAGMA foreign_keys = OFF")
+    with run.bob.db.transaction():
+        run.bob.db.execute("DELETE FROM deks WHERE id = ?", (run.k1,))
+    assert not run.bob.holds_unopenable_key(run.k1)
+    assert revocation.rekeys_this_device_cannot_make(run.bob) == {}
+    with pytest.raises(RuntimeError, match="wait for a re-key"):
+        team_migration.hand_over_admin(run.bob, client, laptop_id, lambda _fp: True)
+    with run.bob.db.transaction():
+        run.bob.db.execute(f"INSERT INTO deks ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",
+                           tuple(row.values()))
+    run.bob.db.execute("PRAGMA foreign_keys = ON")
+    assert run.bob.holds_unopenable_key(run.k1)
+    # The way out: the role back to the member who holds the key.
     team_migration.hand_over_admin(run.bob, client, laptop_id, lambda _fp: True)
+    # Review 6 B2: a member is never told to hand over a role it does not
+    # hold, though the folder still waits for the former admin's push.
+    _client(run.bob, run.url).pull()
+    assert run.folder in _state(run.db).stale and run.bob.holds_unopenable_key(run.k1)
+    assert revocation.rekeys_this_device_cannot_make(run.bob) == {}
     for _ in range(2):
         for vault in (run.laptop, run.phone, run.bob):
             _sync(vault, run.url)
@@ -298,14 +332,23 @@ LOST_SUCCESSOR = """(async () => {
     state.syncObjects[K2] = rec(K2, 'dek', variant === 'other folder' ? ids.OTHER : ids.F1, ids.A, null,
                                 { scope: 'folder' });
     state.syncObjects.ARCH2 = rec('ARCH2', 'dek_archive', K2, variant === 'archive by bob' ? ids.B : ids.A, null);
-    state.syncObjects.LOST_OWN = rec('LOST_OWN', 'entry', ids.F1, ids.A, K2);
+    // Review 6 B2: a second lost re-key K2 -> K3, the server's copy under K3.
+    const K3 = '01JD00000000000000000000K3';
+    if (variant === 'two lost re-keys') {
+        state.deks[K3] = new Uint8Array(32).fill(3);
+        state.kekDekIds.push(K3);
+        state.syncObjects[K3] = rec(K3, 'dek', ids.F1, ids.A, null, { scope: 'folder' });
+        state.syncObjects.ARCH3 = rec('ARCH3', 'dek_archive', K3, ids.A, null);
+    }
+    state.syncObjects.LOST_OWN = rec('LOST_OWN', 'entry', ids.F1, ids.A, variant === 'two lost re-keys' ? K3 : K2);
     state.syncObjects.LOST_BOB = rec('LOST_BOB', 'entry', ids.F1, ids.B, K2);
     // Dan (no access) made a folder in F1: held back, and what is below it.
     state.syncObjects.SUB = rec('SUB', 'node', ids.F1, ids.D, ids.K1);
     state.syncObjects.LOST_SUB = rec('LOST_SUB', 'entry', 'SUB', ids.A, K2);
     unwrapDEK = (_bytes, _key, id) => {
+      if (id === 'ARCH3') return new Uint8Array(32).fill(2);  // K2
       if (id !== 'ARCH2') throw new Error('not an archive under this key');
-      return new Uint8Array(32).fill(1);  // K1
+      return new Uint8Array(32).fill(variant === 'archive opens to another key' ? 7 : 1);  // K1
     };
     const batch = await attempt();
     return batch.objects.filter(o => o.object_type === 'entry').map(o => o.id).sort();
@@ -331,6 +374,16 @@ def test_the_re_key_seals_again_only_this_accounts_copies_under_its_own_lost_suc
     assert _resealed("as made") == sorted([ITEM, "LOST_OWN"])
     for variant in ("archive by bob", "not own", "other folder"):
         assert _resealed(variant) == [ITEM], variant
+
+
+def test_the_lost_successor_is_followed_down_the_chain_and_proven_by_the_old_key():
+    """Review 6 B2: two re-keys lost with the log (K1 -> K2 -> K3; the
+    server's copy under K3) are followed down the chain; an own archive under
+    K2 that opens to another key than K1 proves nothing."""
+    from tests.team_log_vectors import ITEM
+
+    assert _resealed("two lost re-keys") == sorted([ITEM, "LOST_OWN"])
+    assert _resealed("archive opens to another key") == [ITEM]
 
 
 AUDIT_KEY = """(async () => {

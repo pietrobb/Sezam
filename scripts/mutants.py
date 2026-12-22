@@ -3951,6 +3951,41 @@ MUTANTS = (
         ".map(audit => audit.id).sort()",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "d15-sa review 6 B2 (Z7): the record's parents are every audit record, not the leaves",
+    ),
+    Mutant(
+        "DT46", "revert", "web/static/js/app.js",
+        "                    replaced.push(key);\n",
+        "",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "x1 (d15-sa review 6 B2, Z8): two own re-keys lost with the log (K1 -> K2 -> K3): a fresh-tab revoke leaves the copies under K3 for good",
+    ),
+    Mutant(
+        "DT47", "open", "web/static/js/app.js",
+        "const same = archived.length === wrapped.length && _sodium.memcmp(archived, wrapped);",
+        "const same = true;",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "security (d15-sa review 6 B2, Z9): an own archive that opens to another key proves a lost successor of the old key",
+    ),
+    Mutant(
+        "DT48", "open", "src/sezam/vault/team_migration.py",
+        "            and teamlog.may_hold_key(state, user_id, key))\n",
+        "            )\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z1): with a folder waiting for a re-key this device cannot make, the role goes to a member who cannot make it either",
+    ),
+    Mutant(
+        "DT49", "open", "src/sezam/vault/crud.py",
+        "return bool(self._db.fetchone(\"SELECT 1 FROM deks WHERE id = ?\", (dek_id,))) and not self.opens_key(dek_id)",
+        "return not self.opens_key(dek_id)",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z2): no row of a key (it may still come with a pull) counts as a key this device can never open: the handover goes on a re-key this device could make",
+    ),
+    Mutant(
+        "DT50", "open", "src/sezam/vault/revocation.py",
+        "    if team is None or not teamlog.is_admin(team, me):\n        return {}\n    waiting = {}",
+        "    if team is None:\n        return {}\n    waiting = {}",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py",),
+        "d15-sa review 6 B2 (Z3): a member is told to hand over an admin role it does not hold",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
