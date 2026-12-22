@@ -121,14 +121,24 @@ fn former_admin(state: &State, folder: &str, user_id: &str) -> bool {
         .is_some_and(|s| s.contains(user_id))
 }
 
+fn former_writer(state: &State, folder: &str, user_id: &str) -> bool {
+    state
+        .former_writers
+        .get(folder)
+        .is_some_and(|s| s.contains(user_id))
+}
+
 /// Whether `user_id` may have written in `folder`. A pulled copy (not
-/// `sealing`) by an admin who handed the role over while the folder's
-/// current key was current was written while admin.
+/// `sealing`) by an admin who handed the role over, or by a member lowered
+/// from write there, while the folder's current key was current was written
+/// while they could (phone-demote: judged by today's access alone, every
+/// device that judged it again refused it, and the re-key of the downgrade
+/// left it on the old key for good).
 fn wrote_there(state: &State, folder: &str, user_id: &str, sealing: bool) -> bool {
     may_write(state, folder, user_id)
         || (!sealing
             && state.members.get(user_id).is_some_and(|m| m.active)
-            && former_admin(state, folder, user_id))
+            && (former_admin(state, folder, user_id) || former_writer(state, folder, user_id)))
 }
 
 /// Why a live folder/item by `user_id` sealed with `dek_id` is not valid,
@@ -306,7 +316,15 @@ pub fn envelope_valid(
         return false;
     }
     let by_role = is_admin(state, target_id).then_some("write");
-    level_of(state, folder, target_id).or(by_role) == level
+    let logged = level_of(state, folder, target_id).or(by_role);
+    // phone-demote: lowered to read while this key is current, the member's
+    // envelope says write until the downgrade's re-key seals one at read;
+    // refused, a device that had not opened the key yet (a new page, phone
+    // or desktop) read nothing in the folder until that re-key.
+    logged == level
+        || (logged == Some("read")
+            && level == Some("write")
+            && former_writer(state, folder, target_id))
 }
 
 /// An envelope giving `target_id` a key the log replaced, which the caller

@@ -105,6 +105,19 @@ re-key ešte neposlalo):
 `write`→`read` po novom kľúči tiež nestačí sám: objekty, ktoré člen podpísal, ostávajú podpísané ním.
 Re-key ich prezapečatí a podpíše adminom (už dnes), takže po novej generácii platí pravidlo §4.3.4.
 
+Do toho re-keyu (phone-demote) jadro drží `former_writers` (priečinok → členovia, ktorým `access.set`
+vzal `write` počas jeho aktuálneho kľúča, ako `former_admins`): stiahnutá kópia aktívneho člena
+(`item_refusal(..., sealing=False)`, `tombstone_refusal` stiahnutej kópie) zapečatená aktuálnym kľúčom
+je zapísaná, kým mohol zapisovať; nový zápis nie (push, `sealing`). Jeho obálka na ten kľúč (úroveň
+`write`, kým re-key nezapečatí novú na `read`) platí (`envelope_valid`). `folder.key` to končí, aj
+`member.remove` (len aktívny člen). Predtým pravidlo pýtalo len dnešný prístup: každé zariadenie, ktoré
+kópiu posúdilo znova (mobil pri každom načítaní, full resync, nový prehliadač či zariadenie), odmietlo
+priečinky a položky, ktoré člen zapísal, a člen na novom zariadení neotvoril kľúč priečinka; re-key admina,
+ktorého full resync ich zahodil, ich nechal na starom kľúči natrvalo (x1). Cena: kópiu, ktorú taký člen
+podpíše po znížení tým istým kľúčom, server nevezme (push), no klamúci server ju môže podať a do re-keyu
+ju klienti vezmú; je to zápis pod kľúčom, pod ktorým denník členovi zápis dal, a podpísané údaje nenesú
+čas (rovnako `former_admins`). Vektory `downgrade_*`, `a_reader_who_lost_access_never_wrote`.
+
 ### 4.3 Rozhodovacie funkcie
 
 Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, nikdy predvolené „áno“.

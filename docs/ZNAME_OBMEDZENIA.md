@@ -2162,3 +2162,42 @@ Otvorené (iné balíky):
   nesynchronizuje (stav to hovorí).
 - Len desktop: web a telefón `KeyUnavailable` ani tento stav nemajú (WP8,
   WP10).
+
+## Opravené: člen znížený na čitateľa nestratí, čo zapísal (R13 phone-demote; web-p7 review 6, N2)
+
+Alice (Fin `write`) založí v Fin priečinok S2 a v ňom položku x2; admin ju
+potom urobí čitateľkou Fin. Nič nie je podvrhnuté. Denník označí Fin za
+neaktuálny (čaká na re-key zníženia, ktorý pošle najbližší push admina,
+`finish_handover_rekeys`) a pravidlo stiahnutej kópie v jadre pýtalo len
+dnešný prístup: Alice vo Fin zapisovať nesmie, takže S2 a x2 odmietlo každé
+zariadenie, ktoré ich posúdilo znova:
+
+- telefón posudzuje každú držanú kópiu pri každom načítaní: S2 a x2 zmizli
+  z jej pohľadu pri najbližšom pulle a plný resync ich nevrátil (5 uzlov /
+  2 položky → 4 / 1); desktop Alice x2 čítal ďalej;
+- full resync desktopu admina x2 zahodil; jeho push potom urobil re-key bez
+  S2 a x2, tie ostali na starom kľúči Fin a každé zariadenie, ktoré ich
+  posúdilo potom (Carolin full resync), ich odmietlo natrvalo (x1);
+- stránka prihlásená po znížení ich neukázala nikomu; Alice na novej
+  stránke, telefóne či desktope neotvorila kľúč Fin vôbec, lebo jej obálka
+  hovorí `write`, kým re-key nezapečatí novú na `read`.
+
+Teraz jadro drží `former_writers` (DESIGN_TEAM_LOG §4.2): stiahnutá kópia
+aktívneho člena, ktorému `access.set` vzal `write` počas aktuálneho kľúča
+priečinka, zapečatená tým kľúčom, je zapísaná, kým mohol zapisovať; jeho
+obálka na ten kľúč s úrovňou `write` platí. `folder.key` (re-key zníženia)
+to končí. Nový zápis takého člena server aj klienti odmietnu (push).
+Telefón, desktop aj stránka sa rozhodujú tým istým pravidlom jadra, oprava
+je len v jadre (a v zrkadlách stavu: `teamlog.py`, `teamlog.js`,
+`team_log.dart`). Test `tests/test_r13_demoted_writer_keeps_her_items.py`,
+vektory `downgrade_*` a `a_reader_who_lost_access_never_wrote`, mutanty
+PD1 až PD7.
+
+Ostáva (cena, rovnaká ako pri `former_admins`): kópiu, ktorú taký člen
+podpíše po znížení tým istým kľúčom, server nevezme, no klamúci server ju
+môže podať a do re-keyu zníženia ju klienti vezmú (a re-key ju prezapečatí
+pod admina). Podpísané údaje nenesú čas, takže ju od zápisu spred zníženia
+nerozlíšia; člen mohol taký obsah zapísať aj tesne pred znížením. Okno
+trvá do najbližšieho pushu admina. Člen odobratý z organizácie
+(`member.remove`) túto výnimku nemá (ako `former_admins`); jeho prípad tento
+balík nemení.

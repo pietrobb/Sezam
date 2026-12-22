@@ -74,6 +74,7 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 REBASE = "tests/test_r13_web_rebase_over_rekey.py"
 REBASE_RULES = "tests/test_r13_web_rebase_over_rekey_rules.py"
 KEEP_LIES = "tests/test_r13_web_keep_over_a_lied_version.py"
@@ -4000,6 +4001,98 @@ MUTANTS = (
         "    if (Array.isArray(value)) return `[${value.map(webCanonicalContent).sort().join(',')}]`;\n",
         ("tests/test_r13_web_canonical_content.py",),
         "lost change (int8-fix): a list's order is no content: another device's reorder of an item's fields meanwhile counts as the re-key's re-seal and the web's save undoes it unseen",
+    ),
+    # phone-demote (web-p7 review 6, N2): a member lowered from write keeps,
+    # until the folder's next key, what she sealed with its current key, and
+    # her envelope of that key says write until the re-key.
+    Mutant(
+        "PD1", "revert", RULES,
+        "            && (former_admin(state, folder, user_id) || former_writer(state, folder, user_id)))\n",
+        "            && former_admin(state, folder, user_id))\n",
+        CORE_VECTORS,
+        "x1 (phone-demote): what a member wrote before she was made a reader is refused by every device that "
+        "judges it again (the phone at each load, a full resync, a new page); the re-key leaves it on the old key",
+        py=("tests/test_team_log_vectors.py", DEMOTED + "::test_the_admins_full_resync_keeps_it_and_the_rekey_seals_it_again"),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors", DEMOTED + "::test_the_page_shows_what_she_wrote_before_she_was_made_a_reader"),
+    ),
+    Mutant(
+        "PD2", "revert", REPLAY,
+        "            if current.as_deref() == Some(\"write\") && level != Some(\"write\") {\n"
+        "                new.former_writers\n",
+        "            if false {\n"
+        "                new.former_writers\n",
+        CORE_VECTORS,
+        "x1 (phone-demote): the log forgets who lost write while the folder's key was current",
+        py=("tests/test_team_log_vectors.py", DEMOTED + "::test_the_admins_full_resync_keeps_it_and_the_rekey_seals_it_again"),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD3", "open", REPLAY,
+        "            new.former_writers.remove(folder);\n",
+        "",
+        CORE_VECTORS,
+        "security (phone-demote): after the folder's next key a demoted member's pulled copy under it still "
+        "counts as written while she could write",
+        py=("tests/test_team_log_vectors.py", DEMOTED + "::test_a_reader_made_from_a_writer_still_writes_nothing_new"),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD4", "open", RULES,
+        "            && (former_admin(state, folder, user_id) || former_writer(state, folder, user_id)))\n",
+        "            && former_admin(state, folder, user_id))\n"
+        "        || (state.members.get(user_id).is_some_and(|m| m.active) && former_writer(state, folder, user_id))\n",
+        CORE_VECTORS,
+        "security (phone-demote): a member made a reader may push new writes (her own key, a removal) there",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD5", "open", RULES,
+        "            && (former_admin(state, folder, user_id) || former_writer(state, folder, user_id)))\n",
+        "            && former_admin(state, folder, user_id))\n"
+        "        || (!sealing && former_writer(state, folder, user_id))\n",
+        CORE_VECTORS,
+        "security (phone-demote): a removed member's pulled copies count as written while she could write",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD6", "open", REPLAY,
+        "            if current.as_deref() == Some(\"write\") && level != Some(\"write\") {\n",
+        "            if level != Some(\"write\") {\n",
+        CORE_VECTORS,
+        "security (phone-demote): a member who only ever read the folder counts as one who wrote there",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD7", "revert", REPLAY,
+        "            if current.as_deref() == Some(\"write\") && level != Some(\"write\") {\n",
+        "            if current.as_deref() == Some(\"write\") && level == Some(\"read\") {\n",
+        CORE_VECTORS,
+        "x1 (phone-demote): what a writer taken out of the folder wrote there is refused before its re-key",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
+    ),
+    Mutant(
+        "PD8", "revert", RULES,
+        "    logged == level\n        || (logged == Some(\"read\")\n",
+        "    logged == level\n        || (false\n",
+        CORE_VECTORS,
+        "x1 (phone-demote): a member made a reader opens nothing in the folder on a new page, phone or desktop "
+        "until the downgrade's re-key (her envelope says write)",
+        py=("tests/test_team_log_vectors.py",
+            DEMOTED + "::test_the_admins_full_resync_keeps_it_and_the_rekey_seals_it_again"),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors", DEMOTED + "::test_the_page_shows_what_she_wrote_before_she_was_made_a_reader"),
+    ),
+    Mutant(
+        "PD9", "open", RULES,
+        "            && level == Some(\"write\")\n            && former_writer(state, folder, target_id))\n",
+        "            && level == Some(\"write\"))\n",
+        CORE_VECTORS,
+        "security (phone-demote): a write envelope for any reader of the folder is valid",
+        py=("tests/test_team_log_vectors.py",),
+        web=("tests/test_team_log_web.py::test_web_team_log_matches_the_vectors",),
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

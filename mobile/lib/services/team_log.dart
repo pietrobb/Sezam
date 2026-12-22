@@ -72,6 +72,9 @@ class TeamState {
     (core['former_admins'] as Map).forEach(
       (f, s) => formerAdmins[f as String] = Set<String>.from(s as List),
     );
+    (core['former_writers'] as Map).forEach(
+      (f, s) => formerWriters[f as String] = Set<String>.from(s as List),
+    );
     orgRecovery.addAll(Map<String, String>.from(core['org_recovery'] as Map));
     (core['org_recovery_wrap'] as Map).forEach(
       (a, w) =>
@@ -95,6 +98,9 @@ class TeamState {
   final Map<String, List<Object>> dekIndex = {}; // dekId -> [folder, gen]
   // folder -> admins handed over while its current key was current (review 1141a20).
   final Map<String, Set<String>> formerAdmins = {};
+  // folder -> members lowered from write while its current key was current
+  // (phone-demote).
+  final Map<String, Set<String>> formerWriters = {};
   int rules = 0; // the rules version of the last record (0: no log yet)
   // admin -> org recovery signing key (hex), review 8595ec1 (R10-D).
   final Map<String, String> orgRecovery = {};
@@ -139,6 +145,9 @@ class TeamState {
       'dek_index': dekIndex,
       'former_admins': {
         for (final e in formerAdmins.entries) e.key: sorted(e.value),
+      },
+      'former_writers': {
+        for (final e in formerWriters.entries) e.key: sorted(e.value),
       },
       'rules': rules,
       'org_recovery': orgRecovery,

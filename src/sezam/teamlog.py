@@ -93,6 +93,8 @@ class TeamState:
     seen_keys: dict[str, str] = field(default_factory=dict)  # pk hex -> user_id
     dek_index: dict[str, tuple[str, int]] = field(default_factory=dict)  # dek_id -> (folder, gen)
     former_admins: dict[str, set[str]] = field(default_factory=dict)
+    # folder -> members lowered from write while its current key was current
+    former_writers: dict[str, set[str]] = field(default_factory=dict)
     rules: int = 0
     org_recovery: dict[str, str] = field(default_factory=dict)
     org_recovery_wrap: dict[str, dict] = field(default_factory=dict)
@@ -112,6 +114,7 @@ class TeamState:
             seen_keys=dict(core["seen_keys"]),
             dek_index={d: (f, gen) for d, (f, gen) in core["dek_index"].items()},
             former_admins={f: set(s) for f, s in core["former_admins"].items()},
+            former_writers={f: set(s) for f, s in core["former_writers"].items()},
             rules=core["rules"],
             org_recovery=dict(core["org_recovery"]),
             org_recovery_wrap={a: dict(w) for a, w in core["org_recovery_wrap"].items()},
@@ -137,6 +140,7 @@ class TeamState:
             "seen_keys": dict(self.seen_keys),
             "dek_index": {d: [f, gen] for d, (f, gen) in self.dek_index.items()},
             "former_admins": {f: sorted(s) for f, s in self.former_admins.items()},
+            "former_writers": {f: sorted(s) for f, s in self.former_writers.items()},
             "rules": self.rules,
             "org_recovery": dict(self.org_recovery),
             "org_recovery_wrap": {a: dict(w) for a, w in self.org_recovery_wrap.items()},

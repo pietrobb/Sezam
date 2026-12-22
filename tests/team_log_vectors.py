@@ -320,6 +320,42 @@ def build_vectors() -> dict:
         _q("may_write", F1, B.uid, answer=False),
         _q("may_hold_key", B.uid, K[1], answer=True),
         _q("key_recipients", F1, answer=[[B.uid, B.epk, "read"], [C.uid, C.epk, "read"]]),
+        # phone-demote: what B sealed with the folder's current key while B
+        # could write there is still B's (a pulled copy), until the next key;
+        # a new write of B's is refused (sealing), and a reader never was one.
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=None),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, True, answer="folder waits for a re-key"),
+        _q("item_refusal", B.uid, ITEM, F1, K[9], True, False, answer=None),
+        _q("item_refusal", B.uid, ITEM, F1, K[9], True, True, answer=NO_WRITE),
+        _q("tombstone_refusal", B.uid, K[1], answer=NO_WRITE),
+        _q("item_refusal", C.uid, ITEM, F1, K[1], False, False, answer=NO_WRITE),
+        # B's envelope says write until the downgrade's re-key seals one at
+        # read; a reader's never says more than the log.
+        _q("envelope_valid", A.uid, B.uid, K[1], "write", B.epk, answer=True),
+        _q("envelope_valid", A.uid, B.uid, K[1], "read", B.epk, answer=True),
+        _q("envelope_valid", A.uid, C.uid, K[1], "write", C.epk, answer=False),
+    ]))
+    s.append(_good("downgrade_write_to_none_keeps_the_writers_items",
+                   basic().access(F1, B, None), [
+        _q("is_stale", F1, answer=True),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=None),
+        _q("item_refusal", B.uid, ITEM, F1, K[9], True, True, answer=NO_WRITE),
+    ]))
+    s.append(_good("downgrade_then_rekey_ends_the_writers_items",
+                   basic().access(F1, B, "read").key(F1, 1, K[2], K[1]), [
+        _q("is_stale", F1, answer=False),
+        _q("item_refusal", B.uid, ITEM, F1, K[2], False, False, answer=NO_WRITE),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer="sealed with an old key generation"),
+        _q("envelope_valid", A.uid, B.uid, K[2], "write", B.epk, answer=False),
+        _q("envelope_valid", A.uid, B.uid, K[2], "read", B.epk, answer=True),
+    ]))
+    s.append(_good("downgrade_then_remove_ends_the_writers_items",
+                   basic().access(F1, B, "read").remove(B), [
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=NO_WRITE),
+    ]))
+    s.append(_good("a_reader_who_lost_access_never_wrote", basic().access(F1, C, None).access(F1, C, "read"), [
+        _q("item_refusal", C.uid, ITEM, F1, K[1], False, False, answer=NO_WRITE),
+        _q("envelope_valid", A.uid, C.uid, K[1], "write", C.epk, answer=False),
     ]))
     s.append(_good("upgrade_read_to_write", basic().access(F1, C, "write"), [
         _q("is_stale", F1, answer=False),

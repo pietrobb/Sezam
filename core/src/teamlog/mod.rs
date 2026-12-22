@@ -108,6 +108,11 @@ pub struct State {
     /// folder -> admins handed over while its current key was current: what
     /// they sealed with it then is still theirs (review 1141a20).
     pub former_admins: BTreeMap<String, BTreeSet<String>>,
+    /// folder -> members lowered from write (to read, or out of it) while its
+    /// current key was current: what they sealed with it then is still
+    /// theirs (phone-demote: a member made a reader lost every folder and
+    /// item she had written there, on each device that judged it again).
+    pub former_writers: BTreeMap<String, BTreeSet<String>>,
     /// the rules version of the last record (0: no log yet)
     pub rules: u64,
     /// admin -> org recovery signing key (hex)
@@ -141,6 +146,7 @@ impl Default for State {
             seen_keys: BTreeMap::new(),
             dek_index: BTreeMap::new(),
             former_admins: BTreeMap::new(),
+            former_writers: BTreeMap::new(),
             rules: 0,
             org_recovery: BTreeMap::new(),
             org_recovery_wrap: BTreeMap::new(),
