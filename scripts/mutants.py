@@ -5027,6 +5027,13 @@ MUTANTS = (
         '        if False:\n            return [row["base_version"], row["base_hash"]]\n',
         (f"{DESK_AUDIT_NOT_HELD}::test_the_audit_removes_a_forgery_an_older_client_applied_under_a_queued_edit",),
         "web-p7 review 5 B1: a queued edit on a forgery an older client applied hides it from the audit (the row, not its base, is taken as the copy held)",
+    ),
+    Mutant(
+        "DS40", "revert", "src/sezam/vault/sync_writers.py",
+        "            if held is not None and held != server:\n",
+        "            if held is not None and held[0] != server[0]:\n",
+        (f"{DESK_AUDIT_NOT_HELD}::test_the_audit_keeps_a_row_whose_server_copy_it_never_applied",),
+        "x1 data loss (web-p7 review 6 B1, review 6's AM3): the audit compares the held copy's version only; a forged copy at the row's own version (a new payload) is judged and the member's own row deleted for good",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

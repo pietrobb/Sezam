@@ -59,6 +59,33 @@ def _forge_x_in_place(db, t):
                   fin_key, fin_key, fin_dek, t["sub"])
 
 
+def _forge_x_at_its_version(db, t):
+    """Review 6 B1: Carol's copy of x at x's own version (v1), the same
+    plaintext sealed again under Fin's key: a new payload, signed by Carol,
+    a commit of its own. Only its payload hash tells it from the row held."""
+    fin_key, fin_dek = _keys(t, "fin")
+    row = _server_object(db, t["x"])
+    payload, oid, version = bytes(row["payload"]), row["id"], row["version"]
+    n = int.from_bytes(payload[:4], "big")
+    sealed = [encrypt(plaintext=bytes(open_sealed(blob, fin_key, oid, version, kind, deleted=False)[0]),
+                      dek=fin_key, dek_id=ulid_to_bytes(fin_dek), object_id=ulid_to_bytes(oid),
+                      version=version, blob_kind=kind)
+              for blob, kind in ((payload[4:4 + n], BlobKind.ENTRY_META), (payload[4 + n:], BlobKind.ENTRY_DATA))]
+    forged = len(sealed[0]).to_bytes(4, "big") + sealed[0] + sealed[1]
+    assert forged != payload
+    digest = hashlib.sha256(forged).hexdigest()
+    signature = t["carol"].keypair.to_nacl_signing_key().sign(
+        key_vouchers.signed_message(oid, "entry", t["sub"], None, 0, version, digest)).signature
+    counter = db._storage["commit_counter"][0]
+    seq = counter["next_seq"]
+    counter["next_seq"] += 1
+    row.update(payload=forged, payload_hash=digest, is_deleted=0, parent_ref=t["sub"],
+               signature_user_id=t["carol_id"], commit_seq=seq,
+               client_signature=(signature if isinstance(row["client_signature"], (bytes, bytearray))
+                                 else signature.hex()))
+    return digest
+
+
 def _when_the_audit_fetches(desk, action):
     """`action` commits on the server after the delta pull's fetch, just
     before the audit fetches the server's whole state."""
@@ -70,21 +97,24 @@ def _when_the_audit_fetches(desk, action):
     desk._audit_applied_writes = audited
 
 
-def _refused_next_pull(member, url, t, digest, held):
+def _refused_next_pull(member, url, t, digest, held, version=2):
     """The next pull judges Carol's copy as any delta pull does: refused,
     and the row held for x stays."""
     again = _client(member, url).pull()
     assert again.get("skipped", 0) >= 1 and "removed_unauthorized" not in again, again
-    assert (member.db.get_meta_json(REFUSED_COPIES_META) or {}).get(t["x"]) == [2, digest]
+    assert (member.db.get_meta_json(REFUSED_COPIES_META) or {}).get(t["x"]) == [version, digest]
     assert _held(member, t) == held
 
 
+@pytest.mark.parametrize("forgery", ["one-version-up", "same-version"])
 @pytest.mark.parametrize("victim", ["laptop", "alice", "laptop-queued"])
-def test_the_audit_keeps_a_row_whose_server_copy_it_never_applied(server, tmp_path, victim):  # noqa: F811
+def test_the_audit_keeps_a_row_whose_server_copy_it_never_applied(server, tmp_path, victim, forgery):  # noqa: F811
     """The audit runs as for a database an older client synced (its mark
     cleared). Red on 8b196c8: removed_unauthorized=1, x deleted on the
     admin's laptop and on Alice's desktop, and still gone after the next
-    pull ('Entry not found')."""
+    pull ('Entry not found'). Review 6 B1: Carol's copy also at x's own
+    version (v1, a new payload): only the payload hash tells it from the
+    row held. Mutant DS40 (the version alone compared) deletes x there."""
     url, db = server
     t = _chain_team(url, tmp_path, 2)
     member = t[victim.split("-")[0]]
@@ -94,7 +124,9 @@ def test_the_audit_keeps_a_row_whose_server_copy_it_never_applied(server, tmp_pa
         member.update_entry(t["x"], fields=[{"key": "password", "value": "desk-edit", "sensitive": True}])
     member.db.execute("DELETE FROM vault_meta WHERE key = ?", (WRITES_AUDITED_META,))
     forged = []
-    _when_the_audit_fetches(desk, lambda: forged.append(_forge_x_in_place(db, t)))
+    same = forgery == "same-version"
+    forge = _forge_x_at_its_version if same else _forge_x_in_place
+    _when_the_audit_fetches(desk, lambda: forged.append(forge(db, t)))
     audited = desk.pull()
     assert forged and audited.get("removed_unauthorized") == 0, audited
     assert member.db.get_meta(WRITES_AUDITED_META) == "1"
@@ -103,7 +135,7 @@ def test_the_audit_keeps_a_row_whose_server_copy_it_never_applied(server, tmp_pa
     assert _held(member, t) == held and outbox.has_write(member.db, t["x"]) == queued
     expected = "desk-edit" if queued else "v1"
     assert member.get_field_value(t["x"], "password") == expected
-    _refused_next_pull(member, url, t, forged[0], held)
+    _refused_next_pull(member, url, t, forged[0], held, 1 if same else 2)
     assert member.get_field_value(t["x"], "password") == expected
     if member is t["alice"]:
         return
