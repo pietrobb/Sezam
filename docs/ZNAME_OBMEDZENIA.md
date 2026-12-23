@@ -2535,6 +2535,32 @@ Ostáva:
 - Testy: `tests/test_r13_int9_web_lost_rekey_refused_apart.py` (pravidlo
   po jednotkách; stará karta a telefón čitateľa na skutočnom serveri).
   Mutanty IH1-IH5.
+- **Revízia 1** (recenzia 1 B1, B2, N1): re-key stránky už nikdy
+  nezapečatí prevzatú kópiu na verzii, ktorú server nedrží. Ak je kópia
+  servera odmietnutá a oddelená (web-p7) a nie je to vlastná stratená kópia:
+  - B1 (poctivý server, stratená odpoveď a log): Bob (zápis) upravil svoju
+    položku pod K2; log K2 stratil. Stará karta (aj po načítaní s
+    IndexedDB) pečatila prevzatú v1 na báze v1, server držal v3: „Atomic
+    batch conflict“ navždy, Carol ostala členkou (regresia voči
+    pre-webp7). Odmietnutá kópia pod iným kľúčom toho istého priečinka (jeho
+    kľúčový objekt menuje priečinok) sa nechá tak, ako pred web-p7: prepísať
+    ju by stratilo Bobov zápis. Tak isto kópia odmietnutá z iného dôvodu než
+    logom, alebo bez voľnej verzie.
+  - B2 (falšovaný presun web-p7: Carol so serverom presunula Sub a x do
+    Ops): prevzatá kópia sa zapíše späť o verziu nad odmietnutou kópiou, na
+    jej báze, pod novým kľúčom (ako `restoreRefusedFoldersAbove` a
+    desktop). Sub je znova vo Fin, podpísaný adminom, Carol odobratá.
+    Odmietnutá kópia dáva len verziu a hash (bázu, ktorú server kontroluje),
+    nikdy kľúč, strom ani obsah.
+  - Ostáva otvorené (pred touto opravou, na smerovanie): R1, Bobov zápis pod
+    K2 ostane pod K2 (nová karta aj stará karta; Bob ho po odobratí
+    nečíta; desktop bez vrátenia strateného re-key ho prepíše); R2, nová
+    karta, ktorá odoberá falšovateľa, falšovaný presun podpíše ako admin.
+  - Testy: `tests/test_r13_int9_rekey_over_a_refused_copy.py` (pravidlo po
+    jednotkách; stará karta a stará karta po načítaní na skutočnom serveri
+    pre B1 aj B2). Mutanty IH6-IH16. Filter, ktorý vynechal prevzatú kópiu
+    vlastnej stratenej kópie, je preč (pravidlo B1 ju nechá tak), s ním
+    mutant IH5.
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

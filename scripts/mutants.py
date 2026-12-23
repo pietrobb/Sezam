@@ -130,6 +130,8 @@ DESK_FOLLOWS = "tests/test_r13_desktop_drop_follows_base.py"
 DESK_GUARDS9 = "tests/test_r13_desktop_drop_guards_review9.py"
 # R13 int9-fix: d15-sa's lost re-key's copies with web-p7's refused copies kept apart.
 INT9 = "tests/test_r13_int9_web_lost_rekey_refused_apart.py"
+# R13 int9-fix review 1 B1, B2: the re-key over a copy the pull refused and kept apart.
+INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -5275,7 +5277,7 @@ MUTANTS = (
     # refused copies kept apart (the page's buildWebRekeyBatch).
     Mutant(
         "IH1", "revert", "web/static/js/app.js",
-        "            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];\n",
+        "            const sealable = [...activeObjects, ...lostRefused.values()];\n",
         "            const sealable = activeObjects;\n",
         ("tests/test_r13_d15_sa_web_lost_rekey.py::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed",
          f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
@@ -5304,12 +5306,87 @@ MUTANTS = (
         "security (int9-fix): any copy the log refused replaces the copy taken: an own copy under the old key below a folder held back is signed again there, the copy taken is not",
     ),
     Mutant(
-        "IH5", "revert", "web/static/js/app.js",
-        "[...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()]",
-        "[...activeObjects, ...lostRefused.values()]",
-        (f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
-         f"{INT9}::test_a_tab_that_took_the_copy_before_revokes_again_and_seals_the_servers_copy"),
-        "int9-fix: the copy taken under the old key is sealed again too, on its own version: the server refuses the batch and the page cannot revoke",
+        "IH6", "revert", "web/static/js/app.js",
+        '                const apart = state.refusedCopies?.[syncObj.id];  // an own lost copy: itself\n',
+        '                const apart = null;\n',
+        (f"{INT9R}::test_an_old_tab_revokes_again_over_a_members_write_under_the_lost_key",
+         f"{INT9R}::test_an_old_tab_revokes_the_forger_and_writes_the_forged_move_back",
+         f"{INT9R}::test_a_refused_copy_under_another_key_of_the_folder_is_left_alone",
+         f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base"),
+        "lockout (int9-fix review 1 B1, B2): the copy taken is sealed again on its own version while the server holds the refused copy above it: 'Atomic batch conflict' on every try and after a reload; the member is never removed",
+    ),
+    Mutant(
+        "IH7", "open", "web/static/js/app.js",
+        '                    if (!apart.byTeamLog || folderKey) continue;\n',
+        '                    if (folderKey) continue;\n',
+        (f"{INT9R}::test_a_copy_refused_for_another_reason_than_the_log_is_left_alone",),
+        'int9-fix review 1: a copy refused for another reason than the log is written over',
+    ),
+    Mutant(
+        "IH8", "open", "web/static/js/app.js",
+        '                    if (!apart.byTeamLog || folderKey) continue;\n',
+        '                    if (!apart.byTeamLog) continue;\n',
+        (f"{INT9R}::test_a_refused_copy_under_another_key_of_the_folder_is_left_alone",
+         f"{INT9R}::test_an_old_tab_revokes_again_over_a_members_write_under_the_lost_key"),
+        "x1 (int9-fix review 1 B1): the re-key seals the admin's older copy over Bob's write under the lost key K2: his edit is lost",
+    ),
+    Mutant(
+        "IH9", "open", "web/static/js/app.js",
+        "                    const folderKey = heldWith !== oldDekId && state.syncObjects[heldWith]?.object_type === 'dek' &&\n",
+        "                    const folderKey = state.syncObjects[heldWith]?.object_type === 'dek' &&\n",
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        'int9-fix review 1 B2: a forged edit under the old key is left on the server under the key the removed member holds',
+    ),
+    Mutant(
+        "IH10", "open", "web/static/js/app.js",
+        '                        state.syncObjects[heldWith].parent_ref === folder;\n',
+        '                        true;\n',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",
+         f"{INT9R}::test_an_old_tab_revokes_the_forger_and_writes_the_forged_move_back"),
+        "int9-fix review 1 B2: a forged move under another folder's key is left alone: Sub stays in Ops, re-signed by the forger",
+    ),
+    Mutant(
+        "IH11", "open", "web/static/js/app.js",
+        "state.syncObjects[heldWith]?.object_type === 'dek' &&\n                        state.syncObjects[heldWith].parent_ref",
+        'state.syncObjects[heldWith] &&\n                        state.syncObjects[heldWith].parent_ref',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        'int9-fix review 1 B2: a forged copy naming a folder of this folder as its key is taken for a key of the folder and left alone',
+    ),
+    Mutant(
+        "IH12", "open", "web/static/js/app.js",
+        '                if (apart && (Number(apart.copy.version) !== Number(syncObj.version) ||\n                        apart.copy.payload_hash !== syncObj.payload_hash)) {\n',
+        '                if (apart && (Number(apart.copy.version) !== Number(syncObj.version))) {\n',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        'lockout (int9-fix review 1 B2): a refused copy at the version taken with another hash: the batch is built on the hash taken and refused',
+    ),
+    Mutant(
+        "IH13", "open", "web/static/js/app.js",
+        '                if (apart && (Number(apart.copy.version) !== Number(syncObj.version) ||\n                        apart.copy.payload_hash !== syncObj.payload_hash)) {\n',
+        '                if (apart && (apart.copy.payload_hash !== syncObj.payload_hash)) {\n',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        'lockout (int9-fix review 1 B2): a refused copy one version up with the hash taken: the batch is built on the version taken and refused',
+    ),
+    Mutant(
+        "IH14", "open", "web/static/js/app.js",
+        '                    Number(syncObj.version), ...(state.outboxSent?.[syncObj.id] || []).map(([v]) => Number(v))) + 1;\n',
+        '                    Number(syncObj.version)) + 1;\n',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        'int9-fix review 1 B2: the copy written back takes a version this browser already sent',
+    ),
+    Mutant(
+        "IH15", "open", "web/static/js/app.js",
+        '                if (!Number.isSafeInteger(version) || version > WEB_MAX_OBJECT_VERSION) continue;\n',
+        '',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        'lockout (int9-fix review 1 B2): a refused copy at the last version: the copy written back is past it and the server refuses the batch',
+    ),
+    Mutant(
+        "IH16", "revert", "web/static/js/app.js",
+        '                    base_version: Number(base.version),\n                    base_payload_hash: base.payload_hash,\n',
+        '                    base_version: syncObj.version,\n                    base_payload_hash: syncObj.payload_hash,\n',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",
+         f"{INT9R}::test_an_old_tab_revokes_the_forger_and_writes_the_forged_move_back"),
+        "lockout (int9-fix review 1 B2): the copy written back is built on the version taken: 'Atomic batch conflict'",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

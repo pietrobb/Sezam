@@ -109,8 +109,12 @@ def test_no_other_refused_copy_takes_the_place_of_the_copy_taken():
     item = [ITEM, 1, 2, F1]
     for variant in ("not by the log", "a tombstone", "a member's", "below a folder held back"):
         assert _sealed(variant) == [item], variant
-    # The copy taken is sealed again as it was taken, never the refused one.
-    assert _sealed("own copy under the old key") == sorted([item, ["LOST_OWN", 1, 2, F1]])
+    # The copy taken is sealed again as it was taken, never the refused one
+    # (its parent F1, not the folder held back). Review 1 B2: on the server's
+    # copy (base 2), one version above it; on its own version 1 the server
+    # refused the batch ('Atomic batch conflict'), and the page never revoked
+    # (tests/test_r13_int9_rekey_over_a_refused_copy.py).
+    assert _sealed("own copy under the old key") == sorted([item, ["LOST_OWN", 2, 3, F1]])
 
 
 def _item(db) -> dict:

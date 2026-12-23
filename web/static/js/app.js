@@ -4864,20 +4864,53 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
             // before, or none, as for a new tab), so the re-key never saw it
             // and the server's copy stayed on the lost key for good (Bob read
             // nothing). An own lost copy the log refused is the server's copy
-            // sealed again here, in place of any copy taken of it.
+            // sealed again here; a copy taken of it is left alone below
+            // (review 1 B1: its server copy is under another key of the folder).
             const lostRefused = new Map();
             for (const [id, { copy, byTeamLog }] of Object.entries(state.refusedCopies || {})) {
                 if (!byTeamLog || copy.is_deleted) continue;
                 if (isLostCopy(copy)) lostRefused.set(id, copy);
             }
-            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];
+            const sealable = [...activeObjects, ...lostRefused.values()];
             for (const syncObj of sealable) {
                 const sealedWith = encryptedPayloadDekId(syncObj);
                 const lostCopy = isLostCopy(syncObj);
                 if (!['node', 'entry'].includes(syncObj.object_type) ||
                         (sealedWith === oldDekId ? notToSeal.has(syncObj.id) : !lostCopy)) continue;
+                // R13 int9-fix review 1 (B1, B2): the server's copy of one
+                // taken here can be a copy the pull refused and kept apart
+                // (web-p7; an own lost copy is that copy, sealed itself).
+                // Sealed again on the copy taken, the batch built on a version
+                // the server no longer holds: 'Atomic batch conflict' on every
+                // try, a reload too, and the member was never removed. It is
+                // never sealed on that stale base:
+                // - B1: the refused copy is sealed with another key of this
+                //   folder (its key object names the folder: a lost re-key's
+                //   the log does not know, or an older one): a member's write
+                //   there (Bob's v3 under K2). It is left alone, as before
+                //   web-p7: sealing the copy taken over it would lose that
+                //   write. So is a copy refused for another reason than the
+                //   log (nothing is built on it), or one with no version left.
+                // - B2: any other copy the log refused (a forged move into
+                //   another tree, under its key): the copy taken is written
+                //   back one version above it, on its base, under the new key,
+                //   as restoreRefusedFoldersAbove and the desktop do. The
+                //   refused copy gives its version and hash only (the base
+                //   the server checks), never a key, a tree or a plaintext.
+                let base = syncObj;
+                const apart = state.refusedCopies?.[syncObj.id];  // an own lost copy: itself
+                if (apart && (Number(apart.copy.version) !== Number(syncObj.version) ||
+                        apart.copy.payload_hash !== syncObj.payload_hash)) {
+                    const heldWith = encryptedPayloadDekId(apart.copy);
+                    const folderKey = heldWith !== oldDekId && state.syncObjects[heldWith]?.object_type === 'dek' &&
+                        state.syncObjects[heldWith].parent_ref === folder;
+                    if (!apart.byTeamLog || folderKey) continue;
+                    base = apart.copy;
+                }
                 const oldPayload = base64ToBytes(syncObj.payload);
-                const version = syncObj.version + 1;
+                const version = base === syncObj ? syncObj.version + 1 : Math.max(Number(base.version),
+                    Number(syncObj.version), ...(state.outboxSent?.[syncObj.id] || []).map(([v]) => Number(v))) + 1;
+                if (!Number.isSafeInteger(version) || version > WEB_MAX_OBJECT_VERSION) continue;
                 let newPayload;
                 if (syncObj.object_type === 'node') {
                     const plaintext = decryptEnvelope(
@@ -4910,8 +4943,8 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                     parent_ref: syncObj.parent_ref,
                     version,
                     write_policy: syncObj.write_policy,
-                    base_version: syncObj.version,
-                    base_payload_hash: syncObj.payload_hash,
+                    base_version: Number(base.version),
+                    base_payload_hash: base.payload_hash,
                 }, newPayload));
             }
 
