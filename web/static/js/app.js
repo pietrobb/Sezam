@@ -4851,12 +4851,29 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                 version: 1,
             }, archivedOldDek));
 
-            for (const syncObj of activeObjects) {
-                // The authority check holds such a copy back for its key the
-                // log does not know; never one below a folder it holds back.
+            // The authority check holds such a copy back for its key the
+            // log does not know; never one below a folder it holds back.
+            const isLostCopy = syncObj => {
                 const sealedWith = encryptedPayloadDekId(syncObj);
                 const lostCopy = lostSuccessors.has(sealedWith) && syncObj.signer === state.userId &&
                     !notToSeal.has(syncObj.parent_ref);
+                return lostCopy;
+            };
+            // R13 int9-fix: web-p7 keeps the copy the log held back apart
+            // (state.refusedCopies; state.syncObjects keeps the copy taken
+            // before, or none, as for a new tab), so the re-key never saw it
+            // and the server's copy stayed on the lost key for good (Bob read
+            // nothing). An own lost copy the log refused is the server's copy
+            // sealed again here, in place of any copy taken of it.
+            const lostRefused = new Map();
+            for (const [id, { copy, byTeamLog }] of Object.entries(state.refusedCopies || {})) {
+                if (!byTeamLog || copy.is_deleted) continue;
+                if (isLostCopy(copy)) lostRefused.set(id, copy);
+            }
+            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];
+            for (const syncObj of sealable) {
+                const sealedWith = encryptedPayloadDekId(syncObj);
+                const lostCopy = isLostCopy(syncObj);
                 if (!['node', 'entry'].includes(syncObj.object_type) ||
                         (sealedWith === oldDekId ? notToSeal.has(syncObj.id) : !lostCopy)) continue;
                 const oldPayload = base64ToBytes(syncObj.payload);

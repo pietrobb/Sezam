@@ -2499,6 +2499,43 @@ Ostáva:
   (šifrovanie re-key ide cez `EntryMeta`/`EntryData`, ako pred 800ec86) a
   DW7-DW9 opäť zabije; správanie d15-tl sa nemení.
 
+### Integrácia int9 (int9-fix: d15-sa a web-p7 spolu)
+
+- **Nález**: na 6c7ecad padol
+  `tests/test_r13_d15_sa_web_lost_rekey.py::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed`
+  (položka na serveri ostala zapečatená stratenou K2, nie novou K3); na
+  pre-webp7 prechádza. Bisect: prvý zlý commit je de1d9f1 (web-p7). Oba
+  balíky prešli samostatne.
+- **Príčina**: d15-sa (recenzia 5 B2) zapečatí v re-key stránky
+  (`buildWebRekeyBatch`) znova aj kópie, ktoré tento účet zapečatil vlastným
+  strateným nástupcom starého kľúča (K2, záznamy zobral server so stratou
+  logu). Hľadal ich v `state.syncObjects`. web-p7 také kópie (log K2 nepozná,
+  `by_team_log`) drží oddelene v `state.refusedCopies` a v
+  `state.syncObjects` ostáva kópia prevzatá predtým, alebo žiadna (nová
+  karta). Re-key tak stratenú kópiu nevidel:
+  - nová karta: položka ostala na K2 navždy, Bob (čitateľ) ju na desktope
+    ani na telefóne (aj po plnom resyncu) nečítal (x1);
+  - karta otvorená od pred strateným odobratím (prevzala položku pod K1):
+    zapečatila znova prevzatú kópiu na jej verzii, server dávku odmietol
+    („Atomic batch conflict“) pri každom pokuse; stránka Carol odobrať
+    nevedela a Carol držala K1, kým stratený re-key nevrátil desktop účtu.
+- **Oprava** (`web/static/js/app.js`, `buildWebRekeyBatch`): vlastná stratená
+  kópia, ktorú odmietol log (`byTeamLog`, nie náhrobok, tá istá podmienka
+  `lostCopy` ako d15-sa: kľúč je dokázaný nástupca, podpis tohto účtu, nie
+  pod priečinkom zadržaným kontrolou autority), je kópia servera a zapečatí
+  sa znova namiesto prevzatej kópie. Žiadna iná odmietnutá kópia (člena, pod
+  zadržaným priečinkom, náhrobok, odmietnutá z iného dôvodu než logom,
+  vlastná pod starým kľúčom) prevzatú kópiu nenahradí, takže pravidlo
+  web-p7 (odmietnutá kópia neriadi kľúč, strom ani podpis) platí ďalej.
+- Desktop a telefón: rovnaký scenár (opätovné odobratie z desktopu po
+  vrátení kratšej kópie logu, s vrátením strateného re-key aj bez neho)
+  skončí dobre: položka pod aktuálnym kľúčom, Bob číta, Carol nič aktuálne
+  nedrží. Telefón členov neodoberá; ako čitateľ (Bob) po oprave položku
+  vidí (pull, plný resync), pred ňou ju pri novej karte stratil.
+- Testy: `tests/test_r13_int9_web_lost_rekey_refused_apart.py` (pravidlo
+  po jednotkách; stará karta a telefón čitateľa na skutočnom serveri).
+  Mutanty IH1-IH5.
+
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 
 Telefón skladal kľúče pri každom načítaní len zo zrkadla (`vault_objects`:

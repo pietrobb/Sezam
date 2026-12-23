@@ -128,6 +128,8 @@ DESK_RESYNC_UNPUSHED = "tests/test_r13_desktop_resync_unpushed_below_refused.py"
 DESK_FOLLOWS = "tests/test_r13_desktop_drop_follows_base.py"
 # web-p7 review 9 B1, B2, N2: guards of the drop no test pinned (AM1, AM7, AM10).
 DESK_GUARDS9 = "tests/test_r13_desktop_drop_guards_review9.py"
+# R13 int9-fix: d15-sa's lost re-key's copies with web-p7's refused copies kept apart.
+INT9 = "tests/test_r13_int9_web_lost_rekey_refused_apart.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -5268,6 +5270,46 @@ MUTANTS = (
         "            \"Sezam). 'sezam sync --full-resync' saves your changes to a file and keeps the copies held.\"\n",
         ("tests/test_r18_pending_states_name_real_commands.py::test_every_command_a_message_names_exists",),
         "web-p7 revision 9: the drop's refusal for an older Sezam's queue names 'sezam sync', a command the CLI does not have",
+    ),
+    # R13 int9-fix: d15-sa's re-key of a lost re-key's copies meets web-p7's
+    # refused copies kept apart (the page's buildWebRekeyBatch).
+    Mutant(
+        "IH1", "revert", "web/static/js/app.js",
+        "            const sealable = [...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()];\n",
+        "            const sealable = activeObjects;\n",
+        ("tests/test_r13_d15_sa_web_lost_rekey.py::test_a_new_tab_revoking_again_keeps_what_the_lost_re_key_sealed",
+         f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
+         f"{INT9}::test_a_tab_that_took_the_copy_before_revokes_again_and_seals_the_servers_copy"),
+        "x1 (int9-fix): the re-key reads only the copies the page took; the lost re-key's copy the log refused stays on its key for good (Bob reads nothing), and a tab that took the old copy cannot revoke ('Atomic batch conflict')",
+    ),
+    Mutant(
+        "IH2", "open", "web/static/js/app.js",
+        "                if (!byTeamLog || copy.is_deleted) continue;\n",
+        "                if (copy.is_deleted) continue;\n",
+        (f"{INT9}::test_no_other_refused_copy_takes_the_place_of_the_copy_taken",),
+        "int9-fix: a copy refused for another reason than the team log is signed again as the server's copy",
+    ),
+    Mutant(
+        "IH3", "open", "web/static/js/app.js",
+        "                if (!byTeamLog || copy.is_deleted) continue;\n",
+        "                if (!byTeamLog) continue;\n",
+        (f"{INT9}::test_no_other_refused_copy_takes_the_place_of_the_copy_taken",),
+        "x1 (int9-fix): a refused tombstone of an own lost copy is sealed again live: a deleted item comes back",
+    ),
+    Mutant(
+        "IH4", "open", "web/static/js/app.js",
+        "                if (isLostCopy(copy)) lostRefused.set(id, copy);\n",
+        "                lostRefused.set(id, copy);\n",
+        (f"{INT9}::test_no_other_refused_copy_takes_the_place_of_the_copy_taken",),
+        "security (int9-fix): any copy the log refused replaces the copy taken: an own copy under the old key below a folder held back is signed again there, the copy taken is not",
+    ),
+    Mutant(
+        "IH5", "revert", "web/static/js/app.js",
+        "[...activeObjects.filter(obj => !lostRefused.has(obj.id)), ...lostRefused.values()]",
+        "[...activeObjects, ...lostRefused.values()]",
+        (f"{INT9}::test_an_own_lost_copy_kept_apart_is_sealed_again_in_place_of_the_copy_taken",
+         f"{INT9}::test_a_tab_that_took_the_copy_before_revokes_again_and_seals_the_servers_copy"),
+        "int9-fix: the copy taken under the old key is sealed again too, on its own version: the server refuses the batch and the page cannot revoke",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
