@@ -28,19 +28,30 @@ DS52 and review 9's AM6).
 N2 of review 9 (AM10): the put-back's filter asks verified_copy too, so a
 change an older Sezam queued (no copy held) with an open conflict goes back
 to the shadow; with copy_of it showed her unsent edit with nothing queued.
+
+N1 of review 9 (triage by D4, not a fix): the full resync below a forged
+folder drops the admin's Sub and x from Alice's desktop and later pulls take
+the forged move (R6Q, next version). The way back that makes it non-blocking
+is pinned here: once the server stops lying (its forgeries stay stored),
+'sezam restore' of the copy the resync saved brings Sub back in Fin and x
+readable, and Alice ends synced, as the admin's device is, with no help.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from sezam.vault import queued_base
+from sezam.vault.crud import Vault
+from sezam.vault.snapshots import discard_staged, install_staged, stage_file
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_desktop_drop_follows_base import ALICES, _admin_repairs, _drop, _ends_on_the_honest_copy
 from tests.test_r13_desktop_member_drops_refused_change import _forge_all
 from tests.test_r13_phone_keep_below_refused_review3 import _alice_folder
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
-from tests.test_r13_web_refused_copies_apart import _team
+from tests.test_r13_web_refused_copies_apart import _forge_move, _team
 from tests.test_rekey_rebase_review8 import _server_entry_dek, _server_object
 
 assert PASSWORD
@@ -155,3 +166,48 @@ def test_an_older_sezams_queue_with_an_open_conflict_drops_to_the_shadow(server,
     _drop(desk, tmp_path, x2, "resync")
     _ends_on_the_honest_copy(desk, db, t, url, s2, x2, lambda t: t["ops"], () if only_s2 else ("admin-v2",))
     assert alice.db.fetchone("SELECT version FROM entries WHERE id = ?", (x2,))[0] == honest
+
+
+@pytest.mark.parametrize("only_sub", [True, False], ids=["only_sub", "x_forged"])
+def test_after_a_full_resync_below_a_forged_folder_the_saved_copy_brings_sub_and_x_back(
+        server, tmp_path, only_sub):  # noqa: F811
+    """Review 9 N1, the way back (D4 rule 3): the P7 team, the admin's Sub
+    and x in Fin; Carol and the server forge Sub into Ops (and x under Ops's
+    key). Alice runs a full resync. The server then stops lying, its
+    forgeries stay stored. 'sezam restore' of the file the resync saved
+    (as the CLI stages and installs it): Sub in Fin, x 'v1' read, nothing
+    queued, no conflict, clean syncs; later pulls do not take the forged
+    move, Bob reads nothing."""
+    url, db = server
+    t = _team(url, tmp_path)
+    alice = t["alice"]
+    desk = _client(alice, url)
+    desk.pull()
+    _forge_move(db, t, only_sub=only_sub)
+    desk.pull()
+    saved = Path(desk.full_resync(confirmed=True)["saved_to"])
+    assert saved.is_file()
+    for _ in range(2):
+        desk.push()
+        desk.pull()
+    vault_dir = alice.db.path.parent
+    alice.lock()
+    staging = stage_file(vault_dir, saved, "the copy the full resync saved")
+    try:
+        install_staged(vault_dir, staging)
+    finally:
+        discard_staged(staging)
+    alice = Vault(vault_dir)
+    alice.unlock(PASSWORD)
+    desk = _client(alice, url)
+    for _ in range(4):
+        refused = [c for c in desk.push()["conflicts"] if c.get("error") != "admin only"]
+        assert refused == [], refused
+        desk.pull()
+        assert desk.get_pull_conflicts() == []
+        assert not alice.db.fetchall("SELECT object_id FROM outbox WHERE kind = 'write'")
+        assert alice.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (t["sub"],))[0] == t["fin"]
+        assert [f["value"] for f in alice.read_entry(t["x"])["fields"]] == ["v1"]
+    assert _server_object(db, t["sub"])["parent_ref"] == t["ops"]  # the forgery stays stored
+    assert _server_object(db, t["sub"])["signature_user_id"] == t["carol_id"]
+    assert _reads(t["bob"], url, t["x"]) != "v1"

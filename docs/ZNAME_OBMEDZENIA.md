@@ -2328,12 +2328,19 @@ Ostáva:
     položke kópiu Carol, ktorú Alice neotvorí (TeamKeyRefused); zariadenie
     je tak v stave člena, ktorý prvý raz synchronizuje po podvrhu. Vedie sem
     aj správa `drop_change` pre zmenu zaradenú starším Sezamom (`sezam sync
-    --full-resync`). Sama to Alice nevráti (ďalší resync, pull, Keep ani
-    Use server: nič sa nevypíše), no nič sa nestratí natrvalo: resync
-    najprv uloží trezor do súboru, a keď admin (píše v oboch stromoch)
-    upraví svoju položku a ponechá svoju kópiu, obyčajné pully vrátia Alice
-    priečinok aj položku vo Fin (sonda revízie 9 balíka, `test_n1[repair]`).
-    Uzavrie to až podpísaná história, ako R6Q.
+    --full-resync`). Ďalší resync, pull, Keep ani Use server to nevrátia
+    (nič sa nevypíše), no Alice má cestu späť sama, preto podľa D4
+    neblokuje: resync najprv uloží trezor do súboru (cestu vypíše), a keď
+    server prestane klamať (jeho podvrhy ostanú uložené), `sezam restore`
+    toho súboru vráti Sub vo Fin aj čitateľný x; Alice skončí
+    synchronizovaná ako zariadenie admina a ďalšie pully podvrhnutý presun
+    nevezmú (`test_after_a_full_resync_below_a_forged_folder_the_saved_copy_brings_sub_and_x_back`
+    v `tests/test_r13_desktop_drop_guards_review9.py`). Aj keď admin (píše
+    v oboch stromoch) upraví svoju položku a ponechá svoju kópiu, obyčajné
+    pully jej vrátia priečinok aj položku vo Fin (sonda revízie 9 balíka,
+    `test_n1[repair]`). Ďalšia verzia: plný resync nemá zahodiť overenú
+    kópiu priečinka spred podvrhu (dnes treba `sezam restore`); uzavrie to
+    podpísaná história, ako R6Q.
   - Zmena zaradená starším Sezamom nemá odloženú kópiu. Telefón ju cez
     „Use the server's version“ nezahodí (zahodená tak, ako je, by zmenila
     stav, ktorý checkpoint na tej istej sekvencii počíta: STATE MISMATCH) a
