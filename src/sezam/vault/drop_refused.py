@@ -49,7 +49,7 @@ def drop_change(client, object_id: str, noted: dict, base) -> str:
     if missing:
         raise RuntimeError(
             f"The copy {', '.join(missing)} was made on is not held on this device (queued by an older "
-            "Sezam). 'sezam sync --full-resync' saves your changes to a file and keeps the copies held."
+            "Sezam). 'sezam pull --full-resync' saves your changes to a file and keeps the copies held."
         )
     saved = unsent_copy_path(db)
     db.backup(saved)

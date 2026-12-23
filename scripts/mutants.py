@@ -5261,6 +5261,13 @@ MUTANTS = (
         '                and queued_base.copy_of(db, row["object_id"]) is not None\n',
         (f"{DESK_GUARDS9}::test_an_older_sezams_queue_with_an_open_conflict_drops_to_the_shadow",),
         "web-p7 review 9 N2 (AM10): an older Sezam's queued change with an open conflict is left to the resync: x2 shows the unsent edit, nothing queued",
+    ),
+    Mutant(
+        "DS63", "revert", "src/sezam/vault/drop_refused.py",
+        "            \"Sezam). 'sezam pull --full-resync' saves your changes to a file and keeps the copies held.\"\n",
+        "            \"Sezam). 'sezam sync --full-resync' saves your changes to a file and keeps the copies held.\"\n",
+        ("tests/test_r18_pending_states_name_real_commands.py::test_every_command_a_message_names_exists",),
+        "web-p7 revision 9: the drop's refusal for an older Sezam's queue names 'sezam sync', a command the CLI does not have",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the

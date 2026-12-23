@@ -2327,7 +2327,7 @@ Ostáva:
     Ďalšie pully potom vezmú podvrhnutý presun (R6Q), pri podvrhnutej
     položke kópiu Carol, ktorú Alice neotvorí (TeamKeyRefused); zariadenie
     je tak v stave člena, ktorý prvý raz synchronizuje po podvrhu. Vedie sem
-    aj správa `drop_change` pre zmenu zaradenú starším Sezamom (`sezam sync
+    aj správa `drop_change` pre zmenu zaradenú starším Sezamom (`sezam pull
     --full-resync`). Ďalší resync, pull, Keep ani Use server to nevrátia
     (nič sa nevypíše), no Alice má cestu späť sama, preto podľa D4
     neblokuje: resync najprv uloží trezor do súboru (cestu vypíše), a keď
