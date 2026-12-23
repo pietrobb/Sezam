@@ -132,6 +132,8 @@ DESK_GUARDS9 = "tests/test_r13_desktop_drop_guards_review9.py"
 INT9 = "tests/test_r13_int9_web_lost_rekey_refused_apart.py"
 # R13 int9-fix review 1 B1, B2: the re-key over a copy the pull refused and kept apart.
 INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
+# R13 int9-fix review 2 B1: the re-key leaves a member's real move a lost log refuses.
+INT9RM = "tests/test_r13_int9_rekey_leaves_a_real_move.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -5311,46 +5313,56 @@ MUTANTS = (
         '                const apart = null;\n',
         (f"{INT9R}::test_an_old_tab_revokes_again_over_a_members_write_under_the_lost_key",
          f"{INT9R}::test_an_old_tab_revokes_the_forger_and_writes_the_forged_move_back",
-         f"{INT9R}::test_a_refused_copy_under_another_key_of_the_folder_is_left_alone",
+         f"{INT9R}::test_a_members_or_own_copy_under_the_lost_key_is_left_alone",
          f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base"),
         "lockout (int9-fix review 1 B1, B2): the copy taken is sealed again on its own version while the server holds the refused copy above it: 'Atomic batch conflict' on every try and after a reload; the member is never removed",
     ),
     Mutant(
         "IH7", "open", "web/static/js/app.js",
-        '                    if (!apart.byTeamLog || folderKey) continue;\n',
-        '                    if (folderKey) continue;\n',
+        '                    if (!apart.byTeamLog) continue;\n',
+        '',
         (f"{INT9R}::test_a_copy_refused_for_another_reason_than_the_log_is_left_alone",),
         'int9-fix review 1: a copy refused for another reason than the log is written over',
     ),
+    # R13 int9-fix review 2 (B1): written back only when refused for good.
     Mutant(
-        "IH8", "open", "web/static/js/app.js",
-        '                    if (!apart.byTeamLog || folderKey) continue;\n',
-        '                    if (!apart.byTeamLog) continue;\n',
-        (f"{INT9R}::test_a_refused_copy_under_another_key_of_the_folder_is_left_alone",
+        "IH17", "open", "web/static/js/app.js",
+        '                    if (!refusedForGood) continue;\n',
+        '',
+        (f"{INT9R}::test_a_copy_refused_not_for_good_is_left_alone",
+         f"{INT9R}::test_a_members_or_own_copy_under_the_lost_key_is_left_alone",
+         f"{INT9RM}::test_an_old_tab_revoking_leaves_a_members_real_move_the_lost_log_refuses",
          f"{INT9R}::test_an_old_tab_revokes_again_over_a_members_write_under_the_lost_key"),
-        "x1 (int9-fix review 1 B1): the re-key seals the admin's older copy over Bob's write under the lost key K2: his edit is lost",
+        "x1 (int9-fix review 2 B1): Dave's real move and edit, refused only by the log the server lost, are written over by the admin's older copy: his edit is lost on every device",
     ),
     Mutant(
-        "IH9", "open", "web/static/js/app.js",
-        "                    const folderKey = heldWith !== oldDekId && state.syncObjects[heldWith]?.object_type === 'dek' &&\n",
-        "                    const folderKey = state.syncObjects[heldWith]?.object_type === 'dek' &&\n",
-        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
-        'int9-fix review 1 B2: a forged edit under the old key is left on the server under the key the removed member holds',
-    ),
-    Mutant(
-        "IH10", "open", "web/static/js/app.js",
-        '                        state.syncObjects[heldWith].parent_ref === folder;\n',
-        '                        true;\n',
+        "IH18", "open", "web/static/js/app.js",
+        '                    const refusedForGood = refusedSigner === revokedUserId ||\n',
+        '                    const refusedForGood =\n',
         (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",
          f"{INT9R}::test_an_old_tab_revokes_the_forger_and_writes_the_forged_move_back"),
-        "int9-fix review 1 B2: a forged move under another folder's key is left alone: Sub stays in Ops, re-signed by the forger",
+        "int9-fix review 2 B1: the forged move of the member being removed is left on the server: Sub stays in Ops, re-signed by the forger",
     ),
     Mutant(
-        "IH11", "open", "web/static/js/app.js",
-        "state.syncObjects[heldWith]?.object_type === 'dek' &&\n                        state.syncObjects[heldWith].parent_ref",
-        'state.syncObjects[heldWith] &&\n                        state.syncObjects[heldWith].parent_ref',
+        "IH19", "open", "web/static/js/app.js",
+        '                    const refusedForGood = refusedSigner === revokedUserId ||\n                        team?.members?.[refusedSigner]?.active === false;\n',
+        '                    const refusedForGood = refusedSigner === revokedUserId;\n',
         (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
-        'int9-fix review 1 B2: a forged copy naming a folder of this folder as its key is taken for a key of the folder and left alone',
+        "int9-fix review 2 B1: a forged move signed by a member the log holds as removed stays the server's copy",
+    ),
+    Mutant(
+        "IH20", "open", "web/static/js/app.js",
+        '                        team?.members?.[refusedSigner]?.active === false;\n',
+        '                        !team?.members?.[refusedSigner]?.active;\n',
+        (f"{INT9R}::test_a_copy_refused_not_for_good_is_left_alone",),
+        "x1 (int9-fix review 2 B1): a real move signed by a member the log the server held back does not hold yet is written over",
+    ),
+    Mutant(
+        "IH21", "open", "web/static/js/app.js",
+        '                    const refusedSigner = apart.copy.signer;  // verified at the pull\n',
+        '                    const refusedSigner = syncObj.signer;\n',
+        (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",),
+        "int9-fix review 2 B1: the signer of the copy taken, not of the refused copy, decides: the removed member's forged copy over the admin's copy stays the server's copy",
     ),
     Mutant(
         "IH12", "open", "web/static/js/app.js",

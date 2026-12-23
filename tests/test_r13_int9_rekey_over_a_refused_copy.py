@@ -19,6 +19,11 @@ keeps IndexedDB, and the member was never removed from that browser.
   copy, on its base, under the new key (as restoreRefusedFoldersAbove and
   the desktop do): Sub is in Fin again, signed by the admin, and Carol is
   removed.
+- Review 2 B1: only a copy refused for good is written back: signed by the
+  member removed now or by one the log holds as removed (the desktop's
+  refused_for_good). A log the server lost refuses a member's real move too
+  (tests/test_r13_int9_rekey_leaves_a_real_move.py); any other refused copy
+  is left alone. The key the refused copy names chooses nothing (review 2 N1).
 """
 
 from __future__ import annotations
@@ -66,13 +71,21 @@ SCRIPT = """(async () => {
         { version: 2, payload_hash: 'h2' }), false);
     if (variant === 'a forged move') server(ids.OTHER, ids.C, ids.K8, 2);
     if (variant === 'a forged edit under the old key') server(ids.F1, ids.C, ids.K1, 2);
+    // Review 2 B1: refused for good only when signed by the member removed
+    // now (Carol, ids.C) or one the log holds as removed (Dan, in REMOVED).
+    if (variant === "a member's real move") server(ids.OTHER, ids.B, ids.K8, 2);
+    if (variant === 'an own move from another device') server(ids.OTHER, ids.A, ids.K8, 2);
+    if (variant === 'a move by a signer the log does not hold') server(ids.OTHER, 'NEWBIE', ids.K8, 2);
+    if (variant === 'a move by a member the log removed') server(ids.OTHER, ids.D, ids.K8, 2);
+    if (variant === "the removed member's write under the lost key") server(ids.F1, ids.C, K2, 3);
     if (variant === 'a key named by a folder') {
         state.syncObjects.NAMED = rec('NAMED', 'node', ids.F1, ids.A, ids.K1);
         server(ids.F1, ids.C, 'NAMED', 2);
     }
     if (variant === 'replaced by itself') apart({ ...taken });
-    if (variant === 'the same version, another hash') apart({ ...taken, payload_hash: 'hX' });
-    if (variant === 'the same hash, another version') apart({ ...taken, version: 2 });
+    const byCarol = { signer: ids.C, owner_id: ids.C };
+    if (variant === 'the same version, another hash') apart({ ...taken, ...byCarol, payload_hash: 'hX' });
+    if (variant === 'the same hash, another version') apart({ ...taken, ...byCarol, version: 2 });
     if (variant === 'sent above it') {
         server(ids.OTHER, ids.C, ids.K8, 2);
         state.outboxSent = { TAKEN: [[5, 'h5']] };
@@ -85,22 +98,39 @@ SCRIPT = """(async () => {
 })()"""
 
 
+# Review 2 B1: the variants whose refused copy is signed by Dan, whom the log
+# holds as removed.
+REMOVED = ("a move by a member the log removed",)
+
+
 def _sealed(variant: str):
-    from tests.team_log_vectors import K
+    from tests.team_log_vectors import D, K
     from tests.test_team_log_web_rekey import _run as _run_rekey, _team as _rekey_team
 
     script = SCRIPT.replace("VARIANT", json.dumps(variant)).replace(
         "(async () => {", "(async () => {\n    const K2 = " + json.dumps(K[2]) + ";", 1)
-    return _run_rekey(script, _rekey_team())
+    log = _rekey_team()
+    return _run_rekey(script, log.remove(D) if variant in REMOVED else log)
 
 
-def test_a_refused_copy_under_another_key_of_the_folder_is_left_alone():
+def test_a_members_or_own_copy_under_the_lost_key_is_left_alone():
     """B1: Bob's write under the lost key K2 (and his delete there) is not
     overwritten with the copy taken, nor is the copy taken sealed on its
     stale version (the server refused the batch). N1: nor an own copy under
-    K2 below a folder held back (not this account's lost copy to seal)."""
+    K2 below a folder held back (not this account's lost copy to seal).
+    Review 2: neither is refused for good (Bob stays, the other is own)."""
     for variant in ("a member's write under the lost key", "a member's tombstone under the lost key",
                     "own copy under the lost key below a folder held back"):
+        assert _sealed(variant) == [], variant
+
+
+def test_a_copy_refused_not_for_good_is_left_alone():
+    """Review 2 B1: a log the server lost or held back refuses a member's
+    real move too. Only a copy signed by the member removed now or by one the
+    log holds as removed is written back; any other is left alone (nothing is
+    built on its stale base), as before web-p7 and as a new tab does."""
+    for variant in ("a member's real move", "an own move from another device",
+                    "a move by a signer the log does not hold"):
         assert _sealed(variant) == [], variant
 
 
@@ -113,8 +143,12 @@ def test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base():
     the folder taken (F1); never on the version taken (1)."""
     from tests.team_log_vectors import F1
 
-    for variant in ("a forged move", "a forged edit under the old key", "a key named by a folder"):
+    for variant in ("a forged move", "a forged edit under the old key", "a key named by a folder",
+                    "a move by a member the log removed"):
         assert _sealed(variant) == [[2, "h2", 3, F1]], variant
+    # Review 2 (N1): the key a copy signed by the member removed names
+    # chooses nothing; under the lost key too it is written back.
+    assert _sealed("the removed member's write under the lost key") == [[3, "h3", 4, F1]]
     assert _sealed("the same version, another hash") == [[1, "hX", 2, F1]]
     assert _sealed("the same hash, another version") == [[2, "h1", 3, F1]]
     # Above every version this browser sent of it too.

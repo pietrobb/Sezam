@@ -2561,6 +2561,30 @@ Ostáva:
     pre B1 aj B2). Mutanty IH6-IH16. Filter, ktorý vynechal prevzatú kópiu
     vlastnej stratenej kópie, je preč (pravidlo B1 ju nechá tak), s ním
     mutant IH5.
+- **Revízia 2** (recenzia 2 B1, N1, N2): späť sa zapíše len kópia
+  odmietnutá natrvalo, teda podpísaná členom, ktorého stránka práve odoberá,
+  alebo členom, ktorého log drží ako odobratého (ako desktopový
+  `refused_for_good`). Log, ktorý poctivý server stratil (alebo zadržal jeho
+  koniec), odmietne aj skutočný zápis člena: Dave (zápis vo F, v strateném
+  logu aj zápis v Ops) presunul Sub do Ops a upravil x; telefón vrátil
+  kratšiu kópiu logu. Revízia 1 v starej karte (aj po načítaní) zapísala Sub
+  a x späť do F s obsahom „v1“, podpísané adminom, a Daveova úprava sa
+  stratila na každom zariadení (x1). Každá iná odmietnutá kópia sa nechá
+  tak, ako pred web-p7 a v novej karte; nič sa na jej starej báze nestavia,
+  takže dávka prejde (žiadne zablokovanie). Výnimka „pod iným kľúčom toho
+  istého priečinka“ je preč: Bobov zápis pod K2 chráni podpis (Bob ostáva),
+  a falšovateľ si už kľúčom v hlavičke nevyberie vetvu (N1). S ňou sú preč
+  mutanty IH8-IH11 (IH9 aj s nepresným popisom, N2).
+  - Testy: `tests/test_r13_int9_rekey_leaves_a_real_move.py` (stará karta a
+    stará karta po načítaní na skutočnom serveri), nové jednotkové varianty
+    v `tests/test_r13_int9_rekey_over_a_refused_copy.py`. Mutanty IH17-IH21.
+  - Ostáva otvorené (pred touto opravou, na smerovanie s R1): R3, desktop,
+    ktorý log stratil alebo ho drží celý, zapečatí svoju kópiu nad
+    odmietnutou kópiou bez kontroly `refused_for_good`
+    (`sync_rekey.onto_refused_copy` pri odobratí z desktopu, rovnako na
+    da5fa61, 6c7ecad aj bfc33ec; laptop pri ďalšom sync po odobratí zo
+    stránky zapíše prevzatý Sub späť do F, rovnako na da5fa61 a v novej
+    karte).
 
 ## Opravené: telefón nestratí kľúč pri plnom resyncu (R1 na telefóne, plán 3.7/WP10, review C11)
 

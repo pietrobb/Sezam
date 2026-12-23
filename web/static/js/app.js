@@ -4865,7 +4865,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
             // and the server's copy stayed on the lost key for good (Bob read
             // nothing). An own lost copy the log refused is the server's copy
             // sealed again here; a copy taken of it is left alone below
-            // (review 1 B1: its server copy is under another key of the folder).
+            // (its server copy is this account's own: not refused for good).
             const lostRefused = new Map();
             for (const [id, { copy, byTeamLog }] of Object.entries(state.refusedCopies || {})) {
                 if (!byTeamLog || copy.is_deleted) continue;
@@ -4884,27 +4884,33 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                 // the server no longer holds: 'Atomic batch conflict' on every
                 // try, a reload too, and the member was never removed. It is
                 // never sealed on that stale base:
-                // - B1: the refused copy is sealed with another key of this
-                //   folder (its key object names the folder: a lost re-key's
-                //   the log does not know, or an older one): a member's write
-                //   there (Bob's v3 under K2). It is left alone, as before
-                //   web-p7: sealing the copy taken over it would lose that
-                //   write. So is a copy refused for another reason than the
-                //   log (nothing is built on it), or one with no version left.
-                // - B2: any other copy the log refused (a forged move into
-                //   another tree, under its key): the copy taken is written
-                //   back one version above it, on its base, under the new key,
-                //   as restoreRefusedFoldersAbove and the desktop do. The
-                //   refused copy gives its version and hash only (the base
-                //   the server checks), never a key, a tree or a plaintext.
+                // - refused for good (review 2 B1: signed by the member
+                //   removed now, or by one the log holds as removed, as the
+                //   desktop's refused_for_good; review 1 B2's forged move into
+                //   another tree): the copy taken is written back one version
+                //   above it, on its base, under the new key, as
+                //   restoreRefusedFoldersAbove does. The refused copy gives
+                //   its version and hash only (the base the server checks),
+                //   never a key, a tree or a plaintext.
+                // - any other refused copy is left alone, as before web-p7 and
+                //   as a new tab does: a log the server lost or held back
+                //   refuses a member's real write too (review 1 B1: Bob's v3
+                //   under the lost key K2; review 2 B1: Dave's move of Sub into
+                //   Ops, where the lost log made him a writer). Written back,
+                //   it was lost on every device. So is a copy refused for
+                //   another reason than the log, or one with no version left.
+                //   Nothing is built on its stale base, so the batch goes
+                //   through. (Who signed it is the only test: its envelope's
+                //   key, which the signer names, steers nothing; review 2 N1.)
                 let base = syncObj;
                 const apart = state.refusedCopies?.[syncObj.id];  // an own lost copy: itself
                 if (apart && (Number(apart.copy.version) !== Number(syncObj.version) ||
                         apart.copy.payload_hash !== syncObj.payload_hash)) {
-                    const heldWith = encryptedPayloadDekId(apart.copy);
-                    const folderKey = heldWith !== oldDekId && state.syncObjects[heldWith]?.object_type === 'dek' &&
-                        state.syncObjects[heldWith].parent_ref === folder;
-                    if (!apart.byTeamLog || folderKey) continue;
+                    if (!apart.byTeamLog) continue;
+                    const refusedSigner = apart.copy.signer;  // verified at the pull
+                    const refusedForGood = refusedSigner === revokedUserId ||
+                        team?.members?.[refusedSigner]?.active === false;
+                    if (!refusedForGood) continue;
                     base = apart.copy;
                 }
                 const oldPayload = base64ToBytes(syncObj.payload);
