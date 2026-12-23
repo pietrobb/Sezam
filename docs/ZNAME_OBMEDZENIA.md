@@ -2380,8 +2380,13 @@ Ostáva:
     položky, ktorá patrí do jej stromu). Admin nevidí nič na vyriešenie
     (žiadny konflikt), takže ani Keep, na ktorý čaká Alice (nižšie), nemusí
     prísť. Bez podpísanej histórie (poslednej poctivej kópie, ktorú server
-    nevie zatajiť) to klient uzavrieť nevie: otvorené x1 (únik aj
-    vymknutie), potrebuje vlastnú úlohu a vlastníka. Audit desktopu ho už
+    nevie zatajiť) to klient uzavrieť nevie. Podľa D4 (časť „Triedenie
+    nálezov pre vydanie“ na konci) to vydanie neblokuje: treba klamúci
+    server spolu so zlomyseľným členom, ktorý v cieľovom strome píše;
+    neunikne nič, čo už bolo zapísané (x2 ostane pod kľúčom Fin a poctivé
+    zariadenia presun odmietnu), pod kľúčom Ops ide len to, čo používateľ
+    zapíše do priečinka, ktorý mu aplikácia ukazuje v Ops. Ďalšia verzia:
+    podpísaná história objektov v jadre a na serveri. Audit desktopu ho už
     nevynúti (recenzia 5: audit nezmaže riadok kvôli kópii, ktorú pull
     odmietol, ani kvôli kópii, ktorú zariadenie nedrží).
   - Databáza, ktorú synchronizoval starší klient (pred kontrolou H4) a
@@ -2400,14 +2405,13 @@ Ostáva:
     synchronizovaná (zmena v súbore, S2 vo Fin, x2 kópia, ktorú držala). Jej
     úprava sa dostane na server až po Keep admina, ktorý ani nemusí prísť
     (sonda R6Q, prvá položka); to je obmedzenie R6Q, nie čakanie bez cesty
-    von. Rovnako člen, ktorému admin vzal zápis, kým mal zmenu vo fronte.
+    von. Rovnako člen, ktorému admin vzal zápis, kým mal zmenu vo fronte
+    (telefón: plný resync teraz skončí synchronizovaný, S2 ostane vo Fin a
+    x2 je kópia servera; R13 phone-demote).
   - Telefón po odobratí zápisu, bez akéhokoľvek podvrhu (recenzia 6, N2;
-    existovalo už na f9e3773, x1, mimo tohto balíka): keď admin urobí Alice
-    vo Fin len čitateľkou, jej telefón prestane ukazovať jej vlastný S2 aj
-    x2 (sonda `test_r6p_demotion_view`: z 5 uzlov a 2 položiek ostanú 4 a
-    1); desktop Alice x2 číta ďalej a plný resync ich nevráti. Zdá sa, že
-    telefón súdi každú držanú kópiu podľa súčasného denníka, takže zápis
-    spred odobratia práva odmietne. Vlastná úloha, potrebuje vlastníka.
+    existovalo už na f9e3773): opravené v jadre pre všetkých klientov,
+    pozri „Opravené: člen znížený na čitateľa nestratí, čo zapísal“
+    (R13 phone-demote).
   - Desktop člena (nájdené pri sonde B4 recenzie 3, nie je v tomto balíku):
     keď desktop Alice stiahne naraz Sub, ktorý Carol znova podpísala na
     mieste, a poctivú úpravu x od admina pod ním, ukáže x v1 (sonda; pull
@@ -2415,7 +2419,10 @@ Ostáva:
     `unauthorized_writes` s below_refused). Či ju neskorší pull vezme,
     sonda neoverila; po Keep admina (Sub vrátený) ju Alice prečíta. Web to
     rieši výmenou odmietnutej kópie za prijatú a novým posúdením, telefón
-    teraz tiež (B4); desktop potrebuje to isté (vlastná úloha).
+    teraz tiež (B4); desktop potrebuje to isté. Podľa D4 neblokuje: treba
+    klamúci server so zlomyseľným členom, nič sa nestratí ani neunikne
+    (úprava admina je na serveri a Alice ju prečíta po Keep admina), len
+    desktop Alice ukazuje staršiu kópiu, kým podvrh stojí. Ďalšia verzia.
 
 ### Integrácia int7 (int7-fix: čo recenzenti balíka nespustili)
 
@@ -2778,3 +2785,33 @@ prístup k Fin, otvoril na novom zariadení či stránke kľúč Fin obálkou na
 podpisovateľa sa berie len z vlastného kľúča účtu (bez rodiča): prípad v
 `core/tests/authority_write.rs` a `tests/test_r13_demoted_writer_held_signer.py`,
 mutant PD30. Kód sa nemení.
+
+## Triedenie nálezov pre vydanie (D4, R13)
+
+Prevádzkovateľ nechal rozhodnutie na nás; platí pre nálezy hĺbkových
+behov a recenzií pred vydaním.
+
+Blokuje vydanie:
+1. Poctivý server a akékoľvek zlyhanie (stratená odpoveď, pád, sieť,
+   iné poradie, server obnovený zo staršej zálohy): žiadne vymknutie,
+   žiadna strata dát, používateľ skončí synchronizovaný.
+2. Zlomyseľný server: neunikne kľúč ani obsah a klient neprijme
+   podvrhnutý zápis, pridelenie ani odobratie ako autorizované.
+3. Vymknutie zlomyseľným serverom, len ak je trvalé: keď server prestane
+   klamať (jeho uložené podvrhy môžu ostať), používateľ nemá cestu, ktorou
+   skončí synchronizovaný so všetkými autorizovanými dátami.
+
+Neblokuje (zoznam pre ďalšiu verziu): zaseknutie, ktoré trvá len kým
+server klame (to je odopretie služby, ktoré server vie vždy).
+
+Ďalšia verzia (podľa D4 neblokujú, opísané vyššie):
+- R6Q „od nuly“: zariadenie bez kópie spred podvrhnutého presunu ukáže
+  priečinok tam, kam ho podvrh dal (potrebuje podpísanú históriu objektov
+  v jadre a na serveri).
+- Plný resync pod podvrhnutým priečinkom zahodí overenú kópiu spred
+  podvrhu; cesta späť je `sezam restore` uloženého súboru.
+- Desktop člena pod priečinkom podpísaným znova na mieste ukazuje staršiu
+  kópiu položky, kým podvrh stojí.
+- Okno former_writers / former_admins do najbližšieho re-keyu: klamúci
+  server môže podať kópiu, ktorú člen podpíše po znížení tým istým kľúčom;
+  re-key v tom istom pushi ako zníženie by okno v bežnom prípade zavrel.
