@@ -2306,16 +2306,34 @@ Ostáva:
     podmienky x2 zo zariadenia zmizol. Teraz obe skončia s x2 „a1“,
     synchronizované; pri podpise na mieste ide jej vlastná potvrdená kópia
     „a1“ späť cez kópiu Carol (R16-N8), pri podvrhnutom S2 sa nepošle nič.
+  - B1 a B2 recenzie 9, dve ďalšie stráže zahodenia bez testu
+    (`tests/test_r13_desktop_drop_guards_review9.py`, mutanty DS60 a DS61,
+    reálny server, {len S2, S2 aj x2}): `--keep local` konfliktu, ktorý sa
+    po oprave admina vypíše raz, je bežný rebase, nie zahodenie (bez
+    `keep == "server"` sa úprava Alice ticho zahodila do súboru); plný
+    resync pri otvorenom poctivom konflikte a potom podvrhu vráti x2 na
+    tieň „admin-v2“ (bez `verified_copy` na v1 „a1“, falošne
+    synchronizovaná navždy), `--keep server` rovnako. Filter vrátenia pri
+    resyncu sa tiež pýta `verified_copy` (N2 recenzie 9, mutant DS62): zmena
+    zaradená starším Sezamom (bez odloženej kópie) s otvoreným konfliktom
+    sa vráti na tieň; s `copy_of` ukázala neodoslanú úpravu bez fronty.
 - **Ostáva:**
-  - Plný resync po podvrhnutom presune priečinka (nájdené pri recenzii 8,
-    rovnako na f9e3773, patrí k R6Q nižšie): položky v priečinku, ktorých
-    posledná kópia nie je vlastná kópia tohto zariadenia (x2 upravený
-    adminom, v2 „admin-v2“, Alice bez úpravy), resync zo zariadenia
-    zahodí: kópia servera je pod odmietnutým priečinkom a R16-N8 drží len
-    vlastné potvrdené kópie (sonda `test_resync_no_edit` recenzie 8 balíka:
-    „Entry not found“). Cez zahodenie zmeny to už nenastane (kópia vrátená pre zmenu
-    ostane), ale resync bez zmeny vo fronte áno. Otvorené x1, vlastník
-    rovnaký ako pri R6Q.
+  - Plný resync po podvrhnutom presune priečinka (recenzie 8 a 9, rovnako
+    na f9e3773, patrí k R6Q nižšie; podľa D4 neblokuje, ďalšia verzia):
+    resync zo zariadenia zahodí podvrhnutý priečinok a každú položku v ňom,
+    ktorej posledná kópia nie je vlastná kópia tohto zariadenia (R16-N8
+    drží len vlastné potvrdené kópie; sonda `test_resync_no_edit` recenzie
+    8, `test_rv9_resync_drops_admins_item` recenzie 9: „Entry not found“).
+    Ďalšie pully potom vezmú podvrhnutý presun (R6Q), pri podvrhnutej
+    položke kópiu Carol, ktorú Alice neotvorí (TeamKeyRefused); zariadenie
+    je tak v stave člena, ktorý prvý raz synchronizuje po podvrhu. Vedie sem
+    aj správa `drop_change` pre zmenu zaradenú starším Sezamom (`sezam sync
+    --full-resync`). Sama to Alice nevráti (ďalší resync, pull, Keep ani
+    Use server: nič sa nevypíše), no nič sa nestratí natrvalo: resync
+    najprv uloží trezor do súboru, a keď admin (píše v oboch stromoch)
+    upraví svoju položku a ponechá svoju kópiu, obyčajné pully vrátia Alice
+    priečinok aj položku vo Fin (sonda revízie 9 balíka, `test_n1[repair]`).
+    Uzavrie to až podpísaná história, ako R6Q.
   - Zmena zaradená starším Sezamom nemá odloženú kópiu. Telefón ju cez
     „Use the server's version“ nezahodí (zahodená tak, ako je, by zmenila
     stav, ktorý checkpoint na tej istej sekvencii počíta: STATE MISMATCH) a
@@ -2323,7 +2341,8 @@ Ostáva:
     (jej zmena je v súbore exportu), kým ju pull neprinesie v kópii, ktorú
     prijme. Desktop takú zmenu tiež nezahodí a odkáže na plný resync, ktorý
     ju však spracuje ako pred touto opravou (pri podvrhnutom x2 môže ukázať
-    neodoslanú úpravu mimo fronty). Priečinok bez nej
+    neodoslanú úpravu mimo fronty), okrem zmeny s otvoreným konfliktom: tá
+    sa vráti na jeho tieň (DS62). Priečinok bez nej
     ostane, ako ho zariadenie drží, nezaradený: keď ho potom admin naozaj
     vráti na tej istej verzii, zariadenie ohlási equivocation a ponechá
     svoju kópiu (rovnaký obsah a rodič) do ďalšej zmeny priečinka (telefón

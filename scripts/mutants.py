@@ -126,6 +126,8 @@ PHONE_DROP = "tests/test_r13_phone_member_drops_refused_change.py"
 # web-p7 review 8: the resync's put-back guards (B2); the drop follows the change's base (B1).
 DESK_RESYNC_UNPUSHED = "tests/test_r13_desktop_resync_unpushed_below_refused.py"
 DESK_FOLLOWS = "tests/test_r13_desktop_drop_follows_base.py"
+# web-p7 review 9 B1, B2, N2: guards of the drop no test pinned (AM1, AM7, AM10).
+DESK_GUARDS9 = "tests/test_r13_desktop_drop_guards_review9.py"
 
 MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
@@ -5238,6 +5240,27 @@ MUTANTS = (
         "    if True:\n",
         (f"{DESK_FOLLOWS}::test_the_drop_after_a_rebase_takes_the_copy_it_was_rebased_on",),
         "web-p7 review 8 B1: a verified server copy held is put back as a row (no such fields): the drop fails",
+    ),
+    Mutant(
+        "DS60", "revert", "src/sezam/vault/rekey_trash.py",
+        '    if noted is not None and keep == "server" and _shadowed(db, object_id):\n',
+        "    if noted is not None and _shadowed(db, object_id):\n",
+        (f"{DESK_GUARDS9}::test_keep_local_over_the_admins_repair_sends_her_change",),
+        "web-p7 review 9 B1 (AM1): '--keep local' of a kept change over the admin's repair drops it into a file; the admin reads 'admin-v2', nothing tells her",
+    ),
+    Mutant(
+        "DS61", "revert", "src/sezam/vault/drop_refused.py",
+        "                held = queued_base.verified_copy(db, object_id)\n",
+        "                held = queued_base.copy_of(db, object_id)\n",
+        (f"{DESK_GUARDS9}::test_an_open_honest_conflict_then_the_forgery_drops_to_the_shadow",),
+        "web-p7 review 9 B2 (AM7): the full resync puts x2 back to v1 'a1' over the open conflict's shadow 'admin-v2': falsely synced, stale for good",
+    ),
+    Mutant(
+        "DS62", "revert", "src/sezam/vault/drop_refused.py",
+        '                and queued_base.verified_copy(db, row["object_id"]) is not None\n',
+        '                and queued_base.copy_of(db, row["object_id"]) is not None\n',
+        (f"{DESK_GUARDS9}::test_an_older_sezams_queue_with_an_open_conflict_drops_to_the_shadow",),
+        "web-p7 review 9 N2 (AM10): an older Sezam's queued change with an open conflict is left to the resync: x2 shows the unsent edit, nothing queued",
     ),)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
