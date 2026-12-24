@@ -345,6 +345,7 @@ class MockCursor:
             "sync_state": "user_id",
             "org_recovery_blobs": "id",
             "team_log": "seq",
+            "vault_team_log_copy": "seq",
             "ai_anchors": "anchor_key",
             "key_vouchers": "id",
         }
@@ -526,11 +527,30 @@ class MockConnection:
             self._snapshot = None
 
 
+class _Storage(dict):
+    """A test that sets ``storage["team_log"]`` stands for a server that lies,
+    or an operator who deletes the log and the server's copy of it: the copy
+    (server/app/log_copy.py) goes too. ``delete_only_the_log`` leaves it."""
+
+    def __setitem__(self, table, rows):
+        if table == "team_log":
+            super().__setitem__("vault_team_log_copy", [])
+        super().__setitem__(table, rows)
+
+    def __deepcopy__(self, memo):
+        return type(self)({table: copy.deepcopy(rows, memo) for table, rows in self.items()})
+
+
+def delete_only_the_log(db, keep: int = 0) -> None:
+    """An operator's act on one table: ``team_log`` ends after ``keep`` records."""
+    db._storage["team_log"][:] = sorted(db._storage["team_log"], key=lambda row: row["seq"])[:keep]
+
+
 class MockDatabase:
     """In-memory Database replacement with dict-based storage."""
 
     def __init__(self):
-        self._storage: dict[str, list[dict]] = {}
+        self._storage: dict[str, list[dict]] = _Storage()
 
     async def connect(self):
         pass
@@ -546,7 +566,7 @@ class MockDatabase:
             "share_pin_rate_limits", "server_audit", "provisioning_tokens", "invitation_tokens",
             "spent_challenges", "auth_challenge_limits", "org_recovery_rate_limits",
             "recovery_ip_limits", "recovery_probe_slots", "recovery_name_rations", "revoked_tokens", "write_acl", "commit_counter", "sync_state",
-            "org_recovery_blobs", "key_vouchers",
+            "org_recovery_blobs", "key_vouchers", "vault_team_log_copy",
         ]
         for t in tables:
             if t not in self._storage:

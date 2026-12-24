@@ -10,7 +10,7 @@ from fastapi import Depends, Header, HTTPException
 from .auth import token_revocation_key, verify_jwt
 from .config import JWTKeyManager, ServerConfig
 from .database import Database
-from . import authority, team_log
+from . import authority, log_copy, team_log
 from .errors import (
     IDENTITY_KEY_RETIRED, KEY_ROTATION_REQUIRED, TEAM_LOG_REQUIRED, TOKEN_INVALID, TOKEN_REVOKED, ApiError,
 )
@@ -45,6 +45,12 @@ def get_db() -> Database:
 def get_jwt_manager() -> JWTKeyManager:
     assert _jwt_mgr is not None
     return _jwt_mgr
+
+
+async def whole_team_log(db: Database = Depends(get_db)) -> None:
+    """Before every API request, its sign-in included: the team log the server
+    lost and still has a copy of is whole again (main.py, log_copy.py)."""
+    await log_copy.repaired(db)
 
 
 async def _authenticate_user(

@@ -22,7 +22,7 @@ from typing import Optional
 
 import sezam_sync_core
 
-from . import authority
+from . import authority, log_copy
 from .errors import TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_UNREADABLE, ApiError
 
 try:
@@ -579,6 +579,7 @@ async def append(
             "message": "one admin per organisation for now: hand the role over in the same "
                        "append (member.role) instead of adding a second admin",
         })
+    await log_copy.follow(cur)
     return current
 
 
@@ -933,6 +934,7 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
         )
         await _apply_to_users(cur, body, step)
     await _refuse_restored_keys(cur, prepared.before, bodies, steps, current, uploader_team_admin, lock=True)
+    await log_copy.follow(cur)
     return current  # one admin at the end: _refuse_rules_beyond_appends
 
 

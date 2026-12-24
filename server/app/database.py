@@ -17,6 +17,7 @@ from typing import AsyncGenerator, Awaitable, Callable, Optional, TypeVar
 
 from .config import ServerConfig
 from .models.schemas import normalize_username
+from . import log_copy
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +387,15 @@ CREATE TABLE IF NOT EXISTS team_log (
     created_at      BIGINT NOT NULL,
     INDEX idx_team_log_author (author)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii;
+
+-- The same records again, stored with them (app/log_copy.py).
+CREATE TABLE IF NOT EXISTS vault_team_log_copy (
+    seq             BIGINT PRIMARY KEY,
+    hash            CHAR(64) NOT NULL,
+    body            TEXT NOT NULL,
+    sig             CHAR(128) NOT NULL,
+    commit_token    CHAR(32) NULL
+) ENGINE=InnoDB DEFAULT CHARSET=ascii;
 """
 
 SCHEMA_COLLATION = "utf8mb4_uca1400_ai_ci"
@@ -591,6 +601,10 @@ class Database:
                     raise RuntimeError("Timed out waiting for the schema migration lock")
                 try:
                     lacking = await _outdated_schema(cur)
+                    if lacking and f"table {log_copy.TABLE}" in lacking:
+                        # The one table an existing database may lack (D5, the
+                        # owner's yes): made below, filled from the log at start.
+                        lacking.remove(f"table {log_copy.TABLE}")
                     if await _creation_interrupted(cur, lacking):
                         logger.warning(
                             "The database's schema was left unfinished (%s): creating the rest",

@@ -84,7 +84,7 @@ from sezam.vault.sealed import open_sealed
 from sezam.vault.sync_client import KeyEpochStale, SyncClient, TofuKeyChangeError
 from sezam.vault.sync_common import SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META, ServerError
 from tests.test_integration_client_server import PARAMS, PASSWORD
-from tests.test_server_spec import MockDatabase
+from tests.test_server_spec import MockDatabase, delete_only_the_log
 from tests import property_seeds
 from tests import server_field_lies as field_lies
 from tests.server_admin_lie import users_row_deciding
@@ -5398,7 +5398,9 @@ class TeamLogMachine(SyncMachine):
           path=st.sampled_from(["restore", "append"]))
     def operator_loses_the_log(self, data=None, race=None, path="restore"):
         """The server's team log is gone (a restore of the database without
-        it). No device forgets its pin on its own (INV-8); an admin device that
+        it, or of a server that lies: its own copy of the log is gone as well,
+        else it repairs itself, test_..._server_repairs_its_own_log). No device
+        forgets its pin on its own (INV-8); an admin device that
         holds the log puts it back on its next sync (INV-7), and the settle
         ends with every device on that log. ``race``: a member uploads a
         history of its own first (capability run 433; random steps seldom
@@ -5411,6 +5413,7 @@ class TeamLogMachine(SyncMachine):
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage["team_log"]}
         self._note_grants_lost(self.db._storage["team_log"])
         self.db._storage["team_log"] = []
+        self.db._storage["vault_team_log_copy"] = []
         self.log.append("server: team log lost")
         if race is not None and self._member_desktops():
             self.member_forges_a_restore_of_the_lost_log(data, race, path)
@@ -8234,6 +8237,46 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
         machine.pull(_Scripted(device="A"), None)  # puts the lost records back
         assert len(machine._server_log()) > kept, machine._trace()
         machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("all_of_it", [False, True], ids=["from the removal on", "all of it"])
+def test_sync_state_machine_the_server_repairs_its_own_log(loopback_server, monkeypatch, all_of_it):
+    """R13 log-repair (D5): as the two tests around it, but only the rows of
+    ``team_log`` are deleted. The server puts them back from its own copy
+    before the first device that asks reads them, one that never held them:
+    nothing is ignored, held back or lost on any device."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        while len(machine._active_members()) < 2:
+            machine._invite_member("A")
+        keep, gone = machine._active_members()[:2]
+        machine._settle(lambda _obj: "server")
+        machine.track_member_keys()
+        folder = machine._folders("A")[0]
+        machine._grant("A", keep, folder, "read")
+        machine._grant("A", gone, folder, "read")
+        machine._settle(lambda _obj: "server")
+        kept = len(machine._server_log())
+        machine.revoke(_Scripted(device="A", member=gone), None)
+        machine.create_folder(_Scripted(device="A", parent=folder))
+        machine._push("A")
+        whole = machine._server_log()
+        assert len(whole) > kept, machine._trace()
+        delete_only_the_log(machine.db, 0 if all_of_it else kept)
+        machine.log.append("server: lost the rows of team_log only")
+        machine._member_sync(keep)
+        assert machine._server_log()[:len(whole)] == whole, machine._trace()
+        machine.pull(_Scripted(device="B"), None)
+        assert not machine.devices["B"].vault.db.get_meta_json("ignored_unauthorized_writes"), machine._trace()
+        assert machine._member_status(gone) == "revoked"
+        machine._settle(lambda _obj: "server")
+        current = teamlog.current_key(teamlog.replay(machine._server_log()), folder)
+        for vault in (machine.members[keep].vault, machine.devices["B"].vault):
+            assert vault.dek_mgr.unlock_dek(current), machine._trace()
     finally:
         machine.teardown()
 

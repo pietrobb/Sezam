@@ -30,7 +30,7 @@ from ..auth import (
     key_rotation_message,
     unknown_name_mac,
 )
-from .. import authority, key_vouchers, personal_tree, team_log
+from .. import authority, key_vouchers, log_copy, personal_tree, team_log
 from ..config import JWTKeyManager, ServerConfig
 from ..database import Database, run_transaction
 from ..dependencies import get_config, get_db, get_jwt_manager, get_rotation_user
@@ -1294,6 +1294,8 @@ async def _sync_push(
                     "INSERT INTO commit_log (last_seq, first_seq, token) VALUES (%s, %s, %s)",
                     (last_seq, seq_before_push + 1, commit_token),
                 )
+                if team_state is not None:
+                    await log_copy.saw_push(cur, team_state.head_seq, commit_token)
 
             rotated_token_epoch = None
             if rotation is not None:

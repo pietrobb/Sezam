@@ -50,6 +50,8 @@ class Mutant:
 
 
 SERVER = "server/app/team_log.py"
+LOG_COPY = "server/app/log_copy.py"
+LRT = "tests/test_r13_log_repair.py"
 # The team log's rules are the Rust core's, once for every side
 # (docs/CORE_UNIFICATION.md); its mutants are killed by its cargo tests.
 REPLAY = "core/src/teamlog/replay.rs"
@@ -5399,7 +5401,150 @@ MUTANTS = (
         (f"{INT9R}::test_a_copy_taken_is_written_back_above_a_refused_copy_on_its_base",
          f"{INT9R}::test_an_old_tab_revokes_the_forger_and_writes_the_forged_move_back"),
         "lockout (int9-fix review 1 B2): the copy written back is built on the version taken: 'Atomic batch conflict'",
-    ),)
+    ),
+    # R13 log-repair (D5): the server's own second copy of the team log ------
+    Mutant(
+        "LR1", "revert", "server/app/main.py",
+        '    app.include_router(_router, dependencies=[Depends(whole_team_log)])\n',
+        '    app.include_router(_router)\n',
+        (f"{LRT}::test_the_first_request_meets_the_whole_log", f"{LRT}::test_every_api_request_first_meets_the_repair",),
+        'R13 log-repair: every request meets the log whole (R1, R3, R4, R5, N3 lost what was written under a lost record)',
+    ),
+    Mutant(
+        "LR2", "open", "server/app/main.py",
+        '    await log_copy.repair(db)\n',
+        '',
+        (f"{LRT}::test_the_start_of_the_server_repairs_before_it_reads_the_log",),
+        'R13 log-repair: the start repairs before write_acl is made from the log',
+    ),
+    Mutant(
+        "LR3", "open", LOG_COPY,
+        "        await team_log._apply_to_users(\n"
+        '            cur, body, {**step, "readded": step["readded"] or (member is not None and member.active)})\n',
+        "",
+        (f"{LRT}::test_a_users_table_older_than_the_copy_follows_too",),
+        "R13 log-repair: the users table follows the records put back: a removed member is refused at once",
+    ),
+    Mutant(
+        "LR4", "open", LOG_COPY,
+        '    last = await _last(cur, TABLE)\n    copied = await _hash(cur, TABLE, last)\n    return copied != (await _hash(cur, "team_log", last))\n',
+        '    last = await _last(cur, TABLE)\n    stored = await _hash(cur, "team_log", last)\n    return (await _hash(cur, TABLE, await _last(cur, TABLE))) != stored\n',
+        (f"{LRT}::test_a_record_stored_between_the_two_reads_is_no_loss",),
+        "R13 log-repair M3: the copy's end is read before the log, else an append in between looks like a loss",
+    ),
+    Mutant(
+        "LR5", "open", LOG_COPY,
+        '        if await _reaches_further(cur):\n            logger.error("The server\'s copy of the team log does not match',
+        '        if False:\n            logger.error("The server\'s copy of the team log does not match',
+        (f"{LRT}::test_a_copy_that_does_not_continue_the_log_loses", f"{LRT}::test_a_log_that_went_another_way_wins",),
+        'R13 log-repair: the copy of another log is made again, not kept beside the stored one',
+    ),
+    Mutant(
+        "LR6", "open", LOG_COPY,
+        '    except team_log.TeamLogError as exc:\n        logger.error("The server\'s copy of the team log does not continue',
+        '    except ZeroDivisionError as exc:\n        logger.error("The server\'s copy of the team log does not continue',
+        (f"{LRT}::test_a_copy_that_does_not_continue_the_log_loses",),
+        'R13 log-repair: a junk or mixed copy is replaced, never a 500',
+    ),
+    Mutant(
+        "LR7", "open", LOG_COPY,
+        '    if await cur.fetchone() is None:\n        logger.error("This database went back',
+        '    if False:\n        logger.error("This database went back',
+        (f"{LRT}::test_a_database_that_went_back_as_a_whole_keeps_its_own_log",),
+        'lockout (R13 log-repair M1): a whole restore is no lost log: records put back named a folder key only one device had left',
+    ),
+    Mutant(
+        "LR8", "open", LOG_COPY,
+        '{**step, "readded": step["readded"] or (member is not None and member.active)}',
+        'step',
+        (f"{LRT}::test_a_member_let_in_again_keeps_the_links_made_since",),
+        'R13 log-repair: a removal put back takes no share links from who is a member again',
+    ),
+    Mutant(
+        "LR9", "open", LOG_COPY,
+        'SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE',
+        'SELECT next_seq FROM commit_counter WHERE id = 1',
+        (f"{LRT}::test_the_repair_holds_the_push_lock_from_its_first_read",),
+        'R13 log-repair: under the push lock, two workers repair once',
+    ),
+    Mutant(
+        "LR10", "open", LOG_COPY,
+        '                except ApiError:\n                    return',
+        '                except ZeroDivisionError:\n                    return',
+        (f"{LRT}::test_a_stored_log_that_does_not_replay_keeps_its_copy",),
+        'R13 log-repair: a stored log that does not replay stops no other request',
+    ),
+    Mutant(
+        "LR11", "open", LOG_COPY,
+        '                    return  # the stored log is unreadable, load_state says so: the copy stays\n',
+        '                    pass\n',
+        (f"{LRT}::test_a_stored_log_that_does_not_replay_keeps_its_copy",),
+        'R13 log-repair: the good copy is not made again from a log that does not replay',
+    ),
+    Mutant(
+        "LR12", "open", LOG_COPY,
+        '    except pymysql.err.MySQLError as exc:\n        if exc.args[0]',
+        '    except ZeroDivisionError as exc:\n        if exc.args[0]',
+        (f"{LRT}::test_a_copy_table_that_is_gone_stops_nothing",),
+        "R13 log-repair: no append or push is refused because the copy's table is gone",
+    ),
+    Mutant(
+        "LR13", "open", LOG_COPY,
+        '        if exc.args[0] not in NO_TABLE:\n            raise\n',
+        '',
+        (f"{LRT}::test_a_lock_error_on_the_copy_still_runs_the_append_again",),
+        'R13 log-repair: a deadlock on the copy rolled the append back; it runs again, not on',
+    ),
+    Mutant(
+        "LR14", "open", LOG_COPY,
+        '    except pymysql.err.MySQLError as exc:\n        logger.error("The team log was not',
+        '    except ZeroDivisionError as exc:\n        logger.error("The team log was not',
+        (f"{LRT}::test_a_copy_table_that_is_gone_stops_nothing",),
+        'R13 log-repair: no request fails because the copy cannot be read',
+    ),
+    Mutant(
+        "LR15", "open", SERVER,
+        '                       "append (member.role) instead of adding a second admin",\n        })\n    await log_copy.follow(cur)\n',
+        '                       "append (member.role) instead of adding a second admin",\n        })\n',
+        (f"{LRT}::test_a_record_and_its_copy_land_or_fail_together", f"{LRT}::test_the_first_request_meets_the_whole_log",),
+        'R13 log-repair: an append stores its records twice, in one transaction',
+    ),
+    Mutant(
+        "LR16", "open", SERVER,
+        'uploader_team_admin, lock=True)\n    await log_copy.follow(cur)\n',
+        'uploader_team_admin, lock=True)\n',
+        (f"{LRT}::test_a_database_that_went_back_as_a_whole_keeps_its_own_log",),
+        'R13 log-repair: what a device put back is copied too',
+    ),
+    Mutant(
+        "LR17", "open", "server/app/routers/sync.py",
+        '                    await log_copy.saw_push(cur, team_state.head_seq, commit_token)\n',
+        '                    pass\n',
+        (f"{LRT}::test_a_record_and_its_copy_land_or_fail_together",),
+        "R13 log-repair M1: the copy names the push that carried the last record's key",
+    ),
+    Mutant(
+        "LR18", "open", LOG_COPY,
+        '        if newest is not None:\n            await saw_push(',
+        '        if False:\n            await saw_push(',
+        (f"{LRT}::test_the_first_request_meets_the_whole_log",),
+        'R13 log-repair: records appended after a push name that push',
+    ),
+    Mutant(
+        "LR19", "open", "server/app/database.py",
+        '                    if lacking and f"table {log_copy.TABLE}" in lacking:\n',
+        '                    if False:\n',
+        (f"{LRT}::test_only_the_copy_s_table_may_be_missing_from_an_existing_database",),
+        "R13 log-repair (D5): an existing database starts without the copy's table",
+    ),
+    Mutant(
+        "LR20", "open", LOG_COPY,
+        "    if before is None and await team_log._user_row(",
+        "    if False and await team_log._user_row(",
+        (f"{LRT}::test_a_database_emptied_for_a_new_team_does_not_get_the_old_log",),
+        "lockout (R13 log-repair): a database emptied by hand for a new team does not get the old team's log",
+    ),
+)
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.

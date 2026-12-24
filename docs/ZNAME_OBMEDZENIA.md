@@ -71,6 +71,13 @@ používateľ nespraví tento postup:
    vypíše full resync toho zariadenia. Zmeny kľúčov (heslo,
    rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
 
+Keď server príde **len o tímový denník** (riadky tabuľky `team_log`) a zvyšok
+databázy má, vráti si ho sám z vlastnej druhej kópie, skôr než ho niekto číta
+(R13 log-repair, `docs/TECHNICKA_DOKUMENTACIA.md` 16.7); nikto nerobí nič. Je to
+oprava, nie ochrana. Nepomôže, keď kópia zmizla s ním (zmazané obe tabuľky,
+server, ktorý klame) ani keď sa celá databáza vrátila na zálohu: vtedy platí
+postup vyššie a stratené záznamy vráti zariadenie, ktoré ich drží.
+
 Scenáre: `server_restored_from_backup`, `own_write_only_the_client_had`
 (`tests/conformance/`), na desktope, webe aj mobile.
 

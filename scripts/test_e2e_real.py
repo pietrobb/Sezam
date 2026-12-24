@@ -371,6 +371,8 @@ else:
             "DELETE FROM invitation_tokens; "
             "DELETE FROM vault_objects; "
             "DELETE FROM users; "
+            "DELETE FROM team_log; "
+            "DELETE FROM vault_team_log_copy; "
             "DELETE FROM commit_counter WHERE id > 0; "
             "INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) "
             "ON DUPLICATE KEY UPDATE next_seq=1, gc_floor_seq=0;"
