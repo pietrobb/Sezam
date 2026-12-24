@@ -6,23 +6,27 @@ import logging
 from typing import TYPE_CHECKING, Callable, Optional
 
 from .. import teamlog
-from . import oplock, outbox, pending_states, sync_core
+from ..models import new_ulid
+from . import oplock, outbox, pending_states, sync_core, unnamed_removal
 from .crud import RekeyBlockedByConflicts
 from .lost_log_key import lost_with_a_former_admin
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
-from .sync_writers import LOG_REFUSED_ENVELOPES_META
+from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 from .sync_common import (
     ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, ServerError,
     queued_for_removal, server_error,
 )
 from .team_log_local import (
     TeamLogMismatch,
+    discard_set_aside,
     local_team_state,
     projected_team_state,
+    set_aside_changes,
     unlogged_folder_keys,
 )
+from .team_log_state import keep_aside
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +195,7 @@ def _grant_in_team_log(
             "Only a member of the team log can be given access to a folder "
             "('sezam team-log add-member')"
         )
+    unnamed_removal.refuse_half_a_removal(projected, user_id)
     row = vault.db.fetchone(
         "SELECT d.id FROM nodes n JOIN deks d ON d.id = n.dek_id "
         "WHERE n.id = ? AND n.is_deleted = 0 AND d.node_id = n.id",
@@ -323,7 +328,9 @@ def queue_revoked_holders(vault: Vault, client: SyncClient) -> None:
         # admin revoked meanwhile must be withheld from a full resync's
         # re-seal (test_a_full_resync_does_not_reseal_a_member_queued_for_removal).
         return
-    revoked = {u.get("id") for u in users if u.get("status") == "revoked"}
+    # R13 lost grant (A): and those the log holds as removed, though it never
+    # named them before, whatever the server's list says.
+    revoked = {u.get("id") for u in users if u.get("status") == "revoked"} | unnamed_removal.unnamed(vault.db)
     # Review 7c10379 R7-G (state machine: a revoked member keeps a live
     # envelope): one this account withdrew and a restored server holds live
     # again goes back in for the re-key, which withdraws it once more. Only
@@ -790,22 +797,16 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
                     f"This account is not an admin in the team log, so it cannot remove {user_id}. "
                     "Pull first; if it still is not, an admin the team log names has to revoke."
                 )
+            unnamed_removal.note_removed_keys(client, team, user_id)
             _handover_rekey_before_removal(vault, client, team, user_id)
             # A signed member.remove (the server revokes the account with
             # it); kept for the next push if it cannot be sent now.
-            client.queue_team_changes([("member.remove", {"user_id": user_id})])
-            try:
-                client.flush_team_log()
-            except (RuntimeError, OSError) as exc:
-                queue = queued_revocations(vault)
-                if user_id not in queue:
-                    pending_states.set_revocation_queue(vault.db, queue + [user_id])
-                raise RekeyPending(
-                    f"The server has NOT confirmed removal of {user_id} ({exc}). "
-                    "Removal stays queued and locally blocked; retry 'sezam push'."
-                ) from exc
-        else:
+            _send_removal(vault, client, user_id, [("member.remove", {"user_id": user_id})])
+            _forget_set_aside_removals(vault, user_id)
+        elif team is None or not teamlog.is_admin(team, vault.db.get_meta("user_id")):
             client.revoke_user(user_id)
+        else:
+            _remove_unnamed(vault, client, team, user_id)
         _queue_refused_grants(vault, client, user_id)
     pending = pending_states.rekey_batch(vault.db)
     queue = queued_revocations(vault)
@@ -870,6 +871,80 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
             raise
         raise _rekey_not_sent(vault, user_id, exc) from exc
     return rekey_count
+
+
+def _send_removal(vault: Vault, client: SyncClient, user_id: str, changes: list) -> None:
+    client.queue_team_changes(changes)
+    try:
+        client.flush_team_log()
+    except (RuntimeError, OSError) as exc:
+        queue = queued_revocations(vault)
+        if user_id not in queue:
+            pending_states.set_revocation_queue(vault.db, queue + [user_id])
+        raise RekeyPending(
+            f"The server has NOT confirmed removal of {user_id} ({exc}). "
+            "Removal stays queued and locally blocked; retry 'sezam push'."
+        ) from exc
+
+
+def _forget_set_aside_removals(vault: Vault, user_id: str) -> None:
+    """The log holds the removal now: one it did not take before is done. Left
+    aside, it withheld the keys from the member let in again later."""
+    member = local_team_state(vault.db).members.get(user_id)
+    if member is not None and not member.active:
+        done = [number for number, item in enumerate(set_aside_changes(vault.db), 1)
+                if item["change"][0] in ("member.add", "member.remove") and item["change"][1]["user_id"] == user_id]
+        if done:
+            discard_set_aside(vault.db, done)
+
+
+def _remove_unnamed(vault: Vault, client: SyncClient, team, user_id: str) -> None:
+    """Remove a member the log does not hold as one (unnamed_removal): the
+    server may have lost, or cut, the records that let them in. Signed as their
+    member.add and member.remove in one append, so that every device takes it
+    from the log. Without a record the desktop re-keyed nothing, and a device
+    with the longer log let them in again.
+
+    The member.add names the keys the log named before, or keys nobody holds
+    (teamlog.removal_keys): never the server's word for them, and nothing is
+    sealed to them. An invitation nobody approved is no member anywhere and is
+    revoked on the server alone, as before; an account a key was sealed to is
+    none, whatever the server calls it. One the log removed is not removed
+    again when the server revoked it too, or knows no such account; one it
+    calls active was let in again in the part the log lost."""
+    unnamed_removal.note_removed_keys(client, team, user_id)
+    status = next((u.get("status") for u in client.list_users() if u.get("id") == user_id), None)
+    holds_a_key = vault.db.fetchone("SELECT 1 FROM access_envelopes WHERE user_id = ?", (user_id,)) or any(
+        obj.get("target_user_id") == user_id for meta in (LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META)
+        for obj in (vault.db.get_meta_json(meta) or {}).values())
+    known = team.members.get(user_id)
+    if (status in (None, "revoked")) if known else (status in (None, "pending") and not holds_a_key):
+        client.revoke_user(user_id)
+        return
+    keys = teamlog.removal_keys(user_id) if known is None else {
+        "signing_pk": known.signing_pk, "encryption_pk": known.encryption_pk}
+    batch = new_ulid()  # set aside together or not at all
+    pair = [["member.add", {"user_id": user_id, "role": "member", **keys, "_seen": "removed", "_batch": batch}],
+            ["member.remove", {"user_id": user_id, "_batch": batch}]]
+    try:
+        _send_removal(vault, client, user_id, pair)
+    except teamlog.TeamLogError as exc:
+        # The log cannot hold it: kept aside, so that their folders are
+        # re-keyed (unnamed_removal.unnamed) and 'sezam status' names it.
+        refusal = str(exc)
+        keep_aside(vault.db, pair, refusal)
+    else:
+        refusal = next((item["reason"] for item in client.set_aside_team_changes()
+                        if item["change"][1].get("_batch") == batch), None)
+    if refusal is None:
+        _forget_set_aside_removals(vault, user_id)
+        return
+    client.revoke_user(user_id)
+    raise RekeyPending(
+        f"The server revoked {user_id} but the team log does not hold the signed removal ({refusal}), so another device "
+        f"of yours may let them in again: run 'sezam revoke-user {user_id}' once more. Their folders are re-keyed "
+        "with the next push."
+    )
 
 
 def _queue_refused_grants(vault: Vault, client: SyncClient, user_id: str) -> None:

@@ -23,7 +23,7 @@ import base64
 from typing import Optional
 
 from .. import teamlog
-from . import outbox, sync_core
+from . import outbox, sync_core, unnamed_removal
 from .schema import row_payload_hash
 from .sync_common import (
     CONFIRMED_MEMBER_KEYS_META,
@@ -153,27 +153,28 @@ class WritersMixin:
         ]
         # This account's own to a member the log has removed: the grant will
         # not be made again. Refused again, and held there for the removal's
-        # re-key, which withdraws it (_apply_envelope, R16-N8).
-        def own_to_removed(obj: dict) -> bool:
-            target = team.members.get(obj.get("target_user_id") or "")
-            return target is not None and not target.active and self._signer_id(obj) == self._user_id
+        # re-key, which withdraws it (_apply_envelope, R16-N8). Anybody's to a
+        # member removed while the log did not name them (unnamed_removal).
+        def to_removed(obj: dict) -> bool:
+            return obj.get("parent_ref") in team.dek_index and unnamed_removal.goes_with_their_rekey(
+                self, team, self._signer_id(obj), obj.get("target_user_id") or "", obj["parent_ref"])
 
         # Judged by the rule every pulled envelope is (_apply_envelope judges
         # it once more); one whose key the log replaced meanwhile never is.
         waits = {
             obj_id: obj for obj_id, obj in not_taken.items()
             if (found := team.dek_index.get(obj.get("parent_ref"))) is None
-            or teamlog.current_key(team, found[0]) == obj.get("parent_ref") or own_to_removed(obj)
+            or teamlog.current_key(team, found[0]) == obj.get("parent_ref") or to_removed(obj)
         }
         if len(waits) != len(not_taken):
             self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, waits)
         revived += [
             obj for obj_id, obj in waits.items()
             if obj_id not in in_batch and obj.get("parent_ref") in team.dek_index
-            and (target := team.members.get(obj.get("target_user_id") or "")) is not None
-            and (own_to_removed(obj) or teamlog.envelope_valid(
-                team, self._signer_id(obj), obj.get("target_user_id") or "", obj.get("parent_ref") or "",
-                obj.get("access_level"), target.encryption_pk))
+            and (to_removed(obj) or (target := team.members.get(obj.get("target_user_id") or "")) is not None
+                 and teamlog.envelope_valid(
+                     team, self._signer_id(obj), obj.get("target_user_id") or "", obj.get("parent_ref") or "",
+                     obj.get("access_level"), target.encryption_pk))
         ]
         revived += [
             obj for obj_id, obj in unknown_key.items()

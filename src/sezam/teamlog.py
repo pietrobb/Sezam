@@ -293,7 +293,30 @@ def resolve_change(state: TeamState, kind: str, data: dict) -> Optional[dict]:
     """The record data a queued ``kind`` change goes out with on ``state``, or
     None when the log has it already; TeamLogError (founded_elsewhere,
     removed_meanwhile, folder_key_moved, not_remade) when it can never land."""
+    if kind == "member.add" and data.get("signing_pk") == removal_keys(data["user_id"])["signing_pk"] \
+            and (member := state.members.get(data["user_id"])) is not None and member.active:
+        return None  # the log names them now: only the removal is left
     return _answer(_ask(state, "resolve_change", kind, data), "data")
+
+
+def removal_keys(user_id: str) -> dict:
+    """The keys a removal gives an account the log never named (R13 lost
+    grant A): the member.add before its member.remove needs a pair, and the
+    server's word for the account's keys is worth nothing there. Taken from
+    the log, those keys were as good as confirmed: a server keeping only the
+    member.add had its own keys in the team, and wrong ones decided whose
+    signature is right. These are hashes of the account's id, so nobody holds
+    their private keys, no two accounts share them and every client knows
+    them again: they name nobody's keys."""
+    return {name: record_hash({"body": f"sezam-unnamed-removal {name} {user_id}", "sig": ""})
+            for name in ("signing_pk", "encryption_pk")}
+
+
+def member_with_keys(state: Optional[TeamState], user_id: str) -> Optional[Member]:
+    """The member ``user_id`` as the log names them, None when it names no
+    keys of theirs (``removal_keys``)."""
+    member = state.members.get(user_id) if state is not None else None
+    return None if member is None or member.signing_pk == removal_keys(user_id)["signing_pk"] else member
 
 
 def current_key(state: TeamState, folder: str) -> Optional[str]:

@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 from .. import teamlog
 from ..models import new_ulid
-from . import oplock
+from . import oplock, unnamed_removal
 from .sync_common import CONFIRMED_MEMBER_KEYS_META, confirm_member_keys, vouched_access_level
 from .team_log_local import unlogged_folder_keys
 
@@ -305,6 +305,7 @@ def _admin_member(vault: Vault, client: SyncClient, user_id: str):
     member = state.members.get(user_id)
     if user_id == me or member is None or not member.active:
         raise ValueError(f"{user_id} is not another active member of the team log")
+    unnamed_removal.refuse_half_a_removal(state, user_id)
     return state, member
 
 

@@ -125,7 +125,7 @@ class TeamLogMixin:
             trusted = state is not None and self.team_log_trusted(state)
         except (TeamLogMismatch, teamlog.TeamLogError):
             return ()
-        member = state.members.get(user_id) if trusted else None
+        member = teamlog.member_with_keys(state, user_id) if trusted else None
         if member is None:
             return ()
         named = [member.signing_pk]
@@ -366,12 +366,25 @@ class TeamLogMixin:
             return
 
         def kept(changes: list) -> list[bool]:
-            out, readmitted = [], set()
+            out, readmitted, handed = [], set(), set()
+            own_id = self._db.get_meta("user_id")
             for kind, data in changes:
                 if kind == "member.remove":
                     readmitted.add(data.get("user_id"))
-                user_id = data.get("user_id")
-                out.append(not (kind == "access.set" and user_id in removed and user_id not in readmitted))
+                user_id, batch = data.get("user_id"), data.get("_batch")
+                # R13 lost grant (A): so does it a member.add made again after
+                # a fork (it carries no _seen, by which the core refuses any
+                # other): sent, it let them in again. And a hand-over to them,
+                # both halves; refused, it took the changes made again with it.
+                taken = user_id in removed and user_id not in readmitted and (
+                    kind == "access.set" or kind == "member.add" and "_seen" not in data
+                    or kind == "member.role")
+                if kind == "member.role" and data.get("role") == "admin":
+                    if taken:
+                        handed.add(batch)
+                elif kind == "member.role" and user_id == own_id and batch in handed - {None}:
+                    taken = True
+                out.append(not taken)
             return out
 
         def note(change) -> None:
@@ -889,7 +902,7 @@ class TeamLogMixin:
         for kind, data in changes:
             if kind == "member.add":
                 user_id = data["user_id"]
-                data = {**data, "_seen": "removed" if user_id in removed_here else seen(user_id)}
+                data = {"_seen": "removed" if user_id in removed_here else seen(user_id), **data}
             elif kind == "member.remove":
                 removed_here.add(data["user_id"])
             pending.append([kind, data])

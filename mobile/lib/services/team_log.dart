@@ -558,6 +558,15 @@ class TeamLog {
           })
           as Map;
 
+  /// The signing key a removal gives an account the log never named (R13 lost
+  /// grant A; sezam.teamlog.removal_keys): a hash of its id, no key anybody
+  /// holds. The admin's desktop or page signs such a removal, never a phone;
+  /// this one may have to make it again.
+  static String removalSigningKey(String userId) => recordHash({
+    'body': 'sezam-unnamed-removal signing_pk $userId',
+    'sig': '',
+  });
+
   /// The data a lost change is made again with on [s], or null when the log
   /// has it already; [TeamLogError] when it can never land (the core's,
   /// docs/CORE_UNIFICATION.md U7a).
@@ -566,6 +575,12 @@ class TeamLog {
     String kind,
     Map<String, dynamic> data,
   ) {
+    final userId = data['user_id'];
+    if (kind == 'member.add' &&
+        s.members[userId]?.active == true &&
+        data['signing_pk'] == removalSigningKey(userId as String)) {
+      return null; // the log names them now: only the removal is left
+    }
     final out = _answer<Object?>(s.ask('resolve_change', [kind, data]), 'data');
     return out == null ? null : Map<String, dynamic>.from(out as Map);
   }

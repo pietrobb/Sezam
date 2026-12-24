@@ -822,13 +822,28 @@ def test_a_member_without_team_folders_is_only_removed_from_the_log():
     assert result == {"types": ["member.remove"], "objects": 0}
 
 
-def test_a_member_already_removed_in_the_log_is_not_removed_again():
+@pytest.mark.parametrize("says", ["revoked", None, "active"])
+def test_a_member_already_removed_in_the_log_is_not_removed_again(says):
+    """The server revokes the account with the log's member.remove. One it
+    calls active was let in again in a part its log lost (R13 lost grant A):
+    removed again, on the keys the log named."""
     log = _team().remove(C)
     result = _run("""(async () => {
+        const says = %s;
+        const list = apiFetch;
+        apiFetch = async (url) => (await list(url)).filter(u => says || u.id !== ids.C)
+            .map(u => (u.id === ids.C ? { ...u, status: says } : u));
         const batch = await attempt();
-        return batch.team_log.map(r => JSON.parse(r.body).type);
-    })()""", log)
-    assert result == ["folder.key"]
+        const records = batch.team_log.map(r => JSON.parse(r.body));
+        const team = TL.replay(RECORDS, sodium);
+        return {
+            types: records.map(r => r.type),
+            own: records.filter(r => r.type === 'member.add')
+                .every(r => r.data.signing_pk === team.members[ids.C].signingPk),
+        };
+    })()""" % json.dumps(says), log)
+    again = ["member.add", "member.remove"] if says == "active" else []
+    assert result == {"types": [*again, "folder.key"], "own": True}
 
 
 def test_a_member_with_an_envelope_from_before_the_log_loses_the_current_key():

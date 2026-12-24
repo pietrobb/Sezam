@@ -94,6 +94,85 @@ Známe pády hĺbkového testu v tejto oblasti:
 | review 11, SecondAdminMachine seed 31415 | Rotácia identity, AI „off“ offline, odovzdanie roly členovi so starým kľúčom admina a konflikt „keep server“ po podpise uniknutým kľúčom. Člen m6 nemá obálky priečinka („Dropped the pending re-key for member None“). |
 | `test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant` (R16-Z SM24a), SecondAdminMachine | Zdieľaný priečinok zmaže iné zariadenie a GC jeho tombstone zozbiera; zariadenie, ktoré ho medzitým premenovalo, ho po plnom resyncu podľa (b) nevráti. Tímový denník ho však stále vedie: keď druhý admin potom odoberie člena, ktorý ho mal, re-key nemá čo prekľúčovať a odovzdanie roly admina hlási „1 team folder(s) wait for a re-key“. Do RC1 to blokovalo len automatické vrátenie priečinka. |
 
+### Odobratý člen, ktorého denník servera nepoznal (R13 lost grant, A)
+
+Server môže stratiť koniec tímového denníka (alebo ho schválne odrezať). Admin
+potom odoberie člena, ktorého denník nemenuje. Do `298a1b4` o tom nevznikol
+záznam: desktop nevymenil žiadny kľúč (člen ďalej čítal nové tajomstvá) a
+zariadenie s dlhším denníkom člena vrátilo do tímu, keď svoje stratené zmeny
+robilo znova.
+
+Pravidlo teraz (`src/sezam/vault/unnamed_removal.py`, stránka
+`webTeamRekeyPlan` a `SezamTeamLog.forkRemovals`, telefón `teamLogForkRemovals`):
+
+- Odobratie sa podpíše ako dvojica `member.add` + `member.remove` v jednom
+  zápise. Podpíše ju len príkaz admina, nikdy stav účtu zo servera ani značka
+  re-key. Denník potom člena menuje ako odobratého a všetky zariadenia sa
+  riadia len ním.
+- Kľúče v dvojici nie sú nikdy tie, ktoré o účte tvrdí server, a nikto sa naň
+  nepýta. Ak denník člena už niekedy menoval, sú to kľúče z denníka. Inak sú to
+  haše ID účtu (`teamlog.removal_keys`, `SezamTeamLog.removalKeys`), ku ktorým
+  nikto nemá súkromný kľúč. Každé zariadenie ich spozná a neberie ich ako kľúče
+  toho účtu: nerozhodujú, čí podpis platí.
+- Server teda môže z dvojice nechať len `member.add`, ale nikomu tým nedá kľúč,
+  ku ktorému by mal súkromnú časť. Zdieľanie a odovzdanie role takému členovi
+  desktop odmietne a povie prečo; `sezam revoke-user` odobratie dokončí. Ak ide
+  o kľúče, ktoré denník menoval už predtým, je to to isté, ako keby server
+  denník odrezal pred odobratím: kľúč je členov vlastný a skôr potvrdený.
+- Server dvojicu prijme, nech o účte vedie čokoľvek (aj čakajúci, zrušený či
+  chýbajúci účet), a to aj pri obnove denníka. Samotné `member.add` s takými
+  kľúčmi neprijme; výnimkou je koniec jednej časti dlhšej obnovy.
+- Účet, na ktorý je zapečatená nejaká obálka, nie je neschválená pozvánka, nech
+  server hovorí čokoľvek: odobratie sa podpíše.
+- Re-key vezme všetky obálky takého člena na kľúčoch, ktoré zariadenie otvára,
+  nech ich zapečatil ktokoľvek, aj obálku na kľúči, ktorý denník stratil (jeho
+  archív otvára súčasný kľúč priečinka).
+- Zariadenie, ktoré robí stratené zmeny znova, vynechá tie, ktoré odobratému
+  členovi niečo dávali (aj obe polovice odovzdania role). Ostatné urobí.
+- Zariadenie iného člena na ne nečaká. Ani na druhú polovicu odovzdania role
+  odobratému, teda na to, že sa admin sám vzdal role, ak tesne nasleduje. Na
+  všetko ostatné, čo sa stratilo, čaká ako predtým, teda aj na každý záznam,
+  ktorý už podpísal nový admin. Bývalý admin preto môže s pomocou servera vziať
+  odovzdanie späť len dovtedy, kým nový admin nič nepodpísal, teda kým sám drží
+  všetky súčasné kľúče.
+- Priečinok, ktorý sa stratil z denníka spolu s členom, sa vráti s oboma kľúčmi.
+
+Cesta späť, keď bol odobratý omylom, je rovnaká ako pri každom odobratom: účet
+je zrušený, `sezam team-log add-member` berie len schválený účet a server účet,
+ktorý denník odobral, sám znova nezapne. Človek teda potrebuje novú pozvánku a
+nový účet.
+
+Čo ostáva:
+
+- Server, ktorý odreže denník **a** pred odoberajúcim zariadením skryje aj
+  obálku člena, nenechá nič, podľa čoho by sa kľúč vymenil. Vymení sa, keď
+  obálka príde.
+- Server, ktorý dvojicu odmietne (aj starší server bez tejto zmeny): účet je
+  zrušený, desktop kľúče vymení a povie, že iné zariadenie môže člena vrátiť a
+  že treba `sezam revoke-user` zopakovať. Stránka odobratie ohlási ako
+  neúspešné.
+- Účet, ktorý server vedie ako čakajúci a o ktorom zariadenie nemá obálku, sa
+  berie ako neschválená pozvánka: zruší sa len na serveri, bez záznamu. Server,
+  ktorý to o schválenom členovi klame, tým odobratie do denníka nepustí.
+- Ak denník člena menuje ako odobratého a server povie, že účet je zrušený
+  alebo že ho nepozná, odobratie sa nepodpisuje znova. Server, ktorý to klame o členovi pustenom späť
+  v stratenej časti, tým odobratie do denníka nepustí a zariadenie s dlhším
+  denníkom ho môže pustiť späť.
+- Záznamy, ktoré v stratenej časti podpísal sám odobratý člen ako admin, nikto
+  znova neurobí: zariadenie, ktoré ich videlo, čaká; cesta von je „Nasledovať
+  denník servera“ (`sezam team-log follow-server`).
+- Ako na `298a1b4`: ak denník servera člena **menuje**, druhé zariadenie ho
+  odoberie a prvé ho v stratenej časti samo odobralo a pustilo späť, prvé ho
+  pustí späť znova. Nevie, že ide o iné odobratie než to svoje.
+- Ako na `298a1b4`: kto mal prístup aj k priečinku, ktorý denník stratil, naň po
+  re-key nedostane nový kľúč, hoci ho denník menuje; pomôže zdieľať mu priečinok
+  znova. Stránka z toho istého dôvodu odobratie odmietne („Atomic batch
+  conflict“), kým sa denník nevráti; desktop ho urobí.
+
+Testy: `tests/test_r13_removal_unnamed.py` (skutočný server; desktop, stránka,
+telefón), mutanty RU4–RU52, RUw1–RUw19, RUp1–RUp10;
+server: `tests/test_r13_removal_unnamed_server.py`.
+
 ## Súbežná rotácia identity na dvoch zariadeniach jedného účtu
 
 | Kde | Čo sa stane |

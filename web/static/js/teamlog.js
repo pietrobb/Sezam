@@ -224,6 +224,50 @@ const SezamTeamLog = (() => {
     state: toCore(state), head, lost, missing, user_id: userId, held_keys: heldKeys, old_signing_pk: oldSigningPk,
   });
 
+  // R13 lost grant (A; the desktop's unnamed_removal.moot and
+  // _drop_access_removed_since): what the removals `served` made past the
+  // fork leave moot of `local`. {moot: hashes of the lost records
+  // that only gave a removed member something, for forkSplit's givenUp (their
+  // author does not make them again); remakes: of the changes to make again,
+  // those that give a removed member nothing back}. With a hand-over to that
+  // member goes its other half, its author's own step down.
+  function forkRemovals(local, served, userId, sodium) {
+    const hashed = (records) => records.map((r) => [recordHash(r, sodium), parseBody(r.body, null)]);
+    const [mine, theirs] = [hashed(local), hashed(served)];
+    const ours = new Set(mine.map(([hash]) => hash));
+    const both = new Set(theirs.map(([hash]) => hash).filter((hash) => ours.has(hash)));
+    const lost = mine.filter(([hash]) => !both.has(hash));
+    const known = new Set(lost.map(([, body]) => changeKey(body)));
+    const out = new Set();    // removed there, maybe let in again since
+    const fresh = new Set();  // by a removal this copy did not lose, or of a member that log did not name
+    theirs.forEach(([hash, body], i) => {
+      if (both.has(hash) || body.type !== 'member.remove') return;
+      // The pair's member.add may be the lost one itself, right before the fork (the same bytes).
+      const before = theirs[i - 1]?.[1];
+      const unnamed = before?.type === 'member.add' && before.data.user_id === body.data.user_id &&
+        before.author === body.author;
+      out.add(body.data.user_id);
+      if (unnamed || !known.has(changeKey(body))) fresh.add(body.data.user_id);
+    });
+    const given = ['member.add', 'member.role', 'member.keys', 'access.set'];
+    let handedBy = null;
+    const moot = new Set(lost.filter(([, { author, type, data }]) => {
+      const gave = given.includes(type) && out.has(data.user_id);
+      const stepDown = type === 'member.role' && data.user_id === author && author === handedBy;
+      handedBy = gave && data.role === 'admin' ? author : null;
+      return gave || stepDown;
+    }).map(([hash]) => hash));
+    const remakes = (bodies) => {
+      let handed = false;  // a hand-over to a removed member goes whole
+      return bodies.filter(({ type, data }) => {
+        const taken = fresh.has(data.user_id) && ['member.add', 'member.role', 'access.set'].includes(type);
+        if (taken && data.role === 'admin') handed = true;
+        return !taken && !(handed && type === 'member.role' && data.user_id === userId && data.role !== 'admin');
+      });
+    };
+    return { moot, remakes };
+  }
+
   // U7e (core/src/teamlog/rotated.rs, tests/vectors/rotated_seals.json): the
   // team keys sealed again to members who rotated their identity since seq
   // `done`, {seal: [{folder, dek_id, user_id, encryption_pk, level}], advance}.
@@ -233,10 +277,17 @@ const SezamTeamLog = (() => {
       withheld: [...withheld].sort(), projected: projected ? toCore(projected) : null,
     });
 
+  // The keys a removal gives an account the log never named (R13 lost grant
+  // A; sezam.teamlog.removal_keys): hashes of its id, keys nobody holds.
+  const removalKeys = (userId) => Object.fromEntries(['signing_pk', 'encryption_pk'].map((name) => [
+    name, recordHash({ body: `sezam-unnamed-removal ${name} ${userId}`, sig: '' })]));
+
   // The data a lost change is made again with on `state`, or null when the log
   // has it already; TeamLogError when it can never land (the core's,
   // docs/CORE_UNIFICATION.md U7a).
   function resolveChange(state, kind, data) {
+    if (kind === 'member.add' && state.members[data.user_id]?.active &&
+        data.signing_pk === removalKeys(data.user_id).signing_pk) return null;  // the log names them now: only the removal is left
     return answer(ask(state, 'resolve_change', kind, data), 'data');
   }
 
@@ -245,8 +296,8 @@ const SezamTeamLog = (() => {
     emptyState, stateToJson, applyRecord, replay, nextBody, teamArgument,
     isTeamFolder, currentKey, keyGeneration, isStale, maySeal, isAdmin, mayWrite, keyRecipients,
     mayHoldKey, envelopeValid, itemRefusal, tombstoneRefusal, moveRefusal, adminPolicyRefusal,
-    signingKeyRetired, changeKey, readmitted, restorePartEnd, forkRefusal, forkAbandoned, forkFollows, forkSplit, forkTake,
-    resolveChange, rotatedSeals,
+    signingKeyRetired, changeKey, readmitted, restorePartEnd, forkRefusal, forkAbandoned, forkFollows, forkSplit, forkTake, forkRemovals,
+    resolveChange, removalKeys, rotatedSeals,
   };
 })();
 

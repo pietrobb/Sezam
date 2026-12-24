@@ -141,7 +141,7 @@ MUTANTS = (
     # Reverts of reported fixes: restore (INV-2) ---------------------------
     Mutant(
         "R1", "revert", SERVER,
-        "        await _check_against_users(cur, body, None, step, history=True)\n",
+        '        if index not in unnamed:\n            await _check_against_users(cur, body, None, step, history=True)\n',
         "",
         INV2, "4503b79 (H3): a restore runs the append's checks on the history it puts back",
     ),
@@ -1278,14 +1278,14 @@ MUTANTS = (
     ),
     Mutant(
         "EH2", "revert", "src/sezam/vault/sync_writers.py",
-        "            and (own_to_removed(obj) or teamlog.envelope_valid(\n",
-        "            and (teamlog.envelope_valid(\n",
+        "            and (to_removed(obj) or (target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
+        "            and ((target := team.members.get(obj.get(\"target_user_id\") or \"\")) is not None\n",
         ("tests/test_r13_refused_grant_of_a_removed_member.py",),
         "r12 sa: a kept envelope of this account's is not judged again once the log removed its member",
     ),
     Mutant(
         "EH3", "branch", "src/sezam/vault/sync_writers.py",
-        "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\") or own_to_removed(obj)\n",
+        "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\") or to_removed(obj)\n",
         "            or teamlog.current_key(team, found[0]) == obj.get(\"parent_ref\")\n",
         ("tests/test_r13_refused_grant_of_a_removed_member.py",),
         "r12 sa: a removed member's kept envelope is dropped, not withdrawn, once another account re-keyed its folder",
@@ -3943,9 +3943,8 @@ MUTANTS = (
     # desktop's follow-server (Team trust, "Follow the server's team log").
     Mutant(
         "FW1", "revert", "web/static/js/app.js",
-        "    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,\n"
-        "                               ledger.givenUp);\n",
-        "    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn);\n",
+        "                               new Set([...ledger.givenUp, ...removals.moot]));\n",
+        "                               removals.moot);\n",
         ("tests/test_r13_web_follow_server_after_restore.py",),
         "review 2 of d14-tl: what the page's user gave up is not passed to the core: the page still waits "
         "for good (x1)",
@@ -4070,8 +4069,8 @@ MUTANTS = (
     # "Nasledovať denník servera"), as the desktop's follow-server.
     Mutant(
         "FP1", "revert", "mobile/lib/services/team_log_client.dart",
-        "    givenUp: givenUp,\n",
-        "",
+        "    givenUp: {...givenUp, ...removals.moot},\n",
+        "    givenUp: removals.moot,\n",
         ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_follows_once_its_user_gives_the_lost_records_up",),
         "review 2 of d14-tl: what the phone's user gave up is not passed to the core: the phone still "
         "waits for good (x1)",
@@ -4477,7 +4476,7 @@ MUTANTS = (
     ),
     Mutant(
         "DT7", "open", "src/sezam/vault/lost_rekey_record.py",
-        "    if not removed and not tagged & stale:\n",
+        "    if not removed and not tagged & (stale | unnamed_removal.unnamed(db)):\n",
         "    if False:\n",
         ("tests/test_r13_d15_sa_lost_rekey_record.py",),
         "stuck (d15-sa, pinned SecondAdminMachine@46, @60, d9-sa93): a handover's re-key the log does not owe goes back over another device's pending re-key of the same folder, refused (folder_key_moved) on every push",
@@ -5545,6 +5544,589 @@ MUTANTS = (
         "lockout (R13 log-repair): a database emptied by hand for a new team does not get the old team's log",
     ),
 )
+
+# R13 lost grant (A): members removed while the server's log did not name them.
+RU = "tests/test_r13_removal_unnamed.py::"
+RUS = "tests/test_r13_removal_unnamed_server.py::"
+RU_PY = "src/sezam/vault/unnamed_removal.py"
+RU_JS = "web/static/js/app.js"
+RU_TL = "web/static/js/teamlog.js"
+RU_DART = "mobile/lib/services/team_log_client.dart"
+MUTANTS += (
+    Mutant(
+        "RU4", "revert", "src/sezam/vault/revocation.py",
+        "            _remove_unnamed(vault, client, team, user_id)\n",
+        "            client.revoke_user(user_id)\n",
+        (RU + "test_a_member_the_log_does_not_name_reads_nothing_after_the_removal[short desktop]",),
+        "leak: a removal the log cannot name leaves no record, and the desktop re-keys nothing",
+    ),
+    Mutant(
+        "RU5", "revert", "src/sezam/vault/sync_apply.py",
+        "unnamed_removal.goes_with_their_rekey(self, team, created_by, user_id, dek_id)\n",
+        "created_by == self._user_id and target is not None and not target.active\n",
+        (RU + "test_another_admins_grant_on_the_folders_own_key_goes_too[grant not pulled]",),
+        "leak: another admin's lost grant is kept for the log, not taken for the re-key of the member's removal",
+    ),
+    Mutant(
+        "RU6", "revert", "src/sezam/vault/sync_writers.py",
+        "            return obj.get(\"parent_ref\") in team.dek_index and unnamed_removal.goes_with_their_rekey(\n"
+        "                self, team, self._signer_id(obj), obj.get(\"target_user_id\") or \"\", obj[\"parent_ref\"])\n",
+        "            target = team.members.get(obj.get(\"target_user_id\") or \"\")\n"
+        "            return target is not None and not target.active and self._signer_id(obj) == self._user_id\n",
+        (RU + "test_another_admins_grant_on_the_folders_own_key_goes_too[grant pulled]",),
+        "leak: the envelope refused before the removal is not judged again",
+    ),
+    Mutant(
+        "RU7", "open", RU_PY,
+        "    return user_id in unnamed(client._db) and _opens(client, dek_id)\n",
+        "    return _opens(client, dek_id)\n",
+        (RU + "test_a_grant_the_log_lost_is_kept_for_a_member_nobody_removed",),
+        "a member nobody removed loses the grant this device keeps until the log names them",
+    ),
+    Mutant(
+        "RU8", "open", RU_PY,
+        "    return user_id in unnamed(client._db) and _opens(client, dek_id)\n",
+        "    return user_id in unnamed(client._db)\n",
+        (RU + "test_an_envelope_on_a_key_this_device_does_not_open_is_left_alone",),
+        "lockout (review 1 B6): a re-key is owed of a key this device does not open",
+    ),
+    Mutant(
+        "RU9", "open", RU_PY,
+        "    if not _opens(client, current):\n"
+        "        return\n",
+        "",
+        (RU + "test_an_envelope_on_a_key_this_device_does_not_open_is_left_alone",),
+        "lockout (review 1 B6): so is one for a lost key behind it",
+    ),
+    Mutant(
+        "RU10", "revert", RU_PY,
+        "behind.get(envelope_id, current)",
+        "current",
+        (RU + "test_another_admins_lost_grant_goes_with_the_removal[grant pulled]",),
+        "the folder is re-keyed again whenever the envelope comes",
+    ),
+    Mutant(
+        "RU11", "revert", "src/sezam/vault/sync_apply.py",
+        "            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)\n"
+        "            unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)\n",
+        "            self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)\n",
+        (RU + "test_another_admins_lost_grant_goes_with_the_removal[grant not pulled]",),
+        "leak: an envelope on a lost key that comes after the removal re-keys nothing",
+    ),
+    Mutant(
+        "RU12", "revert", "src/sezam/vault/revocation.py",
+        '    unnamed_removal.note_removed_keys(client, team, user_id)\n'
+        '    status = ',
+        '    status = ',
+        (RU + 'test_another_admins_lost_grant_goes_with_the_removal[grant pulled]',),
+        'leak: nor does one that came before it',
+    ),
+    Mutant(
+        "RU13", "revert", "src/sezam/vault/revocation.py",
+        "            unnamed_removal.note_removed_keys(client, team, user_id)\n"
+        "            _handover",
+        "            _handover",
+        (RU + "test_a_named_members_lost_grant_on_a_lost_key",),
+        "leak (review 1 B4): nor does one of a member the log names",
+    ),
+    Mutant(
+        "RU14", "revert", "src/sezam/vault/lost_rekey_record.py",
+        "tagged & (stale | unnamed_removal.unnamed(db))",
+        "tagged & stale",
+        (RU + "test_a_folder_the_log_lost_with_them_is_not_frozen[short desktop]",),
+        "freeze (review 1 B1): a folder the log lost with the member is logged with its old key, and no write to it lands",
+    ),
+    Mutant(
+        "RU15", "revert", "src/sezam/vault/team_log_fork.py",
+        "sorted(given_up(db) | moot)",
+        "sorted(given_up(db))",
+        (RU + "test_another_member_who_saw_the_lost_part_follows[laptop]",),
+        "lockout (review 1 B2): a member who saw the lost grants waits for them for good",
+    ),
+    Mutant(
+        "RU16", "open", RU_PY,
+        ' and data["user_id"] in removed\n',
+        '\n',
+        (RU + 'test_another_member_still_waits_for_the_other_lost_changes[laptop]',),
+        'R16-H1: a device follows a log that lost what somebody else was given',
+    ),
+    Mutant(
+        "RU17", "revert", "src/sezam/vault/team_log_fork.py",
+        "            or body[\"type\"] == \"member.remove\" and body[\"data\"][\"user_id\"] in unnamed])\n",
+        "            ])\n",
+        (RU + "test_a_readmission_the_log_lost_is_not_made_again[laptop]",),
+        "the laptop lets them in again when the lost part removed them once before",
+    ),
+    Mutant(
+        "RU18", "branch", "src/sezam/vault/team_log_fork.py",
+        "unnamed_removal.pairs(teamlog.parse_body(record[\"body\"]) for record in records)",
+        "unnamed_removal.pairs(body for _record, body in made)",
+        (RU + "test_a_readmission_lost_right_after_one_the_pair_repeats[laptop]",),
+        "so when the fork lies between the two records of the removal",
+    ),
+    Mutant(
+        "RU19", "revert", "src/sezam/vault/team_log_local.py",
+        " or kind == \"member.add\" and \"_seen\" not in data\n",
+        "\n",
+        (RU + "test_a_grant_queued_before_the_removal_goes_with_it",
+         RU + "test_no_device_lets_them_in_again[laptop-honest]",),
+        "leak (review 1 B3): a member.add queued again before the removal goes out after it",
+    ),
+    Mutant(
+        "RU20", "open", "src/sezam/vault/team_log_local.py",
+        " and \"_seen\" not in data\n",
+        "\n",
+        ("tests/test_review10_team_queue.py",
+         "tests/test_r18_m5_retry_drops_moot.py",
+         "tests/test_r13_stale_team_change_while_rotation_waits.py",),
+        "a user's own waiting member.add vanishes, where the core refuses it and says why",
+    ),
+    Mutant(
+        "RU21", "revert", "src/sezam/vault/team_log_local.py",
+        "\n"
+        "                    or kind == \"member.role\")\n",
+        ")\n",
+        (RU + "test_a_hand_over_to_the_removed_member_goes_whole[laptop]",),
+        "the hand-over to the removed member takes the other lost changes with it",
+    ),
+    Mutant(
+        "RU22", "revert", "src/sezam/vault/team_log_local.py",
+        "user_id == own_id and batch in handed - {None}:",
+        "False:",
+        (RU + "test_a_hand_over_to_the_removed_member_goes_whole[laptop]",),
+        "half of the hand-over is made again: no admin, refused with the rest",
+    ),
+    Mutant(
+        "RU23", "revert", "src/sezam/vault/team_log_local.py",
+        "{\"_seen\": \"removed\" if user_id in removed_here else seen(user_id), **data}",
+        "{**data, \"_seen\": \"removed\" if user_id in removed_here else seen(user_id)}",
+        (RU + "test_a_waiting_removal_is_not_refused_when_another_device_made_it",),
+        "a waiting removal is set aside once another device let them in and removed them",
+    ),
+    Mutant(
+        "RU24", "open", "src/sezam/vault/revocation.py",
+        '(status in (None, "pending") and not holds_a_key):',
+        'False:',
+        (RU + 'test_an_invitation_nobody_approved_leaves_no_record[short desktop]',),
+        'an invitation nobody approved leaves a record in the log',
+    ),
+    Mutant(
+        "RU25", "revert", "src/sezam/vault/revocation.py",
+        "        keep_aside(vault.db, pair, refusal)\n",
+        "        pass\n",
+        (RU + "test_a_removal_the_log_does_not_take_is_said_and_rekeyed",),
+        "a removal the log does not take leaves no trace on the device",
+    ),
+    Mutant(
+        "RU26", "revert", "src/sezam/vault/revocation.py",
+        "    if refusal is None:\n"
+        "        _forget_set_aside_removals(vault, user_id)\n"
+        "        return\n"
+        "    client.revoke_user(user_id)\n",
+        "    return\n",
+        (RU + "test_a_removal_the_log_does_not_take_is_said_and_rekeyed",),
+        "a removal the log does not take is reported as made",
+    ),
+    Mutant(
+        "RU27", "open", RU_PY,
+        "        if body[\"type\"] == \"member.add\":\n"
+        "            found.discard(body[\"data\"][\"user_id\"])\n",
+        "",
+        (RU + "test_letting_them_in_again_gives_them_the_keys",),
+        "a member let in again stays one the log did not name",
+    ),
+    Mutant(
+        "RU28", "revert", "src/sezam/vault/revocation.py",
+        "        _forget_set_aside_removals(vault, user_id)\n        return\n",
+        "        return\n",
+        (RU + "test_a_removal_the_log_does_not_take_is_said_and_rekeyed[still unnamed-an older server]",),
+        "the refused removal stays aside once the log holds it, and withholds the keys from the member let in again",
+    ),
+    Mutant(
+        "RU29", "revert", "src/sezam/vault/revocation.py",
+        "            _forget_set_aside_removals(vault, user_id)\n        elif",
+        "        elif",
+        (RU + "test_a_removal_the_log_does_not_take_is_said_and_rekeyed[named meanwhile-an older server]",),
+        "so when the log named the member meanwhile",
+    ),
+    Mutant(
+        "RU30", "revert", "src/sezam/vault/revocation.py",
+        '    if (status in (None, "revoked")) if known else',
+        '    if True if known else',
+        (RU + 'test_a_member_the_log_removed_once_is_removed_again[short desktop]',),
+        'leak: a member let in again in the lost part, whom the log holds as removed, is let in once more',
+    ),
+    Mutant(
+        "RU31", "open", "src/sezam/vault/revocation.py",
+        '    if (status in (None, "revoked")) if known else',
+        '    if False if known else',
+        (RU + 'test_a_member_the_log_removed_once_is_removed_again[short desktop]',),
+        'a removal the log and the server both hold is signed again',
+    ),
+    Mutant(
+        "RU32", "revert", "src/sezam/vault/revocation.py",
+        '(status in (None, "pending") and not holds_a_key):',
+        '(status in (None, "pending")):',
+        (RU + 'test_an_account_that_holds_a_key_is_no_invitation[short desktop-pending]',),
+        'leak (review 2 B4): a member the server calls an invitation is revoked without a record, and nothing is re-keyed',
+    ),
+    Mutant(
+        "RU33", "open", "src/sezam/vault/revocation.py",
+        '(status in (None, "pending") and not holds_a_key):',
+        '(status == "pending" and not holds_a_key):',
+        (RU + 'test_an_account_nobody_knows_leaves_no_record[short desktop]',),
+        'an id neither the log nor the server knows, and which holds no key, gets a record in the log',
+    ),
+    Mutant(
+        "RU34", "revert", "src/sezam/vault/revocation.py",
+        'vault.db.fetchone("SELECT 1 FROM access_envelopes WHERE user_id = ?", (user_id,)) or any(',
+        'any(',
+        (RU + 'test_wherever_the_device_keeps_their_envelope[stored]',),
+        'so when the device stores their envelope',
+    ),
+    Mutant(
+        "RU35", "revert", "src/sezam/vault/revocation.py",
+        '(LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META)\n'
+        '        for obj in',
+        '(LOG_REFUSED_ENVELOPES_META,)\n'
+        '        for obj in',
+        (RU + 'test_wherever_the_device_keeps_their_envelope[with an unknown key]',),
+        'so when it waits for a key the log does not know',
+    ),
+    Mutant(
+        "RU36", "revert", "src/sezam/vault/revocation.py",
+        'keys = teamlog.removal_keys(user_id) if known is None else {',
+        'keys = client._request("GET", f"/api/users/{user_id}/keys", auth=True) if known is None else {',
+        (RU + 'test_half_of_the_removal_gives_nobody_a_key[short desktop]', RU + "test_a_wrong_answer_about_the_keys_reaches_no_record[short desktop-Erik's]",),
+        "leak and lockout (review 2 B1, B2): the server's word for the removed account's keys is in the log for good",
+    ),
+    Mutant(
+        "RU37", "open", "src/sezam/vault/revocation.py",
+        'keys = teamlog.removal_keys(user_id) if known is None else {',
+        'keys = teamlog.removal_keys(user_id) if True else {',
+        (RU + 'test_a_member_the_log_removed_once_is_removed_again[short desktop]',),
+        'a member the log named loses the keys it named: they are retired',
+    ),
+    Mutant(
+        "RU38", "revert", "src/sezam/vault/revocation.py",
+        '    unnamed_removal.refuse_half_a_removal(projected, user_id)\n',
+        "",
+        (RU + 'test_half_of_the_removal_gives_nobody_a_key[short desktop]',),
+        'half a removal: a share to the removed member is taken as made',
+    ),
+    Mutant(
+        "RU39", "revert", "src/sezam/vault/team_migration.py",
+        '    unnamed_removal.refuse_half_a_removal(state, user_id)\n',
+        "",
+        (RU + 'test_half_of_the_removal_gives_nobody_a_key[short desktop]',),
+        'half a removal: the role goes to an account whose keys nobody holds',
+    ),
+    Mutant(
+        "RU40", "revert", "src/sezam/teamlog.py",
+        'is not None and member.active:\n'
+        '        return None  # the log names them now',
+        'is not None and False:\n'
+        '        return None  # the log names them now',
+        (RU + 'test_a_removal_made_again_when_the_log_names_them[laptop]',),
+        'lockout: a removal made again is set aside when the log names the member (member_exists)',
+    ),
+    Mutant(
+        "RU41", "open", "src/sezam/vault/team_log_local.py",
+        'teamlog.member_with_keys(state, user_id) if trusted',
+        'state.members.get(user_id) if trusted',
+        (RU + 'test_a_wrong_answer_about_the_keys_reaches_no_record[short desktop-made up]',),
+        'keys nobody holds decide whose signature is right',
+    ),
+    Mutant(
+        "RU42", "open", "src/sezam/vault/sync_client.py",
+        'teamlog.member_with_keys(state, user_id) if trusted',
+        'state.members.get(user_id) if trusted',
+        (RU + 'test_a_wrong_answer_about_the_keys_reaches_no_record[short desktop-made up]',),
+        'a new device pins keys nobody holds',
+    ),
+    Mutant(
+        "RU43", "revert", RU_PY,
+        '        if gave or body["type"] == "member.role" and data["user_id"] == author == handed_by:\n',
+        '        if gave:\n',
+        (RU + 'test_another_member_who_saw_the_hand_over_follows[laptop]',),
+        'lockout (review 2 B3): a member who saw the hand-over waits for its other half for good',
+    ),
+    Mutant(
+        "RU44", "open", RU_PY,
+        'author if gave and data.get("role") == "admin" else None',
+        'author if data.get("role") == "admin" else None',
+        (RU + 'test_half_a_hand_over_to_a_member_still_there_is_waited_for[laptop]',),
+        'half of a hand-over to a member nobody removed is given up',
+    ),
+    Mutant(
+        "RU45", "revert", "server/app/team_log.py",
+        '        if index not in unnamed:\n'
+        '            await _check_against_users(cur, body, pending_identity, step)\n',
+        '        await _check_against_users(cur, body, pending_identity, step)\n',
+        (RUS + 'test_the_removal_is_taken_whatever_the_users_table_says[append-active]', RU + 'test_a_member_the_log_does_not_name_reads_nothing_after_the_removal[short desktop]',),
+        "the server refuses the removal: the keys are not the account's",
+    ),
+    Mutant(
+        "RU46", "revert", "server/app/team_log.py",
+        '        if index not in unnamed:\n'
+        '            await _check_against_users(cur, body, None, step, history=True)\n',
+        '        await _check_against_users(cur, body, None, step, history=True)\n',
+        (RUS + 'test_the_removal_is_taken_whatever_the_users_table_says[restore-pending]',),
+        'a server that lost the removal does not take it back',
+    ),
+    Mutant(
+        "RU47", "revert", "server/app/team_log.py",
+        '([v for i, v in enumerate(values) if i not in unnamed] for values in (bodies, steps))',
+        '(bodies, steps)',
+        (RUS + 'test_the_removal_is_taken_whatever_the_users_table_says[restore-active]',),
+        'so: keys the account does not sign in with',
+    ),
+    Mutant(
+        "RU48", "open", "server/app/team_log.py",
+        'nobodys and restore if after is None',
+        'nobodys if after is None',
+        (RUS + 'test_nothing_else_is_taken_on_keys_the_account_does_not_hold[alone]',),
+        'an append names a member on keys nobody holds',
+    ),
+    Mutant(
+        "RU49", "revert", "server/app/team_log.py",
+        'nobodys and restore if after is None',
+        'False if after is None',
+        (RUS + 'test_a_restore_in_parts_brings_it_back[1]',),
+        'a restore whose part ends between the two records is refused for good',
+    ),
+    Mutant(
+        "RU50", "open", "server/app/team_log.py",
+        '            after["type"] == "member.remove" and after["data"]["user_id"] == member_id)\n',
+        '            after["type"] == "member.remove")\n',
+        (RUS + 'test_nothing_else_is_taken_on_keys_the_account_does_not_hold[somebody else removed next]',),
+        'so when somebody else is removed next',
+    ),
+    Mutant(
+        "RU51", "open", "server/app/team_log.py",
+        ' and (nobodys or keys == named.get(member_id)):',
+        ':',
+        (RUS + 'test_nothing_else_is_taken_on_keys_the_account_does_not_hold[other keys]',),
+        "keys that are somebody's, but not the account's, are in the log",
+    ),
+    Mutant(
+        "RU52", "revert", "server/app/team_log.py",
+        '(nobodys or keys == named.get(member_id))',
+        'nobodys',
+        (RUS + 'test_a_member_removed_before_is_removed_again_on_the_logs_own_keys',),
+        'a member the log removed once, whose keys changed in the lost part, cannot be removed again',
+    ),
+    Mutant(
+        "RUw1", "revert", RU_JS,
+        "new Set([...ledger.givenUp, ...removals.moot])",
+        "ledger.givenUp",
+        (RU + "test_another_member_who_saw_the_lost_part_follows[page]",),
+        "lockout (review 1 B2), page: a member's page waits for the lost grants for good",
+    ),
+    Mutant(
+        "RUw2", "open", RU_TL,
+        'const gave = given.includes(type) && out.has(data.user_id);',
+        'const gave = given.includes(type);',
+        (RU + 'test_another_member_still_waits_for_the_other_lost_changes[page]',),
+        'page: it follows a log that lost what somebody else was given',
+    ),
+    Mutant(
+        "RUw3", "revert", RU_TL,
+        "if (unnamed || !known",
+        "if (!known",
+        (RU + "test_a_readmission_the_log_lost_is_not_made_again[page]",),
+        "page: it lets them in again when the lost part removed them once before",
+    ),
+    Mutant(
+        "RUw4", "branch", RU_TL,
+        "const before = theirs[i - 1]?.[1];",
+        "const before = i && !both.has(theirs[i - 1][0]) ? theirs[i - 1][1] : null;",
+        (RU + "test_a_readmission_lost_right_after_one_the_pair_repeats[page]",),
+        "page: so when the fork lies between the two records of the removal",
+    ),
+    Mutant(
+        "RUw5", "revert", RU_JS,
+        "const remake = removals.remakes(take.follow.remake);",
+        "const { remake } = take.follow;",
+        (RU + "test_a_readmission_the_log_lost_is_not_made_again[page]",
+         RU + "test_a_hand_over_to_the_removed_member_goes_whole[page]",),
+        "page: lost changes for the removed member are made again",
+    ),
+    Mutant(
+        "RUw6", "revert", RU_TL,
+        "!(handed && type === 'member.role' && data.user_id === userId && data.role !== 'admin')",
+        "true",
+        (RU + "test_a_hand_over_to_the_removed_member_goes_whole[page]",),
+        "page: half of the hand-over is made again",
+    ),
+    Mutant(
+        "RUw7", "open", RU_TL,
+        "if (unnamed || !known.has(changeKey(body))) ",
+        "",
+        (RU + "test_a_readmission_past_a_removal_the_log_names_is_made_again_as_before[page]",),
+        "page: a readmission is left out for a removal this account made itself before it",
+    ),
+    Mutant(
+        "RUw8", "revert", RU_JS,
+        '        plan = webTeamRekeyPlan(team, revokedUserId, _sodium, true);\n',
+        "",
+        (RU + 'test_a_member_the_log_does_not_name_reads_nothing_after_the_removal[new tab]', RU + 'test_the_laptop_does_not_let_them_in_again[new tab-laptop behind-honest]',),
+        'leak: the page removes a member the log does not name without a record',
+    ),
+    Mutant(
+        "RUw9", "open", RU_JS,
+        "        : (!status || status === 'pending') && !revokedEnvelopes.length;",
+        '        : false;',
+        (RU + 'test_an_invitation_nobody_approved_leaves_no_record[new tab]',),
+        'page: an invitation nobody approved leaves a record in the log',
+    ),
+    Mutant(
+        "RUw10", "revert", RU_JS,
+        "        if (behind && Object.hasOwn(team.folders, behind)",
+        "        if (false && Object.hasOwn(team.folders, behind)",
+        (RU + "test_the_page_removes_another_admins_lost_grant",),
+        "leak, page: a lost key whose archive opens the current one re-keys nothing",
+    ),
+    Mutant(
+        "RUw11", "open", RU_JS,
+        " &&\n"
+        "                state.deks[TL.currentKey(team, behind)]) logFolders.push(behind);",
+        ") logFolders.push(behind);",
+        (RU + "test_the_page_removes_a_member_whose_folder_it_cannot_rekey",),
+        "page: a member cannot be removed for a re-key the page cannot build",
+    ),
+    Mutant(
+        "RUw12", "revert", "web/static/js/app.js",
+        "known ? (!status || status === 'revoked')",
+        'known ? true',
+        (RU + "test_a_member_the_log_removed_once_is_removed_again[new tab]",),
+        "leak, page: a member let in again in the lost part, whom the log holds as removed, is let in once more",
+    ),
+    Mutant(
+        "RUw13", "open", "web/static/js/app.js",
+        "known ? (!status || status === 'revoked')",
+        'known ? false',
+        (RU + "test_a_member_the_log_removed_once_is_removed_again[new tab]",),
+        "page: a removal the log and the server both hold is signed again",
+    ),
+    Mutant(
+        "RUw14", "revert", RU_JS,
+        "        : (!status || status === 'pending') && !revokedEnvelopes.length;",
+        "        : (!status || status === 'pending');",
+        (RU + 'test_an_account_that_holds_a_key_is_no_invitation[new tab-pending]',),
+        'leak (review 2 B4), page: it reports a removal and signs none when the server calls the member an invitation',
+    ),
+    Mutant(
+        "RUw15", "open", RU_JS,
+        'const keys = known ? { signing_pk: known.signingPk, encryption_pk: known.encryptionPk }\n'
+        '            : TL.removalKeys(revokedUserId);',
+        'const keys = TL.removalKeys(revokedUserId);',
+        (RU + 'test_a_member_the_log_removed_once_is_removed_again[new tab]',),
+        'page: a member the log named loses the keys it named: they are retired',
+    ),
+    Mutant(
+        "RUw16", "revert", RU_TL,
+        'return gave || stepDown;',
+        'return gave;',
+        (RU + 'test_another_member_who_saw_the_hand_over_follows[page]',),
+        'lockout (review 2 B3), page: a member who saw the hand-over waits for its other half for good',
+    ),
+    Mutant(
+        "RUw17", "open", RU_TL,
+        "handedBy = gave && data.role === 'admin'",
+        "handedBy = data.role === 'admin'",
+        (RU + 'test_half_a_hand_over_to_a_member_still_there_is_waited_for[page]',),
+        'page: half of a hand-over to a member nobody removed is given up',
+    ),
+    Mutant(
+        "RUw18", "revert", RU_TL,
+        'data.signing_pk === removalKeys(data.user_id).signing_pk) return null;',
+        'false) return null;',
+        (RU + 'test_a_removal_made_again_when_the_log_names_them[page]',),
+        'page: a removal made again is refused when the log names the member (member_exists)',
+    ),
+    Mutant(
+        "RUw19", "open", RU_JS,
+        "        : (!status || status === 'pending') && !revokedEnvelopes.length;",
+        "        : (status === 'pending') && !revokedEnvelopes.length;",
+        (RU + "test_an_account_nobody_knows_leaves_no_record[new tab]",),
+        "page: an id neither the log nor the server knows, and which holds no key, gets a record in the log",
+    ),
+    Mutant(
+        "RUp1", "revert", RU_DART,
+        "{...givenUp, ...removals.moot}",
+        "givenUp",
+        (RU + "test_another_member_who_saw_the_lost_part_follows[phone]",),
+        "lockout (review 1 B2), phone: a member's phone waits for the lost grants for good",
+    ),
+    Mutant(
+        "RUp2", "open", RU_DART,
+        "given.contains(body['type']) && removed.contains(data['user_id']);",
+        "given.contains(body['type']);",
+        (RU + 'test_another_member_still_waits_for_the_other_lost_changes[phone]',),
+        'phone: it follows a log that lost what somebody else was given',
+    ),
+    Mutant(
+        "RUp3", "revert", RU_DART,
+        "if (unnamed || !known",
+        "if (!known",
+        (RU + "test_a_readmission_the_log_lost_is_not_made_again[phone]",),
+        "phone: it lets them in again when the lost part removed them once before",
+    ),
+    Mutant(
+        "RUp4", "branch", RU_DART,
+        "      before = body;\n"
+        "      continue;\n",
+        "      continue;\n",
+        (RU + "test_a_readmission_lost_right_after_one_the_pair_repeats[phone]",),
+        "phone: so when the fork lies between the two records of the removal",
+    ),
+    Mutant(
+        "RUp5", "revert", RU_DART,
+        "if (!taken && !ownHalf) out.add(body);",
+        "out.add(body);",
+        (RU + "test_a_readmission_the_log_lost_is_not_made_again[phone]",
+         RU + "test_a_hand_over_to_the_removed_member_goes_whole[phone]",),
+        "phone: lost changes for the removed member are made again",
+    ),
+    Mutant(
+        "RUp6", "revert", RU_DART,
+        "if (!taken && !ownHalf) out.add(body);",
+        "if (!taken) out.add(body);",
+        (RU + "test_a_hand_over_to_the_removed_member_goes_whole[phone]",),
+        "phone: half of the hand-over is made again",
+    ),
+    Mutant(
+        "RUp7", "open", RU_DART,
+        "      if (unnamed || !known.contains(TeamLog.changeKey(body)))\n"
+        "        fresh.add(userId);",
+        "      if (unnamed || known.isNotEmpty) fresh.add(userId);",
+        (RU + "test_a_readmission_past_a_removal_the_log_names_is_made_again_as_before[phone]",),
+        "phone: a readmission is left out for a removal this account made itself before it",
+    ),
+    Mutant(
+        "RUp8", "revert", RU_DART,
+        'if (gave || stepDown) moot.add(hash);',
+        'if (gave) moot.add(hash);',
+        (RU + 'test_another_member_who_saw_the_hand_over_follows[phone]',),
+        'lockout (review 2 B3), phone: a member who saw the hand-over waits for its other half for good',
+    ),
+    Mutant(
+        "RUp9", "open", RU_DART,
+        "handedBy = gave && data['role'] == 'admin'",
+        "handedBy = data['role'] == 'admin'",
+        (RU + 'test_half_a_hand_over_to_a_member_still_there_is_waited_for[phone]',),
+        'phone: half of a hand-over to a member nobody removed is given up',
+    ),
+    Mutant(
+        "RUp10", "revert", "mobile/lib/services/team_log.dart",
+        "data['signing_pk'] == removalSigningKey(userId as String)",
+        'false',
+        (RU + 'test_a_removal_made_again_when_the_log_names_them[phone]',),
+        'phone: a removal made again is refused when the log names the member (member_exists)',
+    ),
+)
+
 
 # Review 10 section 7 point 5: these run on every pull request too (the
 # whole list nightly). The ones this review asked for plus the vouchers'.

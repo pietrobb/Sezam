@@ -726,6 +726,98 @@ Future<LocalTeamLog?> syncTeamLog({
   }
 }
 
+/// R13 lost grant (A; the page's TL.forkRemovals, the desktop's
+/// unnamed_removal.moot and _drop_access_removed_since): what the removals
+/// [served] made past the fork leave moot of [local].
+class TeamLogForkRemovals {
+  TeamLogForkRemovals(this.moot, this._fresh, this._ownUserId);
+
+  /// The hashes of the lost records that only gave a removed
+  /// member something, the author's own step down in a hand-over to that
+  /// member included: their author does not make them again.
+  final Set<String> moot;
+  final Set<String> _fresh;
+  final String? _ownUserId;
+
+  /// Of the changes to make again, those that give a removed member nothing
+  /// back; a hand-over to them goes whole.
+  List<Map<String, dynamic>> remakes(List<Map<String, dynamic>> bodies) {
+    var handed = false;
+    final out = <Map<String, dynamic>>[];
+    for (final body in bodies) {
+      final data = body['data'] as Map;
+      final role = body['type'] == 'member.role';
+      final taken =
+          _fresh.contains(data['user_id']) &&
+          (role || const {'member.add', 'access.set'}.contains(body['type']));
+      if (taken && data['role'] == 'admin') handed = true;
+      final ownHalf =
+          handed &&
+          role &&
+          data['user_id'] == _ownUserId &&
+          data['role'] != 'admin';
+      if (!taken && !ownHalf) out.add(body);
+    }
+    return out;
+  }
+}
+
+TeamLogForkRemovals teamLogForkRemovals(
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+  String? ownUserId,
+) {
+  Map<String, Map<String, dynamic>> hashed(List<Map<String, dynamic>> log) => {
+    for (final (i, r) in log.indexed)
+      TeamLog.recordHash(r): TeamLog.parseBody(r['body'], i),
+  };
+  final lost = hashed(local);
+  final theirs = hashed(served);
+  final both = lost.keys.toSet().intersection(theirs.keys.toSet());
+  lost.removeWhere((hash, _) => both.contains(hash));
+  final known = {for (final body in lost.values) TeamLog.changeKey(body)};
+  final removed = <String>{}; // there, maybe let in again since
+  // By a removal this copy did not lose, or of a member that log did not name.
+  final fresh = <String>{};
+  Map<String, dynamic>? before;
+  for (final MapEntry(key: hash, value: body) in theirs.entries) {
+    final userId = (body['data'] as Map)['user_id'];
+    if (both.contains(hash)) {
+      // The pair's member.add may be the lost one itself, right before the
+      // fork (the same bytes).
+      before = body;
+      continue;
+    }
+    if (body['type'] == 'member.remove') {
+      final unnamed =
+          before != null &&
+          before['type'] == 'member.add' &&
+          (before['data'] as Map)['user_id'] == userId &&
+          before['author'] == body['author'];
+      removed.add(userId as String);
+      if (unnamed || !known.contains(TeamLog.changeKey(body)))
+        fresh.add(userId);
+    }
+    before = body;
+  }
+  const given = {'member.add', 'member.role', 'member.keys', 'access.set'};
+  final moot = <String>{};
+  Object? handedBy;
+  for (final MapEntry(key: hash, value: body) in lost.entries) {
+    final data = body['data'] as Map;
+    final author = body['author'];
+    final gave =
+        given.contains(body['type']) && removed.contains(data['user_id']);
+    final stepDown =
+        body['type'] == 'member.role' &&
+        data['user_id'] == author &&
+        author == handedBy;
+    if (gave || stepDown) moot.add(hash);
+    handedBy = gave && data['role'] == 'admin' ? author : null;
+  }
+  return TeamLogForkRemovals(moot, fresh, ownUserId);
+}
+
 /// Goal #442 (bg344 random run of TeamLogMachine): the server lost its log
 /// and one device of this account put back a shorter copy, so it forks from
 /// what this phone holds. Review 18c300f R16-H1: the server keeps what a
@@ -768,6 +860,12 @@ Future<LocalTeamLog?> _followFork(
         'hashes': [pin['hash']],
       },
   ];
+  final TeamLogForkRemovals removals;
+  try {
+    removals = teamLogForkRemovals(local.records, served, ownUserId);
+  } on TeamLogError catch (e) {
+    throw _ForkRefused('$e'); // a served record that is none
+  }
   final split = TeamLog.forkSplit(
     local.records,
     served,
@@ -775,7 +873,7 @@ Future<LocalTeamLog?> _followFork(
     ownUserId,
     ownKeys,
     withdrawn,
-    givenUp: givenUp,
+    givenUp: {...givenUp, ...removals.moot},
   );
   final refusal = split['refusal'] as String?;
   if (refusal != null && refusal.contains(forkAuthorRemakes)) {
@@ -832,10 +930,10 @@ Future<LocalTeamLog?> _followFork(
     return followed;
   }
 
-  final bodies = [
+  final bodies = removals.remakes([
     for (final body in plan['remake'] as List)
       Map<String, dynamic>.from(body as Map),
-  ];
+  ]);
   if (bodies.isEmpty) return follow(LocalTeamLog(served, team));
   if (ownUserId == null || remake == null) return null;
   // Review 18c300f R16-M5 (desktop: _follow_fork queues them again): this

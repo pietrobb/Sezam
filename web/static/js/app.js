@@ -4735,7 +4735,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
     // TL5: once the organisation has a team log, its folders are re-keyed by
     // the log (webTeamRekeyPlan); the rules below stay for keys outside it.
     const team = state.teamLog?.team || null;
-    const plan = team ? webTeamRekeyPlan(team, revokedUserId, _sodium) : null;
+    let plan = team ? webTeamRekeyPlan(team, revokedUserId, _sodium) : null;
     const legacyKept = new Set();
     const affectedDekIds = [...new Set(revokedEnvelopes.map(obj => obj.parent_ref))].filter(dekId => {
         if (!team) return true;
@@ -4751,6 +4751,21 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         return true;
     });
     const users = await apiFetch('/api/users');
+    // R13 lost grant (A): a member the log does not hold as one (the server
+    // lost, or cut, the records that let them in) is signed out of it as an
+    // add and a removal in one (desktop: revocation._remove_unnamed). An
+    // invitation nobody approved is no member anywhere: the server alone
+    // forgets it; an account a key was sealed to is none, whatever the server
+    // calls it. One the log removed is not removed again when the server
+    // revoked it too, or knows no such account; one it calls active was let in
+    // again in the part the log lost.
+    const known = team?.members[revokedUserId];
+    const status = users.find(user => user.id === revokedUserId)?.status;
+    const gone = known ? (!status || status === 'revoked')
+        : (!status || status === 'pending') && !revokedEnvelopes.length;
+    if (plan && !known?.active && !gone) {
+        plan = webTeamRekeyPlan(team, revokedUserId, _sodium, true);
+    }
     const activeUserIds = new Set(users.filter(user => user.status === 'active').map(user => user.id));
     // Capability review run 141: the archive tag names only revokedUserId, and
     // another admin's device grants again to every member a tagged re-key
@@ -5054,6 +5069,12 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
         const found = Object.hasOwn(team.dekIndex, envelope.parent_ref) ? team.dekIndex[envelope.parent_ref] : null;
         if (found && TL.currentKey(plan.after, found[0]) === envelope.parent_ref &&
                 !logFolders.includes(found[0])) logFolders.push(found[0]);
+        // R13 lost grant (A; desktop: unnamed_removal.note_key_behind): a later
+        // key of a team folder the log lost, whose archive opens the folder's
+        // current one, whoever sealed it. Another key this page opens itself.
+        const behind = found ? null : state.syncObjects[envelope.parent_ref]?.parent_ref;
+        if (behind && Object.hasOwn(team.folders, behind) && !logFolders.includes(behind) &&
+                state.deks[TL.currentKey(team, behind)]) logFolders.push(behind);
     }
     logFolders.sort();
     const teamLog = plan ? [...plan.records] : [];
@@ -10636,8 +10657,9 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     // are the core's (core/src/teamlog/fork_follow.rs).
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const held = webHeldTeamKeys(_sodium);
+    const removals = TL.forkRemovals(local.records, served, state.userId || null, _sodium);
     const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,
-                               ledger.givenUp);
+                               new Set([...ledger.givenUp, ...removals.moot]));
     if (split.refusal) {
         // A later pull, or this browser after a reload, follows from its kept
         // copy (webKeptTeamLog) once the author makes the change again, or
@@ -10669,7 +10691,11 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     // This browser keeps no unpushed identity rotation: a lost one is not linked again.
     const take = TL.forkTake(team, head, lost, split.missing, state.userId || null, held, null);
     if (take.stand) return null;
-    const { remake, abandoned } = take.follow;
+    const { abandoned } = take.follow;
+    const remake = removals.remakes(take.follow.remake);
+    if (remake.length < take.follow.remake.length) {
+        console.warn("Lost team changes for a member the server's team log removed meanwhile are not made again");
+    }
     const followed = remake.length
         ? await remakeWebLostTeamChanges(remake, served, team, _sodium)
         : { records: served, team };
@@ -11146,10 +11172,12 @@ function webFounderLineage(teamLog) {
 /**
  * The team-log part of removing `revokedUserId` (§4.2, §4.3.1): a signed
  * member.remove (unless the log has it already) and the folders that then
- * wait for a re-key. Refused unless this account is an admin in the log and
- * this browser may seal from it.
+ * wait for a re-key. A member the log does not hold as one (`unnamed`) is
+ * added and removed at once, on the keys the log named before or on keys
+ * nobody holds (TL.removalKeys), never on the server's word for them. Refused
+ * unless this account is an admin in the log and this browser may seal from it.
  */
-function webTeamRekeyPlan(team, revokedUserId, _sodium) {
+function webTeamRekeyPlan(team, revokedUserId, _sodium, unnamed = false) {
     const TL = globalThis.SezamTeamLog;
     if (!webTeamLogTrusted(_sodium)) {
         throw teamLogRefusedError('only the admin who founded the team log removes members from the web; use a desktop');
@@ -11157,13 +11185,18 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium) {
     if (!TL.isAdmin(team, state.userId)) throw teamLogRefusedError('this account is not an admin in the team log');
     const records = [];
     let after = team;
-    if (team.members[revokedUserId]?.active) {
-        const record = TL.signRecord(TL.nextBody(after, 'member.remove', state.userId, {
-            user_id: revokedUserId,
-        }), state.keypair.signingSk, _sodium);
+    const append = (kind, data) => {
+        const record = TL.signRecord(TL.nextBody(after, kind, state.userId, data), state.keypair.signingSk, _sodium);
         after = TL.applyRecord(after, record, _sodium);
         records.push(record);
+    };
+    const known = team.members[revokedUserId];
+    if (!known?.active && unnamed) {
+        const keys = known ? { signing_pk: known.signingPk, encryption_pk: known.encryptionPk }
+            : TL.removalKeys(revokedUserId);
+        append('member.add', { user_id: revokedUserId, ...keys, role: 'member' });
     }
+    if (known?.active || unnamed) append('member.remove', { user_id: revokedUserId });
     const folders = Object.keys(after.stale).filter(folder => TL.isStale(after, folder)).sort();
     return { records, after, folders };
 }

@@ -111,7 +111,7 @@ from ulid import ULID
 from .. import teamlog
 from ..crypto.aead import BlobKind, decrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
-from . import pending_states
+from . import pending_states, unnamed_removal
 from .dek import archive_removed
 from .reseal_plan import confirmed_team
 from .sync_common import logger
@@ -232,9 +232,12 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
     }
     removed = sorted(user_id for user_id in tagged if team.members[user_id].active)
     stale = set(team.stale.get(folder, ()))
-    if not removed and not tagged & stale:
+    if not removed and not tagged & (stale | unnamed_removal.unnamed(db)):
         # Only a removal's re-key the log still owes: one that removed nobody
-        # the log lets in (a handover's, untagged) stays as before.
+        # the log lets in (a handover's, untagged) stays as before. A member
+        # removed while the log did not name them (R13 lost grant A) leaves
+        # nothing waiting, and the log did not name this folder then either:
+        # its lost key, made again, froze it for good.
         return []
     holders = {
         r["user_id"] for r in db.fetchall(

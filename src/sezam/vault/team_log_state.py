@@ -117,6 +117,12 @@ def _set_aside(db, aside: list[dict]) -> None:
     outbox.replace_items(db, outbox.TEAM_CHANGE, [(None, item) for item in aside], outbox.REFUSED)
 
 
+def keep_aside(db, changes: list, reason: str) -> None:
+    """Changes that could not even be queued, for 'sezam team-log queue'."""
+    with db.transaction(immediate=True):
+        _set_aside(db, set_aside_changes(db) + [{"change": change, "reason": reason} for change in changes])
+
+
 def retry_set_aside(db) -> tuple[int, list[dict]]:
     """Put the set-aside changes back at the end of the queue: (how many, the dropped ones).
 

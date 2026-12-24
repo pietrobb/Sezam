@@ -548,6 +548,33 @@ async def _apply_to_users(cur, body: dict, step: dict) -> None:
             )
 
 
+def _removals_of_unnamed(bodies: list[dict], before: TeamState, *, restore: bool) -> set[int]:
+    """The indexes of each member.add that the next record, a member.remove,
+    undoes, on keys that are no news: the ones the log names for that
+    account, or core.removal_keys (R13 lost grant A: an admin removes a member
+    whose records this log lost, or never had). The two give nobody anything,
+    so what the users table says of the account, its keys first, is not asked:
+    a wrong answer kept the removal out of the log. Alone the add is judged as
+    any other; only a restore sent in parts may end on one whose keys nobody
+    holds, and the next part removes the member."""
+    named = {uid: (m.signing_pk, m.encryption_pk) for uid, m in before.members.items()}
+    found = set()
+    for index, body in enumerate(bodies):
+        data = body["data"]
+        if "signing_pk" not in data:
+            continue
+        member_id, keys = data["user_id"], (data["signing_pk"], data["encryption_pk"])
+        nobodys = keys == tuple(core.removal_keys(member_id).values())
+        after = bodies[index + 1] if index + 1 < len(bodies) else None
+        undone = nobodys and restore if after is None else (
+            after["type"] == "member.remove" and after["data"]["user_id"] == member_id)
+        if body["type"] == "member.add" and undone and (nobodys or keys == named.get(member_id)):
+            found.add(index)
+        else:
+            named[member_id] = keys
+    return found
+
+
 async def append(
     cur, records: list, user_id: str, *, pending_identity: Optional[tuple[str, str]] = None,
     prepared: Optional[Prepared] = None,
@@ -564,8 +591,10 @@ async def append(
     bodies, current, steps = prepared.bodies, prepared.current, prepared.steps
     await _refuse_superseded_recovery(cur, bodies, restored=current)
     now_ms = int(time.time() * 1000)
-    for record, body, step in zip(records, bodies, steps):
-        await _check_against_users(cur, body, pending_identity, step)
+    unnamed = _removals_of_unnamed(bodies, prepared.before, restore=False)
+    for index, (record, body, step) in enumerate(zip(records, bodies, steps)):
+        if index not in unnamed:
+            await _check_against_users(cur, body, pending_identity, step)
         await cur.execute(
             "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
@@ -766,6 +795,9 @@ async def _refuse_restored_keys(
     # than this registration) is no refusal; the account comes back under
     # this id with exactly these keys (POST /auth/rejoin). The rule is the
     # core's (core/src/server.rs restored_keys_refusal, R11-P2-1c).
+    # A removal of a member the log did not name gives them no keys.
+    unnamed = _removals_of_unnamed(bodies, before, restore=True)
+    bodies, steps = ([v for i, v in enumerate(values) if i not in unnamed] for values in (bodies, steps))
     own: dict[str, tuple[list[dict], list[dict]]] = {}
     for body, step in zip(bodies, steps):
         data = body.get("data")
@@ -923,8 +955,10 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
     await _refuse_restored_founder(cur, bodies, prepared.before, current, uploader, user_id, lock=True)
     await _refuse_superseded_recovery(cur, bodies, restored=current, uploader=user_id, before=prepared.before)
     now_ms = int(time.time() * 1000)
+    unnamed = _removals_of_unnamed(bodies, prepared.before, restore=True)
     for index, (record, body, step) in enumerate(zip(records, bodies, steps)):
-        await _check_against_users(cur, body, None, step, history=True)
+        if index not in unnamed:
+            await _check_against_users(cur, body, None, step, history=True)
         await _refuse_restored_admin_off_keys(cur, body, step, bodies[index + 1:], steps[index + 1:], user_id)
         await cur.execute(
             "INSERT INTO team_log (seq, prev, hash, body, sig, author, created_at) "

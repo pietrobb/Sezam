@@ -14,7 +14,7 @@ from typing import Optional
 from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import key_store, outbox, pending_states, queued_base, sync_core
+from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed_removal
 from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
 from .key_rotation import (
@@ -615,7 +615,7 @@ class ApplyMixin:
                 team, created_by, user_id, dek_id, obj.get("access_level"), target.encryption_pk,
             ):
                 logger.warning("Envelope %s refused by the team log", obj_id)
-                own_to_removed = created_by == self._user_id and target is not None and not target.active
+                own_to_removed = unnamed_removal.goes_with_their_rekey(self, team, created_by, user_id, dek_id)
                 if not own_to_removed and teamlog.current_key(team, team.dek_index[dek_id][0]) == dek_id:
                     # Not stored and not used; kept as the server sent it for
                     # the pull after the log takes it, or removes its member
@@ -649,7 +649,9 @@ class ApplyMixin:
             logger.warning("Envelope %s on a key the team log does not know; held until it does", obj_id)
             waiting[obj_id] = obj
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
+            unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)
             return
+        unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)
         # Save only a signature verified with the log's current key at receipt,
         # never a key picked from the server's archive after it was retired.
         if team is not None and dek_id in team.dek_index:

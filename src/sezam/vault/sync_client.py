@@ -1091,7 +1091,7 @@ class SyncClient(
             trusted = state is not None and self.team_log_trusted(state)
         except (TeamLogMismatch, teamlog.TeamLogError):  # no log held: the server's word alone
             return None
-        member = state.members.get(user_id) if trusted else None
+        member = teamlog.member_with_keys(state, user_id) if trusted else None
         if member is None:
             return None
         logged = (bytes.fromhex(member.signing_pk), bytes.fromhex(member.encryption_pk))

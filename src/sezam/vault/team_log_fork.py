@@ -16,7 +16,7 @@ import logging
 from contextlib import nullcontext
 
 from .. import teamlog
-from . import oplock, sync_core, team_log_withdrawn
+from . import oplock, sync_core, team_log_withdrawn, unnamed_removal
 from ..models import new_ulid
 from .team_log_state import FETCH_PAGES, _set_queued_changes, queued_changes
 
@@ -107,9 +107,13 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     copy = [{"body": row["body"], "sig": row["sig"]} for row in rows]
     keypair = getattr(client, "_keypair", None)
     held = None if keypair is None else [keypair.signing_pk.hex(), keypair.encryption_pk.hex()]
+    try:
+        moot = unnamed_removal.moot(copy, records)
+    except teamlog.TeamLogError:
+        return None, None  # a served record that is none: the core stands on it too
     split = sync_core.call(
         "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
-        withdrawn=sorted(team_log_withdrawn.withdrawn(db)), given_up=sorted(given_up(db)),
+        withdrawn=sorted(team_log_withdrawn.withdrawn(db)), given_up=sorted(given_up(db) | moot),
     )
     if "refusal" in split:
         refusal = split["refusal"]
@@ -157,9 +161,16 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         # R17-N8, capability finding 691: a removal on the server's side
         # takes what waits here for the member (the lost changes made again
         # too), as on a plain pull; one this device lost it knew of already.
+        # Not one of a member the served log did not name (R13 lost grant A):
+        # that one was removed there, whatever was lost here before it (the
+        # pair's member.add is the lost one itself where the fork follows it:
+        # the same bytes on the same head).
         known = {teamlog.change_key(teamlog.parse_body(row["body"])) for row in rows[fork:]}
+        made = [(record, teamlog.parse_body(record["body"])) for record in records[fork:]]
+        unnamed = unnamed_removal.pairs(teamlog.parse_body(record["body"]) for record in records)
         client._drop_access_removed_since([
-            r for r in records[fork:] if teamlog.change_key(teamlog.parse_body(r["body"])) not in known])
+            record for record, body in made if teamlog.change_key(body) not in known
+            or body["type"] == "member.remove" and body["data"]["user_id"] in unnamed])
     logger.warning("Followed the server's team log from record %s, which forks from this device's copy; "
                    "%s own change(s) queued again", fork, len(requeued))
     return state, None
