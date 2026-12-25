@@ -982,13 +982,15 @@ class TeamDialog(QDialog):
         if reply == QMessageBox.Yes:
             vault = self._vault
 
+            from ..vault.rekey_net import stay_lines
             from ..vault.revocation import RekeyPending, revoke_member
 
             def revoke():
                 revoke_member(vault, self._get_server_client(), user_id)
 
             def revoked(_result):
-                QMessageBox.information(self, "Revoked", f"Access revoked for '{user_name}'.")
+                QMessageBox.information(
+                    self, "Revoked", "\n".join([f"Access revoked for '{user_name}'.", *stay_lines(vault.db)]))
                 self._refresh_users()
 
             def failed(exc):

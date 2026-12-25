@@ -328,6 +328,7 @@ FUNCTIONS: dict[str, Op] = {
     "reseed:reseed_server": Op("the first admin of an empty server, with this vault's identity",
                                "whoever unlocked the vault, while the server has no admin", ("POST /api/bootstrap",),
                                tests=("tests/test_ai_r3_reseed.py",)),
+    "rekey_net:stay_lines": read("tests/test_r13_rekey_net.py"),
     "revocation:grant_member": Op("a member's access to a folder: envelope and access.set", LOG_ADMIN, (PUSH, APPEND),
                                   tests=("tests/test_grant_folder_access.py",)),
     "revocation:push_report": read("tests/test_r17_r9c_gui_finish_rekeys.py"),

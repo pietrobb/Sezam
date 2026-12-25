@@ -3067,6 +3067,103 @@ Ostáva:
   zopakuje aj stratené vyššie právo a člen skončí s ním (v príklade vyššie má
   Eve zápis). Po obnove treba práva členov skontrolovať.
 
+## Opravené: odobratie člena vždy dobehne (R13 rekey-net; D5 bod 3, pravidlá M a P)
+
+Re-key po odobratí je nový kľúč, jeho obálky a záznam v denníku. Položky idú
+v tej istej dávke, no jediná položka vedela dávku zastaviť natrvalo a priečinok
+ostal na kľúči, ktorý odobratý člen drží. Na 298a1b4 to spravili:
+
+- poctivý server: Alice si presunula vlastnú položku z Fin do svojho
+  priečinka; laptop, ktorý ju držal, končil na „Atomic re-key batch conflict“
+  pri každom pushi;
+- položka, ktorá menuje kľúč Fin a neotvorí sa (aj jej názov), je vnorená
+  prihlboko na čítanie alebo má dve časti pod dvoma kľúčmi;
+- položka na verzii 2147483647 (server odmietol každý push, 422) alebo po
+  novom zapečatení nad 1 MiB;
+- položka, ktorej dĺžka názvu na začiatku nesedí: pull desktopu na nej skončil
+  chybou, takže sa nedala odobrať ani Alice, ktorá ju poslala.
+
+Pravidlo (`src/sezam/vault/rekey_net.py`, na stránke `buildWebRekeyBatch` a
+`finishWebRevocation`):
+
+1. Čo sa nedá znova zapečatiť, ostane tak, ako je, na kľúči, ktorý menuje.
+2. Ak server dávku odmietne aj po pulle a prestavaní a odmietol len položky,
+   dávka odíde s kľúčmi, obálkami a záznamom bez nich a položky idú hneď po nej
+   po jednej. Odmietnutý kľúč, obálka či záznam re-key zastaví ako predtým, takže
+   klamúci server nezmôže viac než odmietnutím pushu.
+
+Položka, ktorej kľúč toto zariadenie nemá, re-key stále zastaví. Jedna
+prehratá súťaž sa stále prestaví, nič sa nevynechá. Admin sa dozvie, ktorá
+položka ostala, prečo a čo s ňou („Item … stays on its folder's old key …“ v
+`sezam revoke-user`, `sezam push`, `sezam status`, v GUI; na stránke hlásenie
+`admin.rekey_items_left`). Desktop ju skúsi znova zapečatiť pri každom pushi.
+Položku, ktorú si autorka odniesla, desktop hlási ako odmietnutý zápis;
+`sezam pull --full-resync` prevezme kópiu servera. Priečinok, ktorého názov sa
+neotvorí, po odobratí na desktope čaká na premenovanie (nový názov, kľúč
+priečinka nad ním); kým to admin nespraví, zariadenie, ktoré priečinok ešte
+nemá, ho odmietne aj so všetkým v ňom. Stránka taký priečinok na starom kľúči
+nenechá, nový prehliadač by ho už nevidel: ide s id namiesto názvu a premenuje
+sa kdekoľvek. Položku, ktorá ostala, stránka po každom pulle nezapečatí ani
+neposiela dokola. Položku s nesprávnou dĺžkou alebo s najviac štyrmi bajtmi
+údajov desktop prevezme tak, ako prišla; neotvorí sa, dá sa však zmazať.
+
+Položky, ktoré na stránke idú až po kľúčoch, sú po odobratí samostatnou prácou
+vo fronte (`sendItemsAfterTheirKeys`): posiela ich každý pull, nedrží ich
+žiadne ďalšie odobratie a nikoho znova neodoberú. Položka frontu odíde, len keď
+ju server prijal alebo keď stránka prevzala kópiu, ktorá je zmazaná alebo pod
+platným kľúčom; nič iné, čo server odpovie, ju nezahodí. Ide nad kópiu, na
+ktorej vznikla, a nad kópiu člena, ktorého denník vyradil alebo ktorý v tom
+priečinku už nesmie zapisovať (jeho klient ju neprinesie). Priečinok ide nad
+každú kópiu pod vymeneným kľúčom: keby ostal, nové zariadenia by stratili
+všetko v ňom.
+
+Kým odobratie nie je dokončené, čakajú tie isté položky v jeho journale. Ak sa
+medzitým na inom zariadení zmení heslo, front sa odloží aj s nimi, stránka si
+vypýta staré heslo a položky sa vrátia ako čakajúce, nie ako úpravy: čo medzitým
+zapečatilo iné zariadenie, nie je konflikt. Z journalu sa vrátia len tie, ktorých
+nový kľúč server má; ostatné zapečatí odobratie samo, keď sa zopakuje.
+
+Pravidlo M (únik L3): položku, ktorej názov a polia pečatia dva rôzne kľúče,
+stránka ani telefón neotvoria, neuložia ani znova nezapečatia. Desktopu
+odobratie nezastaví, jej polia nezapečatí a pull ju neprevezme
+(`one_key_payload`), takže ju ani nepomenuje.
+
+Pravidlo P (únik L2): server stratil záznam o odobratí Carol, denník ju znova
+púšťa dnu a ďalší re-key (odobratie niekoho iného) by jej zapečatil, čo sa
+odvtedy napísalo. Vlastný archív strateného re-keyu menuje, koho odobral.
+Kým je v denníku aktívna, nie je práve odoberaná a tento účet jej potom
+nevydal novú obálku, re-key sa odmietne s menom: najprv ju odobrať znova.
+Znova vpustená týmto adminom prejde.
+
+Testy `tests/test_r13_rekey_net.py`, `tests/test_r13_rekey_net_page.py`,
+`tests/test_r13_rekey_net_phone.py`, mutanty RN1 až RN108.
+
+Ostáva (neblokuje podľa D4):
+- Vynechaná položka je na starom kľúči, ktorý odobratý člen držal; čo v nej
+  bolo, čítať mohol. Zariadenie, ktoré ju nikdy nemalo, ju do nového zapečatenia
+  odmietne („sealed with an old key generation“), kto ju má, číta ju ďalej.
+- Neodoslaná úprava admina na položke, ktorú medzitým zmenil niekto iný, je
+  konflikt a ďalší re-key priečinka naň čaká ako doteraz (`sezam conflicts
+  resolve`).
+- Názov zdieľaného priečinka na poslednej verzii (2147483647) sa nedá zapečatiť
+  znova: po odobratí nové zariadenia priečinok nevidia (rovnako pred balíkom).
+  Zariadenie, ktoré ho má, presunie položky do nového priečinka. Ďalšia verzia.
+- Ak položka na stránke prehrá aj tretiu súťaž (jej autorka ju uloží medzi
+  poslednou prestavbou a prijatím kľúčov) a autorka je stále členkou, ostane na
+  starom kľúči, kým sa autorka nesynchronizuje (jej úprava platí), a stránka ju
+  pomenuje. Ak autorku práve odobrali alebo potom prišla o zápis, platí znenie,
+  ktoré stránka držala: úprava z posledného okamihu sa stratí. Tak isto názov
+  priečinka, ktorý niekto v tej chvíli zmenil.
+- Priečinok, ktorého názov sa neotvorí, je po odobratí z desktopu na nových
+  zariadeniach aj so svojím obsahom neviditeľný, kým ho desktop nepremenuje;
+  keby sa desktop predtým stratil, nepremenuje ho nikto. (Triedenie: N1 druhej
+  kontroly.)
+- Desktop nevie, kto archív podpísal. Člen, ktorý drží stratený kľúč, s klamúcim
+  serverom vie podstrčiť archív so značkou iného člena: desktop potom žiada
+  jeho odobratie, sám nikoho neodoberie. Vpustiť ho znova stačí.
+- Člen vpustený znova bez priečinka (bez obálky od tohto admina) sa počíta ako
+  vrátený denníkom: treba ho odobrať a vpustiť znova.
+
 ## Triedenie nálezov pre vydanie (D4, R13)
 
 Prevádzkovateľ nechal rozhodnutie na nás; platí pre nálezy hĺbkových
@@ -3156,7 +3253,7 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
   `bringWebStraysHome`). Kópiu položky, ktorú zariadenie nedrží, takto neberie:
   nevie, či nie je stará. Ani takú, ktorá by po novom zapečatení presiahla
   limit servera 1 MiB (dá sa poslať aj bez výplne): v priečinku svojho kľúča by
-  zastavila každý jeho re-key, a s ním odobratie člena;
+  po každom re-keyi ostala na kľúči, ktorý odobratý člen drží;
 - položka s dvoma kľúčmi nemá pre denník žiadny známy kľúč: žiadny klient
   ju neberie a odobratie nezastaví;
 - úprava takej položky na webe a telefóne sa odmietne a povie prečo; na
@@ -3204,7 +3301,7 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
   či kópia nevznikla až po odobratí, sa z denníka nedá zistiť.
 - Priečinok na poslednej možnej verzii (2147483647, vie ju zapísať člen s právom
   zápisu) ostane pod starým kľúčom a zariadenie, ktoré re-key robilo, ho
-  neukáže; používateľovi to aplikácia nepovie.
+  neukáže; `sezam push`, `sezam status` aj stránka ho pomenujú (rekey-net).
 - Člen, ktorý y napísal, no Fin už len číta a v Ops píše: jeho desktop chce y
   po presune vrátiť do Fin a server to odmietne. Ostane konflikt; „použiť
   serverovú verziu“ ho vyrieši, nič sa nestratí.
@@ -3218,18 +3315,16 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
 - Pravidlo jednej položky s jedným kľúčom je v troch klientoch; patrí do
   jadra (`sealing_dek_id`), rovnako ako odmietnutie presunu vlastného
   priečinka účtu, ktorý podpísal iný účet.
-- Položka s poškodeným obsahom pod správnym kľúčom priamo v strome priečinka
-  (vie ju zapísať člen s právom zápisu aj na poctivom serveri) zastaví jeho
-  re-key na desktope aj na webe, kým ju admin nezmaže; potom prejde (správanie
-  spred tohto balíka). Mimo stromu priečinka re-key nezastaví, ani keď ju
-  žiadne zariadenie neukáže. Taká kópia ostane pod starým kľúčom.
+- Položka s poškodeným obsahom pod kľúčom priečinka (vie ju zapísať člen s
+  právom zápisu aj na poctivom serveri) jeho re-key nezastaví, ani keď ju
+  žiadne zariadenie neukáže. Ostane pod starým kľúčom; v strome priečinka ju
+  aplikácia pomenuje (rekey-net).
 - Strom servera, ktorý zariadenie odmieta (staršie, aj na `bfc33ec`; treba
   člena s právom zápisu a server, ktorý s ním spolupracuje): notebook drží
   priečinky vo Fin a server ich má inde, v reťazi na hranici hĺbky alebo s
   hlbokou vetvou, ktorú notebook nikdy nemal. Sú z jeho vlastného stromu Fin,
-  takže sú v re-keyi, a server ho odmieta („more than 64 folders“). Rieši to
-  balík rekey-net (D5 bod 3: čo server odmietne, ide až po re-keyi). Cesta
-  von: odobrať člena z iného zariadenia, stačí nové prihlásenie.
+  takže sú v re-keyi, a server ich odmieta („more than 64 folders“). Re-key
+  ide bez nich a ony po ňom (rekey-net); odobratie dobehne.
 - Ak server odmietnutú kópiu podá raz a potom vráti poctivý riadok bez toho,
   aby ho znova podal, re-key desktopu stavia na kópii, ktorú server už nemá,
   a server ho odmieta. Cesta von: `sezam abandon-rekey`, úplná
@@ -3261,4 +3356,4 @@ Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
 `tests/test_r13_r2_launder_review2.py`, `tests/test_r13_r2_launder_review3.py`,
 `tests/test_r13_r2_home.py`, `tests/test_r13_r2_launder_phone.py` (skutočný
 server), `mobile/test/team_log_client_test.dart`, mutanty RL22 až RL140 (tie, čo
-platia aj po r2-home) a RH1 až RH82.
+platia aj po r2-home a rekey-net) a RH1 až RH82 (bez RH34 a RH65).

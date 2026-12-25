@@ -6,13 +6,12 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
 
 from __future__ import annotations
 
-import struct
-
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import EntryData, bytes_to_ulid, ulid_to_bytes
 from . import outbox, pending_states
 from .lost_log_key import forget_superseded_own_keys
 from .personal_root import dek_parent_ref, personal_root_ids
+from .schema import row_payload
 from .sealed import open_sealed
 from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
 from .sync_limits import payload_too_large
@@ -90,13 +89,11 @@ class CollectMixin:
             ):
                 objects.append(cached)
                 continue
-            # Encode: u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
             meta_bytes = bytes(row["encrypted_meta"])
-            data_bytes = bytes(row["encrypted_data"])
-            payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + data_bytes
+            payload = row_payload(meta_bytes, row["encrypted_data"])
             if row["is_deleted"] and payload_too_large(len(payload)):
-                data_bytes = self._emptied_tombstone_data(obj_id, meta_bytes, row["version"])
-                payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + data_bytes
+                payload = row_payload(
+                    meta_bytes, self._emptied_tombstone_data(obj_id, meta_bytes, row["version"]))
             obj = self._make_sync_object(
                 id=obj_id,
                 object_type="entry",

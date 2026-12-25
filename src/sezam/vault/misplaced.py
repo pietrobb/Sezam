@@ -37,13 +37,12 @@ from typing import Optional
 from nacl.exceptions import CryptoError
 
 from .. import teamlog
-from ..crypto.aead import HEADER_SIZE, TAG_SIZE, BlobKind, encrypt, parse_envelope
-from ..crypto.padding import padded_size
+from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import EntryData, EntryMeta, NodeMeta, bytes_to_ulid, ulid_to_bytes
 from . import outbox
+from .rekey_net import stays_because
 from .sealed import MAX_OBJECT_VERSION, open_sealed
 from .sync_common import logger
-from .sync_limits import payload_too_large
 from .team_log_state import team_folder_at_or_above
 
 # id -> pulled folder or item the log refused as sealed with another folder's
@@ -278,17 +277,6 @@ def opens_whole(dek_mgr, row, key: str) -> bool:
         return False
 
 
-def fits_sealed_again(dek_mgr, row, key: str) -> bool:
-    """Whether the server takes ``row`` (opens_whole) sealed again, with the
-    padding a client adds: a member can make one without."""
-    kinds = [("encrypted_meta", BlobKind.NODE_META)] if row_kind(row) == "node" else [
-        ("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA)]
-    return not payload_too_large(4 * (len(kinds) - 1) + sum(
-        HEADER_SIZE + TAG_SIZE + padded_size(2 + len(open_sealed(
-            row[column], dek_mgr.unlock_dek(key), row["id"], row["version"], kind, deleted=False)[0]))
-        for column, kind in kinds))
-
-
 def row_kind(row) -> str:
     return "entry" if "encrypted_data" in row.keys() else "node"
 
@@ -328,8 +316,11 @@ def take_newer_contents(db, dek_mgr, team) -> None:
         if team_folder_at_or_above(db, team, obj.get("parent_ref")) == team.dek_index.get(key, (None,))[0]:
             continue  # there it waits for the folder above it, or is a named conflict
         row = row_of(obj, key)
-        if not fits_sealed_again(dek_mgr, row, key):
-            continue  # taken into its key's folder, it would stop every re-key of it
+        parts = [("encrypted_meta", BlobKind.NODE_META)] if table == "nodes" else [
+            ("encrypted_meta", BlobKind.ENTRY_META), ("encrypted_data", BlobKind.ENTRY_DATA)]
+        if stays_because([(row[column], kind) for column, kind in parts], object_id, row["version"],
+                         row["version"] + 1, dek_mgr.unlock_dek(key)) is not None:
+            continue  # taken into its key's folder, it would stay on the key a removed member holds (rekey_net)
         columns = [c for c in row if c not in ("id", "dek_id")]
         db.execute(f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in columns)} WHERE id = ?",
                    (*(row[c] for c in columns), object_id))

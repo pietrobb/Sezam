@@ -404,12 +404,13 @@ class ApplyMixin:
                 f"Entry {obj_id} payload too short ({len(payload)} bytes)"
             )
         meta_len = struct.unpack(">I", payload[:4])[0]
-        if 4 + meta_len > len(payload):
-            raise ValueError(
-                f"Entry {obj_id} meta_len {meta_len} exceeds payload size {len(payload)}"
-            )
-        encrypted_meta = payload[4:4 + meta_len]
-        encrypted_data = payload[4 + meta_len:]
+        encrypted_meta, encrypted_data = payload[4:4 + meta_len], payload[4 + meta_len:]
+        if len(encrypted_data) <= 4:
+            # rekey_net: too few for any data. It does not open, but it stops
+            # no pull (its own writer could not be removed). The length is held
+            # in the data's place, so that a delete builds on the copy as it
+            # came: four bytes held there are always that (schema.row_payload).
+            encrypted_meta, encrypted_data = payload[4:], payload[:4]
 
         if existing and not existing["is_deleted"] and leaves_its_folder(
                 self._judged_team, existing["encrypted_meta"], encrypted_meta):

@@ -396,13 +396,12 @@ def test_a_write_policy_the_server_made_up_stops_no_removal_on_the_page(server, 
     _removed(t, url, "carol", old)
 
 
-@pytest.mark.parametrize("device", ["new_tab", "new_desktop"])
+@pytest.mark.parametrize("device", ["laptop", "new_tab", "new_desktop"])
 def test_a_chain_the_device_holds_flat_comes_back_at_once(server, tmp_path, device):  # noqa: F811
     """Older, red on bfc33ec too: the laptop holds sixty
     folders of Alice's side by side in Fin, the server one below the other in
     Ops. Its re-key holds them, they are Fin's own there, and the server
-    refuses it (too deep: plan D5 item 3, the package rekey-net). A new tab or
-    a new device is the way out."""
+    refuses them (too deep): the keys go without them (vault/rekey_net.py)."""
     url, db = server
     t = _team(url, tmp_path)
     lap, client, alice = t["laptop"], _client(t["laptop"], url), t["alice"]
@@ -417,7 +416,7 @@ def test_a_chain_the_device_holds_flat_comes_back_at_once(server, tmp_path, devi
     tab = _page(url, tmp_path) if device == "new_tab" else None
     try:
         _remove(t, url, tmp_path, device, "carol", tab,
-                None if tab else _new_desktop(url, tmp_path)[0])
+                _new_desktop(url, tmp_path)[0] if device == "new_desktop" else lap)
     finally:
         if tab:
             tab.kill()

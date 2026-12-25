@@ -79,7 +79,7 @@ NAMES = ["importWebUnsentChangesLocked", "verifyObjectSignature", "signedObjectM
          # R11-P0-1: a key only when this account's KEK opens it (ID(8) is no key wrap).
          "webKekOpensKey", "unwrapDEK", "base64ToBytes",
          # R12-N4: the file parsed once; a key of a former KEK re-wrapped.
-         "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "sealingDekId",
+         "parseWebUnsentFile", "unsentSignedFields", "kekOpensKey", "webOneKeyPayload", "sealingDekId",
          "buildSignedSyncObject", "wrapDEK", "bytesToHex",
          # Review 13 of 06c2adf (4): an earlier key of this account counts too.
          "unsentSignedByAccount", "webLogMemberSigningPks"]

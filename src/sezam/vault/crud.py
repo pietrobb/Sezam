@@ -59,8 +59,10 @@ from .personal_root import (
     personal_root_ids,
     reseal_moved_subtree,
 )
+from .lost_rekey_record import refuse_if_removed_is_back
+from .rekey_net import stays_because
 from .reseal_plan import confirmed_team
-from .sealed import MAX_OBJECT_VERSION, open_sealed
+from .sealed import open_sealed
 from .search import SearchIndex
 from .snapshots import (
     SnapshotError,
@@ -1302,9 +1304,12 @@ class Vault:
             raise KeyError(f"Node not found: {node_id}")
 
         parent_dek_id, parent_dek = self._node_meta_dek(row)
-        meta = self._decrypt_node_meta(
-            row["encrypted_meta"], parent_dek, parent_dek_id, row["id"], row["version"]
-        )
+        try:
+            meta = self._decrypt_node_meta(
+                row["encrypted_meta"], parent_dek, parent_dek_id, row["id"], row["version"]
+            )
+        except (CryptoError, ValueError):
+            meta = NodeMeta(name=new_name)  # rekey_net: the way out for a name that does not open
         if self._key_in_place(row["encrypted_meta"], parent_dek_id, row["parent_id"]) is None:
             parent_dek_id, parent_dek = self.dek_mgr.get_dek_for_node(row["parent_id"])
         meta.name = new_name
@@ -3718,6 +3723,8 @@ class Vault:
         if not rows:
             return 0
         self._refuse_rekey_over_conflicts([r["dek_id"] for r in rows])
+        if team is not None:
+            refuse_if_removed_is_back(self, team, [r["dek_id"] for r in rows], withheld)
 
         rekey_count = 0
         new_dek_ids: list[str] = []
@@ -3851,12 +3858,6 @@ class Vault:
                     if entry_row["is_deleted"] and parse_envelope(
                             bytes(entry_row["encrypted_meta"])).dek_id != ulid_to_bytes(old_dek_id):
                         continue  # trash under an earlier key stays as it is
-                    if entry_row["version"] >= MAX_OBJECT_VERSION:
-                        # No version is left for a new seal: it stays on its key.
-                        self._db.execute(
-                            "UPDATE entries SET dek_id = (SELECT id FROM deks WHERE id = ?) WHERE id = ?",
-                            (old_dek_id, entry_row["id"]))
-                        continue
 
                     entry_id = entry_row["id"]
                     version = entry_row["version"]
@@ -3864,21 +3865,21 @@ class Vault:
 
                     # Decrypt with old DEK
                     deleted = bool(entry_row["is_deleted"])
-                    try:
-                        meta = open_sealed(
-                            entry_row["encrypted_meta"], old_dek, entry_id, version,
-                            BlobKind.ENTRY_META, deleted=deleted,
-                        )[0]
-                        data = open_sealed(
-                            entry_row["encrypted_data"], old_dek, entry_id, version,
-                            BlobKind.ENTRY_DATA, deleted=deleted,
-                        )[0]
-                        EntryMeta.from_json(meta)
-                        EntryData.from_json(data)
-                    except Exception as exc:
-                        raise RuntimeError(
-                            f"Cannot decrypt entry {entry_id}; re-key rolled back"
-                        ) from exc
+                    why = stays_because((
+                        (entry_row["encrypted_meta"], BlobKind.ENTRY_META),
+                        (entry_row["encrypted_data"], BlobKind.ENTRY_DATA),
+                    ), entry_id, version, new_version, old_dek, deleted=deleted)
+                    if why is not None:
+                        self._leave_on_its_key(entry_row, old_dek_id, why)
+                        continue
+                    meta = open_sealed(
+                        entry_row["encrypted_meta"], old_dek, entry_id, version,
+                        BlobKind.ENTRY_META, deleted=deleted,
+                    )[0]
+                    data = open_sealed(
+                        entry_row["encrypted_data"], old_dek, entry_id, version,
+                        BlobKind.ENTRY_DATA, deleted=deleted,
+                    )[0]
 
                     # Re-encrypt with new DEK: the bytes opened, as they are
                     # (N4 review 2 B1). Read into EntryMeta/EntryData and
@@ -3936,19 +3937,21 @@ class Vault:
                 )
                 for meta_row in meta_rows:
                     blob = bytes(meta_row["encrypted_meta"])
-                    if parse_envelope(blob).dek_id != old_dek_raw_id or meta_row["version"] >= MAX_OBJECT_VERSION:
+                    if parse_envelope(blob).dek_id != old_dek_raw_id:
                         continue
                     meta_node_id = meta_row["id"]
                     meta_version = meta_row["version"]
-                    try:
-                        node_meta = open_sealed(
-                            blob, old_dek, meta_node_id, meta_version, BlobKind.NODE_META,
-                            deleted=bool(meta_row["is_deleted"]),
-                        )[0]
-                    except Exception as exc:
-                        raise RuntimeError(
-                            f"Cannot decrypt folder {meta_node_id}; re-key rolled back"
-                        ) from exc
+                    why = stays_because(
+                        ((blob, BlobKind.NODE_META),), meta_node_id, meta_version, meta_version + 1, old_dek,
+                        deleted=bool(meta_row["is_deleted"]),
+                    )
+                    if why is not None:
+                        logger.warning("Folder %s stays on key %s: %s", meta_node_id, old_dek_id, why)
+                        continue
+                    node_meta = open_sealed(
+                        blob, old_dek, meta_node_id, meta_version, BlobKind.NODE_META,
+                        deleted=bool(meta_row["is_deleted"]),
+                    )[0]
                     outbox.queue_write(self._db, meta_node_id)
                     self._db.execute(
                         "UPDATE nodes SET encrypted_meta = ?, version = ? "
@@ -4126,6 +4129,19 @@ class Vault:
             raise
 
         return rekey_count
+
+    def _leave_on_its_key(self, entry, old_dek_id: str, why: str) -> None:
+        """rekey_net: this entry stays as it is while its folder's key moves on.
+        One that names a key this device does not hold still stops the re-key."""
+        try:
+            named = bytes_to_ulid(parse_envelope(bytes(entry["encrypted_meta"])).dek_id)
+        except ValueError:
+            named = None
+        if named is not None and not self.opens_key(named):
+            raise RuntimeError(f"Cannot decrypt entry {entry['id']}; re-key rolled back")
+        logger.warning("Entry %s stays on key %s: %s", entry["id"], old_dek_id, why)
+        if named == old_dek_id:
+            self._db.execute("UPDATE entries SET dek_id = ? WHERE id = ?", (old_dek_id, entry["id"]))
 
     # ── Tree display ──
 

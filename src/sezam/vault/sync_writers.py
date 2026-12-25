@@ -81,6 +81,9 @@ TOO_DEEP = "more than 64 folders above it, or a cycle"
 # id -> [version, payload_hash] of the server copy last refused here (not
 # applied). R16-Z SM4: a refused re-key batch builds on it when it rebases.
 REFUSED_COPIES_META = "refused_server_copies"
+# R13 rekey-net: id -> payload_hash of the one last refused for its author, whom
+# the log gives no write access: only over it does a reseal put the older copy.
+AUTHOR_REFUSED_META = "refused_server_copies_by_author"
 
 def _head(obj: dict) -> str:
     """The start of a pulled object's payload (hex): enough for its header.
@@ -241,6 +244,7 @@ class WritersMixin:
         other_key = stored(OTHER_KEY_WRITES_META)
         kept = self._db.get_meta_json(OTHER_KEY_WRITES_META) or {}
         refused_copies = stored(REFUSED_COPIES_META)
+        by_author = stored(AUTHOR_REFUSED_META)
         judged = self._order_pulled_objects(objects)
         was_held = set(deferred)
         for obj in judged:
@@ -309,6 +313,8 @@ class WritersMixin:
                     "Pulled %s %s below folder %s by %s: %s; not applied",
                     obj["object_type"], obj_id, parent, self._signer_id(obj), refusal,
                 )
+                if refusal == NO_WRITE_ACCESS:
+                    by_author[obj_id] = obj.get("payload_hash")
                 if refusal == NO_WRITE_ACCESS and not obj.get("is_deleted"):
                     no_access[obj_id] = obj
                 elif refusal == UNKNOWN_KEY and not obj.get("is_deleted"):
@@ -335,6 +341,7 @@ class WritersMixin:
             refused_copies[obj_id] = [obj.get("version"), obj.get("payload_hash")]
 
         self._db.set_meta_json(REFUSED_COPIES_META, refused_copies)
+        self._db.set_meta_json(AUTHOR_REFUSED_META, by_author)
         self._db.set_meta_json(DEK_SIGNERS_META, verdict["personal_dek_signers"])
         self._db.set_meta_json(IGNORED_WRITES_META, ignored)
         self._db.set_meta_json(PERSONAL_TREES_META, verdict["personal_trees"])
@@ -509,7 +516,7 @@ class WritersMixin:
     # What a pull here noted for each copy it refused, kept over the audit.
     _REFUSAL_METAS = (
         REFUSED_COPIES_META, IGNORED_WRITES_META, DEFERRED_WRITES_META, LOG_REFUSED_WRITES_META,
-        UNKNOWN_KEY_WRITES_META, BELOW_REFUSED_WRITES_META, CYCLE_REFUSED_WRITES_META,
+        UNKNOWN_KEY_WRITES_META, BELOW_REFUSED_WRITES_META, CYCLE_REFUSED_WRITES_META, AUTHOR_REFUSED_META,
     )
 
     def _held_copy(self, obj: dict) -> Optional[list]:

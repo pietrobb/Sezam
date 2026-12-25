@@ -16,7 +16,7 @@ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F4
 
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
-    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "sealingDekId",
+    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId",
     "isEncryptedEnvelope", "teamLogRefusedError", "assertTeamLogAllowsWrite", "webWriteState", "payloadDekId",
     "nearestFolderDekId", "webKeyAuthors", "webFolderTree", "provenDekSuccessors", "webTeamLogTrusted", "webFounderLineage",
     "webLogAdmins", "restoreWebTeamLog", "remakeWebLostTeamChanges", "webRekeysTheServerLost", "webTeamLogRefusedAnswer", "replyTeamLogHead",

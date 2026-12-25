@@ -167,14 +167,6 @@ def current_folder_key(
         seen.add(dek_id)
 
 
-REKEY_TOO_LARGE_MESSAGE = (
-    "The pending folder re-key holds an item over the server's 1 MiB limit per "
-    "item (saved before that limit was checked); the server never takes it. Run "
-    "'sezam abandon-rekey', shorten or split the item, then 'sezam push' re-keys "
-    "the folder again."
-)
-
-
 # Stable server error codes (review d615826 R6-H); must match server/app/errors.py.
 HISTORY_CHANGED = "history_changed"
 STALE_KEY_EPOCH = "stale_key_epoch"

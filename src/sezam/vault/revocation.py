@@ -10,8 +10,10 @@ from ..models import new_ulid
 from . import oplock, outbox, pending_states, sync_core, unnamed_removal
 from .crud import RekeyBlockedByConflicts
 from .lost_log_key import lost_with_a_former_admin
+from .lost_rekey_record import RemovedMemberIsBack
 from .misplaced import SEALED_FOR_OTHERS
 from .rekey_abandon import UNPULLED, meet_server
+from .rekey_net import stay_lines
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
 from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
@@ -406,6 +408,21 @@ def _rekey_due(vault: Vault, team, me: str, user_id: str) -> bool:
     return sync_core.call("rekey_due", team=sync_core.team_input(team, me, keys), keys=keys)
 
 
+def _rekey_without(vault: Vault, client: Optional[SyncClient], user_id: str) -> int:
+    """The re-key after removing ``user_id``. Refused for a member an earlier
+    re-key removed and the log lets in (rule P), a push goes first: it puts
+    that removal back when this account's own record proves it
+    (put_back_lost_own_rekeys); refused again, the admin removes them."""
+    if client is None:
+        return vault.rekey_after_revocation(user_id)
+    client.pin_envelope_holder_keys(exclude=(user_id,))  # stateful test SM46
+    try:
+        return vault.rekey_after_revocation(user_id)
+    except RemovedMemberIsBack:
+        client.push()
+        return vault.rekey_after_revocation(user_id)
+
+
 @oplock.held  # INV-6: writes the revocation queue (oplock.require)
 def finish_queued_revocations(vault: Vault, client: SyncClient) -> dict[str, int]:
     """Re-key and send the folders of every queued member, one batch at a time.
@@ -442,10 +459,6 @@ def finish_queued_revocations(vault: Vault, client: SyncClient) -> dict[str, int
                     # Stateful test SM85: it waits for the full resync named;
                     # R16-Z SM26c: for the device holding the log's folder key.
                     break
-                if result.get("rekey_too_large"):
-                    # Only one batch can be pending: the rest waits for it.
-                    too_large[user_id] = result["rekey_too_large"]
-                    continue
                 raise RuntimeError("The re-key batch was not accepted")
             if client.requeued_rekey == user_id and user_id not in redone:
                 # Review 8595ec1 (#377, reviewer's seed): the push dropped a
@@ -458,12 +471,11 @@ def finish_queued_revocations(vault: Vault, client: SyncClient) -> dict[str, int
             count = pending.get("folders_rekeyed", 0)
         else:
             try:
-                client.pin_envelope_holder_keys(exclude=(user_id,))  # stateful test SM46
-                count = vault.rekey_after_revocation(user_id)
+                count = _rekey_without(vault, client, user_id)
             except RekeyBlockedByConflicts as exc:
                 blocked[user_id] = exc.object_ids  # nothing re-keyed; stays queued
                 continue
-            except SyncUnitTooLarge as exc:
+            except (RemovedMemberIsBack, SyncUnitTooLarge) as exc:
                 # Review d150605 S1: refused before a batch exists (it was made
                 # and failed on every sync); the member stays queued and the
                 # members after them go on.
@@ -562,7 +574,7 @@ def finish_handover_rekeys(vault: Vault, client: SyncClient) -> dict[str, int]:
             # R13 d12-sa1 (review): a current key they made that the server
             # lost and this device never held is re-keyed from the one before.
             count = vault.rekey_after_handover(former, lost_with_a_former_admin(vault, client, team, former))
-        except (RekeyBlockedByConflicts, SyncUnitTooLarge) as exc:
+        except (RekeyBlockedByConflicts, RemovedMemberIsBack, SyncUnitTooLarge) as exc:
             logger.warning("Re-key after the handover of %s waits: %s", former, exc)
             continue
         if count:
@@ -681,8 +693,7 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
             f"Warning: {len(waits - set(move))} change(s) wait for their folder's new key, "
             "which this device does not hold yet; they go out with a later sync."
         ))
-    if result.get("rekey_too_large") and not too_large:
-        lines.append((True, f"Warning: {result['rekey_too_large']}"))
+    lines += [(True, f"Warning: {line}") for line in stay_lines(vault.db)]
     lines += [
         (True, f"Warning: the re-key of revoked user {user_id} waits: {reason}")
         for user_id, reason in too_large.items()
@@ -855,9 +866,7 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
         if pending:
             rekey_count = pending.get("folders_rekeyed", 0)
         else:
-            if client is not None:
-                client.pin_envelope_holder_keys(exclude=(user_id,))  # stateful test SM46
-            rekey_count = vault.rekey_after_revocation(user_id)
+            rekey_count = _rekey_without(vault, client, user_id)
         if client is not None and (pending or rekey_count > 0):
             client.push()
     except (RekeyBlockedByConflicts, SyncUnitTooLarge) as exc:

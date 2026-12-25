@@ -14,7 +14,7 @@ from __future__ import annotations
 from tests.test_review_web import _run, pytestmark  # noqa: F401
 
 FUNCTIONS = ["buildWebRekeyBatch", "generateULID", "removalArchiveId",
-             "writesNotToSeal", "unauthorizedWrites", "sealingDekId"]
+             "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId"]
 
 SCRIPT = r"""
 (async () => {

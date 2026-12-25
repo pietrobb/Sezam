@@ -424,9 +424,12 @@ class TestRekeyRevocation:
             self._shared_folder(vault)
         )
         before_deks = vault.db.fetchall("SELECT id FROM deks")
-        vault.db.execute(
-            "UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"corrupt", entry_id)
-        )
+        # R13 rekey-net: an item sealed with a key this device does not hold.
+        # (Fields that only do not open stop nothing: the next test.)
+        meta = bytearray(vault.db.fetchone(
+            "SELECT encrypted_meta FROM entries WHERE id = ?", (entry_id,))["encrypted_meta"])
+        meta[3:29] = b"01JD00000000000000000000ZZ"
+        vault.db.execute("UPDATE entries SET encrypted_meta = ? WHERE id = ?", (bytes(meta), entry_id))
 
         with pytest.raises(RuntimeError, match="re-key rolled back"):
             vault.rekey_after_revocation(revoked_user_id)
@@ -442,6 +445,21 @@ class TestRekeyRevocation:
             )
         } == set(old_envelope_ids)
         assert (pending_states.rekey_batch(vault.db) or None) is None
+
+    def test_an_entry_that_does_not_open_stays_on_its_key(self, vault):
+        """R13 rekey-net (D5 item 3): it rolled back the whole re-key before."""
+        node_id, entry_id, old_dek_id, revoked_user_id, _envelopes = self._shared_folder(vault)
+        vault.db.execute("UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"corrupt", entry_id))
+        before = vault.db.fetchone("SELECT * FROM entries WHERE id = ?", (entry_id,))
+
+        assert vault.rekey_after_revocation(revoked_user_id) == 1
+
+        assert vault.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))["dek_id"] != old_dek_id
+        after = vault.db.fetchone("SELECT * FROM entries WHERE id = ?", (entry_id,))
+        for column in ("encrypted_meta", "encrypted_data", "version"):
+            assert after[column] == before[column]
+        assert after["dek_id"] == old_dek_id
+        assert entry_id not in pending_states.rekey_batch(vault.db)["object_ids"]
 
 
 class TestBackup:

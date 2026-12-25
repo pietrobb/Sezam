@@ -24,6 +24,7 @@ from .rekey_trash import (
     below_deleted_folder, note_conflict_below_refused, refused_server_copy, supersede_refused_folder_above,
     trash_below_deleted_folder,
 )
+from .rekey_net import items_go_alone, never_taken, unit_ids
 from .sync_limits import (
     SyncUnitTooLarge,
     object_json_bytes,
@@ -47,7 +48,6 @@ from .sync_common import (
     KeyEpochStale,
     logger,
     _payload_len,
-    REKEY_TOO_LARGE_MESSAGE,
     _RekeyBatchConflict,
     RESEED_ARCHIVES_META,
     ATOMIC_BATCH_CONFLICT,
@@ -414,7 +414,7 @@ class PushMixin:
         # the rest goes out (it went under the key a removed member reads).
         objects = [obj for obj in objects if obj["id"] not in waits]
         atomic_batch = bool(pending_rekey) or password_rewrap_pending
-        required_ids = set(pending_rekey.get("object_ids", []))
+        required_ids = unit_ids(self._db, pending_rekey)
         if password_rewrap_pending:
             required_ids.update(self._key_change_dek_ids())
         missing_ids = required_ids - {obj["id"] for obj in objects}
@@ -460,26 +460,12 @@ class PushMixin:
         # a normal push afterwards. A member's unpushable top-level root
         # (review 2052248) or any unrelated conflicting edit would otherwise
         # sink the atomic batch on every sync.
-        rekey_too_large = None
-        if (
-            pending_rekey
-            and not password_rewrap_pending
-            and any(
-                payload_too_large(_payload_len(obj))
-                for obj in objects
-                if obj["id"] in required_ids
-            )
-        ):
-            # Review d150605 S1: a re-key batch (made before the per-object
-            # check) with an object the server never takes was refused on
-            # every sync and held back every other change. It waits for
-            # 'sezam abandon-rekey'; the rest goes out.
-            rekey_too_large = REKEY_TOO_LARGE_MESSAGE
-            logger.error(rekey_too_large)
-            objects = [obj for obj in objects if obj["id"] not in required_ids]
-            atomic_batch = False
-            if not objects:
-                return {"accepted": [], "conflicts": [], "rekey_too_large": rekey_too_large}
+        if pending_rekey and not password_rewrap_pending and any(
+            never_taken(obj) for obj in objects if obj["id"] in required_ids
+        ) and items_go_alone(self._db):
+            # Review d150605 S1: a re-key batch with an object the server never
+            # takes was refused on every sync; it goes out without its items.
+            raise _RekeyRebasedOnCollected()
         # Stateful test SM27: the unit's audit record names this device's
         # earlier records as parents. Left for the normal push after it, they
         # never came when that push failed: the server held a record whose
@@ -539,16 +525,17 @@ class PushMixin:
             # per request and 1 MiB per object. One push of everything was
             # refused as a whole on every sync (an import, a long offline
             # stretch of audit records, one big note blocked all of it).
-            too_large = [obj for obj in objects if payload_too_large(_payload_len(obj))]
+            too_large = [obj for obj in objects if never_taken(obj)]
             if too_large:
                 logger.error(
-                    "%d object(s) exceed the server's 1 MiB limit and stay local",
+                    "%d object(s) exceed the server's limits and stay local",
                     len(too_large),
                 )
                 too_large_ids = {obj["id"] for obj in too_large}
                 objects = [obj for obj in objects if obj["id"] not in too_large_ids]
             resp = {"accepted": [], "conflicts": [
-                {"id": obj["id"], "error": "exceeds the server's 1 MiB limit per object"}
+                {"id": obj["id"], "error": "exceeds the server's 1 MiB limit per object"
+                 if payload_too_large(_payload_len(obj)) else "exceeds the server's last version of an object"}
                 for obj in too_large
             ]}
             for chunk in split_for_push(objects):
@@ -566,8 +553,6 @@ class PushMixin:
                 "accepted": list(resp.get("accepted", [])) + list(rest.get("accepted", [])),
                 "conflicts": list(rest.get("conflicts", [])),
             }
-        if rekey_too_large:
-            resp = {**resp, "rekey_too_large": rekey_too_large}
         return resp
 
     def _push_personal_while_refused(self, refusal: Exception) -> dict:

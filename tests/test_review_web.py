@@ -78,7 +78,7 @@ HELPERS = [
     "withLegacyWebBase", "webOwnEarlierPush", "rememberWebSent", "webPushOrder", "webPulledIsStale", "webHeldDecision", "heldCopyKey",
     "teamLogMismatch", "webLocalTeamLogRefusal", "webPersonalTree", "webIsAdmin", "webPinnedTeamGenesis",
     "rememberWebKdfState", "orgRecoveryKeys", "fetchOrgRecoveryBlob", "paddedSize", "bytesToHex",
-    "authorityObjects", "sealingDekId", "signedObjectMessage", "hexToBytes",
+    "authorityObjects", "webOneKeyPayload", "sealingDekId", "signedObjectMessage", "hexToBytes",
     "queuedInUnopenedFolders", "replyTeamLogHead", "parseReply", "webPullGate",
     # Plan WP8: named pending states (R4), refused ciphertext (R3), the key store (R1).
     "webRefusalState", "noteWebRefusedWrite", "webSendsRefusedAgain", "webPendingMessage",

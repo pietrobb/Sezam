@@ -26,6 +26,7 @@ from sezam.crypto.aead import BlobKind, encrypt
 from sezam.models import ulid_to_bytes
 from sezam.vault import misplaced, revocation
 from sezam.vault.bring_home import HOME_TRIES_META
+from sezam.vault.rekey_net import stay_lines
 from sezam.vault.team_log_state import local_team_state
 from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
     _client,
@@ -154,7 +155,7 @@ def test_a_copy_no_device_shows_stops_no_removal(server, tmp_path, device, what)
 def test_an_item_of_the_folder_itself_at_the_last_version_stops_no_removal(  # noqa: F811
         server, tmp_path, device, what):  # noqa: F811
     """The same item in Fin itself, or a folder there: the desktop's batch was
-    a 422 on every push (the page's own removal left it alone already)."""
+    a 422 on every push. The page's removal leaves it alone too, and names it."""
     url, db = server
     t = _team(url, tmp_path)
     y = (t["alice"].create_node("y", parent_id=t["fin"]) if what == "folder"
@@ -171,12 +172,14 @@ def test_an_item_of_the_folder_itself_at_the_last_version_stops_no_removal(  # n
     if device == "web":
         tab = _page(url, tmp_path)
         try:
-            assert tab.do("revoke", user_id=t["carol_id"])["error"] is None
+            said = tab.do("revoke", user_id=t["carol_id"])["error"]  # an alert, the removal is done (_removed)
+            assert said.startswith("admin.rekey_items_left ") and y in said
         finally:
             tab.kill()
     else:
         revocation.revoke_member(t["laptop"], client, t["carol_id"])
         client.push()
+        assert [line for line in stay_lines(t["laptop"].db) if y in line and "last version" in line]
         assert not t["laptop"].db.get_meta_json(HOME_TRIES_META)  # it is in Fin: nothing to bring home
     _removed(t, url, "carol", old)
 
@@ -384,6 +387,27 @@ def test_an_edit_an_older_version_made_in_place_goes_to_nobody_new(server, tmp_p
     assert _reads(t["alice"], url, y) != "edit"
 
 
+def test_a_move_leaves_behind_what_has_no_version_left(server, tmp_path):  # noqa: F811
+    """y, under Fin's key inside Ops, is at the last version. The admin moves
+    its folder into HR: sealed again for HR, no server ever took y, and every
+    push named a change of the admin's that never lands."""
+    url, db = server
+    t = _team(url, tmp_path)
+    _with_hr(t, url)
+    h, lap = _hers(db, t, url), t["laptop"]
+    client = _client(lap, url)
+    _bad(db, t, h["y"], "last_version", h["hers"])
+    client.pull()
+    _forge_folder(db, t, h["hers"])
+    _signed_by_a_new_device(db, t, url, tmp_path, h["hers"])
+    client.pull()
+    lap.move_node(h["hers"], t["hr"])
+    assert client.push()["conflicts"] == []
+    row = lap.db.fetchone("SELECT version, encrypted_meta FROM entries WHERE id = ?", (h["y"],))
+    assert (row["version"], misplaced.header_key(row["encrypted_meta"])) == (MAX_OBJECT_VERSION, _key_of(lap, t["fin"]))
+    assert _reads(_new_desktop(url, tmp_path, "next")[0], url, h["y2"]) == "y2"
+
+
 def test_a_change_in_place_gives_no_new_readers_and_a_move_does(server, tmp_path):  # noqa: F811
     """y and the folder Deep, under Fin's key inside Ops: an edit and a new name
     there stay under Fin's key and do not go out. The admin says who reads
@@ -552,13 +576,14 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
     assert _reads(t["bob"], url, n).startswith("<")
 
 
-@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("damaged", [None, "fields", "no_item"])
 @pytest.mark.parametrize("device", ["open_page", "laptop", "move"])
 def test_the_last_edit_of_a_member_comes_along(server, tmp_path, device, damaged):  # noqa: F811
     """Alice edits y while the admin's second device moves her folder to Ops:
     the laptop and an open page refuse her edit there and hold y as it was.
     The re-key, and the admin's own move on, seal her edit, not the copy
-    before it. Damaged, that edit opens nowhere: the copy held goes."""
+    before it. Damaged, or no item once opened, nobody can read that edit:
+    the copy held goes."""
     url, db = server
     t = _team(url, tmp_path)
     _with_hr(t, url)
@@ -576,7 +601,9 @@ def test_the_last_edit_of_a_member_comes_along(server, tmp_path, device, damaged
         other.push()
         if damaged:
             row = _server_object(db, y)
-            _serve(db, t, y, "alice", hers, row["version"], _damage(bytes(row["payload"])))
+            payload = _damage(bytes(row["payload"])) if damaged == "fields" else _sealed(
+                t, y, _key_of(lap, t["fin"]), row["version"], json.dumps({"name": "y"}).encode(), b"[1]")
+            _serve(db, t, y, "alice", hers, row["version"], payload)
         for _ in range(2):
             client.pull()
             client.push()

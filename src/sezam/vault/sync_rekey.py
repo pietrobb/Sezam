@@ -15,12 +15,10 @@ from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import key_wait, oplock, outbox, pending_states, sync_core
 from .dek import KeyUnavailable
 from .misplaced import OtherReaders, take_newer_contents
-from .rekey_abandon import (
-    abandon_pending_rekey,
-    superseded_rekey,
-)
+from .rekey_abandon import abandon_pending_rekey, superseded_rekey
+from .rekey_net import items_go_alone, note_stay, only_items, stays_because
 from .rekey_log_wait import push_outside_waiting_rekey
-from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, narrows_to, opens_here, retired_pair
+from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, narrows_to, retired_pair, tombstone_opens
 from .schema import row_payload_hash
 from .sealed import open_sealed
 
@@ -31,7 +29,7 @@ from .sync_common import (
     reseal_key_row,
     vouched_access_level,
 )
-from .sync_writers import REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
+from .sync_writers import AUTHOR_REFUSED_META, REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
 from .team_log_local import local_team_state, projected_team_state
 from .team_log_state import log_read_once
 
@@ -96,55 +94,19 @@ class RekeyMixin:
         self._close_landed_rekey(pending)
         return True
 
-    def _close_landed_rekey(self, pending: dict) -> None:
-        object_ids = set(pending.get("object_ids") or [])
-        rekeyed_versions = pending.get("rekeyed_versions") or {}
-        self._db.begin()
-        try:
-            for object_id in object_ids:
-                for table, apply in (("nodes", self._apply_node), ("entries", self._apply_entry)):
-                    row = self._db.fetchone(
-                        f"SELECT version, {outbox.queued(table)} AS queued FROM {table} "
-                        "WHERE id = ?",
-                        (object_id,),
-                    )
-                    if row is None or not row["queued"]:
-                        continue
-                    if rekeyed_versions.get(object_id) != row["version"]:
-                        continue  # edited here since: an ordinary unsent change
-                    shadow = self._db.fetchone(
-                        "SELECT server_version, server_payload, server_parent_ref, "
-                        "server_is_deleted FROM sync_conflicts WHERE object_id = ?",
-                        (object_id,),
-                    )
-                    if shadow is None:
-                        # The server holds the batch's copy: it is this device's write.
-                        outbox.drop_write(self._db, object_id)
-                        self._set_base(object_id, *self._base(object_id), own=True)
-                        continue
-                    # Changed elsewhere on top of the batch: that copy is current.
-                    outbox.drop_write(self._db, object_id)
-                    self._db.execute(
-                        f"UPDATE {table} SET version = 0 WHERE id = ?", (object_id,)
-                    )
-                    apply(
-                        object_id, shadow["server_parent_ref"], bytes(shadow["server_payload"]),
-                        shadow["server_version"], shadow["server_is_deleted"],
-                    )
-                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (object_id,))
-                outbox.sent(self._db, outbox.ENVELOPE, object_id)
-            self._restore_held_edits(pending.get("held_edits") or {}, {})
-            pending_states.clear_rekey_batch(self._db)
-            self._db.commit()
-        except BaseException:
-            self._db.rollback()
-            raise
-        self._push_cache.clear()
-        logger.warning("The pending re-key had reached the server; closed as sent")
-
     def _rekey_batch_conflict(self, exc: Exception) -> dict:
         """R16-Z SM26c, plan WP6: wait for a key held elsewhere, or raise."""
         waits = key_wait.rekey_wait(self._db, self.team_state(), pending_states.rekey_batch(self._db), self._user_id)
+        if waits is None and only_items(self._db, {c.get("id") for c in getattr(exc, "refused", [])}):
+            # Refused again for an item, rebased: the pull and the rebase carry
+            # what another device changed meanwhile, then the items follow
+            # alone (a pull that fails leaves the whole batch for the next sync).
+            pulled = self.pull()
+            if pulled.get("rollback_warning"):
+                return {"accepted": [], "conflicts": [], "rollback_warning": pulled["rollback_warning"]}
+            self._rebase_pending_rekey()
+            items_go_alone(self._db)
+            return self._push_rebased()
         if waits is None:
             raise RuntimeError(
                 "Atomic re-key batch conflict; it stays pending for the next sync "
@@ -296,6 +258,15 @@ class RekeyMixin:
                 )
                 out_marks = ",".join("?" * len(moved_out))
 
+                def leaves(object_id: str, version: int, *parts) -> bool:
+                    """An item that cannot be sealed again stays out of the
+                    batch, as the server has it (rekey_net); an unsent edit
+                    of it stays a conflict with that copy."""
+                    if stays_because(parts, object_id, version, version + 1, old_dek) is None:
+                        return False
+                    object_ids.discard(object_id)
+                    return True
+
                 def reseal(blob: bytes, object_id: str, version: int, kind: BlobKind) -> bytes:
                     plain = decrypt(
                         blob, old_dek, ulid_to_bytes(object_id), version,
@@ -336,11 +307,13 @@ class RekeyMixin:
                             # out at the server's version and sank the batch on
                             # every push (stateful test, second admin).
                             continue
-                        if shadow["server_is_deleted"] or not sealed_with(blob, old_raw):
+                        bad = sealed_with(blob, old_raw) and not shadow["server_is_deleted"] and leaves(
+                            node_id, version, (blob, BlobKind.NODE_META))
+                        if bad or shadow["server_is_deleted"] or not sealed_with(blob, old_raw):
                             governed = parent_id in folder_ids or (
                                 not parent_id and node_id in folder_ids
                             )
-                            if not shadow["server_is_deleted"] and governed:
+                            if not bad and not shadow["server_is_deleted"] and governed:
                                 raise RuntimeError(
                                     f"Folder {node_id} was sealed with another key "
                                     "during the re-key"
@@ -380,11 +353,13 @@ class RekeyMixin:
                         # the newer edit is held (review e4cd15a S1).
                         if rekeyed_versions.get(node_id) != row["version"]:
                             held[node_id] = held_node(row)
+                        if node_id in held:
+                            held[node_id] = {**held[node_id], "server": [version, blob.hex(), None]}
                     else:
                         blob = bytes(row["encrypted_meta"])
                         version = row["version"]
                         parent_id = row["parent_id"]
-                        if not sealed_with(blob, old_raw):
+                        if not sealed_with(blob, old_raw) or leaves(node_id, version, (blob, BlobKind.NODE_META)):
                             continue
                     outbox.queue_write(self._db, node_id)
                     self._db.execute(
@@ -425,8 +400,10 @@ class RekeyMixin:
                         )
                         meta = payload[4:4 + meta_len]
                         data = payload[4 + meta_len:]
-                        if shadow["server_is_deleted"] or not sealed_with(meta, old_raw):
-                            if not shadow["server_is_deleted"] and node_id in folder_ids:
+                        bad = sealed_with(meta, old_raw) and not shadow["server_is_deleted"] and leaves(
+                            entry_id, version, (meta, BlobKind.ENTRY_META), (data, BlobKind.ENTRY_DATA))
+                        if bad or shadow["server_is_deleted"] or not sealed_with(meta, old_raw):
+                            if not bad and not shadow["server_is_deleted"] and node_id in folder_ids:
                                 raise RuntimeError(
                                     f"Entry {entry_id} was sealed with another key "
                                     "during the re-key"
@@ -465,6 +442,8 @@ class RekeyMixin:
                                 "meta": bytes(row["encrypted_meta"]).hex(),
                                 "data": bytes(row["encrypted_data"]).hex(),
                             }
+                        if entry_id in held:
+                            held[entry_id] = {**held[entry_id], "server": [version, meta.hex(), data.hex()]}
                     elif row["is_deleted"]:
                         continue
                     else:
@@ -474,7 +453,8 @@ class RekeyMixin:
                         data = bytes(row["encrypted_data"])
                         version = row["version"]
                         node_id = row["node_id"]
-                        if not sealed_with(meta, old_raw):
+                        if not sealed_with(meta, old_raw) or leaves(
+                                entry_id, version, (meta, BlobKind.ENTRY_META), (data, BlobKind.ENTRY_DATA)):
                             continue
                     outbox.queue_write(self._db, entry_id)
                     self._db.execute(
@@ -822,8 +802,8 @@ class RekeyMixin:
             if found is None or not may_reseal(
                     owner=cand.owns(foreign, self._user_id, bytes_to_ulid(found[1])), current_held=True, **rule):
                 return None
-            if not opens_here(self._dek_mgr, row, found[0], tomb):
-                return None  # one it cannot open stays on its key (R18-H3)
+            if tomb and not tombstone_opens(self._dek_mgr, row, found[0]):
+                return None  # a tombstone it cannot open stays on its key (R18-H3)
             if row["mine"] or cand.logged(found[0]):
                 return found  # the log proves the re-key (plan WP3)
             # A personal key (the log does not name it): only one a re-key
@@ -843,6 +823,12 @@ class RekeyMixin:
             obj_id: obj.get("version") or 0
             for obj_id, obj in (self._db.get_meta_json(UNKNOWN_KEY_WRITES_META) or {}).items()
         }
+        # rekey_net: nor a newer copy refused here, unless for its author (its
+        # writer took it home, or wrote it under the key just replaced).
+        by_author = self._db.get_meta_json(AUTHOR_REFUSED_META) or {}
+        for obj_id, copy in (self._db.get_meta_json(REFUSED_COPIES_META) or {}).items():
+            if by_author.get(obj_id) != copy[1]:
+                held_newer[obj_id] = max(held_newer.get(obj_id, 0), copy[0])
 
         # R12 seed 120504 (SA-d on fd932f1): a sent write the server's list
         # from 0 left out (R12-N1, kept as it is and named) is no write the
@@ -860,6 +846,15 @@ class RekeyMixin:
             except FolderKeyNotHeld as exc:
                 self._reseal_waits[row["id"]] = str(exc)
                 return None
+
+        stay: dict[str, str] = {}
+
+        def left(row, old_id: str, version: int, *parts) -> bool:
+            why = stays_because(parts, row["id"], row["version"], version, self._dek_mgr.unlock_dek(old_id),
+                                deleted=bool(row["is_deleted"]))
+            if why is not None:
+                stay[row["id"]] = why
+            return why is not None
 
         def trashed(row) -> int:
             # Stateful test SecondAdminMachine@41: another device's item landed
@@ -905,7 +900,7 @@ class RekeyMixin:
                     "AS folder_deleted, " + deleted_here.format(parent="entries.node_id") + ", "
                     + mine.format(t="entries") + " FROM entries"
                 )
-                sealed = [(bytes(r["encrypted_meta"]), r["parent_id"] or r["id"], r["is_deleted"]) for r in nodes]
+                sealed = [(blob := bytes(r["encrypted_meta"]), cand.seat(r, blob), r["is_deleted"]) for r in nodes]
                 sealed += [(bytes(r["encrypted_meta"]), r["node_id"], r["is_deleted"]) for r in entries]
                 targets.update(self._successor_targets([
                     (dek_id, folder_id) for blob, folder_id, tomb in sealed
@@ -913,12 +908,13 @@ class RekeyMixin:
                 ]))
                 for row in nodes:
                     blob = bytes(row["encrypted_meta"])
-                    # A folder's name is sealed with its parent's key (a root's with its own).
-                    found = waits_or_due(row, blob, row["parent_id"] or row["id"])
+                    found = waits_or_due(row, blob, cand.seat(row, blob))
                     if found is None:
                         continue
                     old_id, new_id, new = found
                     version, tomb = new_version(row), bool(row["is_deleted"])
+                    if left(row, old_id, version, (blob, BlobKind.NODE_META)):
+                        continue
                     # A tombstone's blob is sealed one version below its row, as a delete's.
                     trash = 1 if tomb else trashed(row)
                     outbox.queue_write(self._db, row["id"])
@@ -936,6 +932,9 @@ class RekeyMixin:
                         continue
                     old_id, new_id, new = found
                     version, tomb = new_version(row), bool(row["is_deleted"])
+                    if left(row, old_id, version, (meta, BlobKind.ENTRY_META),
+                            (bytes(row["encrypted_data"]), BlobKind.ENTRY_DATA)):
+                        continue
                     trash = 1 if tomb else trashed(row)
                     outbox.queue_write(self._db, row["id"])
                     self._db.execute(
@@ -957,6 +956,7 @@ class RekeyMixin:
                     # push; the pull had revived such folders before this ran.
                     self._revive_folders_of_unsent()
                 key_wait.note(self._db, "reseal", key_waits)
+                note_stay(self._db, stay)
                 self._db.commit()
         except BaseException:
             self._db.rollback()

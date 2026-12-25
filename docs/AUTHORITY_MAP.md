@@ -348,6 +348,7 @@ Keyed `module:function` under `sezam.vault`.
 | `pending_states:revocation_queue` | — | — | — | test_sync_s3_outbox.py |
 | `pending_states:set_revocation_queue` | the queue of members to remove and re-key for | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_s3_outbox.py |
 | `rekey_abandon:abandon_pending_rekey` | drops a pending re-key (the folders keep their keys) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review8_abandon_foreign_grant.py |
+| `rekey_net:stay_lines` | — | — | — | test_r13_rekey_net.py |
 | `reseed:rejoin_server` | brings this account back on a server a backup lost | the signed-in account, for itself | `POST /api/auth/rejoin` | test_review11_rejoin_name_taken.py |
 | `reseed:reseed_server` | the first admin of an empty server, with this vault's identity | whoever unlocked the vault, while the server has no admin | `POST /api/bootstrap` | test_ai_r3_reseed.py |
 | `revocation:grant_member` | a member's access to a folder: envelope and access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py |

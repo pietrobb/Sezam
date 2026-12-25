@@ -80,10 +80,13 @@ CREATE TRIGGER IF NOT EXISTS key_store_fixed BEFORE UPDATE ON key_store
 
 
 def row_payload(meta: bytes, data: Optional[bytes]) -> bytes:
-    """The sync payload of a folder (meta only) or an entry (u32be len(meta) || meta || data)."""
+    """The sync payload of a folder (meta only) or an entry (u32be len(meta) || meta || data).
+    Four bytes of data are the length of one framed wrong (sync_apply._apply_entry)."""
     meta = bytes(meta)
     if data is None:
         return meta
+    if len(data) == 4:
+        return bytes(data) + meta
     return struct.pack(">I", len(meta)) + meta + bytes(data)
 
 

@@ -145,9 +145,9 @@ def test_a_record_that_does_not_give_the_edit_back_still_needs_the_download(  # 
     download check still wants it in the file."""
     _patched_page(
         tmp_path, monkeypatch,
-        "            return { oldKek, objects: JSON.parse(new TextDecoder().decode(plaintext)).objects || {} };\n",
-        "            const all = JSON.parse(new TextDecoder().decode(plaintext)).objects || {};\n"
-        "            return { oldKek, objects: Object.fromEntries(Object.entries(all).filter(\n"
+        "            return { oldKek, items, objects: { ...Object.fromEntries(items), ...objects } };\n",
+        "            const all = { ...Object.fromEntries(items), ...objects };\n"
+        "            return { oldKek, items, objects: Object.fromEntries(Object.entries(all).filter(\n"
         "                ([, o]) => !['node', 'entry'].includes(o.object_type))) };\n",
     )
     TeamLogMachine.server = loopback_server

@@ -139,6 +139,39 @@ def _own_successors(client, team) -> dict[str, bytearray]:
     return found
 
 
+class RemovedMemberIsBack(RuntimeError):
+    """The log lets in a member this account's own re-key removed (rule P)."""
+
+
+def refuse_if_removed_is_back(vault, team, dek_ids, withheld) -> None:
+    """Rule P (DECISIONS.md D4 (2), leak L2): before ``dek_ids`` get new keys.
+
+    This account's own archive under a key the log does not name says whom
+    that re-key removed. The server lost the record, so its log lets the
+    member in, and a re-key now would seal to them what was written since.
+    They have to be removed again first (``withheld``: they are), unless this
+    account let them in again: an envelope it sealed to them after that
+    re-key. The tag alone is enough here: a false one costs one removal."""
+    db, dek_mgr = vault._db, vault._dek_mgr
+    successors = _own_successors(vault, team)
+    for dek_id in dek_ids:
+        chain = [dek_id]
+        for key_id in chain:
+            raw = dek_mgr.unlock_dek(key_id) if successors else b""
+            chain += [n for n, old in successors.items() if n not in chain and hmac.compare_digest(old, raw)]
+            for archive in db.fetchall("SELECT id FROM dek_archive WHERE replaced_by = ?", (key_id,)) \
+                    if key_id != dek_id else ():
+                for user_id, member in team.members.items():
+                    if member.active and user_id not in withheld and archive_removed(
+                            archive["id"], key_id, bytes(raw), user_id) and not any(
+                            row["id"][:10] > archive["id"][:10] for row in db.fetchall(
+                                "SELECT id FROM access_envelopes WHERE user_id = ? AND created_by = ? AND dek_id IN "
+                                f"({','.join('?' * len(chain))})", (user_id, vault._user_id, *chain))):
+                        raise RemovedMemberIsBack(
+                            f"this account removed {user_id} before, but the team log on the server does not know "
+                            f"it and still lets them in; remove {user_id} again first ('sezam revoke-user {user_id}')")
+
+
 # A re-key makes its keys, then signs its one 'rekey' record (crud._rekey_rows).
 REKEY_RECORD_WINDOW_MS = 15 * 60 * 1000
 

@@ -114,6 +114,15 @@ class Candidates:
             self._admin = bool(user_id) and teamlog.is_admin(self.team, user_id)
         return self._admin
 
+    def seat(self, node, blob: bytes) -> str:
+        """The folder whose key seals the name of folder ``node``: its parent
+        (a root: itself), or itself when the log says the key is its own."""
+        try:
+            named = self.team.dek_index.get(bytes_to_ulid(parse_envelope(blob).dek_id)) if self.team else None
+        except ValueError:
+            named = None
+        return node["id"] if named and named[0] == node["id"] else node["parent_id"] or node["id"]
+
     def retired(self, blob: bytes, tomb: bool = False) -> Optional[bytes]:
         """The raw header key of ``blob`` when it is sealed again, else None.
         A tombstone under a key the log does not name stays (R18-H3)."""
@@ -200,20 +209,6 @@ def tombstone_opens(dek_mgr, row, old_id: str) -> bool:
     except (CryptoError, KeyError, ValueError, TypeError):
         return False
     return True
-
-
-def opens_here(dek_mgr, row, old_id: str, tomb: bool) -> bool:
-    """Whether ``row`` can be sealed again: a tombstone by tombstone_opens, a
-    live one if it opens whole. A damaged live item (a writer with the server
-    makes one) failed every push and pull once its key was replaced."""
-    if tomb:
-        return tombstone_opens(dek_mgr, row, old_id)
-    from .misplaced import opens_whole
-
-    if opens_whole(dek_mgr, row, old_id):
-        return True
-    logger.warning("%s does not open or has no version left; it stays on its replaced key", row["id"])
-    return False
 
 
 def held_now(dek_mgr, ids: Iterable[str]) -> set[str]:

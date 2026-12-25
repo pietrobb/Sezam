@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import struct
 import time
 from typing import Optional
 
@@ -18,7 +17,7 @@ from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 
 from . import outbox, pending_states, sync_core
-from .schema import row_payload_hash
+from .schema import row_payload, row_payload_hash
 from .sealed import open_sealed
 from .sync_common import (
     _CHECKPOINT_META_KEY,
@@ -148,14 +147,13 @@ class SyncStateMixin:
                     row["parent_id"], row["is_deleted"], "node", None,
                 ))
 
-        # Entries: payload = u32be(len(encrypted_meta)) + encrypted_meta + encrypted_data
+        # Entries: schema.row_payload
         for row in self._db.fetchall(
             "SELECT id, node_id, version, is_deleted, encrypted_meta, encrypted_data, "
             f"{outbox.queued('entries')} AS queued FROM entries"
         ):
             if not shadowed(row):
-                meta_bytes = bytes(row["encrypted_meta"])
-                payload = struct.pack(">I", len(meta_bytes)) + meta_bytes + bytes(row["encrypted_data"])
+                payload = row_payload(row["encrypted_meta"], row["encrypted_data"])
                 objects.append((row["id"], row["version"], payload, row["node_id"], row["is_deleted"], "entry", None))
 
         # DEKs (parent: the folder) and archived DEKs (parent: the successor):

@@ -630,6 +630,7 @@ def note_refused_writes(db, sent: dict, conflicts: list[dict], accepted) -> None
 
 def pending_states(vault: "Vault") -> list[PendingState]:
     """What waits, in the order the ways out have to be taken. Local only."""
+    from .rekey_net import stay_lines
     from .sync_client import unsent_envelope_count
 
     db = vault.db
@@ -903,11 +904,18 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             states.append(PendingState(
                 "writes_refused",
                 f"{len(refused)} local change(s) the server refused on the last push stay on "
-                "this device: " + "; ".join(sorted(set(refused.values()))) + ".",
+                "this device: " + "; ".join(f"{why} ({i})" for i, why in sorted(refused.items())) + ".",
                 (f"{NO_LOG_ADMIN_WAY_OUT}. " if no_log else "")
                 + "'sezam push' tries them again; while the server refuses them they are on "
-                "this device only (back it up with 'sezam export').",
+                "this device only (back it up with 'sezam export'). If the item moved elsewhere on "
+                "another device, 'sezam pull --full-resync' takes the server's copy.",
                 None,
+            ))
+        stay = stay_lines(db)
+        if stay:
+            states.append(PendingState(
+                "items_on_an_old_key", " ".join(stay),
+                "Each push tries them again; what the lines say settles it.", None,
             ))
         held = db.get_meta_json(KEY_CHANGE_HELD_META) or {}
         if held:

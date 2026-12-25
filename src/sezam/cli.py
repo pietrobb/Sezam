@@ -1882,6 +1882,7 @@ def revoke_user(user_id: str, server: Optional[str]):
             vault.lock()
             raise click.ClickException(f"Server authentication failed: {exc}") from exc
 
+    from .vault.rekey_net import stay_lines
     from .vault.revocation import RekeyPending, revoke_member
 
     try:
@@ -1894,6 +1895,8 @@ def revoke_user(user_id: str, server: Optional[str]):
         raise click.ClickException(f"Revocation failed: {exc}") from exc
     if client:
         click.echo(f"Server notified: user {user_id} revoked.")
+    for line in stay_lines(vault.db):
+        click.echo(f"Warning: {line}", err=True)
 
     vault.lock()
 

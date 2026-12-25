@@ -119,6 +119,48 @@ def test_a_folder_on_a_key_the_withheld_log_names_is_not_sent_over(
         vault.lock()
 
 
+def test_an_item_a_re_key_missed_is_not_sealed_for_the_root_it_hung_in(server, tmp_path, monkeypatch):  # noqa: F811
+    """The laptop's item landed in Sub just before the phone's re-key, which
+    did not hold it (R16-N21): no newer copy of it holds the laptop back. The
+    laptop's full resync while the log is withheld refuses Sub (a key its log
+    does not name) and hangs the item in the root. Once the log comes the item
+    is sealed for F's readers in Sub, not for the root: nobody moved it."""
+    url, db = server
+    laptop, phone = _two_devices(url, tmp_path)
+    laptop_client, phone_client = _client(laptop, url), _client(phone, url)
+    folder = _folder(laptop)
+    assert laptop_client.push()["conflicts"] == []
+    bob, carol = (_member(url, laptop_client, tmp_path, monkeypatch, name) for name in ("bob", "carol"))
+    for member in (bob, carol):
+        revocation.grant_member(laptop, laptop_client, member.db.get_meta("user_id"), folder, "write",
+                                confirm_fingerprint=lambda _fp: True)
+    assert laptop_client.push()["conflicts"] == []
+    _confirm_founder(laptop, carol)
+    phone_client.pull()
+    sub = phone.create_node("Sub", parent_id=folder)
+    assert phone_client.push()["conflicts"] == []
+    laptop_client.pull()
+    entry = laptop.create_entry(sub, "db", [{"key": "password", "value": "first", "sensitive": True}])
+    assert laptop_client.push()["conflicts"] == []
+    _client(carol, url).pull()
+    phone_client.pull()
+    missed, before = copy.deepcopy(_row(db, entry)), list(db._storage["team_log"])
+    assert revocation.revoke_member(phone, phone_client, bob.db.get_meta("user_id")) >= 1
+    assert phone_client.push()["conflicts"] == []
+    whole = list(db._storage["team_log"])
+    _serve(db, {entry: missed})
+    db._storage["team_log"] = before
+    laptop_client.full_resync(confirmed=True)
+
+    _withheld_then_served(db, laptop_client, [laptop_client], before, whole)
+    assert _row(db, entry)["parent_ref"] == sub
+    carol_client = _client(carol, url)
+    carol_client.pull()
+    assert _value(laptop, entry) == _value(carol, entry) == "first"
+    for vault in (laptop, phone, bob, carol):
+        vault.lock()
+
+
 @pytest.mark.parametrize("mode", ["full_resync", "delta_edit"])
 def test_a_folder_written_by_a_grant_the_log_withholds_is_not_sent_over(
     server, tmp_path, monkeypatch, mode,  # noqa: F811

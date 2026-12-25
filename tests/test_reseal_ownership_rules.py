@@ -45,6 +45,7 @@ from sezam.models import bytes_to_ulid
 from sezam.vault import revocation
 from sezam.vault.pending_states import pending_states
 from sezam.vault.dek import DEKManager
+from sezam.vault.rekey_net import stay_lines
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_rekey import FolderKeyNotHeld
 from sezam.vault.team_migration import hand_over_admin
@@ -262,6 +263,7 @@ def test_a_tombstone_this_device_cannot_open_stays_and_holds_nothing_back(scene)
     bob_client.pull()
     assert _header(bob, "entries", late) == old_side
     assert _header(bob, "entries", items["bob_item"]) == new_side
+    assert stay_lines(bob.db) == []  # deleted already: nobody is told to delete it
 
 
 def test_a_tombstone_waits_for_nothing_when_the_current_key_is_not_held(scene, monkeypatch):

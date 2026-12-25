@@ -59,9 +59,10 @@ def test_second_rebase_keeps_the_newer_edit(server, tmp_path, monkeypatch, then)
             phone.update_entry(entry, fields=_laptop_value("v3-phone-draft"))
             phone.update_entry(entry, fields=_laptop_value("v3-phone"))
             assert phone_client.push()["conflicts"] == []
+            raise ConnectionError("the network is gone")  # (refused twice in one push, it lands without its items)
 
     monkeypatch.setattr(SyncClient, "_rebase_pending_rekey", rebase_then_phone_pushes)
-    with pytest.raises(RuntimeError, match="stays pending"):
+    with pytest.raises(ConnectionError):
         client.push()
     assert _entry_value(laptop, "Ops", "vpn", "password") == "v2-phone"
 

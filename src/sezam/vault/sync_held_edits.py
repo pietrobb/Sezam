@@ -12,7 +12,8 @@ from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
-from . import outbox
+from . import outbox, pending_states
+from .rekey_net import as_the_server_has_it, unit_ids
 from .sealed import open_sealed
 from .sync_common import logger
 
@@ -75,6 +76,7 @@ class HeldEditsMixin:
             is_node = edit["kind"] == "node"
             table = "nodes" if is_node else "entries"
             parent_column = "parent_id" if is_node else "node_id"
+            as_the_server_has_it(self._db, object_id, edit)
             row = self._db.fetchone(
                 f"SELECT {parent_column} AS parent, encrypted_meta, "
                 + ("" if is_node else "encrypted_data, ")
@@ -154,3 +156,49 @@ class HeldEditsMixin:
                 )
         if held:
             self._resolve_entry_deks()
+
+    def _close_landed_rekey(self, pending: dict) -> None:
+        object_ids = unit_ids(self._db, pending)  # items sent alone go out still
+        rekeyed_versions = pending.get("rekeyed_versions") or {}
+        self._db.begin()
+        try:
+            for object_id in object_ids:
+                for table, apply in (("nodes", self._apply_node), ("entries", self._apply_entry)):
+                    row = self._db.fetchone(
+                        f"SELECT version, {outbox.queued(table)} AS queued FROM {table} "
+                        "WHERE id = ?",
+                        (object_id,),
+                    )
+                    if row is None or not row["queued"]:
+                        continue
+                    if rekeyed_versions.get(object_id) != row["version"]:
+                        continue  # edited here since: an ordinary unsent change
+                    shadow = self._db.fetchone(
+                        "SELECT server_version, server_payload, server_parent_ref, "
+                        "server_is_deleted FROM sync_conflicts WHERE object_id = ?",
+                        (object_id,),
+                    )
+                    if shadow is None:
+                        # The server holds the batch's copy: it is this device's write.
+                        outbox.drop_write(self._db, object_id)
+                        self._set_base(object_id, *self._base(object_id), own=True)
+                        continue
+                    # Changed elsewhere on top of the batch: that copy is current.
+                    outbox.drop_write(self._db, object_id)
+                    self._db.execute(
+                        f"UPDATE {table} SET version = 0 WHERE id = ?", (object_id,)
+                    )
+                    apply(
+                        object_id, shadow["server_parent_ref"], bytes(shadow["server_payload"]),
+                        shadow["server_version"], shadow["server_is_deleted"],
+                    )
+                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (object_id,))
+                outbox.sent(self._db, outbox.ENVELOPE, object_id)
+            self._restore_held_edits(pending.get("held_edits") or {}, {})
+            pending_states.clear_rekey_batch(self._db)
+            self._db.commit()
+        except BaseException:
+            self._db.rollback()
+            raise
+        self._push_cache.clear()
+        logger.warning("The pending re-key had reached the server; closed as sent")
