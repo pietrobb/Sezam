@@ -299,6 +299,16 @@ def _lost_rekey(client, team, folder: str, me: str, successors: dict[str, bytear
     return removals + [["folder.key", {"folder": folder, "dek_id": new_id, "prev_dek_id": current}]]
 
 
+def puts_back(client, team, folders) -> set[str]:
+    """Those of ``folders`` whose lost re-key the next push puts back."""
+    successors = _own_successors(client, team)
+    try:
+        return {f for f in folders if successors and _lost_rekey(client, team, f, client._user_id, successors)}
+    finally:
+        for raw in successors.values():
+            raw[:] = bytes(len(raw))
+
+
 def put_back_lost_own_rekeys(client) -> int:
     """Queue the records of this account's re-keys the server's team log lost
     (see the module docstring). Only on a device of the log's admin; returns

@@ -54,6 +54,16 @@ def _local_level(vault, user_id, dek_id):
     return row and row["access_level"]
 
 
+def _nothing_of_the_servers_is_held(vault, db, user_id, dek_id):
+    """What the pull refused is not held. The admin's device holds an envelope of
+    its own instead, at the log's level (R13 lost grant D seals it on that pull)."""
+    held = vault.db.fetchall(
+        "SELECT id, access_level FROM access_envelopes WHERE user_id = ? AND dek_id = ?", (user_id, dek_id),
+    )
+    return {r["access_level"] for r in held} == {"read"} and not (
+        {r["id"] for r in held} & {o["id"] for o in _server_envelopes(db, user_id)})
+
+
 def _server_levels(db, vault, user_id, dek_id):
     ids = {r["id"] for r in vault.db.fetchall(
         "SELECT id FROM access_envelopes WHERE user_id = ? AND dek_id = ?", (user_id, dek_id),
@@ -85,7 +95,7 @@ def test_another_device_does_not_carry_a_pulled_write_into_its_re_key(server, tm
     laptop, phone, folder, old_dek, bob, carol = _carol_read(url, tmp_path, db)
     _lie_write(db, carol)
     _client(phone, url).pull()
-    assert _local_level(phone, carol, old_dek) is None  # the log refused the 'write'
+    assert _nothing_of_the_servers_is_held(phone, db, carol, old_dek)  # the log refused the 'write'
     for row in laptop.db.fetchall("SELECT * FROM known_keys"):
         phone.db.execute(
             "INSERT OR IGNORE INTO known_keys (user_id, signing_pk, encryption_pk, fingerprint, "
@@ -111,7 +121,7 @@ def test_a_missing_level_is_read(server, tmp_path):  # noqa: F811
     phone_client = _client(phone, url)
     phone_client.pull()
     # Not 'write': the envelope is refused, and the level is the log's.
-    assert _local_level(phone, carol, old_dek) is None
+    assert _nothing_of_the_servers_is_held(phone, db, carol, old_dek)
     assert phone_client.team_state().access[folder][carol] == "read"
     laptop.lock()
     phone.lock()

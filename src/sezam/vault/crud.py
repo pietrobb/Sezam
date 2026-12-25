@@ -3339,7 +3339,7 @@ class Vault:
                 (dek_id, user_id),
             )
         ]
-        held.sort(key=lambda pair: not pair[1])
+        held.sort(key=lambda pair: (not pair[1], pair[0]["access_level"] != access_level))
         existing, current = held[0] if held else (None, False)
         stale = None
         if existing is not None:

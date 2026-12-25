@@ -525,10 +525,10 @@ def test_a_member_follows_when_the_lost_re_keys_reason_is_gone(server, tmp_path,
         assert (_key(team) == first_key) == (then == "read")
         assert refresh(True) == ["v1"]
         _resync(team, dave)
-        # Eve as a reader: the laptop makes her lost write level again without
-        # its envelope; the rule that a grant made again brings its key (D5,
-        # rule D) is another package's, so what she reads is not asked here.
-        _everybody_ends_synced(team, members=("dave", "carol"), removed=("eve",) if then == "removed" else ())
+        # Eve as a reader: the laptop makes her lost write level again, and its
+        # envelope with it (rule D of D5, lost grant D).
+        kept = ("eve",) if then == "read" else ()
+        _everybody_ends_synced(team, members=("dave", "carol", *kept), removed=("eve",) if then == "removed" else ())
         assert sorted(refresh(False)) == ["later", "v1"]
         private = dave.create_entry(dave.db.get_meta("root_node_id"), "private", _pw("p"))
         _sync(dave, team.url)
@@ -537,12 +537,23 @@ def test_a_member_follows_when_the_lost_re_keys_reason_is_gone(server, tmp_path,
         close()
 
 
+def _readmit(team, name) -> None:
+    """As 'sezam team-log readmit' without a folder: remove and add in one append, then the re-key."""
+    client, user_id = _client(team.laptop, team.url), team.ids[name]
+    keys = client.team_state().members[user_id]
+    client.append_team_log([("member.remove", {"user_id": user_id}), ("member.add", {
+        "user_id": user_id, "signing_pk": keys.signing_pk, "encryption_pk": keys.encryption_pk, "role": "member"})])
+    client.pin_envelope_holder_keys(exclude=(user_id,))
+    assert team.laptop.rekey_after_revocation(user_id) > 0
+
+
 @pytest.mark.parametrize("lost, then, first", [
     ("lowered", "removed", "laptop"), ("removed", "removed", "laptop"),
     ("lowered", "removed", "page"), ("removed", "removed", "page"),
     ("lowered", "removed and added back", "laptop"), ("removed", "removed and added back", "laptop"),
     ("removed", "removed and added back", "page"),
     pytest.param("removed", "removed and added back", "phone", marks=DEVICES.args[1][1].marks),
+    ("readmitted", "removed", "laptop"), ("readmitted", "removed", "page"),
 ])
 def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp_path, monkeypatch,  # noqa: F811
                                                                      lost, then, first):
@@ -554,7 +565,12 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
 
     Review 1 of int10-b, B1: removed by both and let in again, the device that
     follows the log made the lost grant again without the removal after it:
-    they got the folder back, and nobody was told."""
+    they got the folder back, and nobody was told.
+
+    Integration of lost grant D ("readmitted"): the lost part removed them and
+    let them in again in one append. The server's log holds one half of that,
+    so the laptop follows it without the readmit and the grant before it; that
+    grant still says who holds the key."""
     team = _team(server, tmp_path, monkeypatch)
     team.ids["frank"], team.vaults["frank"] = _join(
         team.url, _client(team.laptop, team.url), tmp_path, monkeypatch, "frank")
@@ -579,9 +595,14 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
             _sync(team.vaults[name], team.url)
             assert team.vaults[name].opens_key(first_key)
         for name in lost_holders:
-            _grant(team, team.laptop, name, team.folder, "read") if lost == "lowered" else _revoke(
-                team, team.laptop, name)
+            if lost == "lowered":
+                _grant(team, team.laptop, name, team.folder, "read")
+            elif lost == "removed":
+                _revoke(team, team.laptop, name)
+            else:
+                _readmit(team, name)
             _sync(team.laptop, team.url)
+        assert _key(team) != first_key
         _sync(team.vaults["dave"], team.url)
         if refresh:
             assert refresh(False) == ["v1"]

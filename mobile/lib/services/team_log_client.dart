@@ -825,9 +825,16 @@ TeamLogForkRemovals teamLogForkRemovals(
   // By a removal this copy did not lose, or of a member that log did not name.
   final fresh = <String>{};
   Map<String, dynamic>? before;
+  final add = lost.isEmpty ? null : lost.values.first;
   for (final MapEntry(key: hash, value: body) in theirs.entries) {
     final userId = (body['data'] as Map)['user_id'];
-    if (both.contains(hash)) {
+    // R13 lost grant D (the desktop's first_half): right before the fork, it
+    // is the first half of the lost readmit too (the same bytes).
+    final firstHalf =
+        hash == both.lastOrNull &&
+        add?['type'] == 'member.add' &&
+        (add?['data'] as Map?)?['user_id'] == userId;
+    if (both.contains(hash) && !firstHalf) {
       // The pair's member.add may be the lost one itself, right before the
       // fork (the same bytes).
       before = body;
@@ -867,6 +874,48 @@ TeamLogForkRemovals teamLogForkRemovals(
     handedBy = gave && data['role'] == 'admin' ? author : null;
   }
   return TeamLogForkRemovals(moot, fresh, removedAt, ownUserId);
+}
+
+/// R13 lost grant D (the desktop's unnamed_removal.without_half_readmits):
+/// [local] without the lost readmits (member.remove and member.add of one
+/// member, one append) [served] holds one half of, and without what else was
+/// lost about that member before them. Both changes were made anew there, and
+/// they decide; the core takes a readmit whole or not at all.
+List<Map<String, dynamic>> teamLogWithoutHalfReadmits(
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+) {
+  final mine = {for (final r in local) TeamLog.recordHash(r)};
+  final theirs = {for (final r in served) TeamLog.recordHash(r)};
+  Map<String, dynamic> bodyOf(Map<String, dynamic> r) =>
+      TeamLog.parseBody(r['body'], 0);
+  final made = {
+    for (final r in served)
+      if (!mine.contains(TeamLog.recordHash(r))) TeamLog.changeKey(bodyOf(r)),
+  };
+  final lost = [
+    for (final r in local)
+      if (!theirs.contains(TeamLog.recordHash(r))) r,
+  ];
+  final bodies = [for (final r in lost) bodyOf(r)];
+  Object? member(int i) => (bodies[i]['data'] as Map)['user_id'];
+  bool isMade(int i) => made.contains(TeamLog.changeKey(bodies[i]));
+  for (var i = 0; i + 1 < lost.length; i++) {
+    if (bodies[i]['type'] == 'member.remove' &&
+        bodies[i + 1]['type'] == 'member.add' &&
+        member(i) == member(i + 1) &&
+        isMade(i) != isMade(i + 1)) {
+      final out = {
+        for (var j = 0; j < i + 2; j++)
+          if (member(j) == member(i)) TeamLog.recordHash(lost[j]),
+      };
+      return teamLogWithoutHalfReadmits([
+        for (final r in local)
+          if (!out.contains(TeamLog.recordHash(r))) r,
+      ], served);
+    }
+  }
+  return local;
 }
 
 /// Goal #442 (bg344 random run of TeamLogMachine): the server lost its log
@@ -917,25 +966,39 @@ Future<LocalTeamLog?> _followFork(
         'hashes': [pin['hash']],
       },
   ];
-  final TeamLogForkRemovals removals;
-  try {
-    removals = teamLogForkRemovals(local.records, served, ownUserId);
-  } on TeamLogError catch (e) {
-    throw _ForkRefused('$e'); // a served record that is none
+  final settled = _settledThere(local, served, team);
+  (TeamLogForkRemovals, Map) splitOf(
+    List<Map<String, dynamic>> copy,
+    List<Map<String, dynamic>> pins,
+  ) {
+    final TeamLogForkRemovals removals;
+    try {
+      removals = teamLogForkRemovals(copy, served, ownUserId);
+    } on TeamLogError catch (e) {
+      throw _ForkRefused('$e'); // a served record that is none
+    }
+    return (
+      removals,
+      TeamLog.forkSplit(
+        copy,
+        served,
+        pins,
+        ownUserId,
+        ownKeys,
+        withdrawn,
+        givenUp: {...givenUp, ...removals.moot, ...settled},
+      ),
+    );
   }
-  final split = TeamLog.forkSplit(
-    local.records,
-    served,
-    pins,
-    ownUserId,
-    ownKeys,
-    withdrawn,
-    givenUp: {
-      ...givenUp,
-      ...removals.moot,
-      ..._settledThere(local, served, team),
-    },
-  );
+
+  var (removals, split) = splitOf(local.records, pins);
+  // core/src/teamlog/fork.rs; it read the pins first: this copy holds them.
+  if ('${split['refusal']}'.contains('it holds one half of the readmit')) {
+    final left = teamLogWithoutHalfReadmits(local.records, served);
+    (removals, split) = splitOf(left, []);
+    // The served log starts with what is left: nothing else was lost.
+    if (split['stand'] == true) split = {'fork': left.length, 'missing': []};
+  }
   final refusal = split['refusal'] as String?;
   if (refusal != null && refusal.contains(forkAuthorRemakes)) {
     // Review 2 of d14-tl: the author may never make it again; the user's way

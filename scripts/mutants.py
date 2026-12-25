@@ -3951,9 +3951,8 @@ MUTANTS = (
     # desktop's follow-server (Team trust, "Follow the server's team log").
     Mutant(
         "FW1", "revert", "web/static/js/app.js",
-        "                               new Set([...ledger.givenUp, ...removals.moot, "
-        "...webSettledThere(local, served, team, _sodium)]));\n",
-        "                               new Set([...removals.moot, ...webSettledThere(local, served, team, _sodium)]));\n",
+        "new Set([...ledger.givenUp, ...removals.moot, ...settled])",
+        "new Set([...removals.moot, ...settled])",
         ("tests/test_r13_web_follow_server_after_restore.py",),
         "review 2 of d14-tl: what the page's user gave up is not passed to the core: the page still waits "
         "for good (x1)",
@@ -4078,8 +4077,8 @@ MUTANTS = (
     # "Nasledovať denník servera"), as the desktop's follow-server.
     Mutant(
         "FP1", "revert", "mobile/lib/services/team_log_client.dart",
-        "      ...givenUp,\n      ...removals.moot,\n",
-        "      ...removals.moot,\n",
+        "givenUp: {...givenUp, ...removals.moot, ...settled},",
+        "givenUp: {...removals.moot, ...settled},",
         ("tests/test_r13_phone_follow_server_after_restore.py::test_the_phone_follows_once_its_user_gives_the_lost_records_up",),
         "review 2 of d14-tl: what the phone's user gave up is not passed to the core: the phone still "
         "waits for good (x1)",
@@ -6063,8 +6062,8 @@ MUTANTS += (
     ),
     Mutant(
         "RUp1", "revert", RU_DART,
-        "      ...removals.moot,\n",
-        "",
+        "givenUp: {...givenUp, ...removals.moot, ...settled},",
+        "givenUp: {...givenUp, ...settled},",
         (RU + "test_another_member_who_saw_the_lost_part_follows[phone]",),
         "lockout (review 1 B2), phone: a member's phone waits for the lost grants for good",
     ),
@@ -6281,8 +6280,8 @@ MUTANTS += (
     ),
     Mutant(
         "RS21", "revert", "src/sezam/vault/team_log_fork.py",
-        '        given_up=sorted(given_up(db) | moot | _settled_there(local, copy, records, state)),\n',
-        '        given_up=sorted(given_up(db) | moot),\n',
+        '    gone = sorted(given_up(db) | moot | _settled_there(local, whole, records, state))\n',
+        '    gone = sorted(given_up(db) | moot)\n',
         (f"{FORK_FOLLOWING}::test_a_members_desktop_goes_on_without_what_is_settled_there",
          f"{RESTORE_REKEY}::test_a_member_who_synced_two_lost_re_keys_follows[desktop]",),
         'restore-fix review 1 B1, desktop: a member who synced two lost re-keys of a folder waits for the second for good: nothing syncs',
@@ -6310,8 +6309,8 @@ MUTANTS += (
     ),
     Mutant(
         "RS26", "revert", "web/static/js/app.js",
-        '                               new Set([...ledger.givenUp, ...removals.moot, ...webSettledThere(local, served, team, _sodium)]));\n',
-        '                               new Set([...ledger.givenUp, ...removals.moot]));\n',
+        'new Set([...ledger.givenUp, ...removals.moot, ...settled])',
+        'new Set([...ledger.givenUp, ...removals.moot])',
         (f"{FORK_FOLLOWING}::test_a_members_page_goes_on_without_what_is_settled_there",
          f"{RESTORE_REKEY}::test_a_member_who_synced_two_lost_re_keys_follows[page]",),
         'restore-fix review 1 B1, page: a member who synced two lost re-keys of a folder waits for the second for good: nothing syncs',
@@ -6339,8 +6338,8 @@ MUTANTS += (
     ),
     Mutant(
         "RS31", "revert", "mobile/lib/services/team_log_client.dart",
-        '      ..._settledThere(local, served, team),\n',
-        '',
+        'givenUp: {...givenUp, ...removals.moot, ...settled},',
+        'givenUp: {...givenUp, ...removals.moot},',
         (f"{FORK_FOLLOWING}::test_a_members_phone_goes_on_without_what_is_settled_there",
          f"{RESTORE_REKEY}::test_a_member_who_synced_two_lost_re_keys_follows[phone]",),
         'restore-fix review 1 B1, phone: a member who synced two lost re-keys of a folder waits for the second for good: nothing syncs',
@@ -6455,7 +6454,7 @@ MUTANTS += (
     ),
     Mutant(
         "RS48", "revert", "src/sezam/vault/team_log_fork.py",
-        "        _note_who_held_the_replaced_keys(db, client._user_id, copy[fork:])\n",
+        "        _note_who_held_the_replaced_keys(db, client._user_id, whole[fork:])\n",
         "",
         (f"{RESTORE_REKEY}::test_who_took_the_replaced_key_after_the_backup_does_not_keep_it",),
         "restore-fix review 3 B1: a member let in after the backup, removed since, keeps the folder's current key",
@@ -8302,6 +8301,472 @@ MUTANTS += (
         'const out = moved && (!writer?.active ||\n',
         ('tests/test_r13_rekey_net_page.py::test_over_which_copy_an_item_follows_its_key',),
         'the page seals over a copy whose writer its log does not know',
+    ),
+)
+
+# R13 lost grant D: a grant made again brings its key; half a lost readmit.
+GK = "tests/test_r13_grant_key.py::"
+GKR = "tests/test_r13_grant_key_readmit.py::"
+GKU = "tests/test_r13_grant_key_rules.py::"
+GK_PY = "src/sezam/vault/sync_own_keys.py"
+GK_HAS = GKU + "test_a_member_with_no_key_at_the_logs_level_gets_one"
+GK_NOT = GKU + "test_nobody_gets_one_where"
+GK_CUT = GKU + "test_only_a_readmit_cut_at_the_fork_is_a_removal_made_there"
+GK_HALF = GKU + "test_only_a_readmit_the_server_halves_is_left_behind"
+MUTANTS += (
+    Mutant(
+        "GK1", "revert", GK_PY,
+        "        lacking = sorted(\n",
+        "        lacking = [] and sorted(\n",
+        (GK + "test_a_grant_the_server_lost_whole_brings_its_key[log put back-new reader]",),
+        "a member whose grant the server lost whole never gets the folder's key again",
+    ),
+    Mutant(
+        "GK2", "revert", GK_PY,
+        "(dek_id, user_id, level) not in held\n",
+        "(dek_id, user_id) not in {row[:2] for row in held}\n",
+        (GK + "test_the_key_a_removal_made_meanwhile_reaches_him[short desktop-raised]",),
+        "a key held at 'read' counts where the log says 'write': his writes stay hidden",
+    ),
+    Mutant(
+        "GK3", "revert", GK_PY,
+        "                issued[pair] = []\n",
+        "                issued.setdefault(pair, [])\n",
+        (GK + "test_the_key_a_removal_made_meanwhile_reaches_him[short desktop-raised]",),
+        "the envelope at the other level stands for the one that is missing",
+    ),
+    Mutant(
+        "GK4", "revert", GK_PY,
+        "[state.head_hash, own_pk, ids, lacking]",
+        "[state.head_hash, own_pk, ids]",
+        (GK + "test_a_key_another_admin_gave_him_comes_back_too[his]",),
+        "a key lost without a change of the log is not looked for",
+    ),
+    Mutant(
+        "GK5", "revert", GK_PY,
+        "        if not ids and not lacking:\n",
+        "        if not ids:\n",
+        (GK + "test_a_key_another_admin_gave_him_comes_back_too[everyone's]",),
+        "an account that issued no envelope yet brings no key",
+    ),
+    Mutant(
+        "GK6", "revert", GK_PY,
+        "            if folders[pair[0]] not in moves:\n",
+        "            if True:\n",
+        ("tests/test_r13_d15_sa_lost_rekey_record.py::"
+         "test_the_admin_puts_back_its_re_key_the_lost_log_took_and_every_device_syncs",),
+        "the key a lost re-key replaced is sealed again just before that re-key is put back",
+    ),
+    Mutant(
+        "GK7", "branch", GK_PY,
+        "            if user_id != self._user_id and (dek_id",
+        "            if (dek_id",
+        (GK + "test_the_admin_seals_none_to_itself",),
+        "the admin seals a key it holds to itself",
+    ),
+    Mutant(
+        "GK8", "open", GK_PY,
+        "            if body[\"type\"] == \"member.remove\" and body[\"data\"][\"user_id\"] == user_id:\n",
+        "            if False:\n",
+        (GK + "test_nor_does_one_whose_removal_re_keyed_nothing[laptop]",),
+        "a readmission made again past a removal the log records brings the key by itself",
+    ),
+    Mutant(
+        "GK9", "open", GK_PY,
+        "any(self._dek_mgr.removed_from(key, user_id) for key in keys)",
+        "False",
+        (GK + "test_a_removal_the_log_does_not_name_brings_no_key[laptop-served]",),
+        "a removal only the re-key's tag shows does not hold the key back",
+    ),
+    Mutant(
+        "GK10", "open", GK_PY,
+        "new not in {key for key, _archive in self._dek_mgr._successor_links(old)}",
+        "False",
+        (GK + "test_a_removal_the_log_does_not_name_brings_no_key[laptop-hidden]",),
+        "a server that hides the archive with the tag gets the key sealed to the removed member",
+    ),
+    Mutant(
+        "GK11", "revert", "src/sezam/vault/revocation.py",
+        "    relevel = not level_change or access_level == \"write\"\n",
+        "    relevel = not held or level_change and access_level == \"write\"\n",
+        (GK + "test_the_command_the_resync_prints_succeeds[laptop-removed once]",),
+        "'sezam grant-access ... --write', as the resync printed it, fails or gives nothing (H2)",
+    ),
+    Mutant(
+        "GK12", "revert", "src/sezam/vault/crud.py",
+        "        held.sort(key=lambda pair: (not pair[1], pair[0][\"access_level\"] != access_level))\n",
+        "        held.sort(key=lambda pair: not pair[1])\n",
+        (GK + "test_the_command_the_resync_prints_succeeds[laptop-never removed]",),
+        "the command makes a new envelope each time next to one at the other level",
+    ),
+    Mutant(
+        "GK13", "revert", "src/sezam/vault/team_log_fork.py",
+        "        copy = unnamed_removal.without_half_readmits(copy, records)\n",
+        "",
+        (GKR + "test_a_removal_after_a_lost_readmit_is_followed[laptop-admin-named]",),
+        "lockout (removal-unnamed review 3 N1): a removal after a lost readmit is refused for good",
+    ),
+    Mutant(
+        "GK14", "open", "src/sezam/vault/team_log_fork.py",
+        "lost=whole[fork:],",
+        "lost=copy[fork:],",
+        (GKR + "test_the_lost_readmit_served_again_lets_nobody_in[laptop]",),
+        "the readmit left behind is not withdrawn: the server serves it again and lets him in",
+    ),
+    Mutant(
+        "GK15", "branch", RU_PY,
+        "for r, body in zip(lost[:at + 2], bodies)",
+        "for r, body in zip(lost[at:at + 2], bodies[at:])",
+        (GK_HALF + "[removed there-desktop]",),
+        "what the lost readmit took from him is made again",
+    ),
+    Mutant(
+        "GK16", "branch", RU_PY,
+        "            return without_half_readmits([r for r in copy if r not in moot_too], served)\n",
+        "            return [r for r in copy if r not in moot_too]\n",
+        (GKR + "test_one_lost_readmit_inside_anothers[laptop]",),
+        "one half of a second lost readmit still locks the device out",
+    ),
+    Mutant(
+        "GK17", "branch", RU_PY,
+        "(teamlog.change_key(first) in made) != (teamlog.change_key(second) in made)",
+        "(teamlog.change_key(first) in made) | (teamlog.change_key(second) in made)",
+        (GK_HALF + "[both halves-desktop]",),
+        "a readmit the server holds whole is left out of the copy",
+    ),
+    Mutant(
+        "GK26", "open", "src/sezam/vault/team_log_fork.py",
+        "client._user_id, whole[fork:])\n",
+        "client._user_id, copy[fork:])\n",
+        ("tests/test_r13_restore_requeued_rekey.py::test_who_took_the_replaced_key_after_the_backup_does_not_keep_it"
+         "[readmitted-removed-laptop]",),
+        "leak (D4 (2)): the grant left out with a half readmit is forgotten: who took the folder's key keeps the current one",
+    ),
+    Mutant(
+        "GKw1", "revert", RU_JS,
+        "    if (!blocked) plan.seal.push(...lacking);\n",
+        "",
+        (GK + "test_whichever_device_makes_the_grant_again[page]",),
+        "page: a grant it makes again brings no key",
+    ),
+    Mutant(
+        "GKw2", "open", RU_JS,
+        "    if (!blocked) plan.seal.push(...lacking);\n",
+        "    plan.seal.push(...lacking);\n",
+        (GK + "test_the_page_seals_nothing_while_a_removal_of_its_own_waits",),
+        "page: the key goes to the member whose removal it is still sending",
+    ),
+    Mutant(
+        "GKw3", "revert", RU_JS,
+        "    if (done >= team.headSeq && !lacking.length) return false;\n",
+        "    if (done >= team.headSeq) return false;\n",
+        (GK + "test_whichever_device_makes_the_grant_again[page puts back]",),
+        "page: a log it put back brings no key",
+    ),
+    Mutant(
+        "GKw4", "revert", RU_JS,
+        "        sent.forEach(([, sealKey]) => state.teamKeysSent.add(sealKey));\n",
+        "",
+        (GK + "test_the_page_seals_each_key_once",),
+        "page: a server that hides the envelope gets a new one on every pull",
+    ),
+    Mutant(
+        "GKw5", "revert", RU_JS,
+        "body: { objects: chunk, atomic_batch: false, key_epoch: state.keyEpoch },\n"
+        "                });\n                (response",
+        "body: { objects: chunk, atomic_batch: true, key_epoch: state.keyEpoch },\n"
+        "                });\n                (response",
+        (GK + "test_an_account_the_restored_server_lacks_holds_nobodys_key_back[page]",
+         GK + "test_nor_does_it_a_rotated_members"),
+        "page: one batch for all: a member whose account the server lacks keeps everybody's key back",
+    ),
+    Mutant(
+        "GKw6", "open", RU_JS,
+        "!removed.has(userId) && !tagged",
+        "!tagged",
+        (GK + "test_nor_does_one_whose_removal_re_keyed_nothing[page]",),
+        "page: a readmission made again past a removal the log records brings the key by itself",
+    ),
+    Mutant(
+        "GKw7", "open", RU_JS,
+        " && !tagged(folder, userId))\n",
+        ")\n",
+        (GK + "test_a_removal_the_log_does_not_name_brings_no_key[page-served]",),
+        "page: a removal only the re-key's tag shows does not hold the key back",
+    ),
+    Mutant(
+        "GKw8", "open", RU_JS,
+        "        !keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) ||\n",
+        "        false) ||\n",
+        (GK + "test_a_removal_the_log_does_not_name_brings_no_key[page-hidden]",),
+        "page: a server that hides the archive with the tag gets the key sealed to the removed member",
+    ),
+    Mutant(
+        "GKw9", "open", RU_JS,
+        "(obj.signer || obj.owner_id) === author",
+        "true",
+        (GK_NOT + "[somebody else signed what stands for it]",),
+        "page: an archive the removed member signed stands for the one with his tag",
+    ),
+    Mutant(
+        "GKw10", "open", RU_JS,
+        "        !keyOf(key) || !archivesOf(key)",
+        "        !archivesOf(key)",
+        (GK_NOT + "[its key is not here]",),
+        "page: a tag it cannot read counts as none",
+    ),
+    Mutant(
+        "GKw11", "branch", RU_JS,
+        "dek.object_type === 'dek' && dek.parent_ref === folder &&\n",
+        "dek.object_type === 'dek' &&\n",
+        (GK_HAS,),
+        "page: another folder's re-key holds this folder's key back",
+    ),
+    Mutant(
+        "GKw12", "open", RU_JS,
+        "    if (!TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium, teamLog)) return [];\n"
+        "    const objects",
+        "    if (!webTeamLogTrusted(_sodium, teamLog)) return [];\n"
+        "    const objects",
+        (GKU + "test_only_the_admin_seals_and_never_to_itself",),
+        "page: a member seals the folder's key to others",
+    ),
+    Mutant(
+        "GKw13", "open", RU_JS,
+        "    if (!TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium, teamLog)) return [];\n"
+        "    const objects",
+        "    if (!TL.isAdmin(team, state.userId)) return [];\n"
+        "    const objects",
+        (GK_NOT + "[the log is not confirmed]",),
+        "page: the key goes to the members of a log nobody confirmed",
+    ),
+    Mutant(
+        "GKw14", "open", RU_JS,
+        "Object.keys(team.folders).filter(folder => TL.maySeal(team, folder)).flatMap(",
+        "Object.keys(team.folders).flatMap(",
+        (GKU + "test_nothing_is_sealed_while_the_folder_waits_for_a_re_key_or_to_one_the_log_removed_once",),
+        "page: a key a removal or a lowering retired is sealed again",
+    ),
+    Mutant(
+        "GKw15", "branch", RU_JS,
+        "userId !== state.userId && !held.has(",
+        "!held.has(",
+        (GKU + "test_only_the_admin_seals_and_never_to_itself",),
+        "page: the admin seals a key it holds to itself",
+    ),
+    Mutant(
+        "GKw16", "revert", RU_JS,
+        "held.has(`${dekId} ${userId} ${level}`)",
+        "['read', 'write'].some(any => held.has(`${dekId} ${userId} ${any}`))",
+        (GK_HAS,),
+        "page: a key held at 'read' counts where the log says 'write'",
+    ),
+    Mutant(
+        "GKw17", "open", RU_JS,
+        "    const objects = Object.values(state.syncObjects || {}).filter(obj => !obj.is_deleted);\n"
+        "    const held = ",
+        "    const objects = Object.values(state.syncObjects || {});\n"
+        "    const held = ",
+        (GK_HAS, GK_NOT + "[it is deleted]"),
+        "page: a deleted envelope or archive counts",
+    ),
+    Mutant(
+        "GKw18", "revert", RU_JS,
+        "        [removals, split] = splitOf(left, []);\n",
+        "",
+        (GKR + "test_a_removal_after_a_lost_readmit_is_followed[page-admin-named]",),
+        "lockout (removal-unnamed review 3 N1), page: a removal after a lost readmit is refused for good",
+    ),
+    Mutant(
+        "GKw19", "revert", RU_JS,
+        "splitOf(left, []);\n",
+        "splitOf(left, pins);\n",
+        (GKR + "test_let_in_there_as_well_he_keeps_what_the_readmit_left_him[page]",),
+        "page: the shorter copy does not hold the pin of the whole one: what was lost after the readmit is not made again",
+    ),
+    Mutant(
+        "GKw20", "branch", RU_TL,
+        "lost.slice(0, at + 2).filter((r, i) => bodies[i].data.user_id === bodies[at].data.user_id)",
+        "lost.slice(at, at + 2)",
+        (GK_HALF + "[removed there-page]",),
+        "page: what the lost readmit took from him is made again",
+    ),
+    Mutant(
+        "GKw21", "branch", RU_TL,
+        "    return withoutHalfReadmits(local.filter((r) => !out.has(r)), served, sodium);\n",
+        "    return local.filter((r) => !out.has(r));\n",
+        (GKR + "test_one_lost_readmit_inside_anothers[page]",),
+        "page: one half of a second lost readmit still locks the tab out",
+    ),
+    Mutant(
+        "GKw22", "branch", RU_TL,
+        "made.has(changeKey(first)) !== made.has(changeKey(second));\n",
+        "(made.has(changeKey(first)) || made.has(changeKey(second)));\n",
+        (GK_HALF + "[both halves-page]",),
+        "page: a readmit the server holds whole is left out of the copy",
+    ),
+    Mutant(
+        "GKp1", "revert", RU_DART,
+        "    (removals, split) = splitOf(left, []);\n",
+        "",
+        (GKR + "test_a_removal_after_a_lost_readmit_is_followed[phone-admin-named]",),
+        "lockout (removal-unnamed review 3 N1), phone: a removal after a lost readmit is refused for good",
+    ),
+    Mutant(
+        "GKp2", "revert", RU_DART,
+        "splitOf(left, []);\n",
+        "splitOf(left, pins);\n",
+        (GKR + "test_let_in_there_as_well_he_keeps_what_the_readmit_left_him[phone]",),
+        "phone: the shorter copy does not hold the pin of the whole one: what was lost after the readmit is not made again",
+    ),
+    Mutant(
+        "GKp3", "branch", RU_DART,
+        "        for (var j = 0; j < i + 2; j++)\n",
+        "        for (var j = i; j < i + 2; j++)\n",
+        (GKR + "test_let_in_there_as_well_he_keeps_what_the_readmit_left_him[phone]",),
+        "phone: what the lost readmit took from him is made again",
+    ),
+    Mutant(
+        "GKp4", "branch", RU_DART,
+        "      return teamLogWithoutHalfReadmits([\n"
+        "        for (final r in local)\n"
+        "          if (!out.contains(TeamLog.recordHash(r))) r,\n"
+        "      ], served);\n",
+        "      return [\n"
+        "        for (final r in local)\n"
+        "          if (!out.contains(TeamLog.recordHash(r))) r,\n"
+        "      ];\n",
+        (GKR + "test_one_lost_readmit_inside_anothers[phone]",),
+        "phone: one half of a second lost readmit still locks it out",
+    ),
+    # Revision 1 (review 1 of grant-key: B1, N1, N3).
+    Mutant(
+        "GK18", "open", RU_PY,
+        "for r in first_half(copy, served) + theirs]",
+        "for r in theirs]",
+        (GKR + "test_a_removal_that_is_the_lost_readmits_first_half_stands[laptop-bob]",),
+        "lockout: another member's device waits for the half of the readmit nobody makes again",
+    ),
+    Mutant(
+        "GK19", "open", "src/sezam/vault/team_log_fork.py",
+        "client._drop_access_removed_since(unnamed_removal.first_half(whole, records) + [\n",
+        "client._drop_access_removed_since([\n",
+        (GKR + "test_a_removal_that_is_the_lost_readmits_first_half_stands[laptop-admin]",),
+        "leak: the second half of a cut readmit lets the removed member in again, and the next re-key gives him the key",
+    ),
+    Mutant(
+        "GK20", "branch", RU_PY,
+        "if halves and remove[\"data\"][\"user_id\"] == add[\"data\"][\"user_id\"] else",
+        "if halves else",
+        (GK_CUT + "[desktop]",),
+        "a member who joined right after another's removal makes that one's later return moot",
+    ),
+    Mutant(
+        "GK21", "branch", RU_PY,
+        "    if not 0 < len(lost) < len(copy):\n",
+        "    if not lost:\n",
+        (GK_CUT + "[desktop]",),
+        "a log of another genesis breaks the comparison",
+    ),
+    Mutant(
+        "GK22", "revert", "src/sezam/vault/team_log_fork.py",
+        "            split = {\"fork\": len(copy), \"missing\": [], \"relink\": False}\n",
+        "            pass\n",
+        (GKR + "test_a_lost_readmit_with_nothing_after_it[laptop-admin]",),
+        "lockout: a lost readmit with nothing after it, and the device refuses the log for good",
+    ),
+    Mutant(
+        "GK23", "branch", GK_PY,
+        "                if (dek_id, user_id) in lacking and self._removed_before(",
+        "                if self._removed_before(",
+        (GK + "test_one_removed_before_whose_key_is_gone_or_does_not_open",),
+        "a member properly let in again is left with an envelope that opens no more",
+    ),
+    Mutant(
+        "GK24", "open", GK_PY,
+        "\" --write\" if recipient[2] == \"write\" else \"\")\n",
+        "\" --write\")\n",
+        (GK + "test_one_removed_before_whose_key_is_gone_or_does_not_open",),
+        "the command the log names raises a reader",
+    ),
+    Mutant(
+        "GK25", "revert", GK_PY,
+        "(key := teamlog.current_key(state, folder)) in here}\n",
+        "(key := teamlog.current_key(state, folder))}\n",
+        (GK + "test_a_folder_shared_first_after_the_backup[made again]",),
+        "a folder gone with the server's database: the admin's desktop never syncs again",
+    ),
+    Mutant(
+        "GKw23", "revert", RU_JS,
+        "const sent = [...sealKeys].filter(([id]) => accepted.has(id));\n",
+        "const sent = [...sealKeys];\n",
+        (GK + "test_an_account_the_restored_server_lacks_holds_nobodys_key_back[page]",),
+        "page: a refused envelope counts as sent: who rejoins gets no key",
+    ),
+    Mutant(
+        "GKw24", "revert", RU_JS,
+        "    if (plan.advance && taken === objects.length) {\n",
+        "    if (plan.advance) {\n",
+        ("tests/test_review9_member_rotation_envelope.py::test_a_browser_seal_whose_push_fails_is_sent_once[before]",),
+        "page: the marker passes a rotated member whose envelope never arrived",
+    ),
+    Mutant(
+        "GKw25", "branch", RU_JS,
+        "    state.teamKeysSent = new Set();\n",
+        "",
+        (GK + "test_the_page_seals_each_key_once",),
+        "page: a new sign-in does not try again either",
+    ),
+    Mutant(
+        "GKw26", "revert", RU_JS,
+        "const sealKey = `${dekId} ${pkHex} ${level}`;\n",
+        "const sealKey = `${dekId} ${pkHex}`;\n",
+        (GK + "test_the_page_seals_a_raise_made_again_in_the_same_session",),
+        "page: a raise made again in the same session brings no key",
+    ),
+    Mutant(
+        "GKw27", "open", RU_TL,
+        "      const firstHalf = i === both.size - 1 &&",
+        "      const firstHalf = false &&",
+        (GKR + "test_a_removal_that_is_the_lost_readmits_first_half_stands[page-admin]",
+         GKR + "test_a_removal_that_is_the_lost_readmits_first_half_stands[page-bob]"),
+        "leak, page: the second half of a cut readmit lets the removed member in again",
+    ),
+    Mutant(
+        "GKw28", "branch", RU_TL,
+        "      const firstHalf = i === both.size - 1 &&",
+        "      const firstHalf = i <= both.size - 1 &&",
+        (GK_CUT + "[page]",),
+        "page: a member's later return counts as the half of an old removal",
+    ),
+    Mutant(
+        "GKw29", "branch", RU_TL,
+        "add?.type === 'member.add' && add.data.user_id === body.data.user_id;\n",
+        "add?.type === 'member.add';\n",
+        (GK_CUT + "[page]",),
+        "page: a member who joined right after another's removal makes that one's later return moot",
+    ),
+    Mutant(
+        "GKw30", "revert", RU_JS,
+        "        if (split.stand) split = { fork: left.length, missing: [] };\n",
+        "",
+        (GKR + "test_a_lost_readmit_with_nothing_after_it[page-admin]",),
+        "lockout, page: a lost readmit with nothing after it, and the tab refuses the log for good",
+    ),
+    Mutant(
+        "GKp5", "open", RU_DART,
+        "        hash == both.lastOrNull &&\n",
+        "        false &&\n",
+        (GKR + "test_a_removal_that_is_the_lost_readmits_first_half_stands[phone-admin]",
+         GKR + "test_a_removal_that_is_the_lost_readmits_first_half_stands[phone-bob]"),
+        "leak, phone: the second half of a cut readmit lets the removed member in again",
+    ),
+    Mutant(
+        "GKp6", "revert", RU_DART,
+        "    if (split['stand'] == true) split = {'fork': left.length, 'missing': []};\n",
+        "",
+        (GKR + "test_a_lost_readmit_with_nothing_after_it[phone-admin]",),
+        "lockout, phone: a lost readmit with nothing after it, and the phone refuses the log for good",
     ),
 )
 

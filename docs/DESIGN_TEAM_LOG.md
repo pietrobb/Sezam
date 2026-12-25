@@ -369,8 +369,8 @@ každého priečinka, ktorý drží a smie pečatiť, zapečatí členovi na nov
 denníka; obálka ide von s priečinkom pri ďalšom pushi. Opakovanie po páde nepridá druhú
 obálku (vlastná obálka otvorená pre nový kľúč sa počíta) a pri dvoch rotáciách pred pullom
 dostane obálku len posledný kľúč. To isté robí prehliadač admina (`sealToRotatedMembers`
-po každom pulle, aj pri 304): obálky na aktuálne kľúče priečinkov, ktoré drží, pošle jednou
-atomickou dávkou a značku `rotation_sealed:<účet>:<genesis>` v IndexedDB posunie až po
+po každom pulle, aj pri 304): obálky na aktuálne kľúče priečinkov, ktoré drží, pošle naraz,
+server však prijme alebo odmietne každú zvlášť, a značku `rotation_sealed:<účet>:<genesis>` v IndexedDB posunie až po
 prijatí; obálka toho istého účtu (z desktopu alebo zo stratenej odpovede) otvorená pre nový
 kľúč sa počíta, takže sa nezdvojí (capability run 286). Mobil členov nespravuje, nepečatí.
 Kým admin nepulluje, člen sa odomkne a nečíta len tímové priečinky. Regresie `test_review9_member_rotation_envelope.py` (desktop, prehliadač, pád,

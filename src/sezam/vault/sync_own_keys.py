@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Optional
 
 from nacl.exceptions import CryptoError
@@ -15,11 +16,14 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid, new_ulid
 from . import outbox, pending_states
+from .lost_rekey_record import puts_back
 from .rekey_abandon import HELD_OWN_ENVELOPES_META, OWN_LOCAL_ENVELOPES_META
 from .sync_common import current_folder_key, queued_for_removal
 from .sync_rekey import _MINE
 from .team_log_local import local_team_state
 from .team_log_state import log_read_once, projected_team_state
+
+logger = logging.getLogger(__name__)
 
 # What _seal_again_what_the_log_keys_do_not_open looked at last (a digest of
 # the log's head, this identity and the envelopes): the same again asks nothing.
@@ -470,8 +474,17 @@ class OwnKeysMixin:
         - a grant sealed here while another device of the account rotated
           the identity, sent after this device took the rotation over.
 
-        Only where this account already issued the key to that member: the
-        log's recipient of the folder (key_recipients), on its current key,
+        R13 lost grant D: nor is one there at all, at the level the log names,
+        when the server lost its whole database: a device made the lost
+        access.set again, or put the log back, and the envelope sent with the
+        grant was gone. The member was locked out for good. Whoever made the
+        record again (the phone seals no key), an admin device that holds the
+        key seals it, as it does to a rotated member. Not to one a removal was
+        ever made for (_removed_before): after such a loss a readmission made
+        again can lie past a newer removal, so only the admin gives them the
+        key ('sezam grant-access').
+
+        Only to the log's recipient of the folder (key_recipients), on its current key,
         while the log lets the folder be sealed, by the log's admin under the
         identity the log names. The server judges the new envelope as any
         (envelope_refusal). The former copy stays, as after a member's own
@@ -488,14 +501,24 @@ class OwnKeysMixin:
         own_pk = bytes(self._keypair.encryption_pk).hex()
         if state.members[self._user_id].encryption_pk != own_pk:
             return  # an identity the log does not name yet seals nothing its readers open
-        folders = {teamlog.current_key(state, folder): folder for folder in state.folders}
+        # Not a key whose folder the server lost with its database: no row here
+        # takes its envelope, though the key store still opens it (D3).
+        here = {row["id"] for row in self._db.fetchall("SELECT id FROM deks")}
+        folders = {key: folder for folder in state.folders if (key := teamlog.current_key(state, folder)) in here}
         ids = [row["id"] for row in self._db.fetchall(
             "SELECT id, dek_id FROM access_envelopes WHERE created_by = ? AND user_id != ? ORDER BY id",
             (self._user_id, self._user_id),
         ) if row["dek_id"] in folders]
-        if not ids:
+        held = {(row["dek_id"], row["user_id"], row["access_level"]) for row in self._db.fetchall(
+            "SELECT dek_id, user_id, access_level FROM access_envelopes")}
+        lacking = sorted(
+            (dek_id, user_id) for dek_id, folder in folders.items()
+            for user_id, _pk, level in teamlog.key_recipients(state, folder)
+            if user_id != self._user_id and (dek_id, user_id, level) not in held
+        )
+        if not ids and not lacking:
             return
-        seen = hashlib.sha256(json.dumps([state.head_hash, own_pk, ids]).encode()).hexdigest()
+        seen = hashlib.sha256(json.dumps([state.head_hash, own_pk, ids, lacking]).encode()).hexdigest()
         if self._db.get_meta(OWN_ENVELOPES_CHECKED_META) == seen:
             return
         if (
@@ -523,6 +546,12 @@ class OwnKeysMixin:
         ):
             if row["dek_id"] in folders:
                 issued.setdefault((row["dek_id"], row["user_id"]), []).append(bytes(row["encrypted_dek"]))
+        # Nor under a key the re-key replaced whose lost records the next push
+        # puts back: it sealed the new one to them (R13 d15-sa).
+        moves = puts_back(self, state, {folders[dek_id] for dek_id, _ in lacking})
+        for pair in lacking:
+            if folders[pair[0]] not in moves:
+                issued[pair] = []
         readers = {folder: {r[0]: r for r in teamlog.key_recipients(state, folder)}
                    for folder in {folders[dek_id] for dek_id, _ in issued}}
         waits = False  # asked again on the next pull, whatever it brings
@@ -545,6 +574,12 @@ class OwnKeysMixin:
                 except (CryptoError, RuntimeError, KeyError, ValueError):
                     waits = True  # not held here yet; a device holding it seals it too
                     continue
+                if (dek_id, user_id) in lacking and self._removed_before(state, folder, user_id):
+                    logger.warning(
+                        "%s has access to a folder by the team log and no key of it, and was removed from the team "
+                        "before: if they are to read it, run 'sezam grant-access %s %s%s'",
+                        user_id, user_id, folder, " --write" if recipient[2] == "write" else "")
+                    continue
                 self._db.execute(
                     "INSERT INTO access_envelopes "
                     "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
@@ -555,3 +590,19 @@ class OwnKeysMixin:
                 outbox.queue_write(self._db, folder)
             if not waits:
                 self._db.set_meta(OWN_ENVELOPES_CHECKED_META, seen)
+
+    def _removed_before(self, state, folder: str, user_id: str) -> bool:
+        """Whether a removal of ``user_id`` was ever made, as far as this
+        device can tell: the log records one, or a re-key of one of
+        ``folder``'s keys carries their tag (dek.removal_archive_id), also one
+        the log does not name: the server may have lost that record, or not
+        taken it. A re-key the log names whose archive is not here may be one."""
+        from .. import teamlog
+
+        for row in self._db.fetchall("SELECT body FROM team_log"):
+            body = teamlog.parse_body(row["body"])
+            if body["type"] == "member.remove" and body["data"]["user_id"] == user_id:
+                return True
+        keys = [key for key, _author in state.folders[folder]]
+        return any(self._dek_mgr.removed_from(key, user_id) for key in keys) or any(
+            new not in {key for key, _archive in self._dek_mgr._successor_links(old)} for old, new in zip(keys, keys[1:]))

@@ -237,9 +237,14 @@ def _grant_in_team_log(
     # nothing more is sealed under its key (teamlog.may_seal; the server
     # refuses it as 'folder waits for a re-key'); the re-key of the downgrade
     # (rekey_after_handover) seals the member's new envelope at 'read'.
-    relevel = level_change and access_level == "write"
+    # R13 lost grant D: anything else replaces an envelope at another level,
+    # also where the log has the level already, or nothing yet (a re-key by a
+    # device whose log lacked the raise sealed it): the log decides, and
+    # 'sezam grant-access ... --write', printed after a full resync, failed on
+    # "already has read access".
+    relevel = not level_change or access_level == "write"
     client.team_log_records(client.pending_team_changes() + changes)  # refused by the rules: nothing is made
-    if level_change and not relevel:
+    if not relevel:
         client.append_team_log(changes)
         return held["id"]
     # Only the level changes (review 8595ec1, R10-C: the way to show items a
@@ -253,7 +258,7 @@ def _grant_in_team_log(
     envelope_id = vault.grant_folder_access(
         node_id, user_id, bytes.fromhex(member.encryption_pk), access_level, relevel=relevel
     )
-    if relevel and envelope_id == held["id"]:
+    if level_change and envelope_id == held["id"]:
         # Already at that level here and on the server (made so on this device).
         client.append_team_log(changes)
         return envelope_id

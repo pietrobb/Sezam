@@ -131,6 +131,22 @@ def _past_the_fork(copy: list[dict], served: list[dict]) -> tuple[list[dict], li
     return [r for h, r in mine.items() if h not in theirs], [r for h, r in theirs.items() if h not in mine]
 
 
+def first_half(copy: list[dict], served: list[dict]) -> list[dict]:
+    """The member.remove right before the fork, where what ``copy`` lost starts
+    with that member's member.add. R13 lost grant D: the lost readmit (both in
+    one append) starts right at the head the server went back to, and the
+    removal another device made there is its first half byte for byte. It
+    counts as made there: on fc5eff8 the other half was made again, and the
+    member the admin had removed got the next key."""
+    lost, _theirs = _past_the_fork(copy, served)
+    if not 0 < len(lost) < len(copy):
+        return []
+    record = copy[-len(lost) - 1]
+    remove, add = (teamlog.parse_body(r["body"]) for r in (record, lost[0]))
+    halves = (remove["type"], add["type"]) == ("member.remove", "member.add")
+    return [record] if halves and remove["data"]["user_id"] == add["data"]["user_id"] else []
+
+
 def refuse_half_a_removal(team: teamlog.TeamState, user_id: str) -> None:
     """A member the log holds as active on ``teamlog.removal_keys``: another
     device of the admin's removed them, and the server kept only the first half."""
@@ -157,7 +173,7 @@ def moot(copy: list[dict], served: list[dict]) -> set[str]:
     server's help, does it before the new admin's first re-key, on keys they
     hold anyway."""
     lost, theirs = _past_the_fork(copy, served)
-    made = [teamlog.parse_body(r["body"]) for r in theirs]
+    made = [teamlog.parse_body(r["body"]) for r in first_half(copy, served) + theirs]
     removed = {body["data"]["user_id"] for body in made if body["type"] == "member.remove"}
     found, handed_by = set(), None
     for record in lost:
@@ -168,3 +184,33 @@ def moot(copy: list[dict], served: list[dict]) -> set[str]:
             found.add(teamlog.record_hash(record))
         handed_by = author if gave and data.get("role") == "admin" else None
     return found
+
+
+# core/src/teamlog/fork.rs: the refusal ``without_half_readmits`` answers.
+HALF_READMIT = "it holds one half of the readmit"
+
+
+def without_half_readmits(copy: list[dict], served: list[dict]) -> list[dict]:
+    """``copy`` without the lost readmits (member.remove and member.add of one
+    member, one append) ``served``, which forks from it, holds one half of, and
+    without what else was lost about that member before them.
+
+    R13 lost grant D (removal-unnamed review 3 N1): a member's readmit was lost
+    with the end of the server's log, and another device removed them there. The
+    core takes a readmit whole or not at all (a device follows no cut one), so
+    every device that saw it refused the log for good. The half there is no half
+    of it: both changes were made anew on the log without it, and they decide.
+    Removed there, they stay removed (a removal this copy did not lose:
+    _drop_access_removed_since); let in there, on the keys the readmit gave
+    them, they are in as this copy has them, and nothing from before it comes
+    back. What was lost after the readmit is waited for, or made again, as ever."""
+    lost, theirs = _past_the_fork(copy, served)
+    made = {teamlog.change_key(teamlog.parse_body(r["body"])) for r in theirs}
+    bodies = [teamlog.parse_body(r["body"]) for r in lost]
+    for at, (first, second) in enumerate(zip(bodies, bodies[1:])):
+        user_id = first["data"].get("user_id")
+        if (first["type"], second["type"], second["data"].get("user_id")) == ("member.remove", "member.add", user_id) \
+                and (teamlog.change_key(first) in made) != (teamlog.change_key(second) in made):
+            moot_too = [r for r, body in zip(lost[:at + 2], bodies) if body["data"].get("user_id") == user_id]
+            return without_half_readmits([r for r in copy if r not in moot_too], served)
+    return copy

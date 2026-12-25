@@ -33,6 +33,7 @@ let state = {
     // web-p7: {id: {copy, byTeamLog}}, the server's folder and item copies the
     // authority rule refused (state.syncObjects keeps the copy taken before).
     refusedCopies: {},
+    teamKeysSent: new Set(), // "key encryption_pk level": folder keys sealToRotatedMembers sent in this session
     serverTakeover: null,   // {held}: copies kept aside while a taken server state is pulled (R11-P0-1)
     teamLog: null,          // {records, team}: the replayed signed team log (TL5), null without one
     teamLogRefusal: null,   // INV-7: the TEAM LOG MISMATCH the last pull refused the team with
@@ -2549,6 +2550,7 @@ function resetSession() {
     state.syncCheckpointLoaded = false;
     state.syncObjects = null;
     state.refusedCopies = {};
+    state.teamKeysSent = new Set();
     state.fullPullHeld = null;
     state.serverTakeover = null;
     state.teamLog = null;
@@ -4372,6 +4374,10 @@ async function loadWebLocalStateLocked(session, _sodium) {
  * (the signed record names it) at the log's level. The marker moves only
  * after the server took the envelopes; an envelope this account already
  * sealed to that key (a desktop of the same account, a lost answer) counts.
+ * No envelope needs another, so the server takes or refuses each on its own:
+ * in one atomic batch, a member whose account a restored server lacks (no
+ * 'sezam server rejoin' yet) kept everybody's key back.
+ * And to a member without any envelope at the log's level (webGrantsWithoutKey).
  * Returns true when it pushed envelopes (the caller pulls again).
  */
 async function sealToRotatedMembers(_sodium, session) {
@@ -4382,19 +4388,26 @@ async function sealToRotatedMembers(_sodium, session) {
     const markerId = `rotation_sealed:${state.userId}:${team.genesisHash}`;
     const marker = await idbKeysRequest('readonly', store => store.get(markerId));
     const done = Number.isInteger(marker?.seq) ? marker.seq : -1;
-    if (done >= team.headSeq) return false;
+    const lacking = webGrantsWithoutKey(teamLog, _sodium);
+    if (done >= team.headSeq && !lacking.length) return false;
     // docs/CORE_UNIFICATION.md U7e: who gets an envelope, and whether the
     // marker moves, is the core's (core/src/teamlog/rotated.rs). A pending
     // re-key or revocation seals to the log's recipients itself.
+    const blocked = (await pendingWebRevocations()).length > 0;
     const plan = TL.rotatedSeals(
         team, done, teamLog.records.map(record => record.body), state.userId,
-        webTeamLogTrusted(_sodium, teamLog), (await pendingWebRevocations()).length > 0, [], null,
+        webTeamLogTrusted(_sodium, teamLog), blocked, [], null,
     );
+    if (!blocked) plan.seal.push(...lacking);
     const objects = [];
     const writeIds = [];
+    const sealKeys = new Map(); // envelope id -> its entry in state.teamKeysSent
     for (const { dek_id: dekId, user_id: userId, encryption_pk: pkHex, level } of plan.seal) {
         const dek = state.deks[dekId];
         if (!(dek instanceof Uint8Array) || dek.length !== 32) continue;  // another admin holds it
+        // Once in a session: a server that shows none of them is not sent another on every pull.
+        const sealKey = `${dekId} ${pkHex} ${level}`;
+        if (state.teamKeysSent.has(sealKey)) continue;
         const recipientPk = hexToBytes(pkHex);
         const sealed = Object.values(state.syncObjects || {}).some(env => {
             if (env.object_type !== 'envelope' || env.is_deleted || env.parent_ref !== dekId ||
@@ -4423,8 +4436,10 @@ async function sealToRotatedMembers(_sodium, session) {
             id: envelopeId, object_type: 'envelope', parent_ref: dekId,
             target_user_id: userId, access_level: level, version: 1,
         }, encryptedDek));
+        sealKeys.set(envelopeId, sealKey);
         if (level === 'write') writeIds.push(envelopeId);
     }
+    let taken = 0;
     if (objects.length) {
         if (writeIds.length) {
             // Recorded before the batch can land; an id that never does is unused.
@@ -4433,23 +4448,62 @@ async function sealToRotatedMembers(_sodium, session) {
             await saveWebWriteGrants(vouched, _sodium);
         }
         if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
-        let response;
+        const accepted = new Set();
         try {
-            response = await postAtomicSyncBatch(objects, { key_epoch: state.keyEpoch });
+            for (const chunk of splitForPush(objects)) {
+                const response = await apiFetch('/api/sync', {
+                    method: 'POST', body: { objects: chunk, atomic_batch: false, key_epoch: state.keyEpoch },
+                });
+                (response?.accepted || []).forEach(item => accepted.add(item.id));
+            }
         } catch (err) {
-            console.warn('Sealing team keys to a rotated member failed; retried on the next sync', err.message);
-            return false;
+            console.warn('Sealing team keys to a member failed; retried on the next sync', err.message);
         }
-        const accepted = new Set((response?.accepted || []).map(item => item.id));
-        if ((response?.conflicts || []).length || objects.some(obj => !accepted.has(obj.id))) {
-            console.warn('The server refused envelopes for a rotated member; retried on the next sync');
-            return false;
-        }
+        const sent = [...sealKeys].filter(([id]) => accepted.has(id));
+        sent.forEach(([, sealKey]) => state.teamKeysSent.add(sealKey));
+        taken = sent.length;
+        if (taken < objects.length) console.warn('The server took no envelope for some members; retried on the next sync');
     }
-    if (plan.advance) {
+    if (plan.advance && taken === objects.length) {
         await idbKeysRequest('readwrite', store => store.put({ id: markerId, seq: team.headSeq }));
     }
-    return objects.length > 0;
+    return taken > 0;
+}
+
+/**
+ * R13 lost grant D (desktop: _seal_again_what_the_log_keys_do_not_open): the
+ * members the log lets read a folder and no envelope on its current key, at
+ * that level, was sent to - the server lost its database and the access.set
+ * was made again, or put back, without the envelope that went with it. As the
+ * core's plan.seal. Not a member a removal was ever made for: after such a
+ * loss a readmission made again can lie past a newer removal, so the admin
+ * shares the folder with them again on the desktop. The log records it, or an
+ * archive a re-key of the folder left carries their tag, also one the log does
+ * not name; a re-key it names whose archive (its author signed it) or key is
+ * not here may be one.
+ */
+function webGrantsWithoutKey(teamLog, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const { team, records } = teamLog;
+    if (!TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium, teamLog)) return [];
+    const objects = Object.values(state.syncObjects || {}).filter(obj => !obj.is_deleted);
+    const held = new Set(objects.filter(obj => obj.object_type === 'envelope')
+        .map(env => `${env.parent_ref} ${env.target_user_id} ${env.access_level}`));
+    const bodies = records.map(record => TL.parseBody(record.body, null));
+    const removed = new Set(bodies.filter(body => body.type === 'member.remove').map(body => body.data.user_id));
+    const archivesOf = key => objects.filter(obj => obj.object_type === 'dek_archive' && obj.parent_ref === key);
+    const keyOf = id => state.deks[id] || state.supersededDeks?.[id];
+    const tagged = (folder, userId) => team.folders[folder].slice(1).some(([key, author]) =>
+        !keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) ||
+        objects.some(dek => dek.object_type === 'dek' && dek.parent_ref === folder &&
+            archivesOf(dek.id).some(obj => removedByArchive(obj.id, dek.id, keyOf(dek.id), userId, _sodium)));
+    return Object.keys(team.folders).filter(folder => TL.maySeal(team, folder)).flatMap(folder => {
+        const dekId = TL.currentKey(team, folder);
+        return TL.keyRecipients(team, folder)
+            .filter(([userId, , level]) => userId !== state.userId && !held.has(`${dekId} ${userId} ${level}`) &&
+                !removed.has(userId) && !tagged(folder, userId))
+            .map(([userId, encryptionPk, level]) => ({ dek_id: dekId, user_id: userId, encryption_pk: encryptionPk, level }));
+    });
 }
 
 // Keys the web adds to a decrypted object; never part of its encrypted payload.
@@ -8753,6 +8807,14 @@ function removalArchiveId(newDekId, newDek, removedUserId, _sodium) {
         { prefix: generateULID().slice(0, 10), mark: digest('mark'), member: digest('member') });
 }
 
+/** Whether the re-key behind `archiveId` removed `userId` (desktop: dek.archive_removed); null: it carries no tag. */
+function removedByArchive(archiveId, newDekId, newDek, userId, _sodium) {
+    const messages = globalThis.SezamSyncCore.call('removal_archive_messages', { new_dek_id: newDekId, user_id: userId });
+    const digest = name => bytesToHex(_sodium.crypto_generichash(16, hexToBytes(messages[name]), newDek));
+    return globalThis.SezamSyncCore.call('removal_archive_check',
+        { archive_id: archiveId, mark: digest('mark'), member: digest('member') });
+}
+
 // ── SHA-256 hex ──
 
 // payload_hash = SHA-256 over the RAW payload bytes (spec 8.2), NOT the base64
@@ -11028,9 +11090,21 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     // are the core's (core/src/teamlog/fork_follow.rs).
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const held = webHeldTeamKeys(_sodium);
-    const removals = TL.forkRemovals(local.records, served, state.userId || null, _sodium);
-    const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,
-                               new Set([...ledger.givenUp, ...removals.moot, ...webSettledThere(local, served, team, _sodium)]));
+    const settled = webSettledThere(local, served, team, _sodium);
+    const splitOf = (copy, pins) => {
+        const removals = TL.forkRemovals(copy, served, state.userId || null, _sodium);
+        const split = TL.forkSplit(copy, served, pins, state.userId || null, held, ledger.withdrawn,
+                               new Set([...ledger.givenUp, ...removals.moot, ...settled]));
+        return [removals, split];
+    };
+    let [removals, split] = splitOf(local.records, pins);
+    if (split.refusal?.includes(TL.HALF_READMIT)) {
+        // The core read the pins first: this copy holds them.
+        const left = TL.withoutHalfReadmits(local.records, served, _sodium);
+        [removals, split] = splitOf(left, []);
+        // The served log starts with what is left: nothing else was lost.
+        if (split.stand) split = { fork: left.length, missing: [] };
+    }
     if (split.refusal) {
         // A later pull, or this browser after a reload, follows from its kept
         // copy (webKeptTeamLog) once the author makes the change again, or

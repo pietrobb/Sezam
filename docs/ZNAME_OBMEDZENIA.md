@@ -68,7 +68,10 @@ používateľ nespraví tento postup:
    (stále v tíme, nie vo fronte na odobratie) teraz nemá obálku aktuálneho kľúča
    priečinka, s hotovým príkazom `sezam grant-access USER_ID FOLDER_ID [--write]`
    (review 13, odporúčanie 6). Grant, ktorý držalo len iné zariadenie účtu,
-   vypíše full resync toho zariadenia. Zmeny kľúčov (heslo,
+   vypíše full resync toho zariadenia. Príkaz prejde aj vtedy, keď iné
+   zariadenie priečinok medzitým prekľúčovalo a člen má obálku na nižšej úrovni.
+   Ak grant ostal v tímovom denníku niektorého zariadenia, kľúč príde sám (R13
+   lost grant, D, nižšie). Zmeny kľúčov (heslo,
    rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
 
 Keď server príde **len o tímový denník** (riadky tabuľky `team_log`) a zvyšok
@@ -164,16 +167,78 @@ nový účet.
   znova neurobí: zariadenie, ktoré ich videlo, čaká; cesta von je „Nasledovať
   denník servera“ (`sezam team-log follow-server`).
 - Ako na `298a1b4`: ak denník servera člena **menuje**, druhé zariadenie ho
-  odoberie a prvé ho v stratenej časti samo odobralo a pustilo späť, prvé ho
-  pustí späť znova. Nevie, že ide o iné odobratie než to svoje.
-- Ako na `298a1b4`: kto mal prístup aj k priečinku, ktorý denník stratil, naň po
-  re-key nedostane nový kľúč, hoci ho denník menuje; pomôže zdieľať mu priečinok
-  znova. Stránka z toho istého dôvodu odobratie odmietne („Atomic batch
-  conflict“), kým sa denník nevráti; desktop ho urobí.
+  odoberie a prvé ho v stratenej časti samo odobralo a neskôr, iným zápisom,
+  pustilo späť, prvé ho pustí späť znova. Nevie, že ide o iné odobratie než to
+  svoje. Kľúč tým hneď nedostane (D, nižšie), no denník ho zas menuje: dostane
+  ho pri najbližšom re-key priečinka, ku ktorému má prístup. Odobratie treba
+  zopakovať. (Ak išlo o jeden zápis, `sezam team-log readmit`, neplatí to.)
+- Priečinok, ktorý denník stratil, stránka pri odobratí odmietne prekľúčovať
+  („Atomic batch conflict“), kým sa denník nevráti; desktop to urobí a ostatní
+  jeho členovia dostanú nový kľúč s ďalším syncom (D, nižšie).
 
 Testy: `tests/test_r13_removal_unnamed.py` (skutočný server; desktop, stránka,
 telefón), mutanty RU4–RU52, RUw1–RUw19, RUp1–RUp10;
 server: `tests/test_r13_removal_unnamed_server.py`.
+
+### Obnovený grant prinesie aj kľúč (R13 lost grant, D)
+
+Keď sa zo zálohy vráti **celá databáza**, grant môže ostať v denníku niektorého
+zariadenia, ale obálka s kľúčom zmizla. Zariadenie záznam urobí znova alebo
+denník vráti; do `ce3b0de` však nikto neposlal kľúč a člen ostal vonku natrvalo:
+denník ho menoval, priečinok neotvoril a jeho zápis ostatní nevideli.
+
+- Kľúč pošle adminov desktop alebo adminova stránka, ktorá kľúč priečinka má, a
+  to pri najbližšom syncu: každému, koho denník menuje na priečinku a kto na
+  súčasnom kľúči nemá obálku s úrovňou z denníka. Nezáleží na tom, ktoré
+  zariadenie grant urobilo znova.
+- **Telefón** záznam urobí znova, ale tímové kľúče nepečatí. Člen čaká na
+  adminov desktop alebo stránku. Zdieľať priečinok (`grant-access`) vie len
+  desktop; stránka ani telefón takú funkciu nemajú.
+- **Kto bol niekedy odobratý, kľúč sám nedostane.** Po takej strate môže byť
+  jeho pustenie späť staršie než posledné odobratie. Zariadenie to pozná z
+  denníka alebo zo značky re-key a kľúč nepošle ani vtedy, keď mu k zapísanej
+  výmene kľúča chýba archív so značkou. Desktop to zapíše do logu aj s príkazom
+  `sezam grant-access USER_ID FOLDER_ID [--write]`; ten kľúč pošle. Stránka
+  mlčí.
+- Priečinok, ktorý čaká na re-key, a priečinok, ktorého vlastný stratený re-key
+  zariadenie ešte len vráti do denníka, sa nepečatí.
+- Priečinok vytvorený a zdieľaný až po zálohe, keď tím zmenilo ako prvé iné
+  zariadenie: denník ho zas menuje, no zmizol s databázou. Pečatiť niet čo;
+  treba ho vytvoriť a zdieľať znova (obsah je v kópii, ktorú full resync uložil).
+- Stránka pošle ten istý kľúč najviac raz za prihlásenie, aby jej server, ktorý
+  obálky skrýva, nevypýtal nové pri každom syncu.
+- Záloha staršia než príchod niektorého člena: server jeho účet nepozná a obálku
+  pre neho odmietne, kým sa nevráti (`sezam server rejoin`). Ostatní na to
+  nečakajú; stránka mu obálku skúša poslať pri každom syncu.
+- Ak sa stratilo zníženie aj následné zvýšenie prístupu a iné zariadenie admina
+  člena medzitým znížilo znova, zvýšenie sa znova neurobí. Zariadenie člena,
+  ktoré ho videlo, čaká; cesta von je „Nasledovať denník servera“.
+
+Polovica strateného znovuprijatia: `sezam team-log readmit` podpíše
+`member.remove` a `member.add` naraz. Ak sa táto dvojica stratila a iné
+zariadenie člena odobralo, každé zariadenie, ktoré ju videlo, denník servera
+natrvalo odmietlo („it holds one half of the readmit“), aj pri
+`follow-server` a full resyncu. Teraz takú dvojicu a všetko, čo sa o členovi
+stratilo pred ňou, vynechá (`unnamed_removal.without_half_readmits`, stránka
+`SezamTeamLog.withoutHalfReadmits`, telefón `teamLogWithoutHalfReadmits`) a
+platí to, čo je na serveri. Pravidlo jadra sa nemenilo.
+
+Ak stratená dvojica začína presne tam, kde končí obnovený denník, je nové
+odobratie bajt po bajte jej prvou polovicou. Jadro nič neodmietne a zariadenie
+by druhú polovicu urobilo znova. Preto sa také odobratie berie ako urobené na
+serveri (`unnamed_removal.first_half`, stránka `forkRemovals`, telefón
+`teamLogForkRemovals`): člen ostane vonku a nič, čo dostal po ňom, sa nevráti.
+Rovnako to dopadne, keď admin člena bez priečinka odobral, hneď ďalším zápisom
+pustil späť a stratil sa práve ten druhý zápis: z denníka sa to nedá odlíšiť,
+admin ho pustí späť znova. Ak boli v stratenej časti hneď od jej začiatku **dve**
+znovuprijatia toho istého člena, pravidlo nestačí: druhé sa urobí znova, člen je
+zas v tíme a odobratie treba zopakovať; zariadenie iného člena môže čakať na
+„Nasledovať denník servera“ a re-key desktopu môže ostať odmietnutý, kým sa
+nezruší (`sezam abandon-rekey`). Rovnako je to na `ce3b0de`. Ak server príde len o koniec denníka a nikto na ňom
+nič nezapísal, zariadenie stratené záznamy vráti ako predtým.
+
+Testy: `tests/test_r13_grant_key.py`, `tests/test_r13_grant_key_readmit.py`,
+`tests/test_r13_grant_key_rules.py`; mutanty GK1–GK26, GKw1–GKw30, GKp1–GKp6.
 
 ## Súbežná rotácia identity na dvoch zariadeniach jedného účtu
 

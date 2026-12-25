@@ -241,7 +241,11 @@ const SezamTeamLog = (() => {
     const out = new Set();    // removed there, maybe let in again since
     const fresh = new Set();  // by a removal this copy did not lose, or of a member that log did not name
     theirs.forEach(([hash, body], i) => {
-      if (both.has(hash) || body.type !== 'member.remove') return;
+      // R13 lost grant D (the desktop's first_half): right before the fork, it
+      // is the first half of the lost readmit too (the same bytes).
+      const add = lost[0]?.[1];
+      const firstHalf = i === both.size - 1 && add?.type === 'member.add' && add.data.user_id === body.data.user_id;
+      if ((both.has(hash) && !firstHalf) || body.type !== 'member.remove') return;
       // The pair's member.add may be the lost one itself, right before the fork (the same bytes).
       const before = theirs[i - 1]?.[1];
       const unnamed = before?.type === 'member.add' && before.data.user_id === body.data.user_id &&
@@ -274,6 +278,28 @@ const SezamTeamLog = (() => {
     return { moot, remakes };
   }
 
+  // R13 lost grant D (the desktop's unnamed_removal.without_half_readmits):
+  // `local` without the lost readmits `served` holds one half of, and without
+  // what else was lost about that member before them. Both changes were made
+  // anew there, and they decide; the core takes a readmit whole or not at all.
+  const HALF_READMIT = 'it holds one half of the readmit';  // core/src/teamlog/fork.rs
+  function withoutHalfReadmits(local, served, sodium) {
+    const hashes = (records) => new Set(records.map((r) => recordHash(r, sodium)));
+    const [mine, theirs] = [hashes(local), hashes(served)];
+    const bodyOf = (r) => parseBody(r.body, null);
+    const made = new Set(served.filter((r) => !mine.has(recordHash(r, sodium))).map((r) => changeKey(bodyOf(r))));
+    const lost = local.filter((r) => !theirs.has(recordHash(r, sodium)));
+    const bodies = lost.map(bodyOf);
+    const at = bodies.findIndex((first, i) => {
+      const second = bodies[i + 1];
+      return first.type === 'member.remove' && second?.type === 'member.add' &&
+        first.data.user_id === second.data.user_id && made.has(changeKey(first)) !== made.has(changeKey(second));
+    });
+    if (at < 0) return local;
+    const out = new Set(lost.slice(0, at + 2).filter((r, i) => bodies[i].data.user_id === bodies[at].data.user_id));
+    return withoutHalfReadmits(local.filter((r) => !out.has(r)), served, sodium);
+  }
+
   // U7e (core/src/teamlog/rotated.rs, tests/vectors/rotated_seals.json): the
   // team keys sealed again to members who rotated their identity since seq
   // `done`, {seal: [{folder, dek_id, user_id, encryption_pk, level}], advance}.
@@ -303,6 +329,7 @@ const SezamTeamLog = (() => {
     isTeamFolder, currentKey, keyGeneration, isStale, maySeal, isAdmin, mayWrite, keyRecipients,
     mayHoldKey, envelopeValid, itemRefusal, tombstoneRefusal, moveRefusal, adminPolicyRefusal,
     signingKeyRetired, changeKey, readmitted, restorePartEnd, forkRefusal, forkAbandoned, forkFollows, forkSplit, forkTake, forkRemovals,
+    HALF_READMIT, withoutHalfReadmits,
     resolveChange, removalKeys, rotatedSeals,
   };
 })();

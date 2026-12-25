@@ -177,18 +177,27 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     except teamlog.TeamLogError:
         return None, None
     rows = db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
-    copy = [{"body": row["body"], "sig": row["sig"]} for row in rows]
+    whole = copy = [{"body": row["body"], "sig": row["sig"]} for row in rows]
     keypair = getattr(client, "_keypair", None)
     held = None if keypair is None else [keypair.signing_pk.hex(), keypair.encryption_pk.hex()]
     try:
         moot = unnamed_removal.moot(copy, records)
     except teamlog.TeamLogError:
         return None, None  # a served record that is none: the core stands on it too
-    split = sync_core.call(
-        "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
-        withdrawn=sorted(team_log_withdrawn.withdrawn(db)),
-        given_up=sorted(given_up(db) | moot | _settled_there(local, copy, records, state)),
-    )
+    gone = sorted(given_up(db) | moot | _settled_there(local, whole, records, state))
+
+    def split_of(copy: list[dict]) -> dict:
+        return sync_core.call(
+            "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
+            withdrawn=sorted(team_log_withdrawn.withdrawn(db)), given_up=gone,
+        )
+
+    split = split_of(copy)
+    if unnamed_removal.HALF_READMIT in split.get("refusal", ""):
+        copy = unnamed_removal.without_half_readmits(copy, records)
+        split = split_of(copy)
+        if "stand" in split:  # the served log starts with what is left: nothing else was lost
+            split = {"fork": len(copy), "missing": [], "relink": False}
     if "refusal" in split:
         refusal = split["refusal"]
         if AUTHOR_REMAKES in refusal:
@@ -207,7 +216,7 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         if old is not None:
             old.zeroize()
     take = sync_core.call(
-        "team_log_fork_take", state=state.to_core(), head=server_head, lost=copy[fork:],
+        "team_log_fork_take", state=state.to_core(), head=server_head, lost=whole[fork:],
         missing=split["missing"], user_id=client._user_id, held_keys=held, old_signing_pk=old_pk,
     )
     if "stand" in take:
@@ -216,7 +225,7 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     # (add_identity_team_record), so nothing is lost by following.
     plan = take["follow"]
     batch = new_ulid()  # set aside together or not at all, as they were made
-    lost, there = ([teamlog.parse_body(record["body"]) for record in log[fork:]] for log in (copy, records))
+    lost, there = ([teamlog.parse_body(record["body"]) for record in log[fork:]] for log in (whole, records))
     requeued = [[body["type"], {**body["data"], "_batch": batch}]
                 for body in _without_what_a_lost_removal_took(plan["remake"], lost, there, client._user_id)]
     with db.transaction(immediate=True):
@@ -230,7 +239,9 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         client._store_team_log(records[fork:], state)
         if requeued:
             _set_queued_changes(db, requeued + queued_changes(db))
-        _note_who_held_the_replaced_keys(db, client._user_id, copy[fork:])
+        # All that was lost, a half readmit left out above too: it took a grant
+        # from before it along, and who had that grant holds the key.
+        _note_who_held_the_replaced_keys(db, client._user_id, whole[fork:])
         # R17-N8, capability finding 691: a removal on the server's side
         # takes what waits here for the member (the lost changes made again
         # too), as on a plain pull; one this device lost it knew of already
@@ -242,7 +253,7 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         known = {teamlog.change_key(teamlog.parse_body(row["body"])) for row in rows[fork:]}
         made = [(record, teamlog.parse_body(record["body"])) for record in records[fork:]]
         unnamed = unnamed_removal.pairs(teamlog.parse_body(record["body"]) for record in records)
-        client._drop_access_removed_since([
+        client._drop_access_removed_since(unnamed_removal.first_half(whole, records) + [
             record for record, body in made if teamlog.change_key(body) not in known
             or body["type"] == "member.remove" and body["data"]["user_id"] in unnamed])
     logger.warning("Followed the server's team log from record %s, which forks from this device's copy; "
