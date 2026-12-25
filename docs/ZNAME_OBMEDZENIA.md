@@ -3331,6 +3331,21 @@ Ostáva:
   ale token si nechal; synchronizácia potom bežala bez účtu a skončila chybou
   programu. Token teraz zahodí. Test
   `tests/test_r13_phone_refused_identity_keeps_no_session.py`, mutant SE40.
+- **Telefón: neodoslaná zmena položky, ktorú iné zariadenie zmazalo a server jej
+  náhrobok už odpratal.** Stačil poctivý server a telefón, ktorý bol mimo siete
+  dlhšie, než server náhrobky drží. Žiadny pull potom nepriniesol kópiu, z ktorej
+  by sa dalo vybrať: telefón hlásil „conflict“ pri každej synchronizácii, žiadny
+  konflikt neukázal a „Použiť verzie servera“ nemalo čo použiť. Zmena teraz ide na
+  odprataný (verzia, hash), ako na desktope (`keepOverCollected`): úprava položku
+  vráti a používateľ ju môže zmazať. Konflikt, ktorý telefón ukazuje (náhrobok
+  prišiel skôr, než ho server odpratal), ostáva na používateľovi. Verzia a hash
+  sú z nepodpísanej odpovede: základ, ktorý by server nikdy nevzal, sa neberie,
+  a odmietnutá zmena sa v tom istom pushi posiela znova len raz.
+  Test `tests/test_r13_phone_edit_of_a_collected_item.py`, mutanty SE30 až SE38.
+  Ostáva, na telefóne aj na desktope: ak bol zmazaný a odprataný aj priečinok,
+  server zmenu odmieta s dôvodom („parent folder is deleted or missing“), kým ju
+  používateľ nepresunie alebo nezahodí; priečinok, ktorý zoznam od nuly vynechal,
+  zariadenie samo nezmaže ani nevráti (R12-N1).
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 

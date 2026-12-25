@@ -2073,6 +2073,19 @@ class VaultService {
     return updated;
   });
 
+  /// R13 small-ends 2: this phone's change of [objectId], deleted on another
+  /// device, goes on the tombstone the server collected ([over]), whose copy
+  /// no pull brings. An edit brings the item back.
+  Future<void> keepOverCollected(
+    String objectId,
+    ({int version, String hash}) over,
+  ) => whileKekFixed(
+    () => _keepBelowRefused(objectId, over.version, (
+      folders: const [],
+      own: over,
+    )),
+  );
+
   /// Conflict "keep mine": put this device's change on top of the server
   /// version (version = server + 1, re-encrypted and re-signed, still dirty),
   /// so the next push is accepted. The conflict shadow stays until then.

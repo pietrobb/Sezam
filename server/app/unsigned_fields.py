@@ -720,12 +720,18 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             ("markClean",)),
         "PushObjectResult.server_payload_hash": Field(
             HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
-            "lie leaves a wrap the server did not keep, as dropping it would (withholding)",
-            ("advanceKeyEpoch",)),
+            "lie leaves a wrap the server did not keep, as dropping it would (withholding). With the code "
+            "collected_object, the base as .server_version",
+            ("advanceKeyEpoch", "_push")),
         "PushObjectResult.server_version": Field(
-            UNREAD, "the name is the phone's own sync_conflicts column, filled from the pulled copy"),
+            HINT, "with the code collected_object, the base of this phone's own queued change, for the server's "
+            "version check only; one the server never takes (outside [0, 2^31-2], a hash that is no SHA-256 "
+            "hex) is none (R13 small-ends 2), another is refused as a conflict again",
+            ("_push",)),
         "PushObjectResult.error": Field(UNREAD, _SHOWN),
-        "PushObjectResult.code": Field(UNREAD, "the code read is an HTTP error body's (_errorCode)"),
+        "PushObjectResult.code": Field(
+            HINT, "collected_object sends this phone's own queued change once more on the named base; a lie is "
+            "a change that comes back or is refused, which the server may do anyway", ("_push",)),
         "MetaResponse.argon2_params": Field(
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "MetaResponse.argon2_salt": Field(

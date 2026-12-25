@@ -1040,7 +1040,8 @@ class SyncService {
   /// Server assigns commit_seq for each accepted object.
   Future<PushResult> push() => _exclusive(_push);
 
-  Future<PushResult> _push() async {
+  /// [again]: the changes built on a collected tombstone go out ([_push]).
+  Future<PushResult> _push({bool again = false}) async {
     _ensureAuthenticated();
     if (await _db.getSetting(serverRollbackSetting) != null) {
       // R11-P0-4 (review 11 of de4a8891): a phone that saw the server go back
@@ -1139,6 +1140,7 @@ class SyncService {
         : null;
     var acceptedCount = 0;
     var conflictCount = errors.length;
+    var rebuilt = false;
     // Review 526419e #1: at most 1000 objects / 16 MiB per request; each
     // chunk is marked clean as soon as it landed.
     for (final chunk in splitForPush(objects)) {
@@ -1205,6 +1207,36 @@ class SyncService {
         for (final c in conflicts)
           if (c is Map) Map<String, dynamic>.from(c),
       ]);
+      if (!again) {
+        // R13 small-ends 2: an item deleted on another device whose tombstone
+        // the server collected. No pull brings a copy to choose from, and the
+        // change was refused on every sync. It goes on the collected copy, as
+        // on the desktop: an edit brings the item back, and the user can
+        // delete it. A conflict the app shows is left to the user's choice.
+        final open = {
+          for (final c in await _db.getSyncConflicts()) c['object_id'],
+        };
+        for (final c in conflicts) {
+          final version = c['server_version'];
+          final hash = c['server_payload_hash'];
+          if (c['code'] != collectedObjectCode ||
+              open.contains(c['id']) ||
+              // Unsigned: a base the server never takes (422 for the whole
+              // push) would hold back everything this phone has to send.
+              version is! int ||
+              version < 0 ||
+              version >= 0x7fffffff ||
+              hash is! String ||
+              !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
+            continue;
+          }
+          await _vault.keepOverCollected(c['id'] as String, (
+            version: version,
+            hash: hash,
+          ));
+          rebuilt = true;
+        }
+      }
       acceptedCount += accepted.length;
       conflictCount += conflicts.length;
       errors.addAll(
@@ -1216,6 +1248,15 @@ class SyncService {
       );
     }
 
+    if (rebuilt) {
+      // What this push refused is refused again, and reported, by that one.
+      final after = await _push(again: true);
+      return PushResult(
+        accepted: acceptedCount + after.accepted,
+        conflicts: after.conflicts,
+        errors: after.errors,
+      );
+    }
     return PushResult(
       accepted: acceptedCount,
       conflicts: conflictCount,
@@ -4131,6 +4172,10 @@ const serverRollbackSetting = 'server_rollback_head';
 
 /// Set when forgetting the team log dropped unsent changes (review 8bc70f7 M2).
 const forgottenLogResyncSetting = 'forgotten_log_resync';
+
+/// A write to an object whose delete tombstone the server collected
+/// (server/app/errors.py COLLECTED_OBJECT).
+const collectedObjectCode = 'collected_object';
 
 /// S6 (R11-P1-9): with other accounts and no team log the server takes nobody
 /// as the admin; what the phone tells the admin then.
