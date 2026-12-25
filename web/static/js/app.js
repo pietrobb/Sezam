@@ -5630,7 +5630,7 @@ function renderTreeNode(node, depth) {
     if (node._undecryptable) {
         // Node could not be decrypted — belongs to another user's personal vault
         folderIcon = '\uD83D\uDD12'; // lock emoji
-        displayName = escapeHtml(t('tree.other_personal'));
+        displayName = escapeHtml(webUnreadableFolderName(node));
         folderEl.style.opacity = '0.5';
         folderEl.style.fontStyle = 'italic';
     } else if (node.personal) {
@@ -5647,7 +5647,8 @@ function renderTreeNode(node, depth) {
 
     folderEl.innerHTML = `<span class="icon">${folderIcon}</span>${displayName}`;
     folderEl.addEventListener('click', () => {
-        if (node._undecryptable) return; // Can't select undecryptable folders
+        // One whose name the page cannot read is selected only where an item can be made in it.
+        if (node._undecryptable && !webFolderTakesItems(node)) return;
         state.selectedFolderId = node.id;
         document.querySelectorAll('.tree-node.folder-selected').forEach(n => n.classList.remove('folder-selected'));
         folderEl.classList.add('folder-selected');
@@ -12367,6 +12368,24 @@ function closeEntryModal() {
 
 // ── Populate parent folder dropdown ──
 
+/**
+ * Whether this account may put an item in folder `node`: in a team folder the
+ * log says (its name is sealed under the key of the folder above it, which a
+ * member it is shared with does not hold), elsewhere whether it opens.
+ */
+function webFolderTakesItems(node) {
+    const team = state.teamLog?.team || null;
+    const shared = team ? webTeamFolderAbove(state.syncObjects, team, node.id) : null;
+    return shared ? globalThis.SezamTeamLog.mayWrite(team, shared, state.userId) : !node._undecryptable;
+}
+
+/** What the page calls a folder whose name it cannot read; one shared with this account by its id, as the desktop does. */
+function webUnreadableFolderName(node) {
+    const team = state.teamLog?.team || null;
+    const shared = team && globalThis.SezamTeamLog.keyRecipients(team, node.id).some(([user]) => user === state.userId);
+    return shared ? t('tree.shared_folder', { id: node.id.slice(-8) }) : t('tree.other_personal');
+}
+
 function populateParentSelect(excludeNodeId, preselectedId) {
     const select = document.getElementById('modal-parent');
     select.innerHTML = '';
@@ -12375,8 +12394,12 @@ function populateParentSelect(excludeNodeId, preselectedId) {
     const folders = [];
     function walk(nodeList, depth) {
         for (const n of nodeList) {
-            if (n._undecryptable || (excludeNodeId && n.id === excludeNodeId)) continue;
-            folders.push({ id: n.id, name: n.name || t('tree.folder'), depth });
+            if (excludeNodeId && n.id === excludeNodeId) continue;
+            // The folder the object is in is always there: without it the save moved the object out of it.
+            if (n.id === preselectedId || webFolderTakesItems(n)) {
+                folders.push({ id: n.id, depth,
+                    name: n._undecryptable ? webUnreadableFolderName(n) : n.name || t('tree.folder') });
+            }
             if (n.children) walk(n.children, depth + 1);
         }
     }
@@ -12401,8 +12424,9 @@ function populateParentSelect(excludeNodeId, preselectedId) {
     }
 
     // Set selected value
-    const targetId = preselectedId || state.selectedFolderId || (folders.length > 0 ? folders[0].id : '');
-    if (targetId) select.value = targetId;
+    // One that is not offered would leave the choice empty, and the item in no folder at all.
+    select.value = [preselectedId, state.selectedFolderId, state.rootNodeId, folders[0].id]
+        .find(id => folders.some(f => f.id === id));
 }
 
 // ── Add a field row to the modal ──

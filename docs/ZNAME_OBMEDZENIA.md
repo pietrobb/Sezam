@@ -3294,9 +3294,6 @@ Testy: `tests/test_r13_phone_member_shared_folder.py` (skutočný server,
 `mobile/test/inv7_phone_way_out_test.dart`, mutanty PC1 až PC36.
 
 Ostáva:
-- Stránka: výber priečinka v okne položky vynechá priečinok, ktorého názov
-  neprečíta, aj so všetkým pod ním. Člen v ňom teda zo stránky nič nevytvorí
-  a v okne vlastnej položky, ktorá v ňom je, priečinok chýba.
 - Stránka: člen registrovaný na stránke nemá koreň, kým sa nepripojí jeho
   telefón alebo desktop; dovtedy na stránke navrchu nič nevytvorí.
 - Položku zdieľanú na úpravu (`shared`) v podpriečinku zdieľaného priečinka
@@ -3305,6 +3302,19 @@ Ostáva:
 - Ak dve zariadenia účtu bez koreňa posielajú svoj koreň v tej istej chvíli
   (medzi otázkou jedného a jeho odoslaním stihne poslať druhé), účet má dva
   korene. Nič sa nestratí, no každé zariadenie ukazuje priečinky len jedného.
+
+## Opravené: menšie veci pred vydaním (R13 small-ends)
+
+- **Okno položky na webe a zdieľaný priečinok.** Názov zdieľaného priečinka
+  pečatí kľúč priečinka nad ním, takže ho člen nepozná. Okno položky preto
+  zdieľaný priečinok aj všetko pod ním vynechalo: z obrazoviek stránky sa v ňom
+  nedalo nič vytvoriť a uloženie vlastnej položky, ktorá v ňom bola, ju z neho
+  vyňalo. Okno teraz ponúkne každý priečinok, do ktorého účet podľa denníka
+  smie písať (`webFolderTakesItems`), a vždy aj ten, v ktorom položka je; dá sa
+  naň kliknúť aj v strome. V strome aj v okne sa volá „(zdieľaný priečinok
+  XXXXXXXX)“, posledných osem znakov id, ako na desktope; cudzí nezdieľaný ostáva
+  „(osobné — iného používateľa)“. Čitateľovi okno zdieľaný priečinok neponúkne.
+  Test `tests/test_r13_page_window_shared_folder.py`, mutanty SE1 až SE9.
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 
