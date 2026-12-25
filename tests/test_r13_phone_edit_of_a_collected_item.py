@@ -17,8 +17,11 @@ import pytest
 
 from server.app.routers import sync
 from sezam import cli
+from sezam.vault.revocation import grant_member, revoke_member
 from tests.phone_device import PhoneDevice, flutter
-from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
+from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+    PASSWORD, _client, _logged_member, _vault, server,
+)
 
 pytestmark = pytest.mark.skipif(flutter() is None, reason="needs flutter")
 
@@ -140,3 +143,58 @@ def test_a_lied_answer_holds_nothing_else_back(world, monkeypatch):
     assert phone.do("sync")["error"] is None
     client.pull()
     assert _held(laptop, folder)["a"] == "phone"
+
+
+def test_a_change_of_a_removed_members_item_goes_out_too(world, tmp_path):
+    """Nobody lies. The admin's phone edits Bob's items offline; Bob deletes them, the admin removes Bob, the
+    tombstones are collected. The phone took its own change for Bob's and hid it; the rebuild then found no item
+    and threw out of every push, so no pull ran again."""
+    db, laptop, client, folder, _items, phone = world
+    bob_id, bob = _logged_member(client._server_url, tmp_path, laptop, "bob", keep=True)
+    his = _client(bob, client._server_url)
+    grant_member(laptop, client, bob_id, folder, "write", confirm_fingerprint=lambda _: True)
+    his.pull()
+    kept, dropped = (bob.create_entry(folder, name, _pw("v1")) for name in ("kept", "dropped"))
+    assert his.push()["conflicts"] == []
+    assert phone.do("sync")["error"] is None
+    for item, name in ((kept, "kept"), (dropped, "dropped")):
+        assert phone.do("edit_entry", id=item, name=name, value="phone")["error"] is None
+        bob.delete_entry(item)
+    assert his.push()["conflicts"] == []
+    client.pull()
+    revoke_member(laptop, client, bob_id)
+    _collect(db, kept, dropped)
+
+    answer = phone.do("sync")  # sealed with the key the removal replaced; the pull brings the new one
+    assert {"kept", "dropped"} <= _names(answer), answer
+    assert phone.do("delete_entry", id=dropped)["error"] is None
+    laptop.create_entry(folder, "later", _pw("v1"))
+    assert client.push()["conflicts"] == []
+    answer = phone.do("sync")
+    assert answer["error"] is None and answer["view"]["dirty"] == [], answer
+    assert _names(answer) == {"a", "b", "c", "kept", "later"}
+    client.pull()
+    assert _held(laptop, folder) == {**dict.fromkeys("abc", "v1"), "kept": "phone", "later": "v1"}
+
+
+def test_a_rebuild_that_fails_stops_no_sync(world, monkeypatch):
+    """The answer is unsigned: it names an item this phone does not hold. That is refused by name; a change of
+    another item still goes out, and the pull still brings the rest."""
+    db, laptop, client, folder, items, phone = world
+    a, b, unknown = items["a"], items["b"], "0" * 26
+    for name in ("a", "b"):
+        assert phone.do("edit_entry", id=items[name], name=name, value="phone")["error"] is None
+        laptop.delete_entry(items[name])
+    laptop.create_entry(folder, "later", _pw("v1"))
+    assert client.push()["conflicts"] == []
+    _collect(db, a, b)
+    real = sync.PushObjectResult
+    monkeypatch.setattr(sync, "PushObjectResult",
+                        lambda **result: real(**{**result, "id": unknown if result["id"] == a else result["id"]}))
+    answer = phone.do("sync")
+    assert answer["error"].startswith(f"push: {unknown}: ") and answer["view"]["dirty"] == [a], answer
+    assert "later" in _names(answer)
+    monkeypatch.undo()
+    assert phone.do("sync")["error"] is None
+    client.pull()
+    assert _held(laptop, folder) == {"a": "phone", "b": "phone", "c": "v1", "later": "v1"}

@@ -3346,12 +3346,18 @@ Ostáva:
   vráti a používateľ ju môže zmazať. Konflikt, ktorý telefón ukazuje (náhrobok
   prišiel skôr, než ho server odpratal), ostáva na používateľovi. Verzia a hash
   sú z nepodpísanej odpovede: základ, ktorý by server nikdy nevzal, sa neberie,
-  a odmietnutá zmena sa v tom istom pushi posiela znova len raz.
-  Test `tests/test_r13_phone_edit_of_a_collected_item.py`, mutanty SE30 až SE38.
+  a odmietnutá zmena sa v tom istom pushi posiela znova len raz. Zmenu, ktorá sa
+  znova zapečatiť nedá, telefón pomenuje a pokračuje ďalšími aj pullom.
+  Vlastnú neodoslanú zmenu telefón ukazuje, aj keď autora položky medzitým
+  odobrali: predtým ju skryl a nedala sa odoslať ani zahodiť.
+  Test `tests/test_r13_phone_edit_of_a_collected_item.py`, mutanty SE30 až SE38,
+  SE45 a SE46.
   Ostáva, na telefóne aj na desktope: ak bol zmazaný a odprataný aj priečinok,
-  server zmenu odmieta s dôvodom („parent folder is deleted or missing“), kým ju
-  používateľ nepresunie alebo nezahodí; priečinok, ktorý zoznam od nuly vynechal,
-  zariadenie samo nezmaže ani nevráti (R12-N1).
+  server zmenu odmieta s dôvodom. Adminovi („parent folder is deleted or
+  missing“) stačí položku zmazať, na desktope aj presunúť. Členovi, ktorému bol
+  priečinok zdieľaný („write_acl denied“), odmietne aj zmazanie: na telefóne to
+  ukončí len úplná synchronizácia, ostatné sa synchronizuje. Priečinok, ktorý
+  zoznam od nuly vynechal, zariadenie samo nezmaže ani nevráti (R12-N1).
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 

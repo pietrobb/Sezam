@@ -1094,7 +1094,9 @@ class VaultService {
     // Decrypt entries
     final entryRows = await _db.getObjectsByType('entry');
     for (final row in entryRows) {
-      if (unauthorized.contains(row['id'])) continue;
+      // A queued copy is this phone's own change, whoever made the item: a
+      // removal of its author hid it, and nothing could settle or drop it.
+      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;
       try {
         final payload = row['payload'] as Uint8List;
         final id = row['id'] as String;

@@ -8802,6 +8802,20 @@ MUTANTS += (
         ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_conflict_the_phone_shows_stays_the_users_choice',),
         'any refused change is built on what an unsigned answer names, without the user',
     ),
+    Mutant(
+        'SE45', 'revert', 'mobile/lib/services/vault_service.dart',
+        "      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;\n",
+        "      if (unauthorized.contains(row['id'])) continue;\n",
+        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_change_of_a_removed_members_item_goes_out_too',),
+        "the phone hides its own unsent change of a removed member's item: it never goes out, nobody can drop it",
+    ),
+    Mutant(
+        'SE46', 'revert', 'mobile/lib/services/sync_service.dart',
+        """            errors.add("${c['id']}: $e");\n""",
+        '            rethrow;\n',
+        ('tests/test_r13_phone_edit_of_a_collected_item.py::test_a_rebuild_that_fails_stops_no_sync',),
+        'one change that cannot be built again stops every later sync',
+    ),
 )
 
 # R13 lost grant D: a grant made again brings its key; half a lost readmit.

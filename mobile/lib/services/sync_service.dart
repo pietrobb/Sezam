@@ -1230,11 +1230,16 @@ class SyncService {
               !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
             continue;
           }
-          await _vault.keepOverCollected(c['id'] as String, (
-            version: version,
-            hash: hash,
-          ));
-          rebuilt = true;
+          try {
+            await _vault.keepOverCollected(c['id'] as String, (
+              version: version,
+              hash: hash,
+            ));
+            rebuilt = true;
+          } catch (e) {
+            // That one stays refused; the rest of the push and the pull go on.
+            errors.add("${c['id']}: $e");
+          }
         }
       }
       acceptedCount += accepted.length;
