@@ -130,6 +130,26 @@ def _note_who_held_the_replaced_keys(db, user_id: str, lost: list[dict]) -> None
                 pending_states.note_leaked_grant(db, key, grant["user_id"])
 
 
+def _without_what_a_lost_removal_took(remake: list[dict], lost: list[dict], there: list[dict], user_id: str) -> list[dict]:
+    """``remake`` without what a member was given before the removal of them
+    this device lost too, where that removal stands on the server's side: it is
+    not made again, so the grant went out alone and gave a removed member the
+    folder back (review 1 of int10-b, B1). What was given after it stays.
+    A hand-over to that member goes with both halves, as in
+    SyncClient._drop_access_removed_since. The page's TL.forkRemovals and the
+    phone's teamLogForkRemovals do the same."""
+    gone = {body["data"]["user_id"] for body in there if body["type"] == "member.remove"}
+    last = {body["data"]["user_id"]: body["seq"] for body in lost if body["type"] == "member.remove"}
+    kept, handed = [], False
+    for body in remake:
+        member, role = body["data"].get("user_id"), body["data"].get("role")
+        taken = member in gone and body["seq"] < last.get(member, 0)
+        handed = handed or taken and role == "admin"
+        if not taken and not (handed and member == user_id and role == "member"):
+            kept.append(body)
+    return kept
+
+
 def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     """Follow a server log that forks from the local copy, as far as the
     core allows; this account's lost changes that are not on the server's
@@ -196,7 +216,9 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     # (add_identity_team_record), so nothing is lost by following.
     plan = take["follow"]
     batch = new_ulid()  # set aside together or not at all, as they were made
-    requeued = [[body["type"], {**body["data"], "_batch": batch}] for body in plan["remake"]]
+    lost, there = ([teamlog.parse_body(record["body"]) for record in log[fork:]] for log in (copy, records))
+    requeued = [[body["type"], {**body["data"], "_batch": batch}]
+                for body in _without_what_a_lost_removal_took(plan["remake"], lost, there, client._user_id)]
     with db.transaction(immediate=True):
         if client._local_head_seq() != local.head_seq:
             return None, None  # another process moved the copy meanwhile: the next pull compares again
@@ -211,7 +233,8 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         _note_who_held_the_replaced_keys(db, client._user_id, copy[fork:])
         # R17-N8, capability finding 691: a removal on the server's side
         # takes what waits here for the member (the lost changes made again
-        # too), as on a plain pull; one this device lost it knew of already.
+        # too), as on a plain pull; one this device lost it knew of already
+        # (and took what came before it: _without_what_a_lost_removal_took).
         # Not one of a member the served log did not name (R13 lost grant A):
         # that one was removed there, whatever was lost here before it (the
         # pair's member.add is the lost one itself where the fork follows it:

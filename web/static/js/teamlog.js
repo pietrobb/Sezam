@@ -249,6 +249,12 @@ const SezamTeamLog = (() => {
       out.add(body.data.user_id);
       if (unnamed || !known.has(changeKey(body))) fresh.add(body.data.user_id);
     });
+    // Review 1 of int10-b, B1: a removal this copy lost and that log holds is
+    // not made again; what it took (given before it, by seq) is not either.
+    const removedAt = {};
+    for (const [, { type, data, seq }] of lost) {
+      if (type === 'member.remove' && out.has(data.user_id)) removedAt[data.user_id] = seq;
+    }
     const given = ['member.add', 'member.role', 'member.keys', 'access.set'];
     let handedBy = null;
     const moot = new Set(lost.filter(([, { author, type, data }]) => {
@@ -259,8 +265,8 @@ const SezamTeamLog = (() => {
     }).map(([hash]) => hash));
     const remakes = (bodies) => {
       let handed = false;  // a hand-over to a removed member goes whole
-      return bodies.filter(({ type, data }) => {
-        const taken = fresh.has(data.user_id) && ['member.add', 'member.role', 'access.set'].includes(type);
+      return bodies.filter(({ type, data, seq }) => {
+        const taken = (fresh.has(data.user_id) || seq < removedAt[data.user_id]) && ['member.add', 'member.role', 'access.set'].includes(type);
         if (taken && data.role === 'admin') handed = true;
         return !taken && !(handed && type === 'member.role' && data.user_id === userId && data.role !== 'admin');
       });

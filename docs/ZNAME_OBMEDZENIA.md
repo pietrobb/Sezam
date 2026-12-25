@@ -3017,8 +3017,22 @@ pečatili kľúčom K1, ktorý Eve má. Desktop admina si preto pri nasledovaní
 denníka zapíše, komu jeho stratené záznamy dali (alebo zmenili) prístup do
 priečinka, ktorého re-key sa stratil
 (`team_log_fork._note_who_held_the_replaced_keys`). Najbližší push priečinok
-prekľúčuje, ak im ho denník už nedáva; platí to aj pre člena odobratého a znova
-pridaného bez F. Kým sa tento desktop neozve, F ostáva na K1.
+prekľúčuje, ak im ho denník už nedáva. Kým sa tento desktop neozve, F ostáva
+na K1.
+
+**Odobratý a znova pridaný člen dostal F späť** (R13 int10-fix, D4 (2)). Oprava
+vyššie sama tento prípad nepokryla, hoci to jej popis tvrdil. Eve dostala po
+zálohe zápis do F a notebook ju odobral; po obnove ju druhý desktop odobral
+tiež a pridal späť bez F. Notebook, web aj telefón potom pri nasledovaní
+denníka urobili znova stratený `access.set`, ale nie odobratie po ňom, lebo to
+isté už na serveri bolo: Eve mala znova zápis, F ostal na K1 a nikto sa to
+nedozvedel. Odobratie, ktoré zariadenie stratilo a server ho má, teraz berie
+všetko, čo členovi zariadenie dalo pred ním (právo, pridanie, rolu aj s druhou
+polovicou odovzdania); čo mu dalo po ňom, urobí znova ako doteraz. Desktop
+`team_log_fork._without_what_a_lost_removal_took`, web `TL.forkRemovals`,
+telefón `teamLogForkRemovals`; spoločné prípady („kept“) v
+`tests/vectors/team_log_fork.json`, mutanty IJ1 až IJ16. Ak F takto znova dal
+členovi tím ešte pred opravou, treba mu ho odobrať: samo sa to neopraví.
 
 **H3, re-key čakal na návrat každého člena.** Po strate databázy server
 nepozná člena, ktorý ešte nespravil `sezam server rejoin`; jeho obálku nového

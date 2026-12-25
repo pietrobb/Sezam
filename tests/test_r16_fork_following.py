@@ -31,9 +31,9 @@ import pytest
 from sezam import teamlog as tl
 from sezam.vault.db import VaultDB
 from sezam.vault.sync_common import ServerError
-from sezam.vault import team_log_withdrawn
+from sezam.vault import team_log_fork, team_log_withdrawn
 from sezam.vault.team_log_local import GENESIS_META, TeamLogMismatch, TeamLogMixin
-from sezam.vault.team_log_state import resolve_change
+from sezam.vault.team_log_state import queued_changes, resolve_change
 from sezam.vault.team_migration import hand_over_admin
 from tests.team_log_fork_vectors import VECTORS_PATH, _base, build_vectors, dump
 from tests.team_log_vectors import A, B, C, D, F1, F2, K
@@ -192,6 +192,53 @@ def test_a_members_page_goes_on_without_what_is_settled_there():
 
 
 def test_a_members_phone_goes_on_without_what_is_settled_there(tmp_path):
+    from tests.test_cross_client_password_change import _phone
+
+    _phone("http://unused", tmp_path, {}, {}, "test/r16_fork_following_test.dart")
+
+
+# Review 1 of int10-b, B1: what each client makes again of its lost changes
+# ("kept" in tests/team_log_fork_vectors.py): not what a removal it lost too,
+# and which stands on the server's side, took from the member.
+KEPT = {c["name"]: c["kept"] for c in VECTORS["cases"] if "kept" in c}
+
+
+def test_the_desktop_makes_nothing_again_that_its_lost_removal_took(tmp_path, monkeypatch):
+    monkeypatch.setattr(_Device, "_withdraw_batch_envelopes_to", lambda self, removed: None, raising=False)
+    got = {}
+    for case in (c for c in VECTORS["cases"] if c["name"] in KEPT):
+        served = VECTORS["prefix"] + case["theirs"]
+        (tmp_path / case["name"]).mkdir()
+        device = _device(tmp_path / case["name"], A, VECTORS["prefix"] + case["lost"], served)
+        try:
+            device._db.set_meta_json(team_log_fork.GIVEN_UP_META, case.get("given_up", []))
+            device._sync_team_log(_head(served))
+            queued = [[kind, {k: v for k, v in data.items() if k != "_batch"}]
+                      for kind, data in queued_changes(device._db)]
+        finally:
+            device._db.close()
+        lost = {b["seq"]: [b["type"], b["data"]] for b in (tl.parse_body(r["body"]) for r in case["lost"])}
+        got[case["name"]] = [next(seq for seq, change in lost.items() if change == q) for q in queued]
+    assert got == KEPT
+
+
+@pytest.mark.skipif(node_problem() is not None, reason="node is needed for teamlog.js")
+def test_the_page_makes_nothing_again_that_its_lost_removal_took():
+    got = _run_source(TEAMLOG_JS, """(async () => {
+        const TL = globalThis.SezamTeamLog;
+        const out = {};
+        for (const c of %s) {
+            const removals = TL.forkRemovals(%s.concat(c.lost), %s.concat(c.theirs), c.user_id, sodium);
+            const missing = c.lost.map(r => TL.parseBody(r.body, null)).filter(b => c.expect.missing.includes(b.seq));
+            out[c.name] = removals.remakes(missing).map(b => b.seq);
+        }
+        return out;
+    })()""" % (json.dumps([c for c in VECTORS["cases"] if c["name"] in KEPT]),
+               *[json.dumps(VECTORS["prefix"])] * 2))
+    assert got == KEPT
+
+
+def test_the_phone_makes_nothing_again_that_its_lost_removal_took(tmp_path):
     from tests.test_cross_client_password_change import _phone
 
     _phone("http://unused", tmp_path, {}, {}, "test/r16_fork_following_test.dart")

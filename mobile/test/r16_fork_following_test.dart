@@ -128,6 +128,33 @@ void main() {
     expect(got, want);
   });
 
+  // Review 1 of int10-b, B1: what the phone makes again of its lost changes
+  // ("kept" in tests/team_log_fork_vectors.py).
+  test('the phone makes nothing again that its lost removal took', () {
+    final got = <String, Object?>{};
+    final want = <String, Object?>{};
+    for (final c in cases.values.where((c) => c.containsKey('kept'))) {
+      final name = c['name'] as String;
+      want[name] = c['kept'];
+      final removals = teamLogForkRemovals(
+        [...prefix, ...recordsOf(c['lost'])],
+        [...prefix, ...recordsOf(c['theirs'])],
+        c['user_id'] as String?,
+      );
+      final missing = (c['expect'] as Map)['missing'] as List;
+      got[name] = [
+        for (final body in removals.remakes([
+          for (final r in recordsOf(c['lost']))
+            for (final body in [TeamLog.parseBody(r['body'], -1)])
+              if (missing.contains(body['seq'])) body,
+        ]))
+          body['seq'],
+      ];
+    }
+    expect(want, isNotEmpty);
+    expect(got, want);
+  });
+
   // Review 18c300f R16-M5: on 18c300f a phone waited for its own lost changes
   // for good ('differs' at every pull, the team part refused).
   test('the phone core makes every lost change again', () {

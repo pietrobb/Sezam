@@ -769,13 +769,18 @@ Future<LocalTeamLog?> syncTeamLog({
 /// unnamed_removal.moot and _drop_access_removed_since): what the removals
 /// [served] made past the fork leave moot of [local].
 class TeamLogForkRemovals {
-  TeamLogForkRemovals(this.moot, this._fresh, this._ownUserId);
+  TeamLogForkRemovals(this.moot, this._fresh, this._removedAt, this._ownUserId);
 
   /// The hashes of the lost records that only gave a removed
   /// member something, the author's own step down in a hand-over to that
   /// member included: their author does not make them again.
   final Set<String> moot;
   final Set<String> _fresh;
+
+  /// Review 1 of int10-b, B1: of a removal this copy lost and that log holds,
+  /// the seq in this copy. It is not made again; what it took (given before
+  /// it) is not either.
+  final Map<String, int> _removedAt;
   final String? _ownUserId;
 
   /// Of the changes to make again, those that give a removed member nothing
@@ -787,7 +792,8 @@ class TeamLogForkRemovals {
       final data = body['data'] as Map;
       final role = body['type'] == 'member.role';
       final taken =
-          _fresh.contains(data['user_id']) &&
+          (_fresh.contains(data['user_id']) ||
+              (body['seq'] as int) < (_removedAt[data['user_id']] ?? 0)) &&
           (role || const {'member.add', 'access.set'}.contains(body['type']));
       if (taken && data['role'] == 'admin') handed = true;
       final ownHalf =
@@ -839,6 +845,12 @@ TeamLogForkRemovals teamLogForkRemovals(
     }
     before = body;
   }
+  final removedAt = {
+    for (final body in lost.values)
+      if (body['type'] == 'member.remove' &&
+          removed.contains((body['data'] as Map)['user_id']))
+        (body['data'] as Map)['user_id'] as String: body['seq'] as int,
+  };
   const given = {'member.add', 'member.role', 'member.keys', 'access.set'};
   final moot = <String>{};
   Object? handedBy;
@@ -854,7 +866,7 @@ TeamLogForkRemovals teamLogForkRemovals(
     if (gave || stepDown) moot.add(hash);
     handedBy = gave && data['role'] == 'admin' ? author : null;
   }
-  return TeamLogForkRemovals(moot, fresh, ownUserId);
+  return TeamLogForkRemovals(moot, fresh, removedAt, ownUserId);
 }
 
 /// Goal #442 (bg344 random run of TeamLogMachine): the server lost its log

@@ -540,7 +540,9 @@ def test_a_member_follows_when_the_lost_re_keys_reason_is_gone(server, tmp_path,
 @pytest.mark.parametrize("lost, then, first", [
     ("lowered", "removed", "laptop"), ("removed", "removed", "laptop"),
     ("lowered", "removed", "page"), ("removed", "removed", "page"),
-    ("lowered", "removed and added back", "laptop"),
+    ("lowered", "removed and added back", "laptop"), ("removed", "removed and added back", "laptop"),
+    ("removed", "removed and added back", "page"),
+    pytest.param("removed", "removed and added back", "phone", marks=DEVICES.args[1][1].marks),
 ])
 def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp_path, monkeypatch,  # noqa: F811
                                                                      lost, then, first):
@@ -548,7 +550,11 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
     its key, and both were lowered (or removed), which re-keyed F. The second
     desktop removes them after the restore (and lets them in again, without
     F): the log served never named them in F and asks for no new key. New
-    items went under the key they hold."""
+    items went under the key they hold.
+
+    Review 1 of int10-b, B1: removed by both and let in again, the device that
+    follows the log made the lost grant again without the removal after it:
+    they got the folder back, and nobody was told."""
     team = _team(server, tmp_path, monkeypatch)
     team.ids["frank"], team.vaults["frank"] = _join(
         team.url, _client(team.laptop, team.url), tmp_path, monkeypatch, "frank")
@@ -559,7 +565,10 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
         _grant(team, team.laptop, name, other)  # in the log, without F
     for vault in (team.laptop, team.second, *team.vaults.values()):
         _sync(vault, team.url)
-    refresh, close = _page_or_phone("page", team) if first == "page" else (None, lambda: None)
+    refresh, close = _page_or_phone(first, team) if first != "laptop" else (None, lambda: None)
+
+    def level(name):
+        return _state(team.db).access[team.folder].get(team.ids[name])
     try:
         backup = copy.deepcopy(team.db._storage)
         first_key = _key(team)
@@ -574,7 +583,7 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
                 team, team.laptop, name)
             _sync(team.laptop, team.url)
         _sync(team.vaults["dave"], team.url)
-        if first == "page":
+        if refresh:
             assert refresh(False) == ["v1"]
         _restored(team, backup)
         _resync(team, team.second)
@@ -587,11 +596,13 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
                     "role": "member"})])
         _sync(team.second, team.url)
 
-        if first == "page":
+        if refresh:
             assert refresh(True) == ["v1"]
             assert _key(team) == first_key
+            assert [level(name) for name in lost_holders] == [None, None]
         _resync(team, team.laptop)
         _sync(team.laptop, team.url)
+        assert [level(name) for name in lost_holders] == [None, None]
         assert not any(team.vaults[name].opens_key(_key(team)) for name in lost_holders)
         _resync(team, team.vaults["dave"])
         _everybody_ends_synced(team, members=("dave", "carol"), removed=lost_holders if then == "removed" else ())
@@ -601,6 +612,43 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
             for name in lost_holders:
                 _sync(team.vaults[name], team.url)
         assert not any(team.vaults[name].opens_key(key) for name in lost_holders)
+    finally:
+        close()
+
+
+@pytest.mark.parametrize("device", ["laptop", *DEVICES.args[1]])
+def test_a_level_a_lost_removal_took_does_not_come_back(server, tmp_path, monkeypatch, device):  # noqa: F811
+    """Review 1 of int10-b, B1. Eve read F, was raised to write after the
+    backup and removed. The second desktop removes her too and lets her in
+    again as a reader: she stays one."""
+    team = _team(server, tmp_path, monkeypatch)
+    _grant(team, team.laptop, "eve", team.folder, "read")
+    for vault in (team.laptop, team.second):
+        _sync(vault, team.url)
+    refresh, close = _page_or_phone(device, team) if device != "laptop" else (None, lambda: None)
+    try:
+        backup = copy.deepcopy(team.db._storage)
+        _grant(team, team.laptop, "eve", team.folder)
+        _sync(team.laptop, team.url)
+        _revoke(team, team.laptop, "eve")
+        if refresh:
+            assert refresh(False) == ["v1"]
+        _restored(team, backup)
+        _resync(team, team.second)
+        keys = _state(team.db).members[team.ids["eve"]]
+        _revoke(team, team.second, "eve")
+        _client(team.second, team.url).append_team_log([("member.add", {
+            "user_id": team.ids["eve"], "signing_pk": keys.signing_pk, "encryption_pk": keys.encryption_pk,
+            "role": "member"})])
+        _grant(team, team.second, "eve", team.folder, "read")
+
+        if refresh:
+            assert refresh(True) == ["v1"]
+        else:
+            _resync(team, team.laptop)
+            _sync(team.laptop, team.url)
+        assert _state(team.db).access[team.folder][team.ids["eve"]] == "read"
+        assert not _client(team.laptop, team.url).set_aside_team_changes()
     finally:
         close()
 
