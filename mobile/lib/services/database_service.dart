@@ -828,6 +828,17 @@ class DatabaseService {
     });
   }
 
+  /// R13 phone-check: [ids], made here and never sent, go together.
+  Future<void> dropUnsent(List<String> ids) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final id in ids) {
+        await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
+        await _dropWrite(txn, id);
+      }
+    });
+  }
+
   /// web-p7 review 7 B1, B3: 'Use the server's version' of a change below a
   /// copy the pulls refused drops it: [id] becomes [held] again (the row it
   /// was when the change was queued, queued_base.dart). Nothing of the

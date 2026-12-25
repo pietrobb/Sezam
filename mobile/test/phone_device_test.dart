@@ -53,6 +53,8 @@ void main() {
                 if (n.id != root)
                   {'id': n.id, 'name': n.name, 'parent': parent(n.parentRef)},
             ],
+            // The folder bar (vault_screen.dart).
+            'top': [for (final n in vault.listNodes(root)) n.id],
             'entries': [
               for (final e in vault.allEntries)
                 {
@@ -98,6 +100,32 @@ void main() {
               );
               unlocked = c.outcome == ConnectOutcome.connected;
               return unlocked ? null : 'connect: ${c.outcome} ${c.message}';
+            // A new vault on this phone, registered with an invitation
+            // (server_connect_screen.dart); then, once the admin approved
+            // it, what its approval poll does.
+            case 'register':
+              await auth.createNewVault(password: cmd['password'] as String);
+              final r = await auth.registerWithInvitation(
+                serverUrl: serverUrl!,
+                username: cmd['username'] as String,
+                password: cmd['password'] as String,
+                invitationToken: cmd['invitation'] as String,
+              );
+              unlocked = vault.isUnlocked;
+              return r.outcome == ConnectOutcome.needsApproval
+                  ? null
+                  : 'register: ${r.outcome} ${r.message}';
+            case 'approved':
+              if (!await auth.pollForApproval(
+                username: cmd['username'] as String,
+                password: cmd['password'] as String,
+                serverUrl: serverUrl!,
+              )) {
+                return 'not approved';
+              }
+              await sync.pull();
+              await vault.reloadData();
+              return null;
             case 'unlock':
               var r = await auth.unlockWithPassword(
                 password: cmd['password'] as String,
@@ -126,6 +154,9 @@ void main() {
                 name: cmd['name'] as String,
                 parentRef: parentOf(cmd['parent']),
               );
+              return null;
+            case 'create_personal':
+              await vault.createPersonalFolder(name: cmd['name'] as String);
               return null;
             case 'create_entry':
               await vault.createEntry(

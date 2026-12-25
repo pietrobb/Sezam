@@ -979,7 +979,7 @@ class ResyncMixin:
             # member: the organisation's root has no key to share), or it is
             # one of the server's.
             local_root = self._db.get_meta("root_node_id")
-            if local_root and self._db.fetchone(
+            if local_root and not is_personal_root(self._db, self._dek_mgr, local_root) and self._db.fetchone(
                 "SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0 AND parent_id IS NULL", (local_root,)
             ) and (
                 local_root in served_roots or adopted is None or self._db.fetchone(
@@ -993,13 +993,14 @@ class ResyncMixin:
                 # mark: one on a folder this device cannot open stayed for
                 # good; an empty one the next pull sets (_adopt_server_root).
                 self._db.set_meta("root_node_id", adopted["id"] if adopted else "")
-            if adopted is not None and own_root is not None and not own_root_sent:
+            if adopted is not None and own_root is not None:
                 # R13 sa4: a served root this device opens took the mark (a
                 # device whose connect pull was refused resyncs first). The
                 # root this vault made for itself is then no structure: empty,
-                # never on the server. As in a pull's adoption it goes; kept
-                # and queued, it went up as a second top-level folder 'Root'
-                # on every device of the account.
+                # and not on the server (never, or a restore lost it and
+                # another device made this one: phone-check). As in a pull's
+                # adoption it goes; kept and queued, it went up as a second
+                # top-level folder 'Root' on every device of the account.
                 drop_unsent_root(self._db, self._dek_mgr, own_root["id"], own_root["dek_id"], ids_by_type["dek"])
             self._reattach_orphans()
             if rotation:

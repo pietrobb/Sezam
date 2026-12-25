@@ -1048,6 +1048,12 @@ class SyncService {
       // this phone's checkpoint clears the flag, else it throws.
       await _pull(fullResync: false);
     }
+    if (await _vault.rootIsUnsent()) {
+      // R13 phone-check: another device may have made the account's root.
+      _pulledForRoot = await _pull(fullResync: false);
+      await _vault.reloadData();
+      await _vault.settleRoot();
+    }
     // INV-7: a log refused at unlock holds back the team's rows only, each
     // reported with the refusal (its cause and way out); the personal tree's go.
     final refused = _vault.userId == null ? null : _vault.teamLogRefusal;
@@ -2008,6 +2014,12 @@ class SyncService {
       keys: keys,
       held: held,
     );
+    final root = _vault.rootNodeId;
+    final rootKey = _vault.isUnlocked
+        ? _vault.allNodes.where((n) => n.id == root).firstOrNull?.dekId
+        : null;
+    // Killed before the root is back (below), the next push makes one.
+    await _db.setSetting(VaultService.fullResyncSetting, '1');
     final pullResult = await _pull(fullResync: true);
     final export = written == null
         ? null
@@ -2016,7 +2028,29 @@ class SyncService {
     await _db.deleteSetting(forgottenLogResyncSetting);
     // RC1 rule (b): the server's state wins; the unsent changes stay only in
     // the export file (Settings can apply them again by hand).
-    if (_vault.isUnlocked) await _vault.reloadData();
+    if (_vault.isUnlocked) {
+      await _vault.reloadData();
+      if (_vault.allNodes.every((n) => n.id != _vault.rootNodeId)) {
+        // phone-check: a server restored from before this account's root
+        // reached it. Without a root this phone writes nothing, nor puts back
+        // what the file holds; the same root goes back, as on the desktop
+        // (a new one would be a second root beside another device's).
+        for (final row in held) {
+          if (row['id'] != root && row['id'] != rootKey) continue;
+          await _db.upsertObject(
+            id: row['id'] as String,
+            objectType: row['object_type'] as String,
+            payload: row['payload'] as Uint8List,
+            ownerId: row['owner_id'] as String?,
+            version: row['version'] as int,
+            payloadHash: row['payload_hash'] as String?,
+            clientSignature: row['client_signature'] as Uint8List?,
+            queued: true,
+          );
+        }
+        await _vault.reloadData();
+      }
+    }
     return FullResyncResult(
       pull: pullResult,
       dirtyCount: dirtyCount,
@@ -2049,7 +2083,29 @@ class SyncService {
   }
 
   /// Pull new objects from server since last known commit_seq.
-  Future<PullResult> pull() => _exclusive(() => _pull(fullResync: false));
+  Future<PullResult> pull() => _exclusive(() async {
+    final result = await _pull(fullResync: false);
+    final before = _pulledForRoot;
+    _pulledForRoot = null;
+    if (before == null) return result;
+    return PullResult(
+      newObjects: before.newObjects + result.newObjects,
+      maxCommitSeq: result.maxCommitSeq,
+      conflicts: {
+        for (final c in [...before.conflicts, ...result.conflicts]) c.id: c,
+      }.values.toList(),
+      equivocations: {
+        ...before.equivocations,
+        ...result.equivocations,
+      }.toList(),
+      heldForRetiredKey: result.heldForRetiredKey,
+      notServed: result.notServed,
+    );
+  });
+
+  /// What the pull before a root went out ([_push]) has to tell the user; the
+  /// pull after it reports it.
+  PullResult? _pulledForRoot;
 
   Future<PullResult> _pull({required bool fullResync}) async {
     _ensureAuthenticated();

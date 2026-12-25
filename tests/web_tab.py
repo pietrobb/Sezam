@@ -58,6 +58,16 @@ const tabActions = {
     try { return await actions.login(step); }
     finally { document.getElementById = original; }
   },
+  // The invitation page: a new account, then its wait for the admin's
+  // approval (WebTab.register approves meanwhile).
+  async register(step) {
+    page('state').invitation = { token: step.invitation, fragment: step.genesis ? `#g=${step.genesis}` : '' };
+    document.getElementById('onboard-username').value = step.username;
+    for (const id of ['onboard-password', 'onboard-confirm']) document.getElementById(id).value = step.password;
+    document.getElementById('onboard-status').parentNode = document.body;
+    await page('handleOnboarding')({ preventDefault() {} });
+    return document.getElementById('onboard-error');
+  },
   // A new tab opens on the browser profile of the last one.
   async load_idb(step) {
     for (const [name, rows] of Object.entries(step.idb || {})) {
@@ -471,6 +481,12 @@ class WebTab:
         """One user step; returns {error, view, alerts, calls, failure, rejections}."""
         self._send({"action": action, **step})
         return self._reply(action)
+
+    def register(self, approve, **step) -> dict:
+        """The invitation page; ``approve()`` runs while it waits for the admin."""
+        self._send({"action": "register", **step})
+        approve()
+        return self._reply("register")
 
     def refresh_between_pages(self, between) -> dict:
         """The periodic pull; ``between()`` runs before its first continuation page."""

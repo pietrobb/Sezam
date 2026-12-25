@@ -219,6 +219,24 @@ def served_root_to_adopt(db, dek_mgr, rows):
     return None
 
 
+def take_root_made_meanwhile(client) -> None:
+    """R13 phone-check: before a push that sends this vault's root. Another
+    device of the account (a member's phone too, now) may have made its root
+    since this one joined; a second one sent beside it stays for good, and
+    neither device shows the other's folders. Pulled only when the server
+    lists a top-level folder of this account's that is not here: the pull
+    takes it instead of this root (``_adopt_server_root``). An account
+    outside a team log always has the root its first device made.
+    """
+    db = client._db
+    if client.team_state() is not None and outbox.has_write(db, db.get_meta("root_node_id") or "") and any(
+        obj.get("object_type") == "node" and not obj.get("parent_ref") and client._signer_id(obj) == client._user_id
+        and not db.fetchone("SELECT 1 FROM nodes WHERE id = ?", (obj["id"],))
+        for obj in client._fetch_pull_pages(0)["objects"]
+    ):
+        client.pull()
+
+
 def drop_unsent_root(db, dek_mgr, root_id: str, key_id: str, served_keys=()) -> None:
     """Remove the root this vault made for itself once a served root this
     device opens took its place (a pull's adoption, a full resync): the server

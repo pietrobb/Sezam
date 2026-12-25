@@ -1228,7 +1228,8 @@ class PullMixin:
             (local_root, local_root, local_root),
         )
         team = self.team_state()
-        joined = (server_root["dek_id"] in foreign) if server_root else (
+        # phone-check: also when another device of theirs made the account's root.
+        joined = (server_root is not None and server_root["dek_id"] in foreign) or (
             team is not None and not teamlog.is_admin(team, self._user_id)
         )
         # R18-H2: a vault filled before joining someone's organisation; its

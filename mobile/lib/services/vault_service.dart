@@ -227,7 +227,11 @@ String resolveWriteDekId({
       throw StateError('Folder hierarchy contains a cycle');
     }
     final node = nodes[nodeId];
-    if (node == null) throw StateError('Parent folder is unavailable');
+    if (node == null) {
+      // Above a shared folder lies the owner's tree: no member reads it.
+      if (teamFolder != null) break;
+      throw StateError('Parent folder is unavailable');
+    }
     if (node.personal) {
       final dekId = node.dekId;
       if (dekId == null || !heldDekIds.contains(dekId)) {
@@ -1199,6 +1203,25 @@ class VaultService {
           },
         ),
       );
+
+    // R13 phone-check: a folder shared from another account's tree, its name
+    // sealed under a parent's key this account lacks, is shown under the
+    // desktop's placeholder (crud.py _sealed_folder_name): without it a
+    // member could neither see the folder nor write in it.
+    for (final row in nodeRows) {
+      final id = row['id'] as String;
+      if (_nodes.containsKey(id) ||
+          unauthorized.contains(id) ||
+          !_folderDekIds.containsKey(id)) {
+        continue;
+      }
+      _nodes[id] = VaultNode(
+        id: id,
+        name: '(shared folder ${id.substring(id.length - 8)})',
+        parentRef: row['parent_ref'] as String?,
+        version: row['version'] as int,
+      );
+    }
   }
 
   // ── CRUD Operations ──
@@ -1233,13 +1256,13 @@ class VaultService {
   /// [maxFoldersAbove] folders or more above it (core authority.rs,
   /// R11-P1-1). One put in [folderId] must stay within that, or this phone
   /// keeps what the other devices refuse.
-  void _requireWithinDepth(String folderId) {
+  Future<void> _requireWithinDepth(String folderId) async {
     var above = 0;
     final seen = <String>{};
     String? current = folderId;
     while (current != null && seen.add(current) && above < maxFoldersAbove) {
       above++;
-      current = _nodes[current]?.parentRef;
+      current = (await _db.getObject(current))?['parent_ref'] as String?;
     }
     if (above >= maxFoldersAbove) {
       throw StateError(
@@ -1629,7 +1652,7 @@ class VaultService {
     String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
-    if (keepId == null) _requireWithinDepth(parentRef);
+    if (keepId == null) await _requireWithinDepth(parentRef);
 
     final id = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
@@ -1854,7 +1877,7 @@ class VaultService {
     String? keepId,
   }) => whileKekFixed(() async {
     _ensureUnlocked();
-    if (keepId == null) _requireWithinDepth(parentRef);
+    if (keepId == null) await _requireWithinDepth(parentRef);
 
     final entryId = keepId ?? _generateId();
     final dekId = _writeDekId(parentRef);
@@ -2748,6 +2771,89 @@ class VaultService {
     );
   }
 
+  bool get _isMember => teamLog != null && !isAdmin;
+
+  /// R13 phone-check: a member who registered on the page has no root (the
+  /// page makes one only in a vault without any folder, and a member is sent
+  /// the organisation's): their phone could never join. They get the one a
+  /// member who registers on a phone or desktop has.
+  Future<void> _makeRoot() async {
+    await createRootDEK();
+    await _createRootNode();
+  }
+
+  /// This account's roots here; more than one only until [settleRoot].
+  Future<List<Map<String, dynamic>>> _ownRoots() async => [
+    for (final row in await _db.getObjectsByType('node'))
+      if (_nodes[row['id']] case VaultNode(parentRef: null, personal: false))
+        if (isOwnRow(row, _userId)) row,
+  ];
+
+  /// A full resync ran on this phone: a root missing here since was lost in it.
+  static const fullResyncSetting = 'full_resync_ran';
+
+  /// R13 phone-check, one root per account: does the server lack this
+  /// member's root as far as this phone knows (made on joining, put back by a
+  /// full resync, or gone in one the app was killed in)? SyncService then
+  /// pulls before it sends anything, and [settleRoot] decides. A phone that
+  /// never held a root makes one on joining only ([addCarriedItems]).
+  Future<bool> rootIsUnsent() async {
+    if (!_isMember) return false;
+    final roots = await _ownRoots();
+    if (roots.isEmpty) return await _db.getSetting(fullResyncSetting) != null;
+    return roots.any((r) => r['base_version'] == null);
+  }
+
+  /// After that pull: another device of theirs may have made the account's
+  /// root first. This phone's then gives way, as on the desktop (sync_pull.py
+  /// _adopt_server_root): it goes when nothing is in it, else it becomes the
+  /// personal folder 'Personal' with all it holds. Sent beside the other, it
+  /// was a second root for good and neither device showed the other's folders.
+  Future<void> settleRoot() async {
+    final roots = await _ownRoots();
+    if (roots.isEmpty) return _makeRoot();
+    if (roots.every((r) => r['base_version'] == null)) return;
+    final held = await _db.getAllObjects();
+    for (final row in roots.where((r) => r['base_version'] == null)) {
+      final id = row['id'] as String;
+      final dekId = _nodes[id]!.dekId!;
+      if (held.every((r) => r['parent_ref'] != id)) {
+        await _db.dropUnsent([id, dekId]);
+        continue;
+      }
+      final version = (row['version'] as int) + 1;
+      final payload = _crypto.encryptEnvelope(
+        {'name': 'Personal', 'personal': true},
+        _deks[dekId]!,
+        dekId,
+        id,
+        version,
+        BlobKind.nodeMeta,
+      );
+      final payloadHash = _crypto.sha256Hex(payload);
+      await _db.upsertObject(
+        id: id,
+        objectType: 'node',
+        payload: payload,
+        ownerId: _userId,
+        version: version,
+        payloadHash: payloadHash,
+        clientSignature: _crypto.signSyncObject(
+          id: id,
+          objectType: 'node',
+          parentRef: null,
+          targetUserId: null,
+          isDeleted: 0,
+          version: version,
+          payloadHashHex: payloadHash,
+          signingSecretKey: _signingSecretKey!,
+        ),
+        queued: true,
+      );
+    }
+    await reloadData();
+  }
+
   /// Add the folders and entries of another vault (this device's own vault
   /// before it joined an account) to this one, written again under this
   /// vault's keys. [fromRootId] is that vault's root: its items land in this
@@ -2759,6 +2865,7 @@ class VaultService {
     required List<CarriedEntry> entries,
   }) async {
     _ensureUnlocked();
+    if (_isMember && _rootNodeId == null) await _makeRoot();
     final root = _rootNodeId;
     if (root == null) throw StateError('The vault has no root folder');
     final newIds = <String, String>{?fromRootId: root};
@@ -3213,7 +3320,8 @@ class VaultService {
   // ── Query ──
 
   /// List all nodes under a parent. TL7: personal roots are listed among
-  /// the root's folders.
+  /// the root's folders, and so are folders below one this account cannot
+  /// open (shared from another account's tree), as on the desktop.
   List<VaultNode> listNodes(String? parentId) {
     _ensureUnlocked();
     final atRoot = parentId != null && parentId == _rootNodeId;
@@ -3222,7 +3330,10 @@ class VaultService {
           (n) =>
               !n.isDeleted &&
               (n.parentRef == parentId ||
-                  (atRoot && n.parentRef == null && n.personal)),
+                  (atRoot &&
+                      (n.parentRef == null
+                          ? n.personal
+                          : !_nodes.containsKey(n.parentRef)))),
         )
         .toList();
   }

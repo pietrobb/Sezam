@@ -3245,6 +3245,67 @@ Ostáva (neblokuje podľa D4):
 - Člen vpustený znova bez priečinka (bez obálky od tohto admina) sa počíta ako
   vrátený denníkom: treba ho odobrať a vpustiť znova.
 
+## Opravené: telefón člena pracuje v priečinku, ktorý mu zdieľajú (R13 phone-check; log-repair review 1, pozn. 4)
+
+Zdieľaný priečinok visí v strome admina a jeho názov je zapečatený kľúčom
+rodiča, ktorý žiadny člen nemá. Telefón taký priečinok vynechal a cesta od
+novej položky nahor skončila na koreni admina: „Parent folder is
+unavailable“. Stretol to telefón každého člena v každom zdieľanom priečinku:
+položky boli vidno bez priečinka, nič sa tam nedalo vytvoriť a člen neupravil
+ani vlastnú položku. Desktop toho istého účtu to vedel.
+
+- Priečinok, ktorého kľúč účet drží, sa ukáže pod rovnakým zástupným názvom
+  ako na desktope (`(shared folder …)`), v lište priečinkov navrchu. Kým je
+  tímový log odmietnutý, a pre kópiu, ktorú log odmietol, sa neukáže.
+- Nad tímovým priečinkom telefón ďalej nehľadá: kľúč je aj tak len súčasná
+  generácia z logu. Pod priečinkom, ktorý neprečíta, sa zápis odmietne ako
+  predtým.
+- Hĺbku počíta z uložených riadkov, aj cez priečinky, ktoré neprečíta.
+- Kto sa zaregistroval na stránke, nemal žiadny vlastný koreň (stránka ho robí
+  len v trezore bez akéhokoľvek priečinka a člen dostane aj priečinky
+  organizácie) a jeho telefón sa k účtu nepripojil („The vault has no root
+  folder“). Telefón mu teraz pri pripojení koreň založí, ako ho má člen
+  registrovaný na telefóne či desktope; adminovi nikdy.
+- Server obnovený zo zálohy spred tohto koreňa: plný resync nechal telefón bez
+  koreňa, nič sa nedalo zapísať ani vrátiť zo súboru. Telefón teraz pošle ten
+  istý koreň znova (desktop si ho necháva tiež).
+- Desktop: kto sa zaregistroval s už naplneným trezorom a notebook zavrel pred
+  schválením, a potom sa ako prvé pripojilo iné jeho zariadenie, mal dva
+  korene a obsah notebooku server odmietal pri každom pushi. Koreň notebooku
+  sa teraz zmení na osobný priečinok „Personal“ aj vtedy, keď koreň účtu už na
+  serveri je; doteraz len keď tam nebol.
+- Jeden koreň na účet (review 1, B1). Kým zariadenie svoj koreň neposlalo,
+  mohlo ho medzitým poslať iné zariadenie toho istého účtu; druhý koreň potom
+  zostal navždy a ani jedno neukázalo priečinky toho druhého. Preto telefón aj
+  desktop predtým, než svoj koreň pošlú, zistia, či server už iný koreň účtu
+  nemá. Ak má, ich vlastný ustúpi: prázdny zmizne, neprázdny sa zmení na
+  osobný priečinok „Personal“ so všetkým, čo v ňom je. Platí to po pripojení
+  (telefón bez siete), po registrácii na telefóne aj po koreni, ktorý plný
+  resync vrátil po obnove servera. Rovnako plný resync desktopu: ak obnovený
+  server jeho prázdny koreň nemá a iné zariadenie medzitým spravilo nový,
+  starý sa už znova neposiela. Koreň, ktorý sa na inom zariadení medzitým zmenil na
+  „Personal“, plný resync desktopu tiež nenechá ako koreň (obsah koreňa účtu by
+  neukázal).
+- Telefón, ktorý systém ukončil uprostred plného resyncu, zostal bez koreňa a
+  nič nezapísal; koreň si teraz spraví pri najbližšej synchronizácii.
+
+Testy: `tests/test_r13_phone_member_shared_folder.py` (skutočný server,
+účet registrovaný na desktope, stránke aj telefóne),
+`mobile/test/inv7_phone_way_out_test.dart`, mutanty PC1 až PC36.
+
+Ostáva:
+- Stránka: výber priečinka v okne položky vynechá priečinok, ktorého názov
+  neprečíta, aj so všetkým pod ním. Člen v ňom teda zo stránky nič nevytvorí
+  a v okne vlastnej položky, ktorá v ňom je, priečinok chýba.
+- Stránka: člen registrovaný na stránke nemá koreň, kým sa nepripojí jeho
+  telefón alebo desktop; dovtedy na stránke navrchu nič nevytvorí.
+- Položku zdieľanú na úpravu (`shared`) v podpriečinku zdieľaného priečinka
+  stránka a telefón ukazujú len na čítanie (úroveň berú z priameho rodiča);
+  desktop ju upraví.
+- Ak dve zariadenia účtu bez koreňa posielajú svoj koreň v tej istej chvíli
+  (medzi otázkou jedného a jeho odoslaním stihne poslať druhé), účet má dva
+  korene. Nič sa nestratí, no každé zariadenie ukazuje priečinky len jedného.
+
 ## Triedenie nálezov pre vydanie (D4, R13)
 
 Prevádzkovateľ nechal rozhodnutie na nás; platí pre nálezy hĺbkových

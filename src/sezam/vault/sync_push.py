@@ -16,7 +16,7 @@ from .bring_home import bring_home
 from . import key_resend, oplock, outbox, pending_states, sync_reask
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
-from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
+from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused, take_root_made_meanwhile
 from .rekey_abandon import UNPULLED, meet_server
 from .rekey_absent_accounts import leave_out_absent_accounts
 from .lost_rekey_record import put_back_lost_own_rekeys
@@ -362,6 +362,7 @@ class PushMixin:
             return self._push_personal_while_refused(refusal)
         if not self._token:
             self.authenticate()
+        take_root_made_meanwhile(self)
 
         # Collect dirty objects (uses push cache for idempotent retry)
         # Review 7c10379 H8: the batch landed with its reply lost and a pull
