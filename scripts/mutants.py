@@ -8662,6 +8662,41 @@ MUTANTS += (
         ('tests/test_r13_member_push_reports_no_audit.py::test_only_the_refusal_of_an_audit_record_is_left_out',),
         'an audit record refused for another reason is not reported',
     ),
+    Mutant(
+        'SE10', 'revert', 'src/sezam/vault/rekey_net.py',
+        '    if MAX_OBJECT_VERSION < new_version:\n        return None\n',
+        '    return None\n',
+        ('tests/test_r13_desktop_folder_named_by_id.py::test_new_devices_have_a_folder_whose_title_does_not_open',),
+        'a folder whose title does not open stays on the old key: new devices lose all that is in it',
+    ),
+    Mutant(
+        'SE11', 'branch', 'src/sezam/vault/rekey_net.py',
+        '    if MAX_OBJECT_VERSION < new_version:\n        return None\n',
+        '',
+        ('tests/test_r13_rekey_net.py::test_no_item_stops_a_removal_on_the_desktop[title at the last version]',),
+        'a folder at the last version is sealed above it: the server refuses every push',
+    ),
+    Mutant(
+        'SE12', 'branch', 'src/sezam/vault/rekey_net.py',
+        '            stay.setdefault(folder, version)\n',
+        '            pass\n',
+        ('tests/test_r13_desktop_folder_named_by_id.py::test_new_devices_have_a_folder_whose_title_does_not_open',),
+        'the folder is named by one push only',
+    ),
+    Mutant(
+        'SE13', 'branch', 'src/sezam/vault/rekey_net.py',
+        '"SELECT 1 FROM nodes WHERE id = ? AND version = ?", (folder, version)',
+        '"SELECT 1 FROM nodes WHERE id = ? AND ? > 0", (folder, version)',
+        ('tests/test_r13_desktop_folder_named_by_id.py::test_new_devices_have_a_folder_whose_title_does_not_open',),
+        'a folder renamed since is still named',
+    ),
+    Mutant(
+        'SE14', 'branch', 'src/sezam/vault/rekey_net.py',
+        '    stay[row["id"]] = new_version\n',
+        '    stay.pop(row["id"])\n',
+        ('tests/test_r13_desktop_folder_named_by_id.py::test_new_devices_have_a_folder_whose_title_does_not_open',),
+        'nobody is told of the folder that lost its name',
+    ),
 )
 
 # R13 lost grant D: a grant made again brings its key; half a lost readmit.

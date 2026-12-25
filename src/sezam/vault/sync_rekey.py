@@ -16,7 +16,7 @@ from . import key_wait, oplock, outbox, pending_states, sync_core
 from .dek import KeyUnavailable
 from .misplaced import OtherReaders, take_newer_contents
 from .rekey_abandon import abandon_pending_rekey, superseded_rekey
-from .rekey_net import items_go_alone, note_stay, only_items, stays_because
+from .rekey_net import items_go_alone, named_by_id, note_stay, only_items, stays_because
 from .rekey_log_wait import push_outside_waiting_rekey
 from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, narrows_to, retired_pair, tombstone_opens
 from .schema import row_payload_hash
@@ -847,7 +847,7 @@ class RekeyMixin:
                 self._reseal_waits[row["id"]] = str(exc)
                 return None
 
-        stay: dict[str, str] = {}
+        stay: dict[str, Union[str, int]] = {}
 
         def left(row, old_id: str, version: int, *parts) -> bool:
             why = stays_because(parts, row["id"], row["version"], version, self._dek_mgr.unlock_dek(old_id),
@@ -913,7 +913,8 @@ class RekeyMixin:
                         continue
                     old_id, new_id, new = found
                     version, tomb = new_version(row), bool(row["is_deleted"])
-                    if left(row, old_id, version, (blob, BlobKind.NODE_META)):
+                    if left(row, old_id, version, (blob, BlobKind.NODE_META)) and (
+                            blob := named_by_id(stay, row, old_id, self._dek_mgr.unlock_dek(old_id), version)) is None:
                         continue
                     # A tombstone's blob is sealed one version below its row, as a delete's.
                     trash = 1 if tomb else trashed(row)

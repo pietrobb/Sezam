@@ -12,6 +12,9 @@ Two rules, whatever is wrong with the item:
 - An item that cannot be sealed again (``stays_because``) stays as it is on the
   key it names. ``_reseal_under_successors`` tries it again with every push and
   names it (``stay_lines``: 'sezam revoke', 'push', 'status' and the GUI).
+  A folder does not stay: on the old key every device that does not hold it yet
+  refuses it with all that is in it. That pass seals it with its id for a name
+  (``named_by_id``), as the page does, and it is named until it is renamed.
 - A batch the server still refuses for its items alone, after the pull and the
   rebase had their chance, goes out without them (``items_go_alone``). The
   items stay queued as they are and follow as ordinary changes, each judged by
@@ -21,12 +24,13 @@ Two rules, whatever is wrong with the item:
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Union
 
 from nacl.exceptions import CryptoError
 
-from ..crypto.aead import HEADER_SIZE, TAG_SIZE, BlobKind
+from ..crypto.aead import HEADER_SIZE, TAG_SIZE, BlobKind, encrypt
 from ..crypto.padding import padded_size
+from ..models import NodeMeta, ulid_to_bytes
 from . import pending_states
 from .sealed import MAX_OBJECT_VERSION, open_sealed
 from .sync_common import _payload_len, logger
@@ -56,6 +60,18 @@ def stays_because(
     if payload_too_large(size):
         return "it is over the server's 1 MiB limit per item; shorten it or split it"
     return None
+
+
+def named_by_id(stay: dict, row, key_id: str, key: bytes, new_version: int) -> Optional[bytes]:
+    """The blob to seal again for folder ``row`` when its own cannot be: its id
+    for a name, under the key and version it has now. None at the last version."""
+    if MAX_OBJECT_VERSION < new_version:
+        return None
+    stay[row["id"]] = new_version
+    return encrypt(
+        NodeMeta(name=f"({row['id']})").to_json(), key, ulid_to_bytes(key_id), ulid_to_bytes(row["id"]),
+        row["version"], BlobKind.NODE_META,
+    )
 
 
 def never_taken(obj: dict) -> bool:
@@ -95,8 +111,12 @@ def items_go_alone(db) -> bool:
     return True
 
 
-def note_stay(db, stay: dict[str, str]) -> None:
-    """The items the last push left on an old key: {id: why}. In its transaction."""
+def note_stay(db, stay: dict[str, Union[str, int]]) -> None:
+    """The items the last push left on an old key: {id: why}, and the folders
+    named by their id: {id: the version that has it}. In its transaction."""
+    for folder, version in (db.get_meta_json(STAY_META) or {}).items():
+        if db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND version = ?", (folder, version)):
+            stay.setdefault(folder, version)
     if stay != (db.get_meta_json(STAY_META) or {}):
         db.set_meta_json(STAY_META, stay)
 
@@ -104,6 +124,8 @@ def note_stay(db, stay: dict[str, str]) -> None:
 def stay_lines(db) -> list[str]:
     """What to tell the admin: which item stays on an old key, why, what to do."""
     return [
+        f"The name of folder {object_id} did not open, so it is called '({object_id})' now: rename the folder."
+        if isinstance(why, int) else
         f"Item {object_id} stays on its folder's old key, which a removed member may hold: {why}."
         for object_id, why in sorted((db.get_meta_json(STAY_META) or {}).items())
     ]

@@ -3180,11 +3180,9 @@ položka ostala, prečo a čo s ňou („Item … stays on its folder's old key 
 `admin.rekey_items_left`). Desktop ju skúsi znova zapečatiť pri každom pushi.
 Položku, ktorú si autorka odniesla, desktop hlási ako odmietnutý zápis;
 `sezam pull --full-resync` prevezme kópiu servera. Priečinok, ktorého názov sa
-neotvorí, po odobratí na desktope čaká na premenovanie (nový názov, kľúč
-priečinka nad ním); kým to admin nespraví, zariadenie, ktoré priečinok ešte
-nemá, ho odmietne aj so všetkým v ňom. Stránka taký priečinok na starom kľúči
-nenechá, nový prehliadač by ho už nevidel: ide s id namiesto názvu a premenuje
-sa kdekoľvek. Položku, ktorá ostala, stránka po každom pulle nezapečatí ani
+neotvorí, na starom kľúči neostane, nové zariadenie by ho odmietlo aj so všetkým
+v ňom: z desktopu aj zo stránky ide s id namiesto názvu a premenuje sa kdekoľvek
+(desktop od small-ends). Položku, ktorá ostala, stránka po každom pulle nezapečatí ani
 neposiela dokola. Položku s nesprávnou dĺžkou alebo s najviac štyrmi bajtmi
 údajov desktop prevezme tak, ako prišla; neotvorí sa, dá sa však zmazať.
 
@@ -3235,10 +3233,6 @@ Ostáva (neblokuje podľa D4):
   pomenuje. Ak autorku práve odobrali alebo potom prišla o zápis, platí znenie,
   ktoré stránka držala: úprava z posledného okamihu sa stratí. Tak isto názov
   priečinka, ktorý niekto v tej chvíli zmenil.
-- Priečinok, ktorého názov sa neotvorí, je po odobratí z desktopu na nových
-  zariadeniach aj so svojím obsahom neviditeľný, kým ho desktop nepremenuje;
-  keby sa desktop predtým stratil, nepremenuje ho nikto. (Triedenie: N1 druhej
-  kontroly.)
 - Desktop nevie, kto archív podpísal. Člen, ktorý drží stratený kľúč, s klamúcim
   serverom vie podstrčiť archív so značkou iného člena: desktop potom žiada
   jeho odobratie, sám nikoho neodoberie. Vpustiť ho znova stačí.
@@ -3324,6 +3318,14 @@ Ostáva:
   denník urobí z účtu admina (jeho ďalšie záznamy ich menujú ako rodičov).
   Adminovi, ktorý čaká na tímový denník, sa odmietnutie hlási ďalej (R18-M3).
   Test `tests/test_r13_member_push_reports_no_audit.py`, mutanty SE20 až SE25.
+- **Odobratie z desktopu a priečinok, ktorého názov sa neotvorí.** Ostal na
+  starom kľúči a nové zariadenie ho odmietlo aj so všetkým v ňom, kým ho ten
+  jeden desktop nepremenoval (N1 druhej kontroly rekey-net). Push hneď po
+  odobratí ho teraz zapečatí pod novým kľúčom s id namiesto názvu, ako stránka
+  (`rekey_net.named_by_id`), a menuje ho, kým ho niekto nepremenuje (na
+  ktoromkoľvek zariadení) alebo kým ho nezapečatí ďalšie odobratie; vtedy ho už
+  vidno pod jeho id. Test `tests/test_r13_desktop_folder_named_by_id.py`, mutanty
+  SE10 až SE14.
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 
