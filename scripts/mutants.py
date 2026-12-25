@@ -8697,6 +8697,13 @@ MUTANTS += (
         ('tests/test_r13_desktop_folder_named_by_id.py::test_new_devices_have_a_folder_whose_title_does_not_open',),
         'nobody is told of the folder that lost its name',
     ),
+    Mutant(
+        'SE40', 'revert', 'mobile/lib/services/auth_service.dart',
+        "          _sync.clearToken();\n          throw const FormatException('Authentication identity mismatch');\n",
+        "          throw const FormatException('Authentication identity mismatch');\n",
+        ('tests/test_r13_phone_refused_identity_keeps_no_session.py',),
+        'a sign-in the phone refused leaves it signed in: a sync without an account throws',
+    ),
 )
 
 # R13 lost grant D: a grant made again brings its key; half a lost readmit.

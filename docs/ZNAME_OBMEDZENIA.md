@@ -3326,6 +3326,11 @@ Ostáva:
   ktoromkoľvek zariadení) alebo kým ho nezapečatí ďalšie odobratie; vtedy ho už
   vidno pod jeho id. Test `tests/test_r13_desktop_folder_named_by_id.py`, mutanty
   SE10 až SE14.
+- **Telefón: odmietnuté prihlásenie nenechá prihlásené spojenie.** Keď server
+  pri prihlásení menoval iný účet, telefón ho odmietol a trezor ostal zatvorený,
+  ale token si nechal; synchronizácia potom bežala bez účtu a skončila chybou
+  programu. Token teraz zahodí. Test
+  `tests/test_r13_phone_refused_identity_keeps_no_session.py`, mutant SE40.
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 

@@ -681,8 +681,11 @@ class AuthService {
           : prefs.getBool(_isAdminKey) ?? false;
 
       if (serverAuthenticated) {
-        if (userId != userObjectId)
+        if (userId != userObjectId) {
+          // The vault stays closed; so does the session (R13 small-ends 5).
+          _sync.clearToken();
           throw const FormatException('Authentication identity mismatch');
+        }
         try {
           await _sync.prepareInitialTeamLog(userId, kek: kek);
         } catch (_) {
