@@ -24,7 +24,7 @@ F = [{"key": "password", "value": "v", "sensitive": True}]
 
 # A click in the tree and the window's select, as the browser has them: `pick`
 # names the folder chosen in the window (none: what it opened with), `click`
-# the one clicked in the tree before.
+# the one clicked in the tree before, `nowhere` opens an item that is in no folder.
 WINDOW = """
   async window(step) {
     const state = page('state');
@@ -48,8 +48,9 @@ WINDOW = """
     };
     document.getElementById = id => id === 'modal-parent' ? select : real(id);
     const existing = step.id ? (step.mode === 'folder' ? state.nodes : state.entries)[step.id] : undefined;
+    const opens = existing && step.nowhere ? { ...existing, parent_ref: null } : existing;
     try {
-      page(step.mode === 'folder' ? 'openFolderModal' : 'openEntryModal')(existing);
+      page(step.mode === 'folder' ? 'openFolderModal' : 'openEntryModal')(opens);
       const opened = value;
       if (step.pick) select.value = step.pick;
       stepData = { ...stepData, options: Object.fromEntries(options.map(o => [o.value, o.textContent.trim()])),
@@ -105,7 +106,7 @@ def shared(server, tmp_path, monkeypatch):  # noqa: F811
         pass
 
     ns = Ns()
-    ns.__dict__.update(url=url, laptop=laptop, client=client, alice_id=alice_id, alice=alice, her=her,
+    ns.__dict__.update(url=url, db=_db, tmp_path=tmp_path, laptop=laptop, client=client, alice_id=alice_id, alice=alice, her=her,
                        ops=ops, fin=fin, sub=sub, other=other, item=item, tab=tab, page=Page(tab))
     yield ns
     tab.kill()
@@ -188,3 +189,50 @@ def test_the_admins_window_is_as_before(shared):
     assert seen["options"][shared.fin] == "Fin" and seen["opened"] == root
     _error, seen = shared.page.window(mode="folder", id=shared.fin)
     assert set(seen["options"]) == {root, shared.ops, shared.other}
+
+
+def test_an_item_whose_folder_is_gone_moves_only_where_the_user_says(shared):
+    """The laptop deleted Private before it saw another device's item in it: the page finds the item by a search
+    only. The window chose the folder clicked last, Fin, and the save gave the item to Fin's members."""
+    private = shared.laptop.create_node("Private")
+    assert shared.client.push()["conflicts"] == []
+    other = _vault(shared.tmp_path / "other", "admin")
+    cli._server_connect_flow(shared.url, other, PASSWORD)
+    _client(other, shared.url).pull()
+    secret = other.create_entry(private, "secret", F)
+    assert _client(other, shared.url).push()["conflicts"] == []
+    shared.laptop.delete_node(private)
+    assert shared.client.push()["conflicts"] == []
+    assert shared.tab.do("login", username="admin", password=PASSWORD)["error"] in (None, "")
+    root = shared.tab.do("view")["view"]["rootNodeId"]
+    assert shared.page.window(click=shared.fin)[1]["opened"] == shared.fin
+
+    def served():
+        return next(row for row in shared.db._storage["vault_objects"] if row["id"] == secret)
+
+    # No folder is chosen, the root neither: nobody named it. The save asks for one.
+    error, seen = shared.page.window(name="secret 2", id=secret)
+    assert seen["opened"] == "" and error == "entry.folder_required"
+    assert served()["parent_ref"] == private and served()["version"] == 1
+    assert shared.page.window(id=secret, nowhere=True)[1]["opened"] == ""
+    # The user names one.
+    error, seen = shared.page.window(name="secret 2", id=secret, pick=root)
+    assert error in (None, "") and served()["parent_ref"] == root
+    shared.her.pull()
+    assert "secret 2" not in {entry["name"] for entry in shared.alice.list_entries(shared.fin)}
+    shared.client.pull()
+    assert "secret 2" in {entry["name"] for entry in shared.laptop.list_entries(root)}
+
+
+def test_a_member_without_a_root_names_the_folder(shared):
+    """The page made her account, so she has no root of her own: a shared folder nobody clicked is not chosen."""
+    root = shared.alice.db.get_meta("root_node_id")
+    rows = shared.db._storage["vault_objects"]
+    rows[:] = [row for row in rows if row["id"] != root]
+    _login(shared)
+    error, seen = shared.page.window(name="new")
+    assert set(seen["options"]) == {shared.fin, shared.sub}
+    assert seen["opened"] == "" and error == "entry.folder_required"
+    assert shared.page.window(name="new", mode="folder")[0] == "entry.folder_required"
+    assert shared.page.window(name="new", pick=shared.fin)[0] in (None, "")
+    assert _on_the_laptop(shared)["new"] == shared.fin

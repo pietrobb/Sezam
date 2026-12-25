@@ -3308,7 +3308,13 @@ Ostáva:
   naň kliknúť aj v strome. V strome aj v okne sa volá „(zdieľaný priečinok
   XXXXXXXX)“, posledných osem znakov id, ako na desktope; cudzí nezdieľaný ostáva
   „(osobné — iného používateľa)“. Čitateľovi okno zdieľaný priečinok neponúkne.
-  Test `tests/test_r13_page_window_shared_folder.py`, mutanty SE1 až SE9.
+  Priečinok vyberá používateľ: nová položka má predvolený ten, na ktorý klikol
+  v strome, inak vlastný koreň; upravovaná len ten, v ktorom je. Keď jej
+  priečinok už nie je (iné zariadenie ho zmazalo skôr, než ju videlo, alebo ho
+  server zamlčal), ostane výber prázdny a uloženie si priečinok vypýta: predtým
+  šla do priečinka, na ktorý sa kliklo naposledy, a jeho členovia ju prečítali.
+  Test `tests/test_r13_page_window_shared_folder.py`, mutanty SE1 až SE9, SE41
+  až SE44 a SE47.
 - **Desktop člena hlásil konflikt „admin only“ pri každom pushi.** Desktop píše
   auditný záznam ku každej položke, ktorú vytvorí (aj k tomu, čo mal pred
   pripojením k účtu), a server ich berie len od admina. Každý sa preto vrátil ako

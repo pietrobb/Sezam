@@ -12198,10 +12198,7 @@ function openFolderModal(existingNode) {
         nameInput.value = '';
     }
 
-    populateParentSelect(
-        existingNode ? existingNode.id : null,
-        existingNode ? existingNode.parent_ref : null
-    );
+    populateParentSelect(existingNode);
     parentGroup.classList.remove('hidden');
     modal.classList.remove('hidden');
     nameInput.focus();
@@ -12354,7 +12351,7 @@ function openEntryModal(existingEntry) {
         addFieldRow(null, 'password', '', true);
     }
 
-    populateParentSelect(null, existingEntry ? existingEntry.parent_ref : null);
+    populateParentSelect(existingEntry);
     parentGroup.classList.remove('hidden');
     modal.classList.remove('hidden');
     nameInput.focus();
@@ -12386,7 +12383,8 @@ function webUnreadableFolderName(node) {
     return shared ? t('tree.shared_folder', { id: node.id.slice(-8) }) : t('tree.other_personal');
 }
 
-function populateParentSelect(excludeNodeId, preselectedId) {
+/** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
+function populateParentSelect(existing) {
     const select = document.getElementById('modal-parent');
     select.innerHTML = '';
 
@@ -12394,9 +12392,9 @@ function populateParentSelect(excludeNodeId, preselectedId) {
     const folders = [];
     function walk(nodeList, depth) {
         for (const n of nodeList) {
-            if (excludeNodeId && n.id === excludeNodeId) continue;
+            if (n.id === existing?.id) continue;
             // The folder the object is in is always there: without it the save moved the object out of it.
-            if (n.id === preselectedId || webFolderTakesItems(n)) {
+            if (n.id === existing?.parent_ref || webFolderTakesItems(n)) {
                 folders.push({ id: n.id, depth,
                     name: n._undecryptable ? webUnreadableFolderName(n) : n.name || t('tree.folder') });
             }
@@ -12407,12 +12405,7 @@ function populateParentSelect(excludeNodeId, preselectedId) {
     if (state.tree) walk(state.tree, 0);
 
     if (folders.length === 0) {
-        // Fallback: add root
-        const opt = document.createElement('option');
-        opt.value = state.rootNodeId || '';
-        opt.textContent = t('tree.vault');
-        select.appendChild(opt);
-        return;
+        folders.push({ id: state.rootNodeId || '', name: t('tree.vault'), depth: 0 }); // Fallback: add root
     }
 
     for (const f of folders) {
@@ -12423,10 +12416,11 @@ function populateParentSelect(excludeNodeId, preselectedId) {
         select.appendChild(opt);
     }
 
-    // Set selected value
-    // One that is not offered would leave the choice empty, and the item in no folder at all.
-    select.value = [preselectedId, state.selectedFolderId, state.rootNodeId, folders[0].id]
-        .find(id => folders.some(f => f.id === id));
+    // A new object goes into the folder clicked in the tree or this account's root. One that is in a folder leaves
+    // it only for one the user names: put into the folder clicked last, an item whose own folder is gone was read
+    // by that folder's members. With nothing to choose the choice stays empty, and the save asks for a folder.
+    select.value = existing ? existing.parent_ref
+        : [state.selectedFolderId, state.rootNodeId].find(id => folders.some(f => f.id === id));
 }
 
 // ── Add a field row to the modal ──
@@ -12846,6 +12840,12 @@ async function handleModalSave(e) {
 
     if (!name) {
         errorEl.textContent = t('entry.name_required');
+        errorEl.classList.remove('hidden');
+        return;
+    }
+    // No desktop takes an item that is in no folder, and a new folder there would be a second root.
+    if (!parentRef && (mode === 'entry' || (mode === 'folder' && !entryId))) {
+        errorEl.textContent = t('entry.folder_required');
         errorEl.classList.remove('hidden');
         return;
     }
