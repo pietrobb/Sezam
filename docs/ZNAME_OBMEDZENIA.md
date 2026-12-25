@@ -205,6 +205,8 @@ denník ho menoval, priečinok neotvoril a jeho zápis ostatní nevideli.
 - Priečinok vytvorený a zdieľaný až po zálohe, keď tím zmenilo ako prvé iné
   zariadenie: denník ho zas menuje, no zmizol s databázou. Pečatiť niet čo;
   treba ho vytvoriť a zdieľať znova (obsah je v kópii, ktorú full resync uložil).
+  Odovzdaniu roly admina taký priečinok neprekáža (padalo na `IntegrityError`;
+  `tests/test_r13_handover_after_a_lost_folder.py`, mutant GK27).
 - Stránka pošle ten istý kľúč najviac raz za prihlásenie, aby jej server, ktorý
   obálky skrýva, nevypýtal nové pri každom syncu.
 - Záloha staršia než príchod niektorého člena: server jeho účet nepozná a obálku

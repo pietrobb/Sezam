@@ -8443,6 +8443,13 @@ MUTANTS += (
         "leak (D4 (2)): the grant left out with a half readmit is forgotten: who took the folder's key keeps the current one",
     ),
     Mutant(
+        "GK27", "revert", "src/sezam/vault/crud.py",
+        'if not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)) or self._db.fetchone(\n',
+        "if self._db.fetchone(\n",
+        ("tests/test_r13_handover_after_a_lost_folder.py::test_the_role_goes_over_without_the_lost_folders_key",),
+        "lockout (D4 (1)): an admin whose log names a folder gone with the server's database can never hand the role over",
+    ),
+    Mutant(
         "GKw1", "revert", RU_JS,
         "    if (!blocked) plan.seal.push(...lacking);\n",
         "",

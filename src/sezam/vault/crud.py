@@ -3421,8 +3421,8 @@ class Vault:
         No grant: the log gives the admin the keys by the role, so there is
         no access.set, folder write or audit record; they go only in the
         request of the member.role records (SyncClient.send_handover). A key
-        this vault cannot open, or one the member already has an envelope
-        of, is left out. Returns the envelope ids.
+        without a row here, one this vault cannot open, or one the member
+        already has an envelope of, is left out. Returns the envelope ids.
         """
         from nacl.exceptions import CryptoError
 
@@ -3436,7 +3436,9 @@ class Vault:
             raise ValueError("The member's encryption key must be 32 bytes")
         sealed = []
         for dek_id in dek_ids:
-            if self._db.fetchone(
+            # No row: the server lost the folder with its database and the log
+            # names it still (N1 of R13 lost grant D); no row takes its envelope.
+            if not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)) or self._db.fetchone(
                 "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (dek_id, user_id)
             ):
                 continue
