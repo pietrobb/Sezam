@@ -3315,6 +3315,15 @@ Ostáva:
   XXXXXXXX)“, posledných osem znakov id, ako na desktope; cudzí nezdieľaný ostáva
   „(osobné — iného používateľa)“. Čitateľovi okno zdieľaný priečinok neponúkne.
   Test `tests/test_r13_page_window_shared_folder.py`, mutanty SE1 až SE9.
+- **Desktop člena hlásil konflikt „admin only“ pri každom pushi.** Desktop píše
+  auditný záznam ku každej položke, ktorú vytvorí (aj k tomu, čo mal pred
+  pripojením k účtu), a server ich berie len od admina. Každý sa preto vrátil ako
+  konflikt, ktorý nemal ako skončiť; netýkalo sa to len notebooku naplneného pred
+  pripojením, ale desktopu každého člena. Push ich teraz nehlási
+  (`outbox.audit_for_an_admin`). Vlastné záznamy čakajú vo fronte a odídu, keď
+  denník urobí z účtu admina (jeho ďalšie záznamy ich menujú ako rodičov).
+  Adminovi, ktorý čaká na tímový denník, sa odmietnutie hlási ďalej (R18-M3).
+  Test `tests/test_r13_member_push_reports_no_audit.py`, mutanty SE20 až SE25.
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 

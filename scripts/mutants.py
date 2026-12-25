@@ -8620,6 +8620,48 @@ MUTANTS += (
         ('tests/test_r13_page_window_shared_folder.py::test_a_reader_is_offered_no_folder_to_write_in',),
         'with a selected folder the window does not offer, a new item goes into no folder',
     ),
+    Mutant(
+        'SE20', 'revert', 'src/sezam/vault/sync_push.py',
+        '            resp = outbox.audit_for_an_admin(self._db, self._user_id, sent, resp)\n',
+        '',
+        ('tests/test_r13_member_push_reports_no_audit.py::test_a_laptop_filled_before_it_joins_and_a_member_at_work_report_no_conflict',),
+        "every push of a member's desktop reports its audit records as conflicts",
+    ),
+    Mutant(
+        'SE21', 'branch', 'src/sezam/vault/outbox.py',
+        '        c for c in resp.get("conflicts", []) if c.get("id") not in refused or c.get("code")\n',
+        '        c for c in resp.get("conflicts", []) if c.get("id") not in refused\n',
+        ('tests/test_r13_member_push_reports_no_audit.py::test_an_admin_that_waits_for_the_team_log_is_still_told',),
+        'an admin whose record waits for the team log is not told',
+    ),
+    Mutant(
+        'SE22', 'branch', 'src/sezam/vault/outbox.py',
+        '            "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id <> ?)",\n',
+        '            "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id <> ? || \'x\')",\n',
+        ('tests/test_r13_member_push_reports_no_audit.py::test_what_a_member_wrote_goes_once_the_log_makes_it_an_admin', 'tests/test_r13_member_push_reports_no_audit.py::test_only_the_refusal_of_an_audit_record_is_left_out'),
+        "a member's own records are dropped: its later ones as an admin name parents the server never had",
+    ),
+    Mutant(
+        'SE23', 'branch', 'src/sezam/vault/outbox.py',
+        '            "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id <> ?)",\n',
+        '            "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id < ? AND 0)",\n',
+        ('tests/test_r13_member_push_reports_no_audit.py::test_only_the_refusal_of_an_audit_record_is_left_out',),
+        "another account's record is sent from here with every push",
+    ),
+    Mutant(
+        'SE24', 'branch', 'src/sezam/vault/outbox.py',
+        '        if c.get("error") == "admin only" and sent.get(c.get("id"), {}).get("object_type") == AUDIT\n',
+        '        if c.get("error") == "admin only"\n',
+        ('tests/test_r13_member_push_reports_no_audit.py::test_only_the_refusal_of_an_audit_record_is_left_out',),
+        'a key object the server refused is not reported',
+    ),
+    Mutant(
+        'SE25', 'branch', 'src/sezam/vault/outbox.py',
+        '        if c.get("error") == "admin only" and sent.get(c.get("id"), {}).get("object_type") == AUDIT\n',
+        '        if sent.get(c.get("id"), {}).get("object_type") == AUDIT\n',
+        ('tests/test_r13_member_push_reports_no_audit.py::test_only_the_refusal_of_an_audit_record_is_left_out',),
+        'an audit record refused for another reason is not reported',
+    ),
 )
 
 # R13 lost grant D: a grant made again brings its key; half a lost readmit.

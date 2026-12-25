@@ -247,3 +247,28 @@ def queued_ids(db: Any, table: str) -> set[str]:
     return {
         r["id"] for r in db.fetchall(f"SELECT t.id FROM {table} t WHERE {queued('t')}")
     }
+
+
+def audit_for_an_admin(db: Any, user_id: str, sent: dict, resp: dict) -> dict:
+    """``resp`` without the audit records refused as 'admin only'.
+
+    The server takes them from an admin only, so every push of a member's
+    desktop reported each record it ever wrote as a conflict the user should
+    settle, though there is nothing to choose or do. This account's own stay
+    queued: once the log makes it an admin they go, and its later records name
+    them as parents. Another account's are not sent from here again.
+    """
+    refused = {
+        c["id"] for c in resp.get("conflicts", [])
+        if c.get("error") == "admin only" and sent.get(c.get("id"), {}).get("object_type") == AUDIT
+    }
+    for audit_id in refused:
+        db.execute(
+            "DELETE FROM outbox WHERE kind = 'audit' AND object_id = ? AND EXISTS "
+            "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id <> ?)",
+            (audit_id, audit_id, user_id),
+        )
+    # With a code the refusal is an admin's that waits for the team log (R18-M3): said, with the way out.
+    return {**resp, "conflicts": [
+        c for c in resp.get("conflicts", []) if c.get("id") not in refused or c.get("code")
+    ]}

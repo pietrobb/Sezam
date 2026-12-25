@@ -1057,13 +1057,6 @@ class PushMixin:
                         self._rebased_on_own_write = True
                     else:  # web-p7 review 1 B4: a conflict the user resolves
                         note_conflict_below_refused(self._db, obj, conflict)
-                if obj and obj["object_type"] == "audit" and conflict.get("error") == "admin only":
-                    # Only an admin's device can send it again; this one stops.
-                    self._db.execute(
-                        "DELETE FROM outbox WHERE kind = 'audit' AND object_id = ? AND EXISTS "
-                        "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id <> ?)",
-                        (obj["id"], obj["id"], self._user_id),
-                    )
                 if obj and obj["object_type"] == "envelope" and (
                     # R15 #441 (capability finding 494): an envelope sent without
                     # the access.set that gives its key (whatever lost it) is
@@ -1073,6 +1066,7 @@ class PushMixin:
                 ):
                     outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
             resp = self._envelopes_for_unknown_accounts(sent, resp, accepted_ids)
+            resp = outbox.audit_for_an_admin(self._db, self._user_id, sent, resp)
             personal_roots_refused(self._db, self._dek_mgr, resp.get("conflicts", []), list(accepted_ids))
             pending_states.note_refused_writes(self._db, sent, resp.get("conflicts", []), set(accepted_ids))
             pending_states.served_again(self._db, set(accepted_ids))
