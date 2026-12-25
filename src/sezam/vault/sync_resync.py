@@ -94,6 +94,7 @@ class ResyncMixin:
         refused: the log no longer lets them write.
         """
         from .. import teamlog
+        from .misplaced import folder_served_in
         from .sync_writers import IGNORED_WRITES_META, REFUSED_COPIES_META, _sealing_dek_id
 
         team = self.team_state()
@@ -133,6 +134,8 @@ class ResyncMixin:
                 signer is not None and dek_id in held
                 and teamlog.current_key(team, found[0]) in held
                 and teamlog.may_write(team, found[0], signer)
+                # In another team folder nobody can seal it: bring_home.py has it.
+                and folder_served_in(self._db, team, objects, obj) in (None, found[0])
             )
             if own or finished_here:
                 taken.add(obj["id"])

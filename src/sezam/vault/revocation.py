@@ -10,6 +10,7 @@ from ..models import new_ulid
 from . import oplock, outbox, pending_states, sync_core, unnamed_removal
 from .crud import RekeyBlockedByConflicts
 from .lost_log_key import lost_with_a_former_admin
+from .misplaced import SEALED_FOR_OTHERS
 from .rekey_abandon import UNPULLED, meet_server
 from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
@@ -671,9 +672,13 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     lines += [(True, f"Warning: {blocked_message(user_id, ids)}") for user_id, ids in blocked.items()]
     if result.get("rekey_waits"):
         lines.append((True, f"Warning: {result['rekey_waits']['message']}"))
-    if result.get("reseal_waits"):
+    waits = set(result.get("reseal_waits") or ())
+    move = [i for i in sorted(waits | {c["id"] for c in result.get("conflicts") or []}) if vault.waits_for_a_move(i)]
+    if move:
+        lines.append((True, f"Warning: {', '.join(move)} not sent. {SEALED_FOR_OTHERS}"))
+    if waits - set(move):
         lines.append((True,
-            f"Warning: {len(result['reseal_waits'])} change(s) wait for their folder's new key, "
+            f"Warning: {len(waits - set(move))} change(s) wait for their folder's new key, "
             "which this device does not hold yet; they go out with a later sync."
         ))
     if result.get("rekey_too_large") and not too_large:

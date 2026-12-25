@@ -105,6 +105,11 @@ const tabActions = {
   async refresh() {
     try { await page('pullAndBuildTree')(); return null; } catch (err) { return err.message || String(err); }
   },
+  // What the page keeps to bring home after a re-key (noteWebStrays): the ids.
+  async strays_noted() {
+    const noted = await page('loadWebStrays')(await page('ensureSodium')());
+    return Object.keys(noted).sort().join(',') || null;
+  },
   // The periodic pull in pages: before its first continuation page it
   // waits until Python sends {action: 'release'} (WebTab.refresh_between_pages).
   async refresh_between_pages() {

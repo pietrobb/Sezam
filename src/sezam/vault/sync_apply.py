@@ -15,6 +15,7 @@ from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed_removal
+from .misplaced import PULLED_MOVES_META, leaves_its_folder, note_pulled_move
 from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
 from .key_rotation import (
@@ -112,7 +113,10 @@ class ApplyMixin:
                     return
 
         if object_type == "node":
+            held = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (obj_id,))
             self._apply_node(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
+            if obj_id in self._pulled_moves:
+                note_pulled_move(self._db, obj_id, held["parent_id"], self._signer_id(obj))
         elif object_type == "entry":
             self._apply_entry(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
         elif object_type == "dek":
@@ -258,13 +262,19 @@ class ApplyMixin:
         from .personal_root import follow_pulled_move
         from .team_log_local import local_team_state
 
-        moved, self._pulled_moves = self._pulled_moves, []
+        # Kept with the pull itself (R13 r2-launder): one that ended in between
+        # left the folder to fold_unlogged_folder_keys, which seals all of it.
+        noted = self._db.get_meta_json(PULLED_MOVES_META) or {}
+        moved = {**{node_id: [None, None] for node_id in self._pulled_moves}, **noted}
+        self._pulled_moves = []
         if not moved or self._dek_mgr is None:
             return
         team = local_team_state(self._db)
-        for node_id in moved:
+        for node_id, (held_in, signer) in moved.items():
             with self._db.transaction(immediate=True):
-                resealed = follow_pulled_move(self._db, self._dek_mgr, node_id, team)
+                resealed = follow_pulled_move(self._db, self._dek_mgr, node_id, team, held_in, signer)
+                if noted.pop(node_id, None) is not None:
+                    self._db.set_meta_json(PULLED_MOVES_META, noted)
             for object_id in resealed:
                 self._push_cache.pop(object_id, None)
 
@@ -401,6 +411,9 @@ class ApplyMixin:
         encrypted_meta = payload[4:4 + meta_len]
         encrypted_data = payload[4 + meta_len:]
 
+        if existing and not existing["is_deleted"] and leaves_its_folder(
+                self._judged_team, existing["encrypted_meta"], encrypted_meta):
+            self._keep_replaced_fields(obj_id, existing)
         outbox.drop_write(self._db, obj_id)
         if existing:
             # A tombstone carries what was deleted (stateful test SM2): keeping

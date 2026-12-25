@@ -122,6 +122,7 @@ VAULT: dict[str, Op] = {
     "unlock_with_kek": local("opens the vault with a KEK (broker session)", "tests/test_ai_s1b_control.py"),
     "update_entry": pushed("an entry's fields", "tests/test_sync_state_machine.py"),
     "verify_password": read("tests/test_review2_desktop_crit.py"),
+    "waits_for_a_move": read("tests/test_r13_r2_launder_review2.py"),
     "withdraw_unsent_grant": local("drops an envelope the server refused (never shared)",
                                    part_of=("sezam.vault.revocation:grant_member",)),
 }

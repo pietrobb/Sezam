@@ -2470,10 +2470,14 @@ Ostáva:
     prísť. Bez podpísanej histórie (poslednej poctivej kópie, ktorú server
     nevie zatajiť) to klient uzavrieť nevie. Podľa D4 (časť „Triedenie
     nálezov pre vydanie“ na konci) to vydanie neblokuje: treba klamúci
-    server spolu so zlomyseľným členom, ktorý v cieľovom strome píše;
-    neunikne nič, čo už bolo zapísané (x2 ostane pod kľúčom Fin a poctivé
-    zariadenia presun odmietnu), pod kľúčom Ops ide len to, čo používateľ
-    zapíše do priečinka, ktorý mu aplikácia ukazuje v Ops. Ďalšia verzia:
+    server spolu so zlomyseľným členom, ktorý v cieľovom strome píše; čo
+    už bolo zapísané, ostane pod kľúčom Fin, a pod kľúčom Ops ide len to,
+    čo používateľ zapíše do priečinka, ktorý mu aplikácia ukazuje v Ops.
+    Pôvodne tu stálo aj, že poctivé zariadenia presun odmietnu. To platí,
+    len kým ho nepodpíše admin: nové zariadenie to pri re-keyi Ops alebo
+    úprave S2 urobí, a potom ho prijmú všetky. Do opravy „Podvrhnutý presun
+    podpísaný novým zariadením admina“ (nižšie) tak unikli aj staré položky.
+    Ďalšia verzia:
     podpísaná história objektov v jadre a na serveri. Audit desktopu ho už
     nevynúti (recenzia 5: audit nezmaže riadok kvôli kópii, ktorú pull
     odmietol, ani kvôli kópii, ktorú zariadenie nedrží).
@@ -3083,8 +3087,10 @@ server klame (to je odopretie služby, ktoré server vie vždy).
 
 Ďalšia verzia (podľa D4 neblokujú, opísané vyššie):
 - R6Q „od nuly“: zariadenie bez kópie spred podvrhnutého presunu ukáže
-  priečinok tam, kam ho podvrh dal (potrebuje podpísanú históriu objektov
-  v jadre a na serveri).
+  priečinok tam, kam ho podvrh dal, a pri re-keyi alebo úprave ho tam aj
+  podpíše (potrebuje podpísanú históriu objektov v jadre a na serveri).
+  Obsah pod kľúčom iného priečinka sa tým nikomu ďalšiemu neotvorí a cesta
+  späť je (ďalšia časť).
 - Plný resync pod podvrhnutým priečinkom zahodí overenú kópiu spred
   podvrhu; cesta späť je `sezam restore` uloženého súboru.
 - Desktop člena pod priečinkom podpísaným znova na mieste ukazuje staršiu
@@ -3092,3 +3098,167 @@ server klame (to je odopretie služby, ktoré server vie vždy).
 - Okno former_writers / former_admins do najbližšieho re-keyu: klamúci
   server môže podať kópiu, ktorú člen podpíše po znížení tým istým kľúčom;
   re-key v tom istom pushi ako zníženie by okno v bežnom prípade zavrel.
+
+## Podvrhnutý presun podpísaný novým zariadením admina (R13, r2-launder)
+
+Triedenie „od nuly“ stálo na tom, že starý obsah neunikne a poctivé
+zariadenia presun odmietnu. Overenie na skutočnom serveri to vyvrátilo.
+Carol (píše v Ops) so serverom podvrhne presun Fin/Sub do Ops. Nové
+zariadenie admina (web aj desktop) ho vezme a pri odobratí Carol alebo
+premenovaní Sub ho podpíše admin. Na `bfc33ec` potom:
+
+- notebook admina, ktorý položku x v Sub zapísal, podpísaný presun
+  nasledoval a zapečatil x kľúčom Ops: Bob (Ops číta, vo Fin nebol) ju
+  prečítal. Carol na to prístup k Fin nepotrebuje. To isté urobila úprava x
+  na otvorenej stránke.
+- x zapečatená kľúčom Fin ostala po odobratí pod vymeneným kľúčom a nové
+  zariadenie ju už nikdy neukázalo.
+- kópia x s názvom pod kľúčom Ops a pôvodnými poľami pod kľúčom Fin (AAD
+  sedí, verzia je tá istá) sa na webe otvorila a úprava či re-key dali heslo
+  Bobovi; desktop odobratie nedokončil („Cannot decrypt entry“).
+- vlastný priečinok admina, podvrhnutý do Ops, zapečatil kľúčom Ops aj
+  notebook, ktorý ho mal celý čas (`fold_unlogged_folder_keys`). Nové
+  zariadenie tak pri prvom pulle zapečatilo aj to, čo v ňom admin zmazal.
+- keď admin potom na notebooku obnovil položku alebo priečinok z koša, alebo
+  svojej položke znížil úroveň z 2 na 1, zapečatil ju kľúčom Ops: Bob ju
+  prečítal.
+
+Pravidlo: o čitateľoch kópie rozhoduje jej kľúč, nie strom nad ňou. Žiadny
+automatický krok nezapečatí kópiu kľúčom, ktorý smie držať niekto, kto
+nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
+`webKeyWidens`, telefón `keyWidens`):
+
+- stiahnutý presun: vlastná položka ide späť do priečinka svojho kľúča;
+  vlastný priečinok, ktorý presunul iný účet, ide späť celý;
+- re-key priečinka obsahuje len to, čo je v jeho vlastnom strome (rozhodnutie
+  D5: žiadna jedna položka nesmie zastaviť odobratie člena). Čo ostalo pod
+  vymeneným kľúčom v strome iného tímového priečinka, sa vráti až po ňom,
+  po jednej položke v samostatnej požiadavke, priečinok pred tým, čo je v ňom:
+  na desktope na konci každého pushu (`vault/bring_home.py`), na webe pri
+  načítaní stromu (`bringWebStraysHome`). Vráti sa len kópia, ktorá sa celá
+  otvorí a ktorú podpísal ten, kto vo Fin smel písať; posudzuje sa, kým je
+  kľúč ešte platný, a zariadenie si ju zapamätá (`OTHER_KEY_WRITES_META`,
+  na webe zapečatený záznam v prehliadači). Starú kópiu, ktorú server ukáže
+  až po re-keyi, preto nikto nevráti. Keď proces skončí medzi re-keyom a
+  návratom, dokončí to ďalšia synchronizácia toho istého zariadenia. Čo
+  server odmietne (veľkosť, hĺbka, priečinok sám v sebe, cudzí strom) alebo
+  čo zariadenie nevie posúdiť, ostane na mieste, zapíše sa do denníka
+  programu a skúsi sa znova po ostatných; nevznikne z toho čakajúci zápis ani
+  konflikt. Jedna synchronizácia vráti najviac 100 kópií a skončí po
+  10 odmietnutiach; zvyšok ide s ďalšou. Z vlastného stromu účtu sa neberie nič ani
+  položka, ktorú admin medzitým sám upravil;
+- nad odoslanú úpravu člena sa nepečatí staršia kópia. Keď zariadenie položku
+  drží a pull odmietol jej novšiu kópiu od toho, kto v priečinku jej kľúča
+  smie písať, ide ďalej obsah tej novšej: pri re-keyi, pri návrate aj pri
+  prepečatení, nech položku drží kdekoľvek a nech kópia prišla pred re-keyom
+  alebo po ňom. Platí to pre kópiu, ktorú má server mimo priečinka jej kľúča;
+  v ňom čaká na svoj priečinok alebo je z nej konflikt ako doteraz (`edits_what_is_held`, `take_newer_contents`, web
+  `bringWebStraysHome`). Kópiu položky, ktorú zariadenie nedrží, takto neberie:
+  nevie, či nie je stará. Ani takú, ktorá by po novom zapečatení presiahla
+  limit servera 1 MiB (dá sa poslať aj bez výplne): v priečinku svojho kľúča by
+  zastavila každý jeho re-key, a s ním odobratie člena;
+- položka s dvoma kľúčmi nemá pre denník žiadny známy kľúč: žiadny klient
+  ju neberie a odobratie nezastaví;
+- úprava takej položky na webe a telefóne sa odmietne a povie prečo; na
+  webe ju používateľ presunie do priečinka sám. Na desktope ostane každá
+  zmena na mieste (úprava, nový názov priečinka, nižšia úroveň, obnova
+  položky aj priečinka z koša) pod pôvodným kľúčom a čaká, kým ju používateľ
+  nepresunie; push takú položku menuje a povie to. Platí to aj pre kľúč, ktorý
+  má len tento účet. Kde by nových čitateľov nedala (vlastný priečinok účtu),
+  zapečatí ju desktop kľúčom priečinka, v ktorom je. Odobratie člena taká
+  položka ani priečinok nezastaví;
+- priečinok s vlastným kľúčom, ktorý denník nepozná, preberá pod tímovým
+  priečinkom jeho kľúč aj naďalej, no kôš, ktorý server už drží, ostane pod
+  pôvodným;
+- presun, ktorý urobí používateľ na desktope, vezme aj položky a názvy pod
+  kľúčom iného tímového priečinka a zapečatí ich kľúčom cieľa, no len tam,
+  kde presun zmenil tímový priečinok, v ktorom sú. Presun vnútri jedného
+  tímového priečinka, presun samotného tímového priečinka ani priečinka nad
+  ním nových čitateľov nedá: položky, ktoré v ňom čakajú, nechá. Rovnako
+  stiahnutý presun: rozhoduje tímový priečinok, v ktorom položka naozaj je,
+  nie cieľ presunu. Kto
+  má položku čítať v priečinku, kde už je, dostane ju presunom doň.
+
+Čo ostáva:
+- Ak Carol podá x zapečatenú kľúčom Ops, nové zariadenie to od jej vlastnej
+  položky nerozozná a podpíše ju. Pôvodný obsah takto podá, len ak Fin číta
+  (vedela ho prezradiť aj ručne); vlastný obsah pod číslom x môže podať aj
+  bez prístupu k Fin. Alice (Fin píše) x stratí. Cesta späť: admin na desktope presunie Sub
+  späť do Fin a Alice x znova číta, Bob nie. Admin len s webom presunie
+  položky po jednej (priečinok medzi kľúčmi web nepresúva). Ak Carol zmenila
+  obsah, pôvodný je na desktope, ktorý x držal, v histórii položky (`sezam
+  history`); inak len v zálohe.
+- Položka iného člena v podvrhnutom priečinku ostane na serveri pod kľúčom
+  Fin a nové zariadenie ju neukáže, kým admin nevráti priečinok alebo
+  neurobí re-key Fin zo zariadenia, ktoré ju má alebo ju pull odložil.
+- **Otvorené, strata aj s poctivým serverom (staršie, aj na `bfc33ec`; vlastná
+  úloha):** Alice upraví a odošle y, druhé zariadenie admina presunie jej
+  priečinok do Ops a notebook admina má y tiež upravenú a neodoslanú. Jeho
+  ďalší push nahradí Alicinu úpravu bez konfliktu a nie je v ničej histórii.
+  Bez presunu konflikt vznikne. To isté sa stane bez úpravy admina, keď starú y
+  drží samo zariadenie, ktoré priečinok presúva: konflikt ohlási raz a
+  ďalšie odobratie člena pošle starú kópiu pod kľúčom Ops.
+- Odobratý člen: poslednú úpravu odoslal pred odobratím, jeho priečinok medzitým
+  skončil v Ops a zariadenie, ktoré ho odobralo, skončilo hneď po re-keyi. Ak sa
+  potom prvé prihlási iné zariadenie admina so staršou kópiou, vráti sa tá:
+  či kópia nevznikla až po odobratí, sa z denníka nedá zistiť.
+- Priečinok na poslednej možnej verzii (2147483647, vie ju zapísať člen s právom
+  zápisu) ostane pod starým kľúčom a zariadenie, ktoré re-key robilo, ho
+  neukáže; používateľovi to aplikácia nepovie.
+- Člen, ktorý y napísal, no Fin už len číta a v Ops píše: jeho desktop chce y
+  po presune vrátiť do Fin a server to odmietne. Ostane konflikt; „použiť
+  serverovú verziu“ ho vyrieši, nič sa nestratí.
+- „Keep my changes“ na webe pri zmene, ktorá vznikla pred presunom, ju
+  zapečatí kľúčom priečinka, v ktorom položka je teraz: presun mohol byť
+  skutočný. Potvrdenie preto menuje položky, ktoré tým získajú nových
+  čitateľov.
+- Priečinok Sub ostane v Ops prázdny, kým ho admin nepresunie. Podpriečinky
+  idú do Fin aj s obsahom, položky priamo pod Fin.
+- Telefón položku s kľúčom iného priečinka neukáže (dáta drží ďalej).
+- Pravidlo jednej položky s jedným kľúčom je v troch klientoch; patrí do
+  jadra (`sealing_dek_id`), rovnako ako odmietnutie presunu vlastného
+  priečinka účtu, ktorý podpísal iný účet.
+- Položka s poškodeným obsahom pod správnym kľúčom priamo v strome priečinka
+  (vie ju zapísať člen s právom zápisu aj na poctivom serveri) zastaví jeho
+  re-key na desktope aj na webe, kým ju admin nezmaže; potom prejde (správanie
+  spred tohto balíka). Mimo stromu priečinka re-key nezastaví, ani keď ju
+  žiadne zariadenie neukáže. Taká kópia ostane pod starým kľúčom.
+- Strom servera, ktorý zariadenie odmieta (staršie, aj na `bfc33ec`; treba
+  člena s právom zápisu a server, ktorý s ním spolupracuje): notebook drží
+  priečinky vo Fin a server ich má inde, v reťazi na hranici hĺbky alebo s
+  hlbokou vetvou, ktorú notebook nikdy nemal. Sú z jeho vlastného stromu Fin,
+  takže sú v re-keyi, a server ho odmieta („more than 64 folders“). Rieši to
+  balík rekey-net (D5 bod 3: čo server odmietne, ide až po re-keyi). Cesta
+  von: odobrať člena z iného zariadenia, stačí nové prihlásenie.
+- Ak server odmietnutú kópiu podá raz a potom vráti poctivý riadok bez toho,
+  aby ho znova podal, re-key desktopu stavia na kópii, ktorú server už nemá,
+  a server ho odmieta. Cesta von: `sezam abandon-rekey`, úplná
+  resynchronizácia a odobratie znova. Web takú položku z re-keyu vynechá.
+- Položku, ktorú iný člen s právom zápisu do Ops zapísal do podpriečinka, kým
+  bol v Ops, nesie podpriečinok so sebou do Fin pod kľúčom Ops. Admin
+  svoju vráti do Ops desktop hneď; ostatné až po ďalšom re-keyi Ops.
+- Kópie odložené na webe sú v jednom prehliadači. Keď ho admin medzi re-keyom
+  a návratom vymaže, vráti ich najbližší push desktopu, ktorý ich pred
+  re-keyom stiahol; inak ostanú pod starým kľúčom.
+- Zmazanie položky pod kľúčom iného priečinka web odmietne ako úpravu;
+  najprv ju treba presunúť.
+- Ak všetci čitatelia Ops smú čítať aj Fin (napríklad Ops má len Carol a
+  admina), nasleduje notebook aj podvrhnutý podpísaný presun: nikto nový x
+  neprečíta, ale Alice o ňu príde, kým admin Sub nevráti do Fin.
+- Skutočný presun priečinka s položkou, ktorú iné zariadenie zapísalo offline:
+  ide do Fin (admin: do svojho koreňa, ak bola pod jeho vlastným kľúčom), nie
+  s priečinkom, ak by v novom priečinku získala nových čitateľov. To isté sa
+  stane, keď presun druhého zariadenia dorazí bez položiek (prerušený push):
+  notebook vráti x do Fin a druhému zariadeniu ohlási konflikt. Nič sa
+  nestratí, položku treba presunúť.
+- Úpravu, ktorú admin urobil na desktope v Ops na položke pod kľúčom Fin,
+  server nevezme. Môže patriť jedným aj druhým čitateľom, preto ju re-key do
+  Fin nevráti: po výmene kľúčov čaká s dôvodom a neodíde ani čitateľom Fin,
+  ani Ops. Kým ju admin nepresunie, Alice položku neprečíta. Presun do Fin (alebo
+  do priečinka, kde už je, pre čitateľov Ops) to vyrieši.
+
+Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
+`tests/test_r13_r2_launder_review2.py`, `tests/test_r13_r2_launder_review3.py`,
+`tests/test_r13_r2_home.py`, `tests/test_r13_r2_launder_phone.py` (skutočný
+server), `mobile/test/team_log_client_test.dart`, mutanty RL22 až RL140 (tie, čo
+platia aj po r2-home) a RH1 až RH82.

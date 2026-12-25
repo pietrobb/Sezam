@@ -14,12 +14,13 @@ from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import key_wait, oplock, outbox, pending_states, sync_core
 from .dek import KeyUnavailable
+from .misplaced import OtherReaders, take_newer_contents
 from .rekey_abandon import (
     abandon_pending_rekey,
     superseded_rekey,
 )
 from .rekey_log_wait import push_outside_waiting_rekey
-from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, retired_pair, tombstone_opens
+from .reseal_plan import Candidates, batch_replaced, confirmed_team, may_reseal, narrows_to, opens_here, retired_pair
 from .schema import row_payload_hash
 from .sealed import open_sealed
 
@@ -821,8 +822,8 @@ class RekeyMixin:
             if found is None or not may_reseal(
                     owner=cand.owns(foreign, self._user_id, bytes_to_ulid(found[1])), current_held=True, **rule):
                 return None
-            if tomb and not tombstone_opens(self._dek_mgr, row, found[0]):
-                return None  # a tombstone it cannot open stays on its key (R18-H3)
+            if not opens_here(self._dek_mgr, row, found[0], tomb):
+                return None  # one it cannot open stays on its key (R18-H3)
             if row["mine"] or cand.logged(found[0]):
                 return found  # the log proves the re-key (plan WP3)
             # A personal key (the log does not name it): only one a re-key
@@ -889,6 +890,7 @@ class RekeyMixin:
             # One read of the log for every key this unlocks (review 8bc70f7 M8).
             with log_read_once(self._db):
                 cand = Candidates(self._db, confirmed_team(self._db))
+                take_newer_contents(self._db, self._dek_mgr, confirmed_team(self._db))
                 nodes = [] if cand.idle() else self._db.fetchall(
                     f"SELECT id, parent_id, encrypted_meta, version, base_version, is_deleted, "
                     f"{outbox.queued('nodes')} AS queued, "
@@ -1243,7 +1245,12 @@ class RekeyMixin:
                 continue
             if current_id == bytes_to_ulid(dek_id):
                 continue  # the folder is still bound to it here: as before
-            if current_id is not None and current_id in batch_keys:
+            try:
+                narrows = narrows_to(self._db, team, batch_old, bytes_to_ulid(dek_id), folder_id, current_id)
+            except OtherReaders as exc:  # not even with the own batch's key (r2-launder review 1)
+                asks[(dek_id, folder_id)] = FolderKeyNotHeld(str(exc))
+                continue
+            if narrows or current_id is not None and current_id in batch_keys:
                 own[(dek_id, folder_id)] = (current_id, current)
             elif current_id is not None:
                 asks[(dek_id, folder_id)] = (bytes_to_ulid(dek_id), current_id, current)

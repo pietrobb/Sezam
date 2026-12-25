@@ -12,6 +12,7 @@ from typing import Optional
 from .. import key_vouchers
 from ..models import new_ulid, ulid_to_bytes
 from .. import teamlog
+from .bring_home import bring_home
 from . import key_resend, oplock, outbox, pending_states, sync_reask
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
@@ -124,6 +125,9 @@ class PushMixin:
         refused = self._push_team_grants()
         if refused:
             resp = {**resp, "conflicts": list(resp.get("conflicts") or []) + refused}
+        came = bring_home(self)
+        if came and resp.get("reseal_waits"):
+            resp["reseal_waits"] = {i: why for i, why in resp["reseal_waits"].items() if i not in came}
         return resp
 
     def _envelope_object(self, row) -> dict:

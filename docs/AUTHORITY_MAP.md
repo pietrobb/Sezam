@@ -217,6 +217,7 @@ Local changes; the push sends them and the server decides there.
 | `unlock_with_kek` | opens the vault with a KEK (broker session) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_ai_s1b_control.py |
 | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `verify_password` | — | — | — | test_review2_desktop_crit.py |
+| `waits_for_a_move` | — | — | — | test_r13_r2_launder_review2.py |
 | `withdraw_unsent_grant` | drops an envelope the server refused (never shared) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.revocation:grant_member` |
 
 ## SyncClient (`sezam.vault.sync_client.SyncClient`)

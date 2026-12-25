@@ -2263,6 +2263,7 @@ function closeRevokeModal() {{}}
 async function renderAdminUserList() {{}}
 function alert(message) {{ alerts.push(message); }}
 function assertSyncUnitFits() {{}}
+async function noteWebStrays() {{}}
 {confirm}
 (async () => {{
   await confirmRevokeUser('USER');

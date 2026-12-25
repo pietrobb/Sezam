@@ -8,6 +8,8 @@ the server cannot make the org root personal or a personal root the org root.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from nacl.exceptions import CryptoError
 
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
@@ -305,13 +307,16 @@ def moved_subtree_keys(
     return changes
 
 
-def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple]) -> None:
+def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple], trash: bool = True) -> None:
     """Reseal what a moved subtree's folders hold under their new keys.
 
     Inside the caller's transaction. For each folder in ``changes``: its items
     sealed with the folder's key and their history, and the names of its
     subfolders; the moved folder's own name the caller has resealed.
+
+    ``trash`` False: a delete this device has not to send stays on its key.
     """
+    left = "" if trash else " AND (is_deleted = 0 OR id IN (SELECT object_id FROM outbox WHERE kind = 'write'))"
     keys: dict[str, bytearray] = {}
 
     def key(dek_id):
@@ -328,7 +333,7 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple]) -
         # (_reseal_under_successors moves a live one onto the current key).
         for entry in db.fetchall(
             "SELECT id, encrypted_meta, encrypted_data, version, is_deleted FROM entries "
-            "WHERE node_id = ? AND dek_id IS NULL AND substr(encrypted_meta, 4, 26) = ?",
+            "WHERE node_id = ? AND dek_id IS NULL AND substr(encrypted_meta, 4, 26) = ?" + left,
             (folder, ulid_to_bytes(old_id)),
         ):
             deleted = bool(entry["is_deleted"])
@@ -353,7 +358,8 @@ def reseal_moved_subtree(db, dek_mgr, node_id: str, changes: dict[str, tuple]) -
                 )
         for child in db.fetchall(
             "SELECT id, encrypted_meta, version, is_deleted FROM nodes "
-            "WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?", (folder, ulid_to_bytes(old_id))
+            "WHERE parent_id = ? AND substr(encrypted_meta, 4, 26) = ?" + left,
+            (folder, ulid_to_bytes(old_id))
         ):
             outbox.queue_write(db, child["id"])
             db.execute(
@@ -374,7 +380,9 @@ _OWN_WRITE = (
 )
 
 
-def follow_pulled_move(db, dek_mgr, node_id: str, team) -> list[str]:
+def follow_pulled_move(
+    db, dek_mgr, node_id: str, team, held_in: Optional[str] = None, signer: Optional[str] = None,
+) -> list[str]:
     """Another device moved folder ``node_id``: here too its subtree takes the
     target's keys. Inside the caller's transaction; returns what was resealed.
 
@@ -394,8 +402,20 @@ def follow_pulled_move(db, dek_mgr, node_id: str, team) -> list[str]:
     away from) only takes the key's id, as its new device would, and so does
     an account the team log gives no write access in the target: the server
     would refuse what it sealed again, on every push.
+
+    R13 r2-launder: a new device of the account can have signed a move a
+    member forged with the server (vault/misplaced.py). So an own item whose
+    new key a member may hold who may not hold its own does not follow: it
+    goes back into the folder of its key (put_home).
+    By the team folder each folder is in, not the one the moved folder went
+    to: Ops itself moved on, with Sub forged into it in the same pull, is
+    above no team folder, and Sub's items went out under Ops's key (review 3).
+    What a key of this account alone seals goes all, not only this device's
+    own writes; such a folder moved by another account (``signer``) goes back
+    into ``held_in`` itself (undo_foreign_move).
     """
     from .. import teamlog
+    from .misplaced import key_line, put_home, undo_foreign_move, widens
     from .team_log_state import team_folder_at_or_above
 
     row = db.fetchone("SELECT parent_id, is_deleted FROM nodes WHERE id = ?", (node_id,))
@@ -406,14 +426,35 @@ def follow_pulled_move(db, dek_mgr, node_id: str, team) -> list[str]:
         return []
     into_personal = in_personal_tree(db, row["parent_id"], set(personal_root_ids(db, dek_mgr)))
     target = team_folder_at_or_above(db, team, row["parent_id"])
+    if target is not None and undo_foreign_move(db, dek_mgr, team, node_id, target, held_in, signer):
+        return [node_id]
     changes = moved_subtree_keys(
         db, node_id, parent["dek_id"], into_personal, team.dek_index if target else None)
-    seals = target is None or teamlog.may_write(team, target, db.get_meta("user_id"))
     resealed: list[str] = []
+    me = db.get_meta("user_id")
+    own_root = db.get_meta("root_node_id") if team is None or teamlog.is_admin(team, me) else next(
+        iter(personal_root_ids(db, dek_mgr)), None)
+    gone_home: set[str] = set()
+
     for folder, (old_id, new_id) in changes.items():
+        above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
+        if folder in gone_home or above in gone_home:
+            gone_home.add(folder)  # it went home with the folder above it
+            continue
+        within = team_folder_at_or_above(db, team, folder)
+        seals = within is None or teamlog.may_write(team, within, me)
+        apart = widens(team, old_id, within)
+        alone = apart and old_id not in team.dek_index
+        if alone and own_root is None:
+            continue  # nowhere to put what it holds: it keeps its key
         db.execute("UPDATE nodes SET dek_id = ? WHERE id = ?", (new_id, folder))
         if not seals:
             continue
+        own = "" if alone else "AND " + _OWN_WRITE
+        # Going home, also what an earlier key of that folder still seals.
+        keys = key_line(team, old_id) if apart else [old_id]
+        sealed = [ulid_to_bytes(k) for k in keys]
+        marks = ",".join("?" * len(sealed))
         try:
             old_key, new_key = dek_mgr.unlock_dek(old_id), dek_mgr.unlock_dek(new_id)
         except (CryptoError, KeyError):
@@ -421,9 +462,13 @@ def follow_pulled_move(db, dek_mgr, node_id: str, team) -> list[str]:
         reseal = _resealer(old_key, new_key, new_id)
         for entry in db.fetchall(
             "SELECT id, encrypted_meta, encrypted_data, version FROM entries "
-            "WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
-            "AND " + _OWN_WRITE.format(t="entries"), (folder, ulid_to_bytes(old_id)),
+            f"WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
+            + own.format(t="entries"), (folder, *sealed),
         ):
+            if apart:
+                if put_home(db, dek_mgr, team, "entry", entry, own_root):
+                    resealed.append(entry["id"])
+                continue
             outbox.queue_write(db, entry["id"])
             db.execute(
                 "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, version = ? WHERE id = ?",
@@ -443,11 +488,22 @@ def follow_pulled_move(db, dek_mgr, node_id: str, team) -> list[str]:
                              version=1, blob_kind=BlobKind.HISTORY_SNAPSHOT), new_id, snap["id"]),
                 )
             resealed.append(entry["id"])
+        # What stays on its key is noted with it (as _resolve_entry_deks does
+        # with the next pull): until then this device could not read it.
+        named = "CAST(substr(encrypted_meta, 4, 26) AS TEXT)"
+        db.execute(
+            f"UPDATE entries SET dek_id = {named} WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 "
+            f"AND {named} != ? AND {named} IN (SELECT id FROM deks)", (folder, new_id))
         for child in db.fetchall(
             "SELECT id, encrypted_meta, version FROM nodes "
-            "WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) = ? "
-            "AND " + _OWN_WRITE.format(t="nodes"), (folder, ulid_to_bytes(old_id)),
+            f"WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
+            + own.format(t="nodes"), (folder, *sealed),
         ):
+            if apart:
+                if put_home(db, dek_mgr, team, "node", child, own_root):
+                    resealed.append(child["id"])
+                gone_home.add(child["id"])
+                continue
             outbox.queue_write(db, child["id"])
             db.execute(
                 "UPDATE nodes SET encrypted_meta = ?, version = ? WHERE id = ?",

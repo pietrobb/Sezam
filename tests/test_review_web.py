@@ -95,6 +95,9 @@ HELPERS = [
     "webChangeBaseCopy", "webNewestSeen", "webIsNewestSeen",
     # N4 review 6 B1 (web-rebase): the object version the server can hold.
     "webObjectVersion",
+    # R13 r2-launder: a copy is for the readers of its key.
+    "webOneKeyPayload", "webKeyWidens", "webStrayCopies", "webOpensWhole", "noteWebStrays",
+    "webKeepWidens",
 ]
 
 # Top-level constants of the page those helpers read, added the same way.

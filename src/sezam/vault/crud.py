@@ -50,6 +50,7 @@ from .key_rotation import (
     org_recovery_server_wrap,
     org_recovery_signing_key,
 )
+from .misplaced import OtherReaders, header_key, sealed_for_readers_here, take_strays_along
 from .personal_root import (
     fold_personal_tree_keys,
     in_personal_tree,
@@ -58,7 +59,8 @@ from .personal_root import (
     personal_root_ids,
     reseal_moved_subtree,
 )
-from .sealed import open_sealed
+from .reseal_plan import confirmed_team
+from .sealed import MAX_OBJECT_VERSION, open_sealed
 from .search import SearchIndex
 from .snapshots import (
     SnapshotError,
@@ -1303,6 +1305,8 @@ class Vault:
         meta = self._decrypt_node_meta(
             row["encrypted_meta"], parent_dek, parent_dek_id, row["id"], row["version"]
         )
+        if self._key_in_place(row["encrypted_meta"], parent_dek_id, row["parent_id"]) is None:
+            parent_dek_id, parent_dek = self.dek_mgr.get_dek_for_node(row["parent_id"])
         meta.name = new_name
         new_version = row["version"] + 1
 
@@ -1610,7 +1614,7 @@ class Vault:
 
         current = self.read_entry(entry_id)
         row = self._db.fetchone(
-            "SELECT node_id, dek_id, version FROM entries WHERE id = ?",
+            "SELECT node_id, dek_id, encrypted_meta, version FROM entries WHERE id = ?",
             (entry_id,),
         )
         node_id = row["node_id"]
@@ -1668,12 +1672,12 @@ class Vault:
         self._create_history_snapshot(entry_id)
 
         # A tier-2 entry keeps its own DEK; becoming tier 2 creates one, and
-        # leaving tier 2 goes back to the folder's (R11-P2-6n).
+        # leaving tier 2 goes back to the folder's (R11-P2-6n), unless that
+        # gives it new readers (_key_in_place).
         entry_dek_id = self._tier2_entry_dek(row["dek_id"], updated_tier, node_id)
-        if entry_dek_id is None and self._own_entry_dek(row["dek_id"], current["tier"], node_id):
-            stored_dek_id = None
-        else:
-            stored_dek_id = entry_dek_id or row["dek_id"]
+        own = self._own_entry_dek(row["dek_id"], current["tier"], node_id)
+        stored_dek_id = entry_dek_id or self._key_in_place(
+            row["encrypted_meta"], None if own else row["dek_id"], node_id)
         dek_id_str = stored_dek_id
         if dek_id_str is None:
             dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
@@ -1807,7 +1811,7 @@ class Vault:
         self._require_trusted_node_write(old_node_id)
         self._require_trusted_node_write(new_node_id)
         self._require_owner_write(entry_id, old_node_id)
-        if old_node_id == new_node_id:
+        if old_node_id == new_node_id and not self._sealed_elsewhere(row["dek_id"], new_node_id):
             return  # No-op
         self._require_within_depth(new_node_id)
 
@@ -1933,7 +1937,7 @@ class Vault:
         # Re-encrypt meta with new parent's DEK; a personal root keeps its own.
         # (a personal root is top-level since TL7: no old parent)
         old_parent_dek_id = self.dek_mgr.get_dek_for_node(old_parent_id)[0] if old_parent_id else None
-        if meta_dek_id != old_parent_dek_id:
+        if meta_dek_id != old_parent_dek_id and not self._sealed_elsewhere(meta_dek_id, old_parent_id):
             new_parent_dek_id, new_parent_dek = meta_dek_id, meta_dek
         else:
             new_parent_dek_id, new_parent_dek = self.dek_mgr.get_dek_for_node(new_parent_id)
@@ -1971,6 +1975,7 @@ class Vault:
                 (new_parent_id, encrypted_meta, new_version, node_id),
             )
             reseal_moved_subtree(self._db, self.dek_mgr, node_id, changes)
+            take_strays_along(self._db, self.dek_mgr, confirmed_team(self._db), node_id, old_parent_id)
         # Every item below has a new path and maybe a new key (R11-P2-6m).
         self._rebuild_search_index()
 
@@ -3738,7 +3743,7 @@ class Vault:
                 # Every node sharing this DEK (owner folder plus subfolders
                 # created without their own DEK) must move to the new DEK.
                 affected_rows = self._db.fetchall(
-                    "SELECT id FROM nodes WHERE dek_id = ?", (old_dek_id,)
+                    "SELECT id, parent_id, encrypted_meta FROM nodes WHERE dek_id = ?", (old_dek_id,)
                 )
                 if not affected_rows:
                     # DEK not associated with a node (tier2, audit, or a folder
@@ -3797,9 +3802,15 @@ class Vault:
                 if archive_row is None:
                     raise RuntimeError(f"Missing DEK archive for re-keyed node {node_id}")
                 archive_ids.append(archive_row["id"])
-                changed_node_ids.extend(affected_ids)
+                # Not a folder whose name another folder's key seals (left behind
+                # by a move of the folder above): the server refuses it here, and
+                # with it the whole re-key (r2-launder review 2). It waits for the
+                # user's move like the items beside it.
+                own_names = [r["id"] for r in affected_rows if (sealed_with := header_key(r["encrypted_meta"]))
+                             == old_dek_id or not self._sealed_elsewhere(sealed_with, r["parent_id"])]
+                changed_node_ids.extend(own_names)
 
-                outbox.queue_writes(self._db, "nodes", "dek_id = ?", (old_dek_id,))
+                outbox.queue_writes(self._db, "nodes", f"id IN ({','.join('?' * len(own_names))})", tuple(own_names))
                 self._db.execute(
                     "UPDATE nodes SET dek_id = ? WHERE dek_id = ?",
                     (new_dek_id, old_dek_id),
@@ -3840,6 +3851,12 @@ class Vault:
                     if entry_row["is_deleted"] and parse_envelope(
                             bytes(entry_row["encrypted_meta"])).dek_id != ulid_to_bytes(old_dek_id):
                         continue  # trash under an earlier key stays as it is
+                    if entry_row["version"] >= MAX_OBJECT_VERSION:
+                        # No version is left for a new seal: it stays on its key.
+                        self._db.execute(
+                            "UPDATE entries SET dek_id = (SELECT id FROM deks WHERE id = ?) WHERE id = ?",
+                            (old_dek_id, entry_row["id"]))
+                        continue
 
                     entry_id = entry_row["id"]
                     version = entry_row["version"]
@@ -3919,7 +3936,7 @@ class Vault:
                 )
                 for meta_row in meta_rows:
                     blob = bytes(meta_row["encrypted_meta"])
-                    if parse_envelope(blob).dek_id != old_dek_raw_id:
+                    if parse_envelope(blob).dek_id != old_dek_raw_id or meta_row["version"] >= MAX_OBJECT_VERSION:
                         continue
                     meta_node_id = meta_row["id"]
                     meta_version = meta_row["version"]
@@ -4151,6 +4168,43 @@ class Vault:
         )
         return NodeMeta.from_json(plaintext)
 
+    def _sealed_elsewhere(self, key: Optional[str], folder_id: Optional[str]) -> bool:
+        """Whether something in ``folder_id`` is sealed with ``key`` for others
+        than who reads the folder: the user's move seals it for the folder."""
+        try:
+            return key is not None and sealed_for_readers_here(
+                self._db, confirmed_team(self._db), key, folder_id)
+        except OtherReaders:
+            return True
+
+    def _key_in_place(self, blob: bytes, dek_id: Optional[str], folder_id: Optional[str]) -> Optional[str]:
+        """The key an item or a folder's name, held as ``blob``, is sealed with
+        when it is changed or restored where it is, by the confirmed team log
+        (misplaced.sealed_for_readers_here); None: the key of ``folder_id``,
+        the folder it is in. ``dek_id``: what it is without that log.
+
+        Only the user's move gives new readers. A change that would keeps the
+        key ``blob`` is sealed with and waits for a move (review 1 B2), also
+        what a key of this account alone seals, an item out of the trash and
+        one that leaves tier 2 (review 2 B1). Nor is anything in the root
+        sealed for it in place: a pull hangs there what it holds no folder of
+        (the log is withheld), and an edit took it from the members."""
+        held = header_key(blob)
+        if folder_id == self._db.get_meta("root_node_id"):
+            return dek_id
+        try:
+            return None if sealed_for_readers_here(self._db, confirmed_team(self._db), held, folder_id) else dek_id
+        except OtherReaders:
+            return held
+
+    def waits_for_a_move(self, object_id: str) -> bool:
+        """Whether a change of this folder or item waits for the user's move
+        (_key_in_place): the message about a push names the way out."""
+        row = self._db.fetchone(
+            "SELECT encrypted_meta, parent_id AS folder FROM nodes WHERE id = ? AND is_deleted = 0 UNION ALL "
+            "SELECT encrypted_meta, node_id FROM entries WHERE id = ? AND is_deleted = 0", (object_id, object_id))
+        return row is not None and self._sealed_elsewhere(header_key(row["encrypted_meta"]), row["folder"])
+
     def _node_meta_dek(self, row) -> tuple[str, bytearray]:
         """DEK that encrypts a folder's meta (row: id, parent_id, dek_id, encrypted_meta).
 
@@ -4162,6 +4216,8 @@ class Vault:
             header_dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
             if header_dek_id == own_dek_id:
                 return own_dek_id, self.dek_mgr.unlock_dek(own_dek_id)
+            if self._sealed_elsewhere(header_dek_id, row["parent_id"]):  # another team folder's (misplaced.py)
+                return header_dek_id, self.dek_mgr.unlock_dek(header_dek_id)
         return self.dek_mgr.get_dek_for_node(row["parent_id"] or row["id"])
 
     def _opens_node(self, node_id: Optional[str]) -> bool:

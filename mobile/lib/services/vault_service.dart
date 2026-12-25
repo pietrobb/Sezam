@@ -184,6 +184,24 @@ Map<String, String> folderDekIdsFrom({
   return result;
 }
 
+/// R13 r2-launder: whether sealing what key [dekId] seals with the key of team
+/// folder [target] lets a member read it who may not read it now: a folder an
+/// admin's new device signed where a member's forged move put it still holds
+/// items sealed for their real folder. A key the log does not name is this
+/// account's alone. As the desktop's vault/misplaced.py widens.
+bool keyWidens(TeamState team, String dekId, String target) {
+  final folder = team.dekIndex[dekId]?.first as String?;
+  if (folder == null) return true;
+  if (folder == target) return false;
+  final mayRead = {
+    for (final row in TeamLog.keyRecipients(team, folder)) row.first,
+  };
+  return TeamLog.keyRecipients(
+    team,
+    target,
+  ).any((row) => !mayRead.contains(row.first));
+}
+
 /// DEK for (re-)encrypting an object under [parentRef] (parity with web
 /// resolveWriteDekId). A personal subtree always uses its private DEK, so the
 /// admin's root DEK can never read it. An existing object that stays in its
@@ -231,6 +249,14 @@ String resolveWriteDekId({
   if (teamFolder != null) {
     // TL5 (§4.3.2): in a team folder the key is the log's current generation
     // only, never one the rules below pick.
+    if (existingDekId != null &&
+        existingParentRef == parentRef &&
+        keyWidens(team!, existingDekId, teamFolder)) {
+      throw TeamLogRefused(
+        'it is sealed for another folder than the one it is in; '
+        'move it into a folder first',
+      );
+    }
     final current = TeamLog.currentKey(team!, teamFolder)!;
     if (!heldDekIds.contains(current)) {
       throw TeamLogRefused(

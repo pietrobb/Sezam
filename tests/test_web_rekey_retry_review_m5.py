@@ -54,6 +54,7 @@ const state = {{
 }};
 async function ensureSodium() {{ return {{}}; }}
 function assertSyncUnitFits() {{}}
+async function noteWebStrays() {{}}
 function oversizedQueuedObjects() {{ return []; }}
 function webPushOrder(objects) {{ return objects; }}
 // One request, as postAtomicSyncBatch sends a batch this small.

@@ -3302,7 +3302,7 @@ function webPullGate(checkSeq, checkToken, reply, recheck, gone) {
     }).gate;
 }
 
-async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechecked = false) {
+async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechecked = false, homeLeft = null) {
     const _sodium = await ensureSodium();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (!state.syncCheckpointLoaded || !state.outboxLoaded) await loadWebLocalStateLocked(session, _sodium);
@@ -4255,6 +4255,12 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     await performTOFUChecks();
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
 
+    const left = homeLeft || { home: 100, refused: 10 };
+    if (await bringWebStraysHome(_sodium, left)) {
+        await pullAndBuildTreeLocked(session, false, left);
+        return;
+    }
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (await resealOwnWritesUnderSuccessors()) {
         await pullAndBuildTreeLocked(session);
         return;
@@ -4690,8 +4696,25 @@ async function buildSignedSyncObject(_sodium, fields, payloadBytes) {
     };
 }
 
+/**
+ * R13 r2-launder: false for an item whose name and fields are sealed with two
+ * keys. Every client seals both with one, and the log judges an item by the
+ * key its name is sealed with (core sealing_dek_id). A member who writes in
+ * Ops, with the server, put the sealed fields of an item of a folder they
+ * never were in behind a name sealed with Ops's key; the page opened both and
+ * its next edit or re-key sealed the secret with Ops's key. Its key is none
+ * the log knows, so the page takes no such item (desktop: one_key_payload).
+ */
+function webOneKeyPayload(objectType, payload) {
+    if (objectType !== 'entry' || payload.length < 4) return true;
+    const cut = 4 + new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint32(0, false);
+    if (cut < 33 || payload.length < cut + 29) return true;  // no two sealed parts: nothing opens it
+    return payload.slice(7, 33).every((byte, i) => byte === payload[cut + 3 + i]);
+}
+
 function encryptedPayloadDekId(syncObj) {
     const payload = base64ToBytes(syncObj.payload || '');
+    if (!webOneKeyPayload(syncObj.object_type, payload)) return null;
     // An item: u32be(meta_len) || meta_env || data_env; anything else: one envelope.
     const offset = syncObj.object_type === 'entry' ? 4 : 0;
     if (payload.length < offset + 53 || payload[offset] !== ENVELOPE_ALG) return null;
@@ -5210,6 +5233,7 @@ async function prepareWebRekeyJournal(revokedUserId, _sodium) {
     const checkSeq = state.syncCheckpoint?.last_sync_seq || 0;
     const checkToken = checkSeq > 0 ? state.syncCheckpoint.commit_token || null : null;
     if (checkToken) Object.assign(journal, { check_seq: checkSeq, check_token: checkToken });
+    if (batch.objects.length) await noteWebStrays(_sodium);
     await saveWebRekeyJournal(journal, _sodium);
     return journal;
 }
@@ -6540,8 +6564,8 @@ async function onWebKeypairChanged(message, _sodium) {
     }
 }
 
-function webWriteGrantsAAD() {
-    return new TextEncoder().encode(`sezam-web-write-grants-v1:${state.userId}`);
+function webWriteGrantsAAD(kind = 'write_grants') {
+    return new TextEncoder().encode(`sezam-web-${kind.replace('_', '-')}-v1:${state.userId}`);
 }
 
 /**
@@ -6550,14 +6574,14 @@ function webWriteGrantsAAD() {
  * not signed, so only these may carry 'write' into a new envelope. An empty
  * set when unreadable (sealed under a previous password): read access only.
  */
-async function loadWebWriteGrants(_sodium) {
-    const stored = await idbKeysRequest('readonly', store => store.get(`write_grants:${state.userId}`));
+async function loadWebWriteGrants(_sodium, kind = 'write_grants') {
+    const stored = await idbKeysRequest('readonly', store => store.get(`${kind}:${state.userId}`));
     if (!stored || !stored.encrypted_grants) return new Set();
     try {
         const packed = hexToBytes(stored.encrypted_grants);
         const nonceLen = _sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
         const plaintext = _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-            null, packed.slice(nonceLen), webWriteGrantsAAD(), packed.slice(0, nonceLen), state.kek
+            null, packed.slice(nonceLen), webWriteGrantsAAD(kind), packed.slice(0, nonceLen), state.kek
         );
         const parsed = JSON.parse(new TextDecoder().decode(plaintext));
         return new Set(Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string') : []);
@@ -6566,17 +6590,29 @@ async function loadWebWriteGrants(_sodium) {
     }
 }
 
-async function saveWebWriteGrants(grants, _sodium) {
+async function saveWebWriteGrants(grants, _sodium, kind = 'write_grants') {
     const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
     const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-        new TextEncoder().encode(JSON.stringify([...grants].sort())), webWriteGrantsAAD(), null, nonce, state.kek
+        new TextEncoder().encode(JSON.stringify([...grants].sort())), webWriteGrantsAAD(kind), null, nonce, state.kek
     );
     const packed = new Uint8Array(nonce.length + ciphertext.length);
     packed.set(nonce, 0);
     packed.set(ciphertext, nonce.length);
     await idbKeysRequest('readwrite', store => store.put({
-        id: `write_grants:${state.userId}`, encrypted_grants: bytesToHex(packed),
+        id: `${kind}:${state.userId}`, encrypted_grants: bytesToHex(packed),
     }));
+}
+
+/**
+ * What noteWebStrays keeps: {id: {signature, tries}}, sealed as the write
+ * grants above. Nothing when unreadable: those copies stay where they are.
+ */
+async function loadWebStrays(_sodium) {
+    return JSON.parse([...await loadWebWriteGrants(_sodium, 'strays')][0] || '{}');
+}
+
+async function saveWebStrays(noted, _sodium) {
+    await saveWebWriteGrants([JSON.stringify(noted)], _sodium, 'strays');
 }
 
 async function retryAllWebDirtyObjects() {
@@ -6826,7 +6862,10 @@ function renderWebSyncConflicts() {
         keepMine.type = 'button';
         keepMine.textContent = t('sync.keep_mine');
         keepMine.addEventListener('click', () => {
-            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }))) return;
+            const wider = conflicts.map(conflict => conflict.local_object).filter(webKeepWidens)
+                .map(local => (state.entries?.[local.id] || state.nodes?.[local.id])?.name || local.id);
+            if (!window.confirm(t('sync.keep_mine_confirm', { count: conflicts.length }) +
+                (wider.length ? '\n\n' + t('sync.keep_mine_other_readers', { items: wider.join(', ') }) : ''))) return;
             keepWebConflictedChanges(conflicts.map(conflict => conflict.local_object.id))
                 .catch(err => alert(err.message || err));
         });
@@ -9068,6 +9107,7 @@ async function pushVaultObjectLocked(obj) {
 function payloadDekId(vaultObj) {
     if (!vaultObj.payload || !['node', 'entry'].includes(vaultObj.object_type)) return null;
     let bytes = base64ToBytes(vaultObj.payload);
+    if (!webOneKeyPayload(vaultObj.object_type, bytes)) return null;
     if (vaultObj.object_type === 'entry') bytes = bytes.slice(4);
     if (!isEncryptedEnvelope(bytes)) return null;
     return new TextDecoder().decode(bytes.slice(3, 29)).replace(/\0/g, '');
@@ -9205,6 +9245,152 @@ async function resealOwnWritesUnderSuccessors() {
         }
     }
     return sent;
+}
+
+/**
+ * R13 r2-launder (plan D4 (2), D5): the live copies sealed with a key of a
+ * team folder that sit below another team folder, {id: [copy, ...]}, newest
+ * first. A forged move that an admin's new device signed leaves them there.
+ * Not out of a tree without a team folder (this account's own), not one with
+ * an unsent change here. One this page refused and holds no copy of may be in
+ * its own folder already (it came home) and still needs the key of now. One
+ * held in its own folder counts only while the server has it elsewhere, by an
+ * account that may write it there (`noted`: judged before the re-key): the
+ * re-key leaves it out.
+ */
+function webStrayCopies(team, noted) {
+    const objects = state.syncObjects || {};
+    const refused = state.refusedCopies || {};
+    const teamFolderOf = id => {
+        const seen = new Set();
+        for (let cur = id; cur && !seen.has(cur); cur = (objects[cur] || refused[cur]?.copy)?.parent_ref) {
+            if (Object.hasOwn(team.folders, cur)) return cur;
+            seen.add(cur);
+        }
+        return null;
+    };
+    const folderOf = copy => team.dekIndex[payloadDekId(copy)]?.[0];
+    const live = copy => copy && !copy.is_deleted && ['node', 'entry'].includes(copy.object_type) && folderOf(copy);
+    const out = new Map();
+    for (const id of new Set([...Object.keys(objects), ...Object.keys(refused)])) {
+        if (state.outbox[id] || state.syncConflicts[id]) continue;
+        const held = objects[id];
+        const apart = live(refused[id]?.copy) ? refused[id].copy : null;
+        const above = teamFolderOf((held || apart)?.parent_ref);
+        if (!above || (held && !live(held))) continue;
+        // The newer edit of one held here, under a key of the same folder.
+        const newer = apart && (!held || (folderOf(apart) === folderOf(held) && Number(apart.version) > Number(held.version)));
+        if (held && above === folderOf(held) && !(newer && ![null, above].includes(teamFolderOf(apart.parent_ref)) &&
+                (noted[id] || webMayComeHome(team, apart)))) continue;
+        out.set(id, [...(newer ? [apart] : []), ...(held ? [held] : [])]);
+    }
+    return out;
+}
+
+/** Whether `copy` can be sealed again: both parts open and hold what a client reads. */
+function webOpensWhole(copy, _sodium) {
+    const opened = openWebCopyOrNull(copy, { ...(state.supersededDeks || {}), ...state.deks }, _sodium, true);
+    if (!opened) return false;
+    if (copy.object_type === 'node') return typeof opened.name === 'string';
+    return typeof opened.meta?.name === 'string' && Array.isArray(opened.data?.fields) &&
+        opened.data.fields.every(field => field && typeof field === 'object' && 'key' in field && 'value' in field);
+}
+
+/**
+ * Before a re-key is sent: which copies elsewhere come home after it
+ * (bringWebStraysHome), kept in this browser for a page closed in between.
+ * Judged while the key is still its folder's current one and the member still
+ * in the log: only a copy whose signer may write in that folder. An old copy
+ * the server shows later is never among them.
+ */
+async function noteWebStrays(_sodium) {
+    const team = state.teamLog?.team;
+    if (!team) return;
+    const noted = await loadWebStrays(_sodium);
+    for (const [id, copies] of webStrayCopies(team, noted)) {
+        const copy = copies.find(one => webMayComeHome(team, one) && webOpensWhole(one, _sodium));
+        if (copy) noted[id] = { signature: copy.client_signature, tries: 0 };
+    }
+    await saveWebStrays(noted, _sodium);
+}
+
+function webMayComeHome(team, copy) {
+    const dekId = payloadDekId(copy);
+    return globalThis.SezamTeamLog.itemRefusal(
+        team, copy.signer || copy.owner_id, copy.id, team.dekIndex[dekId][0], dekId, false, false) === null;
+}
+
+/**
+ * After the re-key landed: what noteWebStrays kept goes below the folder of
+ * its key, sealed with that folder's key of now, each folder or item in a
+ * request of its own, a folder before what is in it. The re-key holds only
+ * what is in its folder: one object more that the server refuses would keep
+ * the member in for good. A refusal, or any error with one copy, leaves that
+ * one where it is, with no queued write and no conflict; later pulls try it
+ * again, after the others. `left`: how many this refresh may still
+ * bring home or see refused. Returns how many the server took (the caller
+ * pulls again). As the desktop's vault/bring_home.py.
+ */
+async function bringWebStraysHome(_sodium, left) {
+    const team = state.teamLog?.team;
+    if (!team) return 0;
+    const noted = await loadWebStrays(_sodium);
+    if (!Object.keys(noted).length) return 0;
+    const TL = globalThis.SezamTeamLog;
+    const strays = webStrayCopies(team, noted);
+    const due = new Map();
+    for (const id of Object.keys(noted).sort((a, b) => noted[a].tries - noted[b].tries)) {
+        const [newest, held] = strays.get(id) || [];
+        // Of what is held here, a member's edit that came after it was noted
+        // goes home, never the older copy above it (desktop: take_newer_contents).
+        const edited = held && TL.mayWrite(team, team.dekIndex[payloadDekId(newest)][0], newest.signer || newest.owner_id) &&
+            webOpensWhole(newest, _sodium);
+        const copy = edited ? newest : [newest, held].find(one => one?.client_signature === noted[id].signature);
+        if (!copy) continue;  // another write since
+        if (TL.currentKey(team, team.dekIndex[payloadDekId(copy)][0]) === payloadDekId(copy)) continue;  // not re-keyed (yet)
+        due.set(id, { ...copy, parent_ref: (held || copy).parent_ref });  // it stays where it is held
+    }
+    // What is in a folder refused before goes without it.
+    const waits = id => due.has(due.get(id).parent_ref) && !noted[due.get(id).parent_ref].tries;
+    const waiting = [...due.keys()].filter(waits);
+    const todo = [...due.keys()].filter(id => !waiting.includes(id));
+    const came = new Set();
+    const context = {};
+    for (const id of todo) {
+        if (left.home <= 0 || left.refused <= 0) break;
+        todo.push(...waiting.filter(one => due.get(one).parent_ref === id));
+        const copy = due.get(id);
+        const folder = team.dekIndex[payloadDekId(copy)][0];
+        const at = copy.parent_ref;
+        const refusedCopy = state.refusedCopies?.[id]?.copy;  // the write goes above it
+        const base = refusedCopy && Number(refusedCopy.version) > Number(copy.version) ? refusedCopy : copy;
+        let sealed = null;
+        try {
+            sealed = await resealUnderFolderSuccessor({
+                ...copy, parent_ref: came.has(at) || webTeamFolderAbove(state.syncObjects, team, at) === folder ? at : folder,
+            }, Number(base.version) + 1, context);
+            const resp = await apiFetch('/api/sync', { method: 'POST', body: {
+                objects: [{ ...sealed, base_version: Number(base.version), base_payload_hash: base.payload_hash }],
+                atomic_batch: false, key_epoch: state.keyEpoch,
+            } });
+            if (!resp?.accepted?.some(done => done.id === id)) {
+                throw Object.assign(new Error(JSON.stringify(resp?.conflicts || null)), { status: 409 });
+            }
+            came.add(id);
+            left.home -= 1;
+            delete noted[id];
+            console.warn('Sealed with the key of another folder than the one it was in; back there:', id);
+        } catch (err) {
+            console.warn("Sealed with another folder's replaced key, stays where it is:", id, err.message || err);
+            if (sealed && !err.status) break;  // no answer: nothing about this copy
+            left.refused -= 1;
+            noted[id].tries += 1;
+            // Not about this copy alone, as far as known: the rest waits for the next pull.
+            if (err.status >= 500 || [401, 429].includes(err.status)) break;
+        }
+    }
+    await saveWebStrays(noted, _sodium);
+    return came.size;
 }
 
 /**
@@ -9348,6 +9534,7 @@ function webRebaseWriteKey(local, payloadData, pass) {
             dekId: webSealingKeyNow(from, pass),
             parent_ref: held ? held.parent_ref || null : local.parent_ref || null,
             tier: payloadData?.tier,
+            kept: true,  // the user's Keep, told who will read it (webKeepWidens); on its own only with sameKey
         }) || null;
     } catch (err) {
         if (!webWriteKeyUnknown(err)) throw err;
@@ -9850,7 +10037,8 @@ function syncObjectRecord(obj) {
         payload: obj.payload,
         // Where the server committed it.
         commit_seq: Number.isSafeInteger(Number(obj.commit_seq)) ? Number(obj.commit_seq) : null,
-        write_policy: obj.write_policy || null,
+        // Unsigned: sent back with a new seal, any other value is a 422 for the whole request.
+        write_policy: ['owner_only', 'shared'].includes(obj.write_policy) ? obj.write_policy : null,
         access_level: obj.access_level || null,
         scope: obj.scope || null,  // DEK type label (unsigned, a hint only)
     };
@@ -9860,7 +10048,11 @@ function syncObjectRecord(obj) {
 // core's rule, core/src/authority.rs: 57 bytes of the payload suffice).
 function sealingDekId(record) {
     let head;
-    try { head = base64ToBytes((record.payload || '').slice(0, 76)); } catch { return null; }
+    try {
+        head = base64ToBytes(record.payload || '');
+        if (!webOneKeyPayload(record.object_type, head)) return null;
+        head = head.slice(0, 57);
+    } catch { return null; }
     return globalThis.SezamSyncCore.call('authority_sealing_dek_id', {
         object_type: record.object_type, head: bytesToHex(head),
     });
@@ -12314,7 +12506,14 @@ function resolveWriteDekId(parentRef, existing = null) {
     const personalDekId = resolveInheritedPersonalDekId(parentRef);
     if (personalDekId) return personalDekId;
     const team = state.teamLog?.team || null;
-    if (team && webTeamFolderAbove(state.syncObjects, team, parentRef)) return nearestFolderDekId(parentRef);
+    const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
+    if (teamFolder) {
+        if (existing && !existing.kept && (existing.parent_ref || null) === (parentRef || null) &&
+                webKeyWidens(team, existing.dekId, teamFolder)) {
+            throw teamLogRefusedError('it is sealed for another folder than the one it is in; move it into a folder first');
+        }
+        return nearestFolderDekId(parentRef);
+    }
     // Review a159e97 (web, medium): a server replaying an item's version from
     // before a re-key named the key the re-key retired, and the edit sealed
     // the item under it again - readable by the member the re-key removed.
@@ -12332,6 +12531,33 @@ function resolveWriteDekId(parentRef, existing = null) {
         return dekId;
     }
     return nearestFolderDekId(parentRef) || state.rootDekId;
+}
+
+/**
+ * R13 r2-launder: whether sealing what key `dekId` seals with the key of team
+ * folder `target` lets a member read it who may not read it now. A folder an
+ * admin's new device signed where a member's forged move put it (Fin's Sub in
+ * Ops) still holds items under Fin's key here: the next edit went out under
+ * Ops's key and Ops's readers read it. Only the user moves an item to other
+ * readers, by naming the folder. A key the log does not name is this
+ * account's alone. As the desktop's vault/misplaced.py widens.
+ */
+function webKeyWidens(team, dekId, target) {
+    if (!dekId) return false;
+    const found = Object.hasOwn(team.dekIndex, dekId) ? team.dekIndex[dekId] : null;
+    if (!found) return true;
+    if (found[0] === target) return false;
+    const TL = globalThis.SezamTeamLog;
+    const mayRead = new Set(TL.keyRecipients(team, found[0]).map(([user]) => user));
+    return TL.keyRecipients(team, target).some(([user]) => !mayRead.has(user));
+}
+
+/** Whether Keep my changes of the queued `local` gives it readers its key has not (webKeyWidens): the confirmation says so. */
+function webKeepWidens(local) {
+    const team = state.teamLog?.team || null;
+    const folder = team && ['node', 'entry'].includes(local.object_type) && !local.is_deleted
+        ? webTeamFolderAbove(state.syncObjects, team, local.parent_ref) : null;
+    return folder ? webKeyWidens(team, payloadDekId(local), folder) : false;
 }
 
 // ── Modal save handler ──

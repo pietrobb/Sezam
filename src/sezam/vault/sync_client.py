@@ -137,6 +137,7 @@ class SyncClient(
         self._signs_in_rotated = False
         self._pulled_dek_ids: list[str] = []
         self._pulled_moves: list[str] = []  # folders a pull moved (sync_apply)
+        self._judged_team = None  # the log the pull judged by (sync_writers)
         self._pulled_archive_successors: set[str] = set()
         self._new_unbound_dek_ids: set[str] = set()
 

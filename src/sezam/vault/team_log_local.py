@@ -858,6 +858,9 @@ class TeamLogMixin:
         # admin's it cannot open.
         if self._dek_mgr is None or state is None or not teamlog.is_admin(state, me):
             return
+        # R13 r2-launder: a folder a pull moved here is no such subfolder; what
+        # it held stays with its readers (personal_root.follow_pulled_move).
+        self._follow_pulled_moves()
         projected = projected_team_state(self._db, me)
         missing = {
             folder
@@ -882,7 +885,11 @@ class TeamLogMixin:
                     changes = moved_subtree_keys(
                         self._db, folder, self._dek_mgr.get_dek_for_node(parent)[0], False, projected.dek_index
                     )
-                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes)
+                    # Not the trash the server holds: a new device cannot tell a
+                    # folder of the admin's own that a member's forged move put
+                    # here, and sealed what he had deleted in it for the readers
+                    # of the team folder (r2-launder review 2).
+                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes, trash=False)
             except CryptoError:
                 # #513 (stateful-deep 46519984300): the key is a former
                 # admin's, made before it handed the role over; only its KEK

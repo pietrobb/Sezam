@@ -8,6 +8,8 @@ import hashlib
 import struct
 import time
 
+from nacl.exceptions import CryptoError
+
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import outbox
@@ -44,7 +46,21 @@ class HeldEditsMixin:
                 dek_id, int(time.time() * 1000),
             ),
         )
-        logger.warning("Kept an edit of %s held by a re-key in its history", entry_id)
+        logger.warning("Kept the replaced fields of %s in its history", entry_id)
+
+    def _keep_replaced_fields(self, entry_id: str, row) -> None:
+        """The fields of the held item ``row``, which a pulled copy takes to
+        another folder, stay in its history (vault/misplaced.py): 'sezam
+        history' shows and restores them. A copy that does not open here (a
+        folder this account lost) leaves none."""
+        if self._dek_mgr is None:
+            return
+        try:
+            self._archive_held_edit(entry_id, {
+                "kind": "entry", "data": bytes(row["encrypted_data"]).hex(), "version": row["version"],
+            })
+        except (CryptoError, KeyError, ValueError):
+            logger.info("The copy of %s replaced here does not open; nothing goes into its history", entry_id)
 
     def _restore_held_edits(self, held: dict, resp: dict) -> None:
         """Bring back the local edits a rebased re-key held, as conflicts (M1).

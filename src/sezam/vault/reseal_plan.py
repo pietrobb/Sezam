@@ -138,6 +138,23 @@ def retired_pair(db, team, batch_old: set[str], dek_id: str) -> bool:
     return row is not None and row["scope"] == "folder" and not row["node_id"]
 
 
+def narrows_to(db, team, batch_old: set[str], dek_id: str, folder_id: str, current_id: Optional[str]) -> bool:
+    """For sync_rekey._successor_targets: whether an item on ``dek_id``, a
+    replaced key of a team folder it is not in, goes under ``current_id``, the
+    key of the folder it is in: only if nobody reads it there who may not read
+    it now (OtherReaders otherwise: it waits for the user's move). Carol
+    removed from both folders, the own batch's key of the one it sits in took
+    what the other one's readers alone may read (r2-launder review 1).
+    Not directly in the root: a pull hangs there what it holds no folder of
+    (the log is withheld), nobody moved it; the core is asked, as before."""
+    from .misplaced import sealed_for_readers_here
+
+    if folder_id == db.get_meta("root_node_id") or team is None or dek_id not in team.dek_index:
+        return False
+    return sealed_for_readers_here(db, team, dek_id, folder_id) and current_id is not None and not retired_pair(
+        db, team, batch_old, current_id)
+
+
 def may_reseal(*, mine: bool, owner: bool, folder_deleted: bool, trashed: bool,
                tombstone: bool, unsent: bool, current_held: bool) -> bool:
     """Review C13: who seals an item on a replaced key again, today's rules.
@@ -183,6 +200,20 @@ def tombstone_opens(dek_mgr, row, old_id: str) -> bool:
     except (CryptoError, KeyError, ValueError, TypeError):
         return False
     return True
+
+
+def opens_here(dek_mgr, row, old_id: str, tomb: bool) -> bool:
+    """Whether ``row`` can be sealed again: a tombstone by tombstone_opens, a
+    live one if it opens whole. A damaged live item (a writer with the server
+    makes one) failed every push and pull once its key was replaced."""
+    if tomb:
+        return tombstone_opens(dek_mgr, row, old_id)
+    from .misplaced import opens_whole
+
+    if opens_whole(dek_mgr, row, old_id):
+        return True
+    logger.warning("%s does not open or has no version left; it stays on its replaced key", row["id"])
+    return False
 
 
 def held_now(dek_mgr, ids: Iterable[str]) -> set[str]:

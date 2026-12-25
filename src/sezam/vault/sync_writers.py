@@ -24,6 +24,7 @@ from typing import Optional
 
 from .. import teamlog
 from . import outbox, sync_core, unnamed_removal
+from .misplaced import OTHER_FOLDERS_KEY, OTHER_KEY_WRITES_META, belongs_to_its_key, edits_what_is_held, one_key_payload
 from .schema import row_payload_hash
 from .sync_common import (
     CONFIRMED_MEMBER_KEYS_META,
@@ -82,11 +83,13 @@ TOO_DEEP = "more than 64 folders above it, or a cycle"
 REFUSED_COPIES_META = "refused_server_copies"
 
 def _head(obj: dict) -> str:
-    """The start of a pulled object's payload (hex): enough for its header."""
+    """The start of a pulled object's payload (hex): enough for its header.
+    Empty (no key named) for an item sealed with two keys (one_key_payload)."""
     try:
-        return base64.b64decode(obj.get("payload") or "")[:57].hex()
+        payload = base64.b64decode(obj.get("payload") or "")
     except ValueError:
         return ""
+    return payload[:57].hex() if one_key_payload(obj.get("object_type") or "", payload) else ""
 
 
 def _sealing_dek_id(obj: dict) -> Optional[str]:
@@ -132,10 +135,10 @@ class WritersMixin:
         ones refused for a key the log now names, and what was below them."""
         self._revived_write_ids: set[str] = set()
         in_batch = {obj.get("id") for obj in objects}
-        cycled = [
-            obj for obj_id, obj in (self._db.get_meta_json(CYCLE_REFUSED_WRITES_META) or {}).items()
-            if obj_id not in in_batch
-        ]
+        # One under another folder's key too: the folder above it may have gone back.
+        again = {**(self._db.get_meta_json(CYCLE_REFUSED_WRITES_META) or {}),
+                 **(self._db.get_meta_json(OTHER_KEY_WRITES_META) or {})}
+        cycled = [obj for obj_id, obj in again.items() if obj_id not in in_batch]
         objects = cycled + objects
         self._revived_write_ids = {obj["id"] for obj in cycled}
         refused = self._db.get_meta_json(LOG_REFUSED_WRITES_META) or {}
@@ -235,6 +238,8 @@ class WritersMixin:
         unknown_key = stored(UNKNOWN_KEY_WRITES_META)
         below_refused = stored(BELOW_REFUSED_WRITES_META)
         cycled = stored(CYCLE_REFUSED_WRITES_META)
+        other_key = stored(OTHER_KEY_WRITES_META)
+        kept = self._db.get_meta_json(OTHER_KEY_WRITES_META) or {}
         refused_copies = stored(REFUSED_COPIES_META)
         judged = self._order_pulled_objects(objects)
         was_held = set(deferred)
@@ -245,8 +250,9 @@ class WritersMixin:
                 unknown_key.pop(obj["id"], None)
                 below_refused.pop(obj["id"], None)
                 cycled.pop(obj["id"], None)
+                other_key.pop(obj["id"], None)
 
-        team = self.team_state()
+        team = self._judged_team = self.team_state()
         previous = self._authority_previous(judged)
         # Review 1141a20 H6: with a team log only the accounts it made admin
         # are admins, and no unsigned access_level grants write.
@@ -315,6 +321,16 @@ class WritersMixin:
                     "or not under that key; not applied", obj["object_type"], obj_id, parent,
                     self._signer_id(obj),
                 )
+            # Judged while the key was its folder's current one, kept as judged:
+            # after the re-key the same copy still comes home (bring_home.py),
+            # its writer removed or not; one never judged so only lends its
+            # contents to what is held here.
+            if not obj.get("is_deleted") and (
+                    obj_id in kept and kept[obj_id].get("client_signature") == obj.get("client_signature")
+                    or (obj_id in below or refusals.get(obj_id) == OTHER_FOLDERS_KEY)
+                    and belongs_to_its_key(team, obj, self._signer_id(obj))
+                    or edits_what_is_held(self._db, team, obj, self._signer_id(obj))):
+                other_key[obj_id] = obj
             ignored[obj_id] = parent
             refused_copies[obj_id] = [obj.get("version"), obj.get("payload_hash")]
 
@@ -327,6 +343,7 @@ class WritersMixin:
         self._db.set_meta_json(UNKNOWN_KEY_WRITES_META, unknown_key)
         self._db.set_meta_json(BELOW_REFUSED_WRITES_META, below_refused)
         self._db.set_meta_json(CYCLE_REFUSED_WRITES_META, cycled)
+        self._db.set_meta_json(OTHER_KEY_WRITES_META, other_key)
         if full:
             self._db.set_meta(WRITES_AUDITED_META, "1")
         return (blocked & {obj["id"] for obj in judged}) | held
