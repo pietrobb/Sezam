@@ -113,6 +113,21 @@ void main() {
         [...prefix, ...recordsOf(cases['member_after_the_admin_made_it_again']!['theirs'])]);
   });
 
+  // R13 restore-fix: the lost records nobody makes again, as the phone names
+  // them to the core ("settled" in tests/team_log_fork_vectors.py).
+  test("a member's phone goes on without what is settled on the server's side", () async {
+    final got = <String, bool>{};
+    final want = <String, bool>{};
+    for (final c in cases.values.where((c) => c.containsKey('settled'))) {
+      final name = c['name'] as String;
+      want[name] = c['settled'] as bool;
+      final answer = await follow(name);
+      if (answer is String) expect(answer, contains((c['expect'] as Map)['refusal']));
+      got[name] = answer is LocalTeamLog;
+    }
+    expect(got, want);
+  });
+
   // Review 18c300f R16-M5: on 18c300f a phone waited for its own lost changes
   // for good ('differs' at every pull, the team part refused).
   test('the phone core makes every lost change again', () {
@@ -165,6 +180,7 @@ void main() {
         ownKeys: (c['held_keys'] as List?)?.cast<String>(),
         fetchPage: (since) async => served.skip(since + 1).take(2).toList(),
         remake: TeamLogRemake(
+          lostKeys: (_) async => {},
           sign: (body) => TeamLog.signRecord(
               body, (m) => sodium.crypto.sign.detached(message: m, secretKey: alice.secretKey)),
           append: (records) async {
@@ -270,6 +286,7 @@ void main() {
         withdraw: (hashes) async {},
         // On 787d083 the phone made its record 3 again on the originals.
         remake: TeamLogRemake(
+          lostKeys: (_) async => {},
           sign: (body) => TeamLog.signRecord(body, (m) => fail('signed $body')),
           append: (records) async => RemakeOutcome.taken,
           setAside: (changes, reason) async {},

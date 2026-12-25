@@ -131,10 +131,12 @@ Pravidlo teraz (`src/sezam/vault/unnamed_removal.py`, stránka
   členovi niečo dávali (aj obe polovice odovzdania role). Ostatné urobí.
 - Zariadenie iného člena na ne nečaká. Ani na druhú polovicu odovzdania role
   odobratému, teda na to, že sa admin sám vzdal role, ak tesne nasleduje. Na
-  všetko ostatné, čo sa stratilo, čaká ako predtým, teda aj na každý záznam,
-  ktorý už podpísal nový admin. Bývalý admin preto môže s pomocou servera vziať
-  odovzdanie späť len dovtedy, kým nový admin nič nepodpísal, teda kým sám drží
-  všetky súčasné kľúče.
+  všetko ostatné, čo sa stratilo, čaká ako predtým. Zo záznamov, ktoré už
+  podpísal nový admin, sa nečaká len na tie, čo dávali niečo členovi, ktorého
+  bývalý admin odobral tiež (review 3, N2); na ostatné áno, teda aj na re-key,
+  ktorý nový admin urobí pre každý tímový priečinok pri prvej synchronizácii.
+  Bývalý admin preto môže s pomocou servera vziať odovzdanie späť len dovtedy,
+  kým nový admin kľúče nevymenil, teda kým sám drží všetky súčasné kľúče.
 - Priečinok, ktorý sa stratil z denníka spolu s členom, sa vráti s oboma kľúčmi.
 
 Cesta späť, keď bol odobratý omylom, je rovnaká ako pri každom odobratom: účet
@@ -2958,6 +2960,108 @@ prístup k Fin, otvoril na novom zariadení či stránke kľúč Fin obálkou na
 podpisovateľa sa berie len z vlastného kľúča účtu (bez rodiča): prípad v
 `core/tests/authority_write.rs` a `tests/test_r13_demoted_writer_held_signer.py`,
 mutant PD30. Kód sa nemení.
+
+## Opravené: obnova celého servera a odobratie, ktoré stratila (R13 restore-fix; D4 (1), H1 a H3)
+
+Poctivý server, bežná porucha. Našla ich skúška na skutočnej MariaDB.
+
+**H1, priečinok čitateľný na jednom zariadení.** Notebook odoberie Carol
+(priečinok F dostane kľúč K2), databáza sa obnoví zo zálohy spred toho, druhý
+desktop spraví plný resync a zmení tím, potom plný resync notebooku. Ten
+zaradil svoje stratené záznamy znova, aj `folder.key` s K2, ktorý server
+nemá: F mal podľa denníka kľúč, ktorý nemal nikto iný, a nikto doň nezapísal.
+Ak druhý desktop F medzitým prekľúčoval, denník `folder.key` odmietol a s ním
+sa odložilo aj odobratie Carol. Teraz sa stratený re-key znova nemenuje:
+odobratie (alebo zníženie práva) ide samo, F po ňom čaká na re-key a najbližší
+push ho urobí z K1 (keď F na re-key nečaká, pozri „Kto dostal starý kľúč“). Platí pre desktop (`_drop_rekeys_the_server_lost`), web
+(`webRekeysTheServerLost`) aj telefón (`TeamLogRemake.lostKeys`); web a telefón
+sa servera pýtajú cez `/api/objects/held`. Prvý kľúč nového priečinka a kľúč,
+ktorý server má (stratil sa len denník), sa menujú ako doteraz.
+Po webe a telefóne urobí re-key push niektorého desktopu admina.
+Menuje sa aj vtedy, keď desktop na stratenom kľúči drží samotný priečinok F
+(ide na server aj s kľúčom), a s ním re-key pred ním. Položka, ktorú resync
+len podržal pod strateným kľúčom, na to nestačí (review 1 B2: denník menoval
+kľúč, ktorý na server nikdy neprišiel, alebo odložil obe odobratia): re-key,
+ktorý príde, ju zapečatí znova.
+
+**Člen, ktorý stratené re-key videl** (review 1 B1). Jeho zariadenie čaká, kým
+autor stratenú zmenu urobí znova. Re-key, ktorý už nikto neurobí, by čakalo
+navždy: jadro odpustí len ten, ktorý F posunul z toho istého kľúča, druhý
+v poradí nie. Klient preto jadru menuje (`given_up`) stratený `folder.key`
+priečinka, ktorý na strane servera po rozvetvení dostal kľúč, ak to urobil admin
+podľa vlastnej kópie zariadenia (`team_log_fork._settled_there`, web
+`webSettledThere`, telefón `_settledThere`). Čo stratený denník dával členovi,
+ktorého tam odobrali, odpúšťa pravidlo o odobratom členovi vyššie
+(`unnamed_removal.moot`). Na stratené odobratie sa čaká ďalej a admin, ktorého
+menuje len strana servera, nevyrieši žiadny kľúč (R16-H1).
+
+Dôvod re-key mohol na strane servera aj zaniknúť (review 2 B1): po zálohe
+dostala Eve zápis a potom len čítanie, po obnove jej druhý desktop dal rovno
+čítanie alebo ju odobral. F tam na nový kľúč nečaká, nikto ho neurobí a Davovo
+zariadenie čakalo navždy, aj so súkromnými položkami. Stratený `folder.key` sa
+preto odpustí aj vtedy, keď priečinok podľa denníka servera na re-key nečaká
+(`may_seal` a žiadny bývalý admin s jeho kľúčom) a každý admin na hlave
+servera je adminom aj v kópii zariadenia. Kým tam dôvod je a chýba len re-key,
+zariadenie čaká: inak by sa vrátilo na kľúč, ktorý pozná odobratý člen alebo
+bývalý admin.
+
+**Kto dostal starý kľúč po zálohe** (review 3 B1). Eve dostala po zálohe zápis
+do F, jej zariadenie si vzalo K1 a potom jej admin právo znížil alebo ju
+odobral (re-key na K2). Po obnove ju odobral druhý desktop. Obnovený denník jej
+právo na F nikdy nemenoval, F teda na nový kľúč nečakal a nové položky sa
+pečatili kľúčom K1, ktorý Eve má. Desktop admina si preto pri nasledovaní
+denníka zapíše, komu jeho stratené záznamy dali (alebo zmenili) prístup do
+priečinka, ktorého re-key sa stratil
+(`team_log_fork._note_who_held_the_replaced_keys`). Najbližší push priečinok
+prekľúčuje, ak im ho denník už nedáva; platí to aj pre člena odobratého a znova
+pridaného bez F. Kým sa tento desktop neozve, F ostáva na K1.
+
+**H3, re-key čakal na návrat každého člena.** Po strate databázy server
+nepozná člena, ktorý ešte nespravil `sezam server rejoin`; jeho obálku nového
+kľúča odmietol („unknown target user“) a s ňou celú dávku. Reseed s
+čakajúcim odobratím, aj každý ďalší push, končil „Atomic re-key batch
+conflict“, a keď sa člen nevrátil, natrvalo. Teraz ide dávka bez obálok účtu,
+ktorý server nepozná (`rekey_absent_accounts.py`); obálka ostane vo fronte a
+odíde po jeho rejoine. Predtým to vedel len re-key odovzdania v reseede.
+
+Testy `tests/test_r13_restore_requeued_rekey.py`,
+`tests/test_r13_rekey_without_absent_members.py`, `tests/test_r16_fork_following.py`, mutanty RS1 až RS51 (bez RS25, RS30 a RS35).
+
+Ostáva:
+- Po obnove nikto nezmenil tím a prvý sa ozve web alebo telefón: vráti celý
+  koniec denníka aj s K2 (z podpísanej reťaze sa jeden záznam vyňať nedá).
+  Do F sa dovtedy nedá zapísať; čítať sa dá. Uvoľní ho prvý sync desktopu,
+  ktorý K2 drží. Ak ho nedrží žiadny (odobratie spravil web a desktop po ňom
+  nesynchronizoval), F čaká natrvalo. Návrh: web a telefón v tom prípade
+  koniec denníka nevrátia, ale urobia svoje záznamy znova, ako po rozvetvení.
+- Tím, ktorý stratený kľúč do denníka zapísal pred opravou, sa ňou neuvoľní.
+- Člen, ktorý dostal prístup po zálohe a prišiel oň, má starý kľúč aj vtedy,
+  keď obe zmeny spravil web alebo telefón a žiadny desktop admina ich pred
+  obnovou nevidel. Nikto to potom nevie a F ostane na K1. Pomôže odobrať z F
+  niektorého člena alebo mu znížiť právo: priečinok dostane nový kľúč.
+- Admin po obnove odovzdal rolu skôr, než člen synchronizoval: zariadenie
+  člena, ktoré videlo stratený re-key bez dôvodu na strane servera, čaká, kým
+  nespustí `sezam team-log follow-server ODTLAČOK`.
+- Odobratie člena **na webe**, kým sa iný člen po reseede nevrátil, server
+  odmietne celé („Atomic batch conflict“); nič sa nezmení a desktop ho urobí.
+- Prehliadač, v ktorom člen potvrdil obnovený server, kým sa na stratenú zmenu
+  denníka ešte čakalo, si nechá stratené kópie položiek. Keď server neskôr dá
+  inú kópiu tej istej verzie, ohlási „EQUIVOCATION“ a ukazuje starú (alebo
+  nečitateľnú) aj po novom prihlásení a obnovení stránky; iný prehliadač,
+  desktop a telefón sú v poriadku. Je to staršie než táto oprava (rovnako na
+  298a1b4) a patrí k prevzatiu stavu servera na webe.
+- Po obnove odovzdal druhý desktop rolu admina inému členovi: stratené
+  odobratie sa na notebooku odloží (vidno ho v `sezam team-log queue`) a po
+  vrátení roly sa už znova zaradiť nedá, lebo je v dávke so stratenou
+  `folder.key`. Člena treba odobrať znova.
+- Člen pridaný po zálohe: server jeho stratené pridanie odmietne (účet nemá) a
+  odobratie z tej istej dávky sa odloží s ním. Vidno to a odobrať sa dá znova.
+  Zariadenie iného člena, ktorý to pridanie videl, naň čaká natrvalo, lebo ho
+  už nikto neurobí; cesta von je `sezam team-log follow-server ODTLAČOK` (web
+  a telefón: „Nasledovať denník servera“) po overení odtlačku s adminom.
+- Právo, ktoré druhý desktop dal po obnove nižšie, než bolo stratené: notebook
+  zopakuje aj stratené vyššie právo a člen skončí s ním (v príklade vyššie má
+  Eve zápis). Po obnove treba práva členov skontrolovať.
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 

@@ -16,10 +16,10 @@ from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F4
 
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
-    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "sealingDekId",
+    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "teamLogPin", "webTeamFolderAbove", "unauthorizedWrites", "sealingDekId",
     "isEncryptedEnvelope", "teamLogRefusedError", "assertTeamLogAllowsWrite", "webWriteState", "payloadDekId",
     "nearestFolderDekId", "webKeyAuthors", "webFolderTree", "provenDekSuccessors", "webTeamLogTrusted", "webFounderLineage",
-    "webLogAdmins", "restoreWebTeamLog", "remakeWebLostTeamChanges", "webTeamLogRefusedAnswer", "replyTeamLogHead",
+    "webLogAdmins", "restoreWebTeamLog", "remakeWebLostTeamChanges", "webRekeysTheServerLost", "webTeamLogRefusedAnswer", "replyTeamLogHead",
 ]
 ROOT = "01JR0000000000000000000001"
 OTHER = "01JR0000000000000000000002"  # a folder outside every team folder

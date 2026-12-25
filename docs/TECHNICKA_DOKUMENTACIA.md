@@ -2558,7 +2558,20 @@ docker cp sezam-api:/app/data/jwt_key.bin ./jwt_key.bin
 
 Zálohu chráňte ako tajomstvo: `jwt_key.bin` s databázou stačí na podpísanie platných JWT a databáza obsahuje zabalené keypairy (offline hádanie hesiel, `9.4`). Obnovu raz za čas vyskúšajte na samostatnom stroji.
 
-**Obnova:** zastaviť `sezam-api`, naliať dump do prázdnej databázy (`gunzip -c … | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'`), vrátiť `jwt_key.bin` a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api`. Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má jej schému; databázu, ktorej chýba stĺpec, index alebo má staršiu kolaciu (vytvorila ju staršia verzia), odmietne pri štarte s výpisom toho, čo chýba, a nič v nej nezmení. Vtedy treba spustiť server na novej prázdnej databáze a tím vrátiť zo zariadení (`sezam server reseed`). Zariadenia potom:
+**Obnova:** zastaviť `sezam-api`, starú databázu zmazať a vytvoriť prázdnu, naliať do nej dump, vrátiť `jwt_key.bin` (na volume `sezam-api-data`) a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api`:
+
+```bash
+docker stop sezam-api
+docker exec sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" \
+  -e "DROP DATABASE IF EXISTS sezam; CREATE DATABASE sezam"'
+gunzip -c sezam-RRRR-MM-DD.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+# vrátiť jwt_key.bin a SEZAM_HMAC_SECRET, potom:
+docker start sezam-api
+```
+
+Krok `DROP DATABASE` / `CREATE DATABASE` nevynechávajte. Dump nahradí len tabuľky, ktoré sám menuje, a naliaty na starú databázu nič nehlási. Tabuľka, ktorú nemenuje (dump je spred aktualizácie, ktorá ju pridala), v nej ostane s novšími riadkami vedľa starých účtov a starého denníka. Server by potom spájal dva rôzne okamihy, napr. odobratého člena by mohol znova viesť ako aktívneho. Z databázy, ktorú chcete zmazať, si najprv urobte dump: obnova zo starej zálohy sa inak nedá vziať späť. Práva používateľa `sezam` na databázu `DROP DATABASE` nezruší.
+
+Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má jej schému; databázu, ktorej chýba stĺpec, index alebo má staršiu kolaciu (vytvorila ju staršia verzia), odmietne pri štarte s výpisom toho, čo chýba, a nič v nej nezmení. Vtedy treba spustiť server na novej prázdnej databáze a tím vrátiť zo zariadení (`sezam server reseed`). Zariadenia potom:
 
 - uvidia server ako rollback (nižší `commit_seq` ako ich checkpoint) a lokálne dáta si nechajú; po overení, že obnovu urobil prevádzkovateľ, `sezam pull --full-resync` (`16.6`; vyhrá stav servera, neodoslané sa uložia do súboru);
 - vrátia na server koniec tímového denníka, ktorý záloha nemá (`DESIGN_TEAM_LOG.md`, „Obnova servera“);

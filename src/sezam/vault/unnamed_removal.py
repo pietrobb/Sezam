@@ -151,9 +151,9 @@ def moot(copy: list[dict], served: list[dict]) -> set[str]:
     first of all, is still waited for (review 18c300f R16-H1).
 
     With a hand-over to that member goes its other half, the author's own step
-    down: their devices leave out both (_drop_access_removed_since). Only while
-    the member signed nothing as the admin: such a record is one of theirs and
-    is waited for. So a former admin who undoes a hand-over this way, with the
+    down: their devices leave out both (_drop_access_removed_since). What the
+    member signed as the admin is waited for, but for what it gave somebody
+    removed there too. So a former admin who undoes a hand-over this way, with the
     server's help, does it before the new admin's first re-key, on keys they
     hold anyway."""
     lost, theirs = _past_the_fork(copy, served)

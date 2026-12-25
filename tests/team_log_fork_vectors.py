@@ -75,7 +75,7 @@ def build_cases() -> list[dict]:
     cases = []
 
     def case(name, lost, theirs, *, user=A, held=A, withdrawn=(), refusal=None, missing=(), remade=(),
-             abandoned=(), given_up=()):
+             abandoned=(), given_up=(), settled=None):
         expect = {"refusal": refusal, "missing": list(missing)}
         if refusal is None:
             # R16-M5: each missing change as the device makes it again on the
@@ -90,6 +90,7 @@ def build_cases() -> list[dict]:
             "held_keys": None if held is None else [held.spk, held.epk],
             "withdrawn": list(withdrawn),
             **({"given_up": list(given_up)} if given_up else {}),
+            **({"settled": settled} if settled is not None else {}),
             "lost": lost,
             "theirs": theirs,
             "expect": expect,
@@ -202,11 +203,44 @@ def build_cases() -> list[dict]:
     case("member_folder_moved_off_the_same_key_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
          _from(copy.deepcopy(rekeyed).key(F1, 1, K[3], K[1])), user=B, held=B)
     case("member_folder_moved_off_another_key_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
-         _from(_base().key(F1, 0, K[3], None).key(F1, 1, K[4], K[3])), user=B, held=B,
+         _from(_base().key(F1, 0, K[3], None).key(F1, 1, K[4], K[3])), user=B, held=B, settled=True,
          refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
     case("member_other_folder_moved_there", _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
-         _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B,
+         _from(copy.deepcopy(rekeyed).key(F2, 0, K[3], None)), user=B, held=B, settled=True,
          refusal="record 4 this device saw is not on the server's side (it follows once its author makes that change again)")
+    # R13 restore-fix ("settled": what a client answers, which names the core
+    # the lost records nobody makes again; the core alone refuses them). The
+    # admin of the device's own copy keyed the folder, or removed the member,
+    # there, or the folder waits for no re-key there (above: another folder
+    # moved, and F1's re-key has no reason in the log). Not settled: a removal,
+    # an admin only that side names, another member, a re-key whose reason (a
+    # removal, a hand-over) is there without it.
+    waits = "record {} this device saw is not on the server's side (it follows once its author makes that change again)"
+    granted = copy.deepcopy(rekeyed).access(F1, C, "write")
+    case("member_two_rekeys_lost_one_made_there",
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1]).key(F1, 2, K[3], K[2])),
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[4], K[1])), user=B, held=B, settled=True, refusal=waits.format(5))
+    case("member_removal_lost_with_its_rekey_a_rekey_made_there",
+         _from(copy.deepcopy(granted).remove(C).key(F1, 1, K[2], K[1])),
+         _from(copy.deepcopy(granted).key(F1, 1, K[4], K[1])), user=B, held=B, settled=False, refusal=waits.format(5))
+    case("member_folder_keyed_there_by_an_admin_only_that_side_names",
+         _from(copy.deepcopy(rekeyed).key(F1, 1, K[2], K[1])),
+         _from(_handover(copy.deepcopy(rekeyed), to=B).key(F1, 1, K[4], K[1], by=B)), user=C, held=C, settled=False,
+         refusal=waits.format(4))
+    case("member_rekey_lost_its_removal_there",
+         _from(copy.deepcopy(granted).remove(C).key(F1, 1, K[2], K[1])),
+         _from(copy.deepcopy(granted).remove(C).key(F2, 0, K[3], None)), user=B, held=B, settled=False,
+         refusal=waits.format(6))
+    handed_over = _handover(copy.deepcopy(rekeyed), to=B)
+    case("member_rekey_lost_the_hand_over_it_answers_there",
+         _from(copy.deepcopy(handed_over).key(F1, 1, K[2], K[1], by=B)),
+         _from(copy.deepcopy(handed_over).key(F2, 0, K[3], None, by=B)), user=C, held=C, settled=False,
+         refusal=waits.format(6))
+    case("member_access_lost_of_a_member_removed_there", _from(copy.deepcopy(granted).access(F1, C, "read")),
+         _from(copy.deepcopy(granted).remove(C)), user=B, held=B, settled=True, refusal=waits.format(5))
+    case("member_access_lost_of_another_member_than_removed_there",
+         _from(copy.deepcopy(granted).access(F1, B, "read")),
+         _from(copy.deepcopy(granted).remove(C)), user=B, held=B, settled=False, refusal=waits.format(5))
     # R12 SA2@75: the lost re-key carried the admin's org recovery in its
     # append; that admin's device sends it again (its re-key is made there).
     # A lost recovery with no re-key of its admin there: refused.

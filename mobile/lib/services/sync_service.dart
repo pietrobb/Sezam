@@ -3168,6 +3168,22 @@ class SyncService {
     // signature, under the lock generation the pull started with.
     final generation = _vault.lockGeneration;
     return TeamLogRemake(
+      lostKeys: (keyIds) async {
+        final lost = keyIds.toSet();
+        // 200: the server's MAX_HELD_IDS.
+        for (var i = 0; i < keyIds.length; i += 200) {
+          final response = await _http.post(
+            Uri.parse('$_serverUrl/api/objects/held'),
+            headers: _authHeaders(),
+            body: jsonEncode({'ids': keyIds.skip(i).take(200).toList()}),
+          );
+          _checkResponse(response, 'objects held');
+          for (final obj in jsonDecode(response.body)['objects'] as List) {
+            lost.remove(obj['id']);
+          }
+        }
+        return lost;
+      },
       sign: (body) {
         final secret = _vault.signingSecretKey;
         if (secret == null || _vault.lockGeneration != generation) {

@@ -16,7 +16,7 @@ import logging
 from contextlib import nullcontext
 
 from .. import teamlog
-from . import oplock, sync_core, team_log_withdrawn, unnamed_removal
+from . import oplock, pending_states, sync_core, team_log_withdrawn, unnamed_removal
 from ..models import new_ulid
 from .team_log_state import FETCH_PAGES, _set_queued_changes, queued_changes
 
@@ -81,6 +81,55 @@ def _served(client, server_head: dict) -> list[dict]:
     return records
 
 
+def _settled_there(local: teamlog.TeamState, copy: list[dict], served: list[dict],
+                   there: teamlog.TeamState) -> set[str]:
+    """The lost re-keys nobody makes again, as the admin this device's own
+    copy names settled them on the server's side (``there``: its replay) after
+    the fork: a re-key of a folder keyed there or waiting for none there.
+    (What a member removed there was given: unnamed_removal.moot.)
+
+    D4 (1), H1: a re-key the server lost with its key is not made again, a
+    new one takes its place (SyncClient._drop_rekeys_the_server_lost). The
+    core excuses only a re-key off the very same key:
+    a member who had synced two re-keys of a folder waited for good. What a
+    re-key was for (a removal, a lower level) is a record of its own and
+    still waited for. An admin only the server's side names settles nothing
+    (R16-H1: a hand-over the server kept).
+
+    Review 2 B1: the reason may be gone there (a member lowered after the
+    backup is a reader or removed again), then nobody keys the folder at all.
+    With its reason there (stale, or a former admin who holds the key) the
+    re-key is still to come: waited for."""
+    lost = {teamlog.record_hash(record): teamlog.parse_body(record["body"]) for record in copy}
+    theirs = [body for record in served if teamlog.record_hash(record) not in lost
+              for body in [teamlog.parse_body(record["body"])] if teamlog.is_admin(local, body["author"])]
+    keyed = {body["data"]["folder"] for body in theirs if body["type"] == "folder.key"}
+    if all(teamlog.is_admin(local, uid) for uid in there.members if teamlog.is_admin(there, uid)):
+        keyed |= {f for f in there.folders if teamlog.may_seal(there, f) and not there.former_admins.get(f)}
+    return {hash_ for hash_, body in lost.items()
+            if body["type"] == "folder.key" and body["data"]["folder"] in keyed}
+
+
+def _note_who_held_the_replaced_keys(db, user_id: str, lost: list[dict]) -> None:
+    """Of each folder this account's lost records re-keyed: whoever they gave
+    or took access there may hold the key replaced, and the folder is back on
+    it. The next push re-keys it once more, unless the log gives them the
+    folder by then (crud._handover_rekey_rows).
+
+    Review 3 B1: Eve got write after the backup, took K1 and was lowered (K1
+    to K2); the second desktop removed her after the restore. The log served
+    never named her in the folder, so it waited for no re-key, and the lost
+    one had withdrawn her envelope (nothing for lost_grant_keys to note): new
+    items went under a key she holds. This account's records only: a member's
+    device makes no re-key."""
+    own = [body for record in lost for body in [teamlog.parse_body(record["body"])] if body["author"] == user_id]
+    replaced = [(b["data"]["folder"], b["data"]["prev_dek_id"]) for b in own if b["type"] == "folder.key"]
+    for grant in (b["data"] for b in own if b["type"] == "access.set"):
+        for folder, key in replaced:
+            if key is not None and folder == grant["folder"]:
+                pending_states.note_leaked_grant(db, key, grant["user_id"])
+
+
 def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     """Follow a server log that forks from the local copy, as far as the
     core allows; this account's lost changes that are not on the server's
@@ -103,6 +152,10 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     """
     db = client._db
     records = _served(client, server_head)
+    try:
+        state = teamlog.replay(records)
+    except teamlog.TeamLogError:
+        return None, None
     rows = db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
     copy = [{"body": row["body"], "sig": row["sig"]} for row in rows]
     keypair = getattr(client, "_keypair", None)
@@ -113,7 +166,8 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         return None, None  # a served record that is none: the core stands on it too
     split = sync_core.call(
         "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
-        withdrawn=sorted(team_log_withdrawn.withdrawn(db)), given_up=sorted(given_up(db) | moot),
+        withdrawn=sorted(team_log_withdrawn.withdrawn(db)),
+        given_up=sorted(given_up(db) | moot | _settled_there(local, copy, records, state)),
     )
     if "refusal" in split:
         refusal = split["refusal"]
@@ -126,10 +180,6 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     if "stand" in split:
         return None, None
     fork = split["fork"]
-    try:
-        state = teamlog.replay(records)
-    except teamlog.TeamLogError:
-        return None, None
     old = client._pending_old_keypair() if keypair is not None and split["relink"] else None
     try:
         old_pk = None if old is None else old.signing_pk.hex()
@@ -158,6 +208,7 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         client._store_team_log(records[fork:], state)
         if requeued:
             _set_queued_changes(db, requeued + queued_changes(db))
+        _note_who_held_the_replaced_keys(db, client._user_id, copy[fork:])
         # R17-N8, capability finding 691: a removal on the server's side
         # takes what waits here for the member (the lost changes made again
         # too), as on a plain pull; one this device lost it knew of already.

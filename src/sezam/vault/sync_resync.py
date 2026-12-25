@@ -15,6 +15,7 @@ from . import (
 from .sync_pull import cursor_after
 from .personal_root import drop_unsent_root, is_personal_root, served_root_to_adopt
 from .schema import row_payload_hash
+from .team_log_state import _set_queued_changes, queued_changes
 
 from .sync_common import (
     logger,
@@ -322,6 +323,43 @@ class ResyncMixin:
         ]
         logger.warning("Full resync: the server lost %d folder key(s) the team log names; kept", len(named))
         return named, envelopes
+
+    def _drop_rekeys_the_server_lost(self, served_dek_ids: list[str]) -> None:
+        """Take a re-key made again after a fork (follow_fork) out of the
+        queued team changes when no server ever gets its new key.
+
+        D4 (1), H1 (tests/test_r13_restore_requeued_rekey.py): the server was
+        restored from before a removal and its re-key, another device changed
+        the team, and this device queued both again. The resync takes the
+        folder as served, on the key before; sent, the folder.key named a key
+        nobody else could get: nobody could write in the folder, and only
+        this device read it. The change behind the re-key (a removal, a
+        lowered access) stays queued, or is in the log followed: it leaves
+        the folder waiting for a re-key, which the next push makes from the
+        served key and seals all this device kept with it. If the log
+        followed asks for none (it never named the member there), follow_fork
+        has noted who may hold that key, and the push makes one if they are
+        not to read the folder (review 3 B1).
+
+        The record stays when the server holds the key, or when the folder's
+        own row was kept here on it (it goes out, with its key), and with it
+        those of the folder before it: each names the key it replaces. An
+        item only kept under a lost key does not keep it (review 1 B2). A
+        folder's first key stays: it replaces none, and a grant queued with it
+        needs it."""
+        queue = queued_changes(self._db)
+        kept, named = [], set()
+        for kind, data in reversed(queue):
+            if kind == "folder.key" and data["prev_dek_id"] is not None:
+                if data["folder"] not in named and data["dek_id"] not in served_dek_ids and not self._db.fetchone(
+                    "SELECT 1 FROM nodes WHERE id = ? AND dek_id = ?", (data["folder"], data["dek_id"])
+                ):
+                    continue
+                named.add(data["folder"])
+            kept.insert(0, [kind, data])
+        if len(kept) != len(queue):
+            logger.warning("Full resync: %d re-key(s) the server lost are made afresh", len(queue) - len(kept))
+            _set_queued_changes(self._db, kept)
 
     def _own_unsent_envelopes_the_log_gives(self, kept_dek_ids: set[str], served_envelope_ids: list[str]) -> list[str]:
         """This account's envelopes not sent yet of a folder's current key
@@ -872,6 +910,7 @@ class ResyncMixin:
                     pushed.pop(dek_id, None)
                 self._db.set_meta_json("pushed_dek_versions", pushed)
             prune("deks", kept_dek_ids + held_ids)
+            self._drop_rekeys_the_server_lost(ids_by_type["dek"])
             self._rebind_nodes_of_pruned_deks()
             # Review d615826: history is local only; only what lost its entry
             # or its key goes. R1: a key kept in key_store is not lost.

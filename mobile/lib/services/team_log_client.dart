@@ -80,6 +80,45 @@ TeamLogFollowServer teamLogFollowServerPlan(
   return TeamLogFollowServer(admins, giveUp);
 }
 
+/// The hashes of the lost re-keys nobody makes again (desktop: team_log_fork.
+/// _settled_there, which says why): the admin this phone's own copy names
+/// keyed the folder on the server's side after the fork, or the folder waits
+/// for no re-key there ([team]: that side's replay).
+Set<String> _settledThere(
+  LocalTeamLog local,
+  List<Map<String, dynamic>> served,
+  TeamState team,
+) {
+  final lost = {
+    for (final (i, r) in local.records.indexed)
+      TeamLog.recordHash(r): TeamLog.parseBody(r['body'], i),
+  };
+  final keyed = <Object?>{};
+  for (final (i, r) in served.indexed) {
+    if (lost.containsKey(TeamLog.recordHash(r))) continue;
+    final body = TeamLog.parseBody(r['body'], i);
+    if (!TeamLog.isAdmin(local.team, body['author'] as String)) continue;
+    if (body['type'] == 'folder.key') {
+      keyed.add((body['data'] as Map)['folder']);
+    }
+  }
+  if (team.members.keys.every(
+    (id) => !TeamLog.isAdmin(team, id) || TeamLog.isAdmin(local.team, id),
+  )) {
+    keyed.addAll(
+      team.folders.keys.where(
+        (f) => TeamLog.maySeal(team, f) && team.formerAdmins[f] == null,
+      ),
+    );
+  }
+  return {
+    for (final MapEntry(key: hash, value: body) in lost.entries)
+      if (body['type'] == 'folder.key' &&
+          keyed.contains((body['data'] as Map)['folder']))
+        hash,
+  };
+}
+
 const teamLogPages = 1000;
 const forgetPinMinChars = 16;
 
@@ -849,6 +888,12 @@ Future<LocalTeamLog?> _followFork(
     if (got.isEmpty) break;
     served.addAll(got);
   }
+  final TeamState team;
+  try {
+    team = log.replay(served);
+  } catch (_) {
+    return null;
+  }
   // U7d: where it forks, whether it is followed and what is made again are
   // the core's (core/src/teamlog/fork_follow.rs). [withdrawn]: what this
   // phone sent and the server refused, and this account's records a fork
@@ -873,7 +918,11 @@ Future<LocalTeamLog?> _followFork(
     ownUserId,
     ownKeys,
     withdrawn,
-    givenUp: {...givenUp, ...removals.moot},
+    givenUp: {
+      ...givenUp,
+      ...removals.moot,
+      ..._settledThere(local, served, team),
+    },
   );
   final refusal = split['refusal'] as String?;
   if (refusal != null && refusal.contains(forkAuthorRemakes)) {
@@ -896,12 +945,6 @@ Future<LocalTeamLog?> _followFork(
   if (refusal != null) throw _ForkRefused(refusal);
   if (split['stand'] == true) return null;
   final fork = split['fork'] as int;
-  final TeamState team;
-  try {
-    team = log.replay(served);
-  } catch (_) {
-    return null;
-  }
   // This phone keeps no unpushed identity rotation: a lost one is not
   // linked again.
   final take = TeamLog.forkTake(
@@ -939,11 +982,22 @@ Future<LocalTeamLog?> _followFork(
   // Review 18c300f R16-M5 (desktop: _follow_fork queues them again): this
   // account's lost changes go out again on the server's head; the phone made
   // them, or nobody else holds them, and on 18c300f it waited for good.
+  // H1 (desktop: _drop_rekeys_the_server_lost): a re-key whose new key a
+  // restored server holds no copy of is not named again: no device could
+  // write in the folder. The removal made again leaves it waiting for a
+  // re-key, which a desktop's next push makes.
+  final lostKeys = await remake.lostKeys([
+    for (final body in bodies)
+      if (body['type'] == 'folder.key' &&
+          (body['data'] as Map)['prev_dek_id'] != null)
+        (body['data'] as Map)['dek_id'] as String,
+  ]);
   var after = team;
   final records = <Map<String, dynamic>>[];
   String? setAside;
   try {
     for (final body in bodies) {
+      if (lostKeys.contains((body['data'] as Map)['dek_id'])) continue;
       final data = TeamLog.resolveChange(
         after,
         body['type'] as String,
@@ -978,15 +1032,18 @@ Future<LocalTeamLog?> _followFork(
 enum RemakeOutcome { taken, moved, refused }
 
 /// How a phone makes this account's lost team changes again (R16-M5):
+/// [lostKeys] names those of the given keys the server holds no copy of,
 /// [sign] signs a body with the account's key, [append] posts the records
 /// onto the server's head, [setAside] reports the changes the log or the
 /// server no longer takes (the desktop's 'sezam team-log queue').
 class TeamLogRemake {
   TeamLogRemake({
+    required this.lostKeys,
     required this.sign,
     required this.append,
     required this.setAside,
   });
+  final Future<Set<String>> Function(List<String> keyIds) lostKeys;
   final Map<String, dynamic> Function(Map<String, Object?> body) sign;
   final Future<RemakeOutcome> Function(List<Map<String, dynamic>> records)
   append;

@@ -10653,13 +10653,19 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
         if (!got.length) break;
         served.push(...got);
     }
+    let team;
+    try {
+        team = TL.replay(served, _sodium);
+    } catch {
+        return null;
+    }
     // U7d: where it forks, whether it is followed and what is made again
     // are the core's (core/src/teamlog/fork_follow.rs).
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const held = webHeldTeamKeys(_sodium);
     const removals = TL.forkRemovals(local.records, served, state.userId || null, _sodium);
     const split = TL.forkSplit(local.records, served, pins, state.userId || null, held, ledger.withdrawn,
-                               new Set([...ledger.givenUp, ...removals.moot]));
+                               new Set([...ledger.givenUp, ...removals.moot, ...webSettledThere(local, served, team, _sodium)]));
     if (split.refusal) {
         // A later pull, or this browser after a reload, follows from its kept
         // copy (webKeptTeamLog) once the author makes the change again, or
@@ -10682,12 +10688,6 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     }
     if (split.stand) return null;
     const lost = local.records.slice(split.fork);
-    let team;
-    try {
-        team = TL.replay(served, _sodium);
-    } catch {
-        return null;
-    }
     // This browser keeps no unpushed identity rotation: a lost one is not linked again.
     const take = TL.forkTake(team, head, lost, split.missing, state.userId || null, held, null);
     if (take.stand) return null;
@@ -10711,6 +10711,26 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
         console.warn(`Followed the server's team log from record ${split.fork}, which forks from this browser's copy`);
     }
     return followed;
+}
+
+/**
+ * The hashes of the lost re-keys nobody makes again (desktop: team_log_fork.
+ * _settled_there, which says why): the admin this browser's own copy names
+ * keyed the folder on the server's side after the fork, or the folder waits
+ * for no re-key there (`team`: that side's replay).
+ */
+function webSettledThere(local, served, team, _sodium) {
+    const TL = globalThis.SezamTeamLog;
+    const lost = new Map(local.records.map(r => [TL.recordHash(r, _sodium), TL.parseBody(r.body, null)]));
+    const theirs = served.filter(r => !lost.has(TL.recordHash(r, _sodium))).map(r => TL.parseBody(r.body, null))
+        .filter(b => TL.isAdmin(local.team, b.author));
+    const keyed = new Set(theirs.filter(b => b.type === 'folder.key').map(b => b.data.folder));
+    if (Object.keys(team.members).every(id => !TL.isAdmin(team, id) || TL.isAdmin(local.team, id))) {
+        for (const folder of Object.keys(team.folders)) {
+            if (TL.maySeal(team, folder) && !team.formerAdmins[folder]) keyed.add(folder);
+        }
+    }
+    return [...lost].filter(([, b]) => b.type === 'folder.key' && keyed.has(b.data.folder)).map(([hash]) => hash);
 }
 
 /**
@@ -10757,11 +10777,13 @@ function webForkFollowServer(local, served, _sodium) {
 async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
     const TL = globalThis.SezamTeamLog;
     if (!state.userId || !state.keypair?.signingSk) return null;
+    const lostKeys = await webRekeysTheServerLost(bodies);
     const records = [];
     let after = team;
     let reason = null;
     try {
         for (const body of bodies) {
+            if (lostKeys.has(body.data.dek_id)) continue;
             const data = TL.resolveChange(after, body.type, body.data);
             if (data === null) continue;
             const record = TL.signRecord(TL.nextBody(after, body.type, state.userId, data), state.keypair.signingSk, _sodium);
@@ -10793,6 +10815,23 @@ async function remakeWebLostTeamChanges(bodies, served, team, _sodium) {
         renderWebTeamChangesSetAside(ledger.setAside);
     }
     return { records: served, team };
+}
+
+/**
+ * H1 (desktop: _drop_rekeys_the_server_lost): the new keys of the re-keys
+ * among `bodies` that the server holds no copy of (restored from before
+ * them). Named again, such a key would be the folder's current one and no
+ * device could write there; the removal made again leaves the folder waiting
+ * for a re-key, which a desktop's next push (or the next removal here) makes.
+ */
+async function webRekeysTheServerLost(bodies) {
+    const ids = bodies.filter(b => b.type === 'folder.key' && b.data.prev_dek_id !== null).map(b => b.data.dek_id);
+    const lost = new Set(ids);
+    for (let i = 0; i < ids.length; i += 200) {  // the server's MAX_HELD_IDS
+        const held = await apiFetch('/api/objects/held', { method: 'POST', body: { ids: ids.slice(i, i + 200) } });
+        for (const obj of held.objects) lost.delete(obj.id);
+    }
+    return lost;
 }
 
 /** R17-N9: a 400 team_log_refused (the desktop's _refusal_from_server). */

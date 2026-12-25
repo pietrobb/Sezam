@@ -448,10 +448,17 @@ def _auth_fields(signin: str, challenge: str, recover: str) -> dict[str, Field]:
     }
 
 
-_HELD_NOT_ASKED = {key: Field(UNREAD, "this client never calls /api/objects/held (only the desktop's re-key "
-                                       "does); the names are its own objects'") for key in (
-    "HeldResponse.objects", "HeldObject.id", "HeldObject.object_type", "HeldObject.version",
-    "HeldObject.is_deleted")}
+def _held_asked(check: str) -> dict[str, Field]:
+    """H1: web and mobile ask only about the new keys of their own lost re-keys."""
+    why = ("the new keys of this account's lost re-keys that the server holds: 'not held' leaves the folder "
+           "waiting for a re-key an admin's desktop makes afresh; 'held' names the key again in this account's own "
+           "record, as withholding the key object does anyway")
+    return {
+        **{key: Field(HINT, why, (check,)) for key in ("HeldResponse.objects", "HeldObject.id")},
+        **{key: Field(UNREAD, "the names are its own objects'") for key in (
+            "HeldObject.object_type", "HeldObject.version", "HeldObject.is_deleted")},
+    }
+
 
 # The only ``note`` read is the core's anchor-pin answer (team_log_anchor_pin:
 # note, pin, conflict), not this server's.
@@ -530,7 +537,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **_ENTRY_TIME,
         **_ANCHOR_NOTE,
         **_log_fields("syncWebTeamLog", "webTeamLogRefusal", "replay"),
-        **_HELD_NOT_ASKED,
+        **_held_asked("webRekeysTheServerLost"),
         "PushResponse.accepted": Field(
             HINT, "marks a sent write, a re-key or a member's envelopes landed: the queued copy leaves and "
             "its own version is the next base; a lie keeps it from the server, which could drop it anyway "
@@ -696,7 +703,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PullObject.modified_at": Field(
             HINT, "kept as the row's time; the queue orders only this phone's own edits, stamped here"),
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
-        **_HELD_NOT_ASKED,
+        **_held_asked("_teamLogRemake"),
         "PushResponse.accepted": Field(
             HINT, "marks the sent version clean (markClean); a lie keeps it from the server, which could drop "
             "it anyway (withholding), and the next pull brings the server's copy checked",

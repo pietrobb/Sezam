@@ -36,7 +36,7 @@ from sezam.vault.team_log_local import GENESIS_META, TeamLogMismatch, TeamLogMix
 from sezam.vault.team_log_state import resolve_change
 from sezam.vault.team_migration import hand_over_admin
 from tests.team_log_fork_vectors import VECTORS_PATH, _base, build_vectors, dump
-from tests.team_log_vectors import A, B, D, F1, F2, K
+from tests.team_log_vectors import A, B, C, D, F1, F2, K
 from tests.node_support import node_problem
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_review_web import _run_source
@@ -145,6 +145,58 @@ def test_the_page_core_gives_every_answer():
     assert got == {c["name"]: [c["expect"]["refusal"], c["expect"]["missing"]] for c in VECTORS["cases"]}
 
 
+# R13 restore-fix: the lost records nobody makes again, as each client names
+# them to the core ("settled" in tests/team_log_fork_vectors.py).
+SETTLED = {c["name"]: c["settled"] for c in VECTORS["cases"] if "settled" in c}
+
+
+def test_a_members_desktop_goes_on_without_what_is_settled_there(tmp_path, monkeypatch):
+    # A log follower only: a member's device has no re-key batch (RekeyMixin).
+    monkeypatch.setattr(_Device, "_withdraw_batch_envelopes_to", lambda self, removed: None, raising=False)
+    actors, got = {a.uid: a for a in (A, B, C)}, {}
+    for case in (c for c in VECTORS["cases"] if c["name"] in SETTLED):
+        served = VECTORS["prefix"] + case["theirs"]
+        (tmp_path / case["name"]).mkdir()
+        device = _device(tmp_path / case["name"], actors[case["user_id"]], VECTORS["prefix"] + case["lost"], served)
+        try:
+            got[case["name"]] = device._sync_team_log(_head(served)).head_hash == _head(served)["hash"]
+        except TeamLogMismatch as exc:
+            assert case["expect"]["refusal"] in str(exc)
+            got[case["name"]] = False
+        finally:
+            device._db.close()
+    assert got == SETTLED
+
+
+@pytest.mark.skipif(node_problem() is not None, reason="node is needed for app.js")
+def test_a_members_page_goes_on_without_what_is_settled_there():
+    got = _web_run("""
+        const store = new Map();
+        idbKeysRequest = async (mode, op) => op({ get: id => store.get(id), put: row => { store.set(row.id, row); } });
+        state.kek = new Uint8Array(32).fill(7);
+        const out = {};
+        for (const c of %s) {
+            state.userId = c.user_id;
+            const held = RECORDS.concat(c.lost), served = RECORDS.concat(c.theirs);
+            apiFetch = async url => ({ records: served.slice(Number(/since=(-?\\d+)/.exec(url)[1]) + 1) });
+            try {
+                const got = await syncWebTeamLog(head(served), { records: held, team: teamOf(held) }, null, sodium);
+                out[c.name] = got.team.headHash === teamOf(served).headHash;
+            } catch (err) {
+                if (!err.message.includes(c.expect.refusal)) throw err;
+                out[c.name] = false;
+            }
+        }
+        return out;""" % json.dumps([c for c in VECTORS["cases"] if c["name"] in SETTLED]), _base())
+    assert got == SETTLED
+
+
+def test_a_members_phone_goes_on_without_what_is_settled_there(tmp_path):
+    from tests.test_cross_client_password_change import _phone
+
+    _phone("http://unused", tmp_path, {}, {}, "test/r16_fork_following_test.dart")
+
+
 # ── The page's ledger: what the server refused never enters its log ───
 
 
@@ -233,6 +285,8 @@ WEB_REMAKE = """
     let shown = null;
     renderWebTeamChangesSetAside = items => { shown = items.map(x => x.type); };
     apiFetch = async (url, opts) => {
+        // The server holds every key here (R13 restore-fix asks).
+        if (url === '/api/objects/held') return { objects: opts.body.ids.map(id => ({ id })) };
         if (opts && opts.method === 'POST') {
             if (REFUSE) {
                 const err = new Error(`${REFUSE[0]} refused`);
