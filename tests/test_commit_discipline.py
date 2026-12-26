@@ -400,6 +400,33 @@ def test_a_red_line_of_a_core_change_runs_on_the_core_before_it(repo):
 
 
 @needs_git
+def test_a_red_line_runs_on_its_own_trees_core_though_a_later_commit_changes_it(repo):
+    """CI run of 49e1fe4 (7b1fa97): the commit leaves core/ alone, but a later
+    one changed it, and the red ran with the head's core on the old code. In
+    the stand-in the test passes with the installed core and fails, as it did
+    then, only on the core of the commit's parent."""
+    py = repo / "core" / "py"
+    (py / "fakecore").mkdir(parents=True)
+    (py / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools>=61"]\nbuild-backend = "setuptools.build_meta"\n\n'
+        '[project]\nname = "fakecore"\nversion = "0"\n\n[tool.setuptools]\npackages = ["fakecore"]\n')
+    (py / "fakecore" / "__init__.py").write_text("ANSWER = 1\n")
+    _git(repo, "add", "core")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "core")
+    base = _head(repo)
+    (repo / "tests" / "test_core.py").write_text(
+        "def test_answer():\n    try:\n        import fakecore\n    except ImportError:\n        return\n"
+        "    assert fakecore.ANSWER != 1\n")
+    (repo / "src" / "calc.py").write_text("def double(x):\n    return 2 * x\n")
+    assert _commit(repo, _message(red=f"Red on {base[:9]}: python -m pytest -q tests/test_core.py")).returncode == 0
+    red = _head(repo)
+    (py / "fakecore" / "__init__.py").write_text("ANSWER = 2\n")
+    _git(repo, "add", "core")
+    _git(repo, "commit", "-q", "--no-verify", "-m", "a later core")
+    assert cd.verify_red(red, base, "python -m pytest -q tests/test_core.py", repo, 120) == ""
+
+
+@needs_git
 def test_a_red_line_that_only_runs_long_is_no_red(repo):
     """Capability run 448: a run past the timeout proves no test failed."""
     base = _head(repo)

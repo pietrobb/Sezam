@@ -1235,6 +1235,13 @@ MUTANTS = (
         "Capability run 871: a red of a commit without product code runs on its own oracle",
     ),
     Mutant(
+        "P12h", "revert", "scripts/commit_discipline.py",
+        '        if _core_tree(full, repo) and _core_tree(full, repo) != _core_tree("HEAD", repo):\n',
+        "        if False:\n",
+        ("tests/test_commit_discipline.py::test_a_red_line_runs_on_its_own_trees_core_though_a_later_commit_changes_it",),
+        "CI of 49e1fe4: an old commit's red runs with the head's sync core, which refuses what the old code sends",
+    ),
+    Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
         "            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)\n",
         "            pass\n",
