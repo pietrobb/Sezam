@@ -45,7 +45,10 @@ používateľ nespraví tento postup:
 
 1. Admin na zariadení s najnovším tímovým denníkom: `sezam server reseed`
    (prázdny server) alebo nič (server obnovený zo zálohy denník má).
-2. Ostatní členovia: `sezam server rejoin`.
+2. Ostatní členovia: `sezam server rejoin` (na mobile to ponúkne Sync). Po
+   obnove zo zálohy len tí, ktorých účet vznikol až po zálohe. Kto má len
+   webovú stránku, sa takto nevráti: jeho zapečatené kľúče držal len server.
+   Admin ho odoberie (`sezam revoke-user USER_ID`) a pozve znova.
 3. Každé zariadenie: `sezam pull --full-resync` (desktop), na webe a v mobile
    potvrdiť otázku o obnove servera. Čo zariadenie neodoslalo alebo čo server
    stratil, sa **neodošle**: pred prevzatím stavu servera sa uloží do súboru
@@ -3306,6 +3309,21 @@ kľúča odmietol („unknown target user“) a s ňou celú dávku. Reseed s
 conflict“, a keď sa člen nevrátil, natrvalo. Teraz ide dávka bez obálok účtu,
 ktorý server nepozná (`rekey_absent_accounts.py`); obálka ostane vo fronte a
 odíde po jeho rejoine. Predtým to vedel len re-key odovzdania v reseede.
+
+**Grant čaká na člena, ktorého záloha nepozná** (R13 i18). Člen pribudol a
+priečinok mu admin zdieľal až po zálohe. Po obnove pošle full resync adminovho
+desktopu kľúč priečinka znova a obálka člena čaká, lebo server jeho účet nemá.
+Čakanie je správne: všetko ostatné (aj nové položky v tom priečinku, odobratie
+iného člena a rotácia identity) medzitým odíde a `sezam status` povie, na koho
+sa čaká. Končí sa rejoinom člena (desktop, mobil) alebo jeho odobratím; člen
+len so stránkou dostane priečinok po novom pozvaní. Hláška dovtedy tvrdila, že
+server prišiel o databázu a bol naplnený znova, a poznala len príkaz desktopu.
+Testy `tests/test_r13_i18_member_the_backup_does_not_know.py`, mutanty MB1 až
+MB17. Ostáva: stránka takého člena hlási len „nesprávne heslo“ (server
+neznáme meno zámerne neprezradí) a desktop člena, ktorý sa po schválení ani
+raz nesynchronizoval, nemá denník, ktorý ho menuje: rejoin odmietne a s tým
+istým trezorom sa znova nezaregistruje (denník kľúče odobratého účtu nevezme).
+Aj jeho treba odobrať a pozvať s novým trezorom.
 
 Testy `tests/test_r13_restore_requeued_rekey.py`,
 `tests/test_r13_rekey_without_absent_members.py`, `tests/test_r16_fork_following.py`, mutanty RS1 až RS51 (bez RS25, RS30 a RS35).

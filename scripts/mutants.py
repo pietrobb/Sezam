@@ -81,6 +81,7 @@ I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 WOT = "tests/test_r13_waiting_rotation_over_a_restored_server.py"
 PWL = "tests/test_r13_phone_sign_in_waits_for_the_log.py"
+MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
@@ -1880,6 +1881,127 @@ MUTANTS = (
         "    elif verb in (\"COMMIT\", \"END\"):\n        frames.clear()\n",
         ("tests/test_key_store_oracle_hook.py",),
         "Review 1 B1: no_device_loses_key_material leaves out every key opened in a transaction that committed",
+    ),
+    # R13 i18: a grant waits for a member whose account a restore took; the
+    # settle walks the way out the wait names, and only then.
+    Mutant(
+        "MB1", "open", "tests/test_sync_state_machine.py",
+        '                self._bring_back_who_a_device_waits_for(device)\n',
+        '                pass\n',
+        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+        'R13 i18: the settle leaves a member whose account a restore took to wait',
+    ),
+    Mutant(
+        "MB2", "open", "tests/test_sync_state_machine.py",
+        'self._member_status(user_id) is None and user_id in',
+        'user_id in',
+        (MBT + "::test_a_wait_for_an_account_the_server_has_is_not_walked",),
+        'R13 i18: a member with an account is made to rejoin, a stale wait passes',
+    ),
+    Mutant(
+        "MB3", "open", "tests/test_sync_state_machine.py",
+        ' and user_id in self.accounts_lost_by_restore):\n',
+        '):\n',
+        (MBT + "::test_any_other_wait_still_does_not_settle",),
+        'R13 i18: an account lost any other way than by a restore is brought back and nobody hears of it',
+    ),
+    Mutant(
+        "MB4", "open", "tests/test_sync_state_machine.py",
+        '            keys = {key for key in keys if teamlog.may_hold_key(state, user_id, key)}\n',
+        '',
+        (MBT + "::test_any_other_wait_still_does_not_settle",),
+        'R13 i18: a wait for a key the log does not give the member is walked',
+    ),
+    Mutant(
+        "MB5", "open", "tests/test_sync_state_machine.py",
+        '"SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (envelope, user_id))}\n            keys = {key',
+        '"SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id != ?", (envelope, user_id))}\n            keys = {key',
+        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+        "R13 i18: the keys that wait are read from other members' envelopes",
+    ),
+    Mutant(
+        "MB6", "open", "tests/test_sync_state_machine.py",
+        '            assert (user_id in told.summary and ',
+        '            assert (',
+        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+        'R13 i18: a wait that does not name the member passes',
+    ),
+    Mutant(
+        "MB7", "open", "tests/test_sync_state_machine.py",
+        '"restored from a backup" in told.summary\n                    and ',
+        'True\n                    and ',
+        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+        'R13 i18: a wait that names another cause than the restore passes',
+    ),
+    Mutant(
+        "MB8", "open", "tests/test_sync_state_machine.py",
+        '"\'sezam server rejoin\'" in told.resolve and ',
+        '',
+        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+        'R13 i18: a wait that does not name the rejoin passes',
+    ),
+    Mutant(
+        "MB9", "open", "tests/test_sync_state_machine.py",
+        ' and "\'sezam revoke-user USER_ID\'" in told.drop), (',
+        '), (',
+        (MBT + "::test_a_wait_the_user_is_not_told_of_is_reported",),
+        'R13 i18: a wait without a way out for a member who never comes back passes',
+    ),
+    Mutant(
+        "MB10", "open", "tests/test_sync_state_machine.py",
+        '            self.envelopes_lost_by_restore -= {(user_id, key) for key in keys}\n',
+        '',
+        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+        'R13 i18: the settle shares the folder again, so an envelope that never goes out passes',
+    ),
+    Mutant(
+        "MB11", "open", "tests/test_sync_state_machine.py",
+        '        if came:\n',
+        '        if False:\n',
+        (MBT + "::test_a_folder_shared_before_that_did_not_wait_is_shared_again",),
+        'R13 i18: step 4 is left out for a member who came back',
+    ),
+    Mutant(
+        "MB12", "open", "tests/test_sync_state_machine.py",
+        '        self._check_who_was_brought_back()\n',
+        '',
+        (MBT + "::test_the_settle_walks_the_rejoin_and_the_member_has_the_folder",),
+        'R13 i18: nobody checks what the rejoin healed',
+    ),
+    Mutant(
+        "MB13", "open", "tests/test_sync_state_machine.py",
+        '            assert not waits, f"{waits} still wait',
+        '            assert True, f"{waits} still wait',
+        (MBT + "::test_a_way_out_that_does_not_heal_is_reported",),
+        'R13 i18: a device that still waits for a member who came back passes',
+    ),
+    Mutant(
+        "MB14", "open", "tests/test_sync_state_machine.py",
+        '                    member.vault.dek_mgr.unlock_dek(key)\n                except (CryptoError',
+        '                    pass\n                except (CryptoError',
+        (MBT + "::test_a_way_out_that_does_not_heal_is_reported",),
+        'R13 i18: a member who came back and does not open the folder passes',
+    ),
+    Mutant(
+        "MB15", "open", "tests/test_sync_state_machine.py",
+        '                    continue  # a change that waited took it back while the settle ran\n',
+        '                    pass\n',
+        (MBT + "::test_a_folder_taken_back_meanwhile_is_not_asked_for",),
+        "R13 i18: a member removed meanwhile is asked for the folder's new key",
+    ),
+    Mutant(
+        "MB16", "revert", "src/sezam/vault/pending_states.py",
+        ', or was restored from a backup older than the account)',
+        '  and was reseeded)',
+        (MBT + "::test_her_desktop_rejoins_and_the_grant_arrives",),
+        'R13 i18: the notice names a reseed after a restore',
+    ),
+    Mutant(
+        "MB17", "revert", "src/sezam/vault/pending_states.py",
+        ' One who has only the web "\n                "page cannot (the server lost their keys): remove them, then invite them again."',
+        '"',
+        (MBT + "::test_her_desktop_rejoins_and_the_grant_arrives",),
+        'R13 i18: the notice names no way out for a member with only the page',
     ),
     # R13 d13-sae1 (saved copy): the copy a full resync saves restores in one
     # step when the server went back, and only then.

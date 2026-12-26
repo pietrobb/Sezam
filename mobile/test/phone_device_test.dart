@@ -134,6 +134,14 @@ void main() {
               await sync.pull();
               await vault.reloadData();
               return null;
+            // The server lost the account: the Sync button's way back
+            // (vault_screen.dart).
+            case 'rejoin':
+              final back = await auth.rejoinServer(
+                password: cmd['password'] as String,
+              );
+              await vault.reloadData();
+              return back.success ? null : 'rejoin: ${back.error}';
             case 'unlock':
               var r = await auth.unlockWithPassword(
                 password: cmd['password'] as String,

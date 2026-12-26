@@ -490,6 +490,8 @@ class SyncMachine(RuleBasedStateMachine):
         self.collected: dict[str, set[int]] = {}
         # A server backup: (storage, server_known) at that moment.
         self.backup: tuple | None = None
+        # Accounts a restore took from the server: made after the backup.
+        self.accounts_lost_by_restore: set[str] = set()
         # Devices whose pull said only a full resync gets them going again.
         self.resync_due: set[str] = set()
         # Devices that took over a rotated identity and have not pulled since
@@ -4176,6 +4178,8 @@ class SyncMachine(RuleBasedStateMachine):
             hashes(self.db._storage.get("team_log", [])) - hashes(storage.get("team_log", [])))
         self._note_grants_lost(self.db._storage.get("team_log", []), storage.get("team_log", []))
         self._note_envelopes_lost(self.db._storage, storage)
+        self.accounts_lost_by_restore |= {u["id"] for u in self.db._storage["users"]} - {
+            u["id"] for u in storage["users"]}
         self.db._storage.clear()
         self.db._storage.update(storage)
         # RC1 #528 rule (b): what the server lost stays lost; the devices take
@@ -4501,6 +4505,7 @@ class SyncMachine(RuleBasedStateMachine):
         # and the access its abandon dropped (_push).
         self.rekey_refused_in_settle: set[str] | None = set()
         self.abandoned_access: list[dict] = []
+        self.brought_back: dict[str, set[str]] = {}  # member -> the keys whose envelopes waited for them
         for _ in range(SETTLE_ROUNDS):
             for user_id in self._member_desktops():
                 self._member_sync(user_id)
@@ -4514,6 +4519,7 @@ class SyncMachine(RuleBasedStateMachine):
                 for conflict in self.devices[device].client.get_pull_conflicts():
                     self._resolve(device, conflict["id"], choose(conflict["id"]))
                 self._discard_changes_for_departed_members(device)
+                self._bring_back_who_a_device_waits_for(device)
             if self.web is not None:
                 self._web_settle()
             if self.phone is not None:
@@ -4565,6 +4571,7 @@ class SyncMachine(RuleBasedStateMachine):
         self._check_the_abandon_dropped_no_access()
         self._check_members()
         self._check_member_desktops()
+        self._check_who_was_brought_back()
         self._check_nothing_lost()
         self._check_devices_unlock()
         self._check_org_recovery_told()
@@ -4621,6 +4628,66 @@ class SyncMachine(RuleBasedStateMachine):
                 self._push(name)
                 if name in self.resync_due:
                     self._full_resync(name)
+
+    def _bring_back_who_a_device_waits_for(self, device: str) -> None:
+        """R13 i18 (TeamLogMachine, seed 140002): the user follows the way out
+        a wait for a member's account names ('envelopes_wait_for_rejoin'): the
+        member runs 'sezam server rejoin' on their desktop. A restored server
+        lacks an account made after the backup; the key of a folder shared
+        with it goes back with the device's full resync, its envelope waits.
+
+        Only while the wait is what it says: the server has no such account, a
+        restore took it (it is not gone any other way), and the server's log
+        still gives the member the key. Any other wait stays, and the settle
+        ends red. The notice names the member, the restore and both ways out
+        (the rejoin; the removal of one who does not come back)."""
+        vault = self.devices[device].vault
+        waiting = pending_store.envelopes_waiting_for_rejoin(vault.db)
+        if not waiting:
+            return
+        state = teamlog.replay(self._server_log())
+        came = False
+        for user_id in sorted(set(waiting.values())):
+            keys = {row["dek_id"] for envelope in sorted(waiting) for row in vault.db.fetchall(
+                "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (envelope, user_id))}
+            keys = {key for key in keys if teamlog.may_hold_key(state, user_id, key)}
+            if not (keys and self._member_status(user_id) is None and user_id in self.accounts_lost_by_restore):
+                continue
+            name = self.members[user_id].name
+            [told] = [s for s in pending_states(vault) if s.key == "envelopes_wait_for_rejoin"]
+            assert (user_id in told.summary and "restored from a backup" in told.summary
+                    and "'sezam server rejoin'" in told.resolve and "'sezam revoke-user USER_ID'" in told.drop), (
+                f"{device}: waits for {name}'s account and does not say what to do: {told}\n" + self._trace())
+            coverage_event("the settle brings back a member whose account a restore took")
+            self.log.append(f"{device}: {len(keys)} grant(s) wait for {name}, who runs server rejoin")
+            self._rejoin(user_id)
+            self.brought_back.setdefault(user_id, set()).update(keys)
+            # The next push has to send these; the admin does not share them again.
+            self.envelopes_lost_by_restore -= {(user_id, key) for key in keys}
+            came = True
+        if came:
+            self._share_again_what_the_server_lost(device)  # step 4, for the grants that did not wait
+
+    def _check_who_was_brought_back(self) -> None:
+        """Each member the settle brought back opens, on their own desktop,
+        every folder whose envelope waited for them (on its current key, while
+        the log gives it to them), and no device waits for them any more."""
+        state = teamlog.replay(self._server_log()) if self.brought_back else None
+        for user_id, keys in sorted(self.brought_back.items()):
+            member = self.members[user_id]
+            waits = [name for name, dev in sorted(self.devices.items())
+                     if user_id in pending_store.envelopes_waiting_for_rejoin(dev.vault.db).values()]
+            assert not waits, f"{waits} still wait for {member.name}, who came back\n" + self._trace()
+            for folder in sorted({state.dek_index[key][0] for key in keys}):
+                key = teamlog.current_key(state, folder)
+                if not teamlog.may_hold_key(state, user_id, key):
+                    continue  # a change that waited took it back while the settle ran
+                try:
+                    member.vault.dek_mgr.unlock_dek(key)
+                except (CryptoError, ValueError, RuntimeError) as exc:
+                    raise AssertionError(
+                        f"{member.name} came back and does not open {folder}, whose grant waited for them "
+                        f"(key {key}): {exc!r}\n" + self._trace()) from exc
 
     def _check_the_abandon_dropped_no_access(self) -> None:
         """Plan WP0 (b): a re-key batch the settle dropped ('sezam abandon-rekey',

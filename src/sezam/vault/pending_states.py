@@ -963,10 +963,11 @@ def pending_states(vault: "Vault") -> list[PendingState]:
                 "envelopes_wait_for_rejoin",
                 f"{len(waiting)} access grant(s) wait: the server has no account yet for "
                 + ", ".join(sorted(set(waiting.values())))
-                + " (it lost its database and was reseeded).",
-                "Each of them runs 'sezam server rejoin' on their device; the next "
-                "'sezam push' after that sends the grants.",
-                "'sezam revoke-user USER_ID' for a member who will not come back.",
+                + " (it lost its database, or was restored from a backup older than the account).",
+                "Each of them runs 'sezam server rejoin' on their desktop, or syncs on their phone, which "
+                "offers it; the next 'sezam push' after that sends the grants. Everything else goes out meanwhile.",
+                "'sezam revoke-user USER_ID' for a member who will not come back. One who has only the web "
+                "page cannot (the server lost their keys): remove them, then invite them again.",
             ))
         dirty = db.fetchone(
             "SELECT COUNT(*) AS n FROM outbox WHERE kind = 'write'"

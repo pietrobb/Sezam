@@ -28727,5 +28727,74 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-i18-member-the-backup-does-not-know": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 i18 (TeamLogMachine, seed 140002): m8 joined and A shared a folder with m8 after the backup; the server is restored from it. A's full resync sends the folder's key again and m8's envelope waits for the account ('envelopes_wait_for_rejoin'). The settle never ran the rejoin the wait names and ended with 'sync did not settle in 6 rounds'. Now m8 runs 'sezam server rejoin', the waiting envelope goes with the next push and m8 opens the folder on their desktop",
+  "steps": [
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "invite_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   }
+  ]
  }
 }
