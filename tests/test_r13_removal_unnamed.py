@@ -307,12 +307,10 @@ def test_the_page_removes_another_admins_lost_grant(server, tmp_path, monkeypatc
 def test_the_page_removes_a_member_whose_folder_it_cannot_rekey(server, tmp_path, monkeypatch):  # noqa: F811
     """The server keeps the folder's current key from the page: the removal is
     made (on 298a1b4 too), not refused for a re-key this page cannot build."""
-    def before(run):
-        _another_admin_lets_erik_in(tmp_path, monkeypatch)(run)
-        objects = run.db._storage["vault_objects"]
-        objects[:] = [o for o in objects if o["id"] != run.k1[run.folder]]
-
-    run = _set_up(server, tmp_path, monkeypatch, "new tab", before_loss=before)
+    run = _set_up(server, tmp_path, monkeypatch, before_loss=_another_admin_lets_erik_in(tmp_path, monkeypatch))
+    objects = run.db._storage["vault_objects"]  # only now: the desktop that put the log back sends the key again
+    objects[:] = [o for o in objects if o["id"] != run.k1[run.folder]]
+    lg.open_page(run, "new tab")
     try:
         said = run.tabs[-1].do("revoke", user_id=run.ids["erik"])["error"]
     finally:
