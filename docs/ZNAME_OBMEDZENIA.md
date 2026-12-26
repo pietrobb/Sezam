@@ -1268,6 +1268,16 @@ reseede (kôš na aktuálnom kľúči, kľúč člena aj tak odíde) a záložn�
 zariadenie neprečíta, x1). Pinované programy d11-saq2 a sar2 už bez
 `send_keys_of_queued_writes` prejdú (pokrýva ich WP3).
 
+Kôš priečinka na stratenom kľúči (R13 d26-sa): reseed zo zariadenia, ktorého
+tímový denník je pred jeho kópiami (pull uložil denník a potom spadol), dáva
+priečinku na kľúči iného účtu nový kľúč. Zmazaný priečinok vynechal: jeho kôš
+na serveri nebol a plný resync ostatných zariadení ho zahodil aj u nich (ostal
+len v kópii, ktorú si plný resync uloží). Teraz ide kôš rovnako ako živé
+položky, teda keď stratený kľúč vyrobil bývalý admin; keď ho vyrobil sám
+admin, chýba na serveri celý priečinok aj so živými položkami, a to rieši až
+restore-2, ktorý z pravidla robí všeobecné (`lost_log_key.py`, mutant LK6, test
+`tests/test_r13_d26_sa_reseed_behind_the_log.py`).
+
 Ostáva:
 - Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
   len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).

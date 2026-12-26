@@ -1997,6 +1997,14 @@ MUTANTS = (
         ("tests/test_r13_folder_key_lost_with_a_former_admin.py",),
         "a refused key the log still names current is dropped by the only device that holds it",
     ),
+    Mutant(
+        "LK6", "revert", "src/sezam/vault/lost_log_key.py",
+        "        row = db.fetchone(\"SELECT dek_id FROM nodes WHERE id = ?\", (folder,))\n",
+        "        row = db.fetchone(\"SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0\", (folder,))\n",
+        ("tests/test_r13_d26_sa_reseed_behind_the_log.py",),
+        "R13 d26-sa: the trash of a deleted folder whose current key the server lost is not on the reseeded server; "
+        "every other device's full resync drops it",
+    ),
     # Plan WP6 (d11 saq1): a key held elsewhere is a named wait --------------
     Mutant(
         "MK1", "revert", "src/sezam/vault/sync_rekey.py",

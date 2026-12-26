@@ -61,7 +61,8 @@ def lost_log_keys(vault, client, team) -> dict[str, str]:
         current = teamlog.current_key(team, folder)
         if db.fetchone("SELECT 1 FROM deks WHERE id = ?", (current,)) is not None:
             continue
-        row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
+        # R13 d26-sa: a deleted folder too, its trash is on the earlier key.
+        row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))
         earlier = row["dek_id"] if row is not None else None
         if earlier is None or team.dek_index.get(earlier, (None,))[0] != folder:
             continue
