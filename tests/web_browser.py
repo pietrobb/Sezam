@@ -194,9 +194,10 @@ const context = {
       } catch (_) { /* not JSON */ }
     }
     // 'always': every matching request of the step fails (a server down for
-    // those paths); 'paths' names several.
+    // those paths); 'paths' names several; 'rekey': only the page's own re-key.
     const failure = failNext && call.method === failNext.method &&
-      (failNext.paths || [failNext.path]).includes(call.path) ? failNext : null;
+      (failNext.paths || [failNext.path]).includes(call.path) &&
+      (!failNext.rekey || call.rekeyed?.length) ? failNext : null;
     if (failure) {
       if (!failure.always) failNext = null;
       failure.fired = true;

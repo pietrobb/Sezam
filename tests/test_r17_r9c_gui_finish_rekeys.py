@@ -12,6 +12,9 @@ import pytest
 
 
 class _Meta:
+    def get_meta(self, key):
+        return {"user_id": "01THISADMIN000000000000000"}[key]
+
     def get_meta_json(self, _key):
         return None
 

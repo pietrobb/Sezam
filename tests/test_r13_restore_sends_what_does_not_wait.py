@@ -9,6 +9,10 @@ replays the program and checks what that relies on: the page really sent a
 change, none of the sent ones sits in a folder that waits, the server took
 them, and the held-back change is still queued and the server's copy of its
 entry is the one from before.
+
+I12: the admin's page now makes that re-key itself when it signs in. Here it
+does not get through until the page restored the changes, so the folder still
+waits at the restore; the settle at the end then lets it through.
 """
 
 from __future__ import annotations
@@ -19,13 +23,16 @@ from hypothesis import HealthCheck, Phase, given, settings, strategies as st
 
 from tests import property_seeds
 from tests.test_sync_state_machine import TeamLogMachine, loopback_server  # noqa: F401  (fixture)
+from tests.web_tab import WebTab
 
+_OWN_REKEY = {"method": "POST", "path": "/api/sync", "mode": "before", "rekey": True, "always": True}
 PROGRAM = "TeamLogMachine-r13-d9-restore-sends-what-does-not-wait"
 
 
-def test_the_restore_sends_only_what_waits_for_no_rekey(loopback_server):  # noqa: F811
+def test_the_restore_sends_only_what_waits_for_no_rekey(loopback_server, monkeypatch):  # noqa: F811
     TeamLogMachine.server = loopback_server
     seen: list[dict] = []
+    stopped: list[str] = []
 
     class Recording(TeamLogMachine):
         def _web_do(self, action, label, **step):
@@ -47,6 +54,17 @@ def test_the_restore_sends_only_what_waits_for_no_rekey(loopback_server):  # noq
                 })
             return result
 
+    page_does = WebTab.do
+
+    def without_its_own_rekey(tab, action, **step):
+        if seen or "fail" in step:
+            return page_does(tab, action, **step)
+        result = page_does(tab, action, fail=dict(_OWN_REKEY), **step)
+        if (result.pop("failure", None) or {}).get("fired"):  # not a failure of the program's step
+            stopped.append(action)
+        return result
+
+    monkeypatch.setattr(WebTab, "do", without_its_own_rekey)
     program = next(p for p in property_seeds.load_programs("test_sync_state_machine.py") if p["name"] == PROGRAM)
 
     @settings(max_examples=1, database=None, deadline=None, phases=[Phase.generate],
@@ -54,10 +72,12 @@ def test_the_restore_sends_only_what_waits_for_no_rekey(loopback_server):  # noq
     @given(st.none())
     def once(_):
         seen.clear()
+        stopped.clear()
         property_seeds._run_program(Recording, program)
 
     once()
     assert seen, "the program no longer restores a change into a folder that waits for a re-key"
+    assert "login" in stopped, "the page did not try to make the re-key the folder waits for"
     (step,) = seen
     assert step["sent"] and step["held"], step
     for wrong in ("sent_into_a_waiting_folder", "not_taken", "held_not_waiting", "held_not_queued",
