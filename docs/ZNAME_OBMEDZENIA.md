@@ -3161,7 +3161,8 @@ push ho urobí z K1 (keď F na re-key nečaká, pozri „Kto dostal starý kľú
 (`webRekeysTheServerLost`) aj telefón (`TeamLogRemake.lostKeys`); web a telefón
 sa servera pýtajú cez `/api/objects/held`. Prvý kľúč nového priečinka a kľúč,
 ktorý server má (stratil sa len denník), sa menujú ako doteraz.
-Po webe a telefóne urobí re-key push niektorého desktopu admina.
+Po webe a telefóne urobí re-key ďalšia synchronizácia desktopu alebo stránky
+admina (stránka od I12).
 Menuje sa aj vtedy, keď desktop na stratenom kľúči drží samotný priečinok F
 (ide na server aj s kľúčom), a s ním re-key pred ním. Položka, ktorú resync
 len podržal pod strateným kľúčom, na to nestačí (review 1 B2: denník menoval
@@ -3639,6 +3640,47 @@ Ostáva:
   kľúčom ostane. Rovnako `sezam push` bez pullu na desktope.
 - Zmazanie, ktoré na telefóne člena čakalo už pred touto verziou, keď prišiel aj
   re-key, ostáva pod starým kľúčom: telefón ho už neotvorí.
+
+## Opravené: re-key, ktorý po sebe nechal mŕtvy desktop, dokončí stránka (R13, I12)
+
+Desktop admina odoberie Carol alebo ju zníži na čítanie. Záznam je v denníku,
+re-key priečinka ide ďalšou požiadavkou a desktop skôr, než dorazí, navždy
+skončí. Priečinok potom nevezme zápis od nikoho („folder waits for a re-key“).
+Navždy to nebolo ani predtým: skončil to nový desktop admina prihlásený heslom
+(pri prvom `sezam push`) alebo odobratie niekoho ďalšieho na stránke a nič
+napísané sa nestratilo. Nikde to však nestálo a stránka po obnovení, „Znova
+odoslať“, nový prehliadač ani telefón to neskončili. Adminovi, ktorý má len
+stránku, správa radila počkať na admina.
+
+Stránka admina teraz taký re-key urobí sama pri najbližšej synchronizácii, ako
+push desktopu (`rekeyWebOverLostKeys`): kľúč ide presne tým, komu priečinok
+dáva denník, odobratému nie, zníženému na čítanie, a archív menuje odobratého
+(pravidlo P). Čo medzitým čakalo na stránke alebo u členov, príde. Kým na
+stránke čaká iné odobratie, nerobí to: jeho vlastný re-key vezme aj tento
+priečinok a kľúč by inak dostal aj člen, ktorý má odísť.
+
+Aj tento re-key môže server stratiť s denníkom. Keď potom zariadenie, ktoré ho
+nevidelo, urobí ďalší, čo stránka napísala pod strateným kľúčom, server
+odmietal navždy („sealed with a key the team log does not know“). Stránka to
+teraz zapečatí súčasným kľúčom priečinka (`webLostKeysReplaced`), ako novú
+úpravu. Nerobí to, kým je v denníku súčasný kľúč, ktorý stratený nahradil (môže
+ho mať odobratý), ani kým denník znova púšťa toho, koho stratený re-key
+odobral.
+
+Testy `tests/test_r13_i12_rekey_a_dead_desktop_left.py`, mutanty TK1 až TK11.
+
+Ostáva:
+- Telefón re-key nerobí. Ak má admin len telefón, treba otvoriť stránku alebo
+  prihlásiť desktop; telefón to nepovie.
+- Keď sa desktop predsa vráti a má neodoslanú úpravu položky, ktorú stránka
+  medzitým zapečatila znova, je to konflikt ako po re-keyi iného zariadenia.
+- Keď server pri takom re-keyi nevezme niektorú položku (živá položka pod
+  zmazaným podpriečinkom), stránka ho skúša pri každej synchronizácii znova a
+  priečinok čaká. Skončí to desktop alebo odobratie iného člena na stránke, ktoré
+  pošle kľúče bez takých položiek.
+- Čo napísala odobratá Carol a nemá to žiadne zariadenie admina, ktoré to
+  prevzalo pred odobratím, admin neuvidí (ako pri obnove servera, vyššie). Keď
+  také zariadenie príde neskôr, položku vráti.
 
 ## Triedenie nálezov pre vydanie (D4, R13)
 

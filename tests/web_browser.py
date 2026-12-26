@@ -136,6 +136,24 @@ function answerPasswordDialog() {
   elements['password-confirm-input'].value = answer;
   elements['password-confirm-form'].onsubmit({ preventDefault() {} });
 }
+/**
+ * The objects of a push that only re-key a folder: its folder.key record names
+ * a replaced key and the new one is in the push. A folder or an item counts
+ * only when every part of it is sealed with such a new key; one under any
+ * other key is a write like any other.
+ */
+function rekeyedIn({ objects, team_log: records = [] }) {
+  const made = new Set(records.map(({ body }) => JSON.parse(body))
+    .filter(({ type, data }) => type === 'folder.key' && data.prev_dek_id &&
+      objects.some(o => o.object_type === 'dek' && o.id === data.dek_id)).map(({ data }) => data.dek_id));
+  const keysOf = ({ object_type: type, payload }) => {
+    const bytes = Buffer.from(payload || '', 'base64');
+    const starts = type === 'entry' && bytes.length > 4 ? [4, 4 + bytes.readUInt32BE(0)] : [0];
+    return starts.map(at => bytes.subarray(at + 3, at + 29).toString().replace(/\0/g, ''));
+  };
+  return new Set(objects.filter(o => made.size && (!['node', 'entry'].includes(o.object_type) ||
+    keysOf(o).every(key => made.has(key)))).map(o => o.id));
+}
 const context = {
   console, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, BigInt, Promise, AbortSignal,
   WebAssembly, URL, URLSearchParams, Buffer, crypto: webcrypto, clearTimeout,
@@ -166,8 +184,12 @@ const context = {
     const call = { method: options.method || 'GET', path: url.slice(input.origin.length).split('?')[0] };
     if (call.method === 'POST' && call.path === '/api/sync') {
       try {
-        const objects = JSON.parse(options.body).objects;
-        call.objects = objects.map(o => o.id);
+        const sent = JSON.parse(options.body);
+        const { objects } = sent;
+        // I12: the re-key a page makes by itself at a sync is no write of the step.
+        const rekeyed = rekeyedIn(sent);
+        call.objects = objects.map(o => o.id).filter(id => !rekeyed.has(id));
+        call.rekeyed = [...rekeyed];
         call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
       } catch (_) { /* not JSON */ }
     }

@@ -196,16 +196,18 @@ def test_a_refused_copy_without_a_restore_excuses_no_equivocation(story):  # noq
 GATE = """(async () => {
   // Folder F: K0, K1, then K2. What the server serves, holds and this page opens.
   const run = async ({ live = ['K1'], held = [], opens = ['K1'], admin = true, trusted = true, refused = false,
-                       stale = false, access = {}, notes = [], superseded = [], made = [] } = {}) => {
+                       stale = null, queued = [], access = {}, notes = [], superseded = [], made = [] } = {}) => {
     const asked = [], built = [];
     state.keysMadeOverLost = new Set(made);
     state.syncObjects = Object.fromEntries(live.map(id => [id, { id, object_type: 'dek', is_deleted: 0 }]));
     state.deks = Object.fromEntries(opens.map(id => [id, 'key']));
     state.supersededDeks = Object.fromEntries(superseded.map(id => [id, 'key']));
-    state.teamLog = { team: { folders: { F: [['K0', 'a'], ['K1', 'a'], ['K2', 'a']] }, access: { F: access } } };
+    state.teamLog = { team: { folders: { F: [['K0', 'a'], ['K1', 'a'], ['K2', 'a']] }, access: { F: access },
+      members: { bob: { active: true } }, stale: stale ? { F: stale } : {} } };
+    pendingWebRevocations = async () => queued;
     globalThis.SezamTeamLog = {
       currentKey: (team, folder) => team.folders[folder]?.at(-1)[0] ?? null,
-      isStale: () => stale, isAdmin: (_team, id) => id === 'admin',
+      isStale: () => Boolean(stale), isAdmin: (_team, id) => id === 'admin',
     };
     webIsAdmin = () => admin;
     webTeamLogTrusted = () => trusted;
@@ -216,11 +218,11 @@ GATE = """(async () => {
     };
     loadWebTeamLedger = async () => ({ lostRekeys: notes });
     webLostKeyRekey = (folder, from) => ({ folder, from, over: true });
-    buildWebRekeyBatch = async (_nobody, _s, rekey) => { built.push(rekey); return { objects: [{ id: 'K3' }] }; };
+    buildWebRekeyBatch = async (whom, _s, rekey) => { built.push({ ...rekey, whom }); return { objects: [{ id: 'K3' }] }; };
     assertSyncUnitFits = () => {};
     pushWebRekeyBatch = async () => { if (refused) throw new Error('refused'); };
     const again = await rekeyWebOverLostKeys({});
-    return [again, built.map(b => `${b.over ? 'over ' : ''}${b.from}`).join(), asked.join(),
+    return [again, built.map(b => `${b.over ? 'over ' : ''}${b.from}${b.whom ? ` without ${b.whom}` : ''}`).join(), asked.join(),
             state.keysMadeOverLost.has('K3')];
   };
   const both = { live: ['K1', 'K2'], opens: ['K1', 'K2'] };
@@ -240,7 +242,10 @@ GATE = """(async () => {
     'noted, who has no access any more': await run({ ...both, ...note('K2', 'eve') }),
     'noted, who has access': await run({ ...both, ...note('K2', 'eve'), access: { eve: 'write' } }),
     'noted, an admin': await run({ ...both, ...note('K2', 'admin') }),
-    'noted, the folder waits': await run({ ...both, ...note('K2'), stale: true }),
+    'noted, the folder waits': await run({ ...both, ...note('K2'), stale: { bob: 1 } }),
+    'waits after a lowering': await run({ ...both, stale: { bob: 1 } }),
+    'waits after a removal': await run({ ...both, stale: { bob: 1, carol: 1 } }),
+    'waits, a removal queued here': await run({ ...both, stale: { bob: 1 }, queued: ['dave'] }),
     'noted, on another key by now': await run({ ...both, ...note('K1', 'eve') }),
     'noted, a key not opened': await run({ ...both, opens: ['K1'], ...note('K2', 'eve') }),
   };
@@ -254,6 +259,7 @@ def test_when_the_page_makes_the_next_key():
         "lost": [True, "over K1"], "opened as an earlier key": [True, "over K1"],
         "an earlier key is there too": [True, "over K1"], "a later key opened is not there": [True, "over K0"],
         "noted, who has no access any more": [True, "K2"], "noted, the folder waits": [True, "K2"],
+        "waits after a lowering": [True, "K2"], "waits after a removal": [True, "K2 without carol"],
     }
     assert out["lost"][3] and not out["the server refuses it"][3]
     assert out["the server refuses it"][1] == "over K1"  # tried, and again on the next sync

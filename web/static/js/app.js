@@ -4932,8 +4932,9 @@ function webRemovedAndBack(dekId, lostSuccessors, team, view, _sodium) {
 }
 
 /**
- * `lost` (webLostKeyRekey): the next key of one folder over a current key the
- * server lost, nobody removed (`revokedUserId` null).
+ * `lost` ({folder, from}, rekeyWebOverLostKeys): the next key of that one
+ * folder and no change of who is in the team. `revokedUserId` is then null, or
+ * whom the log removed already: the archive and the audit record name them.
  */
 async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
     if (!webIsAdmin() || !state.syncObjects || !state.keypair?.encryptionSk || !state.kek) {
@@ -4941,7 +4942,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
     }
     const view = lost?.view || state;  // state read anew each time: a pull may end meanwhile (R18-M6)
     const activeObjects = Object.values(view.syncObjects).filter(obj => !obj.is_deleted);
-    const revokedEnvelopes = activeObjects.filter(obj =>
+    const revokedEnvelopes = lost ? [] : activeObjects.filter(obj =>
         obj.object_type === 'envelope' && obj.target_user_id === revokedUserId
     );
     // TL5: once the organisation has a team log, its folders are re-keyed by
@@ -4975,7 +4976,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
     const status = users.find(user => user.id === revokedUserId)?.status;
     const gone = known ? (!status || status === 'revoked')
         : (!status || status === 'pending') && !revokedEnvelopes.length;
-    if (plan && !known?.active && !gone) {
+    if (!lost && plan && !known?.active && !gone) {
         plan = webTeamRekeyPlan(team, revokedUserId, _sodium, true);
     }
     const activeUserIds = new Set(users.filter(user => user.status === 'active').map(user => user.id));
@@ -9400,15 +9401,44 @@ function payloadDekId(vaultObj) {
 }
 
 /**
+ * I12: this account re-keyed a folder (K1 -> K2), the server's log lost that
+ * record and a device that never saw it re-keyed again (K1 -> K3). What was
+ * written here under K2 meanwhile was refused for good ('sealed with a key the
+ * team log does not know'). Lost own key -> the folder's current one, which a
+ * new edit there is sealed with. Not while the log still has K1 current: the
+ * records may be put back, and whom they removed holds K1. Nor while the log
+ * lets in again whom that re-key removed (rule P).
+ */
+function webLostKeysReplaced(_sodium) {
+    const { team } = state.teamLog;
+    // The folders with such a key at all: mostly none, and no archive is opened.
+    const unnamed = new Set(Object.values(state.syncObjects || {})
+        .filter(obj => obj.object_type === 'dek' && !Object.hasOwn(team.dekIndex, obj.id)).map(obj => obj.parent_ref));
+    const successors = {};
+    for (const folder of Object.keys(team.folders).filter(id => unnamed.has(id))) {
+        const current = globalThis.SezamTeamLog.currentKey(team, folder);
+        for (const [key] of team.folders[folder]) {
+            const bytes = state.deks[key] || state.supersededDeks?.[key];
+            if (key === current || !bytes) continue;
+            const lost = webLostSuccessors(key, bytes, folder, team, state, _sodium);
+            if (webRemovedAndBack(key, lost, team, state, _sodium).length) continue;
+            for (const id of lost.keys()) successors[id] = current;
+        }
+    }
+    return successors;
+}
+
+/**
  * What every reseal of one pass reads: whether the log is trusted, the signed
  * archives' successors and the keys held. Review 8bc70f7 M8: read again for
  * each write (each archive unwrapped, the log's founder walked), a pass over
  * many writes was quadratic.
  */
 function resealContext(_sodium) {
+    const trusted = Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium);
     return {
-        trusted: Boolean(state.teamLog?.team) && webTeamLogTrusted(_sodium),
-        successors: provenDekSuccessors(),
+        trusted,
+        successors: { ...provenDekSuccessors(), ...(trusted ? webLostKeysReplaced(_sodium) : {}) },
         held: Object.keys(state.deks),
     };
 }
@@ -11438,7 +11468,7 @@ async function noteWebLostRekeys(lost, team, _sodium) {
  * among `bodies` that the server holds no copy of (restored from before
  * them). Named again, such a key would be the folder's current one and no
  * device could write there; the removal made again leaves the folder waiting
- * for a re-key, which a desktop's next push (or the next removal here) makes.
+ * for a re-key, which the admin's next sync makes (rekeyWebOverLostKeys).
  */
 async function webRekeysTheServerLost(bodies) {
     const ids = bodies.filter(b => b.type === 'folder.key' && b.data.prev_dek_id !== null).map(b => b.data.dek_id);
@@ -11458,9 +11488,9 @@ async function webRekeysTheServerLost(bodies) {
  * could write the folder any more, nor remove another member. The admin's
  * page makes the next key from the newest one the server still has; the
  * folder.key record names the lost one as replaced. So does it the re-keys
- * it lost with the log (noteWebLostRekeys) that are still due: the folder
- * waits for one, or the log no longer gives it to a member who may hold its
- * key. True: pull again.
+ * it lost with the log (noteWebLostRekeys) that are still due: the log no
+ * longer gives the folder to a member who may hold its key; and that of every
+ * folder that waits for one. True: pull again.
  */
 async function rekeyWebOverLostKeys(_sodium) {
     if (!webIsAdmin() || !webTeamLogTrusted(_sodium)) return false;
@@ -11482,13 +11512,25 @@ async function rekeyWebOverLostKeys(_sodium) {
     }
     for (const { folder, key, users } of (await loadWebTeamLedger(_sodium)).lostRekeys) {
         if (TL.currentKey(team, folder) === key && state.deks[key] &&
-                (TL.isStale(team, folder) || users.some(id => !TL.isAdmin(team, id) && !team.access[folder]?.[id]))) {
+                users.some(id => !TL.isAdmin(team, id) && !team.access[folder]?.[id])) {
             due.push({ folder, from: key });
         }
     }
-    for (const { folder, from, over } of due) {
+    // I12: and the folders that wait for the re-key of a removal or a lowering
+    // another device put in the log and never finished (desktop:
+    // revocation._stale_removed_members, finish_handover_rekeys). With that
+    // device gone and only a page left nobody could write there any more. Not
+    // while a removal waits in this page's queue: its re-key takes these
+    // folders too, and this one would seal the next key to that member.
+    const waiting = (await pendingWebRevocations()).length ? [] : Object.keys(team.stale).sort();
+    for (const folder of waiting) {
+        if (state.syncObjects[folder]?.is_deleted) continue;  // nobody writes there
+        const removed = Object.keys(team.stale[folder]).sort().find(id => !team.members[id]?.active);
+        due.push({ folder, from: TL.currentKey(team, folder), removed });
+    }
+    for (const { folder, from, over, removed = null } of due) {
         try {
-            const batch = await buildWebRekeyBatch(null, _sodium,
+            const batch = await buildWebRekeyBatch(removed, _sodium,
                 over ? webLostKeyRekey(folder, from, _sodium) : { folder, from });
             assertSyncUnitFits(batch.objects);
             const { last_sync_seq: seq, commit_token: token } = state.syncCheckpoint || {};

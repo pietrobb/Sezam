@@ -7587,12 +7587,16 @@ def test_sync_state_machine_web_retry_after_a_rekey_elsewhere(loopback_server, m
 
 
 @pytest.mark.skipif(not NODE, reason="the web tab needs Node >= 24.7")
-def test_sync_state_machine_web_write_while_a_removal_waits_for_its_rekey(loopback_server, monkeypatch):
+@pytest.mark.parametrize("who", ["the desktop's push", "the page"])
+def test_sync_state_machine_web_write_while_a_removal_waits_for_its_rekey(loopback_server, monkeypatch, who):
     """R16-N26 (nightly stateful-deep 45806253109 on ec6213d, TeamLogMachine):
     A removed a member; the folder's re-key stayed queued on A's desktop
     (RekeyPending). The page then renamed the folder: it refuses ('folder
     waits for a re-key') and sends nothing, as the server's push rule does.
-    Once A's push sends the re-key, the same rename goes out."""
+    Once A's push sends the re-key, the same rename goes out. I12: the admin's
+    page makes that re-key too, so here its own does not get through at first;
+    when it does, the rename goes out and A's push settles on the page's key."""
+    lost = {"method": "POST", "path": "/api/sync", "mode": "before"}
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -7605,11 +7609,12 @@ def test_sync_state_machine_web_write_while_a_removal_waits_for_its_rekey(loopba
         machine.open_web_tab()
         machine.revoke(_Scripted(device="A", member=member), "before")
         assert "RekeyPending" in machine.log[-2], machine._trace()
-        machine.web_refresh(None)
+        machine._web_pulled(machine._web_do("refresh", "refresh", confirm=True, fail=lost))
         below = next(f for f, s in machine._web_snap(machine.web_view).items() if s[2] == top)
-        machine.web_rename_folder(_Scripted(folder=below), None)  # sealed with the team folder's key
+        machine.web_rename_folder(_Scripted(folder=below), "before")  # sealed with the team folder's key
         assert "folder waits for a re-key" in machine.log[-1], machine._trace()
-        machine.push(_Scripted(device="A"), None)
+        if who != "the page":
+            machine.push(_Scripted(device="A"), None)
         machine.web_refresh(None)
         machine.web_rename_folder(_Scripted(folder=below), None)
         assert machine.log[-1].count(" -> ") == 1, machine._trace()  # 'rename folder X -> F..', no error

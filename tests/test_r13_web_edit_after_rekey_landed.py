@@ -15,15 +15,20 @@ A copy that differs from the one the user opened only by its version (same
 parent, same content) is no change the user has to see first: the save goes
 out on it, under the folder's new key. A real change of the entry meanwhile
 still stops the save (second test).
+
+Since I12 the admin's page makes the re-key the log waits for itself, at every
+sync. The page here is one whose own re-key did not get through (_waits_for):
+it holds the log that waits, and the laptop's re-key is the one that lands.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from sezam import cli
+from sezam import cli, teamlog
 from sezam.vault import revocation
 from tests.test_integration_client_server import PASSWORD, _client, _entry_value, _vault, server  # noqa: F401
+from tests.test_r13_d15_sa_web_lost_rekey import _state
 from tests.test_review_web import pytestmark  # noqa: F401
 from tests.test_web_queued_change_after_rekey_sm70 import _entry_dek, _member
 from tests.web_tab import WebTab
@@ -64,6 +69,16 @@ def _wait_for_rekey(laptop, desk, member, folder, monkeypatch, change):
             revocation.revoke_member(laptop, desk, member)
 
 
+def _waits_for(tab, db, folder, action, **step):
+    """``action`` in the page, which syncs; its own re-key does not arrive (I12)."""
+    keys = [o["id"] for o in db._storage["vault_objects"] if o["object_type"] == "dek"]
+    lost = {"method": "POST", "path": "/api/sync", "mode": "before"}
+    result = tab.do(action, fail=lost, **step)
+    assert result["error"] is None and result["failure"]["fired"], result
+    assert [o["id"] for o in db._storage["vault_objects"] if o["object_type"] == "dek"] == keys
+    assert not teamlog.may_seal(_state(db), folder)
+
+
 def _version(db, obj_id):
     return next(o for o in db._storage["vault_objects"] if o["id"] == obj_id)["version"]
 
@@ -77,7 +92,7 @@ def test_a_web_edit_of_an_item_the_landed_rekey_sealed_again_goes_out(
 
     tab = WebTab(url, tmp_path / "tab.log")
     try:
-        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        _waits_for(tab, db, folder, "login", username="admin", password=PASSWORD)
         before = _version(db, entry)
         revocation.push_with_queued_revocations(laptop, desk)  # the re-key lands; the page has not pulled it
         new_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
@@ -117,7 +132,7 @@ def test_a_real_change_of_the_item_meanwhile_queues_the_edit_as_a_conflict(
 
     tab = WebTab(url, tmp_path / "tab.log")
     try:
-        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        _waits_for(tab, db, folder, "login", username="admin", password=PASSWORD)
         revocation.push_with_queued_revocations(laptop, desk)
         if meanwhile == "edited":
             laptop.update_entry(entry, fields=[{"key": "password", "value": "laptop-edit", "sensitive": True}])
@@ -177,11 +192,12 @@ def test_while_the_log_still_waits_the_page_names_the_wait(server, tmp_path, mon
     laptop, desk, folder, entry, old_dek, _nodes = _team_with_entry(url, tmp_path, monkeypatch, "lowered")
     tab = WebTab(url, tmp_path / "tab.log")
     try:
-        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        _waits_for(tab, db, folder, "login", username="admin", password=PASSWORD)
         before = _version(db, entry)
         edit = dict(mode="entry", id=entry, name="db01", parent=folder,
                     fields=[{"key": "password", "value": "from-the-web"}])
-        saved = tab.do("save_object", **edit)
+        saved = tab.do("save_object", **edit,
+                       fail={"method": "POST", "path": "/api/sync", "mode": "before", "always": True})
         assert "folder waits for a re-key" in (saved["error"] or ""), saved
         assert not saved["view"]["dirty"] and _version(db, entry) == before, saved
 
@@ -250,7 +266,7 @@ def test_the_pages_own_landed_edit_sealed_again_by_the_rekey_is_no_change(
         else:
             _as_the_phone_writes_it(laptop, desk, entry, old_dek, more)
         _wait_for_rekey(laptop, desk, nodes["member"], folder, monkeypatch, change)
-        assert tab.do("refresh")["error"] is None  # the page holds the log that waits
+        _waits_for(tab, db, folder, "refresh")  # the page holds the log that waits
         revocation.push_with_queued_revocations(laptop, desk)  # the re-key lands
         new_dek = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
         assert new_dek != old_dek and _entry_dek(db, entry) == new_dek
@@ -320,7 +336,7 @@ def test_an_older_desktops_rekey_through_its_model_is_no_change(
         else:
             _as_the_phone_writes_it(laptop, desk, entry, old_dek, more)
         _wait_for_rekey(laptop, desk, nodes["member"], folder, monkeypatch, "lowered")
-        assert tab.do("refresh")["error"] is None  # the page holds the log that waits
+        _waits_for(tab, db, folder, "refresh")  # the page holds the log that waits
         with monkeypatch.context() as m:
             _as_an_older_desktop_reseals(m)
             revocation.push_with_queued_revocations(laptop, desk)  # the re-key lands
@@ -359,7 +375,7 @@ def test_a_laptop_edit_of_the_phones_entry_meanwhile_still_queues_the_conflict(
     _wait_for_rekey(laptop, desk, nodes["member"], folder, monkeypatch, "lowered")
     tab = WebTab(url, tmp_path / "tab.log")
     try:
-        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
+        _waits_for(tab, db, folder, "login", username="admin", password=PASSWORD)
         revocation.push_with_queued_revocations(laptop, desk)
         laptop.update_entry(entry, fields=[{"key": "password", "value": "laptop-edit", "sensitive": True}])
         desk.push()
