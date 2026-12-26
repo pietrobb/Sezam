@@ -4525,11 +4525,18 @@ function webGrantsWithoutKey(teamLog, _sodium) {
     const removed = new Set(bodies.filter(body => body.type === 'member.remove').map(body => body.data.user_id));
     const archivesOf = key => objects.filter(obj => obj.object_type === 'dek_archive' && obj.parent_ref === key);
     const keyOf = id => state.deks[id] || state.supersededDeks?.[id];
+    // I11: a replaced key sent again names no folder; the log does, or an archive of ours under it.
+    const everyKeyOf = folder => {
+        const logged = team.folders[folder].map(([key]) => key);
+        return new Set([...logged, ...objects.filter(obj => obj.object_type === 'dek' && obj.parent_ref === folder)
+            .map(dek => dek.id), ...logged.filter(keyOf).flatMap(key =>
+            [...webLostSuccessors(key, keyOf(key), folder, team, state, _sodium).keys()])]);
+    };
     const tagged = (folder, userId) => team.folders[folder].slice(1).some(([key, author]) =>
         (!keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) &&
             !webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)) ||
-        objects.some(dek => dek.object_type === 'dek' && dek.parent_ref === folder &&
-            archivesOf(dek.id).some(obj => removedByArchive(obj.id, dek.id, keyOf(dek.id), userId, _sodium)));
+        [...everyKeyOf(folder)].some(id =>
+            archivesOf(id).some(obj => removedByArchive(obj.id, id, keyOf(id), userId, _sodium)));
     return Object.keys(team.folders).filter(folder => TL.maySeal(team, folder)).flatMap(folder => {
         const dekId = TL.currentKey(team, folder);
         return TL.keyRecipients(team, folder)
@@ -4883,7 +4890,8 @@ function webLostSuccessors(oldDekId, dek, folder, team, view, _sodium) {
             if (archive.object_type !== 'dek_archive' || archive.is_deleted || archive.signer !== state.userId ||
                     keyId === oldDekId || lostSuccessors.has(keyId) || !ownKeyIds.has(keyId) ||
                     !(key instanceof Uint8Array) || (team && Object.hasOwn(team.dekIndex, keyId)) ||
-                    view.syncObjects[keyId]?.parent_ref !== folder) continue;
+                    // I11: a replaced key sent again names none; the archive proves it.
+                    ![folder, null, undefined].includes(view.syncObjects[keyId]?.parent_ref)) continue;
             let archived;
             try {
                 archived = unwrapDEK(base64ToBytes(archive.payload), key, archive.id,
@@ -5040,7 +5048,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
         // new browser), they stayed on it and nobody read them again. They
         // are sealed again here too, only under an own key (this KEK opens
         // it, the log does not know it, its signed key object names this
-        // folder) that an archive this account signed under it proves
+        // folder or none) that an archive this account signed under it proves
         // replaced the old key, and only copies this account signed.
         const lostSuccessors = webLostSuccessors(oldDekId, oldDek, folder, team, view, _sodium);
         const back = webRemovedAndBack(oldDekId, lostSuccessors, team, view, _sodium)

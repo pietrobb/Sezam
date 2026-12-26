@@ -49,7 +49,7 @@ PAGE = """
 
 def _seals(case: str = "", log: Log | None = None, me=A) -> list:
     functions = "\n".join(_function(name) for name in (
-        "webGrantsWithoutKey", "webKeysPassedOver", "removedByArchive"))
+        "webGrantsWithoutKey", "webKeysPassedOver", "webLostSuccessors", "removedByArchive"))
     script = functions + PAGE.replace("KEYS", json.dumps([K[2], K[3], K[4]])).replace("CASE", case)
     return _run(script, log or _log(), me=me)
 

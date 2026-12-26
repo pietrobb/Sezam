@@ -30,6 +30,29 @@ logger = logging.getLogger(__name__)
 OWN_ENVELOPES_CHECKED_META = "own_envelopes_checked_against_log"
 
 
+# Why no key goes by itself to a member the log lets read (_removed_before).
+WAS_REMOVED = ", and was removed from the team before"
+MAY_BE_REMOVED = ", and a re-key of it left nothing here that says whom it removed, so it may have been them"
+
+
+def _removal_shown(vault, state, folder: str, user_id: str) -> bool:
+    """Whether the log records a removal of ``user_id``, or a re-key of a key
+    of ``folder`` carries their tag."""
+    from .. import teamlog
+
+    for row in vault._db.fetchall("SELECT body FROM team_log"):
+        body = teamlog.parse_body(row["body"])
+        if body["type"] == "member.remove" and body["data"]["user_id"] == user_id:
+            return True
+    # Also past lost re-keys that did not remove them, as rule P looks
+    # (refuse_if_removed_is_back): an envelope sealed here would tell it
+    # that the admin let them in again.
+    chain = [key for key, _author in state.folders[folder]]
+    for key in chain:
+        chain += [new for new, _archive in vault._dek_mgr._successor_links(key) if new not in chain]
+    return any(vault._dek_mgr.removed_from(key, user_id) for key in chain)
+
+
 class OwnKeysMixin:
     """SyncClient methods: this account's own keys kept, carried and resealed across re-keys and rotations."""
 
@@ -577,9 +600,10 @@ class OwnKeysMixin:
                 if self._removed_before(state, folder, user_id) if (dek_id, user_id) in lacking \
                         else self._is_back_unasked(state, dek_id, user_id):
                     logger.warning(
-                        "%s has access to a folder by the team log and no key of it, and was removed from the team "
-                        "before: if they are to read it, run 'sezam grant-access %s %s%s'",
-                        user_id, user_id, folder, " --write" if recipient[2] == "write" else "")
+                        "%s has access to a folder by the team log and no key of it%s: "
+                        "if they are to read it, run 'sezam grant-access %s %s%s'",
+                        user_id, WAS_REMOVED if _removal_shown(self, state, folder, user_id) else MAY_BE_REMOVED,
+                        user_id, folder, " --write" if recipient[2] == "write" else "")
                     continue
                 self._db.execute(
                     "INSERT INTO access_envelopes "
@@ -608,21 +632,9 @@ class OwnKeysMixin:
         whose archive is not here may be one; not one whose key the server
         lost, so that the next was made from a key before it (lost_log_key):
         its archive never comes, and it held back everybody's key for good."""
-        from .. import teamlog
-
-        for row in self._db.fetchall("SELECT body FROM team_log"):
-            body = teamlog.parse_body(row["body"])
-            if body["type"] == "member.remove" and body["data"]["user_id"] == user_id:
-                return True
-        keys = [key for key, _author in state.folders[folder]]
-        # Also past lost re-keys that did not remove them, as rule P looks
-        # (refuse_if_removed_is_back): an envelope sealed here would tell it
-        # that the admin let them in again.
-        chain = list(keys)
-        for key in chain:
-            chain += [new for new, _archive in self._dek_mgr._successor_links(key) if new not in chain]
-        if any(self._dek_mgr.removed_from(key, user_id) for key in chain):
+        if _removal_shown(self, state, folder, user_id):
             return True
+        keys = [key for key, _author in state.folders[folder]]
         shown = {0}
         for at, old in enumerate(keys):
             for new, _archive in self._dek_mgr._successor_links(old):

@@ -262,6 +262,34 @@ def own_archives_lost(db: "VaultDB", dek_mgr: "DEKManager", served: set[str]) ->
     ]
 
 
+def own_chains_lost(
+    db: "VaultDB", dek_mgr: "DEKManager", user_id: str, team, own_wraps: dict, keys_kept: set[str], served: set[str],
+) -> tuple[list[str], list[str]]:
+    """What a full resync keeps and sends again of this account's re-keys
+    (I11, operator rule x1): (keys, archives).
+
+    ``keys_kept``: the keys the server holds or gets again. For a folder whose
+    current key is one of those, the own keys before it (``own_wraps``) that
+    the server lost; for every own key left, the archives under it that the
+    server lost (``served``: the archives it holds). An archive says which
+    key the re-key replaced and whom it removed: without it nobody can tell a
+    lost one from a removal the server hides, and a member with no envelope on
+    the folder's next key never got it (sync_own_keys._removed_before, the
+    page's webGrantsWithoutKey). They are the objects this account signed; no
+    envelope goes with them. The server takes archives from the log's admin only."""
+    if dek_mgr is None or team is None or not teamlog.is_admin(team, user_id):
+        return [], []
+    keys = [
+        key for chain in team.folders.values() if chain[-1][0] in keys_kept
+        for key, _author in chain[:-1] if key in own_wraps and key not in keys_kept
+    ]
+    left = keys_kept | set(keys)
+    return keys, [
+        archive_id for archive_id in own_archives_lost(db, dek_mgr, served)
+        if db.fetchone("SELECT replaced_by FROM dek_archive WHERE id = ?", (archive_id,))["replaced_by"] in left
+    ]
+
+
 def own_envelopes_lost(db: "VaultDB", user_id: str, served: set[str], keys_served: set[str]) -> list[str]:
     """This account's sent envelopes the server holds no copy of that the
     confirmed log still allows: the folder's current key, a member the log

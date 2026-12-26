@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import (
-    drop_refused, key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, resync_went_back,
+    drop_refused, key_resend, key_store, log_put_back, lost_grant_keys, oplock, outbox, pending_states, resync_went_back,
     saved_copy, sync_reask,
 )
 from .sync_pull import cursor_after
@@ -758,6 +758,10 @@ class ResyncMixin:
         named_wraps = own_wraps or self._own_dek_wraps(with_key_change=True)
         log_named, log_named_envelopes = self._own_keys_the_log_names(
             named_wraps, ids_by_type["dek"], ids_by_type["envelope"])
+        # I11: with the keys before them, and the archive each re-key left.
+        earlier_keys, lost_archives = key_resend.own_chains_lost(
+            self._db, self._dek_mgr, self._user_id, self.team_state(), named_wraps,
+            set(ids_by_type["dek"]) | set(log_named), set(ids_by_type["dek_archive"]))
         log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
         unsent_grants = self._own_unsent_grants(
@@ -811,7 +815,9 @@ class ResyncMixin:
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, {})
             self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, left_unsent)
             self._db.set_meta_json(pending_states.DROPPED_HELD_META, {})  # the whole list was read
-            self._db.execute("UPDATE dek_archive SET version = 0")
+            self._db.execute(
+                f"UPDATE dek_archive SET version = 0 WHERE id NOT IN ({','.join('?' for _ in lost_archives)})",
+                tuple(lost_archives))
             self._db.execute("DELETE FROM audit_dag_edges")
 
             self._pulled_dek_ids, self._pulled_moves = [], []
@@ -891,7 +897,7 @@ class ResyncMixin:
                 outbox.requeue(self._db, outbox.ENVELOPE, envelope_id)
             for envelope_id, grant in unsent_grants.items():
                 outbox.put(self._db, outbox.TEAM_GRANT, grant, envelope_id)
-            prune("dek_archive", ids_by_type["dek_archive"])
+            prune("dek_archive", ids_by_type["dek_archive"] + lost_archives)
             kept_back = drop_refused.kept_put_back(put_back, unauthorized)
             prune("entries", [i for i in ids_by_type["entry"] if i not in unauthorized] + held_ids
                   + list(kept_sent["entries"]) + list(kept_back["entries"]))
@@ -908,12 +914,12 @@ class ResyncMixin:
                 "(SELECT id FROM nodes UNION SELECT id FROM entries)"
             )
             self._db.execute("DELETE FROM vault_meta WHERE key IN (?, ?)", (SERVER_ROLLBACK_META, REJOINED_META))
-            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (RESEED_ARCHIVES_META,))
+            self._db.set_meta_json(RESEED_ARCHIVES_META, lost_archives)
             sync_reask.forget(self._db)
             self._detach_orphan_deks()
             kept_dek_ids = list(ids_by_type["dek"]) + ([own_root["dek_id"]] if own_root and own_root["dek_id"] else [])
             kept_dek_ids += self._own_deks_still_in_use(own_wraps, kept_dek_ids)
-            kept_dek_ids += [dek_id for dek_id in log_named if dek_id not in kept_dek_ids]
+            kept_dek_ids += [dek_id for dek_id in [*log_named, *earlier_keys] if dek_id not in kept_dek_ids]
             local_audit_ids = [
                 row["id"] for row in self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'")
             ]
@@ -957,7 +963,7 @@ class ResyncMixin:
                             obj_id, server_copy.get("version", 1), server_copy["payload_hash"],
                             parent=server_copy.get("parent_ref") or "",
                         )
-            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)
+            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in [*log_named, *earlier_keys]}}, objects)
             resync_went_back.send_again(self, went_back, confirmed_folders)
             self._validate_audit_dag()
             if self.has_pending_key_change() and self._dek_mgr is not None:

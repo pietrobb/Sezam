@@ -124,8 +124,10 @@ def test_the_owner_seals_again_another_writers_copy_the_restored_server_holds(se
     state = desk.team_state()
     assert teamlog.current_key(state, team) == new_key  # the log kept the re-key
     assert teamlog.key_generation(state, team, old_key)[0] == "old"
-    # Neither the archive nor the old key's mirror row is what decides.
-    assert laptop.db.fetchone("SELECT 1 FROM dek_archive") is None
+    # Neither the archive nor the old key's mirror row is what decides. Since
+    # I11 the full resync keeps the archive, to send it again; gone here, as
+    # on a device that never had it.
+    assert laptop.db.execute("DELETE FROM dek_archive").rowcount == 1
     assert desk.push()["conflicts"] == []
     assert desk.push()["conflicts"] == []  # sync settles
 

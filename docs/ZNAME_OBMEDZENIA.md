@@ -229,8 +229,9 @@ denník ho menoval, priečinok neotvoril a jeho zápis ostatní nevideli.
   denníka alebo zo značky re-key, aj keď je za ďalšou stratenou výmenou kľúča
   (zníženie prístupu niekoho iného), a kľúč nepošle ani vtedy, keď mu k zapísanej
   výmene kľúča chýba archív so značkou. Desktop to zapíše do logu aj s príkazom
-  `sezam grant-access USER_ID FOLDER_ID [--write]`; ten kľúč pošle. Stránka
-  mlčí.
+  `sezam grant-access USER_ID FOLDER_ID [--write]`; ten kľúč pošle. „Was removed
+  from the team before“ napíše, len keď to denník alebo značka hovorí; pri
+  chýbajúcom archíve napíše, že to mohol byť on. Stránka mlčí.
 - Priečinok, ktorý čaká na re-key, a priečinok, ktorého vlastný stratený re-key
   zariadenie ešte len vráti do denníka, sa nepečatí.
 - Priečinok vytvorený a zdieľaný až po zálohe, keď tím zmenilo ako prvé iné
@@ -3032,8 +3033,9 @@ Otvorené (iné balíky):
   SecondAdminMachine, bez d11) padá rovnako aj na tomto strome.
 - **C3: stratený kľúč sa posiela znova len plným resyncom držiteľa** (balík
   resend). Po obnove servera A pošle kľúč, ktorý server stratil, len vo
-  svojom plnom resyncu a len aktuálny kľúč priečinka, ktorý vyrobil tento
-  účet (`_own_keys_the_log_names`); archívy pod ním ani medzigenerácie nie.
+  svojom plnom resyncu a len kľúče, ktoré vyrobil tento účet
+  (`_own_keys_the_log_names`). Od I11 pošle admin aj ich archívy a svoje
+  staršie kľúče priečinka (`own_chains_lost`, nižšie).
   Zariadenie, ktoré starý kľúč nikdy neotvorilo (nový desktop účtu, člen),
   históriu pod ním (napr. zmazanie zapečatené m6-ovým kľúčom) neotvorí.
 - **Chyba kryptografie zo zrkadla** (obálka alebo archív kľúč neotvorí a
@@ -3303,7 +3305,7 @@ alebo stránka admina, keď je to jediné zariadenie, ktoré má.
 
 **Kto do priečinka patrí a obálku na K3 nedostal** (int10-d; pridaný po zálohe,
 takže server jeho účet nepoznal, keď K3 vznikol). Zariadenie admina mu K3
-zapečatí, keď sa vráti. Archív K2 už nepríde: kľúč, ktorý K3 preskočil (archív
+zapečatí, keď sa vráti. Archív K2 nepríde, kým sa neozve zariadenie s K2: kľúč, ktorý K3 preskočil (archív
 K3 otvára K1), sa neberie ako skryté odobratie, inak by ho nedostal nikto a
 navždy. Iný re-key bez archívu kľúč zadrží ďalej (`_removed_before`,
 `webKeysPassedOver`).
@@ -3328,6 +3330,20 @@ bez cesty von. Kópiu, ktorú si úplný resync nechal, teraz nahradí každá, 
 denník pustí (`keptThroughResync`). Platí to len o tej jednej kópii: dva obsahy
 tej istej verzie sa po nej hlásia ďalej. Test
 `tests/test_r13_restore_phone_next_key.py`, mutanty NX5 až NX9.
+
+**Kľúč poslaný znova ide aj so svojím archívom** (I11, pravidlo x1). Laptop
+prekľúčoval F z K1 na K2 a server sa obnovil zo zálohy spred toho. Plný resync
+laptopu poslal K2 znova, no archív K2 zahodil, a z viacerých stratených kľúčov
+poslal len posledný. Keď potom admin odobral niekoho iného skôr, než sa vrátil člen
+pridaný po zálohe, chýbajúci archív vyzeral ako skryté odobratie a člen ostal bez
+kľúča. Teraz plný resync desktopu admina pošle všetky vlastné kľúče priečinka, ktoré
+server stratil, a archív každého vlastného kľúča, ktorý na serveri chýba; aj keď sa
+predošlý push prerušil pred archívmi. Archív ďalej menuje, koho výmena odobrala:
+ten kľúč nedostane, ani keď sa neskôr stratí aj denník. Nahradený kľúč ide bez
+priečinka, rovnako ako pri reseede; nový desktop ho už neberie za kľúč auditu a
+stránka číta aj značku pod ním. Testy `tests/test_r13_archives_sent_again.py`,
+mutanty AR1 až AR10, ARw1 až ARw3. Rejoin člena archívy neposiela (server ich berie
+len od admina), stránka neposiela znova žiadny kľúč; reseed ich posielal aj predtým.
 
 Testy `tests/test_r13_restore_lost_key.py`, `tests/test_r13_restore_page.py`,
 `tests/test_r13_restore_meets_grant_key.py`,
@@ -3357,12 +3373,17 @@ Ostáva:
   obsahom na oboch stranách; vyrieši ho ktorákoľvek voľba.
 - Keď web pri takom re-key nechá položku, ktorá sa neotvorí, na starom kľúči,
   nemenuje ju (pri odobratí ju menuje).
-- Ak má admin len web, člen po rejoine čaká na kľúč, kým nepríde desktop.
 - Položku, ktorá ostala pod strateným kľúčom, desktop admina neukáže ani
   nemenuje, kým sa nevráti zariadenie, ktoré ten kľúč drží (stránka ju ukáže ako
   zašifrovanú).
 - Čo telefón vrátil zo súboru skôr, než vznikol K3, po ňom zo zoznamu zmizne;
   vráti to ďalšie „Import unsent changes“ v Nastaveniach. Nič na to neupozorní.
+- Kto do priečinka patrí a obálku na K3 nedostal, sám ju nedostane, keď K2 vyrobil
+  bývalý admin a nový admin má len web: archív K2 na server nepríde (berie ho len od
+  admina) a stránka nevie, či stratený kľúč nezakrýva jeho odobratie. Cesta von:
+  prihlásiť účet admina na desktope, aj na novom, synchronizovať a spustiť príkaz,
+  ktorý napíše do logu: `sezam grant-access USER_ID FOLDER_ID [--write]`.
+- To isté, keď archív niektorej výmeny kľúča nemá už žiadne zariadenie admina.
 
 ## Opravené: odobratie člena vždy dobehne (R13 rekey-net; D5 bod 3, pravidlá M a P)
 

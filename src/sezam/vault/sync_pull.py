@@ -868,8 +868,11 @@ class PullMixin:
             if dek_row is None:
                 continue
             if not dek_row["node_id"]:
-                if dek_id in self._new_unbound_dek_ids and dek_id not in foreign:
-                    self._derive_unbound_scope(dek_id)
+                named = team is not None and dek_id in team.dek_index
+                if dek_id not in foreign and (
+                    dek_id in self._new_unbound_dek_ids or named and dek_row["scope"] == "audit"
+                ):
+                    self._derive_unbound_scope(dek_id, named)
                 continue
             node_id = dek_row["node_id"]
             node_row = self._db.fetchone(
@@ -1143,7 +1146,7 @@ class PullMixin:
         # id would hand the folder back to the key a removed member holds.
         return newcomer > current
 
-    def _derive_unbound_scope(self, dek_id: str) -> None:
+    def _derive_unbound_scope(self, dek_id: str, named: bool = False) -> None:
         """The role of a new key of ours that names no folder, from signed meta.
 
         Stateful test SM82: the unsigned label was taken for such a key, so
@@ -1153,6 +1156,10 @@ class PullMixin:
         personal key (a member's names no folder); a key that seals no
         folder's meta is an audit key. TL7: a tier-2 item's key in a personal
         root's tree names no folder either; it seals that item, no folder.
+        I11: nor does a replaced folder key a reseed or a full resync sent
+        again; ``named`` (by the team log), or with the archive of its re-key,
+        it is no audit key: a member who is out may hold it, and rule P looks
+        only at folder keys.
         """
         sealed = self._db.fetchall(
             "SELECT id, parent_id FROM nodes WHERE substr(encrypted_meta, 4, 26) = ?",
@@ -1170,7 +1177,8 @@ class PullMixin:
         ):
             scope = "tier2"
         else:
-            scope = "audit"
+            named = named or self._db.fetchone("SELECT 1 FROM dek_archive WHERE replaced_by = ?", (dek_id,))
+            scope = "folder" if named else "audit"
         self._db.execute("UPDATE deks SET scope = ? WHERE id = ?", (scope, dek_id))
 
     def _key_change_dek_ids(self) -> set[str]:

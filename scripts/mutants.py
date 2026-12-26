@@ -1344,7 +1344,7 @@ MUTANTS = (
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
-        "            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in log_named}}, objects)\n",
+        "            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in [*log_named, *earlier_keys]}}, objects)\n",
         "            pass\n",
         ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
         "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
@@ -5066,7 +5066,7 @@ MUTANTS = (
     ),
     Mutant(
         "DT32", "open", "web/static/js/app.js",
-        "                    view.syncObjects[keyId]?.parent_ref !== folder) continue;",
+        "                    ![folder, null, undefined].includes(view.syncObjects[keyId]?.parent_ref)) continue;",
         "                    false) continue;",
         ("tests/test_r13_d15_sa_web_lost_rekey.py",),
         "security (d15-sa review 5 B2): another folder's key counts as this folder's lost successor",
@@ -9894,6 +9894,8 @@ MUTANTS += (
 # R13 lost grant D: a grant made again brings its key; half a lost readmit.
 GK = "tests/test_r13_grant_key.py::"
 GKR = "tests/test_r13_grant_key_readmit.py::"
+AR = "tests/test_r13_archives_sent_again.py::"
+AR_PY = "src/sezam/vault/sync_resync.py"
 GKU = "tests/test_r13_grant_key_rules.py::"
 GK_PY = "src/sezam/vault/sync_own_keys.py"
 MDG = ("tests/test_r13_restore_meets_grant_key.py::"
@@ -9957,30 +9959,30 @@ MUTANTS += (
     ),
     Mutant(
         "GK8", "open", GK_PY,
-        "            if body[\"type\"] == \"member.remove\" and body[\"data\"][\"user_id\"] == user_id:\n",
-        "            if False:\n",
+        "        if body[\"type\"] == \"member.remove\" and body[\"data\"][\"user_id\"] == user_id:\n",
+        "        if False:\n",
         (GK + "test_nor_does_one_whose_removal_re_keyed_nothing[laptop]",),
         "a readmission made again past a removal the log records brings the key by itself",
     ),
     Mutant(
         "GK9", "open", GK_PY,
-        "any(self._dek_mgr.removed_from(key, user_id) for key in chain)",
+        "any(vault._dek_mgr.removed_from(key, user_id) for key in chain)",
         "False",
         (GK + "test_a_removal_the_log_does_not_name_brings_no_key[laptop-served]",),
         "a removal only the re-key's tag shows does not hold the key back",
     ),
     Mutant(
         "GK28", "open", GK_PY,
-        "            chain += [new for new, _archive in self._dek_mgr._successor_links(key) if new not in chain]\n",
-        "            pass\n",
+        "        chain += [new for new, _archive in vault._dek_mgr._successor_links(key) if new not in chain]\n",
+        "        pass\n",
         (GK + "test_a_removal_behind_lost_lowerings_brings_no_key_either[desktop]",),
         "leak (D4 (2)): a removal behind another lost re-key does not hold the key back, and the next re-key takes the "
         "envelope for the admin's word that the member is back",
     ),
     Mutant(
         "GK29", "open", GK_PY,
-        "        for key in chain:\n",
-        "        for key in list(chain):\n",
+        "    for key in chain:\n",
+        "    for key in list(chain):\n",
         (GK + "test_a_removal_behind_lost_lowerings_brings_no_key_either[desktop]",),
         "leak (D4 (2)): one lost re-key is looked past, not two",
     ),
@@ -10130,10 +10132,102 @@ MUTANTS += (
     ),
     Mutant(
         "GKw11", "branch", RU_JS,
-        "dek.object_type === 'dek' && dek.parent_ref === folder &&\n",
-        "dek.object_type === 'dek' &&\n",
+        "obj.object_type === 'dek' && obj.parent_ref === folder)\n",
+        "obj.object_type === 'dek')\n",
         (GK_HAS,),
         "page: another folder's re-key holds this folder's key back",
+    ),
+    # R13 I11: a key sent again after a restore brings its archive.
+    Mutant(
+        "AR1", "revert", AR_PY,
+        "            set(ids_by_type[\"dek\"]) | set(log_named), set(ids_by_type[\"dek_archive\"]))\n",
+        "            set(ids_by_type[\"dek\"]) | set(log_named), set(ids_by_type[\"dek_archive\"])) and ([], [])\n",
+        (AR + "test_a_member_who_joined_after_the_backup_gets_the_next_key[laptop-page]",),
+        "x1: a member who joined after the backup gets no key once somebody else is removed before she is back",
+    ),
+    Mutant(
+        "AR2", "branch", "src/sezam/vault/key_resend.py",
+        "        for key, _author in chain[:-1] if key in own_wraps and key not in keys_kept\n",
+        "        for key, _author in chain[:0]\n",
+        (AR + "test_a_member_who_joined_after_the_backup_gets_the_next_key[laptop-page]",),
+        "x1: of two lost re-keys only the last goes again, and the first counts as a hidden removal",
+    ),
+    Mutant(
+        "AR3", "branch", "src/sezam/vault/key_resend.py",
+        "    left = keys_kept | set(keys)\n",
+        "    left = keys_kept - {k for c in team.folders.values() for k, _a in c} | set(keys)\n",
+        (AR + "test_what_a_cut_push_did_not_bring_goes_with_the_next_resync[second-the archives]",),
+        "a push cut before the archives, and the same resync once more, lose them for good",
+    ),
+    Mutant(
+        "AR4", "open", "src/sezam/vault/key_resend.py",
+        "    if dek_mgr is None or team is None or not teamlog.is_admin(team, user_id):\n        return [], []\n",
+        "    if dek_mgr is None or team is None:\n        return [], []\n",
+        (AR + "test_an_interim_admins_resync_sends_no_archive",),
+        "a former admin's every push is refused: the server takes archives from the admin only",
+    ),
+    Mutant(
+        "AR5", "revert", AR_PY,
+        "            self._db.set_meta_json(RESEED_ARCHIVES_META, lost_archives)\n",
+        "            self._db.execute(\"DELETE FROM vault_meta WHERE key = ?\", (RESEED_ARCHIVES_META,))\n",
+        (AR + "test_what_a_cut_push_did_not_bring_goes_with_the_next_resync[laptop-the archives]",),
+        "x1: the archives stay on this device; the page and a new desktop never see them",
+    ),
+    Mutant(
+        "AR6", "branch", "src/sezam/vault/sync_pull.py",
+        "                    dek_id in self._new_unbound_dek_ids or named and dek_row[\"scope\"] == \"audit\"\n",
+        "                    dek_id in self._new_unbound_dek_ids\n",
+        (AR + "test_a_replaced_key_is_nobodys_audit_key",),
+        "a folder key taken for an audit key before stays one",
+    ),
+    Mutant(
+        "AR7", "revert", "src/sezam/vault/sync_pull.py",
+        "            scope = \"folder\" if named else \"audit\"\n",
+        "            scope = \"audit\"\n",
+        (AR + "test_a_replaced_key_is_nobodys_audit_key",),
+        "a new desktop may seal audit details with a key a removed member holds",
+    ),
+    Mutant(
+        "AR8", "open", "src/sezam/vault/sync_pull.py",
+        "            named = named or self._db.fetchone(\"SELECT 1 FROM dek_archive WHERE replaced_by = ?\", (dek_id,))\n",
+        "",
+        (AR + "test_the_archives_name_the_removed_after_the_log_is_lost_too[new laptop]",),
+        "leak (D4 (2)): rule P does not see whom the re-key to a key sent again removed",
+    ),
+    Mutant(
+        "AR9", "revert", GK_PY,
+        "WAS_REMOVED if _removal_shown(self, state, folder, user_id) else MAY_BE_REMOVED",
+        "WAS_REMOVED",
+        (AR + "test_the_admin_is_told_why_no_key_went",),
+        "the log says a member was removed who never was",
+    ),
+    Mutant(
+        "AR10", "branch", GK_PY,
+        "WAS_REMOVED if _removal_shown(self, state, folder, user_id) else MAY_BE_REMOVED",
+        "MAY_BE_REMOVED",
+        (AR + "test_the_admin_is_told_of_a_removal_that_is_known",),
+        "the admin is not told that the member was removed before",
+    ),
+    Mutant(
+        "ARw1", "open", RU_JS,
+        "        return new Set([...logged, ...objects",
+        "        return new Set([...objects",
+        (AR + "test_the_page_reads_the_archive_of_a_key_that_names_no_folder",),
+        "page, leak (D4 (2)): the tag under a key sent again without its folder is not read",
+    ),
+    Mutant(
+        "ARw2", "open", RU_JS,
+        "...logged.filter(keyOf).flatMap(key =>\n",
+        "...[].flatMap(key =>\n",
+        (AR + "test_the_page_reads_the_archive_of_a_key_that_names_no_folder",),
+        "page, leak (D4 (2)): the same once the log lost that key, and rule P takes the envelope for the admin's word",
+    ),
+    Mutant(
+        "ARw3", "revert", RU_JS,
+        "![folder, null, undefined].includes(view.syncObjects[keyId]?.parent_ref)) continue;",
+        "view.syncObjects[keyId]?.parent_ref !== folder) continue;",
+        (AR + "test_the_archives_name_the_removed_after_the_log_is_lost_too[new page]",),
+        "page, leak (D4 (2)): rule P does not see whom the re-key to a key sent again removed",
     ),
     # R13 int10-d: where restore-2 meets grant-key and edit-vs-move.
     Mutant(
@@ -10202,8 +10296,8 @@ MUTANTS += (
     ),
     Mutant(
         "GKw31", "open", RU_JS,
-        "dek.object_type === 'dek' && dek.parent_ref === folder &&\n",
-        "dek.object_type === 'dek' && provenDekSuccessors()[TL.currentKey(team, folder)] === dek.id &&\n",
+        "obj.object_type === 'dek' && obj.parent_ref === folder)\n",
+        "obj.object_type === 'dek' && provenDekSuccessors()[TL.currentKey(team, folder)] === obj.id)\n",
         ("tests/test_r13_grant_key_rules.py::test_nobody_gets_one_where[so did one the log does not name]",),
         "page, leak (D4 (2)): a removal behind another lost re-key does not hold the key back",
     ),
