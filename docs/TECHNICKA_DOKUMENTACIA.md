@@ -2529,6 +2529,7 @@ Dôkaz overuje, že žiadateľ drží súkromný kľúč identity, ktorú navrhu
    - audit záznamy, ktorých podpis overí voči kľúčom nového servera (ostatné by zablokovali každý push, preto ostanú len lokálne),
    - `last_known_commit_seq = 0` a zmazaný sync checkpoint, inak by klient nový server bral ako rollback. `last_pushed_key_epoch = key_epoch`, lebo epochu už nastavil bootstrap.
    Tímové priečinky, ktoré visia pod priečinkom iného účtu (koreň zakladateľa, ktorý odovzdal rolu), dá admin pod svoj koreň (`team_folders_home.bring_team_folders_home`, R13 i10): server neberie nič živé pod priečinkom, ktorý nemá, a cudzí koreň nepošle nik iný. Denník, ktorý založil iný účet, ide na prázdny server v jednej požiadavke (`TeamLogRestore`, najviac 20 000 záznamov), lebo server ho bez účtu zakladateľa vezme len od admina, ktorým končí (`_refuse_restored_founder`).
+   Bez straty servera robí to isté koniec každého pushu admina s priečinkami v strome odobratého člena (`bring_removed_members_folders_home`, R13 i13; na stránke `bringWebFoldersOfRemovedHome`).
 5. Pushne a stiahne (nový checkpoint). Až potom zmaže `pending_server_reseed`. Ak server niečo odmietne, záznam ostane a ďalšie `sezam server reseed` pošle zvyšok.
 
 **Ostatné zariadenia účtu** majú checkpoint z pôvodného servera s vyšším `commit_seq`. Nový server preto hlásia ako rollback a nechajú si lokálne dáta, lebo ho nevedia odlíšiť od útoku. Po overení, že reseed urobil vlastník, sa zosynchronizujú cez `sezam pull --full-resync`.

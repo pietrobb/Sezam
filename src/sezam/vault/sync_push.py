@@ -35,6 +35,7 @@ from .sync_limits import (
     require_fits_atomic_unit,
     split_for_push,
 )
+from .team_folders_home import bring_removed_members_folders_home
 from .team_log_local import TeamLogMismatch, local_team_state, projected_team_state, rekey_changes
 
 from .sync_common import (
@@ -131,6 +132,7 @@ class PushMixin:
         came = bring_home(self)
         if came and resp.get("reseal_waits"):
             resp["reseal_waits"] = {i: why for i, why in resp["reseal_waits"].items() if i not in came}
+        bring_removed_members_folders_home(self)
         return resp
 
     def _envelope_object(self, row) -> dict:

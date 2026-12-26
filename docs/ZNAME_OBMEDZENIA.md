@@ -1376,6 +1376,52 @@ Ostáva:
 - Keď Dave nemá počítač, len stránku alebo telefón, reseed nespustí (tak je to
   pre každého admina).
 
+Zdieľaný priečinok v priečinku člena, ktorý odišiel (R13 i13). Zakladateľ
+zdieľal `Work/Deep`, pričom `Work` je len jeho, odovzdal rolu Davovi a Dave ho
+odobral. Bez akejkoľvek poruchy servera potom `Deep` chýbal na každom novom
+počítači a stránke Dava aj členov: čo odobratý účet napísal hlbšie vo vlastnom
+strome, neuzná nikto, kto to ešte nemá. Davov starý počítač ho čítal, ale
+nemohol premenovať ani presunúť, a keď sa stratil, nemal ho z adminových
+zariadení nikto. To isté platilo pre každého, kto raz viedol tím a odišiel.
+- Najbližší push adminovho počítača alebo synchronizácia jeho stránky dá taký
+  priečinok pod koreň admina (`team_folders_home.bring_removed_members_folders_home`,
+  `bringWebFoldersOfRemovedHome`), aj keď ho to zariadenie ešte nevidelo a aj
+  keď odobratie urobilo iné. Kľúč, členovia aj obsah ostanú. Admin, ktorý mal
+  vždy len stránku, dostane pritom vlastný koreň.
+- Názov bol zapečatený kľúčom odobratého, takže sa priečinok volá svojím id,
+  kým ho admin nepremenuje; počítač aj stránka to povedia.
+- Presunie sa len priečinok hlbšie než priamo pod koreňom odobratého. Ten, čo
+  je priamo pod ním, vidí každé zariadenie; ostáva na mieste aj s názvom, ktorý
+  mu dal vlastník (test stavového stroja
+  `..._the_admin_puts_back_a_handover_and_removal_the_server_lost`).
+- Čí je strom, hovorí podpis kľúča jeho vrchného priečinka (na stránke podpis
+  toho priečinka). Kým je vlastník aktívny člen, priečinok ostáva, kde ho má.
+- Platí to v každej hĺbke (`Work/Sub/Deep`), aj keď nové zariadenie neuznalo
+  ani priečinky medzi tým.
+- Presunie sa len zo stromu toho, kto podľa denníka viedol tím a vyrobil
+  niektorý kľúč priečinka, a len keď ho tam podpísal on; nie z priečinka, ktorý
+  má iný člen priamo pod jeho koreňom. Inak by čitateľ spolu so serverom zavesil tímový
+  priečinok do stromu odobratého a admin by taký presun podpísal: všetky
+  zariadenia by prišli o jeho miesto a názov.
+- Posiela sa priamo, bez zápisu do fronty: keď bolo rýchlejšie iné zariadenie
+  admina, server to odmietne, konflikt nevznikne a pull prinesie jeho kópiu.
+
+Testy `tests/test_r13_i13_folder_in_a_removed_members_tree.py`, mutanty FH1 – FH38.
+
+Ostáva:
+- Odobratý, ktorý tím viedol, môže so serverom, ktorý mu pomáha, takto dať
+  presunúť priečinok, ku ktorému kedysi vyrobil kľúč: presun podpísaný pred
+  odchodom vyzerá rovnako. Stratí sa miesto a názov, kľúč ani obsah nie.
+- Telefón priečinky nepresúva. Adminovi, ktorý má len telefón, taký priečinok
+  chýba, kým sa neprihlási na stránke alebo na počítači.
+- Priečinok priamo pod koreňom odobratého admin ani potom na počítači
+  nepremenuje a nepresunie (názov je pod kľúčom odobratého). Obsah je dostupný.
+- Kým zakladateľ ostáva členom, Dave jeho priečinok na počítači nepremenuje ani
+  nepresunie (názov je pod zakladateľovým kľúčom). Premenuje ho zakladateľ, keď
+  mu doň Dave dá zápis. Čítať a písať v ňom môžu všetci ako predtým.
+- Nový počítač, ktorý taký priečinok odmietol ešte pred touto verziou, ho dostane
+  od iného zariadenia admina alebo po `sezam pull --full-resync`.
+
 Ostáva:
 - Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
   len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).

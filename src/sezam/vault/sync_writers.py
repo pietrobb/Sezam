@@ -335,6 +335,8 @@ class WritersMixin:
                     obj_id in kept and kept[obj_id].get("client_signature") == obj.get("client_signature")
                     or (obj_id in below or refusals.get(obj_id) == OTHER_FOLDERS_KEY)
                     and belongs_to_its_key(team, obj, self._signer_id(obj))
+                    # A team folder in the tree of who left (team_folders_home.py), its name under a key of theirs.
+                    or team is not None and obj_id in team.folders and _sealing_dek_id(obj) not in team.dek_index
                     or edits_what_is_held(self._db, team, obj, self._signer_id(obj))):
                 other_key[obj_id] = obj
             ignored[obj_id] = parent

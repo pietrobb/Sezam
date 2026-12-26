@@ -25,6 +25,7 @@ let state = {
     selectedEntry: null,    // currently displayed entry
     selectedFolderId: null, // currently selected folder in tree
     rootNodeId: null,       // id of the root "Vault" folder
+    ownRootMade: false,     // bringWebFoldersOfRemovedHome made this account's own root
     keyEpoch: 0,            // highest server-confirmed KEK/password epoch
     keyMaterialHash: null,  // server's key_material_hash at that epoch (SM80)
     syncCheckpoint: null,   // authenticated rollback checkpoint loaded from IndexedDB
@@ -2545,6 +2546,7 @@ function resetSession() {
     state.selectedEntry = null;
     state.selectedFolderId = null;
     state.rootNodeId = null;
+    state.ownRootMade = false;
     state.keyEpoch = 0;
     state.keyMaterialHash = null;
     state.syncCheckpoint = null;
@@ -4297,6 +4299,10 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
         await pullAndBuildTreeLocked(session, false, left);
         return;
     }
+    if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
+    const home = await bringWebFoldersOfRemovedHome(_sodium, left);
+    if (home) await pullAndBuildTreeLocked(session, false, left);
+    if (home !== 0) return;
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     if (await resealOwnWritesUnderSuccessors()) {
         await pullAndBuildTreeLocked(session);
@@ -9412,10 +9418,15 @@ function payloadDekId(vaultObj) {
 function webLostKeysReplaced(_sodium) {
     const { team } = state.teamLog;
     // The folders with such a key at all: mostly none, and no archive is opened.
-    const unnamed = new Set(Object.values(state.syncObjects || {})
-        .filter(obj => obj.object_type === 'dek' && !Object.hasOwn(team.dekIndex, obj.id)).map(obj => obj.parent_ref));
+    // One a restore had sent again names none (I11), as a root key does; what
+    // it replaced is in an archive under it: then every folder is asked.
+    const objects = Object.values(state.syncObjects || {});
+    const archives = new Set(objects.filter(obj => obj.object_type === 'dek_archive').map(obj => obj.parent_ref));
+    const unnamed = new Set(objects
+        .filter(obj => obj.object_type === 'dek' && !Object.hasOwn(team.dekIndex, obj.id) && (obj.parent_ref || archives.has(obj.id)))
+        .map(obj => obj.parent_ref || null));
     const successors = {};
-    for (const folder of Object.keys(team.folders).filter(id => unnamed.has(id))) {
+    for (const folder of Object.keys(team.folders).filter(id => unnamed.has(id) || unnamed.has(null))) {
         const current = globalThis.SezamTeamLog.currentKey(team, folder);
         for (const [key] of team.folders[folder]) {
             const bytes = state.deks[key] || state.supersededDeks?.[key];
@@ -9719,6 +9730,89 @@ async function bringWebStraysHome(_sodium, left) {
     }
     await saveWebStrays(noted, _sodium);
     return came.size;
+}
+
+/**
+ * R13 i13: the live team folders below the first level of the tree of an
+ * account that led the team and is removed (who signed its top folder), with
+ * no unsent change here: [{copy, base}], `base` the copy the server has. There such a tree
+ * counts for nobody who has not taken it before: a new page kept the folder
+ * apart with all that is in it. One in the top folder shows everywhere and stays.
+ */
+function webFoldersOfRemovedOwners(team) {
+    const objects = state.syncObjects || {};
+    const out = [];
+    for (const folder of Object.keys(team.folders)) {
+        const apart = state.refusedCopies?.[folder];
+        // One never taken: only with a name under a key of its owner's (desktop: sync_writers).
+        const copy = objects[folder] ||
+            (apart && !Object.hasOwn(team.dekIndex, payloadDekId(apart.copy)) ? apart.copy : null);
+        if (!copy || copy.is_deleted || state.outbox?.[folder] || state.syncConflicts?.[folder]) continue;
+        const at = id => objects[id] || state.refusedCopies?.[id]?.copy;  // one between may be refused as well
+        const shared = node => Object.hasOwn(team.folders, node.id);
+        let top = at(copy.parent_ref);
+        for (const seen = new Set(); top?.parent_ref && !seen.has(top.id) && !shared(top); top = at(top.parent_ref)) seen.add(top.id);
+        const owner = top && !top.parent_ref && top.id !== copy.parent_ref && !shared(top) ? top.signer || top.owner_id : null;
+        // Only the tree of who made a key of the folder, says the log, and only
+        // as they left it: anybody else, with the server, would have the admin
+        // move and rename a folder for them.
+        if (!team.folders[folder].some(([, maker]) => maker === owner) || team.members[owner].active) continue;
+        if ((copy.signer || copy.owner_id) !== owner) continue;
+        out.push({ copy, base: Number(apart?.copy.version) >= Number(copy.version) ? apart.copy : copy });
+    }
+    return out;
+}
+
+/**
+ * R13 i13: the admin's page puts them below this account's own root, as the
+ * desktop's push does (vault/team_folders_home.py): same key, same members,
+ * same content; one whose name does not open here gets its id for one. Sent,
+ * never queued: a refusal leaves no conflict, and what another device of the
+ * admin's brought home first comes with the next pull. `left`: as for
+ * bringWebStraysHome. Returns how many the server took, or null once it made
+ * the root that an account which only ever had a page lacks (that pulled again).
+ */
+async function bringWebFoldersOfRemovedHome(_sodium, left) {
+    if (!webIsAdmin() || !webTeamLogTrusted(_sodium)) return 0;
+    const due = webFoldersOfRemovedOwners(state.teamLog.team).slice(0, Math.max(0, left.home));
+    if (!due.length) return 0;
+    const root = state.allNodes.find(node => !node.parent_ref && !node.personal && !node._undecryptable &&
+        node.signer === state.userId && state.kekDekIds.includes(node.dekId));
+    if (!root) {
+        if (state.ownRootMade) return 0;  // once, whatever the server shows after it
+        state.ownRootMade = true;
+        await createRootFolderLocked();
+        return null;
+    }
+    const objects = [];
+    const unnamed = new Set();
+    for (const { copy, base } of due) {
+        const version = Number(base.version) + 1;
+        if (version > WEB_MAX_OBJECT_VERSION) continue;
+        const opened = openWebCopyOrNull(copy, state.deks, _sodium);
+        if (!opened) unnamed.add(copy.id);
+        const name = opened || { name: `(${copy.id})` };
+        objects.push(await buildSignedSyncObject(_sodium, {
+            id: copy.id, object_type: 'node', parent_ref: root.id, version, write_policy: copy.write_policy,
+            base_version: Number(base.version), base_payload_hash: base.payload_hash,
+        }, encryptEnvelope(name, BLOB_KIND.NODE_META, root.dekId, copy.id, version, state.deks[root.dekId], _sodium)));
+    }
+    const came = [];
+    try {
+        for (const part of splitForPush(objects)) {
+            const resp = await apiFetch('/api/sync', { method: 'POST', body: {
+                objects: part, atomic_batch: false, key_epoch: state.keyEpoch,
+            } });
+            came.push(...(resp?.accepted || []).map(done => done.id));
+            if (resp?.conflicts?.length) console.warn('Shared folders of a removed member stay where they are:', resp.conflicts);
+        }
+    } catch (err) {
+        console.warn('Shared folders of a removed member wait for the next sync:', err.message || err);
+    }
+    left.home -= came.length;
+    const rename = came.filter(id => unnamed.has(id));
+    if (rename.length) alert(t('sync.removed_members_folders_home', { folders: rename.map(id => `(${id})`).join(', ') }));
+    return came.length;
 }
 
 /**
