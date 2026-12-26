@@ -196,7 +196,8 @@ denník ho menoval, priečinok neotvoril a jeho zápis ostatní nevideli.
   desktop; stránka ani telefón takú funkciu nemajú.
 - **Kto bol niekedy odobratý, kľúč sám nedostane.** Po takej strate môže byť
   jeho pustenie späť staršie než posledné odobratie. Zariadenie to pozná z
-  denníka alebo zo značky re-key a kľúč nepošle ani vtedy, keď mu k zapísanej
+  denníka alebo zo značky re-key, aj keď je za ďalšou stratenou výmenou kľúča
+  (zníženie prístupu niekoho iného), a kľúč nepošle ani vtedy, keď mu k zapísanej
   výmene kľúča chýba archív so značkou. Desktop to zapíše do logu aj s príkazom
   `sezam grant-access USER_ID FOLDER_ID [--write]`; ten kľúč pošle. Stránka
   mlčí.
@@ -240,7 +241,7 @@ nezruší (`sezam abandon-rekey`). Rovnako je to na `ce3b0de`. Ak server príde 
 nič nezapísal, zariadenie stratené záznamy vráti ako predtým.
 
 Testy: `tests/test_r13_grant_key.py`, `tests/test_r13_grant_key_readmit.py`,
-`tests/test_r13_grant_key_rules.py`; mutanty GK1–GK26, GKw1–GKw30, GKp1–GKp6.
+`tests/test_r13_grant_key_rules.py`; mutanty GK1–GK29, GKw1–GKw31, GKp1–GKp6.
 
 ## Súbežná rotácia identity na dvoch zariadeniach jedného účtu
 

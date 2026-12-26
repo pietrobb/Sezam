@@ -38,7 +38,7 @@ from tests.test_r13_removal_unnamed import (  # noqa: F401
     NODE, PHONE, Desktop, REMOVERS, Page, Phone, _dave_in_log, _nothing_waits, _reads, _removed_and_let_in_again, _secret, _set_up,
     _the_log_does_not_take_it, holder,
 )
-from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _join, _rotate
+from tests.test_r13_rotation_meets_a_key_the_log_lost import _forget_server_cache, _join, _lose_the_log, _rotate
 from tests.web_tab import WebTab
 from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
 
@@ -533,6 +533,59 @@ def test_a_removal_the_log_does_not_name_brings_no_key(server, tmp_path, monkeyp
     for _ in range(2):
         _sync(run.laptop, run.url)
     _gets_nothing(run, caplog)
+
+
+@pytest.mark.parametrize("by", ["desktop", pytest.param("page", marks=NODE)])
+def test_a_removal_behind_lost_lowerings_brings_no_key_either(server, tmp_path, monkeypatch, by):  # noqa: F811
+    """The server lost its log. Two re-keys lowered Dave and Bob (K1 -> K2 -> K3),
+    a third removed Carol (K3 -> K4); the admin's second device puts its copy
+    back, which knows none. Only K4's archive carries her tag. Sealed K1 here,
+    she counted as let in again by this admin (rule P,
+    refuse_if_removed_is_back), and the next re-key gave her its key."""
+    run = _team(server, tmp_path, monkeypatch, "write")
+    lg._give(run, "bob", run.folder, "write")
+    _all_sync(run)
+    first = teamlog.current_key(_state(run.db), run.folder)
+    page = Page(run)
+    if by == "page":
+        page.open()  # its log ends here
+
+    def pull():
+        for _ in range(2):
+            page.pull() if by == "page" else _sync(run.short, run.url)
+
+    def remove(name) -> str:
+        if by == "page":
+            got = page.tab.do("revoke", user_id=run.ids[name])
+            said = str(got["error"] or "")  # the notice: removed, and older keys the log does not know stay
+            return "" if said.startswith("admin.rekey_legacy_kept") else said
+        try:
+            revocation.revoke_member(run.short, _client(run.short, run.url), run.ids[name])
+        except revocation.RekeyPending as exc:
+            return str(exc)
+        return ""
+
+    try:
+        for name in ("dave", "bob"):
+            lg._give(run, name, run.folder, "read")
+            _sync(run.laptop, run.url)
+        revocation.revoke_member(run.laptop, _client(run.laptop, run.url), run.ids["carol"])
+        _lose_the_log(run.db)
+        pull()
+        assert teamlog.current_key(_state(run.db), run.folder) == first
+        assert _envelopes(run) == _envelopes(run, "bob") == ["write"] and _envelopes(run, "carol") == []
+        said = remove("bob")
+        assert run.ids["carol"] in said and ("again first" in said or "rekey_removed_is_back" in said), said
+        assert teamlog.current_key(_state(run.db), run.folder) == first
+        assert remove("carol") == ""
+        if by == "page":  # it refused before it sent anything: the admin repeats it
+            assert remove("bob") == ""
+        pull()
+    finally:
+        if by == "page":
+            page.close()
+    assert teamlog.current_key(_state(run.db), run.folder) != first
+    assert _envelopes(run, "carol") == _envelopes(run, "bob") == [] and _envelopes(run) == ["write"]
 
 
 def test_one_removed_before_whose_key_is_gone_or_does_not_open(server, tmp_path, monkeypatch, caplog):  # noqa: F811

@@ -8887,10 +8887,25 @@ MUTANTS += (
     ),
     Mutant(
         "GK9", "open", GK_PY,
-        "any(self._dek_mgr.removed_from(key, user_id) for key in keys)",
+        "any(self._dek_mgr.removed_from(key, user_id) for key in chain)",
         "False",
         (GK + "test_a_removal_the_log_does_not_name_brings_no_key[laptop-served]",),
         "a removal only the re-key's tag shows does not hold the key back",
+    ),
+    Mutant(
+        "GK28", "open", GK_PY,
+        "            chain += [new for new, _archive in self._dek_mgr._successor_links(key) if new not in chain]\n",
+        "            pass\n",
+        (GK + "test_a_removal_behind_lost_lowerings_brings_no_key_either[desktop]",),
+        "leak (D4 (2)): a removal behind another lost re-key does not hold the key back, and the next re-key takes the "
+        "envelope for the admin's word that the member is back",
+    ),
+    Mutant(
+        "GK29", "open", GK_PY,
+        "        for key in chain:\n",
+        "        for key in list(chain):\n",
+        (GK + "test_a_removal_behind_lost_lowerings_brings_no_key_either[desktop]",),
+        "leak (D4 (2)): one lost re-key is looked past, not two",
     ),
     Mutant(
         "GK10", "open", GK_PY,
@@ -9042,6 +9057,13 @@ MUTANTS += (
         "dek.object_type === 'dek' &&\n",
         (GK_HAS,),
         "page: another folder's re-key holds this folder's key back",
+    ),
+    Mutant(
+        "GKw31", "open", RU_JS,
+        "dek.object_type === 'dek' && dek.parent_ref === folder &&\n",
+        "dek.object_type === 'dek' && provenDekSuccessors()[TL.currentKey(team, folder)] === dek.id &&\n",
+        (GK + "test_a_removal_behind_lost_lowerings_brings_no_key_either[page]",),
+        "page, leak (D4 (2)): a removal behind another lost re-key does not hold the key back",
     ),
     Mutant(
         "GKw12", "open", RU_JS,

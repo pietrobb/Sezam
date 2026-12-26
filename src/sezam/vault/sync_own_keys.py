@@ -594,9 +594,10 @@ class OwnKeysMixin:
     def _removed_before(self, state, folder: str, user_id: str) -> bool:
         """Whether a removal of ``user_id`` was ever made, as far as this
         device can tell: the log records one, or a re-key of one of
-        ``folder``'s keys carries their tag (dek.removal_archive_id), also one
-        the log does not name: the server may have lost that record, or not
-        taken it. A re-key the log names whose archive is not here may be one."""
+        ``folder``'s keys, or of a key that replaced one, carries their tag
+        (dek.removal_archive_id), also one the log does not name: the server
+        may have lost that record, or not taken it. A re-key the log names
+        whose archive is not here may be one."""
         from .. import teamlog
 
         for row in self._db.fetchall("SELECT body FROM team_log"):
@@ -604,5 +605,11 @@ class OwnKeysMixin:
             if body["type"] == "member.remove" and body["data"]["user_id"] == user_id:
                 return True
         keys = [key for key, _author in state.folders[folder]]
-        return any(self._dek_mgr.removed_from(key, user_id) for key in keys) or any(
+        # Also past lost re-keys that did not remove them, as rule P looks
+        # (refuse_if_removed_is_back): an envelope sealed here would tell it
+        # that the admin let them in again.
+        chain = list(keys)
+        for key in chain:
+            chain += [new for new, _archive in self._dek_mgr._successor_links(key) if new not in chain]
+        return any(self._dek_mgr.removed_from(key, user_id) for key in chain) or any(
             new not in {key for key, _archive in self._dek_mgr._successor_links(old)} for old, new in zip(keys, keys[1:]))
