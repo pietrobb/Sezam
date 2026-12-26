@@ -12,9 +12,9 @@ but none of its archives or envelopes, nor such keys.
 
 This module says what goes back:
 
-- a key the queued writes are sealed with that the server would not get
-  (another account's replaced team key, or one this device holds only in
-  key_store): as a key object of this account, under its KEK - the one wrap
+- a key the queued writes are sealed with, or an archive here is under (I15),
+  that the server would not get (another account's replaced team key, or one
+  this device holds only in key_store): as a key object of this account, under its KEK - the one wrap
   a key object this account signs may have - only while the confirmed log
   lets this account open it now (``unlock_dek``, TeamKeyRefused otherwise),
   with the archives under it that prove which key it is;
@@ -54,6 +54,17 @@ def _header_key(blob) -> Optional[str]:
         return bytes_to_ulid(parse_envelope(bytes(blob)).dek_id)
     except (ValueError, TypeError):
         return None
+
+
+def _keys_with_archives(db: "VaultDB") -> set[str]:
+    """I15 (operator rule x1): the keys an archive on the admin's device is
+    under. Only the log's admin may send archives, so nobody else sends those
+    of the re-keys a former admin made. Left out, a reseed or this device's
+    full resync lost them, and a member with no envelope on the folder's key
+    never got it (sync_own_keys._removed_before). For anybody else none."""
+    if not _admin(db, db.get_meta("user_id") or ""):
+        return set()
+    return {row["replaced_by"] for row in db.fetchall("SELECT DISTINCT replaced_by FROM dek_archive")}
 
 
 def queued_named_keys(db: "VaultDB") -> set[str]:
@@ -155,7 +166,8 @@ def send_as_own(db: "VaultDB", dek_mgr: "DEKManager", dek_ids: list[str], served
     have (R7-G: one signed by it that its KEK does not open is a stale copy;
     the server's key change asks every key object it owns), so another
     account's wrap is never sent under this account's name, and no envelope
-    is made: the server takes none on a replaced key. The key opens on every
+    is made: the server takes none on a replaced key. The account that made
+    the key sends its own copy no more: sync_common.DEK_REFUSALS. The key opens on every
     device of the account by the KEK and, as before, only while the log lets
     it (``_team_key_state`` runs first); the password change wraps it again
     with the rest (D2)."""
@@ -201,9 +213,10 @@ def _queue_archives(db: "VaultDB", archives: list[str]) -> None:
 
 def send_keys_of_queued_writes(db: "VaultDB", dek_mgr: "DEKManager", served: Optional[set[str]] = None) -> list[str]:
     """In the caller's transaction: every key the queued writes are sealed
-    with that the server would otherwise not get (``keys_to_send``) goes with
-    the next push (``send_as_own``). Returns the key ids."""
-    keys = keys_to_send(db, dek_mgr, queued_named_keys(db), served)
+    with, or an archive the admin has here is under, that the server would
+    otherwise not get (``keys_to_send``) goes with the next push (``send_as_own``). Returns the
+    key ids."""
+    keys = keys_to_send(db, dek_mgr, queued_named_keys(db) | _keys_with_archives(db), served)
     if keys:
         archives = send_as_own(db, dek_mgr, keys, served)
         logger.warning("Sending %d key(s) the server lacks for what it holds, with %d archive(s)",
@@ -288,6 +301,19 @@ def own_chains_lost(
         archive_id for archive_id in own_archives_lost(db, dek_mgr, served)
         if db.fetchone("SELECT replaced_by FROM dek_archive WHERE id = ?", (archive_id,))["replaced_by"] in left
     ]
+
+
+def take_over_archived_keys(db: "VaultDB", dek_mgr: Optional["DEKManager"], served: set[str]) -> None:
+    """I15: before a full resync looks for this account's lost re-keys
+    (``own_chains_lost``): the replaced keys a former admin made that the
+    server lost, with the archives under them, become key objects of this
+    account (``send_as_own``), as in a reseed. ``served``: what it holds."""
+    if dek_mgr is None:
+        return
+    keys = keys_to_send(db, dek_mgr, _keys_with_archives(db), served)
+    if keys:
+        with db.transaction():
+            send_as_own(db, dek_mgr, keys, served)
 
 
 def own_envelopes_lost(db: "VaultDB", user_id: str, served: set[str], keys_served: set[str]) -> list[str]:

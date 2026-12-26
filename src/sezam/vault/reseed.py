@@ -33,7 +33,7 @@ from .sync_client import (
     SyncClient,
 )
 from .sync_common import (
-    INVALID_PERSONAL_DEK, PARENT_DELETED, REFUSED_DEKS_META, REJOINED_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
+    DEK_REFUSALS, PARENT_DELETED, REFUSED_DEKS_META, REJOINED_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
     key_rotation_message, own_identity_archives, server_error,
 )
 
@@ -246,12 +246,12 @@ def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, r
     result = client.push()
     # 'admin only': no run of this device can send it (a member's audit record).
     # A member's folder key the server never held (its metadata names a
-    # folder): every sync of the device is refused it the same way and
+    # folder), or holds from the admin (I15): every sync of the device is refused it the same way and
     # records it (REFUSED_DEKS_META); no run of the rejoin changes that, nor
     # for what is sealed with it (SEALED_WITH_REFUSED_KEY, p521).
     refused = set(db.get_meta_json(REFUSED_DEKS_META) or [])
     conflicts = [c for c in result.get("conflicts") or [] if c.get("error") != "admin only"
-                 and not (c.get("error") == INVALID_PERSONAL_DEK and c.get("id") in refused)
+                 and not (c.get("error") in DEK_REFUSALS and c.get("id") in refused)
                  and not (c.get("error") == SEALED_WITH_REFUSED_KEY and refused)]
     # Review 10 section 6: the admin's envelopes for a member the emptied
     # server has no account for yet wait for that member's own 'sezam server
@@ -412,7 +412,12 @@ def _finish_handover_rekeys(vault: Vault, client: SyncClient) -> None:
     from .revocation import finish_handover_rekeys
 
     try:
-        finish_handover_rekeys(vault, client)
+        if finish_handover_rekeys(vault, client):
+            # I15: only now is the key they made a replaced one (keys_to_send).
+            with vault.db.transaction():
+                sent = key_resend.send_keys_of_queued_writes(vault.db, vault.dek_mgr)
+            if sent:
+                client.push()
     except (RuntimeError, OSError) as exc:
         logger.warning("The re-key a handover owes did not land with the reseed: %s", exc)
 

@@ -4517,7 +4517,7 @@ async function sealToRotatedMembers(_sodium, session) {
  * loss a readmission made again can lie past a newer removal, so the admin
  * shares the folder with them again on the desktop. The log records it, or an
  * archive a re-key of the folder left carries their tag, also one the log does
- * not name; a re-key it names whose archive (its author signed it) or key is
+ * not name; a re-key it names whose archive (webArchiveOf) or key is
  * not here may be one, but for a key passed over (webKeysPassedOver).
  */
 function webGrantsWithoutKey(teamLog, _sodium) {
@@ -4539,7 +4539,7 @@ function webGrantsWithoutKey(teamLog, _sodium) {
             [...webLostSuccessors(key, keyOf(key), folder, team, state, _sodium).keys()])]);
     };
     const tagged = (folder, userId) => team.folders[folder].slice(1).some(([key, author]) =>
-        (!keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) &&
+        (!keyOf(key) || !archivesOf(key).some(obj => webArchiveOf(obj, author))) &&
             !webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)) ||
         [...everyKeyOf(folder)].some(id =>
             archivesOf(id).some(obj => removedByArchive(obj.id, id, keyOf(id), userId, _sodium)));
@@ -4553,6 +4553,15 @@ function webGrantsWithoutKey(teamLog, _sodium) {
 }
 
 /**
+ * Whether `archive` counts as that of the re-key `author` made: signed by them,
+ * or I15: by this account, whose desktop sent it again after a loss (a former
+ * admin may not).
+ */
+function webArchiveOf(archive, author) {
+    return [author, state.userId].includes(archive.signer || archive.owner_id);
+}
+
+/**
  * The keys of a folder (`keys`: its generations, [[key, author], ...]) the
  * server lost, so that the next was made from one before them (restore-2,
  * rekeyWebOverLostKeys): that one's archive says so. Theirs never come, and
@@ -4561,7 +4570,7 @@ function webGrantsWithoutKey(teamLog, _sodium) {
 function webKeysPassedOver(keys, archivesOf, keyOf, _sodium) {
     const passed = new Set();
     for (const [at, [key, author]] of keys.entries()) {
-        for (const obj of keyOf(key) ? archivesOf(key).filter(one => (one.signer || one.owner_id) === author) : []) {
+        for (const obj of keyOf(key) ? archivesOf(key).filter(one => webArchiveOf(one, author)) : []) {
             let replaced;
             try {
                 replaced = unwrapDEK(base64ToBytes(obj.payload), keyOf(key), obj.id, Number(obj.version) || 1, _sodium);

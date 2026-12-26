@@ -280,8 +280,9 @@ def test_an_interim_admins_resync_sends_no_archive(story):  # noqa: F811
 
 def test_the_way_out_where_a_new_admin_has_only_the_page(story, tmp_path, monkeypatch, caplog):  # noqa: F811
     """A limit (docs/ZNAME_OBMEDZENIA.md). The former admin made the lost K2,
-    and may send no archive any more: the new admin's page cannot tell whom
-    that re-key removed, and gives Erin nothing. A desktop of theirs says how."""
+    and may send no archive any more. No device of the new admin has it (I15:
+    one that had it would send it): their page cannot tell whom that re-key
+    removed, and gives Erin nothing. A desktop of theirs says how."""
     team, dave = story.team, story.team.vaults["dave"]
     backup = copy.deepcopy(team.db._storage)
     _erin_joins(story, tmp_path, monkeypatch)
@@ -290,6 +291,7 @@ def test_the_way_out_where_a_new_admin_has_only_the_page(story, tmp_path, monkey
     hand_over_admin(team.laptop, _client(team.laptop, team.url), team.ids["dave"], lambda _f: True)
     for vault in (dave, team.vaults["erin"]):
         _sync(vault, team.url)
+    dave.db.execute("DELETE FROM dek_archive")
     _restored(team, backup)
     for vault in (dave, team.laptop, dave):
         _resync(team, vault)

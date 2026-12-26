@@ -49,7 +49,7 @@ PAGE = """
 
 def _seals(case: str = "", log: Log | None = None, me=A) -> list:
     functions = "\n".join(_function(name) for name in (
-        "webGrantsWithoutKey", "webKeysPassedOver", "webLostSuccessors", "removedByArchive"))
+        "webGrantsWithoutKey", "webArchiveOf", "webKeysPassedOver", "webLostSuccessors", "removedByArchive"))
     script = functions + PAGE.replace("KEYS", json.dumps([K[2], K[3], K[4]])).replace("CASE", case)
     return _run(script, log or _log(), me=me)
 
@@ -107,6 +107,31 @@ def test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back(c
     """int10-d (restore-2): K3 (or K4) was made from a key before the lost one."""
     log, current = (_log(lambda log: log.key(F1, 3, K[4], K[3])), K[4]) if "K4" in case else (_log(), K[3])
     assert _seals(OPENS + case, log=log) == ([[current, B.uid, "write", B.epk]] if sealed else [])
+
+
+@pytest.mark.parametrize("case, sealed", [
+    ("archive.signer = ids.D", True),
+    ("", True),  # I15: Dan's key and archive are lost, and this account's desktop sent them again
+    ("archive.signer = ids.B", False),
+    ("retag(2, K2)", False),
+    ("lose(K2); lose(K3); opens(K4, 1)", True),  # K4 is Dan's too, sent again; made from K1
+    ("lose(K2); lose(K3); opens(K4, 1, ids.B)", False),
+])
+def test_a_former_admins_archive_counts_when_this_account_sent_it_again(case, sealed):
+    """Dan was the admin, removed Carol (K2) and, once more the admin, made K4."""
+    def role(log, new, old, by):
+        log.add("member.role", by, {"user_id": new.uid, "role": "admin"})
+        log.add("member.role", by, {"user_id": old.uid, "role": "member"})
+    log = Log().genesis().member(B).member(C).member(D).key(F1, 0, K[1], None).access(F1, B, "write")
+    role(log, D, A, A)
+    log.remove(C, by=D).key(F1, 1, K[2], K[1], by=D)
+    role(log, A, D, D)
+    log.key(F1, 2, K[3], K[2])
+    if "K4" in case:
+        role(log, D, A, A)
+        log.key(F1, 3, K[4], K[3], by=D)
+        role(log, A, D, D)
+    assert _seals(OPENS + case, log=log) == ([[K[4] if "K4" in case else K[3], B.uid, "write", B.epk]] if sealed else [])
 
 
 @pytest.mark.parametrize("links, removed", [

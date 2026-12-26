@@ -518,11 +518,24 @@ class ResyncMixin:
         }
         pushed = self._db.get_meta_json("pushed_dek_versions") or {}
         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
+        # I15: a replaced key this account made as the admin for a while, which
+        # the admin sent again as theirs, stays theirs (foreign). Kept as ours
+        # it counted as sent, no push could carry it, and a password change
+        # waited for it for good. It opens as any replaced key (key_store).
+        from .. import teamlog
+
+        team = self.team_state()
+        taken_over = {
+            obj["id"] for obj in objects
+            if team is not None and obj["id"] in server_versions and obj["id"] in team.dek_index
+            and self._signer_id(obj) != self._user_id
+            and teamlog.key_generation(team, team.dek_index[obj["id"]][0], obj["id"])[0] == "old"
+        }
         for dek_id, (wrap, version) in own_wraps.items():
             row = self._db.fetchone(
                 "SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,)
             )
-            if row is None:
+            if row is None or dek_id in taken_over:
                 continue
             if row["version"] >= version and self._dek_mgr.can_unwrap(
                 dek_id, bytes(row["encrypted_dek"]), row["version"]
@@ -703,6 +716,8 @@ class ResyncMixin:
         rotation = pending_states.rekey_batch(self._db)
         if not rotation.get("identity_rotation"):
             rotation = {}
+        key_resend.take_over_archived_keys(
+            self._db, self._dek_mgr, set(ids_by_type["dek"]) | set(ids_by_type["dek_archive"]))
         # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
         # account's KEK opens is never swapped for a server copy it does not.
         own_wraps = self._own_dek_wraps()

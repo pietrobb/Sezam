@@ -45,7 +45,7 @@ from .sync_common import (
     _AuditLostByRestore,
     _batch_conflicts,
     FULL_RESYNC_HINT,
-    INVALID_PERSONAL_DEK,
+    DEK_REFUSALS,
     KEY_CHANGE_REFUSED,
     REFUSED_DEKS_META,
     _KeyChangeMissesDeks,
@@ -1101,7 +1101,7 @@ class PushMixin:
             refused = set(self._db.get_meta_json(REFUSED_DEKS_META) or [])
             now_refused = refused - settled_dek_ids | {
                 c["id"] for c in resp.get("conflicts", [])
-                if c.get("id") in pushed_dek_candidates and c.get("error") == INVALID_PERSONAL_DEK
+                if c.get("id") in pushed_dek_candidates and c.get("error") in DEK_REFUSALS
             }
             if now_refused != refused:
                 self._db.set_meta_json(REFUSED_DEKS_META, sorted(now_refused))

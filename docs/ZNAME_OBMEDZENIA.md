@@ -3081,7 +3081,8 @@ Otvorené (iné balíky):
   resend). Po obnove servera A pošle kľúč, ktorý server stratil, len vo
   svojom plnom resyncu a len kľúče, ktoré vyrobil tento účet
   (`_own_keys_the_log_names`). Od I11 pošle admin aj ich archívy a svoje
-  staršie kľúče priečinka (`own_chains_lost`, nižšie).
+  staršie kľúče priečinka (`own_chains_lost`, nižšie). Od I15 aj
+  nahradené kľúče, ktoré vyrobil bývalý admin a pod ktorými má archív.
   Zariadenie, ktoré starý kľúč nikdy neotvorilo (nový desktop účtu, člen),
   históriu pod ním (napr. zmazanie zapečatené m6-ovým kľúčom) neotvorí.
 - **Chyba kryptografie zo zrkadla** (obálka alebo archív kľúč neotvorí a
@@ -3410,6 +3411,27 @@ stránka číta aj značku pod ním. Testy `tests/test_r13_archives_sent_again.p
 mutanty AR1 až AR10, ARw1 až ARw3. Rejoin člena archívy neposiela (server ich berie
 len od admina), stránka neposiela znova žiadny kľúč; reseed ich posielal aj predtým.
 
+**Aj archív výmeny kľúča, ktorú urobil bývalý admin** (I15, pravidlo x1; poctivý
+server). Dave bol chvíľu admin, odobral Carol a prekľúčoval F z K1 na K2, potom
+rolu vrátil. Archívy berie server len od admina, takže Dave ich poslať nemôže, a
+desktopy admina posielali len archívy vlastných výmen. Po reseede alebo obnove zo
+zálohy preto archív pod K2 na serveri nebol a každý plný resync ho zahodil aj na
+ďalšom zariadení. Nikto potom nevedel, koho výmena odobrala: člen, ktorého denník
+do F púšťa a obálku nemal, kľúč nedostal. A keď sa neskôr stratil aj denník, nový
+desktop nevedel ani to, že Carol je odobratá, a ďalší kľúč jej zapečatil. Teraz
+desktop admina, ktorý K2 otvorí a archív pod ním má, pošle K2 ako kľúč svojho účtu
+(pod svojím KEK) aj s archívom: pri reseede (aj po výmene, ktorú odovzdanie roly
+ešte dlhovalo), pri plnom resyncu a z uloženej kópie (`sezam restore`). Rovnako to
+už robil s kľúčom, ktorým sú zapečatené jeho neodoslané zápisy. Stránka uzná archív
+výmeny kľúča od jej autora alebo od vlastného účtu. Keď K2 pošlú dve zariadenia
+naraz, druhé dostane konflikt, ktorý jeho najbližší sync vyrieši. Dave svoj K2
+potom už neposiela: server ho drží pod účtom admina, a jeho odmietnutie („not
+owner“) by inak nedovolilo dokončiť rejoin a vracalo by sa pri každom push. Preto
+ani jeho plný resync nevráti na miesto adminovej kópie jeho vlastnú: rátala by sa
+za odoslanú a jeho neskoršia zmena hesla či identity by na ňu čakala navždy. K2
+mu otvorí `key_store`. Testy `tests/test_r13_archives_of_a_former_admin.py`,
+mutanty FA1 až FA8, FAw1.
+
 Testy `tests/test_r13_restore_lost_key.py`, `tests/test_r13_restore_page.py`,
 `tests/test_r13_restore_meets_grant_key.py`,
 `tests/test_r13_restore_meets_edit_vs_move.py`, mutanty RT1 až RT81, MD1 až MD9.
@@ -3444,12 +3466,12 @@ Ostáva:
 - Telefón admina, ktorý K2 drží, znova zapečatí len to, čo podpísal jeho účet.
   Položku iného člena nechá na jeho zariadenia a na desktop alebo stránku admina
   s K2.
-- Kto do priečinka patrí a obálku na K3 nedostal, sám ju nedostane, keď K2 vyrobil
-  bývalý admin a nový admin má len web: archív K2 na server nepríde (berie ho len od
-  admina) a stránka nevie, či stratený kľúč nezakrýva jeho odobratie. Cesta von:
-  prihlásiť účet admina na desktope, aj na novom, synchronizovať a spustiť príkaz,
-  ktorý napíše do logu: `sezam grant-access USER_ID FOLDER_ID [--write]`.
-- To isté, keď archív niektorej výmeny kľúča nemá už žiadne zariadenie admina.
+- Kto do priečinka patrí a obálku na K3 nedostal, sám ju nedostane, keď archív
+  niektorej výmeny kľúča nemá už žiadny desktop admina (napr. K2 vyrobil bývalý
+  admin a nový admin mal vždy len web): na server nepríde a nikto nevie, či výmena
+  nezakrýva jeho odobratie. Cesta von: prihlásiť účet admina na desktope, aj na
+  novom, synchronizovať a spustiť príkaz, ktorý napíše do logu: `sezam grant-access
+  USER_ID FOLDER_ID [--write]`.
 
 ## Opravené: odobratie člena vždy dobehne (R13 rekey-net; D5 bod 3, pravidlá M a P)
 

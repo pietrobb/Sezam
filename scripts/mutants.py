@@ -10166,6 +10166,7 @@ GK = "tests/test_r13_grant_key.py::"
 GKR = "tests/test_r13_grant_key_readmit.py::"
 AR = "tests/test_r13_archives_sent_again.py::"
 AR_PY = "src/sezam/vault/sync_resync.py"
+FA = "tests/test_r13_archives_of_a_former_admin.py::"
 GKU = "tests/test_r13_grant_key_rules.py::"
 GK_PY = "src/sezam/vault/sync_own_keys.py"
 MDG = ("tests/test_r13_restore_meets_grant_key.py::"
@@ -10381,14 +10382,14 @@ MUTANTS += (
     ),
     Mutant(
         "GKw8", "open", RU_JS,
-        "        (!keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) &&\n",
+        "        (!keyOf(key) || !archivesOf(key).some(obj => webArchiveOf(obj, author))) &&\n",
         "        false &&\n",
         (GK + "test_a_removal_the_log_does_not_name_brings_no_key[page-hidden]",),
         "page: a server that hides the archive with the tag gets the key sealed to the removed member",
     ),
     Mutant(
         "GKw9", "open", RU_JS,
-        "(obj.signer || obj.owner_id) === author",
+        "[author, state.userId].includes(archive.signer || archive.owner_id)",
         "true",
         (GK_NOT + "[somebody else signed what stands for it]",),
         "page: an archive the removed member signed stands for the one with his tag",
@@ -10499,6 +10500,74 @@ MUTANTS += (
         (AR + "test_the_archives_name_the_removed_after_the_log_is_lost_too[new page]",),
         "page, leak (D4 (2)): rule P does not see whom the re-key to a key sent again removed",
     ),
+    # R13 I15: and those of the re-keys a former admin made.
+    Mutant(
+        "FA1", "revert", AR_PY,
+        "        key_resend.take_over_archived_keys(\n"
+        "            self._db, self._dek_mgr, set(ids_by_type[\"dek\"]) | set(ids_by_type[\"dek_archive\"]))\n",
+        "",
+        (FA + "test_a_member_who_is_back_after_a_restore_gets_the_next_key[laptop]",),
+        "x1: a full resync drops the archive of a former admin's re-key, and a member never gets the folder's key",
+    ),
+    Mutant(
+        "FA2", "revert", "src/sezam/vault/key_resend.py",
+        "queued_named_keys(db) | _keys_with_archives(db)",
+        "queued_named_keys(db)",
+        (FA + "test_a_reseed_before_the_re_key_the_handover_owes", FA + "test_a_saved_copy_brings_them_too"),
+        "x1: the same after a reseed, or from the copy a full resync saved",
+    ),
+    Mutant(
+        "FA3", "open", "src/sezam/vault/key_resend.py",
+        "    if not _admin(db, db.get_meta(\"user_id\") or \"\"):\n        return set()\n",
+        "",
+        (FA + "test_a_former_admins_resync_takes_no_key_over",),
+        "a former admin makes the admin's keys their own",
+    ),
+    Mutant(
+        "FA5", "revert", "src/sezam/vault/sync_common.py",
+        "DEK_REFUSALS = (INVALID_PERSONAL_DEK, NOT_OWNER)",
+        "DEK_REFUSALS = (INVALID_PERSONAL_DEK,)",
+        (FA + "test_the_former_admin_goes_on_after_the_admin_sent_his_key",),
+        "x1: the admin sent a former admin's key: his rejoin never ends, and every push of his has a conflict",
+    ),
+    Mutant(
+        "FA6", "revert", "src/sezam/vault/sync_resync.py",
+        '            if row is None or dek_id in taken_over:\n',
+        '            if row is None:\n',
+        ("tests/test_r13_archives_of_a_former_admin.py::"
+         "test_a_former_admin_changes_the_password_after_the_admin_sent_his_key[full resync-False]",),
+        "lockout: a former admin's password change never goes out after a restore, and nothing says why",
+    ),
+    Mutant(
+        "FA7", "revert", "src/sezam/vault/sync_resync.py",
+        '            and self._signer_id(obj) != self._user_id\n',
+        '',
+        ("tests/test_r13_archives_of_a_former_admin.py::"
+         "test_which_copy_a_full_resync_leaves_to_the_other_account[own-replaced-True]",),
+        "lockout: a wrap of this account's own replaced key gives way to a served one that does not open",
+    ),
+    Mutant(
+        "FA8", "revert", "src/sezam/vault/sync_resync.py",
+        '            and teamlog.key_generation(team, team.dek_index[obj["id"]][0], obj["id"])[0] == "old"\n',
+        '',
+        ("tests/test_r13_archives_of_a_former_admin.py::"
+         "test_which_copy_a_full_resync_leaves_to_the_other_account[dave-current-True]",),
+        "lockout: any member's copy of a folder's current key takes the place of this account's own",
+    ),
+    Mutant(
+        "FA4", "revert", "src/sezam/vault/reseed.py",
+        "            if sent:\n                client.push()\n",
+        "",
+        (FA + "test_a_reseed_before_the_re_key_the_handover_owes",),
+        "the reseed ends, and a former admin's archive is only on the device that made it",
+    ),
+    Mutant(
+        "FAw1", "revert", RU_JS,
+        "[author, state.userId].includes(archive.signer || archive.owner_id)",
+        "[author].includes(archive.signer || archive.owner_id)",
+        (GKU + "test_a_former_admins_archive_counts_when_this_account_sent_it_again",),
+        "page: an archive sent again counts as a hidden removal, and the member gets no key",
+    ),
     # R13 int10-d: where restore-2 meets grant-key and edit-vs-move.
     Mutant(
         "MD1", "revert", GK_PY,
@@ -10531,7 +10600,7 @@ MUTANTS += (
     ),
     Mutant(
         "MD5", "open", RU_JS,
-        "archivesOf(key).filter(one => (one.signer || one.owner_id) === author)",
+        "archivesOf(key).filter(one => webArchiveOf(one, author))",
         "archivesOf(key)",
         (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back",),
         "page: an archive somebody else signed says which keys were passed over",
