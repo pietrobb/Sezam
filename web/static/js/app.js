@@ -3003,8 +3003,17 @@ async function importWebUnsentChangesLocked(text, _sodium, formerKeks = []) {
                 : object;
             queued++;
         } else {
+            // R13 i16: queued too, as every other conflict is. "Keep my
+            // changes" and Retry read the queue, and so does the set-aside
+            // record after a password change elsewhere: in the conflicts
+            // alone, Keep did nothing and the record counted as empty. The
+            // queue names no server copy as its base (its own payload hash,
+            // one version down), so only the user's Keep puts it over one.
+            const local = object.object_type === 'dek' ? object
+                : { ...object, base_version: Number(object.version) - 1, base_payload_hash: object.payload_hash };
+            if (local !== object) outbox[object.id] = local;
             conflicts[object.id] = {
-                local_object: object,
+                local_object: local,
                 server_object: { id: object.id, version: base.version, payload_hash: base.payload_hash },
                 detected_at: Date.now(),
             };

@@ -59,9 +59,9 @@ def test_a_forged_base_brings_no_older_content_back(server, tmp_path):  # noqa: 
                 obj["base_payload_hash"] = newest["payload_hash"]
         imported = tab.do("import_unsent", text=json.dumps(saved))
         assert imported["error"] is None or "sync.import_unsent_done" in imported["error"], imported
-        assert entry not in imported["view"]["dirty"], imported["view"]
         assert entry in imported["view"]["conflicts"], imported["view"]
-        assert tab.do("retry")["error"] is None
+        # R13 i16: queued as every conflict is; Retry names it and sends nothing over the newest copy.
+        assert "Sync conflict" in (tab.do("retry")["error"] or "")
         assert _server_copy(db, entry)["payload_hash"] == newest["payload_hash"]
     finally:
         tab.kill()

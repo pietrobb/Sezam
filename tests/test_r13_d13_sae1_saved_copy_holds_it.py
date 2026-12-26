@@ -168,7 +168,11 @@ def _web_look(machine) -> dict:
         imported = machine.web.do("import_unsent", text=texts[0], confirm=True,
                                   takeover_password=machine._account_password())
         retried = machine.web.do("retry", confirm=True)
-        back = (imported["error"], retried["error"])
+        # R13 i16: Retry names each imported conflict (it is queued now); the
+        # rest of the file went out.
+        named = [line for line in (retried["error"] or "").splitlines()
+                 if not any(line.startswith(f'Sync conflict: "{obj}"') for obj in imported["view"]["conflicts"])]
+        back = (imported["error"], named, set(imported["view"]["conflicts"]) & set(gone))
         shown = set(retried["view"]["dirty"]) | set(retried["view"]["conflicts"])
         page = {obj: machine._web_snap(retried["view"]).get(obj) for obj in gone}
     machine._new_client(machine.devices["A"].vault).pull()
@@ -196,7 +200,7 @@ def test_the_pages_edit_is_in_its_takeover_download_and_its_import_takes_it_in_a
     # the item at the import's base version, so Retry sends it: nothing of it
     # stays queued or in conflict, the page shows its edit, and the server
     # and A (after one pull) hold it.
-    assert end["back"] == (None, None), end["back"]
+    assert end["back"] == (None, [], set()), end["back"]
     assert not set(gone) & end["shown"], end
     assert end["page"] == gone and set(gone) <= end["on_server"] and end["on_a"] == gone, end
 

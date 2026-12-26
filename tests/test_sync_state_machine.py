@@ -534,6 +534,10 @@ class SyncMachine(RuleBasedStateMachine):
         # or the queue again, or still be in that record
         # (_check_web_set_aside_held).
         self.web_set_aside_held: dict[int, str] = {}
+        # The files the page downloaded when the user took the state of a
+        # server that lied it went back, each with the password of then; None:
+        # no such answer is open (_web_imports_what_the_lie_took).
+        self.web_lie_files: list[tuple[str, str]] | None = None
         # The phone: its app (or None), what it shows, whether it ever signed
         # in (a vault on the phone), and what it last wrote per object.
         self.phone: PhoneDevice | None = None
@@ -2782,6 +2786,7 @@ class SyncMachine(RuleBasedStateMachine):
             self._web_pulled(self._web_do(
                 "restore_set_aside", f"restore set-aside changes ({previous})", password=previous, confirm=True,
             ))
+        self._web_imports_what_the_lie_took()
 
     def _web_sign_in_waits(self, result: dict) -> bool:
         """Oracle narrowed (INV-7, R13 deep d26-tl): the page's sign-in is
@@ -3085,10 +3090,12 @@ class SyncMachine(RuleBasedStateMachine):
         self.web_idb = self.web.close()  # a reload: the sign-in is the page's first
         self.web = WebTab(self.url, self.tmp / "web.log", self.web_idb)
         self.server.liar.lie = (key, how, lied)
+        password = self._account_password()
         try:
-            for action, step in (("login", {"username": "admin", "password": self._account_password()}),
+            for action, step in (("login", {"username": "admin", "password": password}),
                                  ("retry", {}), ("refresh", {})):
                 result = self.web.do(action, confirm=True, **step)
+                self._note_web_took_the_lie(action, result, password)
                 error = result["error"] or ""
                 outcomes.append(f"{action} {'-> ' + error[:80] if error else 'ok'}")
                 if error.startswith("threw:") or "step never settled" in error or result["rejections"]:
@@ -3097,10 +3104,72 @@ class SyncMachine(RuleBasedStateMachine):
                                          + self._trace())
         finally:
             self.server.liar.lie = None
+        if self.web_lie_files is not None:
+            outcomes.append(f"the user took that server's state ({len(self.web_lie_files)} file(s) downloaded)")
         coverage_event(f"server lies to the web in {key}" if lied else "server lies to the web in a field it did not send")
         self.log.append(f"server: lies in {key} ({how}) to W at {sorted(set(lied)) or 'nothing'}"
                         f" -> {'; '.join(outcomes)}")
         self._web_reload()
+
+    WEB_TAKEOVER_QUESTIONS = ("sync.rollback_confirm", "sync.older_checkpoint_confirm")
+
+    def _note_web_took_the_lie(self, action: str, result: dict, password: str) -> None:
+        """While the server lies the page may ask whether it was restored
+        (head_commit_seq below what this browser saw, twice); the user says
+        yes, with the password. The page then takes the server's state and
+        downloads what it had not sent (docs/ZNAME_OBMEDZENIA.md, rule (b)).
+        A file without that question is a queue dropped unasked."""
+        asked = any(c.startswith(self.WEB_TAKEOVER_QUESTIONS) for c in result["confirms"])
+        assert asked or not result["downloads"], (
+            f"W: {action} saved the unsent changes to a file and dropped them, and asked nobody\n" + self._trace())
+        if asked:
+            self.web_lie_files = [*(self.web_lie_files or []), *((text, password) for text in result["downloads"])]
+
+    def _web_imports_what_the_lie_took(self) -> None:
+        """Oracle narrowed (INV-7, R13 i16): the user took the state of a
+        server that lied it went back (_note_web_took_the_lie), and the page
+        put what it had not sent into the file and out of its queue. The rule
+        did not look at that answer, so the settle called the change "lost
+        without a conflict".
+
+        Nothing is excused for it: at the first sign-in after the lie each of
+        the page's own live writes that is now on no device, not on the
+        server, not queued and not set aside has to be in a file of that very
+        answer, and the user imports the files (Settings, "Import unsent
+        changes", the way out the question names). The change is then queued
+        or in a conflict again, and the usual checks own it. Only a write its
+        author deleted afterwards, unsent, stays out: the file lists the
+        delete, and the import brings no delete back (it says so)."""
+        files, self.web_lie_files = self.web_lie_files, None
+        if files is None:
+            return
+        shown = self._web_snap(self.web_view)
+        lost = {
+            e for e in self._only_the_page_had(set(self.web_view["dirty"]) | set(self.web_view["conflicts"]))
+            if e not in self.traced and self.events[e].device == WEB and self.events[e].state[0]
+            and e not in self._closure(self.events[e].obj, shown.get(self.events[e].obj))
+        }
+        lost -= set(self._web_held_set_aside({"view": self.web_view}, lost))
+        listed: dict[str, bool] = {}
+        for text, _password in files:
+            for obj in json.loads(text)["objects"]:
+                listed[obj["id"]] = listed.get(obj["id"], False) or not obj.get("is_deleted")
+        missing = sorted({self.events[e].obj for e in lost} - set(listed))
+        assert not missing, (
+            f"W: the state of a server that lied was taken without {missing} in the downloaded file, "
+            "which only the page held\n" + self._trace())
+        deleted = {e for e in lost if not listed[self.events[e].obj] and self._deleted_later(self.events[e])}
+        self.traced |= deleted
+        wanted = {self.events[e].obj for e in lost - deleted}
+        if not wanted:
+            return
+        coverage_event("the page imports what it had not sent when the user took a lying server's state")
+        for text, password in files:
+            self._web_do("import_unsent", f"import the unsent changes {sorted(wanted)}", text=text,
+                         takeover_password=password)
+        still = sorted(wanted - set(self.web_view["dirty"]) - set(self.web_view["conflicts"]))
+        assert not still, (
+            f"W: the import of the downloaded file did not bring {still} back\n" + self._trace())
 
     # ── the phone (tests/phone_device.py: the unmodified app services) ──
     #

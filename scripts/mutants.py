@@ -76,6 +76,8 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+I16C = "tests/test_r13_i16_imported_conflict_is_the_users.py"
+I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 WOT = "tests/test_r13_waiting_rotation_over_a_restored_server.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
@@ -11401,6 +11403,69 @@ MUTANTS += (
         "            if (key === current) continue;\n",
         (I12 + "test_which_lost_key_was_replaced",),
         "stuck: one earlier key this page does not open ends every sync",
+    ),
+    # R13 i16: a change the page imports as a conflict is queued as every
+    # conflict is, over no copy of the server's; and the state machine follows
+    # what the page put into the file when the user took a lying server's state.
+    Mutant(
+        "IQ1", "revert", "web/static/js/app.js",
+        "            if (local !== object) outbox[object.id] = local;\n",
+        "",
+        (I16C + "::test_keep_my_changes_sends_what_was_imported",
+         I16C + "::test_a_password_change_elsewhere_sets_it_aside_and_restores_it"),
+        "R13 i16: an imported conflict is not queued: Keep my changes does nothing, and a password change "
+        "elsewhere sets it aside in a record that counts as empty",
+    ),
+    Mutant(
+        "IQ2", "open", "web/static/js/app.js",
+        "base_version: Number(object.version) - 1, base_payload_hash: object.payload_hash };\n",
+        "base_version: base.version, base_payload_hash: base.payload_hash };\n",
+        (I16C + "::test_nothing_goes_out_before_the_user_chooses",
+         "tests/test_r12_web_import_unsigned_base.py::test_a_forged_base_brings_no_older_content_back"),
+        "R13 i16: the queued import names the server's copy as its base, so Retry puts it over that copy "
+        "and nobody chose it",
+    ),
+    Mutant(
+        "IQ3", "open", "web/static/js/app.js",
+        "            const local = object.object_type === 'dek' ? object\n                : {",
+        "            const local = false ? object\n                : {",
+        (I16C + "::test_a_folder_key_the_server_holds_under_a_newer_password_is_never_queued",),
+        "R13 i16: a folder key of the file that is a conflict is queued as well",
+    ),
+    Mutant(
+        "IQ4", "open", "tests/test_sync_state_machine.py",
+        "        assert asked or not result[\"downloads\"], (\n",
+        "        assert True, (\n",
+        (I16S + "::test_a_page_that_loses_the_change_still_fails",),
+        "R13 i16: the oracle takes a queue dropped into a file with no question for the user's choice",
+    ),
+    Mutant(
+        "IQ5", "open", "tests/test_sync_state_machine.py",
+        "        missing = sorted({self.events[e].obj for e in lost} - set(listed))\n",
+        "        missing = []\n",
+        (I16S + "::test_a_page_that_loses_the_change_still_fails",),
+        "R13 i16: the oracle does not ask whether the downloaded file holds the change",
+    ),
+    Mutant(
+        "IQ6", "open", "tests/test_sync_state_machine.py",
+        "        still = sorted(wanted - set(self.web_view[\"dirty\"]) - set(self.web_view[\"conflicts\"]))\n",
+        "        still = []\n",
+        (I16S + "::test_a_page_that_loses_the_change_still_fails",),
+        "R13 i16: the oracle does not ask whether the import brought the change back",
+    ),
+    Mutant(
+        "IQ7", "open", "tests/test_sync_state_machine.py",
+        "if not listed[self.events[e].obj] and self._deleted_later(self.events[e])}\n",
+        "if not listed[self.events[e].obj]}\n",
+        (I16S + "::test_a_page_that_loses_the_change_still_fails",),
+        "R13 i16: a change the file lists as a delete is excused though nobody deleted it",
+    ),
+    Mutant(
+        "IQ8", "revert", "tests/test_sync_state_machine.py",
+        "                self._note_web_took_the_lie(action, result, password)\n",
+        "",
+        (I16S + "::test_the_user_imports_the_file_and_the_change_is_a_conflict_again",),
+        "R13 i16: the lie rule does not look at the page's question, and the change in the file counts as lost",
     ),
 )
 

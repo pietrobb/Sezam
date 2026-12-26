@@ -52,7 +52,14 @@ používateľ nespraví tento postup:
    (desktop: šifrovaná kópia trezoru vedľa trezoru, `--export-dirty PATH`
    vyberie miesto, `sezam restore PATH` ju otvorí; web: stiahnutý JSON; mobil:
    záloha v aplikácii). Web aj mobil ju vedia ručne vrátiť v Nastaveniach
-   (Import neodoslaných zmien). Desktopová kópia drží celý trezor zariadenia,
+   (Import neodoslaných zmien). Zmenu položky, ktorú medzitým zmenilo iné
+   zariadenie, vráti web ako konflikt: „Keep my changes“ ju pošle, „Use the
+   server's version“ zahodí, Retry ju len pomenuje. Prežije aj zmenu hesla
+   inde (R13 i16: predtým konflikt z importu nebol vo fronte, „Keep my changes“
+   s ním nespravilo nič a po zmene hesla inde zmizol bez slova;
+   `tests/test_r13_i16_imported_conflict_is_the_users.py`). Tú istú otázku
+   vyvolá aj server, ktorý o svojej hlave dvakrát klame; kto odpovie nie,
+   nechá si frontu. Desktopová kópia drží celý trezor zariadenia,
    aj to, čo odoslalo a server stratil. `sezam restore PATH` je cesta von na
    jeden krok (R13 d13-sae1): keď odpoveď full resyncu ukáže, že server išiel
    späť (rovnaká brána ako pri pulle, aj keď pred full resyncom nebežal pull),
