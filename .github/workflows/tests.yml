@@ -65,13 +65,29 @@ jobs:
           python scripts/commit_discipline.py history "$HEAD"
           python scripts/commit_discipline.py range "$BASE" "$HEAD" --verify-red
 
+  # The branch rule of main asks for a check named "python": green only when
+  # both halves are, red when one failed, was cancelled or did not run.
   python:
+    if: always() && github.event_name != 'schedule'
+    needs: python-half
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.python-half.result }}" = success
+
+  python-half:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     # The full suite took ~95 min at 3d157e3 and ~135 min (of 150) with the
-    # phone's R13 tests (5a58065, pytest step 08:42-10:57); a hang must still
-    # turn red, not sit pending for 6 h.
+    # phone's R13 tests (5a58065, pytest step 08:42-10:57), 196 min at 8c54186:
+    # two halves by file name, the second is all the first is not
+    # (tests/test_r17_ci_hygiene.py). A hang must still turn red, not sit
+    # pending for 6 h.
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [r13, rest]
     services:
       # Server tests that need real row/gap locks (concurrent pushes,
       # deadlock retry, STRICT mode) run against this instead of the mock DB.
@@ -130,11 +146,15 @@ jobs:
       - run: python -m ruff check
       # Syntax of every first-party web script (vendored bundles excluded).
       - run: git ls-files 'web/*.js' ':!:web/static/js/vendor/*' | xargs -n1 node --check
-      - run: python -m pytest -q
+      - if: matrix.half == 'r13'
+        run: python -m pytest -q tests/test_r13_*.py
+      - if: matrix.half == 'rest'
+        run: python -m pytest -q --ignore-glob='tests/test_r13_*.py'
       # Review 11 R11-P2-4: the push subset of scripts/mutants.py (PUSH) gates
       # every push; a core mutant there is killed by cargo test and again by
       # the Python and web vector tests on the bindings built from it.
-      - run: python scripts/mutants.py --here --push
+      - if: matrix.half == 'rest'
+        run: python scripts/mutants.py --here --push
 
   # Tests that run a real sshd and the printed host setup script as root
   # (they skip elsewhere); SEZAM_REQUIRE_HOST_SETUP turns a skip into a failure.

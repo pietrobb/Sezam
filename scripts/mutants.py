@@ -15,7 +15,7 @@ check. A test for a hang must bound it itself (test_r15_rotation_cycle.py).
     python scripts/mutants.py                 # all, in a scratch worktree of HEAD
     python scripts/mutants.py --only R1 R2    # some
     python scripts/mutants.py --pr            # the pull request subset (PR)
-    python scripts/mutants.py --push          # the push subset (PUSH, the python job)
+    python scripts/mutants.py --push          # the push subset (PUSH, the python-half job)
     python scripts/mutants.py --list
 """
 from __future__ import annotations
@@ -1241,6 +1241,20 @@ MUTANTS = (
         "        if False:\n",
         ("tests/test_commit_discipline.py::test_a_red_line_runs_on_its_own_trees_core_though_a_later_commit_changes_it",),
         "CI of 49e1fe4: an old commit's red runs with the head's sync core, which refuses what the old code sends",
+    ),
+    Mutant(
+        "CI1", "revert", ".github/workflows/tests.yml",
+        "    if: always() && github.event_name != 'schedule'\n",
+        "    if: github.event_name != 'schedule'\n",
+        ("tests/test_r17_ci_hygiene.py::test_the_check_main_requires_is_green_only_when_both_halves_are",),
+        "the check main requires is skipped when half of the suite failed, and a skipped check counts as passed",
+    ),
+    Mutant(
+        "CI2", "revert", ".github/workflows/tests.yml",
+        "        run: python -m pytest -q --ignore-glob='tests/test_r13_*.py'\n",
+        "        run: python -m pytest -q --ignore-glob='tests/test_r1*.py'\n",
+        ("tests/test_r17_ci_hygiene.py::test_the_two_halves_of_the_python_suite_are_the_whole_suite",),
+        "test files that neither half of the python suite runs",
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",

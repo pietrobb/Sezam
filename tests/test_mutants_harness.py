@@ -78,7 +78,7 @@ def test_the_push_subset_has_what_review_11_asked_for():
     push = getattr(mutants_module, "PUSH", ())
     assert {"O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1"} <= set(push) <= names
     workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    job = workflow.split("\n  python:\n", 1)[-1].split("\n\n  ", 1)[0]
+    job = workflow.split("\n  python-half:\n", 1)[-1].split("\n\n  ", 1)[0]
     assert job.index("python scripts/mutants.py --here --push") > job.index("python -m pytest -q")
 
 
