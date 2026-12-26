@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from tests.test_review_web import _run, pytestmark  # noqa: F401
 
-FUNCTIONS = ["buildWebRekeyBatch", "generateULID", "removalArchiveId",
+FUNCTIONS = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId",
              "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId"]
 
 SCRIPT = r"""

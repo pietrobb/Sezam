@@ -4422,7 +4422,7 @@ async function sealToRotatedMembers(_sodium, session) {
     const objects = [];
     const writeIds = [];
     const sealKeys = new Map(); // envelope id -> its entry in state.teamKeysSent
-    for (const { dek_id: dekId, user_id: userId, encryption_pk: pkHex, level } of plan.seal) {
+    for (const { folder, dek_id: dekId, user_id: userId, encryption_pk: pkHex, level } of plan.seal) {
         const dek = state.deks[dekId];
         if (!(dek instanceof Uint8Array) || dek.length !== 32) continue;  // another admin holds it
         // Once in a session: a server that shows none of them is not sent another on every pull.
@@ -4446,6 +4446,9 @@ async function sealToRotatedMembers(_sodium, session) {
             }
         });
         if (sealed) continue;
+        // I7: nor to one let in only by a log that lost their removal (rule P).
+        const lost = webLostSuccessors(dekId, dek, folder, team, state, _sodium);
+        if (webRemovedAndBack(dekId, lost, team, state, _sodium).includes(userId)) continue;
         const nonce = _sodium.randombytes_buf(_sodium.crypto_box_NONCEBYTES);
         const ciphertext = _sodium.crypto_box_easy(dek, nonce, recipientPk, state.keypair.encryptionSk);
         const encryptedDek = new Uint8Array(nonce.length + ciphertext.length);
@@ -4523,7 +4526,7 @@ function webGrantsWithoutKey(teamLog, _sodium) {
         return TL.keyRecipients(team, folder)
             .filter(([userId, , level]) => userId !== state.userId && !held.has(`${dekId} ${userId} ${level}`) &&
                 !removed.has(userId) && !tagged(folder, userId))
-            .map(([userId, encryptionPk, level]) => ({ dek_id: dekId, user_id: userId, encryption_pk: encryptionPk, level }));
+            .map(([userId, encryptionPk, level]) => ({ folder, dek_id: dekId, user_id: userId, encryption_pk: encryptionPk, level }));
     });
 }
 
@@ -4855,6 +4858,63 @@ async function getVerifiedEncryptionPkForRekey(userId, _sodium) {
 }
 
 /**
+ * This account's own re-keys of `dek` (the key `oldDekId` of `folder`), and of
+ * what they made, that the team log does not name: key id -> its archive. Only
+ * an own key (this KEK opens it) that an archive this account signed under it
+ * proves replaced the one before.
+ */
+function webLostSuccessors(oldDekId, dek, folder, team, view, _sodium) {
+    const lostSuccessors = new Map();
+    const ownKeyIds = new Set(state.kekDekIds || []);
+    for (const replaced = [dek]; replaced.length;) {
+        const wrapped = replaced.shift();
+        for (const archive of Object.values(view.syncObjects)) {
+            const keyId = archive.parent_ref;
+            const key = view.deks[keyId];
+            if (archive.object_type !== 'dek_archive' || archive.is_deleted || archive.signer !== state.userId ||
+                    keyId === oldDekId || lostSuccessors.has(keyId) || !ownKeyIds.has(keyId) ||
+                    !(key instanceof Uint8Array) || (team && Object.hasOwn(team.dekIndex, keyId)) ||
+                    view.syncObjects[keyId]?.parent_ref !== folder) continue;
+            let archived;
+            try {
+                archived = unwrapDEK(base64ToBytes(archive.payload), key, archive.id,
+                    Number(archive.version) || 1, _sodium);
+            } catch (err) {
+                console.warn(`Archive ${archive.id} under ${keyId} does not open`, err);
+                continue;
+            }
+            const same = archived.length === wrapped.length && _sodium.memcmp(archived, wrapped);
+            _sodium.memzero(archived);
+            if (same) {
+                lostSuccessors.set(keyId, archive);
+                replaced.push(key);
+            }
+        }
+    }
+    return lostSuccessors;
+}
+
+/**
+ * Rule P (D4 (2), leak L2; desktop: lost_rekey_record.removed_and_back): this
+ * account's own archive says whom its re-key removed. The server lost that
+ * record, so its log lets the member in, and the next re-key would seal to
+ * them what was written since. They have to be removed again first, unless
+ * this account let them in again: an envelope it signed to them after that
+ * re-key. So nothing seals them a key by itself: that envelope would be the
+ * proof (I7).
+ */
+function webRemovedAndBack(dekId, lostSuccessors, team, view, _sodium) {
+    const keyIds = [dekId, ...lostSuccessors.keys()];
+    return [...lostSuccessors.values()].flatMap(archive => Object.keys(team?.members || {}).filter(userId =>
+        team.members[userId].active &&
+        removalArchiveId(archive.parent_ref, view.deks[archive.parent_ref], userId, _sodium).slice(10) === archive.id.slice(10) &&
+        !Object.values(view.syncObjects).some(obj => !obj.is_deleted &&
+            obj.object_type === 'envelope' && keyIds.includes(obj.parent_ref) &&
+            obj.target_user_id === userId && obj.signer === state.userId &&
+            obj.id.slice(0, 10) > archive.id.slice(0, 10))));
+}
+
+/**
  * `lost` (webLostKeyRekey): the next key of one folder over a current key the
  * server lost, nobody removed (`revokedUserId` null).
  */
@@ -4948,21 +5008,6 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
     const vouchedWrites = await loadWebWriteGrants(_sodium);
     const writeGrantIds = [];
 
-    // Rule P (D4 (2), leak L2): this account's own archive says whom its
-    // re-key removed. The server lost that record, so its log lets the member
-    // in, and the next re-key would seal to them what was written since. They
-    // have to be removed again first, unless this account let them in again:
-    // an envelope it signed to them after that re-key.
-    const refuseIfRemovedIsBack = (archive, key, keyIds) => {
-        const back = Object.keys(team?.members || {}).find(userId => team.members[userId].active &&
-            userId !== revokedUserId &&
-            removalArchiveId(archive.parent_ref, key, userId, _sodium).slice(10) === archive.id.slice(10) &&
-            !activeObjects.some(obj => obj.object_type === 'envelope' && keyIds.includes(obj.parent_ref) &&
-                obj.target_user_id === userId && obj.signer === state.userId &&
-                obj.id.slice(0, 10) > archive.id.slice(0, 10)));
-        if (back) throw new Error(t('admin.rekey_removed_is_back', { user: back }));
-    };
-
     // A new key for the folder of `oldDekId`: its DEK object, the archive
     // that proves the successor, every live folder/item under the old key
     // sealed again, the old key's envelopes withdrawn, and the new key sealed
@@ -4988,34 +5033,10 @@ async function buildWebRekeyBatch(revokedUserId, _sodium, lost = null) {
         // it, the log does not know it, its signed key object names this
         // folder) that an archive this account signed under it proves
         // replaced the old key, and only copies this account signed.
-        const lostSuccessors = new Set();
-        const ownKeyIds = new Set(state.kekDekIds || []);
-        for (const replaced = [oldDek]; replaced.length;) {
-            const wrapped = replaced.shift();
-            for (const archive of activeObjects) {
-                const keyId = archive.parent_ref;
-                const key = view.deks[keyId];
-                if (archive.object_type !== 'dek_archive' || archive.signer !== state.userId ||
-                        keyId === oldDekId || lostSuccessors.has(keyId) || !ownKeyIds.has(keyId) ||
-                        !(key instanceof Uint8Array) || (team && Object.hasOwn(team.dekIndex, keyId)) ||
-                        view.syncObjects[keyId]?.parent_ref !== folder) continue;
-                let archived;
-                try {
-                    archived = unwrapDEK(base64ToBytes(archive.payload), key, archive.id,
-                        Number(archive.version) || 1, _sodium);
-                } catch (err) {
-                    console.warn(`Archive ${archive.id} under ${keyId} does not open`, err);
-                    continue;
-                }
-                const same = archived.length === wrapped.length && _sodium.memcmp(archived, wrapped);
-                _sodium.memzero(archived);
-                if (same) {
-                    refuseIfRemovedIsBack(archive, key, [oldDekId, keyId]);
-                    lostSuccessors.add(keyId);
-                    replaced.push(key);
-                }
-            }
-        }
+        const lostSuccessors = webLostSuccessors(oldDekId, oldDek, folder, team, view, _sodium);
+        const back = webRemovedAndBack(oldDekId, lostSuccessors, team, view, _sodium)
+            .find(userId => userId !== revokedUserId);
+        if (back) throw new Error(t('admin.rekey_removed_is_back', { user: back }));
 
         const newDekId = generateULID();
         const newDek = _sodium.randombytes_buf(32);

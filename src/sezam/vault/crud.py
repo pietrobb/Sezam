@@ -12,6 +12,7 @@ import time
 from contextlib import ExitStack
 from hmac import compare_digest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Optional
 
 from nacl.exceptions import CryptoError
@@ -59,7 +60,7 @@ from .personal_root import (
     personal_root_ids,
     reseal_moved_subtree,
 )
-from .lost_rekey_record import refuse_if_removed_is_back
+from .lost_rekey_record import refuse_if_removed_is_back, removed_and_back
 from .rekey_net import stays_because
 from .reseal_plan import confirmed_team
 from .sealed import open_sealed
@@ -265,6 +266,7 @@ def reseal_envelopes_for_rotation(
     withheld = queued_for_removal(db)
     if team is not None and teamlog.is_admin(team, user_id):
         foreign = set(db.get_meta_json("foreign_dek_ids") or [])
+        me = SimpleNamespace(_db=db, _dek_mgr=dek_mgr, _user_id=user_id)
         for folder in sorted(team.folders):
             dek_id = teamlog.current_key(team, folder)
             if not db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
@@ -292,7 +294,8 @@ def reseal_envelopes_for_rotation(
                     team.access.get(folder, {}).get(user_id, "write"),
                 ))
             for uid, encryption_pk, level in recipients:
-                if uid in withheld:
+                # I7: nor one let in only by a log that lost their removal.
+                if uid in withheld or (dek_id, uid) in removed_and_back(me, team, [dek_id]):
                     continue
                 new_id = new_ulid()
                 db.execute(

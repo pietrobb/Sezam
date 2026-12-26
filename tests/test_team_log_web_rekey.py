@@ -24,7 +24,7 @@ from tests.web_tab import WebTab
 
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
-    "buildWebRekeyBatch", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
+    "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
     "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
     "webFolderTree", "provenDekSuccessors", "generateULID",
     "webLogAdmins", "removalArchiveId", "hexToBytes", "bytesToHex", "pushWebRekeyBatch", "handleInviteUser",

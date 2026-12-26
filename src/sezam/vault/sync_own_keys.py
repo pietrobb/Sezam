@@ -16,7 +16,7 @@ from nacl.exceptions import CryptoError
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid, new_ulid
 from . import outbox, pending_states
-from .lost_rekey_record import puts_back
+from .lost_rekey_record import puts_back, removed_and_back
 from .rekey_abandon import HELD_OWN_ENVELOPES_META, OWN_LOCAL_ENVELOPES_META
 from .sync_common import current_folder_key, queued_for_removal
 from .sync_rekey import _MINE
@@ -574,7 +574,8 @@ class OwnKeysMixin:
                 except (CryptoError, RuntimeError, KeyError, ValueError):
                     waits = True  # not held here yet; a device holding it seals it too
                     continue
-                if (dek_id, user_id) in lacking and self._removed_before(state, folder, user_id):
+                if self._removed_before(state, folder, user_id) if (dek_id, user_id) in lacking \
+                        else self._is_back_unasked(state, dek_id, user_id):
                     logger.warning(
                         "%s has access to a folder by the team log and no key of it, and was removed from the team "
                         "before: if they are to read it, run 'sezam grant-access %s %s%s'",
@@ -590,6 +591,13 @@ class OwnKeysMixin:
                 outbox.queue_write(self._db, folder)
             if not waits:
                 self._db.set_meta(OWN_ENVELOPES_CHECKED_META, seen)
+
+    def _is_back_unasked(self, state, dek_id: str, user_id: str) -> bool:
+        """I7: whether only a log that lost their removal lets ``user_id`` have
+        ``dek_id`` (rule P, lost_rekey_record.removed_and_back). Such a member
+        who rotated their identity gets no key by itself: rule P would take
+        that envelope for the admin's word that they are back."""
+        return (dek_id, user_id) in removed_and_back(self, state, [dek_id])
 
     def _removed_before(self, state, folder: str, user_id: str) -> bool:
         """Whether a removal of ``user_id`` was ever made, as far as this

@@ -18,7 +18,7 @@ from __future__ import annotations
 from tests.test_review_web import _run, pytestmark  # noqa: F401
 
 SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
-REKEY = ["buildWebRekeyBatch", "generateULID", "removalArchiveId", *SEAL]
+REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
 SWEEP = ["resealOwnWritesUnderSuccessors", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
 
 STATE = r"""

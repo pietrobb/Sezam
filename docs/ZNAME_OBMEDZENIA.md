@@ -3308,6 +3308,14 @@ odvtedy napísalo. Vlastný archív strateného re-keyu menuje, koho odobral.
 Kým je v denníku aktívna, nie je práve odoberaná a tento účet jej potom
 nevydal novú obálku, re-key sa odmietne s menom: najprv ju odobrať znova.
 Znova vpustená týmto adminom prejde.
+I7: preto jej zariadenie admina ani stránka samy nezapečatia kľúč, ani keď Carol
+zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „znova
+vpustená“ a ďalší re-key by jej dal nový kľúč). Desktop vypíše príkaz
+`sezam grant-access`, ktorým jej admin kľúč dá, ak ju v tíme chce. Kto bol naozaj
+znova vpustený, má obálku z toho prístupu, aj keď ju ďalšie stratené re-key
+preniesli na novší kľúč, a kľúče dostane ďalej. Testy
+`tests/test_r13_rotated_and_back.py`, mutanty I71 až I77. Ostáva: ak ju znova
+vpustil iný admin a záznamy o tom server stratil tiež, čaká na ten príkaz.
 
 Testy `tests/test_r13_rekey_net.py`, `tests/test_r13_rekey_net_page.py`,
 `tests/test_r13_rekey_net_phone.py`, mutanty RN1 až RN108.

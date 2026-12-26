@@ -1182,8 +1182,8 @@ class RekeyMixin:
                         sealed = sealed or env["access_level"] == level
                     except CryptoError:
                         pass
-                if sealed:
-                    continue  # a retry after a crash, or a grant made after the rotation
+                if sealed or self._is_back_unasked(state, dek_id, uid):
+                    continue  # a retry after a crash, or a grant made after the rotation; or I7
                 self._db.execute(
                     "INSERT INTO access_envelopes "
                     "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "

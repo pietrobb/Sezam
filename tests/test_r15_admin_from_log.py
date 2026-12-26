@@ -28,7 +28,7 @@ GATED = ("canEditObject", "buildWebRekeyBatch", "openShamirSetupModal")
 
 
 def _run(script: str):
-    names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "openShamirSetupModal",
+    names = ["folderAccessLevelForObject", "canEditObject", "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "openShamirSetupModal",
              "webPinnedTeamGenesis", "webIsAdmin", "webLoneAccountWithoutLog"]
     helpers = TEAMLOG_JS + "\n" + "\n".join(_function(n) for n in names)
     prelude = f"""
