@@ -8221,8 +8221,8 @@ MUTANTS += (
     ),
     Mutant(
         "RH33", "revert", "src/sezam/vault/crud.py",
-        ' or not self._sealed_elsewhere(sealed_with, r["parent_id"])]',
-        ' or True]',
+        ' or not (self._sealed_elsewhere(sealed_with, r["parent_id"])\n',
+        ' or not (False\n',
         ('tests/test_r13_r2_launder_review2.py::test_a_folder_named_anew_in_place_stops_no_removal',),
         'lockout: a folder named anew where a forged move put it fails every push of the re-key',
     ),
