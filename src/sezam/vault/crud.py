@@ -3815,8 +3815,11 @@ class Vault:
                 # by a move of the folder above): the server refuses it here, and
                 # with it the whole re-key (r2-launder review 2). It waits for the
                 # user's move like the items beside it.
+                # Nor one under a key of this folder not held here: it cannot be
+                # sealed again, and a push does not take it as it is.
                 own_names = [r["id"] for r in affected_rows if (sealed_with := header_key(r["encrypted_meta"]))
-                             == old_dek_id or not self._sealed_elsewhere(sealed_with, r["parent_id"])]
+                             == old_dek_id or not (self._sealed_elsewhere(sealed_with, r["parent_id"])
+                                                   or self._waits_for_its_key(sealed_with, old_dek_id, team))]
                 changed_node_ids.extend(own_names)
 
                 outbox.queue_writes(self._db, "nodes", f"id IN ({','.join('?' * len(own_names))})", tuple(own_names))
@@ -3872,7 +3875,7 @@ class Vault:
                         (entry_row["encrypted_data"], BlobKind.ENTRY_DATA),
                     ), entry_id, version, new_version, old_dek, deleted=deleted)
                     if why is not None:
-                        self._leave_on_its_key(entry_row, old_dek_id, why)
+                        self._leave_on_its_key(entry_row, old_dek_id, why, team)
                         continue
                     meta = open_sealed(
                         entry_row["encrypted_meta"], old_dek, entry_id, version,
@@ -4132,13 +4135,26 @@ class Vault:
 
         return rekey_count
 
-    def _leave_on_its_key(self, entry, old_dek_id: str, why: str) -> None:
+    def _waits_for_its_key(self, named: Optional[str], old_dek_id: str, team) -> bool:
+        """Whether ``named`` is a key the team log lists for the folder of
+        ``old_dek_id`` and this device does not hold. int10-e2: after a restore
+        a member put his item back under the key the server lost. A device that
+        holds the key seals it again; the folder's re-key does not wait for it."""
+        folders = team.dek_index if team is not None else {}
+        return (named in folders and folders[named][0] == folders.get(old_dek_id, (None,))[0]
+                and not self.opens_key(named))
+
+    def _leave_on_its_key(self, entry, old_dek_id: str, why: str, team) -> None:
         """rekey_net: this entry stays as it is while its folder's key moves on.
-        One that names a key this device does not hold still stops the re-key."""
+        One that names a key this device does not hold, and that was never the
+        folder's (_waits_for_its_key), still stops the re-key."""
         try:
             named = bytes_to_ulid(parse_envelope(bytes(entry["encrypted_meta"])).dek_id)
         except ValueError:
             named = None
+        if self._waits_for_its_key(named, old_dek_id, team):
+            logger.warning("Entry %s stays on key %s, which this device does not hold", entry["id"], named)
+            return
         if named is not None and not self.opens_key(named):
             raise RuntimeError(f"Cannot decrypt entry {entry['id']}; re-key rolled back")
         logger.warning("Entry %s stays on key %s: %s", entry["id"], old_dek_id, why)

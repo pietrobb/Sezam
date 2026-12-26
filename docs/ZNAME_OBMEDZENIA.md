@@ -3224,6 +3224,16 @@ K2 nemá a otvorí najnovší kľúč, ktorý na serveri je, urobí ďalší kľ
 (`rekeyWebOverLostKeys`); telefón re-key nerobí. Kto K2 drží a vráti sa neskôr,
 prejde na K3; čo po zálohe napísal pod K2, je v kópii, ktorú uloží úplný resync.
 
+**Položka pod strateným kľúčom, ktorú člen vrátil skôr** (int10-e2). Dave po
+obnove spravil úplný resync a `sezam restore`: jeho položka je na serveri pod K2,
+K2 nie, lebo člen kľúč priečinka neposiela. Desktopy admina na nej skončili
+s „Cannot decrypt entry …; re-key rolled back“ pri každej synchronizácii
+a neodišla ani práca v iných priečinkoch. Položka aj podpriečinok, ktoré menujú
+kľúč, čo denník vedie pri tom istom priečinku a toto zariadenie ho nemá, teraz
+re-key ani ďalšie odobratie nezastavia: ostanú na ňom a znova ich zapečatí
+zariadenie, ktoré ho drží, pri svojej najbližšej synchronizácii. Test
+`tests/test_r13_restore_item_under_lost_key.py`, mutanty NX1 až NX4.
+
 **Položky toho, kto už zapisovať nesmie** (odobratý, alebo znížený na čítanie).
 Na serveri ostali pod K1 s jeho podpisom a denník ich už nikdy nepustí. Čo z
 nich admin drží tak, ako to prijal, kým zapisovať smel, pošle znova nad
@@ -3307,6 +3317,9 @@ Ostáva:
 - Keď web pri takom re-key nechá položku, ktorá sa neotvorí, na starom kľúči,
   nemenuje ju (pri odobratí ju menuje).
 - Ak má admin len web, člen po rejoine čaká na kľúč, kým nepríde desktop.
+- Položku, ktorá ostala pod strateným kľúčom, desktop admina neukáže ani
+  nemenuje, kým sa nevráti zariadenie, ktoré ten kľúč drží (stránka ju ukáže ako
+  zašifrovanú).
 
 ## Opravené: odobratie člena vždy dobehne (R13 rekey-net; D5 bod 3, pravidlá M a P)
 
@@ -3333,8 +3346,9 @@ Pravidlo (`src/sezam/vault/rekey_net.py`, na stránke `buildWebRekeyBatch` a
    po jednej. Odmietnutý kľúč, obálka či záznam re-key zastaví ako predtým, takže
    klamúci server nezmôže viac než odmietnutím pushu.
 
-Položka, ktorej kľúč toto zariadenie nemá, re-key stále zastaví. Jedna
-prehratá súťaž sa stále prestaví, nič sa nevynechá. Admin sa dozvie, ktorá
+Položka, ktorej kľúč toto zariadenie nemá a denník ho pri tomto priečinku
+nevedie, re-key stále zastaví (int10-e2). Jedna prehratá súťaž sa stále
+prestaví, nič sa nevynechá. Admin sa dozvie, ktorá
 položka ostala, prečo a čo s ňou („Item … stays on its folder's old key …“ v
 `sezam revoke-user`, `sezam push`, `sezam status`, v GUI; na stránke hlásenie
 `admin.rekey_items_left`). Desktop ju skúsi znova zapečatiť pri každom pushi.

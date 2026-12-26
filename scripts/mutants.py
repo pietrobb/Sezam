@@ -140,6 +140,7 @@ INT9RM = "tests/test_r13_int9_rekey_leaves_a_real_move.py"
 # R13 phone-check: a member's phone in a folder shared with them.
 PHONE_SHARED = "tests/test_r13_phone_member_shared_folder.py"
 UNSENT_DELETE = "tests/test_r13_phone_unsent_delete_rekey.py"
+LOST_ITEM = "tests/test_r13_restore_item_under_lost_key.py"
 UNSENT_DELETE_KEY = f"{UNSENT_DELETE}::test_which_key_an_unsent_delete_goes_under"
 
 RESTORE_REKEY = "tests/test_r13_restore_requeued_rekey.py"
@@ -7151,6 +7152,35 @@ MUTANTS += (
         "            if (acceptedBefore?.[id]) candidateSyncObjects[id] = { ...acceptedBefore[id], before_restore: true };\n",
         ("tests/test_r13_restore_page.py::test_a_refused_copy_without_a_restore_excuses_no_equivocation",),
         "security: with no restore, a copy the log refuses lets the server serve any other content of the version held, unreported",
+    ),
+    # R13 int10-e2: an item under a key the restore took stops no re-key.
+    Mutant(
+        "NX1", "revert", "src/sezam/vault/crud.py",
+        "        if self._waits_for_its_key(named, old_dek_id, team):\n",
+        "        if False:\n",
+        (f"{LOST_ITEM}::test_the_admins_desktops_sync_and_a_later_removal_completes[laptop-True-False]",),
+        "lockout: a member's item under the key the server lost stops every sync of the admin's desktops",
+    ),
+    Mutant(
+        "NX2", "open", "src/sezam/vault/crud.py",
+        "        return (named in folders and folders[named][0] == folders.get(old_dek_id, (None,))[0]\n",
+        "        return (named in folders\n",
+        (f"{LOST_ITEM}::test_a_key_the_log_lists_for_another_folder_still_stops_the_re_key",),
+        "an item that names another folder's key is left behind by the re-key without a word",
+    ),
+    Mutant(
+        "NX3", "revert", "src/sezam/vault/crud.py",
+        "                                                   or self._waits_for_its_key(sealed_with, old_dek_id, team))]\n",
+        "                                                   )]\n",
+        (f"{LOST_ITEM}::test_the_admins_desktops_sync_and_a_later_removal_completes[laptop-False-True]",),
+        "lockout: a subfolder under the lost key stops the next removal for good ('missing 1 local object')",
+    ),
+    Mutant(
+        "NX4", "branch", "src/sezam/vault/crud.py",
+        "                and not self.opens_key(named))\n",
+        "                )\n",
+        ("tests/test_r13_rekey_net.py::test_no_item_stops_a_removal_on_the_desktop",),
+        "an item that does not open is not kept on the key it names",
     ),
     Mutant(
         "RT80", "branch", "web/static/js/app.js",
