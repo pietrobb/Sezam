@@ -27477,5 +27477,115 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-d26-tl-web-signs-in-while-a-rotation-waits": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 deep run on 86b9f2a (d26-tl, 300 examples, blob AXiclZBNawJBEESroiB7CKJB..., reduced by hand): B rotated the admin's identity and pushed, the server lost its database, A, which had not learned the rotation, reseeded it on the old identity, and the log B's full resync put back retires that key until B's next push. The web tab opened then: its sign-in is refused (identity_key_retired), as A's sync is. The machine took it for a lockout, and its settle then ran Retry on the page that never signed in ('The offline queue of this session is not loaded yet'). The page waits for B; after B's push it signs in with the same password and shows everything",
+  "steps": [
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   }
+  ]
+ },
+ "TeamLogMachine-r13-d26-tl-unsent-web-work-over-the-wait": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 d26-tl with unsent work in the browser: W's new entry never reached the server, then the same wait began. The reload and the rules of the page during the wait (a refresh, a new folder) find the sign-in refused; after B's push the page signs in and the entry it kept arrives on every device",
+  "steps": [
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "web_create_entry",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_reload",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "web_refresh",
+    "args": {
+     "failure": null
+    },
+    "draws": []
+   },
+   {
+    "rule": "web_create_folder",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

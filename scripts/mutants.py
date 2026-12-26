@@ -76,6 +76,7 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
+RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
@@ -2289,6 +2290,63 @@ MUTANTS = (
         "    def web_set_aside_writes_not_gone(self):\n        pass\n",
         (SAT + "::test_an_edit_the_restore_drops_at_a_step_is_caught_at_that_step",),
         "R13 set-aside-check: a write exempted as set aside is followed only at the settle, not after each step",
+    ),
+    # R13 d26-tl: the page's sign-in while a desktop holds the rotation the log
+    # waits for: the oracle's wait, and what the refusal tells the user.
+    Mutant(
+        "RW1", "open", "tests/test_sync_state_machine.py",
+        "        if \"retired by an identity rotation\" not in (result[\"error\"] or \"\") or sibling is None:\n",
+        "        if \"retired by an identity rotation\" not in (result[\"error\"] or \"\"):\n",
+        (RWT + "::test_a_refused_sign_in_without_a_device_that_ends_it_fails_the_oracle",
+         RWT + "::test_a_page_still_refused_after_the_rotation_landed_fails_the_settle"),
+        "R13 d26-tl: any sign-in refused for a retired key counts as a wait, also a lasting lockout nobody ends",
+    ),
+    Mutant(
+        "RW2", "revert", "tests/test_sync_state_machine.py",
+        "        self.web_ended = True\n        result = self.web.do(\"login\", username=\"admin\"",
+        "        result = self.web.do(\"login\", username=\"admin\"",
+        (RWT + "::test_a_refused_sign_in_without_a_device_that_ends_it_fails_the_oracle",),
+        "R13 d26-tl: a failed sign-in counts as a session, so the settle's Retry on its unloaded queue is a "
+        "second failure",
+    ),
+    Mutant(
+        "RW3", "open", "tests/test_sync_state_machine.py",
+        "            self.web_ended or self.web_view[\"dirty\"] or self.web_view[\"conflicts\"]\n",
+        "            self.web_view.get(\"dirty\") or self.web_view.get(\"conflicts\")\n",
+        (RWT + "::test_the_settle_is_not_quiet_while_the_page_waits_to_sign_in",),
+        "R13 d26-tl: the settle ends with the page still refused; nothing demands that the wait ends",
+    ),
+    Mutant(
+        "RW4", "revert", "server/app/dependencies.py",
+        "        if user[\"is_admin\"] else\n",
+        "        if False else\n",
+        (RWT + "::test_the_page_is_told_what_ends_the_wait_and_signs_in_right_after_it",),
+        "R13 d26-tl: the only admin is sent to another admin's allow-key-reset, which cannot exist",
+    ),
+    Mutant(
+        "RW5", "open", "server/app/dependencies.py",
+        "        if user[\"is_admin\"] else\n",
+        "        if True else\n",
+        (RWT + "::test_a_member_is_told_of_the_admins_key_reset",),
+        "R13 d26-tl: a member who lost the rotated device is told to have the server emptied, not of the "
+        "admin's key reset",
+    ),
+    Mutant(
+        "RW6", "open", "tests/test_sync_state_machine.py",
+        "        if \"retired by an identity rotation\" not in (result[\"error\"] or \"\") or sibling is None:\n",
+        "        if not result[\"error\"] or sibling is None:\n",
+        (RWT + "::test_only_the_refusal_itself_is_excused_during_the_wait",),
+        "R13 d26-tl: any failed sign-in counts as a wait while a desktop holds a rotation (a wrong password, a "
+        "queue that does not open)",
+    ),
+    Mutant(
+        "RW7", "open", "tests/test_sync_state_machine.py",
+        "        assert not self.web_view[\"unlocked\"] and not self.web_view[\"token\"], (\n"
+        "            f\"W: a refused sign-in left a session",
+        "        assert True, (\n"
+        "            f\"W: a refused sign-in left a session",
+        (RWT + "::test_only_the_refusal_itself_is_excused_during_the_wait",),
+        "R13 d26-tl: a refused sign-in that leaves the page unlocked passes as a wait",
     ),
     # R13 sadk2: a write held set aside is discharged by "use the server's
     # version" only when its own object was in the conflict list.

@@ -2748,10 +2748,15 @@ class SyncMachine(RuleBasedStateMachine):
         # Review C10 / D2: after a password change elsewhere the sign-in asks
         # once for the previous password (the keys the page kept under it).
         previous = {"old_password": self.web_password} if self.web_password not in (None, password) else {}
+        # Only a sign-in that is through gives the page a session: one that
+        # failed loaded no queue, so a retry there is the next sign-in's.
+        self.web_ended = True
         result = self.web.do("login", username="admin", password=password, confirm=True, **previous)
         self.web_view = result["view"]
         self._web_accepted_restore(result)
         self.log.append(f"W: sign in ({password})" + (f" -> {result['error']}" if result["error"] else ""))
+        if self._web_sign_in_waits(result):
+            return
         assert result["error"] is None and self.web_view["unlocked"], (
             f"W: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace()
         )
@@ -2765,6 +2770,26 @@ class SyncMachine(RuleBasedStateMachine):
             self._web_pulled(self._web_do(
                 "restore_set_aside", f"restore set-aside changes ({previous})", password=previous, confirm=True,
             ))
+
+    def _web_sign_in_waits(self, result: dict) -> bool:
+        """Oracle narrowed (INV-7, R13 deep d26-tl): the page's sign-in is
+        refused as "retired by an identity rotation" while an admin desktop
+        holds the rotation the log waits for (_rotation_the_log_waits_for), as
+        the account's desktops are (_waits_for_sibling_rotation). A, which had
+        not learned B's rotation, reseeded the lost server on the old key, and
+        the log B put back retires it until B's push. Judged at each sign-in:
+        the same refusal without such a desktop is a lockout. The page has no
+        session meanwhile, so the rules sign in again and the settle, which
+        is quiet only with the page signed in, demands what it shows then.
+        What the page held unsent stays in its browser and has to arrive."""
+        sibling = self._rotation_the_log_waits_for()
+        if "retired by an identity rotation" not in (result["error"] or "") or sibling is None:
+            return False
+        assert not self.web_view["unlocked"] and not self.web_view["token"], (
+            f"W: a refused sign-in left a session: {result['error']}\n" + self._trace())
+        coverage_event("the web sign-in waits for a desktop's rotation the log names")
+        self.log.append(f"W: signs in once {sibling} sent its identity rotation (key retired by the log)")
+        return True
 
     def _web_reload(self) -> None:
         """The user reloads the page (or opens a new tab) and signs in."""
@@ -2786,6 +2811,8 @@ class SyncMachine(RuleBasedStateMachine):
         knew before), everything else the page pulled after it is learnt."""
         if self.web_ended:
             self._web_reload()
+            if self.web_ended:
+                return  # _web_sign_in_waits
         before = self._web_snap(self.web_view)
         fail = {"method": "POST", "path": "/api/sync", "mode": failure} if failure else None
         self.web_refused_result = None
@@ -2958,6 +2985,8 @@ class SyncMachine(RuleBasedStateMachine):
     def web_refresh(self, failure):
         if self.web_ended:
             self._web_reload()
+            if self.web_ended:
+                return  # _web_sign_in_waits
         fail = {"method": "GET", "path": "/api/sync", "mode": failure} if failure else None
         self._web_pulled(self._web_do("refresh", "refresh", confirm=True, **({"fail": fail} if fail else {})))
 
@@ -3009,6 +3038,8 @@ class SyncMachine(RuleBasedStateMachine):
     def _web_settle(self) -> None:
         if self.web_ended:
             self._web_reload()
+            if self.web_ended:
+                return  # _web_sign_in_waits; not quiet, so the next round signs in
         if self.web_set_aside_held and self.web_view["set_aside"] and not self.web_ended:
             # The way out the set-aside banner names: the password the record
             # opens with, then Restore (_check_web_set_aside_held); the newest

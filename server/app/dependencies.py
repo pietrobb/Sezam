@@ -157,12 +157,24 @@ def issued_before_account(payload: dict, created_at) -> bool:
     return int(payload.get("iat") or 0) < int(created_at) // 1000
 
 
-def _key_retired() -> ApiError:
+def _key_retired(user: dict) -> ApiError:
+    """R13 d26-tl: what ends the wait comes first (the device that rotated
+    syncs, then this one goes on with the current password); for a device lost
+    for good, the way out this account has. The team log has one admin, so for
+    it nobody can run allow-key-reset (as key_reset_way_out on the desktop)."""
+    lost = (
+        "this account is the team's only admin, so nobody can allow a key reset: the server's "
+        "operator starts it on a new empty database (and keeps the old one), then 'sezam server reseed' "
+        "on another desktop of this account."
+        if user["is_admin"] else
+        "an admin runs 'sezam allow-key-reset', you 'sezam rotate-identity', then the admin "
+        "'sezam team-log readmit' (with your new fingerprint)."
+    )
     return ApiError(
         403, IDENTITY_KEY_RETIRED,
-        "This key was retired by an identity rotation. If the device with the new key is lost: "
-        "an admin runs 'sezam allow-key-reset', you 'sezam rotate-identity', then the admin "
-        "'sezam team-log readmit' (with your new fingerprint).",
+        "This key was retired by an identity rotation the server has yet to get again. Open Sezam on "
+        "the device where the keys were changed and sync it ('sezam push'), then try again here. "
+        f"If that device is lost for good: {lost}",
     )
 
 
@@ -176,7 +188,7 @@ async def get_current_user(
     if user.get("scope") == KEY_RETIRED_SCOPE:
         # #513 (stateful-deep 46519984300): 'sezam push' asks for the users
         # first; a bare 'Scoped JWT (key_retired)' gave neither cause nor way out.
-        raise _key_retired()
+        raise _key_retired(user)
     if user.get("scope") == KEY_ROTATION_SCOPE:
         # R12 TL-g: the client sends its waiting rotation on this code only.
         raise ApiError(
@@ -223,7 +235,7 @@ async def get_rotation_user(
     pull, read keys, push its rotation."""
     user = await _authenticate_user(authorization, db, jwt_mgr)
     if user.get("scope") == KEY_RETIRED_SCOPE:
-        raise _key_retired()
+        raise _key_retired(user)
     if user.get("scope") not in (None, KEY_ROTATION_SCOPE):
         raise HTTPException(status_code=403, detail="Invalid token scope")
     return user

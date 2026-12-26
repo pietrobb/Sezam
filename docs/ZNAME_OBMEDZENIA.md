@@ -97,6 +97,36 @@ Známe pády hĺbkového testu v tejto oblasti:
 | review 11, SecondAdminMachine seed 31415 | Rotácia identity, AI „off“ offline, odovzdanie roly členovi so starým kľúčom admina a konflikt „keep server“ po podpise uniknutým kľúčom. Člen m6 nemá obálky priečinka („Dropped the pending re-key for member None“). |
 | `test_sync_state_machine_folder_back_on_the_key_of_a_withdrawn_grant` (R16-Z SM24a), SecondAdminMachine | Zdieľaný priečinok zmaže iné zariadenie a GC jeho tombstone zozbiera; zariadenie, ktoré ho medzitým premenovalo, ho po plnom resyncu podľa (b) nevráti. Tímový denník ho však stále vedie: keď druhý admin potom odoberie člena, ktorý ho mal, re-key nemá čo prekľúčovať a odovzdanie roly admina hlási „1 team folder(s) wait for a re-key“. Do RC1 to blokovalo len automatické vrátenie priečinka. |
 
+### Prihlásenie, kým server nemá rotáciu identity (R13 d26-tl)
+
+Notebook B zmenil kľúče účtu (`sezam rotate-identity`), server prišiel o
+databázu a naplnil ho notebook A, ktorý o zmene nevedel. Full resync B vráti
+denník a ten starý kľúč vyradí; rotáciu samu pošle až ďalší push B. Dovtedy
+server odmietne A, stránku aj telefón účtu (`identity_key_retired`) a hláška
+povie, čo treba: otvoriť Sezam na zariadení, kde sa kľúče menili, a
+synchronizovať ho. Hneď po pushi B sa stránka aj telefón prihlásia tým istým
+heslom a ukážu všetko; čo stránka neodoslala, ostalo v prehliadači a odíde.
+
+Keď je B stratené navždy skôr, než push odišiel:
+
+- Člen: `sezam allow-key-reset` od admina, `sezam rotate-identity`, `sezam
+  team-log readmit`.
+- Jediný admin: reset mu nemá kto povoliť. Správca servera spustí server na
+  novej prázdnej databáze (starú si nechá) a A ho naplní znova (`sezam server
+  reseed`). Účet má potom starý kľúč; ak sa menil pre únik, zmeňte ho znova.
+  Člen, ktorý videl denník od B, dostane pri `sezam server rejoin` hlášku s
+  cestou von: po najbližšej zmene v tíme (admin znova zdieľa priečinok) `sezam
+  team-log follow-server ODTLAČOK`, potom `rejoin` a potvrdenie odtlačku.
+- Otvorené (ďalšia verzia): ak A medzitým denník s novým kľúčom samo
+  stiahlo (`sezam team-log status`, odobratie člena), reseed ho vráti na
+  server a A ostane odmietnuté; kľúč, ktorý tím vedie, už nikto nemá. Dáta sa
+  nestratia: A ich má ďalej a `sezam export --format bitwarden` ich prenesie do
+  nového trezoru a nového tímu. Pred stratou admina varuje `sezam status`
+  (`lone_admin_without_recovery`).
+
+Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
+`TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW5.
+
 ### Odobratý člen, ktorého denník servera nepoznal (R13 lost grant, A)
 
 Server môže stratiť koniec tímového denníka (alebo ho schválne odrezať). Admin
