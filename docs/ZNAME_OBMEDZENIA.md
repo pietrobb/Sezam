@@ -3462,6 +3462,41 @@ Ostáva:
   ukončí len úplná synchronizácia, ostatné sa synchronizuje. Priečinok, ktorý
   zoznam od nuly vynechal, zariadenie samo nezmaže ani nevráti (R12-N1).
 
+## Opravené: neodoslané zmazanie na telefóne po odobratí člena (R13, I8)
+
+Na telefóne sa položka upraví a potom zmaže, oboje neodoslané, a iné
+zariadenie medzitým odoberie Carol (priečinok dostane nový kľúč). Zmazanie
+nesie obsah položky do koša, aj neodoslanú úpravu. Telefón po re-keyi znova
+pečatil len neodoslané úpravy, zmazania nie: keď používateľ v konflikte nechal
+svoju zmenu, zmazanie odišlo pod kľúčom, ktorý Carol má, a úpravu si prečítala.
+Položka či priečinok vytvorený a zmazaný bez siete odišiel tak aj bez konfliktu.
+
+Telefón má teraz to isté pravidlo ako desktop (`_resealUnsent`, `_newestHeld`):
+
+- Neodoslané zmazanie ide pod súčasným kľúčom svojho tímového priečinka, aj keď
+  ho iné zariadenie presunulo inam alebo priečinok zmazalo. Zapečatí sa hneď po
+  pulle, teda skôr, než sa dá v konflikte vybrať.
+- Keď súčasný kľúč telefón nedrží: vo vlastnom priečinku zmazanie ostáva pod
+  svojím kľúčom a odíde ako doteraz, na nič nečaká (R18-H3); presunuté ide pod
+  najnovším kľúčom priečinka, ktorý účet sám vyrobil a drží.
+- Člen drží kľúč priečinka len z obálky od admina a pull s re-keyom mu ju
+  vezme. Telefón si kľúč neodoslanej zmeny nechával; teraz aj kľúč zmazania.
+- Obsah sa pri tom nemení, ani výplň: zmazanie, ktoré server bral, neprerastie
+  jeho limit.
+
+Testy: `tests/test_r13_phone_unsent_delete_rekey.py` (skutočný telefón a
+server), `mobile/test/r13_phone_unsent_delete_rekey_test.dart`, mutanty UD1 až
+UD11.
+
+Ostáva:
+- Synchronizácia telefónu najprv odosiela a až potom sťahuje. Kým o odobratí
+  nevie, pošle zmazanie (ako každú neodoslanú zmenu) pod starým kľúčom.
+  Zmazanie položky, ktorú re-key znova zapečatil, server vráti ako konflikt a
+  neuloží; zmazanie položky, ktorá na serveri nikdy nebola, prijme a pod starým
+  kľúčom ostane. Rovnako `sezam push` bez pullu na desktope.
+- Zmazanie, ktoré na telefóne člena čakalo už pred touto verziou, keď prišiel aj
+  re-key, ostáva pod starým kľúčom: telefón ho už neotvorí.
+
 ## Triedenie nálezov pre vydanie (D4, R13)
 
 Prevádzkovateľ nechal rozhodnutie na nás; platí pre nálezy hĺbkových
@@ -3622,7 +3657,7 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
   oboje neodoslané, kým iné zariadenie odobralo Carol a re-keylo Fin. Keď
   používateľ v konflikte nechá svoju zmenu, telefón pošle zmazanie pod kľúčom,
   ktorý Carol má, aj s tou úpravou. Desktop ho zapečatí novým kľúčom
-  (`newest_held`); telefón zmazané položky znova nezapečaťuje.
+  (`newest_held`).
 - Poslednú úpravu, ktorú Alice odošle medzi pullom a zápisom svojho vlastného
   odobratia (menej než sekunda), prepíše re-key staršou kópiou a v histórii nie
   je (staršie, aj bez presunu priečinka).

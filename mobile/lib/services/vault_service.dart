@@ -3175,24 +3175,14 @@ class VaultService {
           if (to['send'] == 'reseal') dekId = to['key'] as String;
         }
         final dek = _deks[dekId];
-        Map<String, dynamic>? meta;
-        for (
-          var sealedAt = tombstone;
-          opening != null &&
-              dek != null &&
-              sealedAt >= 0 &&
-              sealedAt > tombstone - 256;
-          sealedAt--
-        ) {
-          try {
-            meta = _crypto.decryptEnvelope(payload, id, sealedAt, {
-              sealedWith: opening,
-            }, expectedBlobKind: BlobKind.nodeMeta);
-            break;
-          } catch (_) {
-            continue;
-          }
-        }
+        final meta = opening == null || dek == null
+            ? null
+            : _crypto.openTombstone(
+                tombstone,
+                (sealedAt) => _crypto.decryptEnvelope(payload, id, sealedAt, {
+                  sealedWith: opening,
+                }, expectedBlobKind: BlobKind.nodeMeta),
+              );
         if (replaced != null) _crypto.zeroize(replaced);
         if (meta == null || dek == null) {
           refused.add(id);
@@ -3574,9 +3564,7 @@ class VaultService {
         final needed = <String>{};
         for (final row in await _db.getDirtyObjects()) {
           final type = row['object_type'] as String;
-          if ((type != 'node' && type != 'entry') || row['is_deleted'] == 1) {
-            continue;
-          }
+          if (type != 'node' && type != 'entry') continue;
           final payload = row['payload'] as Uint8List;
           if (type == 'entry' && _crypto.isCanonicalEntryPayload(payload)) {
             needed.add(_crypto.entryPayloadDekId(payload));
@@ -3675,6 +3663,36 @@ class VaultService {
     return null;
   }
 
+  /// For the unsent delete [row], under the replaced key [sealed] of a team
+  /// folder whose current key is not held here: the newest key of that folder
+  /// this account made and opens, or null (it stays on [sealed], as before).
+  /// As the desktop's newest_held (vault/misplaced.py): in its own folder a
+  /// delete waits for no key and stays (R18-H3); where another device moved
+  /// it, it took what the user wrote along under a key a removed member
+  /// holds. An envelope of a replaced key ([_ownEnvelopeDek]) is judged by
+  /// nobody, any member could have made it: nothing is sealed with its key.
+  Future<(String, Uint8List)?> _newestHeld(
+    Map<String, dynamic> row,
+    String sealed,
+    TeamState team,
+  ) async {
+    final home = team.dekIndex[sealed]?[0] as String?;
+    if (home == null || row['id'] == home) return null;
+    final rows = {
+      for (final r in await _db.getAllObjects()) r['id'] as String: r,
+    };
+    if (teamFolderAbove(rows, team, row['parent_ref'] as String?) == home) {
+      return null;
+    }
+    final line = [for (final gen in team.folders[home]!) gen[0]];
+    // The last is the current one: the core said it is not held.
+    for (var at = line.length - 2; line[at] != sealed; at--) {
+      final key = await _ownWrappedDek(line[at]);
+      if (key != null) return (line[at], key);
+    }
+    return null;
+  }
+
   Future<void> _resealUnsent() async {
     final team = teamLog?.team;
     if (team == null || _signingSecretKey == null) return;
@@ -3683,8 +3701,11 @@ class VaultService {
     final held = _deks.keys.toList();
     for (final row in await _db.getDirtyObjects()) {
       final type = row['object_type'] as String;
-      if ((type != 'node' && type != 'entry') || row['is_deleted'] == 1)
-        continue;
+      if (type != 'node' && type != 'entry') continue;
+      // I8: an unsent delete too. It takes the item's contents along, the
+      // user's own unsent edit among them, and went out (by "keep mine")
+      // under the key a member removed meanwhile still holds.
+      final deleted = row['is_deleted'] == 1;
       final payload = row['payload'] as Uint8List;
       final isEntry = type == 'entry';
       if (isEntry
@@ -3714,8 +3735,12 @@ class VaultService {
               as Map;
       // 'wait': the folder's new key is not here; the push refuses the row
       // under the replaced key (assertTrustedTeamWrites) and it stays queued.
-      if (to['send'] != 'reseal') continue;
-      final current = to['key'] as String;
+      final newest = deleted && to['send'] == 'wait'
+          ? await _newestHeld(row, sealed, team)
+          : null;
+      if (to['send'] != 'reseal' && newest == null) continue;
+      final current = newest?.$1 ?? to['key'] as String;
+      final currentKey = newest?.$2 ?? _deks[current]!;
       // The log lets no one hold a replaced generation, so it is not in
       // _deks: opened here, from this account's own wrap (the admin) or the
       // envelope it was given (a member), for its own unsent ciphertext only.
@@ -3725,13 +3750,26 @@ class VaultService {
                 await _ownEnvelopeDek(sealed, team)
           : null;
       final key = old ?? _deks[sealed];
-      if (key == null) continue;
+      if (key == null) {
+        if (newest != null) _crypto.zeroize(newest.$2);
+        continue;
+      }
       final keys = {sealed: key};
       final id = row['id'] as String;
       final version = row['version'] as int;
       final Uint8List resealed;
       try {
-        if (isEntry) {
+        if (deleted) {
+          resealed = _crypto.resealTombstone(
+            payload,
+            id,
+            version,
+            keys,
+            currentKey,
+            current,
+            isEntry: isEntry,
+          );
+        } else if (isEntry) {
           final (meta, data) = _crypto.decryptEntryParts(
             payload,
             id,
@@ -3741,7 +3779,7 @@ class VaultService {
           resealed = _crypto.encryptEntryPayload(
             meta,
             data,
-            _deks[current]!,
+            currentKey,
             current,
             id,
             version,
@@ -3755,7 +3793,7 @@ class VaultService {
               keys,
               expectedBlobKind: BlobKind.nodeMeta,
             ),
-            _deks[current]!,
+            currentKey,
             current,
             id,
             version,
@@ -3766,6 +3804,7 @@ class VaultService {
         continue; // Not this account's ciphertext under that key: left as it is.
       } finally {
         if (old != null) _crypto.zeroize(old);
+        if (newest != null) _crypto.zeroize(newest.$2);
       }
       final payloadHash = _crypto.sha256Hex(resealed);
       await _db.upsertObject(
@@ -3777,13 +3816,14 @@ class VaultService {
         targetUserId: row['target_user_id'] as String?,
         version: version,
         commitSeq: row['commit_seq'] as int?,
+        isDeleted: deleted ? 1 : 0,
         payloadHash: payloadHash,
         clientSignature: _crypto.signSyncObject(
           id: id,
           objectType: type,
           parentRef: row['parent_ref'] as String?,
           targetUserId: row['target_user_id'] as String?,
-          isDeleted: 0,
+          isDeleted: deleted ? 1 : 0,
           version: version,
           payloadHashHex: payloadHash,
           signingSecretKey: _signingSecretKey!,

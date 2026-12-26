@@ -469,7 +469,8 @@ outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
     desktop `_successor_dek` (also used for kept conflict copies), web
     `resealUnderFolderSuccessor` and phone `_resealUnsent`. The phone used
     to open a replaced key from its own wrap without the log rule; it now
-    opens it only when the core names a target.
+    opens it only when the core names a target, or for an unsent delete that
+    another device moved out of the folder (`_newestHeld`, as the desktop).
   - `rekey_due`: whether a member revoked on another device still needs a
     re-key here. Replaces desktop `revocation._rekey_due` (only the desktop
     revokes).

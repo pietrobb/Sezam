@@ -138,6 +138,8 @@ INT9R = "tests/test_r13_int9_rekey_over_a_refused_copy.py"
 INT9RM = "tests/test_r13_int9_rekey_leaves_a_real_move.py"
 # R13 phone-check: a member's phone in a folder shared with them.
 PHONE_SHARED = "tests/test_r13_phone_member_shared_folder.py"
+UNSENT_DELETE = "tests/test_r13_phone_unsent_delete_rekey.py"
+UNSENT_DELETE_KEY = f"{UNSENT_DELETE}::test_which_key_an_unsent_delete_goes_under"
 
 RESTORE_REKEY = "tests/test_r13_restore_requeued_rekey.py"
 ABSENT = "tests/test_r13_rekey_without_absent_members.py"
@@ -787,6 +789,84 @@ MUTANTS = (
         "            if local_root and self._db.fetchone(\n",
         (f"{PHONE_SHARED}::test_a_root_that_became_a_personal_folder_is_no_root_of_the_laptops",),
         "phone-check review 2 N1: a laptop keeps the folder 'Personal' as its root and never shows what is in the account's",
+    ),
+    # R13 I8: the phone's unsent delete after a removal.
+    Mutant(
+        "UD1", "revert", "mobile/lib/services/vault_service.dart",
+        "      if (type != 'node' && type != 'entry') continue;\n      // I8",
+        "      if (type != 'node' && type != 'entry' || row['is_deleted'] == 1) continue;\n      // I8",
+        (f"{UNSENT_DELETE}::test_an_unsent_delete_gives_the_removed_member_nothing[stays]",),
+        "leak: \"keep my changes\" sends the phone's delete, with the unsent edit in it, under the key a removed member holds",
+    ),
+    Mutant(
+        "UD2", "revert", "mobile/lib/services/vault_service.dart",
+        "          if (type != 'node' && type != 'entry') continue;\n          final payload",
+        "          if (type != 'node' && type != 'entry' || row['is_deleted'] == 1) continue;\n          final payload",
+        (f"{UNSENT_DELETE}::test_nor_does_a_members_phone",),
+        "leak: the same on a member's phone, which no longer opens the key of its unsent delete after the pull",
+    ),
+    Mutant(
+        "UD3", "revert", "mobile/lib/services/vault_service.dart",
+        "      final newest = deleted && to['send'] == 'wait'\n",
+        '      final newest = false\n',
+        (f"{UNSENT_DELETE}::test_the_current_key_withheld[True]",),
+        "leak: a delete another device moved keeps the replaced key while the newest one is not here",
+    ),
+    Mutant(
+        "UD4", "open", "mobile/lib/services/vault_service.dart",
+        "    if (teamFolderAbove(rows, team, row['parent_ref'] as String?) == home) {\n",
+        '    if (false) {\n',
+        (UNSENT_DELETE_KEY,),
+        "a delete in its own folder, whose current key is not held, leaves its key (R18-H3; the desktop's newest_held)",
+    ),
+    Mutant(
+        "UD5", "open", "mobile/lib/services/vault_service.dart",
+        "    if (home == null || row['id'] == home) return null;\n",
+        '    if (home == null) return null;\n',
+        (UNSENT_DELETE_KEY,),
+        "the same for the deleted team folder itself, which is in no team folder",
+    ),
+    Mutant(
+        "UD6", "open", "mobile/lib/services/vault_service.dart",
+        '    for (var at = line.length - 2; line[at] != sealed; at--) {\n',
+        '    for (var at = line.indexOf(sealed) + 1; at < line.length - 1; at++) {\n',
+        (UNSENT_DELETE_KEY,),
+        "leak: after two removals a moved delete goes under a key the second one replaced",
+    ),
+    Mutant(
+        "UD7", "open", "mobile/lib/services/vault_service.dart",
+        "      final newest = deleted && to['send'] == 'wait'\n",
+        "      final newest = to['send'] == 'wait'\n",
+        (UNSENT_DELETE_KEY,),
+        "an unsent edit goes under a replaced key instead of waiting for the current one",
+    ),
+    Mutant(
+        "UD8", "open", "mobile/lib/services/vault_service.dart",
+        '        isDeleted: deleted ? 1 : 0,\n        payloadHash: payloadHash,\n',
+        '        payloadHash: payloadHash,\n',
+        (UNSENT_DELETE_KEY,),
+        "the re-seal of an unsent delete brings the item back",
+    ),
+    Mutant(
+        "UD9", "open", "mobile/lib/services/vault_service.dart",
+        "          isDeleted: deleted ? 1 : 0,\n          version: version,\n          payloadHashHex: payloadHash,\n          signingSecretKey: _signingSecretKey!,\n        ),\n        queued: true,\n        writePolicy: row['write_policy'] as String?,\n        accessLevel: row['access_level'] as String?,\n      );\n",
+        "          isDeleted: 0,\n          version: version,\n          payloadHashHex: payloadHash,\n          signingSecretKey: _signingSecretKey!,\n        ),\n        queued: true,\n        writePolicy: row['write_policy'] as String?,\n        accessLevel: row['access_level'] as String?,\n      );\n",
+        (UNSENT_DELETE_KEY,),
+        "a delete sealed again is signed as a live item: the server refuses it for good",
+    ),
+    Mutant(
+        "UD10", "revert", "mobile/lib/services/crypto_service.dart",
+        '      for (var v = version - 2; v > version - 256; v--) v,\n',
+        '',
+        (UNSENT_DELETE_KEY,),
+        "leak: a delete whose version was raised over a newer server copy keeps the replaced key",
+    ),
+    Mutant(
+        "UD11", "open", "mobile/lib/services/vault_service.dart",
+        '      final key = await _ownWrappedDek(line[at]);\n',
+        '      final key =\n          await _ownWrappedDek(line[at]) ??\n          await _ownEnvelopeDek(line[at], team);\n',
+        (UNSENT_DELETE_KEY,),
+        "leak: a delete is sealed with a key any member chose, in an envelope of a replaced key",
     ),
     # R11-P0-4: one unsigned reply is no rollback; taking one needs the password.
     Mutant(
