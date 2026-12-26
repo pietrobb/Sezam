@@ -545,6 +545,8 @@ class SyncMachine(RuleBasedStateMachine):
         # Every object a pull ever received: id -> version -> wire object,
         # what a malicious server can replay (validly signed, just old).
         self.wire: dict[str, dict[int, dict]] = defaultdict(dict)
+        # device -> its DEKs a restore took back to an older wrap (R13 i14).
+        self.wraps_restore_took: dict[str, set[str]] = {}
         # device -> a second process unlocked on its vault (GUI / mcp-serve).
         self.second: dict[str, Vault] = {}
         # Devices whose AI switch was pulled and not turned on since (ai_off).
@@ -3567,6 +3569,7 @@ class SyncMachine(RuleBasedStateMachine):
             row["id"]: row["version"] for row in db.fetchall("SELECT id, encrypted_dek, version FROM deks")
             if dev.vault.dek_mgr.can_unwrap(row["id"], bytes(row["encrypted_dek"]), row["version"])
         }
+        went_back: dict[str, int] = {}
         if client.has_pending_key_change():
             # R16-N11 (manual CI 45767729679): a waiting key change re-wraps the
             # server's copy into itself at the server's version + 1. Two
@@ -3575,6 +3578,7 @@ class SyncMachine(RuleBasedStateMachine):
             # same change. Never below or at what the server acknowledged.
             acked = db.get_meta_json("pushed_dek_versions") or {}
             own = {dek_id: min(version, int(acked.get(dek_id) or 0) + 1) for dek_id, version in own.items()}
+            went_back = self._own_wraps_the_restore_took(own, acked)
         replaced = []
 
         def old(reply):
@@ -3631,6 +3635,8 @@ class SyncMachine(RuleBasedStateMachine):
                 f"{device}: full resync refused though the server answered it honestly\n" + self._trace())
             if done is False:
                 coverage_event("full resync refuses old DEK wraps under a pending key change")
+            if done and went_back:
+                self._wraps_follow_the_restored_server(device, result, own, went_back)
         elif trigger != "gone":
             return
         if replaced:
@@ -3641,10 +3647,54 @@ class SyncMachine(RuleBasedStateMachine):
             row = db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (dek_id,))
             if row is None:
                 continue
-            assert row["version"] >= version and dev.vault.dek_mgr.can_unwrap(
-                dek_id, bytes(row["encrypted_dek"]), row["version"]
-            ), (f"{device}: after a made-up {trigger} it took DEK {dek_id} v{row['version']}"
-                f" (was v{version}) that its KEK no longer opens\n" + self._trace())
+            opens = dev.vault.dek_mgr.can_unwrap(dek_id, bytes(row["encrypted_dek"]), row["version"])
+            assert row["version"] >= version and opens, (
+                f"{device}: after a made-up {trigger} it took DEK {dek_id} v{row['version']} (was v{version})"
+                f"{' at a lower version' if opens else ' that its KEK no longer opens'}\n" + self._trace())
+
+    def _own_wraps_the_restore_took(self, own: dict[str, int], acked: dict) -> dict[str, int]:
+        """The device's keys whose acknowledged wrap the server really no
+        longer holds (its own storage, not what a lie serves): key -> the
+        lower version it holds, from a restored backup."""
+        served = {o["id"]: o["version"] for o in self.db._storage["vault_objects"] if o["id"] in own}
+        return {dek_id: version for dek_id, version in served.items() if version < int(acked.get(dek_id) or 0)}
+
+    def _wraps_follow_the_restored_server(self, device: str, told: dict, own: dict, went_back: dict) -> None:
+        """Oracle narrowed (INV-4, R13 i14): a DEK wrap ends below the version
+        this device had when all of this holds: the server was restored to a
+        backup with an older wrap, the device's own key change waits (mostly
+        the identity rotation the restore took, made again), and the user,
+        told of the restore, confirmed the full resync. The change re-wraps
+        the server's copy at the server's version + 1 (R16-N11 in the caller,
+        with the version a restored server holds), never lower and always
+        under its own KEK (the caller's assert). The version it leaves was
+        never sent, or went with the restore. The settle walks the way out the
+        user is told of (push) and checks it ended
+        (_check_the_wraps_the_restore_took)."""
+        notice = str(told.get("rollback_warning") or told.get("refused") or "")
+        assert "restored from a backup" in notice and "sezam pull --full-resync" in notice, (
+            f"{device}: its full resync goes back to the restored server's DEK versions untold: {notice}\n"
+            + self._trace())
+        for dek_id, version in went_back.items():
+            own[dek_id] = min(own[dek_id], version + 1)
+        self.wraps_restore_took.setdefault(device, set()).update(went_back)
+        coverage_event("a waiting key change re-wraps the DEKs of a restored server")
+
+    def _check_the_wraps_the_restore_took(self) -> None:
+        """After the settle: the change that waited is on the server, and what
+        the server holds is the wrap the device opens."""
+        for device, keys in self.wraps_restore_took.items():
+            if device not in self.devices:
+                continue
+            vault = self.devices[device].vault
+            assert not self.devices[device].client.has_pending_key_change(), (
+                f"{device}: its key change still waits after the settle\n" + self._trace())
+            for obj in self.db._storage["vault_objects"]:
+                assert obj["id"] not in keys or vault.dek_mgr.can_unwrap(
+                    obj["id"], bytes(obj["payload"]), obj["version"]), (
+                    f"{device}: the server's DEK {obj['id']} v{obj['version']} does not open after the settle\n"
+                    + self._trace())
+        self.wraps_restore_took.clear()
 
     def _retired_signers(self) -> list[tuple[str, SigningKey]]:
         """Leaked keys the server no longer serves as their account's current one."""
@@ -4406,6 +4456,7 @@ class SyncMachine(RuleBasedStateMachine):
         self._check_devices_unlock()
         self._check_org_recovery_told()
         self._check_served_blobs_have_served_keys()
+        self._check_the_wraps_the_restore_took()
 
     def _check_served_blobs_have_served_keys(self) -> None:
         """Plan WP4, critique C3: after every settle, every folder and item

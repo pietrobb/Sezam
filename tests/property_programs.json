@@ -27587,5 +27587,86 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-i14-waiting-rotation-over-a-restored-server": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 i14 (random run of 16 on bbd8f96, the same on 4f5cd84), reduced from 15 to 6 steps: 'took DEK v2 (was v3) that its KEK no longer opens'. The restore took A's rotation; B, which had learnt it, made it again (v3, unsent) and its full resync re-wrapped the restored server's v1 as v2, under its own KEK. The device is right; the oracle counted from the version the server had acknowledged before the restore.",
+  "steps": [
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies",
+    "args": {
+     "lie": "scope"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "maker",
+      "index",
+      0
+     ],
+     [
+      "scope",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 2,
+     "key": "PullObject.commit_seq"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_into_full_resync",
+    "args": {
+     "old_wraps": true,
+     "trigger": "gone"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   }
+  ]
  }
 }

@@ -77,6 +77,7 @@ SERVER_TL = (
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
+WOT = "tests/test_r13_waiting_rotation_over_a_restored_server.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
@@ -2354,6 +2355,76 @@ MUTANTS = (
         "            f\"W: a refused sign-in left a session",
         (RWT + "::test_only_the_refusal_itself_is_excused_during_the_wait",),
         "R13 d26-tl: a refused sign-in that leaves the page unlocked passes as a wait",
+    ),
+    # R13 i14: a DEK wrap below the version held before, on a restored server
+    # with the device's own key change waiting: the oracle's narrowing.
+    Mutant(
+        "WO1", "open", "tests/test_sync_state_machine.py",
+        "            own[dek_id] = min(own[dek_id], version + 1)\n",
+        "            own[dek_id] = min(own[dek_id], version)\n",
+        (WOT + "::test_a_wrap_not_above_the_restored_servers_is_reported",),
+        "R13 i14: the change that waits leaves the restored server's own wrap version, which its push cannot send",
+    ),
+    Mutant(
+        "WO2", "open", "tests/test_sync_state_machine.py",
+        "        served = {o[\"id\"]: o[\"version\"] for o in self.db._storage[\"vault_objects\"] if o[\"id\"] in own}\n",
+        "        served = {dek_id: min(self.wire[dek_id]) for dek_id in own if self.wire.get(dek_id)}\n",
+        (WOT + "::test_a_lower_wrap_on_a_server_that_only_lies_is_reported",),
+        "R13 i14: an old wrap a lying server serves counts as a restore",
+    ),
+    Mutant(
+        "WO3", "open", "tests/test_sync_state_machine.py",
+        "        return {dek_id: version for dek_id, version in served.items() if version < int(acked.get(dek_id) or 0)}\n",
+        "        return dict(served)\n",
+        (WOT + "::test_a_lower_wrap_on_a_server_that_only_lies_is_reported",),
+        "R13 i14: a server that holds what the device sent counts as restored",
+    ),
+    Mutant(
+        "WO4", "open", "tests/test_sync_state_machine.py",
+        "            if done and went_back:\n",
+        "            if went_back:\n",
+        (WOT + "::test_a_lower_wrap_without_a_full_resync_is_reported",),
+        "R13 i14: a wrap goes down though no full resync ran, so nobody confirmed it",
+    ),
+    Mutant(
+        "WO5", "open", "tests/test_sync_state_machine.py",
+        "        assert \"restored from a backup\" in notice and \"sezam pull --full-resync\" in notice, (\n",
+        "        assert True, (\n",
+        (WOT + "::test_a_full_resync_the_user_was_not_told_about_is_reported",),
+        "R13 i14: the wraps follow the restored server and the user was never told that it went back",
+    ),
+    Mutant(
+        "WO6", "open", "tests/test_sync_state_machine.py",
+        "            assert row[\"version\"] >= version and opens, (\n",
+        "            assert row[\"version\"] >= version, (\n",
+        (WOT + "::test_a_wrap_its_key_does_not_open_is_reported_on_a_restored_server_too",),
+        "R13 i14: a wrap the device's KEK does not open passes when its version is high enough",
+    ),
+    Mutant(
+        "WO7", "open", "tests/test_sync_state_machine.py",
+        "        self._check_the_wraps_the_restore_took()\n"
+        "\n"
+        "    def _check_served_blobs_have_served_keys(self) -> None:\n",
+        "\n"
+        "    def _check_served_blobs_have_served_keys(self) -> None:\n",
+        (WOT + "::test_a_wrap_on_the_server_the_device_does_not_open_fails_the_settle",),
+        "R13 i14: nobody checks that the way out (the push) put a wrap on the server that opens",
+    ),
+    Mutant(
+        "WO8", "open", "tests/test_sync_state_machine.py",
+        "            assert not self.devices[device].client.has_pending_key_change(), (\n"
+        "                f\"{device}: its key change still waits after the settle\\n\" + self._trace())\n",
+        "            assert True, (\n"
+        "                f\"{device}: its key change still waits after the settle\\n\" + self._trace())\n",
+        (WOT + "::test_a_change_that_still_waits_fails_the_settle",),
+        "R13 i14: a key change that never goes out passes the settle",
+    ),
+    Mutant(
+        "WO9", "open", "tests/test_sync_state_machine.py",
+        "        went_back: dict[str, int] = {}\n",
+        "        went_back = self._own_wraps_the_restore_took(own, db.get_meta_json(\"pushed_dek_versions\") or {})\n",
+        (WOT + "::test_a_lower_wrap_without_a_waiting_change_is_reported",),
+        "R13 i14: newer wraps of a device with nothing waiting go down with the restored server",
     ),
     # R13 sadk2: a write held set aside is discharged by "use the server's
     # version" only when its own object was in the conflict list.
