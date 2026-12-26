@@ -21,6 +21,8 @@ from typing import Optional
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
 from . import outbox, pending_states
+from .misplaced import take_newer_contents
+from .reseal_plan import confirmed_team
 
 _COLUMNS = {
     "node": ("nodes", (("encrypted_meta", BlobKind.NODE_META),)),
@@ -162,6 +164,7 @@ def supersede_refused_folder_above(client, object_id: str, chosen: bool = False)
         return False
     # As R18-H3 over a refused copy: its parent is not where the folder was
     # here (review 3, B2 R6); the base keeps no parent, the row's is judged.
+    take_newer_contents(client, confirmed_team(db), {folder})
     client._rebase_local(folder, "node", version, payload_hash)
     return True
 

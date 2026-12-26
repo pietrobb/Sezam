@@ -14,7 +14,7 @@ from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
 from . import key_wait, oplock, outbox, pending_states, sync_core
 from .dek import KeyUnavailable
-from .misplaced import OtherReaders, take_newer_contents
+from .misplaced import OtherReaders, newest_held, take_newer_contents
 from .rekey_abandon import abandon_pending_rekey, superseded_rekey
 from .rekey_net import items_go_alone, named_by_id, note_stay, only_items, stays_because
 from .rekey_log_wait import push_outside_waiting_rekey
@@ -237,6 +237,7 @@ class RekeyMixin:
 
         self._db.begin()
         try:
+            take_newer_contents(self, confirmed_team(self._db), object_ids)
             for old_dek_id, new_dek_id in dek_map.items():
                 old_dek = self._dek_mgr.unlock_dek(old_dek_id)
                 new_dek = self._dek_mgr.unlock_dek(new_dek_id)
@@ -743,6 +744,8 @@ class RekeyMixin:
             if to is None:
                 return None
             if isinstance(to, Exception):
+                if tomb:  # nothing waits for it (R18-H3)
+                    return newest_held(self._db, self._dek_mgr, cand.team, old_id, folder_id)
                 raise to
             return old_id, ulid_to_bytes(to[0]), to[1]
 
@@ -783,10 +786,6 @@ class RekeyMixin:
                 return None
             try:
                 found = successor(blob, folder_id, tomb)
-            except FolderKeyNotHeld:
-                if tomb:
-                    return None  # R18-H3: it stays on its key; nothing waits for it
-                raise
             except KeyUnavailable as missing:
                 if tomb or not row["queued"]:
                     return None  # nothing of this device's goes out under it
@@ -885,7 +884,7 @@ class RekeyMixin:
             # One read of the log for every key this unlocks (review 8bc70f7 M8).
             with log_read_once(self._db):
                 cand = Candidates(self._db, confirmed_team(self._db))
-                take_newer_contents(self._db, self._dek_mgr, confirmed_team(self._db))
+                take_newer_contents(self, confirmed_team(self._db))
                 nodes = [] if cand.idle() else self._db.fetchall(
                     f"SELECT id, parent_id, encrypted_meta, version, base_version, is_deleted, "
                     f"{outbox.queued('nodes')} AS queued, "

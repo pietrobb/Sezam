@@ -25,6 +25,8 @@ from .rekey_trash import (
     trash_below_deleted_folder,
 )
 from .rekey_net import items_go_alone, never_taken, unit_ids
+from .reseal_plan import confirmed_team
+from .misplaced import take_newer_contents
 from .sync_limits import (
     SyncUnitTooLarge,
     object_json_bytes,
@@ -1041,6 +1043,7 @@ class PushMixin:
                     # was refused as a conflict on every push. It builds on that
                     # copy and supersedes it, as a re-key's copy does
                     # (sync_rekey onto_refused_copy).
+                    take_newer_contents(self, confirmed_team(self._db), {obj["id"]})
                     self._rebase_local(
                         obj["id"], obj["object_type"],
                         conflict["server_version"], conflict["server_payload_hash"],

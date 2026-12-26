@@ -39,7 +39,7 @@ from nacl.exceptions import CryptoError
 from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import EntryData, EntryMeta, NodeMeta, bytes_to_ulid, ulid_to_bytes
-from . import outbox
+from . import outbox, queued_base
 from .rekey_net import stays_because
 from .sealed import MAX_OBJECT_VERSION, open_sealed
 from .sync_common import logger
@@ -180,6 +180,24 @@ def key_line(team, key: str) -> list[str]:
     return [key] if found is None else [gen[0] for gen in team.folders[found[0]]]
 
 
+def newest_held(db, dek_mgr, team, key: str, folder: Optional[str]) -> Optional[tuple[str, bytes, bytearray]]:
+    """For this device's unsent delete, under the replaced ``key`` of a team
+    folder and in ``folder``, which has no key for it: (``key``, id of the
+    newest key of that team folder this device opens, that key), or None. Kept
+    on ``key``, a member's newer contents (_under_the_queued_change) and the
+    user's own went to the trash readable for a member removed since
+    (edit-vs-move review 2). In its own folder it stays, as before (R18-H3)."""
+    if team_folder_at_or_above(db, team, folder) == team.dek_index[key][0]:
+        return None
+    line = key_line(team, key)
+    for newer in reversed(line[line.index(key) + 1:]):
+        try:
+            return key, ulid_to_bytes(newer), dek_mgr.unlock_dek(newer)
+        except (CryptoError, KeyError, ValueError):
+            continue
+    return None
+
+
 def home(db, dek_mgr, team, old_key: str, own_root: Optional[str]) -> Optional[tuple[str, str, bytearray]]:
     """(folder, key id, key) a copy sealed with ``old_key`` belongs to: the
     team folder of the key, or for a key the log does not name this account's
@@ -290,30 +308,39 @@ def row_of(obj: dict, key: str) -> dict:
     return {**row, "encrypted_meta": payload[4:cut], "encrypted_data": payload[cut:]}
 
 
-def take_newer_contents(db, dek_mgr, team) -> None:
+def take_newer_contents(client, team, over: Optional[set[str]] = None) -> None:
     """At the end of a pull (sync_rekey._reseal_under_successors), before
     anything seals it again: the newer copy the pull refused where the server
     has it (OTHER_KEY_WRITES_META) replaces the contents held, so its writer's
     last edit goes along. The admin's second device moved Alice's folder while
     her edit of y landed: sealed again from the copy held here, y went out
     above her edit and nobody had it any more. One rule wherever y is held and
-    whoever seals it next (the re-key, the way home, the re-seal). Only what
-    the server has outside the team folder of its key, by who may write in
-    that one, under a key of it, that opens and that the server takes sealed
-    again (r2-home review 2); not over a change of this device's."""
+    whoever seals it next (the re-key, the way home, the re-seal, a queued
+    change: _under_the_queued_change). Only what the server has outside the
+    team folder of its key, by who may write in that one, under a key of it,
+    that opens and that the server takes sealed again (r2-home review 2).
+    ``over``: those alone, before a change goes above the copies refused of
+    them (sync_push, a re-key's rebase, supersede_refused_folder_above): now,
+    so wherever the copy is (review 3 B1)."""
+    from .sync_writers import BELOW_REFUSED_WRITES_META
+
     if team is None:
         return
+    db, dek_mgr = client._db, client._dek_mgr
+    named = db.get_meta_json(BELOW_REFUSED_WRITES_META) or {}  # a queued change of one is a conflict (rekey_trash)
     for object_id, obj in sorted((db.get_meta_json(OTHER_KEY_WRITES_META) or {}).items()):
+        if over is not None and object_id not in over:
+            continue
         table = "nodes" if obj["object_type"] == "node" else "entries"
-        held = db.fetchone(
-            f"SELECT version, encrypted_meta, {outbox.queued('t')} AS queued FROM {table} t WHERE id = ?",
-            (object_id,))
-        if held is None or held["queued"] or held["version"] >= obj["version"]:
+        held = db.fetchone(f"SELECT *, {outbox.queued('t')} AS queued FROM {table} t WHERE id = ?", (object_id,))
+        if held is None or ((held["base_version"] or 0) if held["queued"] else held["version"]) >= obj["version"]:
             continue
+        made_on = _made_on(db, held) if held["queued"] else None
         key = header_key(row_of(obj, "")["encrypted_meta"])
-        if header_key(held["encrypted_meta"]) not in key_line(team, key) or not opens_whole(dek_mgr, row_of(obj, key), key):
+        same = header_key((made_on or held)["encrypted_meta"]) in key_line(team, key)
+        if not (same or held["queued"] and object_id not in named) or not opens_whole(dek_mgr, row_of(obj, key), key):
             continue
-        if team_folder_at_or_above(db, team, obj.get("parent_ref")) == team.dek_index.get(key, (None,))[0]:
+        if over is None and team_folder_at_or_above(db, team, obj.get("parent_ref")) == team.dek_index.get(key, (None,))[0]:
             continue  # there it waits for the folder above it, or is a named conflict
         row = row_of(obj, key)
         parts = [("encrypted_meta", BlobKind.NODE_META)] if table == "nodes" else [
@@ -321,11 +348,64 @@ def take_newer_contents(db, dek_mgr, team) -> None:
         if stays_because([(row[column], kind) for column, kind in parts], object_id, row["version"],
                          row["version"] + 1, dek_mgr.unlock_dek(key)) is not None:
             continue  # taken into its key's folder, it would stay on the key a removed member holds (rekey_net)
+        if held["queued"]:
+            _under_the_queued_change(client, obj, row, held, made_on, same, parts)
+            continue
         columns = [c for c in row if c not in ("id", "dek_id")]
         db.execute(f"UPDATE {table} SET {', '.join(f'{c} = ?' for c in columns)} WHERE id = ?",
                    (*(row[c] for c in columns), object_id))
         if table == "entries":
             db.execute("UPDATE entries SET dek_id = (SELECT id FROM deks WHERE id = ?) WHERE id = ?", (key, object_id))
+
+
+def _made_on(db, held) -> Optional[dict]:
+    """The copy the queued change ``held`` was made on, as a row (queued_base);
+    None: not known here (it is new, or an older Sezam queued it), or a copy of
+    the server's this device kept or built its own change over."""
+    copy = queued_base.copy_of(db, held["id"])
+    if copy is None or "server" in copy:
+        return None
+    return {"version": copy["version"], "encrypted_meta": copy["meta"], "encrypted_data": copy["data"]}
+
+
+def _under_the_queued_change(client, obj: dict, newer: dict, held, made_on: Optional[dict], same: bool, parts) -> None:
+    """A change of this device's waits for a server that holds ``newer``, a
+    member's edit (take_newer_contents). Sent as it was, it went above that
+    copy (sync_push, refused_server_copy) and the edit was gone from every
+    device. It is built on that copy instead. A change that only sealed the
+    same contents again (the folder was moved here, or by a pull), or only
+    deletes, carries the newer contents. Otherwise the user's own contents go
+    and the member's are in the item's history. So they do when the copy the
+    change was made on is not of the edit's folder (not ``same``): it was sent
+    from there, the answer was lost, and the member edited what arrived
+    (review 1 B1). Not a conflict to settle: one stops every re-key of the
+    folder, and who works with the server could make one at any time (D5 item 3)."""
+    db, dek_mgr, object_id = client._db, client._dek_mgr, obj["id"]
+
+    def plain(row) -> Optional[list[bytes]]:
+        try:
+            return [open_sealed(row[column], dek_mgr.unlock_dek(header_key(row[column])), object_id, row["version"], kind,
+                                deleted=True)[0] for column, kind in parts]  # live or in the trash
+        except (CryptoError, KeyError, ValueError):
+            return None
+
+    contents = plain(held)
+    if contents is None and not same:
+        return  # nothing of the user's to keep above it, and perhaps no edit of this item
+    own = contents is not None and (not same or made_on is None or plain(made_on) != contents)
+    logger.warning("A member changed %s while its folder was moved: %s", object_id,
+                   "this device's own change goes above that one" if own else "that change goes along")
+    keys = [header_key((newer if contents is None else held)[column]) for column, _kind in parts]
+    if not own:
+        contents = plain(newer)
+    else:  # (a folder has no history: its name here goes)
+        client._keep_replaced_fields(object_id, newer)
+    version = max(held["version"], obj["version"]) + 1
+    for (column, kind), key, content in zip(parts, keys, contents):
+        db.execute(f"UPDATE {'entries' if len(parts) > 1 else 'nodes'} SET {column} = ?, version = ? WHERE id = ?", (
+            encrypt(content, dek_mgr.unlock_dek(key), ulid_to_bytes(key), ulid_to_bytes(object_id),
+                    version=version - held["is_deleted"], blob_kind=kind), version, object_id))
+    client._set_base(object_id, obj["version"], obj["payload_hash"], parent=obj.get("parent_ref"))
 
 
 def take_strays_along(db, dek_mgr, team, node_id: str, moved_from: Optional[str]) -> None:

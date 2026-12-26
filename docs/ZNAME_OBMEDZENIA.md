@@ -1128,7 +1128,10 @@ odmietal pri každom pushi, pri práve na čítanie vôbec nesmie zapisovať;
 revízia 1 B1, mutant RL11). Z náhrobkov sa znova zapečatí len vlastné neodoslané
 zmazanie tohto zariadenia a len s aktuálnym kľúčom priečinka (inak by
 odišlo pod kľúčom, ktorý má odobratý člen; tým sa opravil aj známy otvorený
-program `TeamLogMachine-r12-run48687804982-tl`). Zmazanie, ktoré server už
+program `TeamLogMachine-r12-run48687804982-tl`). Ak priečinok, v ktorom
+zmazané teraz je, preň kľúč nemá (iné zariadenie ho presunulo do iného
+tímového priečinka), zapečatí sa najnovším kľúčom vlastného priečinka, ktorý
+zariadenie otvorí (`vault/misplaced.py` `newest_held`, edit-vs-move). Zmazanie, ktoré server už
 drží, ostáva pod svojím kľúčom (R18-H3; `key_store` ho drží): znova
 zapečatené by bolo novým zápisom, ktorý v ustálení prebil obnovenie
 priečinka na inom zariadení (pripnutý `TeamLogMachine@66`). Druhé zariadenie, ktoré tú
@@ -3447,9 +3450,28 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
   alebo po ňom. Platí to pre kópiu, ktorú má server mimo priečinka jej kľúča;
   v ňom čaká na svoj priečinok alebo je z nej konflikt ako doteraz (`edits_what_is_held`, `take_newer_contents`, web
   `bringWebStraysHome`). Kópiu položky, ktorú zariadenie nedrží, takto neberie:
-  nevie, či nie je stará. Ani takú, ktorá by po novom zapečatení presiahla
-  limit servera 1 MiB (dá sa poslať aj bez výplne): v priečinku svojho kľúča by
-  po každom re-keyi ostala na kľúči, ktorý odobratý člen drží;
+  nevie, či nie je stará. Platí to aj nad zmenou, ktorú zariadenie ešte
+  neodoslalo (edit-vs-move, `_under_the_queued_change`). Ak zmena len znova
+  zapečatila ten istý obsah (priečinok presunulo toto zariadenie alebo pull)
+  alebo len maže, nesie obsah novšej kópie, zmazaná do koša. Ak má používateľ
+  vlastnú úpravu, ide jeho a členova je v histórii položky (`sezam history`);
+  za úpravu sa počíta aj neodoslaný presun samotnej položky, nie priečinka nad ňou.
+  Rovnako, keď kópia, na ktorej zmena vznikla, nebola z priečinka členovej
+  úpravy (zariadenie položku tam presunulo a odpoveď servera sa stratila):
+  čia je, sa z nej nedá zistiť, preto nič nenahradí a je v histórii.
+  Konflikt na vyriešenie z toho nie je: zastavil by každý re-key priečinka a
+  člen so serverom by ho vedel vyrobiť kedykoľvek (D5 bod 3). Pravidlo beží na
+  konci pullu a potom vždy, keď ide zmena nad kópiu, ktorú pull odmietol, nech
+  je tá kópia kdekoľvek: v prebazovanom re-keyi, v pushi a pri priečinku, ktorý
+  sa posiela znova pre položku v ňom (`_rebase_pending_rekey`,
+  `refused_server_copy`, `supersede_refused_folder_above`). Na webe vlastná
+  neodoslaná úprava čaká ako konflikt, na telefóne tiež; telefón priečinky
+  nepresúva a re-key nerobí. Web pri odobratí samotného autora úpravy
+  zapečatí v tej istej dávke obsah jeho kópie, nie starší, ktorý drží on, ak sa
+  jeho kópia dá znova zapečatiť; položka ostane v priečinku, kde ju web má. Neberie
+  ani takú kópiu, ktorá by po novom zapečatení presiahla limit servera 1 MiB
+  (dá sa poslať aj bez výplne): v priečinku svojho kľúča by po každom re-keyi
+  ostala na kľúči, ktorý odobratý člen drží;
 - položka s dvoma kľúčmi nemá pre denník žiadny známy kľúč: žiadny klient
   ju neberie a odobratie nezastaví;
 - úprava takej položky na webe a telefóne sa odmietne a povie prečo; na
@@ -3484,13 +3506,31 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
 - Položka iného člena v podvrhnutom priečinku ostane na serveri pod kľúčom
   Fin a nové zariadenie ju neukáže, kým admin nevráti priečinok alebo
   neurobí re-key Fin zo zariadenia, ktoré ju má alebo ju pull odložil.
-- **Otvorené, strata aj s poctivým serverom (staršie, aj na `bfc33ec`; vlastná
-  úloha):** Alice upraví a odošle y, druhé zariadenie admina presunie jej
-  priečinok do Ops a notebook admina má y tiež upravenú a neodoslanú. Jeho
-  ďalší push nahradí Alicinu úpravu bez konfliktu a nie je v ničej histórii.
-  Bez presunu konflikt vznikne. To isté sa stane bez úpravy admina, keď starú y
-  drží samo zariadenie, ktoré priečinok presúva: konflikt ohlási raz a
-  ďalšie odobratie člena pošle starú kópiu pod kľúčom Ops.
+- Keď Alice premenuje podpriečinok a admin ho tiež premenuje a neodošle,
+  kým jeho druhé zariadenie presúva priečinok nad ním, platí adminov názov.
+  Priečinok históriu nemá; že sa to stalo, je v denníku programu. Rovnako
+  zanikne Alicin nový názov podpriečinka, ktorý tam presunul admin a odpoveď
+  servera sa mu stratila.
+- Zmazanie, ktoré Alice odoslala, kým zariadenie admina presúvalo jej
+  priečinok, sa po ďalšom pushi toho zariadenia zruší: položka je späť s
+  obsahom, ktorý malo ono. Nič sa nestratí, zmazať ju treba znova.
+- Alice píše vo Fin aj v Ops, vezme y z Fin do priečinka v Ops a upraví ju, druhé
+  zariadenie admina ten priečinok presunie do tretieho tímového priečinka a
+  stránka, ktorá y stále drží vo Fin, Alice odoberie: stránka pošle nad jej
+  úpravu starší obsah a v histórii nie je. Do Fin jej úprava nesmie (písala ju
+  pre čitateľov Ops) a stránka históriu nemá. Desktop ju v histórii má.
+- Telefón (staršie, aj bez presunu priečinka): položka upravená a potom zmazaná,
+  oboje neodoslané, kým iné zariadenie odobralo Carol a re-keylo Fin. Keď
+  používateľ v konflikte nechá svoju zmenu, telefón pošle zmazanie pod kľúčom,
+  ktorý Carol má, aj s tou úpravou. Desktop ho zapečatí novým kľúčom
+  (`newest_held`); telefón zmazané položky znova nezapečaťuje.
+- Poslednú úpravu, ktorú Alice odošle medzi pullom a zápisom svojho vlastného
+  odobratia (menej než sekunda), prepíše re-key staršou kópiou a v histórii nie
+  je (staršie, aj bez presunu priečinka).
+- Obnova servera zo zálohy spred presunu: notebook po úplnej resynchronizácii
+  pošle presun Hers znova a y s poslednou Alicinou úpravou neukáže, kým sa Fin
+  nere-keyuje. Na serveri a u Alice y je. Úpravu, ktorá v zálohe nie je, drží
+  len súbor, do ktorého sa trezor pred resynchronizáciou uloží.
 - Odobratý člen: poslednú úpravu odoslal pred odobratím, jeho priečinok medzitým
   skončil v Ops a zariadenie, ktoré ho odobralo, skončilo hneď po re-keyi. Ak sa
   potom prvé prihlási iné zariadenie admina so staršou kópiou, vráti sa tá:
@@ -3550,6 +3590,7 @@ nesmie držať jej vlastný (`vault/misplaced.py` `widens`, web
 
 Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
 `tests/test_r13_r2_launder_review2.py`, `tests/test_r13_r2_launder_review3.py`,
-`tests/test_r13_r2_home.py`, `tests/test_r13_r2_launder_phone.py` (skutočný
+`tests/test_r13_r2_home.py`, `tests/test_r13_edit_vs_move.py`,
+`tests/test_r13_r2_launder_phone.py` (skutočný
 server), `mobile/test/team_log_client_test.dart`, mutanty RL22 až RL140 (tie, čo
-platia aj po r2-home a rekey-net) a RH1 až RH82 (bez RH34 a RH65).
+platia aj po r2-home a rekey-net) a RH1 až RH82 (bez RH34 a RH65), EM1 až EM37.

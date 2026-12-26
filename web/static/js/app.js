@@ -4891,6 +4891,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
             return false;
         }
     };
+    let strays = null;
     const downgraded = new Set();
     const vouchedWrites = await loadWebWriteGrants(_sodium);
     const writeGrantIds = [];
@@ -5039,6 +5040,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                 //   through. (Who signed it is the only test: its envelope's
                 //   key, which the signer names, steers nothing; review 2 N1.)
                 let base = syncObj;
+                let from = syncObj;  // whose contents go
                 const apart = state.refusedCopies?.[syncObj.id];  // an own lost copy: itself
                 if (apart && (Number(apart.copy.version) !== Number(syncObj.version) ||
                         apart.copy.payload_hash !== syncObj.payload_hash)) {
@@ -5047,20 +5049,29 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                     const refusedForGood = refusedSigner === revokedUserId ||
                         team?.members?.[refusedSigner]?.active === false;
                     if (!refusedForGood) continue;
+                    // edit-vs-move: the contents its writer, removed now,
+                    // sent while another device moved the folder it was in go,
+                    // not the older ones above them; in this batch, as no
+                    // other device brings them home (review 1 B2). Not what
+                    // no client can seal again.
+                    strays ??= webStrayCopies(team, {});
+                    const [edit] = strays.get(syncObj.id) || [];
+                    if (edit && webOpensWhole(edit, _sodium) && sealsAgain(edit, Number(edit.version) + 1)) from = edit;
+                    leftOut.delete(syncObj.id);  // it, or the copy taken, goes below
                     base = apart.copy;
                 }
-                const oldPayload = base64ToBytes(syncObj.payload);
+                const oldPayload = base64ToBytes(from.payload);
                 const version = base === syncObj ? syncObj.version + 1 : Math.max(Number(base.version),
                     Number(syncObj.version), ...(state.outboxSent?.[syncObj.id] || []).map(([v]) => Number(v))) + 1;
                 // A folder is not left behind: on the old key every device that
                 // does not hold it yet refuses it with all that is in it. It
                 // goes along with its id for a name, and is still named.
-                const unnamed = !sealsAgain(syncObj, version);
+                const unnamed = !sealsAgain(from, version);
                 if (unnamed && (syncObj.object_type !== 'node' || version > WEB_MAX_OBJECT_VERSION)) continue;
                 let newPayload;
                 if (syncObj.object_type === 'node') {
                     const plaintext = unnamed ? { name: `(${syncObj.id})` } : decryptEnvelope(
-                        oldPayload, syncObj.id, syncObj.version, state.deks, _sodium, BLOB_KIND.NODE_META
+                        oldPayload, syncObj.id, from.version, state.deks, _sodium, BLOB_KIND.NODE_META
                     );
                     newPayload = encryptEnvelope(
                         plaintext, BLOB_KIND.NODE_META, newDekId, syncObj.id, version, newDek, _sodium
@@ -5076,7 +5087,7 @@ async function buildWebRekeyBatch(revokedUserId, _sodium) {
                     const sealedNow = [[BLOB_KIND.ENTRY_META, oldPayload.slice(4, 4 + metaLen)],
                         [BLOB_KIND.ENTRY_DATA, oldPayload.slice(4 + metaLen)]];
                     const [metaEnv, dataEnv] = sealedNow.map(([kind, sealed]) => encryptEnvelope(
-                        decryptEnvelope(sealed, syncObj.id, syncObj.version, state.deks, _sodium, kind),
+                        decryptEnvelope(sealed, syncObj.id, from.version, state.deks, _sodium, kind),
                         kind, newDekId, syncObj.id, version, newDek, _sodium));
                     newPayload = new Uint8Array(4 + metaEnv.length + dataEnv.length);
                     new DataView(newPayload.buffer).setUint32(0, metaEnv.length >>> 0, false);
@@ -9453,7 +9464,7 @@ function webStrayCopies(team, noted) {
     const live = copy => copy && !copy.is_deleted && ['node', 'entry'].includes(copy.object_type) && folderOf(copy);
     const out = new Map();
     for (const id of new Set([...Object.keys(objects), ...Object.keys(refused)])) {
-        if (state.outbox[id] || state.syncConflicts[id]) continue;
+        if (state.outbox?.[id] || state.syncConflicts?.[id]) continue;
         const held = objects[id];
         const apart = live(refused[id]?.copy) ? refused[id].copy : null;
         const above = teamFolderOf((held || apart)?.parent_ref);
