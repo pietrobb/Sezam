@@ -36,16 +36,19 @@ from . import outbox
 
 PREFIX = "queued_base_copy:"
 
+# vault_meta has no "main." where the body writes it: older SQLite (3.45 does,
+# 3.53 does not) refuses such a trigger, and with it every vault, when it is
+# made and at each open.
 TRIGGERS_SQL = f"""
 CREATE TEMP TRIGGER IF NOT EXISTS queued_base_copy AFTER INSERT ON main.outbox
 WHEN NEW.kind = 'write' BEGIN
-    INSERT OR REPLACE INTO main.vault_meta (key, value)
+    INSERT OR REPLACE INTO vault_meta (key, value)
     SELECT '{PREFIX}' || id, json_object('object_type', 'node', 'parent', parent_id,
         'meta', hex(encrypted_meta), 'data', NULL, 'dek_id', dek_id, 'version', version,
         'is_deleted', is_deleted, 'sent', (SELECT s.payload_hash FROM main.object_sent_version s
             WHERE s.object_id = nodes.id AND s.version = nodes.version))
     FROM main.nodes WHERE id = NEW.object_id;
-    INSERT OR REPLACE INTO main.vault_meta (key, value)
+    INSERT OR REPLACE INTO vault_meta (key, value)
     SELECT '{PREFIX}' || id, json_object('object_type', 'entry', 'parent', node_id,
         'meta', hex(encrypted_meta), 'data', hex(encrypted_data), 'dek_id', dek_id, 'version', version,
         'is_deleted', is_deleted, 'sent', (SELECT s.payload_hash FROM main.object_sent_version s
@@ -54,7 +57,7 @@ WHEN NEW.kind = 'write' BEGIN
 END;
 CREATE TEMP TRIGGER IF NOT EXISTS queued_base_copy_gone AFTER DELETE ON main.outbox
 WHEN OLD.kind = 'write' BEGIN
-    DELETE FROM main.vault_meta WHERE key = '{PREFIX}' || OLD.object_id;
+    DELETE FROM vault_meta WHERE key = '{PREFIX}' || OLD.object_id;
 END;
 """
 

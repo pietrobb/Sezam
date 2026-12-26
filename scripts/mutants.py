@@ -5533,6 +5533,13 @@ MUTANTS = (
         "web-p7 review 9 N2 (AM10): an older Sezam's queued change with an open conflict is left to the resync: x2 shows the unsent edit, nothing queued",
     ),
     Mutant(
+        "OS1", "revert", "src/sezam/vault/queued_base.py",
+        "    DELETE FROM vault_meta WHERE key = '{PREFIX}' || OLD.object_id;\n",
+        "    DELETE FROM main.vault_meta WHERE key = '{PREFIX}' || OLD.object_id;\n",
+        ("tests/test_r13_triggers_on_older_sqlite.py::test_no_trigger_of_an_open_vault_writes_a_qualified_table",),
+        "CI of 86b9f2a: a trigger writes a qualified table; an older SQLite then makes and opens no vault at all",
+    ),
+    Mutant(
         "DS63", "revert", "src/sezam/vault/drop_refused.py",
         "            \"Sezam). 'sezam pull --full-resync' saves your changes to a file and keeps the copies held.\"\n",
         "            \"Sezam). 'sezam sync --full-resync' saves your changes to a file and keeps the copies held.\"\n",
