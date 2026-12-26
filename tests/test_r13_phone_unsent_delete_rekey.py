@@ -12,6 +12,7 @@ mobile/test/r13_phone_unsent_delete_rekey_test.dart.
 
 from __future__ import annotations
 
+import copy
 import sqlite3
 
 import pytest
@@ -22,8 +23,10 @@ from sezam.vault.sealed import open_sealed
 from tests.phone_device import PhoneDevice
 from tests.test_cross_client_password_change import _phone as flutter_test
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
-from tests.test_r13_r2_launder import _new_desktop, _team
+from tests.test_r13_d15_sa_web_lost_rekey import _sync
+from tests.test_r13_r2_launder import _new_desktop, _page, _team
 from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
+from tests.test_r13_restore_requeued_rekey import _restored
 from tests.test_r13_web_rebase_over_a_forged_move import _key_of
 from tests.test_rekey_rebase_review8 import _server_object
 
@@ -190,3 +193,32 @@ def test_the_current_key_withheld(server, tmp_path, moved):  # noqa: F811
             assert set().union(*p.sent().values()) == {second}
         assert _server_object(p.db, p.y)["is_deleted"]
         assert _server_object(p.db, p.new)["is_deleted"]
+
+
+@pytest.mark.parametrize("user, fin", [("admin", "live"), ("admin", "deleted"), ("alice", "live")])
+def test_the_phones_unsent_delete_goes_under_the_key_made_over_the_lost_one(  # noqa: F811
+        server, tmp_path, user, fin):
+    """A page removed Carol (K1 to K2) and the server went back to a backup from
+    before: the laptop makes K3 from K1, of the deleted Fin too (d26-sa)."""
+    with _Phone(server, tmp_path, user=user) as p:
+        if fin == "deleted":
+            p.deletes_fin()
+        backup = copy.deepcopy(p.db._storage)
+        page = _page(p.url, tmp_path)
+        try:
+            assert page.do("revoke", user_id=p.t["carol_id"])["error"] is None
+        finally:
+            page.kill()
+        bob = _client(p.t["bob"], p.url)
+        bob.pull()
+        _restored(p, backup)
+        for client in (bob, p.client):
+            client.full_resync(confirmed=True)
+        for _ in range(2):
+            _sync(p.lap, p.url)
+        current = _key_of(p.lap, p.t["fin"])
+        assert current not in p.carols
+        p.do("pull")
+        assert set().union(*p.queued().values()) == {current}
+        p.keeps_mine()
+        assert set().union(*p.sent().values()) == {current}

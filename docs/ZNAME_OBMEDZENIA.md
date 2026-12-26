@@ -125,7 +125,7 @@ Keď je B stratené navždy skôr, než push odišiel:
   (`lone_admin_without_recovery`).
 
 Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
-`TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW5.
+`TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
 
 ### Odobratý člen, ktorého denník servera nepoznal (R13 lost grant, A)
 
