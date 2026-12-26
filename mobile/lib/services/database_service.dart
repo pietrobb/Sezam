@@ -1147,11 +1147,13 @@ class DatabaseService {
 
   /// Atomically replace the complete local ciphertext snapshot after a verified
   /// explicit full resync. Dirty rows and conflict shadows are removed only in
-  /// the same transaction that stores the new checkpoint and sequence.
+  /// the same transaction that stores the new checkpoint and sequence. [kept]:
+  /// those of [objects] that stay as this phone held them.
   /// R1 (review C11): the mirror only; the kept keys (key_store) stay, and
   /// SyncService kept what the mirror opened before this runs.
   Future<void> replaceSnapshotAndCommitCheckpoint({
     required List<Map<String, Object?>> objects,
+    List<Map<String, dynamic>> kept = const [],
     required int seq,
     required String checkpointKey,
     required String encryptedCheckpoint,
@@ -1162,6 +1164,7 @@ class DatabaseService {
       await txn.delete('sync_conflicts');
       await txn.delete('outbox', where: "kind = 'write'");
       await forgetQueuedBases(txn); // web-p7 review 7 B1
+      await noteKeptThroughResync(txn, kept);
       for (final object in objects) {
         final queued = object['queued'] == 1;
         await txn.insert(

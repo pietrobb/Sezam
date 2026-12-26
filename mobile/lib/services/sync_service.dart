@@ -2881,10 +2881,13 @@ class SyncService {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
       };
       final floor = data['gc_floor_seq'];
+      final keptByResync = await keptThroughResync(await _db.database);
       final decisions = {
         for (final item in verified)
           (item['object'] as PullObject).id: heldDecision(
-            held[(item['object'] as PullObject).id],
+            keptByResync(held[(item['object'] as PullObject).id])
+                ? null
+                : held[(item['object'] as PullObject).id],
             objectType: (item['object'] as PullObject).objectType,
             version: (item['object'] as PullObject).version,
             hash: (item['object'] as PullObject).payloadHash,
@@ -3026,6 +3029,7 @@ class SyncService {
     if (fullResync) {
       await _db.replaceSnapshotAndCommitCheckpoint(
         objects: rowsToApply,
+        kept: heldBack,
         seq: cursor,
         checkpointKey: _checkpointKey(),
         encryptedCheckpoint: encryptedCheckpoint,

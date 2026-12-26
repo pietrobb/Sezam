@@ -141,6 +141,8 @@ INT9RM = "tests/test_r13_int9_rekey_leaves_a_real_move.py"
 PHONE_SHARED = "tests/test_r13_phone_member_shared_folder.py"
 UNSENT_DELETE = "tests/test_r13_phone_unsent_delete_rekey.py"
 LOST_ITEM = "tests/test_r13_restore_item_under_lost_key.py"
+NEXT_KEY = "tests/test_r13_restore_phone_next_key.py"
+BELOW_RULES = "tests/test_r13_phone_conflict_below_refused_folder.py::test_the_phone_below_refused_rules"
 UNSENT_DELETE_KEY = f"{UNSENT_DELETE}::test_which_key_an_unsent_delete_goes_under"
 
 RESTORE_REKEY = "tests/test_r13_restore_requeued_rekey.py"
@@ -7153,7 +7155,8 @@ MUTANTS += (
         ("tests/test_r13_restore_page.py::test_a_refused_copy_without_a_restore_excuses_no_equivocation",),
         "security: with no restore, a copy the log refuses lets the server serve any other content of the version held, unreported",
     ),
-    # R13 int10-e2: an item under a key the restore took stops no re-key.
+    # R13 int10-e2: an item under a key the restore took stops no re-key, and
+    # what a phone's full resync kept gives way to the copies of the next key.
     Mutant(
         "NX1", "revert", "src/sezam/vault/crud.py",
         "        if self._waits_for_its_key(named, old_dek_id, team):\n",
@@ -7181,6 +7184,41 @@ MUTANTS += (
         "                )\n",
         ("tests/test_r13_rekey_net.py::test_no_item_stops_a_removal_on_the_desktop",),
         "an item that does not open is not kept on the key it names",
+    ),
+    Mutant(
+        "NX5", "revert", "mobile/lib/services/sync_service.dart",
+        "        kept: heldBack,\n",
+        "",
+        (f"{NEXT_KEY}::test_the_phone_shows_the_folder_after_the_next_key[laptop-dave]",),
+        "D4 (1): the phone's folder is empty after the next key and the honest server is called untrustworthy",
+    ),
+    Mutant(
+        "NX6", "open", "mobile/lib/services/below_refused.dart",
+        "        copy[1] == held['payload_hash'];\n",
+        "        true;\n",
+        (BELOW_RULES,),
+        "security: a second content of the version held is taken unreported once a full resync kept the item",
+    ),
+    Mutant(
+        "NX7", "open", "mobile/lib/services/below_refused.dart",
+        "        copy[0] == held!['version'] &&\n        copy[1] == held['payload_hash'];\n",
+        "        true;\n",
+        (f"{NEXT_KEY}::test_a_server_that_equivocates_afterwards_is_still_reported",),
+        "security: an item a full resync once kept takes any copy for good, an older one too",
+    ),
+    Mutant(
+        "NX8", "open", "mobile/lib/services/below_refused.dart",
+        "    if (row['queued'] != 1)\n",
+        "    if (true)\n",
+        (BELOW_RULES,),
+        "security: a change kept unsent and sent later is no copy of the server's to hold it to",
+    ),
+    Mutant(
+        "NX9", "open", "mobile/lib/services/below_refused.dart",
+        "    final copy = held == null || held['queued'] == 1 ? null : kept[held['id']];\n",
+        "    final copy = held == null ? null : kept[held['id']];\n",
+        (BELOW_RULES,),
+        "an unsent change of a kept copy counts as the copy",
     ),
     Mutant(
         "RT80", "branch", "web/static/js/app.js",

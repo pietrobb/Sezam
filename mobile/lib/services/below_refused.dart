@@ -46,6 +46,41 @@ const stateBeforeKeepSetting = 'state_before_refused_rebase';
 /// queued changes whose push conflicted below a refused folder.
 const belowRefusedConflictsSetting = 'push_conflicts_below_refused';
 
+/// R13 int10-e2: {id: [version, hash]} of the copies the last full resync
+/// kept over the server's (the log refuses the server's, or it waits). The
+/// server went back; the state it has now is the one the user took. K3's copy
+/// of an item, made after that resync, has the version of the copy kept here:
+/// judged against it, it was an equivocation for good, the folder looked empty
+/// and the honest server was called untrustworthy. The mark is of that copy
+/// alone (as the page's `before_restore`): once the row is another one, sent
+/// or taken, a second content of its version is reported again.
+const keptThroughResyncSetting = 'kept_through_full_resync';
+
+/// In a full resync's transaction: [rows] stayed as this phone held them.
+Future<void> noteKeptThroughResync(
+  DatabaseExecutor txn,
+  List<Map<String, dynamic>> rows,
+) => _write(txn, keptThroughResyncSetting, {
+  for (final row in rows)
+    if (row['queued'] != 1)
+      row['id'] as String: [row['version'], row['payload_hash']],
+});
+
+/// Whether [held], a row of this phone, is still the copy its last full resync
+/// kept, so that any copy the log accepts replaces it.
+Future<bool Function(Map<String, dynamic>? held)> keptThroughResync(
+  DatabaseExecutor db,
+) async {
+  final kept = await _read(db, keptThroughResyncSetting);
+  return (held) {
+    final copy = held == null || held['queued'] == 1 ? null : kept[held['id']];
+    return copy is List &&
+        copy.length == 2 &&
+        copy[0] == held!['version'] &&
+        copy[1] == held['payload_hash'];
+  };
+}
+
 Future<Map<String, dynamic>> _read(DatabaseExecutor db, String key) async {
   final rows = await db.query('settings', where: 'key = ?', whereArgs: [key]);
   if (rows.isEmpty) return <String, dynamic>{};

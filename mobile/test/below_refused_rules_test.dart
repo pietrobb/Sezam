@@ -68,6 +68,39 @@ void main() {
       r['object_id'] as String,
   ];
 
+  test(
+    'only the copy a full resync kept gives way to any copy (int10-e2)',
+    () async {
+      Map<String, dynamic> held(int version, {bool queued = false}) => {
+        'id': id('K'),
+        'version': version,
+        'payload_hash': 'h$version',
+        'queued': queued ? 1 : 0,
+      };
+      Future<bool Function(Map<String, dynamic>?)> after(
+        Map<String, dynamic> kept,
+      ) async {
+        final sql = await db.database;
+        await sql.transaction((txn) => noteKeptThroughResync(txn, [kept]));
+        return keptThroughResync(sql);
+      }
+
+      final gives = await after(held(2));
+      expect(gives(held(2)), isTrue);
+      expect(gives(null), isFalse);
+      expect(gives({...held(2), 'id': id('L')}), isFalse);
+      // Another content of that version, or a later one: the row is another copy.
+      expect(gives({...held(2), 'payload_hash': 'x'}), isFalse);
+      expect(gives({...held(2), 'version': 3}), isFalse);
+      // An unsent change meets the server's copy as a conflict.
+      expect(gives(held(2, queued: true)), isFalse);
+      // Kept unsent and sent later: the server's own copy by then.
+      expect((await after(held(3, queued: true)))(held(3)), isFalse);
+      // The next full resync starts afresh.
+      expect((await after(held(4)))(held(2)), isFalse);
+    },
+  );
+
   test('the refused folders above, topmost first, while held at or below '
       'the refused copy; a cycle ends', () async {
     await row('A', null, 1);

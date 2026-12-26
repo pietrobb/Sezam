@@ -3288,6 +3288,15 @@ odložené pri potvrdenej obnove už neplatia ako verzia, ktorú server dal: jeh
 kópia tej istej verzie sa prevezme a „EQUIVOCATION“ sa nehlási. Dva obsahy tej
 istej verzie po prevzatí sa hlásia ďalej.
 
+**Telefón, ktorý spravil úplný resync skôr, než vznikol K3** (int10-e2). Kópie
+servera (verzia 1 pod K1) denník odmieta, takže telefón si nechal svoje (verzia 2
+pod K2). Kópie pod K3 majú tiež verziu 2: telefón ich bral ako druhý obsah verzie,
+ktorú drží, ukázal prázdny priečinok a poctivý server vyhlásil za nedôveryhodný,
+bez cesty von. Kópiu, ktorú si úplný resync nechal, teraz nahradí každá, ktorú
+denník pustí (`keptThroughResync`). Platí to len o tej jednej kópii: dva obsahy
+tej istej verzie sa po nej hlásia ďalej. Test
+`tests/test_r13_restore_phone_next_key.py`, mutanty NX5 až NX9.
+
 Testy `tests/test_r13_restore_lost_key.py`, `tests/test_r13_restore_page.py`,
 `tests/test_r13_restore_meets_grant_key.py`,
 `tests/test_r13_restore_meets_edit_vs_move.py`, mutanty RT1 až RT81, MD1 až MD9.
@@ -3320,6 +3329,8 @@ Ostáva:
 - Položku, ktorá ostala pod strateným kľúčom, desktop admina neukáže ani
   nemenuje, kým sa nevráti zariadenie, ktoré ten kľúč drží (stránka ju ukáže ako
   zašifrovanú).
+- Čo telefón vrátil zo súboru skôr, než vznikol K3, po ňom zo zoznamu zmizne;
+  vráti to ďalšie „Import unsent changes“ v Nastaveniach. Nič na to neupozorní.
 
 ## Opravené: odobratie člena vždy dobehne (R13 rekey-net; D5 bod 3, pravidlá M a P)
 
