@@ -119,3 +119,20 @@ def test_a_key_the_log_lists_for_another_folder_still_stops_the_re_key(story, mo
         revocation.finish_lost_key_rekeys(team.laptop, client)
     names(lost)
     assert revocation.finish_lost_key_rekeys(team.laptop, client)
+
+
+def test_an_item_that_does_not_open_stays_on_the_key_it_names(story):  # noqa: F811
+    """A key this device holds is no key it waits for: the item keeps it by name."""
+    team = story.team
+    backup = copy.deepcopy(team.db._storage)
+    story.admin.remove("carol")
+    _sync(team.vaults["dave"], team.url)
+    _restored(team, backup)
+    _resync(team, team.vaults["dave"])
+    client = _client(team.laptop, team.url)
+    client.full_resync(confirmed=True)
+    first_key = _state(team.db).folders[team.folder][0][0]
+    team.laptop.db.execute("UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"corrupt", team.x))
+    assert revocation.finish_lost_key_rekeys(team.laptop, client)
+    row = team.laptop.db.fetchone("SELECT dek_id FROM entries WHERE id = ?", (team.x,))
+    assert row["dek_id"] == first_key != _key(team)

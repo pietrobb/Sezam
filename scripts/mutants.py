@@ -7182,7 +7182,7 @@ MUTANTS += (
         "NX4", "branch", "src/sezam/vault/crud.py",
         "                and not self.opens_key(named))\n",
         "                )\n",
-        ("tests/test_r13_rekey_net.py::test_no_item_stops_a_removal_on_the_desktop",),
+        (f"{LOST_ITEM}::test_an_item_that_does_not_open_stays_on_the_key_it_names",),
         "an item that does not open is not kept on the key it names",
     ),
     Mutant(
