@@ -1308,6 +1308,41 @@ aj so živými položkami; to rieši restore-2, ktorý z pravidla urobil všeobe
 (`lost_log_key.py`, mutant LK6, test
 `tests/test_r13_d26_sa_reseed_behind_the_log.py`).
 
+Čo reseed vynechal a iné zariadenie ešte má (R13 i9). Reseed zo zariadenia,
+ktoré priečinok nikdy nevidelo (alebo jeho pull uložil len denník), ho na
+server nedá, a plný resync ostatných ho zahodil aj u nich:
+- iný počítač admina, ktorý má kľúč, si priečinok nechal, ale jeho položky
+  zahodil (položka na kľúči priečinka svoj kľúč nemenuje). Teraz ostanú aj
+  položky, aj cudzie, a idú na server samy;
+- `sezam restore` kópie spred resyncu poslal len to, čo odoslalo samo toto
+  zariadenie. Teraz pošle aj to, čo napísali iní, ak je to na vlastnom kľúči
+  účtu alebo na aktuálnom kľúči priečinka, kam účet podľa denníka **teraz**
+  píše (`resync_went_back.confirmed_copies`). Znížený člen nepošle nič cudzie
+  a novšiu kópiu na serveri to neprepíše;
+- kópia člena sa po `sezam server rejoin` neoznačila ako spred straty a jej
+  obnovenie neposlalo nič. Rejoin to teraz zapíše (`rejoined_not_resynced`),
+  prvý plný resync značku zoberie;
+- nezdieľaný priečinok, ktorý člen vyrobil, kým bol adminom, zmizol pri každom
+  reseede: server od člena kľúč priečinka neberie. Rejoin ho prepečatí kľúčom
+  nadradeného priečinka, nikdy nie kľúčom, ktorý drží aj niekto iný; keď sa
+  niektorý z kľúčov neotvorí, priečinok ostane, ako bol, a rejoin pokračuje;
+- web a telefón uložia do súboru aj položky kolegov z priečinkov, kam účet
+  píše, a telefón pri importe vráti priečinku kľúč, ktorý menuje denník.
+
+`sezam pull --full-resync` povie, koľko priečinkov (menom) a položiek zariadenie
+malo a server nie, a príkaz, ktorý ich vráti. Testy
+`tests/test_r13_i9_reseed_leaves_a_folder_out.py`, mutanty IN1 – IN29.
+
+Ostáva:
+- Zdieľaný priečinok, ktorý má už **len člen**: jeho kľúč server od člena
+  neberie. Člen ho po `sezam restore` číta u seba; na server sa vráti, keď mu
+  admin odovzdá rolu (`sezam team-log hand-over`) a potom ju dostane späť.
+- Webová stránka drží kópie len v pamäti a reseed ukončí jej prihlásenie, takže
+  ju za zariadenie, ktoré priečinok ešte má, rátať nemožno (po obnove zo zálohy
+  prihlásenie platí a súbor sa uloží).
+- Položka, ktorú na nový server poslal admin, patrí adminovi; člen, ktorý ju
+  napísal, ju číta, ale nemení (tak je to po každom reseede).
+
 Ostáva:
 - Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
   len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).

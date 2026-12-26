@@ -39,7 +39,7 @@ def fetch_and_judge(client, anchor: tuple[int, Optional[str]], fetch) -> tuple[d
     ``fetch`` is the client's ``_fetch_pull_pages``, named at the call site so
     the full resync still names its own request (tests/test_authority_map.py).
     """
-    from .sync_common import SERVER_ROLLBACK_META
+    from .sync_common import REJOINED_META, SERVER_ROLLBACK_META
     from .sync_pull import pull_gate
 
     last_seq = int(client._db.get_meta("last_known_commit_seq") or "0")
@@ -48,6 +48,10 @@ def fetch_and_judge(client, anchor: tuple[int, Optional[str]], fetch) -> tuple[d
     if flagged is not None:
         # The copy saved before the fetch carries the flag a pull set.
         return resp, None
+    if client._db.get_meta(REJOINED_META):
+        # R13 i9: the rejoin took this server from 0, so nothing shows any more
+        # that it went back; a member's copy, restored, sent nothing again.
+        return resp, int(resp.get("head_commit_seq") or 0)
 
     def judge(reply: dict, recheck: bool) -> str:
         return pull_gate(last_seq, anchor[1], reply, rollback_pending=False, recheck=recheck)

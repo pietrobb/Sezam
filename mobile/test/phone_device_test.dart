@@ -16,6 +16,7 @@ import 'package:sezam_mobile/models/vault_models.dart';
 import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/database_service.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
+import 'package:sezam_mobile/services/unsent_changes.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
 
 import 'support/real_server_phone.dart';
@@ -240,6 +241,16 @@ void main() {
               await sync.fullResync(confirmed: true);
               await vault.reloadData();
               return null;
+            // Settings: Import unsent changes, with the file it wrote last.
+            case 'import_unsent':
+              final file = await sync.latestUnsentExport();
+              final bytes = await file!.readAsBytes();
+              final r = await vault.reapplyUnsentChanges(
+                parseUnsentExport(bytes),
+                keys: parseUnsentExportKeys(bytes),
+                accountKeyRing: await sync.ownSigningKeyRing(),
+              );
+              return r.notApplied.isEmpty ? null : r.notApplied.join('; ');
             case 'view':
               return null;
           }

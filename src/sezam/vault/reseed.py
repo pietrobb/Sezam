@@ -20,6 +20,7 @@ from ..usernames import normalize_username
 from . import ai_access, key_resend, key_store, oplock, outbox, pending_states, sync_core, sync_reask
 from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
+from .personal_root import fold_personal_tree_keys
 from .schema import row_payload_hash
 from .snapshots import take_snapshot
 from .sync_client import (
@@ -31,7 +32,7 @@ from .sync_client import (
     SyncClient,
 )
 from .sync_common import (
-    INVALID_PERSONAL_DEK, PARENT_DELETED, REFUSED_DEKS_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
+    INVALID_PERSONAL_DEK, PARENT_DELETED, REFUSED_DEKS_META, REJOINED_META, SEALED_WITH_REFUSED_KEY, USERNAME_TAKEN,
     key_rotation_message, own_identity_archives, server_error,
 )
 
@@ -611,6 +612,8 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
     # (Vault._require_log_write_access).
     team = None if admin else local_team_state(db)
     user_id = db.get_meta("user_id")
+    if team is not None:
+        fold_personal_tree_keys(db, vault.dek_mgr, team)
 
     def writable(row) -> bool:
         if team is None:
@@ -673,6 +676,8 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
             # sends is still sealed with (the trash, R18-H3): their key
             # objects as held and the archives of their re-keys.
             key_resend.send_keys_of_queued_writes(db, vault.dek_mgr)
+        else:
+            db.set_meta(REJOINED_META, "1")
         # The new server starts at commit_seq 0 and at the local key epoch
         # (sent with the bootstrap): no rollback alarm, no pending rewrap.
         db.set_meta("last_known_commit_seq", "0")

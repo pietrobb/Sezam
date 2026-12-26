@@ -20,6 +20,7 @@ from .team_log_state import _set_queued_changes, queued_changes
 from .sync_common import (
     logger,
     FULL_RESYNC_HINT,
+    REJOINED_META,
     RESEED_ARCHIVES_META,
     SERVER_ROLLBACK_META,
 )
@@ -651,6 +652,7 @@ class ResyncMixin:
         # R13 d13-sae1: a copy from before a server that went back restores
         # in one step (saved_copy); judged as a pull judges the reply.
         resp, went_back_to = saved_copy.fetch_and_judge(self, anchor, self._fetch_pull_pages)
+        server_lost_data = went_back_to is not None or self._db.get_meta(SERVER_ROLLBACK_META) is not None
         if went_back_to is not None:
             saved_copy.mark_from_before_rollback([exported, snapshot], went_back_to)
 
@@ -743,12 +745,11 @@ class ResyncMixin:
         accepted = resync_went_back.accepted_copies(self._db)
         # R13 d14-sa review 2 (B3): and the folders a server confirmed.
         confirmed_folders = resync_went_back.confirmed_folders(self._db)
-        own_sent_keys = {
-            row["id"]: row["dek_id"] for table in ("nodes", "entries") for row in self._db.fetchall(
-                f"SELECT t.id, t.dek_id FROM {table} t JOIN object_sent_version s "
-                "ON s.object_id = t.id AND s.version = t.version"
-            )
-        }
+        # R13 i9: an item names no key of its own while it is on its folder's.
+        # Read without that, the folder was kept and its items were dropped.
+        held_on = {row["id"]: row["key"] for row in self._db.fetchall(
+            "SELECT id, dek_id AS key FROM nodes UNION ALL SELECT e.id, COALESCE(e.dek_id, n.dek_id) "
+            "FROM entries e JOIN nodes n ON n.id = e.node_id")}
         # R13 tl-a (finding 1116): B took the account keys over after the
         # restore, so a key change waited; own_wraps was empty and the folder
         # key B made at the hand-over, which the server lost and the log
@@ -828,10 +829,14 @@ class ResyncMixin:
             kept_sent = {
                 table: {
                     i: v for i, v in own_sent[table].items()
-                    if i in unauthorized or (i not in served and own_sent_keys.get(i) in log_named)
+                    if i in unauthorized or (i not in served and held_on.get(i) in log_named)
                 }
                 for table in own_sent
             }
+            # R13 i9: and what others wrote there and this device took.
+            for table, rows in accepted.items():
+                kept_sent[table].update(
+                    {i: v for i, v in rows.items() if i not in served and held_on.get(i) in log_named})
             server_copies = {obj["id"]: obj for obj in objects}
             waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)
             # R13 restore-2: and what it held of a writer who is out by now.
@@ -902,7 +907,7 @@ class ResyncMixin:
                 "DELETE FROM object_server_time WHERE object_id NOT IN "
                 "(SELECT id FROM nodes UNION SELECT id FROM entries)"
             )
-            self._db.execute("DELETE FROM vault_meta WHERE key = ?", (SERVER_ROLLBACK_META,))
+            self._db.execute("DELETE FROM vault_meta WHERE key IN (?, ?)", (SERVER_ROLLBACK_META, REJOINED_META))
             self._db.execute("DELETE FROM vault_meta WHERE key = ?", (RESEED_ARCHIVES_META,))
             sync_reask.forget(self._db)
             self._detach_orphan_deks()
@@ -1050,6 +1055,11 @@ class ResyncMixin:
         self._grant_again_on_successors()
         return {
             "lost_grants": self._grants_the_server_lost(grants_held),
+            # R13 i9: what this device held and the server that went back never had.
+            "lost_by_server": {
+                table: [i for i in rows if not self._db.fetchone(f"SELECT 1 FROM {table} WHERE id = ?", (i,))]
+                for table, rows in accepted.items() if server_lost_data
+            },
             "pulled": len(objects),
             "skipped": 0,
             "max_commit_seq": max_seq,

@@ -3159,7 +3159,16 @@ async function saveWebServerTakeover(servedObjects) {
     // pull (syncObjectRecord) is this account, not its owner: an own edit of
     // a colleague's item counts, and so does a copy signed with a key this
     // account had before an identity rotation.
-    const lost = lostByServer(held, servedObjects, obj => obj.signer === state.userId);
+    // R13 i9: and what a colleague wrote in a team folder this account writes,
+    // unless the server holds other content of it: this browser may be the last
+    // to hold it.
+    const team = state.teamLog?.team, own = obj => obj.signer === state.userId;
+    const sharedWithMe = obj => {
+        const folder = team?.dekIndex[payloadDekId(obj)]?.[0];
+        return Boolean(folder) && globalThis.SezamTeamLog.mayWrite(team, folder, state.userId);
+    };
+    const lost = lostByServer(held, servedObjects, obj => own(obj) || sharedWithMe(obj))
+        .filter(({ id, conflict }) => !conflict || own(takeover.held[id]));
     const queued = Object.values(state.outbox || {});
     const conflicts = Object.values(state.syncConflicts || {});
     const objects = [...queued, ...conflicts.map(c => c.local_object)];
@@ -3168,7 +3177,7 @@ async function saveWebServerTakeover(servedObjects) {
         if (listed.has(id)) continue;
         const obj = takeover.held[id];
         // N5: signed again with the current key, the one the import asks for
-        // (the copy's signer was verified as this account at the pull).
+        // (the copy's signer was verified at the pull).
         const message = signedObjectMessage(obj);
         objects.push({
             ...Object.fromEntries(UNSENT_SIGNED_FIELDS.filter(k => Object.hasOwn(obj, k)).map(k => [k, obj[k]])),

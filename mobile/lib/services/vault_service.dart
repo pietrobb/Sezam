@@ -1737,9 +1737,13 @@ class VaultService {
 
   /// A new key for folder [folderId], wrapped under the KEK and queued (the
   /// push sends keys first); what is made in the folder is sealed under it.
+  /// R13 i9: a folder an import puts back keeps the key the team log names for
+  /// it. The server took no other, and no other device got the named one.
   Future<void> _queueFolderKey(String folderId) async {
-    final dek = _crypto.generateDEK();
-    final dekId = _generateId();
+    final team = teamLog?.team;
+    final named = team == null ? null : TeamLog.currentKey(team, folderId);
+    final dek = _deks[named] ?? _crypto.generateDEK();
+    final dekId = _deks.containsKey(named) ? named! : _generateId();
     final wrapped = _crypto.wrapDEK(dek, dekId, _kek!, _kekDekId!);
     final payloadHash = _crypto.sha256Hex(wrapped);
     await _db.upsertObject(
@@ -3520,6 +3524,17 @@ class VaultService {
       return _crypto.envelopeDekId(payload);
     }
     return null;
+  }
+
+  /// R13 i9: [row] is a folder or item of a team folder this account writes.
+  bool inTeamFolderIWrite(Map<String, dynamic> row) {
+    final team = teamLog?.team;
+    final dekId = _sealedUnder(
+      row['object_type'] as String,
+      row['payload'] as Uint8List,
+    );
+    final folder = team?.dekIndex[dekId]?.first as String?;
+    return folder != null && TeamLog.mayWrite(team!, folder, _userId!);
   }
 
   /// R11-P0-3 (review 11 of de4a8891): each key a folder or item of [rows]

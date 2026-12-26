@@ -517,6 +517,7 @@ def _forget_server_that_went_back(staged: VaultDB) -> None:
     from .sync_common import (
         _CHECKPOINT_META_KEY,
         COMMIT_ANCHOR_META,
+        REJOINED_META,
         RESEND_LOST_META,
         SERVER_ROLLBACK_META,
     )
@@ -524,7 +525,7 @@ def _forget_server_that_went_back(staged: VaultDB) -> None:
     if staged.get_meta(SERVER_ROLLBACK_META) is None:
         return
     with staged.transaction(immediate=True):
-        for key in (SERVER_ROLLBACK_META, COMMIT_ANCHOR_META, _CHECKPOINT_META_KEY):
+        for key in (SERVER_ROLLBACK_META, COMMIT_ANCHOR_META, _CHECKPOINT_META_KEY, REJOINED_META):
             staged.execute("DELETE FROM vault_meta WHERE key = ?", (key,))
         staged.set_meta("last_known_commit_seq", "0")
         staged.set_meta(RESEND_LOST_META, "1")

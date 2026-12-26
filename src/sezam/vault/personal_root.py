@@ -103,7 +103,7 @@ def dek_parent_ref(db, row, detached: dict, roots) -> str | None:
     return row["node_id"] or detached.get(row["id"])
 
 
-def fold_personal_tree_keys(db, dek_mgr) -> int:
+def fold_personal_tree_keys(db, dek_mgr, team=None) -> int:
     """Move folders below a personal root off keys the server never took.
 
     The desktop gave such a folder a key of its own. The server takes no key
@@ -112,15 +112,19 @@ def fold_personal_tree_keys(db, dek_mgr) -> int:
     got. A personal tree has one key, as on the web and the phone: the
     folder's items, subfolders' names and history are resealed under its
     parent's key, and the stray key is dropped. Keys the server holds stay.
+    ``team`` (its rejoin of a server that lost them, R13 i9): also a key the
+    member made for a folder while it was the admin. The server refused it,
+    and the folder was lost.
     Returns how many keys were folded.
     """
     landed = db.get_meta_json("pushed_dek_versions") or {}
+    named = {*team.dek_index, *(db.get_meta_json("foreign_dek_ids") or [])} if team is not None else None
     rows = [
         row for row in db.fetchall(
             "SELECT d.id, d.node_id FROM deks d JOIN nodes n ON n.id = d.node_id AND n.dek_id = d.id "
             "WHERE d.scope = 'folder' AND n.parent_id IS NOT NULL AND n.is_deleted = 0"
         )
-        if row["id"] not in landed and not db.fetchone(
+        if (row["id"] not in landed or named is not None and row["id"] not in named) and not db.fetchone(
             "SELECT 1 FROM access_envelopes WHERE dek_id = ? UNION ALL "
             "SELECT 1 FROM dek_archive WHERE replaced_by = ?", (row["id"], row["id"])
         )
@@ -128,6 +132,13 @@ def fold_personal_tree_keys(db, dek_mgr) -> int:
     if not rows:
         return 0
     roots = set(personal_root_ids(db, dek_mgr))
+    if team is not None:
+        from .team_log_state import team_folder_at_or_above
+
+        # Never under a key others hold: that would show them the folder.
+        roots |= {row["id"] for row in db.fetchall("SELECT id, dek_id FROM nodes WHERE parent_id IS NULL")
+                  if row["dek_id"] not in named}
+        rows = [row for row in rows if team_folder_at_or_above(db, team, row["node_id"]) is None]
     rows = [row for row in rows if in_personal_tree(db, row["node_id"], roots)]
 
     def depth(node_id):
@@ -138,7 +149,11 @@ def fold_personal_tree_keys(db, dek_mgr) -> int:
         return n
 
     for row in sorted(rows, key=lambda r: depth(r["node_id"])):  # parents first
-        _fold_key(db, dek_mgr, row["id"], row["node_id"])
+        try:
+            _fold_key(db, dek_mgr, row["id"], row["node_id"])
+        except (CryptoError, KeyError):
+            if team is None:
+                raise  # a rejoin goes on; the folder waits for a key that opens
     return len(rows)
 
 

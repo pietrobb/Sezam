@@ -944,6 +944,19 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
         click.echo(f"This device keeps its copies: {result['kept_held']}")
 
 
+def _lost_by_server_lines(names: dict[str, str], result: dict) -> list[str]:
+    """R13 i9: what the server that went back, or was reseeded, never had."""
+    lost = result.get("lost_by_server") or {}
+    folders, items = lost.get("nodes") or [], lost.get("entries") or []
+    named = ", ".join(f"'{names[i]}'" for i in folders if i in names)
+    return [
+        f"The server lost {len(folders)} folder(s){f' ({named})' if named else ''} and {len(items)} item(s) this "
+        f"device held. To put back what no other device does: sezam restore {result['saved_to']}",
+        "A shared folder that only a member still holds comes back once the admin makes that member the admin "
+        "('sezam team-log hand-over USER_ID') and the member restores.",
+    ] if folders or items else []
+
+
 def _lost_grant_lines(vault: Vault, lost: Optional[list[dict]]) -> list[str]:
     """Review 13 recommendation 6: the grants a full resync found the server
     lost, each with its command. Run while the vault is unlocked (the names)."""
@@ -3369,6 +3382,7 @@ def pull(
                 return
             # R11-P0-4 (review 11 of de4a8891): a yes alone (or --yes from a
             # script an agent runs in an unlocked session) is no confirmation.
+            held = {node["id"]: node["name"] for node in vault.list_nodes()}
             if not vault.verify_password(_get_password("Master password to confirm the full resync: ")):
                 click.echo("Wrong password; full resync cancelled.", err=True)
                 vault.lock()
@@ -3417,7 +3431,7 @@ def pull(
                 f"This device's copy from before the resync was saved to {result['saved_to']} "
                 "('sezam restore PATH' opens it); the server's state now applies."
             )
-            for line in _lost_grant_lines(vault, result.get("lost_grants")):
+            for line in _lost_by_server_lines(held, result) + _lost_grant_lines(vault, result.get("lost_grants")):
                 click.echo(line)
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)

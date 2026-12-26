@@ -1745,6 +1745,9 @@ class SyncMachine(RuleBasedStateMachine):
     def _check_member_desktops(self) -> None:
         """An active member's desktop syncs, and what the member wrote there
         reached the server: nothing stays unsent once the sync settled."""
+        def served() -> set[tuple]:
+            return {(o["id"], o["version"]) for o in self.db._storage["vault_objects"]}
+        before = served()
         for user_id in self._member_desktops():
             member = self.members[user_id]
             for _ in range(2):
@@ -1784,6 +1787,13 @@ class SyncMachine(RuleBasedStateMachine):
             waiting = {s.key: s.summary for s in states
                        if s.key not in ("unpushed", "shared_before_team_log") and s.key not in self.ADVISORY}
             assert not waiting, f"member {member.name}'s desktop keeps waiting: {waiting}\n" + self._trace()
+        if served() != before:
+            # R13 i9 (d12-sa1): an item only this member still held waited for
+            # the admin's re-key and went out just now. The checks after this
+            # one hold every device to it, so the admin's devices pull it.
+            coverage_event("admin devices pull what a member sent last")
+            for device in sorted(self.devices):
+                self._pull(device)
 
     def _is_admin(self, user_id: str) -> bool:
         """Admin in this member's own copy of the log (INV-1: never the

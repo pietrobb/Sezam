@@ -26,6 +26,7 @@ from .rekey_trash import (
 )
 from .rekey_net import items_go_alone, never_taken, unit_ids
 from .reseal_plan import confirmed_team
+from .resync_went_back import confirmed_copies
 from .misplaced import take_newer_contents
 from .sync_limits import (
     SyncUnitTooLarge,
@@ -209,7 +210,12 @@ class PushMixin:
                 "JOIN object_sent_version s ON s.object_id = t.id AND s.version = t.version"
             )
         ]
-        lost = lost_by_server(sent, snapshot.get("objects") or [])
+        served = snapshot.get("objects") or []
+        self._refresh_team_log()  # R13 i9: who writes where, as of now
+        lost = lost_by_server(sent, served) + [
+            copy for copy in lost_by_server(confirmed_copies(self, {row["id"] for row in sent}, served), served)
+            if not copy["conflict"]
+        ]
         with self._db.transaction():
             for copy in lost:
                 base = copy.get("base")

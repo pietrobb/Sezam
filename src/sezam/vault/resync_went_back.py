@@ -50,6 +50,7 @@ from ..models import bytes_to_ulid
 from . import outbox
 from .misplaced import folder_served_in, opens_whole, row_of
 from .rekey_trash import refused_for_good
+from .schema import row_payload_hash
 from .sync_common import logger
 from .sync_writers import BELOW_REFUSED_WRITES_META, DEFERRED_WRITES_META, _sealing_dek_id
 
@@ -126,6 +127,32 @@ def keep_of_a_writer_out(client, accepted: dict, unauthorized: set, server_copie
                 continue
             kept[table][object_id] = rows[object_id]
     return kept
+
+
+def confirmed_copies(client, sent: set[str], served: list[dict]) -> list[dict]:
+    """R13 i9: of a restored copy, what another device wrote (not in ``sent``)
+    and this account may write, for lost_by_server: on a key of its own, or on
+    a team folder's current key that the server holds or gets with it. It
+    stayed on this device alone, and nothing said so."""
+    team, me = client.team_state(), client._user_id
+    foreign = set(client._db.get_meta_json("foreign_dek_ids") or [])
+    served_keys = {obj["id"] for obj in served if obj.get("object_type") == "dek" and not obj.get("is_deleted")}
+    copies = []
+    for row in client._db.fetchall(
+        "SELECT n.id, n.version, n.is_deleted, n.encrypted_meta AS meta, NULL AS data, n.dek_id AS key "
+        f"FROM nodes n WHERE NOT {outbox.queued('n')} UNION ALL "
+        "SELECT e.id, e.version, e.is_deleted, e.encrypted_meta, e.encrypted_data, COALESCE(e.dek_id, n.dek_id) "
+        f"FROM entries e JOIN nodes n ON n.id = e.node_id WHERE NOT {outbox.queued('e')}"
+    ):
+        folder = team.dek_index.get(row["key"], (None,))[0] if team is not None else None
+        if row["id"] in sent or (row["key"] in foreign and (folder is None or row["key"] not in served_keys)):
+            continue
+        if folder is not None and (teamlog.current_key(team, folder) != row["key"]
+                                   or not teamlog.may_write(team, folder, me)):
+            continue
+        copies.append({"id": row["id"], "version": row["version"], "is_deleted": row["is_deleted"],
+                       "payload_hash": row_payload_hash(row["meta"], row["data"])})
+    return copies
 
 
 def _team_folder_lets_write(client, team, folder_id: str) -> bool:

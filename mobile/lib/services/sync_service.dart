@@ -1578,19 +1578,7 @@ class SyncService {
       final hash = row['payload_hash'];
       if (changedIds.contains(row['id']) || hash is! String) continue;
       if (_signedByMe(row, signingPk)) continue;
-      changed.add({
-        ...row,
-        'client_signature': _crypto.signSyncObject(
-          id: row['id'] as String,
-          objectType: row['object_type'] as String,
-          parentRef: row['parent_ref'] as String?,
-          targetUserId: row['target_user_id'] as String?,
-          isDeleted: row['is_deleted'] as int? ?? 0,
-          version: row['version'] as int,
-          payloadHashHex: hash,
-          signingSecretKey: signingSecretKey,
-        ),
-      });
+      changed.add(_signedAgain(row, signingSecretKey));
     }
 
     String? checkpointKey;
@@ -1861,6 +1849,21 @@ class SyncService {
   bool _signedByAccount(Map<String, dynamic> row, List<Uint8List> keys) =>
       keys.any((pk) => _signedByMe(row, pk));
 
+  Map<String, dynamic> _signedAgain(Map<String, dynamic> row, Uint8List key) =>
+      {
+        ...row,
+        'client_signature': _crypto.signSyncObject(
+          id: row['id'] as String,
+          objectType: row['object_type'] as String,
+          parentRef: row['parent_ref'] as String?,
+          targetUserId: row['target_user_id'] as String?,
+          isDeleted: row['is_deleted'] as int? ?? 0,
+          version: row['version'] as int,
+          payloadHashHex: row['payload_hash'] as String,
+          signingSecretKey: key,
+        ),
+      };
+
   Future<int> getDirtyObjectCount() async =>
       (await _db.getDirtyObjects()).length;
 
@@ -1984,17 +1987,18 @@ class SyncService {
     if (held.isEmpty || _vault.signingPublicKey == null) return const [];
     final accountKeys = await _accountSigningKeys();
     final served = await _db.getAllObjects();
-    final lost = lostByServerRows(
-      held,
-      served,
-      (row) => _signedByAccount(row, accountKeys),
-    );
+    // [held] is what this account signed or, in a team folder it writes, a
+    // colleague did (R13 i9).
+    final lost = lostByServerRows(held, served, (row) => true);
     final byId = {for (final row in held) row['id'] as String: row};
     return [
       for (final item in lost)
-        if (!listed.contains(item['id']))
+        if (!listed.contains(item['id']) &&
+            (item['conflict'] != true ||
+                _signedByAccount(byId[item['id']]!, accountKeys)))
           {
-            ...byId[item['id']]!,
+            // The import takes what this account signed; the pull verified it.
+            ..._signedAgain(byId[item['id']]!, _vault.signingSecretKey!),
             ...switch (item['base']) {
               {'version': final int v, 'hash': final String h} => {
                 'base_version': v,
@@ -2049,7 +2053,8 @@ class SyncService {
     final held = [
       for (final row in await _db.getAllObjects())
         if (const {'node', 'entry', 'dek'}.contains(row['object_type']) &&
-            _signedByAccount(row, accountKeys))
+            (_signedByAccount(row, accountKeys) ||
+                _vault.inTeamFolderIWrite(row)))
           row,
     ];
     final keys = _vault.isUnlocked
