@@ -25,6 +25,7 @@ under the replaced key. A deletion stands unless a key of the folder is lost.
 
 from __future__ import annotations
 
+import base64
 import copy
 import sqlite3
 from types import SimpleNamespace
@@ -595,12 +596,15 @@ def test_an_item_comes_back_after_the_lost_key_did(story, comes):
     ("laptop", "c", None, True), ("laptop", "y", None, False), ("laptop", "c", "K1 is current", False),
     ("laptop", "c", "not refused", False), ("laptop", "c", "deleted here", False), ("dave", "c", None, False),
     ("laptop", "c", "deleted by Carol, K2 is lost", True), ("laptop", "c", "deleted by Carol", False),
-    ("laptop", "c", "deleted by Carol, a key before it is lost", False)])
+    ("laptop", "c", "deleted by Carol, a key before it is lost", False),
+    ("laptop", "c", "moved by Carol", False), ("laptop", "c", "moved by Carol, K2 is lost", True),
+    ("laptop", "c", "moved by Carol, broken", True)])
 def test_what_goes_back_over_a_refused_copy(story, who, item, change, kept):
     """Only the admin's copy, over a copy under a replaced key whose writer is
     out: a copy on the current key can be a write the log this device read just
     before does not name yet. A deletion of hers stands when the server has
-    every key of the folder from the deletion's own on."""
+    every key of the folder from the deletion's own on; so does her whole copy
+    below another team folder (int10-d)."""
     team = story.team
     vault = team.vaults[who] if who == "dave" else team.laptop
     if change == "deleted by Carol, a key before it is lost":
@@ -611,6 +615,7 @@ def test_what_goes_back_over_a_refused_copy(story, who, item, change, kept):
         team.c = team.vaults["carol"].create_entry(team.folder, "c", _pw("of Carol"))
         _sync(team.vaults["carol"], team.url)
         story.admin.go()
+    elsewhere = _carol_in_two_folders(story)[0] if change and change.startswith("moved by Carol") else None
     _sync(vault, team.url)
     client = _client(vault, team.url)
     served = {o["id"]: o for o in client._request("GET", "/api/sync?since_commit_seq=0", auth=True)["objects"]}
@@ -629,6 +634,13 @@ def test_what_goes_back_over_a_refused_copy(story, who, item, change, kept):
             served[_key(team)] = {}
         if change.endswith("before it is lost"):
             del served[first_key]
+    if elsewhere:
+        served[item] = {**served[item], "parent_ref": elsewhere}
+        if change != "moved by Carol, K2 is lost":
+            served[_key(team)] = {}
+        if change.endswith("broken"):
+            payload = base64.b64decode(served[item]["payload"])
+            served[item]["payload"] = base64.b64encode(payload[:-1] + bytes([payload[-1] ^ 1])).decode()
     if change == "deleted here":
         vault.delete_entry(item)
         vault.db.execute("DELETE FROM outbox")  # the server took the delete

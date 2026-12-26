@@ -6908,7 +6908,7 @@ MUTANTS += (
     ),
     Mutant(
         "RT7", "open", "src/sezam/vault/resync_went_back.py",
-        '                    or teamlog.may_write(team, folder, client._signer_id(server_copies[object_id]))):\n',
+        '                    or teamlog.may_write(team, folder, client._signer_id(served))):\n',
         '                    ):\n',
         ('tests/test_r13_restore_lost_key.py::test_what_goes_back_over_a_refused_copy',),
         "a member's newer change, not yet sealed again, is replaced by the copy a desktop holds",
@@ -7237,7 +7237,7 @@ MUTANTS += (
     ),
     Mutant(
         "RT54", "revert", "web/static/js/app.js",
-        'sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut())',
+        'sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut(_sodium))',
         'sendItemsAfterTheirKeys(_sodium)',
         ('tests/test_r13_restore_lost_key.py::test_what_an_admin_device_held_of_the_removed_member_comes_back[new page,old page]',),
         "data lost: with pages only, the removed member's items stay on the replaced key when a new browser came first",
@@ -7357,42 +7357,42 @@ MUTANTS += (
     ),
     Mutant(
         "RT71", "revert", "src/sezam/vault/resync_went_back.py",
-        '            if server_copies[object_id].get("is_deleted") and all(k in server_copies for k in since):\n',
+        '            if stands and all(k in server_copies for k in since):\n',
         '            if False:\n',
         ('tests/test_r13_restore_lost_key.py::test_what_a_member_deleted_before_the_removal_stays_deleted[removed-second]',),
         "a full resync brings back for everybody what a member deleted before the removal",
     ),
     Mutant(
         "RT72", "revert", "web/static/js/app.js",
-        '&& !state.outbox[id] &&\n            !(copy.is_deleted && team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
+        '&& !state.outbox[id] &&\n            !((copy.is_deleted || (webOpensWhole(copy, _sodium) &&\n                ![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref)))) &&\n                team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
         '&& !state.outbox[id];\n',
         ('tests/test_r13_restore_lost_key.py::test_what_a_member_deleted_before_the_removal_stays_deleted[removed-page]',),
         "an admin's browser that was closed brings back for everybody what a member deleted before the removal",
     ),
     Mutant(
         "RT73", "open", "src/sezam/vault/resync_went_back.py",
-        '            if server_copies[object_id].get("is_deleted") and all(k in server_copies for k in since):\n',
-        '            if server_copies[object_id].get("is_deleted"):\n',
+        '            if stands and all(k in server_copies for k in since):\n',
+        '            if stands:\n',
         ('tests/test_r13_restore_lost_key.py::test_what_the_removed_member_deleted_after_the_restore_comes_back[second]',),
         "data lost: what the removed member deleted on the restored server stays deleted, though an admin's desktop holds it",
     ),
     Mutant(
         "RT74", "open", "web/static/js/app.js",
-        '            !(copy.is_deleted && team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
-        '            !copy.is_deleted;\n',
+        '            !((copy.is_deleted || (webOpensWhole(copy, _sodium) &&\n                ![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref)))) &&\n                team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
+        '            !(copy.is_deleted || (webOpensWhole(copy, _sodium) &&\n                ![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref))));\n',
         ('tests/test_r13_restore_lost_key.py::test_what_the_removed_member_deleted_after_the_restore_comes_back[new laptop,old page]',),
         "data lost: what the removed member deleted on the restored server stays deleted, though the admin's page holds it",
     ),
     Mutant(
         "RT75", "open", "src/sezam/vault/resync_went_back.py",
-        '            if server_copies[object_id].get("is_deleted") and all(k in server_copies for k in since):\n',
+        '            if stands and all(k in server_copies for k in since):\n',
         '            if all(k in server_copies for k in since):\n',
         ('tests/test_r13_restore_lost_key.py::test_an_item_comes_back_after_the_lost_key_did[second]',),
         "data lost: once the lost key is on the server again, a desktop drops the removed member's items it holds",
     ),
     Mutant(
         "RT76", "open", "web/static/js/app.js",
-        '            !(copy.is_deleted && team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
+        '            !((copy.is_deleted || (webOpensWhole(copy, _sodium) &&\n                ![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref)))) &&\n                team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
         '            !(team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));\n',
         ('tests/test_r13_restore_lost_key.py::test_an_item_comes_back_after_the_lost_key_did[old page]',),
         "data lost: once the lost key is on the server again, the page leaves the removed member's items on the replaced key",
@@ -9010,7 +9010,7 @@ MUTANTS += (
     ),
     Mutant(
         "RN56", "revert", "web/static/js/app.js",
-        '    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut())) {\n',
+        '    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut(_sodium))) {\n',
         '    if (false) {\n',
         ('tests/test_r13_rekey_net_page.py::test_a_server_that_lied_during_a_removal_took_nothing_for_good[the same tab]',),
         'data lost: the items whose keys went without them stay in the queue for good',
@@ -9645,6 +9645,10 @@ GK = "tests/test_r13_grant_key.py::"
 GKR = "tests/test_r13_grant_key_readmit.py::"
 GKU = "tests/test_r13_grant_key_rules.py::"
 GK_PY = "src/sezam/vault/sync_own_keys.py"
+MDG = ("tests/test_r13_restore_meets_grant_key.py::"
+       "test_a_member_who_joined_after_the_backup_gets_the_key_made_over_the_lost_one")
+MDE = ("tests/test_r13_restore_meets_edit_vs_move.py::"
+       "test_an_older_copy_stays_below_an_edit_that_is_to_come_home")
 GK_HAS = GKU + "test_a_member_with_no_key_at_the_logs_level_gets_one"
 GK_NOT = GKU + "test_nobody_gets_one_where"
 GK_CUT = GKU + "test_only_a_readmit_cut_at_the_fork_is_a_removal_made_there"
@@ -9731,8 +9735,8 @@ MUTANTS += (
     ),
     Mutant(
         "GK10", "open", GK_PY,
-        "new not in {key for key, _archive in self._dek_mgr._successor_links(old)}",
-        "False",
+        "        return len(shown) < len(keys)\n",
+        "        return False\n",
         (GK + "test_a_removal_the_log_does_not_name_brings_no_key[laptop-hidden]",),
         "a server that hides the archive with the tag gets the key sealed to the removed member",
     ),
@@ -9854,8 +9858,8 @@ MUTANTS += (
     ),
     Mutant(
         "GKw8", "open", RU_JS,
-        "        !keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) ||\n",
-        "        false) ||\n",
+        "        (!keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) &&\n",
+        "        false &&\n",
         (GK + "test_a_removal_the_log_does_not_name_brings_no_key[page-hidden]",),
         "page: a server that hides the archive with the tag gets the key sealed to the removed member",
     ),
@@ -9868,8 +9872,8 @@ MUTANTS += (
     ),
     Mutant(
         "GKw10", "open", RU_JS,
-        "        !keyOf(key) || !archivesOf(key)",
-        "        !archivesOf(key)",
+        "        (!keyOf(key) || !archivesOf(key)",
+        "        (!archivesOf(key)",
         (GK_NOT + "[its key is not here]",),
         "page: a tag it cannot read counts as none",
     ),
@@ -9879,6 +9883,71 @@ MUTANTS += (
         "dek.object_type === 'dek' &&\n",
         (GK_HAS,),
         "page: another folder's re-key holds this folder's key back",
+    ),
+    # R13 int10-d: where restore-2 meets grant-key and edit-vs-move.
+    Mutant(
+        "MD1", "revert", GK_PY,
+        "shown |= set(range(at + 1, keys.index(new) + 1))",
+        "shown |= {keys.index(new)}",
+        (GKU + "test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop",
+         MDG + "[laptop]"),
+        "a key the server lost holds the next one back from every member who has none, for good",
+    ),
+    Mutant(
+        "MD2", "open", GK_PY,
+        "range(at + 1, keys.index(new) + 1)",
+        "range(keys.index(new) + 1)",
+        (GKU + "test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop",),
+        "a server that hides one archive of a chain gets the key sealed to the member that re-key removed",
+    ),
+    Mutant(
+        "MD3", "revert", RU_JS,
+        "!webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)",
+        "true",
+        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back", MDG + "[page]"),
+        "page: a key the server lost holds the next one back from every member who has none, for good",
+    ),
+    Mutant(
+        "MD4", "open", RU_JS,
+        "keys.slice(from + 1, at).forEach",
+        "keys.slice(0, at).forEach",
+        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back",),
+        "page: a server that hides one archive of a chain gets the key sealed to the member that re-key removed",
+    ),
+    Mutant(
+        "MD5", "open", RU_JS,
+        "archivesOf(key).filter(one => (one.signer || one.owner_id) === author)",
+        "archivesOf(key)",
+        (GKU + "test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back",),
+        "page: an archive somebody else signed says which keys were passed over",
+    ),
+    Mutant(
+        "MD6", "revert", "src/sezam/vault/resync_went_back.py",
+        "folder_served_in(client._db, team, list(server_copies.values()), served) not in (None, folder)",
+        "False",
+        (MDE + "[laptop]",),
+        "loss: a full resync sends an older copy over the removed member's last edit before it comes home",
+    ),
+    Mutant(
+        "MD7", "revert", RU_JS,
+        "![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref))",
+        "false",
+        (MDE + "[page]",),
+        "loss: the page sends an older copy over the removed member's last edit before it comes home",
+    ),
+    Mutant(
+        "MD8", "open", "src/sezam/vault/resync_went_back.py",
+        "                and opens_whole(client._dek_mgr, row_of(served, key), key))\n",
+        "                and True)\n",
+        ("tests/test_r13_restore_lost_key.py::test_what_goes_back_over_a_refused_copy",),
+        "a broken copy the removed member put elsewhere keeps the good one of a desktop off the server",
+    ),
+    Mutant(
+        "MD9", "open", RU_JS,
+        "(copy.is_deleted || (webOpensWhole(copy, _sodium) &&",
+        "(copy.is_deleted || (true &&",
+        ("tests/test_r13_restore_page.py::test_what_the_page_brings_back_of_writers_who_are_out",),
+        "a broken copy the removed member put elsewhere keeps the page's good one off the server",
     ),
     Mutant(
         "GKw31", "open", RU_JS,

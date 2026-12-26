@@ -48,6 +48,7 @@ from .. import teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import outbox
+from .misplaced import folder_served_in, opens_whole, row_of
 from .rekey_trash import refused_for_good
 from .sync_common import logger
 from .sync_writers import BELOW_REFUSED_WRITES_META, DEFERRED_WRITES_META, _sealing_dek_id
@@ -98,20 +99,30 @@ def keep_of_a_writer_out(client, accepted: dict, unauthorized: set, server_copie
     replaced key (review 2, B1). It stands, unless the server lacks one of the
     folder's keys from the deletion's own on: then she may have deleted after
     the restore. A live copy needs no lost key: the device that holds that
-    key may have sent it again since."""
+    key may have sent it again since.
+
+    So does a copy below another team folder than that of its key (int10-d):
+    her last edit, sent while another device moved the folder it was in. The
+    device that re-keyed judged it before her removal and brings it home
+    (bring_home.py); what is held here is older. One that does not open whole
+    comes home nowhere and stands for nothing."""
     team = client.team_state()
     kept: dict[str, dict[str, int]] = {"nodes": {}, "entries": {}}
     if team is None or not teamlog.is_admin(team, client._user_id):
         return kept
     for table, rows in accepted.items():
         for object_id in unauthorized & set(rows):
-            key = _sealing_dek_id(server_copies[object_id])
+            served = server_copies[object_id]
+            key = _sealing_dek_id(served)
             folder = team.dek_index.get(key, (None,))[0]
             if (folder is None or teamlog.key_generation(team, folder, key)[0] != "old"
-                    or teamlog.may_write(team, folder, client._signer_id(server_copies[object_id]))):
+                    or teamlog.may_write(team, folder, client._signer_id(served))):
                 continue
             since = [k for k, _author in team.folders[folder][team.dek_index[key][1]:]]
-            if server_copies[object_id].get("is_deleted") and all(k in server_copies for k in since):
+            stands = served.get("is_deleted") or (
+                folder_served_in(client._db, team, list(server_copies.values()), served) not in (None, folder)
+                and opens_whole(client._dek_mgr, row_of(served, key), key))
+            if stands and all(k in server_copies for k in since):
                 continue
             kept[table][object_id] = rows[object_id]
     return kept

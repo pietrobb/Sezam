@@ -6,11 +6,13 @@ page's). The stories: test_r13_grant_key.py, test_r13_grant_key_readmit.py."""
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from sezam import teamlog
 from sezam.vault import unnamed_removal
+from sezam.vault.sync_own_keys import OwnKeysMixin
 from tests.team_log_vectors import A, B, C, D, F1, K, Log
 from tests.test_review_web import _function
 from tests.test_team_log_web_rekey import _run, pytestmark  # noqa: F401
@@ -46,7 +48,8 @@ PAGE = """
 
 
 def _seals(case: str = "", log: Log | None = None, me=A) -> list:
-    functions = "\n".join(_function(name) for name in ("webGrantsWithoutKey", "removedByArchive"))
+    functions = "\n".join(_function(name) for name in (
+        "webGrantsWithoutKey", "webKeysPassedOver", "removedByArchive"))
     script = functions + PAGE.replace("KEYS", json.dumps([K[2], K[3], K[4]])).replace("CASE", case)
     return _run(script, log or _log(), me=me)
 
@@ -79,6 +82,48 @@ def test_a_member_with_no_key_at_the_logs_level_gets_one(case):
 ])
 def test_nobody_gets_one_where(case):
     assert _seals(case) == []
+
+
+OPENS = """
+    unwrapDEK = bytes => { if (!bytes.length) throw new Error('empty'); return Uint8Array.from(bytes); };
+    const opens = (id, n, signer = ids.A) => put(rec(generateULID(), 'dek_archive', id, signer, null,
+                                                     { payload: Buffer.from(key(n)).toString('base64') }));
+    const lose = id => { delete state.deks[id]; delete state.supersededDeks[id];
+                         for (const o of Object.values(objects)) if (o.parent_ref === id) delete objects[o.id]; };
+"""
+
+
+@pytest.mark.parametrize("case, sealed", [
+    ("lose(K2); opens(K3, 1)", True),
+    ("lose(K2)", False),  # K3's archive says nothing of K1
+    ("lose(K2); opens(K3, 1, ids.B)", False),  # not by who made K3
+    ("lose(K2); opens(K3, 1).is_deleted = 1", False),
+    ("lose(K2); opens(K3, 1); retag(3, K3)", False),  # the key made from K1 is that of his removal
+    ("lose(K2); lose(K3); opens(K4, 1)", True),
+    ("lose(K3); opens(K4, 2)", True),
+    ("lose(K3); opens(K4, 2); delete objects[archive.id]", False),  # K2's own archive is not passed over
+])
+def test_a_key_the_server_lost_and_the_next_passed_over_holds_nobodys_key_back(case, sealed):
+    """int10-d (restore-2): K3 (or K4) was made from a key before the lost one."""
+    log, current = (_log(lambda log: log.key(F1, 3, K[4], K[3])), K[4]) if "K4" in case else (_log(), K[3])
+    assert _seals(OPENS + case, log=log) == ([[current, B.uid, "write", B.epk]] if sealed else [])
+
+
+@pytest.mark.parametrize("links, removed", [
+    ({"K1": ["K3"]}, False),  # the server lost K2, K3 was made from K1
+    ({"K1": ["K2"], "K2": ["K3"]}, False),
+    ({}, True),
+    ({"K1": ["K2"]}, True),
+    ({"K2": ["K3"]}, True),  # K2's own archive is not passed over
+    ({"K1": ["other"], "other": ["K3"]}, True),
+])
+def test_a_key_passed_over_counts_as_no_hidden_removal_on_the_desktop(links, removed):
+    device = SimpleNamespace(
+        _db=SimpleNamespace(fetchall=lambda _sql: []),
+        _dek_mgr=SimpleNamespace(removed_from=lambda _key, _user: False,
+                                 _successor_links=lambda key: [(new, "archive") for new in links.get(key, [])]))
+    state = SimpleNamespace(folders={F1: [(key, A.uid) for key in ("K1", "K2", "K3")]})
+    assert OwnKeysMixin._removed_before(device, state, F1, B.uid) is removed
 
 
 def test_only_the_admin_seals_and_never_to_itself():

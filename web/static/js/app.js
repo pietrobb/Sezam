@@ -4278,7 +4278,7 @@ async function pullAndBuildTreeLocked(session = state.sessionSerial, stateRechec
     }
     if (session !== state.sessionSerial) throw new Error('The session this sync started in has ended; nothing was saved');
     // In batches what the sweep after it would send one by one.
-    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut())) {
+    if (await sendItemsAfterTheirKeys(_sodium, webHeldOfWritersOut(_sodium))) {
         await pullAndBuildTreeLocked(session);
         return;
     }
@@ -4500,7 +4500,7 @@ async function sealToRotatedMembers(_sodium, session) {
  * shares the folder with them again on the desktop. The log records it, or an
  * archive a re-key of the folder left carries their tag, also one the log does
  * not name; a re-key it names whose archive (its author signed it) or key is
- * not here may be one.
+ * not here may be one, but for a key passed over (webKeysPassedOver).
  */
 function webGrantsWithoutKey(teamLog, _sodium) {
     const TL = globalThis.SezamTeamLog;
@@ -4514,7 +4514,8 @@ function webGrantsWithoutKey(teamLog, _sodium) {
     const archivesOf = key => objects.filter(obj => obj.object_type === 'dek_archive' && obj.parent_ref === key);
     const keyOf = id => state.deks[id] || state.supersededDeks?.[id];
     const tagged = (folder, userId) => team.folders[folder].slice(1).some(([key, author]) =>
-        !keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) ||
+        (!keyOf(key) || !archivesOf(key).some(obj => (obj.signer || obj.owner_id) === author)) &&
+            !webKeysPassedOver(team.folders[folder], archivesOf, keyOf, _sodium).has(key)) ||
         objects.some(dek => dek.object_type === 'dek' && dek.parent_ref === folder &&
             archivesOf(dek.id).some(obj => removedByArchive(obj.id, dek.id, keyOf(dek.id), userId, _sodium)));
     return Object.keys(team.folders).filter(folder => TL.maySeal(team, folder)).flatMap(folder => {
@@ -4524,6 +4525,32 @@ function webGrantsWithoutKey(teamLog, _sodium) {
                 !removed.has(userId) && !tagged(folder, userId))
             .map(([userId, encryptionPk, level]) => ({ dek_id: dekId, user_id: userId, encryption_pk: encryptionPk, level }));
     });
+}
+
+/**
+ * The keys of a folder (`keys`: its generations, [[key, author], ...]) the
+ * server lost, so that the next was made from one before them (restore-2,
+ * rekeyWebOverLostKeys): that one's archive says so. Theirs never come, and
+ * held back every member's key for good.
+ */
+function webKeysPassedOver(keys, archivesOf, keyOf, _sodium) {
+    const passed = new Set();
+    for (const [at, [key, author]] of keys.entries()) {
+        for (const obj of keyOf(key) ? archivesOf(key).filter(one => (one.signer || one.owner_id) === author) : []) {
+            let replaced;
+            try {
+                replaced = unwrapDEK(base64ToBytes(obj.payload), keyOf(key), obj.id, Number(obj.version) || 1, _sodium);
+            } catch (err) {
+                console.warn(`Archive ${obj.id} under ${key} does not open`, err);
+                continue;
+            }
+            const from = keys.slice(0, at).findIndex(([id]) =>
+                keyOf(id)?.length === replaced.length && _sodium.memcmp(keyOf(id), replaced));
+            _sodium.memzero(replaced);
+            if (from >= 0) keys.slice(from + 1, at).forEach(([id]) => passed.add(id));
+        }
+    }
+    return passed;
 }
 
 // Keys the web adds to a decrypted object; never part of its encrypted payload.
@@ -9634,9 +9661,13 @@ async function bringWebStraysHome(_sodium, left) {
  * that copy and no device of theirs brings it. The copies held, never the
  * refused ones. A deletion stands (no re-key seals one again), unless the
  * server lacks one of the folder's keys from the deletion's own on: then it
- * may have been made after a restore.
+ * may have been made after a restore. So does a copy below another team folder
+ * than that of its key (int10-d): their last edit, sent while another device
+ * moved the folder it was in; the device that re-keyed brings it home
+ * (bringWebStraysHome), and what is held here is older. One that does not
+ * open whole comes home nowhere and stands for nothing.
  */
-function webHeldOfWritersOut() {
+function webHeldOfWritersOut(_sodium) {
     if (!webIsAdmin()) return [];
     const TL = globalThis.SezamTeamLog;
     const { team } = state.teamLog;
@@ -9645,7 +9676,9 @@ function webHeldOfWritersOut() {
         const folder = team.dekIndex[key]?.[0];
         return folder && TL.currentKey(team, folder) !== key && !TL.mayWrite(team, folder, copy.signer) &&
             state.syncObjects[id] && !state.syncObjects[id].is_deleted && !state.outbox[id] &&
-            !(copy.is_deleted && team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));
+            !((copy.is_deleted || (webOpensWhole(copy, _sodium) &&
+                ![null, folder].includes(webTeamFolderAbove(state.syncObjects, team, copy.parent_ref)))) &&
+                team.folders[folder].slice(team.dekIndex[key][1]).every(([k]) => state.syncObjects[k]));
     }).map(([id]) => state.syncObjects[id]);
 }
 

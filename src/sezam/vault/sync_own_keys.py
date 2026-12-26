@@ -597,7 +597,9 @@ class OwnKeysMixin:
         ``folder``'s keys, or of a key that replaced one, carries their tag
         (dek.removal_archive_id), also one the log does not name: the server
         may have lost that record, or not taken it. A re-key the log names
-        whose archive is not here may be one."""
+        whose archive is not here may be one; not one whose key the server
+        lost, so that the next was made from a key before it (lost_log_key):
+        its archive never comes, and it held back everybody's key for good."""
         from .. import teamlog
 
         for row in self._db.fetchall("SELECT body FROM team_log"):
@@ -611,5 +613,11 @@ class OwnKeysMixin:
         chain = list(keys)
         for key in chain:
             chain += [new for new, _archive in self._dek_mgr._successor_links(key) if new not in chain]
-        return any(self._dek_mgr.removed_from(key, user_id) for key in chain) or any(
-            new not in {key for key, _archive in self._dek_mgr._successor_links(old)} for old, new in zip(keys, keys[1:]))
+        if any(self._dek_mgr.removed_from(key, user_id) for key in chain):
+            return True
+        shown = {0}
+        for at, old in enumerate(keys):
+            for new, _archive in self._dek_mgr._successor_links(old):
+                if new in keys:
+                    shown |= set(range(at + 1, keys.index(new) + 1))
+        return len(shown) < len(keys)

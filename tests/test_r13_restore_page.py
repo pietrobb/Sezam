@@ -285,7 +285,8 @@ def test_what_the_page_seals_over_a_lost_key(removed):
 
 def test_what_the_page_brings_back_of_writers_who_are_out():
     """The copies held below, over the server's copy of each; over a deletion
-    only when the server lacks a key of the folder from its own on (K1, or K2)."""
+    only when the server lacks a key of the folder from its own on (K1, or K2);
+    so over a whole copy below another team folder (int10-d)."""
     out = _run_source(_function("webHeldOfWritersOut"), """(() => {
       globalThis.SezamTeamLog = { currentKey: () => 'K3', mayWrite: (_team, _folder, signer) => signer === 'dave' };
       state.teamLog = { team: { dekIndex: { K1: ['F', 1], K3: ['F', 3] },
@@ -293,9 +294,13 @@ def test_what_the_page_brings_back_of_writers_who_are_out():
       encryptedPayloadDekId = obj => obj.key;
       const copies = { 'removed': ['carol', 'K1'], 'may write': ['dave', 'K1'], 'the current key': ['carol', 'K3'],
         'no team key': ['carol', 'P'], 'not held': ['carol', 'K1'], 'deleted here': ['carol', 'K1'],
-        'changed here': ['carol', 'K1'], 'deleted there': ['carol', 'K1'] };
+        'changed here': ['carol', 'K1'], 'deleted there': ['carol', 'K1'], 'in G': ['carol', 'K1'],
+        'broken in G': ['carol', 'K1'], 'in F': ['carol', 'K1'] };
+      webTeamFolderAbove = (_objects, _team, id) => id;
+      webOpensWhole = copy => !copy.id.startsWith('broken');
       state.refusedCopies = Object.fromEntries(Object.entries(copies)
-        .map(([id, [signer, key]]) => [id, { copy: { id, signer, key, is_deleted: id === 'deleted there' ? 1 : 0 },
+        .map(([id, [signer, key]]) => [id, { copy: { id, signer, key, is_deleted: id === 'deleted there' ? 1 : 0,
+                                                 parent_ref: / in (.)$/.exec(` ${id}`)?.[1] ?? null },
                                          byTeamLog: true }]));
       state.syncObjects = Object.fromEntries(Object.keys(copies).filter(id => id !== 'not held')
         .map(id => [id, { id, held: true, is_deleted: id === 'deleted here' ? 1 : 0 }]));
@@ -307,7 +312,9 @@ def test_what_the_page_brings_back_of_writers_who_are_out():
       };
       return [as(false), as(true, 'K1', 'K3'), as(true, 'K2')];
     })()""")
-    assert out == [[], [["removed", True], ["deleted there", True]], [["removed", True]]]
+    always = [["broken in G", True], ["in F", True]]
+    assert out == [[], [["removed", True], ["deleted there", True], ["in G", True], *always],
+                   [["removed", True], *always]]
 
 
 def test_a_copy_that_waits_in_the_queue_too_goes_once():

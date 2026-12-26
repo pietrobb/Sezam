@@ -3181,7 +3181,22 @@ stratenej zmeny alebo kým člen v Dôvere tímu nezvolí „Nasledovať denník
 
 **Odobratie na webe, kým sa iný člen po reseede nevrátil.** Dávka ide bez
 obálok účtu, ktorý server nepozná, ako na desktope. Nový kľúč mu po jeho
-`sezam server rejoin` zapečatí desktop admina pri najbližšom synchronizovaní.
+`sezam server rejoin` zapečatí desktop admina pri najbližšom synchronizovaní,
+alebo stránka admina, keď je to jediné zariadenie, ktoré má.
+
+**Kto do priečinka patrí a obálku na K3 nedostal** (int10-d; pridaný po zálohe,
+takže server jeho účet nepoznal, keď K3 vznikol). Zariadenie admina mu K3
+zapečatí, keď sa vráti. Archív K2 už nepríde: kľúč, ktorý K3 preskočil (archív
+K3 otvára K1), sa neberie ako skryté odobratie, inak by ho nedostal nikto a
+navždy. Iný re-key bez archívu kľúč zadrží ďalej (`_removed_before`,
+`webKeysPassedOver`).
+
+**Posledná zmena odobratého člena v inom priečinku.** Keď iné zariadenie
+presunulo priečinok, v ktorom zmenu poslal, a cesta domov ešte neprebehla
+(`bring_home`), staršia kópia z iného zariadenia admina ju neprebije: stojí ako
+zmazanie vyššie, ak sa celá otvorí a serveru nechýba kľúč priečinka od jej
+kľúča ďalej. Keď stratený kľúč medzitým na server vrátilo zariadenie, ktoré ho
+malo, platí to aj o tom, čo tam odobratý člen presunul po obnove.
 
 **Prehliadač, ktorý prevzal obnovený server, kým sa na denník čakalo.** Kópie
 odložené pri potvrdenej obnove už neplatia ako verzia, ktorú server dal: jeho
@@ -3189,7 +3204,8 @@ kópia tej istej verzie sa prevezme a „EQUIVOCATION“ sa nehlási. Dva obsahy
 istej verzie po prevzatí sa hlásia ďalej.
 
 Testy `tests/test_r13_restore_lost_key.py`, `tests/test_r13_restore_page.py`,
-mutanty RT1 až RT78.
+`tests/test_r13_restore_meets_grant_key.py`,
+`tests/test_r13_restore_meets_edit_vs_move.py`, mutanty RT1 až RT78, MD1 až MD9.
 
 Ostáva:
 - Desktop, ktorému vlastný re-key nedošiel skôr, než niekto vrátil denník s K2,
