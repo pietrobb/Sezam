@@ -37,9 +37,9 @@ def _to_bob_and_back(team):  # noqa: F811
     hand_over_admin(bob, bob_client, admin.db.get_meta("user_id"), lambda _fingerprint: True)
 
 
-def _behind_the_log(team, url, laptop, deleted):  # noqa: F811
+def _behind_the_log(team, url, laptop, deleted, last):  # noqa: F811
     """(folder, item): the laptop holds them under Bob's first key; its log
-    names a later key made on the desktop and by Bob again."""
+    names the later key the desktop made, or the one Bob made after it."""
     _db, admin, admin_client, bob, bob_client = team
     _found_with_bob(admin_client, bob)
     _confirm_founder(admin, bob)
@@ -55,20 +55,22 @@ def _behind_the_log(team, url, laptop, deleted):  # noqa: F811
     laptop_client.pull()
     admin_client.pull()
     assert revocation.push_with_queued_revocations(admin, admin_client)["handover_rekeyed"]
-    _to_bob_and_back(team)
+    if last == "bob":
+        _to_bob_and_back(team)
     laptop_client._refresh_team_log()  # what a pull stores first; the rest did not get through
     current = teamlog.current_key(laptop_client.team_state(), folder)
     assert not laptop.db.fetchone("SELECT 1 FROM deks WHERE id = ?", (current,))
     return folder, item
 
 
+@pytest.mark.parametrize("last", ["bob", "desktop"])  # whose key the server lost
 @pytest.mark.parametrize("deleted", [False, True], ids=["live", "in-the-trash"])
-def test_a_reseed_behind_the_log_puts_back_the_folder(team, server, tmp_path, deleted):  # noqa: F811
+def test_a_reseed_behind_the_log_puts_back_the_folder(team, server, tmp_path, deleted, last):  # noqa: F811
     url, db = server
     _db, admin, admin_client, _bob, _bob_client = team
     laptop, new = _vault(tmp_path / "laptop", "admin"), _vault(tmp_path / "new", "admin")
     try:
-        folder, item = _behind_the_log(team, url, laptop, deleted)
+        folder, item = _behind_the_log(team, url, laptop, deleted, last)
         _wipe(db)
         _forget_server_cache()
         assert reseed_server(laptop, url, PASSWORD)["conflicts"] == []

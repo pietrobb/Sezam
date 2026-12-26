@@ -1273,9 +1273,9 @@ tímový denník je pred jeho kópiami (pull uložil denník a potom spadol), d�
 priečinku na kľúči iného účtu nový kľúč. Zmazaný priečinok vynechal: jeho kôš
 na serveri nebol a plný resync ostatných zariadení ho zahodil aj u nich (ostal
 len v kópii, ktorú si plný resync uloží). Teraz ide kôš rovnako ako živé
-položky, teda keď stratený kľúč vyrobil bývalý admin; keď ho vyrobil sám
-admin, chýba na serveri celý priečinok aj so živými položkami, a to rieši až
-restore-2, ktorý z pravidla robí všeobecné (`lost_log_key.py`, mutant LK6, test
+položky. Keď stratený kľúč vyrobil sám admin, chýbal na serveri celý priečinok
+aj so živými položkami; to rieši restore-2, ktorý z pravidla urobil všeobecné
+(`lost_log_key.py`, mutant LK6, test
 `tests/test_r13_d26_sa_reseed_behind_the_log.py`).
 
 Ostáva:
