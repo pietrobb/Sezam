@@ -52,15 +52,45 @@ Future<void> keepQueuedBase(DatabaseExecutor txn, String id) async {
 /// The write of [id] left the outbox.
 Future<void> forgetQueuedBase(DatabaseExecutor txn, String id) => txn.delete(
   'settings',
-  where: 'key = ?',
-  whereArgs: ['$queuedBasePrefix$id'],
+  where: 'key IN (?, ?)',
+  whereArgs: ['$queuedBasePrefix$id', '$keyOnlyPrefix$id'],
 );
+
+/// R13 b3: the version and payload hash of a queued write that only seals the
+/// copy the server holds with the folder's new key
+/// (VaultService._resealOwnSent). The user changed nothing: when another
+/// device of the account sealed the same copy, a colleague edited it or it was
+/// deleted, there is no conflict to ask about, and "keep mine" would put the
+/// older text over the newer one. An edit or delete of the row afterwards is
+/// the user's own: it is at another version (a delete keeps the payload).
+const keyOnlyPrefix = 'key_only_change:';
+
+Future<void> noteKeyOnly(
+  DatabaseExecutor txn,
+  String id,
+  int version,
+  String? hash,
+) => txn.insert('settings', {
+  'key': '$keyOnlyPrefix$id',
+  'value': '$version:$hash',
+}, conflictAlgorithm: ConflictAlgorithm.replace);
+
+/// Whether the queued write [row] (id, version, payload_hash) is one of those.
+Future<bool> isKeyOnly(DatabaseExecutor db, Map<String, Object?> row) async =>
+    (await db.query(
+      'settings',
+      where: 'key = ? AND value = ?',
+      whereArgs: [
+        '$keyOnlyPrefix${row['id']}',
+        '${row['version']}:${row['payload_hash']}',
+      ],
+    )).isNotEmpty;
 
 /// Every queued write left the outbox (a full resync).
 Future<void> forgetQueuedBases(DatabaseExecutor txn) => txn.delete(
   'settings',
-  where: 'key LIKE ?',
-  whereArgs: ['$queuedBasePrefix%'],
+  where: 'key LIKE ? OR key LIKE ?',
+  whereArgs: ['$queuedBasePrefix%', '$keyOnlyPrefix%'],
 );
 
 /// The row [id] was when its queued write was queued, while that write is

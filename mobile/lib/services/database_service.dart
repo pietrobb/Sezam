@@ -432,6 +432,7 @@ class DatabaseService {
     String? accessLevel,
     ({int version, String? hash})? rebaseOn,
     int? replacesVersion,
+    bool keyOnly = false,
   }) async {
     final db = await database;
     await db.transaction((txn) async {
@@ -453,6 +454,7 @@ class DatabaseService {
       // web-p7 review 7 B1: the copy a change is made on is kept until it
       // is sent (queued_base.dart).
       if (queued) await keepQueuedBase(txn, id);
+      if (keyOnly) await noteKeyOnly(txn, id, version, payloadHash);
       // A server copy is its own base. A local change keeps the base of the
       // row it replaces, unless it is rebased on a newer server copy
       // (conflict "keep mine").
@@ -865,6 +867,29 @@ class DatabaseService {
     });
   }
 
+  /// R13 b3: [id]'s queued write leaves the outbox when it only changed the
+  /// key: the row is the copy it was made of again. False for any other write.
+  Future<bool> withdrawKeyOnly(String id) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        'vault_objects',
+        columns: ['id', 'version', 'payload_hash'],
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      final base = await queuedBaseOf(txn, id);
+      if (base == null || !await isKeyOnly(txn, rows.single)) return false;
+      await txn.insert(
+        'vault_objects',
+        base,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await _dropWrite(txn, id);
+      return true;
+    });
+  }
+
   /// Hold [serverRow] (a clean row: the verified server copy) aside as the
   /// conflict shadow of a local change of [localVersion] made on another
   /// version, as [applyPullAndCommitCheckpoint] does when a pull meets one.
@@ -996,6 +1021,7 @@ class DatabaseService {
         final localRows = await txn.query(
           'vault_objects',
           columns: [
+            'id',
             'version',
             '$queuedSql AS queued',
             'payload_hash',
@@ -1098,7 +1124,8 @@ class DatabaseService {
           );
           continue;
         }
-        if (decision == 'conflict') {
+        // R13 b3: a write that only changed the key gives way.
+        if (decision == 'conflict' && !await isKeyOnly(txn, local)) {
           final localVersion = localRows.first['version']! as int;
           final serverVersion = object['version']! as int;
           await txn.insert('sync_conflicts', {

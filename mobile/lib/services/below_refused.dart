@@ -30,6 +30,8 @@ import 'dart:typed_data';
 
 import 'package:sqflite/sqflite.dart';
 
+import 'sync_service.dart' show notServedSetting, retiredKeyHeldSetting;
+
 /// {id: [version, hash]} of the folder and item copies the pulls refused
 /// that this phone holds (the copy it took stays).
 const refusedCopiesSetting = 'team_log_refused_copies';
@@ -78,6 +80,40 @@ Future<bool Function(Map<String, dynamic>? held)> keptThroughResync(
         copy.length == 2 &&
         copy[0] == held!['version'] &&
         copy[1] == held['payload_hash'];
+  };
+}
+
+/// R13 b3: whether the server's copy of a clean row of this phone is, as far
+/// as known, the very copy held: not one the last full resync kept over the
+/// server's, nor one the server has a newer copy of that the pulls refused or
+/// that waits for its signer, nor one its full list left out. A copy refused
+/// here that is the row itself (after a full resync: the key it is under was
+/// replaced) is the server's.
+Future<bool Function(Map<String, dynamic> row)> serverHoldsIt(
+  DatabaseExecutor db,
+) async {
+  final refused = await _read(db, refusedCopiesSetting);
+  final waiting = await _read(db, retiredKeyHeldSetting);
+  final kept = await keptThroughResync(db);
+  final rows = await db.query(
+    'settings',
+    where: 'key = ?',
+    whereArgs: [notServedSetting],
+  );
+  final notServed = rows.isEmpty
+      ? const []
+      : jsonDecode(rows.first['value']! as String) as List;
+  return (row) {
+    final copy = refused[row['id']];
+    if (copy is List &&
+        copy[0] == row['version'] &&
+        copy[1] == row['payload_hash']) {
+      return true;
+    }
+    return !kept(row) &&
+        !(copy is List && (copy[0] as int) >= (row['version'] as int)) &&
+        !waiting.containsKey(row['id']) &&
+        !notServed.contains(row['id']);
   };
 }
 

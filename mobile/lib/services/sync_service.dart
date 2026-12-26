@@ -1180,11 +1180,21 @@ class SyncService {
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final accepted = data['accepted'] as List? ?? [];
-      final conflicts = data['conflicts'] as List? ?? [];
 
       // Mark accepted objects as clean (the version that was sent).
       final sent = {for (final obj in chunk) obj['id'] as String: obj};
       final db = await _db.database;
+      final conflicts = [
+        // R13 b3: another device wrote what this phone only sealed again: no
+        // change of the user's was refused, and the pull brings that copy.
+        for (final c in data['conflicts'] as List? ?? [])
+          if (!(c['server_version'] is int &&
+              sent[c['id']] != null &&
+              (c['server_version'] as int) >=
+                  (sent[c['id']]!['version'] as int) &&
+              await isKeyOnly(db, sent[c['id']]!)))
+            c,
+      ];
       await db.transaction((txn) async {
         for (final acc in accepted) {
           final id = acc['id'] as String;

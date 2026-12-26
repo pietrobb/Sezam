@@ -3454,6 +3454,7 @@ class VaultService {
       await _loadTeamLogOrRefusal();
       await _loadDEKs();
       await _resealUnsent();
+      await _resealOwnSent();
       await _loadDecryptedData();
     } catch (_) {
       lock();
@@ -3470,6 +3471,8 @@ class VaultService {
   Future<void> resealUnsentOnCurrentKeys() => whileKekFixed(() async {
     _ensureUnlocked();
     await _resealUnsent();
+    // (Killed before the reload after a pull: no later one may come.)
+    if (await _resealOwnSent()) await _loadDecryptedData();
   });
 
   /// [dekId] unwrapped from its key row under this account's KEK, or null.
@@ -3769,61 +3772,22 @@ class VaultService {
         if (newest != null) _crypto.zeroize(newest.$2);
         continue;
       }
-      final keys = {sealed: key};
       final id = row['id'] as String;
       final version = row['version'] as int;
-      final Uint8List resealed;
-      try {
-        if (deleted) {
-          resealed = _crypto.resealTombstone(
-            payload,
-            id,
-            version,
-            keys,
-            currentKey,
-            current,
-            isEntry: isEntry,
-          );
-        } else if (isEntry) {
-          final (meta, data) = _crypto.decryptEntryParts(
-            payload,
-            id,
-            version,
-            keys,
-          );
-          resealed = _crypto.encryptEntryPayload(
-            meta,
-            data,
-            currentKey,
-            current,
-            id,
-            version,
-          );
-        } else {
-          resealed = _crypto.encryptEnvelope(
-            _crypto.decryptEnvelope(
-              payload,
-              id,
-              version,
-              keys,
-              expectedBlobKind: BlobKind.nodeMeta,
-            ),
-            currentKey,
-            current,
-            id,
-            version,
-            BlobKind.nodeMeta,
-          );
-        }
-      } catch (_) {
-        continue; // Not this account's ciphertext under that key: left as it is.
-      } finally {
-        if (old != null) _crypto.zeroize(old);
-        if (newest != null) _crypto.zeroize(newest.$2);
-      }
+      final resealed = _sealAgain(
+        row,
+        {sealed: key},
+        current,
+        currentKey,
+        version,
+      );
+      if (old != null) _crypto.zeroize(old);
+      if (newest != null) _crypto.zeroize(newest.$2);
+      if (resealed == null) continue;
       final payloadHash = _crypto.sha256Hex(resealed);
       await _db.upsertObject(
         id: id,
+        keyOnly: await isKeyOnly(await _db.database, row),
         objectType: type,
         payload: resealed,
         ownerId: row['owner_id'] as String?,
@@ -3847,6 +3811,240 @@ class VaultService {
         writePolicy: row['write_policy'] as String?,
         accessLevel: row['access_level'] as String?,
       );
+    }
+  }
+
+  /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
+  /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
+  /// team folder and the server took, live, on a key of that folder a re-key
+  /// replaced, goes out again one version up under the folder's current key.
+  /// The device that made that key did not hold the one before it (a restored
+  /// server lost it) and left the item on it: no device showed the item any
+  /// more, this phone neither, and nobody was told. Not:
+  /// * a row another account signed, or one whose server copy is another one
+  ///   ([serverHoldsIt], a conflict held aside, below a folder the pulls
+  ///   refused): the reseal would go over it or be refused on every push;
+  /// * what the server's push rule refuses this account there now (lowered to
+  ///   read, the folder waits for a re-key): it stays as it is;
+  /// * under any key but the one the trusted log names current and this phone
+  ///   holds.
+  /// The write changes the key alone (queued_base.dart): it gives way to any
+  /// copy another device sent meanwhile, and one that waits here is taken back
+  /// once the same conditions no longer hold. Whether a row changed.
+  Future<bool> _resealOwnSent() async {
+    final team = teamLog?.team;
+    if (team == null || _signingSecretKey == null) return false;
+    final db = await _db.database;
+    final rows = {
+      for (final row in await _db.getAllObjects()) row['id'] as String: row,
+    };
+    final serverHolds = await serverHoldsIt(db);
+    var changed = false;
+    final due = <String, String>{}; // id -> the team key it is under
+    for (final MapEntry(key: id, value: row) in rows.entries) {
+      if (row['is_deleted'] == 1) continue;
+      if (row['queued'] == 1) {
+        if (!await isKeyOnly(db, row)) continue;
+        if (serverHolds((await queuedBaseOf(db, id))!) &&
+            teamLogWriteRefusal(team, _userId!, row, rows) == null) {
+          continue;
+        }
+        await _db.withdrawKeyOnly(id);
+        changed = true;
+        continue;
+      }
+      final sealed = _sealedUnder(
+        row['object_type'] as String,
+        row['payload'] as Uint8List,
+      );
+      if (team.dekIndex.containsKey(sealed)) due[id] = sealed!;
+    }
+    if (due.isEmpty) return changed;
+    final keys = due.values.toSet().toList();
+    final targets =
+        syncCore('reseal_targets', {
+              'team': syncCoreTeam(team, _userId ?? '', keys: keys),
+              'held': _deks.keys.toList(),
+              'keys': keys,
+            })
+            as List;
+    final to = {for (var i = 0; i < keys.length; i++) keys[i]: targets[i]};
+    final conflicts = {
+      for (final c in await _db.getSyncConflictShadows()) c['object_id'],
+    };
+    for (final MapEntry(key: id, value: sealed) in due.entries) {
+      final row = rows[id]!;
+      final target = to[sealed] as Map;
+      if (target['send'] != 'reseal' ||
+          conflicts.contains(id) ||
+          !serverHolds(row) ||
+          !_accountSigned(row)) {
+        continue;
+      }
+      final parentRef = row['parent_ref'] as String?;
+      if ((await refusedFoldersAbove(
+        db,
+        id,
+      )).any((f) => !serverHolds(rows[f.id]!))) {
+        continue;
+      }
+      final version = (row['version'] as int) + 1;
+      if (version > maxObjectVersion) continue;
+      final old = await _replacedDek(sealed, team);
+      if (old == null) continue;
+      final keyId = target['key'] as String;
+      final payload = _sealAgain(
+        row,
+        {sealed: old},
+        keyId,
+        _deks[keyId]!,
+        version,
+      );
+      _crypto.zeroize(old);
+      if (payload == null) continue;
+      final type = row['object_type'] as String;
+      if (payload.length > maxObjectPayloadBytes ||
+          teamLogWriteRefusal(team, _userId!, {
+                'id': id,
+                'object_type': type,
+                'parent_ref': parentRef,
+                'payload': payload,
+                'is_deleted': 0,
+                'signer_id': _userId,
+              }, rows) !=
+              null) {
+        continue;
+      }
+      final payloadHash = _crypto.sha256Hex(payload);
+      try {
+        await _db.upsertObject(
+          id: id,
+          objectType: type,
+          payload: payload,
+          ownerId: row['owner_id'] as String?,
+          parentRef: parentRef,
+          version: version,
+          commitSeq: row['commit_seq'] as int?,
+          payloadHash: payloadHash,
+          clientSignature: _crypto.signSyncObject(
+            id: id,
+            objectType: type,
+            parentRef: parentRef,
+            targetUserId: null,
+            isDeleted: 0,
+            version: version,
+            payloadHashHex: payloadHash,
+            signingSecretKey: _signingSecretKey!,
+          ),
+          queued: true,
+          writePolicy: row['write_policy'] as String?,
+          accessLevel: row['access_level'] as String?,
+          replacesVersion: row['version'] as int,
+          keyOnly: true,
+        );
+        changed = true;
+      } on StaleRowException {
+        continue; // Edited or pulled meanwhile: judged again next time.
+      }
+    }
+    return changed;
+  }
+
+  /// Whether this account signed [row]: the account its pull verified, for a
+  /// row written here and not pulled since its signature, never `owner_id`
+  /// (the server's word).
+  bool _accountSigned(Map<String, dynamic> row) {
+    final signer = row['signer_id'] as String?;
+    if (signer != null) return signer == _userId;
+    final signature = row['client_signature'];
+    return signature is Uint8List &&
+        _crypto.verifyDetached(
+          signature: signature,
+          message: _crypto.buildSyncSignatureData(
+            id: row['id'] as String,
+            objectType: row['object_type'] as String,
+            parentRef: row['parent_ref'] as String?,
+            targetUserId: row['target_user_id'] as String?,
+            isDeleted: row['is_deleted'] as int,
+            version: row['version'] as int,
+            payloadHashHex: row['payload_hash'] as String? ?? '',
+          ),
+          publicKey: _signingPublicKey!,
+        );
+  }
+
+  /// [dekId], a replaced key of a team folder, from the key store: kept under
+  /// the very record the trusted log has of it. The log lets nobody hold it
+  /// any more, so it is never in [_deks]; the caller opens with it what this
+  /// account wrote, nothing else.
+  Future<Uint8List?> _replacedDek(String dekId, TeamState team) async {
+    final record = _namedRecord(team, dekId)!;
+    try {
+      return await openHeldKey(
+        await _db.database,
+        crypto: _crypto,
+        kek: _kek!,
+        dekId: dekId,
+        named: {
+          'genesis': record.genesis,
+          'folder': record.folder,
+          'author': record.author,
+          'may_use': true,
+        },
+        user: _userId!,
+      );
+    } on SyncCoreRefusal {
+      return null; // An unknown source or state is refused, not used.
+    }
+  }
+
+  /// The folder or item [row], sealed with a key in [keys], as it is under
+  /// [dekId] ([dek]) at [version]: an item's two parts whole, every key in
+  /// them kept (a deleted one keeps its version). Null when it is not this
+  /// account's ciphertext under that key: left as it is.
+  Uint8List? _sealAgain(
+    Map<String, dynamic> row,
+    Map<String, Uint8List> keys,
+    String dekId,
+    Uint8List dek,
+    int version,
+  ) {
+    final id = row['id'] as String;
+    final payload = row['payload'] as Uint8List;
+    final from = row['version'] as int;
+    final isEntry = row['object_type'] == 'entry';
+    try {
+      if ((row['is_deleted'] as int? ?? 0) == 1) {
+        return _crypto.resealTombstone(
+          payload,
+          id,
+          from,
+          keys,
+          dek,
+          dekId,
+          isEntry: isEntry,
+        );
+      }
+      if (isEntry) {
+        final (meta, data) = _crypto.decryptEntryParts(payload, id, from, keys);
+        return _crypto.encryptEntryPayload(meta, data, dek, dekId, id, version);
+      }
+      return _crypto.encryptEnvelope(
+        _crypto.decryptEnvelope(
+          payload,
+          id,
+          from,
+          keys,
+          expectedBlobKind: BlobKind.nodeMeta,
+        ),
+        dek,
+        dekId,
+        id,
+        version,
+        BlobKind.nodeMeta,
+      );
+    } catch (_) {
+      return null;
     }
   }
 

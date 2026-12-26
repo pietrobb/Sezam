@@ -7,6 +7,10 @@ import 'sync_core.dart';
 /// whole with 422, on every sync.
 const int maxObjectPayloadBytes = 1024 * 1024;
 
+/// The last version the server's column holds; above it the server refuses the
+/// whole push (422).
+const int maxObjectVersion = 0x7fffffff;
+
 /// An object the server can never take (over 1 MiB).
 class SyncObjectTooLargeException implements Exception {
   const SyncObjectTooLargeException(this.sizeBytes);

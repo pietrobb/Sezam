@@ -91,7 +91,7 @@
     "phone padded_size": 1,
     "phone password_forms": 1,
     "phone plan_reapply": 1,
-    "phone reseal_targets": 2,
+    "phone reseal_targets": 3,
     "phone reseed_message": 1,
     "phone revive_folders": 1,
     "phone sezam_key_kdf_refusal": 1,

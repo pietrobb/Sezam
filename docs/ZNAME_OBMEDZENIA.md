@@ -3266,8 +3266,13 @@ s „Cannot decrypt entry …; re-key rolled back“ pri každej synchronizácii
 a neodišla ani práca v iných priečinkoch. Položka aj podpriečinok, ktoré menujú
 kľúč, čo denník vedie pri tom istom priečinku a toto zariadenie ho nemá, teraz
 re-key ani ďalšie odobratie nezastavia: ostanú na ňom a znova ich zapečatí
-zariadenie, ktoré ho drží, pri svojej najbližšej synchronizácii. Test
-`tests/test_r13_restore_item_under_lost_key.py`, mutanty NX1 až NX4.
+zariadenie, ktoré K2 drží, keď mu po K3 stačí obyčajná synchronizácia: desktop,
+stránka alebo telefón toho, kto ich napísal, aj desktop a stránka admina. Desktop,
+ktorý sa vráti až po K3 a musí najprv spraviť úplný resync, pri ňom K2 zahodí
+a položku neukáže ani on. K2 je v kópii, ktorú pred tým uložil: `sezam restore
+<súbor>`, ktorý úplný resync menuje, a synchronizácia položku vrátia na všetky
+zariadenia. Test `tests/test_r13_restore_item_under_lost_key.py`, mutanty NX1
+až NX4.
 
 **Položky toho, kto už zapisovať nesmie** (odobratý, alebo znížený na čítanie).
 Na serveri ostali pod K1 s jeho podpisom a denník ich už nikdy nepustí. Čo z
@@ -3332,6 +3337,19 @@ denník pustí (`keptThroughResync`). Platí to len o tej jednej kópii: dva obs
 tej istej verzie sa po nej hlásia ďalej. Test
 `tests/test_r13_restore_phone_next_key.py`, mutanty NX5 až NX9.
 
+**Čo telefón napísal alebo vrátil zo súboru skôr, než vznikol K3** (b3). Išlo to
+na server pod K2. Laptop, ktorý K2 nemal, to na ňom nechal, a po K3 to zmizlo
+zo všetkých zariadení aj z telefónu, bez jediného slova. Telefón teraz ako
+desktop a stránka znova zapečatí, čo jeho účet v tímovom priečinku podpísal
+a server prijal, keď je to pod nahradeným kľúčom toho priečinka: o verziu
+vyššie, aktuálnym kľúčom z denníka. Po K3 to ukáže hneď prvá synchronizácia
+telefónu, na ostatné zariadenia to odošle jeho ďalšia. Nepečatí, čo podpísal niekto
+iný, čo je zmazané, čo má server v inej kópii, ani kde účet už zapisovať nesmie:
+také ostane, ako je, a odíde, keď právo na zápis dostane späť. Mení sa len kľúč:
+keď tú istú položku medzitým poslalo iné zariadenie (znova zapečatenú, zmenenú
+alebo zmazanú), platí to a telefón sa na nič nepýta. Testy
+`tests/test_r13_phone_own_writes_rekey.py`, mutanty PW1 až PW28.
+
 **Kľúč poslaný znova ide aj so svojím archívom** (I11, pravidlo x1). Laptop
 prekľúčoval F z K1 na K2 a server sa obnovil zo zálohy spred toho. Plný resync
 laptopu poslal K2 znova, no archív K2 zahodil, a z viacerých stratených kľúčov
@@ -3377,8 +3395,9 @@ Ostáva:
 - Položku, ktorá ostala pod strateným kľúčom, desktop admina neukáže ani
   nemenuje, kým sa nevráti zariadenie, ktoré ten kľúč drží (stránka ju ukáže ako
   zašifrovanú).
-- Čo telefón vrátil zo súboru skôr, než vznikol K3, po ňom zo zoznamu zmizne;
-  vráti to ďalšie „Import unsent changes“ v Nastaveniach. Nič na to neupozorní.
+- Telefón admina, ktorý K2 drží, znova zapečatí len to, čo podpísal jeho účet.
+  Položku iného člena nechá na jeho zariadenia a na desktop alebo stránku admina
+  s K2.
 - Kto do priečinka patrí a obálku na K3 nedostal, sám ju nedostane, keď K2 vyrobil
   bývalý admin a nový admin má len web: archív K2 na server nepríde (berie ho len od
   admina) a stránka nevie, či stratený kľúč nezakrýva jeho odobratie. Cesta von:
