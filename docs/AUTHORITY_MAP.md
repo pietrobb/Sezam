@@ -135,6 +135,7 @@ Server: 57 routes, 35 of them change something.
 | `team-log confirm-founder` | confirms the founder's key (pins it) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_migration:confirm_founder` |
 | `team-log confirm-genesis` | confirms the pinned genesis | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:local_team_state` |
 | `team-log discard` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_state:discard_set_aside` |
+| `team-log follow-server` | gives up lost team changes of other accounts the owner confirmed were given up | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_fork:follow_server` |
 | `team-log forget-pin` | forgets the pinned log (only one the server lost) | whoever unlocked the vault (master password, or the broker's session key) | — | runs `team_log_forget:forget_team_log_pin` |
 | `team-log hand-over` | the admin role to another member | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:hand_over_admin` |
 | `team-log init` | the log's genesis | the team admin in the local team log; the server takes only records the log allows | — | runs `team_migration:found_team_log` |
@@ -189,12 +190,14 @@ Local changes; the push sends them and the server decides there.
 | `get_tree` | — | — | — | test_vault.py |
 | `grant_folder_access` | an access envelope with the folder key, and the log's access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py<br>test_review9_desktop_tree_authority.py |
 | `held_kdf` | — (a copy of the unlocked KEK, for re-sending a lost rotation with its own salt) | — | — | test_lost_rotation_sent_again_sm23b.py |
+| `holds_unopenable_key` | — (a row of a key this vault does not open (a re-key from it is not made here)) | — | — | test_r13_d15_sa_web_lost_rekey.py |
 | `key_change_unpushed` | — | — | — | test_inv7_unlock_never_blocked.py |
 | `list_entries` | — | — | — | test_gui_e2e_flow.py |
 | `list_nodes` | — | — | — | test_gui_e2e_flow.py |
 | `lock` | forgets the unlocked keys | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
 | `move_entry` | moves an entry (re-sealed to the target folder's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `move_node` | moves a folder (re-sealed to the target's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review9_move_node_reseal.py |
+| `opens_key` | — | — | — | test_r13_d15_sa_web_lost_rekey.py |
 | `org_recovery` | the KEK from the recovery shares; a new password and key material, pushed | whoever holds the threshold of recovery shares | `POST /api/sync`<br>`POST /api/org-recovery/keypair` | test_review8_org_recovery_lost_answer_h9.py |
 | `org_recovery_configured` | — | — | — | test_org_recovery_resetup_review_n4.py |
 | `password_form` | — | — | — | test_password_nfc_review_m8.py |
@@ -214,6 +217,7 @@ Local changes; the push sends them and the server decides there.
 | `unlock_with_kek` | opens the vault with a KEK (broker session) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_ai_s1b_control.py |
 | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `verify_password` | — | — | — | test_review2_desktop_crit.py |
+| `waits_for_a_move` | — | — | — | test_r13_r2_launder_review2.py |
 | `withdraw_unsent_grant` | drops an envelope the server refused (never shared) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.revocation:grant_member` |
 
 ## SyncClient (`sezam.vault.sync_client.SyncClient`)
@@ -253,7 +257,6 @@ The client side of every route; the team log's records are checked against the l
 | `get_ai_policy` | — | — | — | test_ai_s1e_server_mariadb.py |
 | `get_pull_conflicts` | — | — | — | test_sync_state_machine.py |
 | `has_pending_key_change` | — | — | — | test_sync_state_machine.py |
-| `hold_own_envelope` | keeps this account's envelope a pulled tombstone withdraws while own items use its key or the log here still names it current | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.pull` |
 | `list_shares` | — | — | — | test_crypto.py |
 | `list_users` | — | — | — | test_crypto.py |
 | `pending_team_changes` | — | — | — | test_review10_team_queue.py |
@@ -318,6 +321,11 @@ Keyed `module:function` under `sezam.vault`.
 | `crud:recover_with_password` | replaces this device's keys with the account's (password recovery) | whoever knows the account password | `POST /api/auth/recover` | test_legacy_account_kdf_review_n2.py |
 | `crud:require_usable_password` | — | — | — | run by `sezam.cli:change_password` |
 | `crud:server_account_kdf` | — | — | — | test_review6_kdf_floor.py |
+| `db:set_aside_unfinished` | moves a vault a crash left unfinished aside (kept, not deleted) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:_set_aside_unfinished` |
+| `db:unfinished_vault` | — | — | — | test_r13_unfinished_vault.py |
+| `log_put_back:full_resync_refusal` | puts back the team log records the server lost before a full resync is refused (R13 reseed-authority) | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log/restore` | test_r13_stale_reseeder_keeps_removals.py |
+| `older_vault:import_older_vault` | an older vault's items as local changes | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_r13_older_vault_import.py |
+| `older_vault:read_older_vault` | — | — | — | test_r13_older_vault_import.py |
 | `onboarding:bootstrap_upload_pending` | — | — | — | test_pending_states_blocks.py |
 | `onboarding:finish_bootstrap_upload` | the new account's key material, uploaded once | the signed-in account, for itself | `PUT /api/me/keypair` | run by `sezam.cli:connect` |
 | `onboarding:keypair_upload_body` | — | — | — | test_password_nfc_review_m8.py |
@@ -340,6 +348,7 @@ Keyed `module:function` under `sezam.vault`.
 | `pending_states:revocation_queue` | — | — | — | test_sync_s3_outbox.py |
 | `pending_states:set_revocation_queue` | the queue of members to remove and re-key for | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_s3_outbox.py |
 | `rekey_abandon:abandon_pending_rekey` | drops a pending re-key (the folders keep their keys) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review8_abandon_foreign_grant.py |
+| `rekey_net:stay_lines` | — | — | — | test_r13_rekey_net.py |
 | `reseed:rejoin_server` | brings this account back on a server a backup lost | the signed-in account, for itself | `POST /api/auth/rejoin` | test_review11_rejoin_name_taken.py |
 | `reseed:reseed_server` | the first admin of an empty server, with this vault's identity | whoever unlocked the vault, while the server has no admin | `POST /api/bootstrap` | test_ai_r3_reseed.py |
 | `revocation:grant_member` | a member's access to a folder: envelope and access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py |
@@ -363,6 +372,7 @@ Keyed `module:function` under `sezam.vault`.
 | `sync_core:call` | — | — | — | run by `sezam.mcp.remote_policy:policy_message`<br>`sezam.mcp.remote_policy:anchor_message` |
 | `team_log_forget:forget_team_log_pin` | forgets the pinned team log (only one the server lost, INV-8) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_inv8_forget_acts_only_on_lost.py |
 | `team_log_forget:pinned_genesis` | — | — | — | test_review13_forget_pin.py |
+| `team_log_fork:follow_server` | follows the server's team log without lost changes of other accounts their author gave up, as the owner confirmed out of band | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r13_fork_given_up_follow_server.py |
 | `team_log_state:discard_set_aside` | drops set-aside team changes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli_team_log:team_log_discard` |
 | `team_log_state:forgotten_genesis` | — | — | — | test_inv7_unlock_never_blocked.py |
 | `team_log_state:local_team_state` | — | — | — | test_sync_state_machine.py |
@@ -378,6 +388,7 @@ Keyed `module:function` under `sezam.vault`.
 | `team_migration:hand_over_admin` | the log's member.role: the admin role to another member | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_single_admin.py |
 | `team_migration:plan_lines` | — | — | — | run by `sezam.cli_team_log:team_log_init` |
 | `team_migration:readmit_member` | the log's member.remove + member.add with new keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_review10_readmit.py |
+| `trash:_node_name` | — | — | — | run by `sezam.cli:_lost_grant_lines` |
 | `trash:list_history` | — | — | — | test_trash_history_review_m2.py |
 | `trash:list_trash` | — | — | — | test_trash_history_review_m2.py |
 | `trash:read_history` | — | — | — | test_trash_history_review_m2.py |

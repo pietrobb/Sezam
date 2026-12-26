@@ -23,8 +23,10 @@ from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log
 from ..models import new_ulid
 from .sync_common import (
     ATOMIC_BATCH_CONFLICT,
+    KEY_ROTATION_REQUIRED,
     TEAM_LOG_HEAD_MOVED,
     TEAM_LOG_REFUSED,
+    _batch_conflicts,
     _RevokedEnvelopesRefused,
     server_error,
 )
@@ -39,6 +41,7 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     _CONTINUATION_AAD,
     FETCH_PAGES,
     TEAM_LOG_APPEND_MAX,
+    TEAM_LOG_WHOLE_MAX,
     MISMATCH_CAUSES,
     RISK_MARKER,
     LOST_LOG_HINT,
@@ -105,6 +108,35 @@ class TeamLogMixin:
         state = self.team_state()
         member = state.members.get(self._user_id) if state is not None else None
         return bool(member and member.active and member.signing_pk == bytes(keypair.signing_pk).hex())
+
+    def _log_member_key_ring(self, user_id: str) -> tuple[bytes, ...]:
+        """The signing keys the trusted team log named for member ``user_id``,
+        the current one first; empty without a trusted log naming it.
+
+        Manual stateful-deep 46855934415 on 7ec9040 (R19): after a reseed the
+        emptied server has no account for a member until its own 'sezam
+        server rejoin'. Another member's rejoin pulled the audit record of a
+        re-key that member made while it was the admin; with no key pinned and
+        none served the record was 'Invalid audit signature' and the rejoin,
+        and every sync after it, failed. The log is where the server's keys are
+        checked against anyway (_pin_log_member_keys); its key records link
+        each key to the one before it, as the archived keys' certificates do."""
+        try:
+            state = self.team_state()
+            trusted = state is not None and self.team_log_trusted(state)
+        except (TeamLogMismatch, teamlog.TeamLogError):
+            return ()
+        member = teamlog.member_with_keys(state, user_id) if trusted else None
+        if member is None:
+            return ()
+        named = [member.signing_pk]
+        for row in self._db.fetchall("SELECT body FROM team_log ORDER BY seq DESC"):
+            body = teamlog.parse_body(row["body"])
+            data = body.get("data") or {}
+            if (body.get("type") in ("member.add", "member.keys") and data.get("user_id") == user_id
+                    and isinstance(data.get("signing_pk"), str) and data["signing_pk"] not in named):
+                named.append(data["signing_pk"])
+        return tuple(bytes.fromhex(pk) for pk in named)
 
     def _log_retired_key(self, user_id: str, signing_pk: bytes) -> bool:
         """The local log retired ``signing_pk`` although the server calls it current.
@@ -335,12 +367,25 @@ class TeamLogMixin:
             return
 
         def kept(changes: list) -> list[bool]:
-            out, readmitted = [], set()
+            out, readmitted, handed = [], set(), set()
+            own_id = self._db.get_meta("user_id")
             for kind, data in changes:
                 if kind == "member.remove":
                     readmitted.add(data.get("user_id"))
-                user_id = data.get("user_id")
-                out.append(not (kind == "access.set" and user_id in removed and user_id not in readmitted))
+                user_id, batch = data.get("user_id"), data.get("_batch")
+                # R13 lost grant (A): so does it a member.add made again after
+                # a fork (it carries no _seen, by which the core refuses any
+                # other): sent, it let them in again. And a hand-over to them,
+                # both halves; refused, it took the changes made again with it.
+                taken = user_id in removed and user_id not in readmitted and (
+                    kind == "access.set" or kind == "member.add" and "_seen" not in data
+                    or kind == "member.role")
+                if kind == "member.role" and data.get("role") == "admin":
+                    if taken:
+                        handed.add(batch)
+                elif kind == "member.role" and user_id == own_id and batch in handed - {None}:
+                    taken = True
+                out.append(not taken)
             return out
 
         def note(change) -> None:
@@ -392,6 +437,7 @@ class TeamLogMixin:
         (``held``), at whose seq the server's record must be the one stored.
         """
         held = None
+        team_log_fork.wait_ended(self._db)  # a fork still refused names it again (follow_fork)
         _raise_refused(sync_core.call("team_log_head_check", head=server_head) or {})
         forgotten_genesis(self._db)  # unreadable: no fetch mends it (FORGOTTEN_DAMAGED_WAY_OUT)
         try:
@@ -534,9 +580,13 @@ class TeamLogMixin:
         link = self._identity_link(local) or self._landed_rotation_link(local)
         bodies = [teamlog.parse_body(r["body"]) for r in rows]
         start = 0
+        # R13 i10: onto no log at all, the server takes another account's founding
+        # only from the admin the upload ends with: it goes whole.
+        whole = (server_head is None and bodies and bodies[0]["author"] != self._user_id
+                 and teamlog.is_admin(local, self._user_id))
         while start < len(rows):
             # R17-L: a part ends nowhere inside a readmit (its share links).
-            end = teamlog.restore_part_end(bodies, start, TEAM_LOG_APPEND_MAX)
+            end = teamlog.restore_part_end(bodies, start, TEAM_LOG_WHOLE_MAX if whole else TEAM_LOG_APPEND_MAX)
             part = [{"body": r["body"], "sig": r["sig"]} for r in rows[start:end]]
             if link is not None and end >= len(rows):
                 part.append(link)
@@ -692,13 +742,22 @@ class TeamLogMixin:
     def _refused_team_changes(self, changes) -> dict[int, str]:
         """Index -> reason of each change the rules refuse on the local head."""
         state = self.team_state() or teamlog.TeamState()
-        if self._log_names_another_own_key(state):
-            # Review e443cbc R15 (goal #429): signed with the current key every
-            # change failed as bad_signature and was set aside for good, though
-            # the rules refuse none of them. They wait (flush_team_log pulls
-            # the log first).
+        # R13 (d9-sa91): judged with the key the records are built with
+        # (_log_signing_key). While this device's own identity rotation waits,
+        # the log names the old key, which the device holds; judged by nobody,
+        # a change the log can never take (a re-key the server's log replaced
+        # after a reseed, made again by a fork follow) stopped every push:
+        # the builder refused it, nothing set it aside.
+        signing_key = self._log_signing_key(state)
+        own = state.members.get(self._user_id)
+        if own is not None and own.signing_pk != signing_key.verify_key.encode().hex():
+            # Review e443cbc R15 (goal #429): the log names a key of this
+            # account the device does not hold (a rotation taken over, the
+            # log not past it yet). Signed with the current key every change
+            # failed as bad_signature and was set aside for good, though the
+            # rules refuse none of them. They wait (flush_team_log pulls the
+            # log first).
             return {}
-        signing_key = self._keypair.to_nacl_signing_key()
         refused = {}
         lost_founding = None
         for index, (kind, data) in enumerate(changes):
@@ -804,6 +863,9 @@ class TeamLogMixin:
         # admin's it cannot open.
         if self._dek_mgr is None or state is None or not teamlog.is_admin(state, me):
             return
+        # R13 r2-launder: a folder a pull moved here is no such subfolder; what
+        # it held stays with its readers (personal_root.follow_pulled_move).
+        self._follow_pulled_moves()
         projected = projected_team_state(self._db, me)
         missing = {
             folder
@@ -828,7 +890,11 @@ class TeamLogMixin:
                     changes = moved_subtree_keys(
                         self._db, folder, self._dek_mgr.get_dek_for_node(parent)[0], False, projected.dek_index
                     )
-                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes)
+                    # Not the trash the server holds: a new device cannot tell a
+                    # folder of the admin's own that a member's forged move put
+                    # here, and sealed what he had deleted in it for the readers
+                    # of the team folder (r2-launder review 2).
+                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes, trash=False)
             except CryptoError:
                 # #513 (stateful-deep 46519984300): the key is a former
                 # admin's, made before it handed the role over; only its KEK
@@ -848,7 +914,7 @@ class TeamLogMixin:
         for kind, data in changes:
             if kind == "member.add":
                 user_id = data["user_id"]
-                data = {**data, "_seen": "removed" if user_id in removed_here else seen(user_id)}
+                data = {"_seen": "removed" if user_id in removed_here else seen(user_id), **data}
             elif kind == "member.remove":
                 removed_here.add(data["user_id"])
             pending.append([kind, data])
@@ -941,6 +1007,8 @@ class TeamLogMixin:
                     or str(exc) == "Atomic re-key batch was not fully accepted"
                 ):
                     raise  # not sent: it stays queued for the next push
+                if self._grant_waits_for_rejoin(exc, row, team):
+                    continue
                 logger.error("The server refused the grant %s: %s", envelope_id, exc)
                 with self._db.transaction():
                     if row["unsent"]:
@@ -953,6 +1021,26 @@ class TeamLogMixin:
                 continue
             self.drop_team_grant(envelope_id)
         return refused
+
+    def _grant_waits_for_rejoin(self, exc: Exception, row, team) -> bool:
+        """R13 (default TeamLogMachine on the tl5 fix): a grant refused only
+        because the server has no account for its member ('unknown target
+        user': the server lost its database and the member has not rejoined).
+        Withdrawn as refused, the member lost the folder, and on the reseed
+        the refusal stopped it before its closing pull. A member the log names
+        keeps the grant queued; it goes with the first push after the rejoin
+        and 'status' names whom it waits for, as an envelope (R18-M7)."""
+        conflicts = _batch_conflicts(exc) or _batch_conflicts(exc.__cause__)
+        member = team.members.get(row["user_id"]) if team is not None else None
+        if not conflicts or not all(c.get("error") == "unknown target user" for c in conflicts):
+            return False
+        if member is None or not member.active or not row["unsent"]:
+            return False
+        waiting = self._db.get_meta_json(pending_states.ENVELOPES_WAITING_FOR_REJOIN_META) or {}
+        self._db.set_meta_json(
+            pending_states.ENVELOPES_WAITING_FOR_REJOIN_META, {**waiting, row["id"]: row["user_id"]})
+        self._push_cache.pop(row["id"], None)
+        return True
 
     def send_handover(self, envelope_ids: list[str], changes: list) -> None:
         """An admin handover: the new admin's envelopes and the member.role
@@ -1095,6 +1183,11 @@ class TeamLogMixin:
             except teamlog.TeamLogError:
                 continue  # the log moved on (pulled on 409): what it no longer takes goes aside
             except RuntimeError as exc:
+                if server_error(exc, 403, KEY_ROTATION_REQUIRED) and pending_states.key_change_pending(self._db):
+                    # R13 finding 1114 (rec_f0): the server lost this account's
+                    # identity rotation and signs it in for that alone; the
+                    # push sends the rotation, the queue goes after it lands.
+                    return
                 if self._drop_refused_org_recovery(exc):
                     continue
                 pending = self.pending_team_changes()

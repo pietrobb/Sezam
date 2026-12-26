@@ -54,6 +54,7 @@ const state = {{
 }};
 async function ensureSodium() {{ return {{}}; }}
 function assertSyncUnitFits() {{}}
+async function noteWebStrays() {{}}
 function oversizedQueuedObjects() {{ return []; }}
 function webPushOrder(objects) {{ return objects; }}
 // One request, as postAtomicSyncBatch sends a batch this small.
@@ -76,6 +77,8 @@ function withWebSyncLock(op) {{ return op(); }}
 async function pullAndBuildTree() {{}}
 async function pushEncryptedVaultObject(object) {{ singles.push(object.id); }}
 async function resealUnderFolderSuccessor(object) {{ return object; }}
+// Plan WP8 (R3): nothing here was refused by the team log before.
+function webSendsRefusedAgain() {{ return false; }}
 async function apiFetch(path, options) {{
   if (options.method === 'DELETE') {{ deletes.push(path); return {{}}; }}
   posts.push(options.body);

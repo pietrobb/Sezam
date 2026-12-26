@@ -15,6 +15,8 @@ from ..crypto.aead import BlobKind, decrypt
 from ..models import ulid_to_bytes
 
 MAX_VERSION_TRIES = 256
+# The highest version the server takes (schemas.py SyncObject.version), or a 422 for the whole request.
+MAX_OBJECT_VERSION = 2**31 - 1
 
 
 def sealed_version_candidates(version: int, deleted: bool) -> list[int]:

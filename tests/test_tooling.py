@@ -79,9 +79,11 @@ def _web_scripts() -> list[Path]:
 
 def test_o4_ci_runs_ruff_pytest_node_check_and_flutter():
     steps = [line.strip() for line in WORKFLOW.read_text(encoding="utf-8").splitlines()]
-    runs = [s.removeprefix("- run: ") for s in steps if s.startswith("- run: ")]
+    runs = [s.removeprefix("- ").removeprefix("run: ") for s in steps if s.startswith(("- run: ", "run: "))]
     assert "python -m ruff check" in runs
-    assert "python -m pytest -q" in runs
+    # Two halves that are the whole suite: tests/test_r17_ci_hygiene.py.
+    assert "python -m pytest -q tests/test_r13_*.py" in runs
+    assert "python -m pytest -q --ignore-glob='tests/test_r13_*.py'" in runs
     assert "flutter analyze --no-fatal-infos" in runs and "flutter test" in runs
     node = [r for r in runs if "node --check" in r]
     assert node == ["git ls-files 'web/*.js' ':!:web/static/js/vendor/*' | xargs -n1 node --check"]
@@ -98,7 +100,7 @@ def test_the_commit_check_has_flutter_for_phone_red_lines():
     """CI run 45584285599: the red line of 7bd91ce (SM22c) runs a phone test
     through `flutter test`; the commits job had no flutter, so the test skipped,
     pytest exited 0 and the check reported a red line that passes."""
-    commits, python = _job("commits"), _job("python")
+    commits, python = _job("commits"), _job("python-half")
     version = re.search(r"flutter-version: (\S+)", python).group(1)
     assert "uses: subosito/flutter-action@" in commits
     assert f"flutter-version: {version}" in commits
@@ -129,7 +131,7 @@ def test_the_everyday_scenarios_named_for_a_release_exist():
         assert (ROOT / "tests" / name).exists(), name
     for name in named - files:
         assert (ROOT / "tests" / "conformance" / f"{name}.json").exists(), name
-    assert 'SEZAM_REQUIRE_ACCEPTANCE: "1"' in _job("python")
+    assert 'SEZAM_REQUIRE_ACCEPTANCE: "1"' in _job("python-half")
 
 
 def test_o4_web_scripts_pass_node_check():

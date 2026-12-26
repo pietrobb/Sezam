@@ -44,6 +44,9 @@ class Field:
 _VOUCHER_NEXT = ("paging (R17-N10): a lie ends the lists early (what a left-out list names is not "
                  "vouched for) or repeats a page; at most MAX_PAGES pages")
 _OBJECT_SIG = ("vault.sync_client:SyncClient._verify_object_signature",)
+_CONFLICT_COPY = ("the copy a refused write is rebased on; the next pull brings that copy checked, and where no "
+                  "pull does (R13 x2: the copy is behind the cursor) the pull after asks the list from 0, once per "
+                  "copy named (vault/sync_reask.py): a lie costs one such list, as a made-up 410 does")
 _TOFU = ("vault.sync_client:SyncClient._get_signing_pk",)
 _KDF = ("vault.crud:server_account_kdf",)
 _LOG = ("teamlog:_passed", "teamlog:replay")
@@ -166,13 +169,21 @@ FIELDS: dict[str, Field] = {
     "PushResponse.accepted": Field(HINT, "marks a sent write done; a lie only keeps it from the server, which the server could drop the write anyway (withholding)"),
     "PushResponse.conflicts": Field(HINT, "a refused write stays queued, is rebased on this device's own or the collected version, or stops; the server could drop the write anyway (withholding)"),
     "PushResponse.token": Field(HINT, _TOKEN),
-    "PushResponse.commit_token": Field(HINT, "rollback anchor: a made-up one only makes a later pull see a rollback and ask for a full resync", (), ("server_lies_into_full_resync:check_token",)),
+    "PushResponse.commit_token": Field(
+        HINT, "rollback anchor of the push, with the highest PushObjectResult.commit_seq. A wrong one makes the "
+        "next pull ask about the anchor from before the push: with that commit held and every object sent since "
+        "served as signed, the answer was wrong and the pull goes on (R13 d12-tl1, _settle_push_anchor); else, "
+        "and for a push with team log records or a key change, it reads as a rollback and asks for a full resync",
+        (), ("server_lies_into_full_resync:check_token",)),
     "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
-    "PushObjectResult.commit_seq": Field(HINT, "the held copy's seq; against_held lets it pick only between copies of one version (core/src/pull.rs), and a full resync between a conflict and a push of the newer copy"),
+    "PushObjectResult.commit_seq": Field(
+        HINT, "the held copy's seq; against_held lets it pick only between copies of one version "
+        "(core/src/pull.rs), and a full resync between a conflict and a push of the newer copy. The highest one "
+        "is the seq of the push's rollback anchor: a wrong one is settled as a wrong PushResponse.commit_token is"),
     "PushObjectResult.error": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
     "PushObjectResult.code": Field(HINT, "why a write was refused; see PushResponse.conflicts"),
-    "PushObjectResult.server_version": Field(HINT, "the copy a refused write is rebased on; the next pull brings that copy checked"),
-    "PushObjectResult.server_payload_hash": Field(HINT, "the copy a refused write is rebased on; the next pull brings that copy checked"),
+    "PushObjectResult.server_version": Field(HINT, _CONFLICT_COPY),
+    "PushObjectResult.server_payload_hash": Field(HINT, _CONFLICT_COPY),
     # R16-Z SM22: a refused crossed folder move goes back to this copy's parent,
     # taken only when it is the base copy of the move and its signature holds.
     "PushObjectResult.stored_object": _signed(*_OBJECT_SIG, "vault.move_back:signed_server_parent"),
@@ -181,7 +192,7 @@ FIELDS: dict[str, Field] = {
         "one left out of a list from 0 is never deleted (R12-N1: kept and named)",
         (), ("server_withholds", "server_lies:replay", "server_lies:dek_order",
              "zeroed_list_after_a_410_leaves_out_held_objects")),
-    "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused", (), ("server_withholds",)),
+    "PullResponse.max_commit_seq": Field(HINT, "the cursor: a lower one repeats, a higher one skips commits (withholding); a same seq with another state is refused, except in the list from 0 a pull asks by itself after a delta that brought nothing (R13 x2, vault/sync_reask.py: the device's unsent work is what moved its state; each copy is judged by its signature and the log, and a lower seq still refuses the list)", (), ("server_withholds",)),
     "PullResponse.key_epoch": Field(
         HINT, "a higher epoch makes the client ask for the account password; its keys stay",
         (), ("server_lies:epoch_up", "server_lies:epoch_down")),
@@ -437,15 +448,31 @@ def _auth_fields(signin: str, challenge: str, recover: str) -> dict[str, Field]:
     }
 
 
-_HELD_NOT_ASKED = {key: Field(UNREAD, "this client never calls /api/objects/held (only the desktop's re-key "
-                                       "does); the names are its own objects'") for key in (
-    "HeldResponse.objects", "HeldObject.id", "HeldObject.object_type", "HeldObject.version",
-    "HeldObject.is_deleted")}
+def _held_asked(check: str) -> dict[str, Field]:
+    """H1: web and mobile ask only about the new keys of their own lost re-keys."""
+    why = ("the new keys of this account's lost re-keys that the server holds: 'not held' leaves the folder "
+           "waiting for a re-key an admin's desktop makes afresh; 'held' names the key again in this account's own "
+           "record, as withholding the key object does anyway")
+    return {
+        **{key: Field(HINT, why, (check,)) for key in ("HeldResponse.objects", "HeldObject.id")},
+        **{key: Field(UNREAD, "the names are its own objects'") for key in (
+            "HeldObject.object_type", "HeldObject.version", "HeldObject.is_deleted")},
+    }
+
 
 # The only ``note`` read is the core's anchor-pin answer (team_log_anchor_pin:
 # note, pin, conflict), not this server's.
 _ANCHOR_NOTE = {key: Field(UNREAD, "the name is the core's anchor-pin answer, not the server's") for key in (
     "DELETE /api/users/{user_id} .note", "PATCH /api/users/{user_id}/reactivate .note")}
+
+# R13 int8-fix: the page reads no created_at of a server reply (its user list,
+# share list and org-recovery status show none). The one ``['created_at'`` in
+# its sources is handleModalSave's list of the time keys of a decrypted
+# entry's own payload (storedPayload of the copy it opened and of the one after
+# its pull), which the desktop's re-seal stamps; PullObject has no created_at.
+_ENTRY_TIME = {key: Field(UNREAD, "the name is a field of a decrypted entry (handleModalSave compares the "
+                                  "copies before and after its pull), not the server's") for key in (
+    "UserInfo.created_at", "ShareInfo.created_at", "OrgRecoveryStatusResponse.created_at")}
 
 CLIENT_FIELDS: dict[str, dict[str, Field]] = {
     "web": {
@@ -507,9 +534,10 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **_pull_fields(("verifyObjectSignature", "pullAndBuildTreeLocked"), "pullAndBuildTreeLocked",
                        "syncWebTeamLog", Field(HINT, _HELD_SEQ + _NO_BOUND, ("webPulledIsStale",))),
         "PullObject.modified_at": Field(UNREAD, "the name is a field of a decrypted entry, not the server's"),
+        **_ENTRY_TIME,
         **_ANCHOR_NOTE,
         **_log_fields("syncWebTeamLog", "webTeamLogRefusal", "replay"),
-        **_HELD_NOT_ASKED,
+        **_held_asked("webRekeysTheServerLost"),
         "PushResponse.accepted": Field(
             HINT, "marks a sent write, a re-key or a member's envelopes landed: the queued copy leaves and "
             "its own version is the next base; a lie keeps it from the server, which could drop it anyway "
@@ -521,12 +549,23 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PushResponse.token": Field(HINT, _TOKEN, ("applyKekRotationJournal",)),
         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
         "PushObjectResult.server_version": Field(
-            HINT, "shown in the conflict; none lets the next accepted copy settle the refusal, which only "
-            "clears a conflict whose write has landed", ("pushEncryptedVaultObjectLocked",)),
+            HINT, "shown in the conflict, and blocks the automatic rebase while above the newest signed copy "
+            "seen (webNewestSeen); 'Keep my changes' (the user's choice) builds the queued write on it, one "
+            "above it and every version seen, sent or held. A version outside [0, 2^31-1] (the server's "
+            "SyncObject bound) is no base and raises no floor, and no write above 2^31-1 is sealed (N4 "
+            "review 6 B1): a lie only gets the write refused as a conflict again by the server's version "
+            "check, or leaves the conflict, whose 'Use the server's version' stays its way out, never a "
+            "write the server refuses for good; none lets the next accepted copy settle the refusal, which "
+            "only clears a conflict whose write has landed",
+            ("pushEncryptedVaultObjectLocked", "webNewestSeen", "rebasedOnWebServerCopy")),
         "PushObjectResult.server_payload_hash": Field(
             HINT, "equal to the sent hash counts a password change's DEK as landed by an earlier attempt; a "
             "lie leaves a wrap the server did not keep, as dropping it would (withholding), and the old "
-            "wrap opens only under the old password", ("applyKekRotationJournal",)),
+            "wrap opens only under the old password. In a conflict it is the base hash 'Keep my changes' "
+            "builds on: a lie is a base the server's version check refuses (a conflict again); one that is "
+            "no SHA-256 hex is none, and Keep builds on no base without a hash (the server refuses a base "
+            "by version only, 426): the conflict stays (N4 review 6 B1)",
+            ("applyKekRotationJournal", "pushEncryptedVaultObjectLocked", "rebasedOnWebServerCopy")),
         **{key: Field(UNREAD, "the browser reads no seq, error or code of a push result: its "
                               "commit_seq is the pulled object's") for key in (
             "PushObjectResult.commit_seq", "PushObjectResult.error", "PushObjectResult.code")},
@@ -664,7 +703,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         "PullObject.modified_at": Field(
             HINT, "kept as the row's time; the queue orders only this phone's own edits, stamped here"),
         **_log_fields("syncTeamLog", "_teamLogRefusal", "replay"),
-        **_HELD_NOT_ASKED,
+        **_held_asked("_teamLogRemake"),
         "PushResponse.accepted": Field(
             HINT, "marks the sent version clean (markClean); a lie keeps it from the server, which could drop "
             "it anyway (withholding), and the next pull brings the server's copy checked",
@@ -681,12 +720,18 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
             ("markClean",)),
         "PushObjectResult.server_payload_hash": Field(
             HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
-            "lie leaves a wrap the server did not keep, as dropping it would (withholding)",
-            ("advanceKeyEpoch",)),
+            "lie leaves a wrap the server did not keep, as dropping it would (withholding). With the code "
+            "collected_object, the base as .server_version",
+            ("advanceKeyEpoch", "_push")),
         "PushObjectResult.server_version": Field(
-            UNREAD, "the name is the phone's own sync_conflicts column, filled from the pulled copy"),
+            HINT, "with the code collected_object, the base of this phone's own queued change, for the server's "
+            "version check only; one the server never takes (outside [0, 2^31-2], a hash that is no SHA-256 "
+            "hex) is none (R13 small-ends 2), another is refused as a conflict again",
+            ("_push",)),
         "PushObjectResult.error": Field(UNREAD, _SHOWN),
-        "PushObjectResult.code": Field(UNREAD, "the code read is an HTTP error body's (_errorCode)"),
+        "PushObjectResult.code": Field(
+            HINT, "collected_object sends this phone's own queued change once more on the named base; a lie is "
+            "a change that comes back or is refused, which the server may do anyway", ("_push",)),
         "MetaResponse.argon2_params": Field(
             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
         "MetaResponse.argon2_salt": Field(
@@ -748,6 +793,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
         **{key: Field(UNREAD, "the brake reads only the stored policy's epoch") for key in (
             "AIPolicy.signature", "AIPolicy.user_id")},
         **_not_called("/api/ai-anchor", "AIAnchor.epoch"),
+        "AIAnchor.mac": Field(UNREAD, "the name is the phone's own sealed key copy's mac (key_store.dart); "
+                              "the phone never calls /api/ai-anchor"),
         # ── Org recovery ──
         **{key: Field(
             HINT, "only refuses a password change of the account that set org recovery up (publishTeamAnchor); "

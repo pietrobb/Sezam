@@ -40,10 +40,10 @@ def _damage(vault, table, name_filter):
             )
 
 
-def _export(tmp_path, fmt):
+def _export(tmp_path, fmt, *extra):
     dest = tmp_path / f"out.{fmt}"
     result = CliRunner().invoke(
-        cli.main, ["export", str(dest), "--format", fmt, "--confirm-plaintext"]
+        cli.main, ["export", str(dest), "--format", fmt, "--confirm-plaintext", *extra]
     )
     return result, dest
 
@@ -71,6 +71,15 @@ def test_undecryptable_entry_and_folder_are_reported(vault, tmp_path, fmt):
     assert "INCOMPLETE" in result.output
     assert "1 folder(s)" in result.output
     assert "1 entr(y/ies)" in result.output
+    assert "exported to" not in result.output
+    # Review 13 of 06c2adf (5): an incomplete export writes nothing ...
+    assert "Nothing was written" in result.output
+    assert not dest.exists()
+
+    # ... unless the user accepts what it leaves out.
+    result, dest = _export(tmp_path, fmt, "--allow-incomplete")
+    assert result.exit_code == 0, result.output
+    assert "INCOMPLETE" in result.output
     assert "exported to" not in result.output
     assert "kept" in dest.read_text(encoding="utf-8")
 

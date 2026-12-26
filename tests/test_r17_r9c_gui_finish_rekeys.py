@@ -20,7 +20,6 @@ RESULT = {
     "accepted": [], "conflicts": [], "rekeyed": {}, "blocked": {}, "too_large": {},
     "handover_rekeyed": {"01FORMERADMIN0000000000000": 2},
     "rekey_waits": {"message": "the re-key waits for the password change to land"},
-    "rekey_too_large": "the re-key is over the server's limit ('sezam abandon-rekey')",
     "org_recovery_rewrap_pending": True,
 }
 

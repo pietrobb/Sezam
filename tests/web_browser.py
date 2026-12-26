@@ -83,7 +83,10 @@ function makeElement(id) {
         return on;
       },
     },
-    addEventListener() {}, removeEventListener() {}, appendChild: c => c, append() {},
+    // What the page listens for on the element (a step clicks a button the page made).
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    removeEventListener() {}, appendChild: c => c, append() {},
     prepend() {}, replaceChildren() {}, remove() {}, setAttribute() {}, removeAttribute() {},
     getAttribute: () => null, querySelector: () => makeElement('query'), querySelectorAll: () => [],
     focus() {}, blur() {}, click() {}, insertBefore: c => c, removeChild: c => c,
@@ -121,12 +124,35 @@ const confirms = [];
 // What the user types into the password dialog; null cancels it, and
 // LOCK_IN_DIALOG locks the vault while the dialog is open (review 12).
 let passwordAnswer = null;
+// What the user types when the sign-in asks for the previous password (the
+// keys kept under it, review C10); null answers it as passwordAnswer.
+let oldPasswordAnswer = null;
 const LOCK_IN_DIALOG = Symbol('lock in dialog');
 function answerPasswordDialog() {
-  if (passwordAnswer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
-  if (passwordAnswer === null) { elements['password-confirm-cancel'].onclick(); return; }
-  elements['password-confirm-input'].value = passwordAnswer;
+  const asksOld = elements['password-confirm-message']?.textContent === 'key_store.old_password';
+  const answer = asksOld && oldPasswordAnswer !== null ? oldPasswordAnswer : passwordAnswer;
+  if (answer === LOCK_IN_DIALOG) { vm.runInContext('handleLock', context)(); return; }
+  if (answer === null) { elements['password-confirm-cancel'].onclick(); return; }
+  elements['password-confirm-input'].value = answer;
   elements['password-confirm-form'].onsubmit({ preventDefault() {} });
+}
+/**
+ * The objects of a push that only re-key a folder: its folder.key record names
+ * a replaced key and the new one is in the push. A folder or an item counts
+ * only when every part of it is sealed with such a new key; one under any
+ * other key is a write like any other.
+ */
+function rekeyedIn({ objects, team_log: records = [] }) {
+  const made = new Set(records.map(({ body }) => JSON.parse(body))
+    .filter(({ type, data }) => type === 'folder.key' && data.prev_dek_id &&
+      objects.some(o => o.object_type === 'dek' && o.id === data.dek_id)).map(({ data }) => data.dek_id));
+  const keysOf = ({ object_type: type, payload }) => {
+    const bytes = Buffer.from(payload || '', 'base64');
+    const starts = type === 'entry' && bytes.length > 4 ? [4, 4 + bytes.readUInt32BE(0)] : [0];
+    return starts.map(at => bytes.subarray(at + 3, at + 29).toString().replace(/\0/g, ''));
+  };
+  return new Set(objects.filter(o => made.size && (!['node', 'entry'].includes(o.object_type) ||
+    keysOf(o).every(key => made.has(key)))).map(o => o.id));
 }
 const context = {
   console, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, DataView, BigInt, Promise, AbortSignal,
@@ -158,8 +184,12 @@ const context = {
     const call = { method: options.method || 'GET', path: url.slice(input.origin.length).split('?')[0] };
     if (call.method === 'POST' && call.path === '/api/sync') {
       try {
-        const objects = JSON.parse(options.body).objects;
-        call.objects = objects.map(o => o.id);
+        const sent = JSON.parse(options.body);
+        const { objects } = sent;
+        // I12: the re-key a page makes by itself at a sync is no write of the step.
+        const rekeyed = rekeyedIn(sent);
+        call.objects = objects.map(o => o.id).filter(id => !rekeyed.has(id));
+        call.rekeyed = [...rekeyed];
         call.keys = objects.filter(o => o.object_type === 'dek').map(o => o.id);
       } catch (_) { /* not JSON */ }
     }
@@ -175,7 +205,7 @@ const context = {
       if (failure.mode === 'before') throw new Error('network down (injected)');
       // 'status': the server answers failure.status without handling it.
       if (failure.mode === 'status') {
-        return new Response(JSON.stringify({ detail: failure.detail || 'injected' }),
+        return new Response(JSON.stringify({ detail: failure.detail || 'injected', ...(failure.code ? { code: failure.code } : {}) }),
           { status: failure.status, headers: { 'Content-Type': 'application/json' } });
       }
       // 'patch': the server's reply with failure.patch over it (an unsigned field lies).
@@ -194,6 +224,16 @@ const context = {
       throw new Error(`fetch ${url} failed: ${err.cause ? err.cause.message || err.cause.code : err.message}`);
     }
     call.status = resp.status;
+    if (call.method === 'POST' && call.path === '/api/sync' && !resp.ok) {
+      // What the server refused and why (the codes of server/app/errors.py):
+      // the state machine tells a refusal it knows from one it does not.
+      try {
+        const body = await resp.clone().json();
+        call.code = typeof body.code === 'string' ? body.code : null;
+        const conflicts = body.detail && Array.isArray(body.detail.conflicts) ? body.detail.conflicts : [];
+        call.refused = conflicts.map(c => ({ id: c.id, error: c.error ?? null, code: c.code ?? null }));
+      } catch (_) { /* not JSON */ }
+    }
     calls.push(call);
     return resp;
   },

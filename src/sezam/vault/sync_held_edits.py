@@ -8,9 +8,12 @@ import hashlib
 import struct
 import time
 
+from nacl.exceptions import CryptoError
+
 from ..crypto.aead import BlobKind, decrypt, encrypt, parse_envelope
 from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
-from . import outbox
+from . import outbox, pending_states
+from .rekey_net import as_the_server_has_it, unit_ids
 from .sealed import open_sealed
 from .sync_common import logger
 
@@ -44,7 +47,21 @@ class HeldEditsMixin:
                 dek_id, int(time.time() * 1000),
             ),
         )
-        logger.warning("Kept an edit of %s held by a re-key in its history", entry_id)
+        logger.warning("Kept the replaced fields of %s in its history", entry_id)
+
+    def _keep_replaced_fields(self, entry_id: str, row) -> None:
+        """The fields of the held item ``row``, which a pulled copy takes to
+        another folder, stay in its history (vault/misplaced.py): 'sezam
+        history' shows and restores them. A copy that does not open here (a
+        folder this account lost) leaves none."""
+        if self._dek_mgr is None:
+            return
+        try:
+            self._archive_held_edit(entry_id, {
+                "kind": "entry", "data": bytes(row["encrypted_data"]).hex(), "version": row["version"],
+            })
+        except (CryptoError, KeyError, ValueError):
+            logger.info("The copy of %s replaced here does not open; nothing goes into its history", entry_id)
 
     def _restore_held_edits(self, held: dict, resp: dict) -> None:
         """Bring back the local edits a rebased re-key held, as conflicts (M1).
@@ -59,6 +76,7 @@ class HeldEditsMixin:
             is_node = edit["kind"] == "node"
             table = "nodes" if is_node else "entries"
             parent_column = "parent_id" if is_node else "node_id"
+            as_the_server_has_it(self._db, object_id, edit)
             row = self._db.fetchone(
                 f"SELECT {parent_column} AS parent, encrypted_meta, "
                 + ("" if is_node else "encrypted_data, ")
@@ -138,3 +156,49 @@ class HeldEditsMixin:
                 )
         if held:
             self._resolve_entry_deks()
+
+    def _close_landed_rekey(self, pending: dict) -> None:
+        object_ids = unit_ids(self._db, pending)  # items sent alone go out still
+        rekeyed_versions = pending.get("rekeyed_versions") or {}
+        self._db.begin()
+        try:
+            for object_id in object_ids:
+                for table, apply in (("nodes", self._apply_node), ("entries", self._apply_entry)):
+                    row = self._db.fetchone(
+                        f"SELECT version, {outbox.queued(table)} AS queued FROM {table} "
+                        "WHERE id = ?",
+                        (object_id,),
+                    )
+                    if row is None or not row["queued"]:
+                        continue
+                    if rekeyed_versions.get(object_id) != row["version"]:
+                        continue  # edited here since: an ordinary unsent change
+                    shadow = self._db.fetchone(
+                        "SELECT server_version, server_payload, server_parent_ref, "
+                        "server_is_deleted FROM sync_conflicts WHERE object_id = ?",
+                        (object_id,),
+                    )
+                    if shadow is None:
+                        # The server holds the batch's copy: it is this device's write.
+                        outbox.drop_write(self._db, object_id)
+                        self._set_base(object_id, *self._base(object_id), own=True)
+                        continue
+                    # Changed elsewhere on top of the batch: that copy is current.
+                    outbox.drop_write(self._db, object_id)
+                    self._db.execute(
+                        f"UPDATE {table} SET version = 0 WHERE id = ?", (object_id,)
+                    )
+                    apply(
+                        object_id, shadow["server_parent_ref"], bytes(shadow["server_payload"]),
+                        shadow["server_version"], shadow["server_is_deleted"],
+                    )
+                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (object_id,))
+                outbox.sent(self._db, outbox.ENVELOPE, object_id)
+            self._restore_held_edits(pending.get("held_edits") or {}, {})
+            pending_states.clear_rekey_batch(self._db)
+            self._db.commit()
+        except BaseException:
+            self._db.rollback()
+            raise
+        self._push_cache.clear()
+        logger.warning("The pending re-key had reached the server; closed as sent")

@@ -8,8 +8,10 @@
 // in a setting and replayed (signatures checked) when the vault unlocks.
 
 import 'dart:convert';
+import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'sync_core.dart';
@@ -17,6 +19,106 @@ import 'write_authority.dart';
 import 'team_log.dart';
 
 const teamLogRecordsSetting = 'team_log_records';
+
+/// Review 2 of d14-tl: a fork refused for a lost change of another account
+/// says this; its author may never make it again (it handed the admin role
+/// away for good, or its user discarded it).
+const forkAuthorRemakes = 'once its author makes that change again';
+
+/// Review 2 of d14-tl (desktop: team_log_fork.follow_server): the admins at
+/// the head of the served records ([admins]: user id, fingerprint) and the
+/// hashes of the lost records of other accounts whose change is not on the
+/// server's side ([giveUp]): what "Nasledovať denník servera" gives up.
+class TeamLogFollowServer {
+  TeamLogFollowServer(this.admins, this.giveUp);
+  final List<(String, String)> admins;
+  final List<String> giveUp;
+}
+
+/// The plan of [TeamLogFollowServer] for [local] and [served] (records that
+/// do not replay throw, as on any pull). This account's own lost changes are
+/// never given up (the core makes them again).
+TeamLogFollowServer teamLogFollowServerPlan(
+  TeamLog log,
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+  String? ownUserId,
+) {
+  final team = log.replay(served);
+  final admins = [
+    for (final e in team.members.entries)
+      if (TeamLog.isAdmin(team, e.key))
+        (
+          e.key,
+          sha256.convert([
+            ...TeamLog.fromHex(e.value.signingPk),
+            ...TeamLog.fromHex(e.value.encryptionPk),
+          ]).toString(),
+        ),
+  ]..sort((a, b) => a.$2.compareTo(b.$2));
+  final mine = [for (final r in local) TeamLog.recordHash(r)];
+  final theirs = [for (final r in served) TeamLog.recordHash(r)];
+  var fork = min(mine.length, theirs.length);
+  for (var i = 0; i < fork; i++) {
+    if (mine[i] != theirs[i]) {
+      fork = i;
+      break;
+    }
+  }
+  final made = {
+    for (final (i, r) in served.indexed.skip(fork))
+      TeamLog.changeKey(TeamLog.parseBody(r['body'], i)),
+  };
+  final giveUp = <String>[];
+  for (final (i, r) in local.indexed.skip(fork)) {
+    final body = TeamLog.parseBody(r['body'], i);
+    if (body['author'] != ownUserId &&
+        !made.contains(TeamLog.changeKey(body))) {
+      giveUp.add(mine[i]);
+    }
+  }
+  return TeamLogFollowServer(admins, giveUp);
+}
+
+/// The hashes of the lost re-keys nobody makes again (desktop: team_log_fork.
+/// _settled_there, which says why): the admin this phone's own copy names
+/// keyed the folder on the server's side after the fork, or the folder waits
+/// for no re-key there ([team]: that side's replay).
+Set<String> _settledThere(
+  LocalTeamLog local,
+  List<Map<String, dynamic>> served,
+  TeamState team,
+) {
+  final lost = {
+    for (final (i, r) in local.records.indexed)
+      TeamLog.recordHash(r): TeamLog.parseBody(r['body'], i),
+  };
+  final keyed = <Object?>{};
+  for (final (i, r) in served.indexed) {
+    if (lost.containsKey(TeamLog.recordHash(r))) continue;
+    final body = TeamLog.parseBody(r['body'], i);
+    if (!TeamLog.isAdmin(local.team, body['author'] as String)) continue;
+    if (body['type'] == 'folder.key') {
+      keyed.add((body['data'] as Map)['folder']);
+    }
+  }
+  if (team.members.keys.every(
+    (id) => !TeamLog.isAdmin(team, id) || TeamLog.isAdmin(local.team, id),
+  )) {
+    keyed.addAll(
+      team.folders.keys.where(
+        (f) => TeamLog.maySeal(team, f) && team.formerAdmins[f] == null,
+      ),
+    );
+  }
+  return {
+    for (final MapEntry(key: hash, value: body) in lost.entries)
+      if (body['type'] == 'folder.key' &&
+          keyed.contains((body['data'] as Map)['folder']))
+        hash,
+  };
+}
+
 const teamLogPages = 1000;
 const forgetPinMinChars = 16;
 
@@ -549,6 +651,7 @@ Future<LocalTeamLog?> syncTeamLog({
   TeamLogRemake? remake,
   Set<String> withdrawn = const {},
   Future<void> Function(List<String> hashes)? withdraw,
+  Set<String> givenUp = const {},
 }) async {
   void refuse(Object? answer) {
     final refused = (answer as Map)['refused'] as Map?;
@@ -649,6 +752,7 @@ Future<LocalTeamLog?> syncTeamLog({
         remake,
         withdrawn,
         withdraw,
+        givenUp,
       );
     } on _ForkRefused catch (refused) {
       throw TeamLogMismatch(
@@ -659,6 +763,159 @@ Future<LocalTeamLog?> syncTeamLog({
     if (followed == null) rethrow;
     return followed;
   }
+}
+
+/// R13 lost grant (A; the page's TL.forkRemovals, the desktop's
+/// unnamed_removal.moot and _drop_access_removed_since): what the removals
+/// [served] made past the fork leave moot of [local].
+class TeamLogForkRemovals {
+  TeamLogForkRemovals(this.moot, this._fresh, this._removedAt, this._ownUserId);
+
+  /// The hashes of the lost records that only gave a removed
+  /// member something, the author's own step down in a hand-over to that
+  /// member included: their author does not make them again.
+  final Set<String> moot;
+  final Set<String> _fresh;
+
+  /// Review 1 of int10-b, B1: of a removal this copy lost and that log holds,
+  /// the seq in this copy. It is not made again; what it took (given before
+  /// it) is not either.
+  final Map<String, int> _removedAt;
+  final String? _ownUserId;
+
+  /// Of the changes to make again, those that give a removed member nothing
+  /// back; a hand-over to them goes whole.
+  List<Map<String, dynamic>> remakes(List<Map<String, dynamic>> bodies) {
+    var handed = false;
+    final out = <Map<String, dynamic>>[];
+    for (final body in bodies) {
+      final data = body['data'] as Map;
+      final role = body['type'] == 'member.role';
+      final taken =
+          (_fresh.contains(data['user_id']) ||
+              (body['seq'] as int) < (_removedAt[data['user_id']] ?? 0)) &&
+          (role || const {'member.add', 'access.set'}.contains(body['type']));
+      if (taken && data['role'] == 'admin') handed = true;
+      final ownHalf =
+          handed &&
+          role &&
+          data['user_id'] == _ownUserId &&
+          data['role'] != 'admin';
+      if (!taken && !ownHalf) out.add(body);
+    }
+    return out;
+  }
+}
+
+TeamLogForkRemovals teamLogForkRemovals(
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+  String? ownUserId,
+) {
+  Map<String, Map<String, dynamic>> hashed(List<Map<String, dynamic>> log) => {
+    for (final (i, r) in log.indexed)
+      TeamLog.recordHash(r): TeamLog.parseBody(r['body'], i),
+  };
+  final lost = hashed(local);
+  final theirs = hashed(served);
+  final both = lost.keys.toSet().intersection(theirs.keys.toSet());
+  lost.removeWhere((hash, _) => both.contains(hash));
+  final known = {for (final body in lost.values) TeamLog.changeKey(body)};
+  final removed = <String>{}; // there, maybe let in again since
+  // By a removal this copy did not lose, or of a member that log did not name.
+  final fresh = <String>{};
+  Map<String, dynamic>? before;
+  final add = lost.isEmpty ? null : lost.values.first;
+  for (final MapEntry(key: hash, value: body) in theirs.entries) {
+    final userId = (body['data'] as Map)['user_id'];
+    // R13 lost grant D (the desktop's first_half): right before the fork, it
+    // is the first half of the lost readmit too (the same bytes).
+    final firstHalf =
+        hash == both.lastOrNull &&
+        add?['type'] == 'member.add' &&
+        (add?['data'] as Map?)?['user_id'] == userId;
+    if (both.contains(hash) && !firstHalf) {
+      // The pair's member.add may be the lost one itself, right before the
+      // fork (the same bytes).
+      before = body;
+      continue;
+    }
+    if (body['type'] == 'member.remove') {
+      final unnamed =
+          before != null &&
+          before['type'] == 'member.add' &&
+          (before['data'] as Map)['user_id'] == userId &&
+          before['author'] == body['author'];
+      removed.add(userId as String);
+      if (unnamed || !known.contains(TeamLog.changeKey(body)))
+        fresh.add(userId);
+    }
+    before = body;
+  }
+  final removedAt = {
+    for (final body in lost.values)
+      if (body['type'] == 'member.remove' &&
+          removed.contains((body['data'] as Map)['user_id']))
+        (body['data'] as Map)['user_id'] as String: body['seq'] as int,
+  };
+  const given = {'member.add', 'member.role', 'member.keys', 'access.set'};
+  final moot = <String>{};
+  Object? handedBy;
+  for (final MapEntry(key: hash, value: body) in lost.entries) {
+    final data = body['data'] as Map;
+    final author = body['author'];
+    final gave =
+        given.contains(body['type']) && removed.contains(data['user_id']);
+    final stepDown =
+        body['type'] == 'member.role' &&
+        data['user_id'] == author &&
+        author == handedBy;
+    if (gave || stepDown) moot.add(hash);
+    handedBy = gave && data['role'] == 'admin' ? author : null;
+  }
+  return TeamLogForkRemovals(moot, fresh, removedAt, ownUserId);
+}
+
+/// R13 lost grant D (the desktop's unnamed_removal.without_half_readmits):
+/// [local] without the lost readmits (member.remove and member.add of one
+/// member, one append) [served] holds one half of, and without what else was
+/// lost about that member before them. Both changes were made anew there, and
+/// they decide; the core takes a readmit whole or not at all.
+List<Map<String, dynamic>> teamLogWithoutHalfReadmits(
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+) {
+  final mine = {for (final r in local) TeamLog.recordHash(r)};
+  final theirs = {for (final r in served) TeamLog.recordHash(r)};
+  Map<String, dynamic> bodyOf(Map<String, dynamic> r) =>
+      TeamLog.parseBody(r['body'], 0);
+  final made = {
+    for (final r in served)
+      if (!mine.contains(TeamLog.recordHash(r))) TeamLog.changeKey(bodyOf(r)),
+  };
+  final lost = [
+    for (final r in local)
+      if (!theirs.contains(TeamLog.recordHash(r))) r,
+  ];
+  final bodies = [for (final r in lost) bodyOf(r)];
+  Object? member(int i) => (bodies[i]['data'] as Map)['user_id'];
+  bool isMade(int i) => made.contains(TeamLog.changeKey(bodies[i]));
+  for (var i = 0; i + 1 < lost.length; i++) {
+    if (bodies[i]['type'] == 'member.remove' &&
+        bodies[i + 1]['type'] == 'member.add' &&
+        member(i) == member(i + 1) &&
+        isMade(i) != isMade(i + 1)) {
+      final out = {
+        for (var j = 0; j < i + 2; j++)
+          if (member(j) == member(i)) TeamLog.recordHash(lost[j]),
+      };
+      return teamLogWithoutHalfReadmits([
+        for (final r in local)
+          if (!out.contains(TeamLog.recordHash(r))) r,
+      ], served);
+    }
+  }
+  return local;
 }
 
 /// Goal #442 (bg344 random run of TeamLogMachine): the server lost its log
@@ -680,6 +937,7 @@ Future<LocalTeamLog?> _followFork(
   TeamLogRemake? remake,
   Set<String> withdrawn,
   Future<void> Function(List<String> hashes)? withdraw,
+  Set<String> givenUp,
 ) async {
   final headSeq = head['seq'];
   if (headSeq is! int || headSeq < 0) return null;
@@ -690,6 +948,12 @@ Future<LocalTeamLog?> _followFork(
     )).take(headSeq + 1 - served.length).toList();
     if (got.isEmpty) break;
     served.addAll(got);
+  }
+  final TeamState team;
+  try {
+    team = log.replay(served);
+  } catch (_) {
+    return null;
   }
   // U7d: where it forks, whether it is followed and what is made again are
   // the core's (core/src/teamlog/fork_follow.rs). [withdrawn]: what this
@@ -702,23 +966,60 @@ Future<LocalTeamLog?> _followFork(
         'hashes': [pin['hash']],
       },
   ];
-  final split = TeamLog.forkSplit(
-    local.records,
-    served,
-    pins,
-    ownUserId,
-    ownKeys,
-    withdrawn,
-  );
-  if (split['refusal'] != null) throw _ForkRefused(split['refusal'] as String);
+  final settled = _settledThere(local, served, team);
+  (TeamLogForkRemovals, Map) splitOf(
+    List<Map<String, dynamic>> copy,
+    List<Map<String, dynamic>> pins,
+  ) {
+    final TeamLogForkRemovals removals;
+    try {
+      removals = teamLogForkRemovals(copy, served, ownUserId);
+    } on TeamLogError catch (e) {
+      throw _ForkRefused('$e'); // a served record that is none
+    }
+    return (
+      removals,
+      TeamLog.forkSplit(
+        copy,
+        served,
+        pins,
+        ownUserId,
+        ownKeys,
+        withdrawn,
+        givenUp: {...givenUp, ...removals.moot, ...settled},
+      ),
+    );
+  }
+
+  var (removals, split) = splitOf(local.records, pins);
+  // core/src/teamlog/fork.rs; it read the pins first: this copy holds them.
+  if ('${split['refusal']}'.contains('it holds one half of the readmit')) {
+    final left = teamLogWithoutHalfReadmits(local.records, served);
+    (removals, split) = splitOf(left, []);
+    // The served log starts with what is left: nothing else was lost.
+    if (split['stand'] == true) split = {'fork': left.length, 'missing': []};
+  }
+  final refusal = split['refusal'] as String?;
+  if (refusal != null && refusal.contains(forkAuthorRemakes)) {
+    // Review 2 of d14-tl: the author may never make it again; the user's way
+    // out, as the desktop's 'sezam team-log follow-server'.
+    final plan = teamLogFollowServerPlan(log, local.records, served, ownUserId);
+    final admins = [
+      for (final (id, fingerprint) in plan.admins) '$id ($fingerprint)',
+    ].join(', ');
+    throw _ForkRefused(
+      '$refusal; if its author gave that change up (handed the admin role '
+      'away for good, or discarded it): ask the author whether they gave '
+      "that change up; compare the fingerprint of the admin at the server's "
+      "head, ${admins.isEmpty ? 'none' : admins}, with the one that admin's "
+      "own device shows (its key fingerprint, not the author's once the role "
+      "stayed with another member); then 'Nasledovať denník servera' in "
+      'Settings',
+    );
+  }
+  if (refusal != null) throw _ForkRefused(refusal);
   if (split['stand'] == true) return null;
   final fork = split['fork'] as int;
-  final TeamState team;
-  try {
-    team = log.replay(served);
-  } catch (_) {
-    return null;
-  }
   // This phone keeps no unpushed identity rotation: a lost one is not
   // linked again.
   final take = TeamLog.forkTake(
@@ -747,20 +1048,31 @@ Future<LocalTeamLog?> _followFork(
     return followed;
   }
 
-  final bodies = [
+  final bodies = removals.remakes([
     for (final body in plan['remake'] as List)
       Map<String, dynamic>.from(body as Map),
-  ];
+  ]);
   if (bodies.isEmpty) return follow(LocalTeamLog(served, team));
   if (ownUserId == null || remake == null) return null;
   // Review 18c300f R16-M5 (desktop: _follow_fork queues them again): this
   // account's lost changes go out again on the server's head; the phone made
   // them, or nobody else holds them, and on 18c300f it waited for good.
+  // H1 (desktop: _drop_rekeys_the_server_lost): a re-key whose new key a
+  // restored server holds no copy of is not named again: no device could
+  // write in the folder. The removal made again leaves it waiting for a
+  // re-key, which a desktop's next push makes.
+  final lostKeys = await remake.lostKeys([
+    for (final body in bodies)
+      if (body['type'] == 'folder.key' &&
+          (body['data'] as Map)['prev_dek_id'] != null)
+        (body['data'] as Map)['dek_id'] as String,
+  ]);
   var after = team;
   final records = <Map<String, dynamic>>[];
   String? setAside;
   try {
     for (final body in bodies) {
+      if (lostKeys.contains((body['data'] as Map)['dek_id'])) continue;
       final data = TeamLog.resolveChange(
         after,
         body['type'] as String,
@@ -795,15 +1107,18 @@ Future<LocalTeamLog?> _followFork(
 enum RemakeOutcome { taken, moved, refused }
 
 /// How a phone makes this account's lost team changes again (R16-M5):
+/// [lostKeys] names those of the given keys the server holds no copy of,
 /// [sign] signs a body with the account's key, [append] posts the records
 /// onto the server's head, [setAside] reports the changes the log or the
 /// server no longer takes (the desktop's 'sezam team-log queue').
 class TeamLogRemake {
   TeamLogRemake({
+    required this.lostKeys,
     required this.sign,
     required this.append,
     required this.setAside,
   });
+  final Future<Set<String>> Function(List<String> keyIds) lostKeys;
   final Map<String, dynamic> Function(Map<String, Object?> body) sign;
   final Future<RemakeOutcome> Function(List<Map<String, dynamic>> records)
   append;
@@ -870,6 +1185,17 @@ Future<LocalTeamLog> _catchUpTeamLog(
 /// rows after the pull, a removal or move against what this device held
 /// ([held]). A refused change is not applied; the copy held stays.
 /// [reasons], when given, gets why each refused folder/item was refused.
+///
+/// web-p7 review 3 B4: judged in the tree of the copies taken, as the web's
+/// pull. The rows after the pull held the refused copies too: Carol's x
+/// under Ops's key below her forged move of Sub into Ops was judged in Ops
+/// (where she writes) once this phone held no live x to move it from (its
+/// delete queued), and was held aside as a conflict 'Use the server's
+/// version' could take. Now a refused copy is replaced by the copy held (or
+/// left out) and the rest judged again in that tree, the topmost refusal
+/// first: what is below a folder this phone held may be refused only for
+/// the tree that folder's refused copy put it in (an honest edit below the
+/// forged move is taken); below one it never held, it stays refused with it.
 Set<String> teamLogRefusedPulls(
   List<Map<String, dynamic>> pulled,
   Map<String, Map<String, dynamic>> held,
@@ -878,19 +1204,62 @@ Set<String> teamLogRefusedPulls(
   String? ownEncryptionPk,
   Map<String, String>? reasons,
 }) {
-  final after = {...held, for (final row in pulled) row['id'] as String: row};
-  final judged = [
+  final judgedAll = [
     for (final row in pulled)
       if (row['object_type'] == 'node' || row['object_type'] == 'entry') row,
   ];
-  final verdicts = teamLogVerdicts(
-    judged,
-    held,
-    team,
-    ownUserId: ownUserId,
-    sealing: false,
-    after: after,
-  );
+  final refused = <String>{};
+  // Until no fresh refusal is left (review 4 B1): each pass refuses at least
+  // one row not refused before, so this ends within one pass per judged row.
+  // Cut off after 64 passes the rest was taken: a forged chain of 64 refused
+  // folders applied Sub below it (x vanished, a new item in Sub was dropped).
+  for (var pass = 0; pass <= judgedAll.length; pass++) {
+    final after = {
+      ...held,
+      for (final row in pulled)
+        if (!refused.contains(row['id'])) row['id'] as String: row,
+    };
+    final judged = [
+      for (final row in judgedAll)
+        if (!refused.contains(row['id'])) row,
+    ];
+    final verdicts = teamLogVerdicts(
+      judged,
+      held,
+      team,
+      ownUserId: ownUserId,
+      sealing: false,
+      after: after,
+    );
+    final fresh = <String, String>{
+      for (var i = 0; i < judged.length; i++)
+        if (verdicts[i].refusal != null)
+          judged[i]['id'] as String: verdicts[i].refusal!,
+    };
+    if (fresh.isEmpty) break;
+    final replaced = {
+      for (final id in fresh.keys)
+        if (held.containsKey(id)) id,
+    };
+    bool below(String id) {
+      final seen = <String>{};
+      var cur = after[id]?['parent_ref'] as String?;
+      while (cur != null && seen.add(cur) && seen.length < 64) {
+        if (replaced.contains(cur)) return true;
+        cur = after[cur]?['parent_ref'] as String?;
+      }
+      return false;
+    }
+
+    final top = [
+      for (final id in fresh.keys)
+        if (!below(id)) id,
+    ];
+    for (final id in top.isEmpty ? fresh.keys : top) {
+      _noted(reasons, id, fresh[id]);
+      refused.add(id);
+    }
+  }
   return {
     for (final row in pulled)
       if (row['object_type'] == 'envelope' &&
@@ -907,10 +1276,7 @@ Set<String> teamLogRefusedPulls(
                 : team.members[row['target_user_id']]?.encryptionPk ?? '',
           ))
         row['id'] as String,
-    for (var i = 0; i < judged.length; i++)
-      if (_noted(reasons, judged[i]['id'] as String, verdicts[i].refusal) !=
-          null)
-        judged[i]['id'] as String,
+    ...refused,
   };
 }
 

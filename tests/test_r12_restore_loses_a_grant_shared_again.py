@@ -12,6 +12,7 @@ import sys
 
 import pytest
 
+from sezam.vault.sync_client import SyncClient
 from tests import test_sync_state_machine as sm
 from tests.test_review10_stateful_seeds import _invariants
 from tests.test_sync_state_machine import SyncMachine, TeamLogMachine, loopback_server  # noqa: F401
@@ -55,10 +56,13 @@ def test_a_restore_loses_a_grant_and_grant_access_shares_it_again(loopback_serve
         machine.teardown()
 
 
-def test_an_envelope_the_restore_did_not_take_stays_missing_for_the_oracle(loopback_server):  # noqa: F811
+def test_an_envelope_the_restore_did_not_take_stays_missing_for_the_oracle(loopback_server, monkeypatch):  # noqa: F811
     """Capability run 871: step 4 shares again only what the restore took. A
     member's envelope the server lost another way (a product bug) after a
     restore stays missing, and the oracle reports the member's lost folder."""
+    # R13 lost grant D: the admin's device seals such a key again on a later
+    # pull (tests/test_r13_grant_key.py). Without that, the oracle says so.
+    monkeypatch.setattr(SyncClient, "_seal_again_what_the_log_keys_do_not_open", lambda _self: None)
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
     try:

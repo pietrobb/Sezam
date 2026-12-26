@@ -16,9 +16,12 @@ from nacl.exceptions import BadSignatureError, CryptoError
 from .. import teamlog
 from ..crypto.aead import BlobKind, encrypt, parse_envelope
 from ..models import bytes_to_ulid, ulid_to_bytes
-from .personal_root import is_personal_root, make_prejoin_root_personal, new_pristine_root
-from . import oplock, outbox, pending_states, sync_core
+from .personal_root import (
+    drop_unsent_root, is_personal_root, make_prejoin_root_personal, new_pristine_root, served_root_to_adopt,
+)
+from . import key_store, oplock, outbox, pending_states, queued_base, sync_core, sync_reask
 from .sealed import open_sealed
+from .rekey_trash import conflicts_below_refused, resolve_below_refused
 from .sync_writers import WRITES_AUDITED_META
 from .team_log_state import log_retired_signing_keys
 
@@ -34,6 +37,10 @@ from .sync_common import (
     TofuKeyChangeError,
     withdraw_from_removed_members,
 )
+
+
+class _ServerLostAudit(RuntimeError):
+    """A pull's audit DAG misses parents: the server lost records it had."""
 
 
 def _seq(value) -> int | None:
@@ -213,6 +220,13 @@ class PullMixin:
                 return self._fetch_pull_pages(since, check=anchor)
 
         resp = fetch()
+        # R13 x2: a push conflict or a copy held back for a retired key that
+        # this delta does not bring: the list from 0 instead (sync_reask).
+        asked_for = sync_reask.ask_from_zero(self._db, {o.get("id") for o in resp["objects"]}) if since else None
+        asked_at_rest = asked_for is not None and not resp["objects"]  # after a delta that brought nothing
+        if asked_for is not None:
+            since = 0
+            resp = fetch()
 
         verdict = gate_of(resp, False)
         if verdict == "recheck":
@@ -220,6 +234,7 @@ class PullMixin:
             # make the server one that went back; the head is asked again.
             resp = fetch()
             verdict = gate_of(resp, True)
+        resp, verdict = self._settle_push_anchor(resp, verdict, since, last_seq)  # a wrong push answer?
         head = resp.get("head_commit_seq")
         if verdict == "apply" and rollback_head is not None:
             # The server still holds the commit this device saw at its anchor.
@@ -278,6 +293,7 @@ class PullMixin:
         # Clear per-pull security trackers before applying objects
         self._equivocations = []
         self._served_older = []
+        self._replaced_at_rejoin = []
         gc_floor = resp.get("gc_floor_seq")
         self._gc_floor = gc_floor if isinstance(gc_floor, int) else 0
         self._tofu_checked_user_ids.clear()
@@ -287,8 +303,9 @@ class PullMixin:
 
         pulled = 0
         skipped = 0
+        served_now = resp.get("objects", [])
         objects, held_for_key_change, held_for_retired_key, key_changes = self._verified_or_held(
-            resp.get("objects", []))
+            served_now + self._asked_again_after_drop(served_now))
 
         max_seq = resp.get("max_commit_seq", last_seq)
         rollback_warning = None
@@ -308,11 +325,12 @@ class PullMixin:
             # A delta page may carry a DEK before its folder or a subfolder
             # before its parent; FK checks run once the batch is complete.
             self._db.execute("PRAGMA defer_foreign_keys = ON")
-            self._pulled_dek_ids = []
+            self._pulled_dek_ids, self._pulled_moves = [], []
             self._pulled_archive_successors = set()
             self._new_unbound_dek_ids: set[str] = set()
+            self._work_on_left_rows_takes_their_base()
             objects = self._with_held_back_writes(objects)
-            self._revived_write_ids |= self._revived_key_change_ids
+            self._revived_write_ids |= self._revived_key_change_ids | self._asked_again_taken()
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, held_for_retired_key)
             unauthorized = self._unauthorized_writes(objects)
@@ -333,6 +351,7 @@ class PullMixin:
             self._resolve_entry_deks()
             self._adopt_server_root()
             pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})
+            sync_reask.after_pull(self._db, since == 0, asked_for)
             if since == 0:
                 # What the server holds now: a rejoin's closing pull reads it.
                 self._served_from_zero = {obj.get("id") for obj in resp.get("objects", [])}
@@ -354,6 +373,7 @@ class PullMixin:
             if team is not None and teamlog.is_admin(team, self._user_id):
                 pending_states.requeue_withdrawn_holders(
                     self._db, lambda u: u in team.members and not team.members[u].active)
+            key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what this pull lets it open
 
             if any(obj.get("object_type") == "audit" for obj in objects):
                 try:
@@ -361,13 +381,14 @@ class PullMixin:
                 except ValueError as exc:
                     # The usual cause: the server lost records this device
                     # already had and reused their sequence numbers.
-                    raise RuntimeError(f"{exc}. {FULL_RESYNC_HINT}") from exc
+                    raise _ServerLostAudit(f"{exc}. {FULL_RESYNC_HINT}") from exc
 
             if pulled > 0 or max_seq > last_seq:
                 state_hash = self._compute_state_hash()
                 # Applying only writes the log now allows (served before)
-                # changes the state at this seq here, not on the server.
-                self._check_rollback(max_seq, state_hash, served=bool(served))
+                # changes the state at this seq here, not on the server; so does
+                # unsent work a list from 0 asked at the checkpoint meets (R13 x2).
+                self._check_rollback(max_seq, state_hash, served=bool(served) and not asked_at_rest)
                 self._save_sync_checkpoint(max_seq, state_hash)
                 logger.debug(
                     "Sync checkpoint saved: seq=%d hash=%s",
@@ -386,24 +407,35 @@ class PullMixin:
             self._db.commit()
         except SyncRollbackWarning as warning:
             self._db.rollback()
-            rollback_warning = str(warning)
+            # R13 x2: a list from 0 that contradicts the checkpoint names its way out.
+            rollback_warning = str(warning) + (f" {FULL_RESYNC_HINT}" if since == 0 and last_seq else "")
             pulled = 0
             logger.error(
                 "Rollback detected — rejected pull batch and preserved trusted "
                 "checkpoint: %s",
                 warning,
             )
-        except BaseException:
+        except BaseException as exc:
             self._db.rollback()
+            if isinstance(exc, _ServerLostAudit):
+                # R13 deep tl0 (48956113530): an anchor without a token (a
+                # lying server's commit) hid the restore from the pull, and the
+                # push after this one hung an unsent audit record on a parent
+                # the restore lost: the server took it and every device's full
+                # resync refused the audit DAG for good. As any rollback seen,
+                # nothing goes out until the full resync.
+                self._db.set_meta(SERVER_ROLLBACK_META, str(head or max_seq))
             raise
         if pulled and rollback_warning is None:
             # A pulled subfolder of a team folder can name a key of its own the
             # log does not know; it is folded before items go onto it (R16-N21).
             self.fold_unlogged_folder_keys()
+            self._follow_pulled_moves()
             self._reseal_under_successors()
             self._grant_again_on_successors()
         if rollback_warning is None:
             self._seal_to_rotated_members()
+            self._seal_again_what_the_log_keys_do_not_open()
 
         result: dict = {
             "pulled": pulled,
@@ -418,6 +450,8 @@ class PullMixin:
             result["equivocations"] = list(self._equivocations)
         if self._served_older:
             result["served_older"] = list(self._served_older)
+        if self._replaced_at_rejoin and rollback_warning is None:
+            result["replaced_at_rejoin"] = list(self._replaced_at_rejoin)
         if self._tofu_warnings:
             result["tofu_warnings"] = list(self._tofu_warnings)
         if key_changes and rollback_warning is None:
@@ -445,8 +479,7 @@ class PullMixin:
         while the server still calls it current (RETIRED_KEY_HELD_META): a
         device of that account behind its own key change. Any other object
         that does not verify still refuses the pull."""
-        held = self._db.get_meta_json(pending_states.KEY_CHANGE_HELD_META) or {}
-        held.update(self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {})
+        held = pending_states.held_for_their_signer(self._db)
         in_batch = {obj.get("id") for obj in served}
         before = [obj for obj_id, obj in held.items() if obj_id not in in_batch]
         changed: dict[str, TofuKeyChangeError] = {}
@@ -494,9 +527,13 @@ class PullMixin:
         (never applied here); returns how many. R11-P1-5 (review 11 of
         de4a8891): the way out was a full resync, and a server that kept
         serving them forced this device's unsent work out with it. Unsent
-        work stays queued; a copy served again later is judged again."""
-        held = self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}
-        self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, {})
+        work stays queued; a copy served again later is judged again, and the
+        next pull asks what the server holds of those objects otherwise
+        (R13 ph5, sync_vouchers._note_dropped_holds)."""
+        with self._db.transaction(immediate=True):
+            held = self._db.get_meta_json(pending_states.RETIRED_KEY_HELD_META) or {}
+            self._note_dropped_holds(held)
+            self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, {})
         if held:
             logger.warning("Dropped %d held-back object(s) a retired key signed", len(held))
         return len(held)
@@ -589,18 +626,23 @@ class PullMixin:
                 "detected_at": row["detected_at"],
             }
             for row in rows
-        ]
+        ] + conflicts_below_refused(self._db)  # web-p7 review 1 B4
 
-    def resolve_conflict(self, object_id: str, keep: str) -> None:
+    def resolve_conflict(self, object_id: str, keep: str) -> Optional[str]:
         """Settle a pull conflict by keeping the local or the server copy.
 
         ``"local"`` re-seals the local copy one version above the server's,
         so the next push supersedes the server copy instead of conflicting
         on every sync. ``"server"`` replaces the local copy with the verified
-        server copy kept in the conflict shadow.
+        server copy kept in the conflict shadow. Below a copy the pulls
+        refused (web-p7 review 7 B2) it drops the change and returns the
+        file the vault was saved to first.
         """
         if keep not in ("local", "server"):
             raise ValueError("keep must be 'local' or 'server'")
+        below = resolve_below_refused(self, object_id, keep)  # web-p7 review 1 B4
+        if below:
+            return below if isinstance(below, str) else None
         shadow = self._db.fetchone(
             "SELECT object_type, server_version, server_payload, server_parent_ref, "
             "server_is_deleted, server_payload_hash FROM sync_conflicts WHERE object_id = ?",
@@ -641,6 +683,9 @@ class PullMixin:
                     object_id, object_type, server_version, shadow["server_payload_hash"],
                     server_parent=shadow["server_parent_ref"] or "",
                 )
+                queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over
+                    self._db, object_id, object_type, server_version, payload,
+                    shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])
             # Keeping the server's delete of a folder that holds unsent work
             # here left that work refused on every push (stateful test SM3).
             self._revive_folders_of_unsent()
@@ -823,8 +868,11 @@ class PullMixin:
             if dek_row is None:
                 continue
             if not dek_row["node_id"]:
-                if dek_id in self._new_unbound_dek_ids and dek_id not in foreign:
-                    self._derive_unbound_scope(dek_id)
+                named = team is not None and dek_id in team.dek_index
+                if dek_id not in foreign and (
+                    dek_id in self._new_unbound_dek_ids or named and dek_row["scope"] == "audit"
+                ):
+                    self._derive_unbound_scope(dek_id, named)
                 continue
             node_id = dek_row["node_id"]
             node_row = self._db.fetchone(
@@ -1098,7 +1146,7 @@ class PullMixin:
         # id would hand the folder back to the key a removed member holds.
         return newcomer > current
 
-    def _derive_unbound_scope(self, dek_id: str) -> None:
+    def _derive_unbound_scope(self, dek_id: str, named: bool = False) -> None:
         """The role of a new key of ours that names no folder, from signed meta.
 
         Stateful test SM82: the unsigned label was taken for such a key, so
@@ -1108,6 +1156,10 @@ class PullMixin:
         personal key (a member's names no folder); a key that seals no
         folder's meta is an audit key. TL7: a tier-2 item's key in a personal
         root's tree names no folder either; it seals that item, no folder.
+        I11: nor does a replaced folder key a reseed or a full resync sent
+        again; ``named`` (by the team log), or with the archive of its re-key,
+        it is no audit key: a member who is out may hold it, and rule P looks
+        only at folder keys.
         """
         sealed = self._db.fetchall(
             "SELECT id, parent_id FROM nodes WHERE substr(encrypted_meta, 4, 26) = ?",
@@ -1125,7 +1177,8 @@ class PullMixin:
         ):
             scope = "tier2"
         else:
-            scope = "audit"
+            named = named or self._db.fetchone("SELECT 1 FROM dek_archive WHERE replaced_by = ?", (dek_id,))
+            scope = "folder" if named else "audit"
         self._db.execute("UPDATE deks SET scope = ? WHERE id = ?", (scope, dek_id))
 
     def _key_change_dek_ids(self) -> set[str]:
@@ -1156,16 +1209,6 @@ class PullMixin:
                  or (row["node_synced"] and row["id"] not in refused))
         }
 
-    def _opens_node(self, node_id: str) -> bool:
-        row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
-        if row is None or self._dek_mgr is None:
-            return False
-        try:
-            self._dek_mgr.unlock_dek(row["dek_id"])
-        except (CryptoError, KeyError, ValueError):
-            return False
-        return True
-
     def _adopt_server_root(self) -> None:
         """Make the account's root this vault's root on a newly joined device.
 
@@ -1184,22 +1227,8 @@ class PullMixin:
         )
         if not candidates:
             return
-        # With several admins the server holds several roots, and an admin
-        # envelope opens the others' too. The account's own root is the one
-        # under its KEK; a root reachable only by envelope (a member's
-        # adopted org root) is the fallback.
+        server_root = served_root_to_adopt(self._db, self._dek_mgr, candidates)
         foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
-        candidates = sorted(candidates, key=lambda row: row["dek_id"] in foreign)
-        server_root = None
-        for row in candidates:
-            if is_personal_root(self._db, self._dek_mgr, row["id"]):
-                continue  # TL7: the account's personal root is never its root.
-            try:
-                self._dek_mgr.unlock_dek(row["dek_id"])
-            except (CryptoError, KeyError, ValueError):
-                continue  # Not our tree (e.g. a member without an envelope yet).
-            server_root = row
-            break
         pristine = local_root and self._db.fetchone(
             f"SELECT dek_id FROM nodes WHERE id = ? AND {outbox.queued('nodes')} AND version = 1 "
             "AND NOT EXISTS (SELECT 1 FROM nodes WHERE parent_id = ?) "
@@ -1207,7 +1236,8 @@ class PullMixin:
             (local_root, local_root, local_root),
         )
         team = self.team_state()
-        joined = (server_root["dek_id"] in foreign) if server_root else (
+        # phone-check: also when another device of theirs made the account's root.
+        joined = (server_root is not None and server_root["dek_id"] in foreign) or (
             team is not None and not teamlog.is_admin(team, self._user_id)
         )
         # R18-H2: a vault filled before joining someone's organisation; its
@@ -1229,12 +1259,7 @@ class PullMixin:
                 )
                 return
             else:
-                self._db.execute("DELETE FROM nodes WHERE id = ?", (local_root,))
-                pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-                if pristine["dek_id"] not in pushed and not self._db.fetchone(
-                    "SELECT 1 FROM nodes WHERE dek_id = ?", (pristine["dek_id"],)
-                ):
-                    self._db.execute("DELETE FROM deks WHERE id = ?", (pristine["dek_id"],))
+                drop_unsent_root(self._db, self._dek_mgr, local_root, pristine["dek_id"])
         self._db.execute(
             # A new key's role came from the meta pulled with it: the root
             # node may come only with a later page (SM82).

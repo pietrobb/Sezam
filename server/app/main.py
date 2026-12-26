@@ -24,10 +24,10 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainT
 
 from .config import JWTKeyManager, ServerConfig, require_hmac_secret
 from .database import Database
-from .dependencies import get_db, set_globals
+from .dependencies import get_db, set_globals, whole_team_log
 from .errors import ApiError
 from .models.schemas import MAX_REQUEST_BODY_BYTES
-from . import team_log as team_log_state
+from . import log_copy, team_log as team_log_state
 from .routers import ai_policy, audit, auth, recovery, share, sync, sync_held, team_log, users
 
 logger = logging.getLogger(__name__)
@@ -347,6 +347,7 @@ async def lifespan(app: FastAPI):
         async with conn.cursor() as cur:
             await cur.execute("SELECT 1 FROM users LIMIT 1")
             require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
+    await log_copy.repair(db)
     # Replays the log once before serving (review c78fd19: the first requests
     # of a fresh worker each waited for it) and makes write_acl its access.
     async with db.transaction() as conn:
@@ -507,17 +508,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 app.add_middleware(SecurityHeadersMiddleware)
 
 # Routers
-app.include_router(auth.bootstrap_router)
-app.include_router(auth.router)
-app.include_router(auth.keypair_router)
-app.include_router(users.router)
-app.include_router(sync.router)
-app.include_router(sync_held.router)
-app.include_router(team_log.router)
-app.include_router(share.router)
-app.include_router(audit.router)
-app.include_router(recovery.router)
-app.include_router(ai_policy.router)
+for _router in (
+    auth.bootstrap_router, auth.router, auth.keypair_router, users.router, sync.router, sync_held.router,
+    team_log.router, share.router, audit.router, recovery.router, ai_policy.router,
+):
+    app.include_router(_router, dependencies=[Depends(whole_team_log)])
 
 
 @app.get("/health")

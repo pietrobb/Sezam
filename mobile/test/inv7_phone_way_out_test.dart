@@ -66,6 +66,8 @@ void main() {
         final damaged = await auth.unlockOffline(password: password);
         expect(damaged.success, isTrue, reason: damaged.error);
         expect(vault.teamLogRefusal?.cause, 'local_damaged');
+        // Not the admin's Ops, whose key opens without the log.
+        expect(vault.allNodes.map((n) => n.name), ['mine']);
         // INV-7: the copy failing to come (here 503, both fetches of the
         // background sync the write starts) never holds the personal change
         // back. Before: the sync threw at the fetch before its push, so nothing

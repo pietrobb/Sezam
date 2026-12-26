@@ -10,7 +10,7 @@ from fastapi import Depends, Header, HTTPException
 from .auth import token_revocation_key, verify_jwt
 from .config import JWTKeyManager, ServerConfig
 from .database import Database
-from . import authority, team_log
+from . import authority, log_copy, team_log
 from .errors import (
     IDENTITY_KEY_RETIRED, KEY_ROTATION_REQUIRED, TEAM_LOG_REQUIRED, TOKEN_INVALID, TOKEN_REVOKED, ApiError,
 )
@@ -47,6 +47,12 @@ def get_jwt_manager() -> JWTKeyManager:
     return _jwt_mgr
 
 
+async def whole_team_log(db: Database = Depends(get_db)) -> None:
+    """Before every API request, its sign-in included: the team log the server
+    lost and still has a copy of is whole again (main.py, log_copy.py)."""
+    await log_copy.repaired(db)
+
+
 async def _authenticate_user(
     authorization: Annotated[str, Header()],
     db: Database = Depends(get_db),
@@ -78,7 +84,7 @@ async def _authenticate_user(
             if await cur.fetchone():
                 raise ApiError(401, TOKEN_REVOKED, "Token revoked")
             await cur.execute(
-                "SELECT username, is_admin, status, token_epoch, signing_pk, key_reset_until "
+                "SELECT username, is_admin, status, token_epoch, signing_pk, key_reset_until, created_at "
                 "FROM users WHERE id = %s",
                 (payload.get("sub"),),
             )
@@ -118,6 +124,8 @@ async def _authenticate_user(
         raise HTTPException(status_code=401, detail="User is not active")
     if int(payload.get("tep") or 0) != int(current_user[3] or 0):
         raise ApiError(401, TOKEN_REVOKED, "Token revoked")
+    if issued_before_account(payload, current_user[6]):
+        raise ApiError(401, TOKEN_REVOKED, "Token revoked: issued before this account was set up again")
     if current_user[2] != "active" and payload.get("scope") != "keypair_upload":
         raise HTTPException(status_code=401, detail="User is not active")
 
@@ -129,12 +137,44 @@ async def _authenticate_user(
     return payload
 
 
-def _key_retired() -> ApiError:
+def issued_before_account(payload: dict, created_at) -> bool:
+    """Whether the token was issued before the account's row was made.
+
+    R13 reseed-authority (triage d13-tle1): a reseed or a rejoin makes the
+    row again with token_epoch 0, and the replayed log bumps it only a few
+    times; a token revoked before the server lost its data (a key change, a
+    logout: revoked_tokens went with the database) matched the epoch again
+    and read the account's ciphertext. No token of the account issued
+    before its row was made is the row's. ``iatm`` (milliseconds) decides;
+    a token without it (issued before this check) by its ``iat`` second,
+    so the onboarding token minted in the row's second still passes.
+    """
+    if created_at is None:
+        return False
+    issued_ms = payload.get("iatm")
+    if isinstance(issued_ms, int) and not isinstance(issued_ms, bool):
+        return issued_ms < int(created_at)
+    return int(payload.get("iat") or 0) < int(created_at) // 1000
+
+
+def _key_retired(user: dict) -> ApiError:
+    """R13 d26-tl: what ends the wait comes first (the device that rotated
+    syncs, then this one goes on with the current password); for a device lost
+    for good, the way out this account has. The team log has one admin, so for
+    it nobody can run allow-key-reset (as key_reset_way_out on the desktop)."""
+    lost = (
+        "this account is the team's only admin, so nobody can allow a key reset: the server's "
+        "operator starts it on a new empty database (and keeps the old one), then 'sezam server reseed' "
+        "on another desktop of this account."
+        if user["is_admin"] else
+        "an admin runs 'sezam allow-key-reset', you 'sezam rotate-identity', then the admin "
+        "'sezam team-log readmit' (with your new fingerprint)."
+    )
     return ApiError(
         403, IDENTITY_KEY_RETIRED,
-        "This key was retired by an identity rotation. If the device with the new key is lost: "
-        "an admin runs 'sezam allow-key-reset', you 'sezam rotate-identity', then the admin "
-        "'sezam team-log readmit' (with your new fingerprint).",
+        "This key was retired by an identity rotation the server has yet to get again. Open Sezam on "
+        "the device where the keys were changed and sync it ('sezam push'), then try again here. "
+        f"If that device is lost for good: {lost}",
     )
 
 
@@ -148,7 +188,7 @@ async def get_current_user(
     if user.get("scope") == KEY_RETIRED_SCOPE:
         # #513 (stateful-deep 46519984300): 'sezam push' asks for the users
         # first; a bare 'Scoped JWT (key_retired)' gave neither cause nor way out.
-        raise _key_retired()
+        raise _key_retired(user)
     if user.get("scope") == KEY_ROTATION_SCOPE:
         # R12 TL-g: the client sends its waiting rotation on this code only.
         raise ApiError(
@@ -195,7 +235,7 @@ async def get_rotation_user(
     pull, read keys, push its rotation."""
     user = await _authenticate_user(authorization, db, jwt_mgr)
     if user.get("scope") == KEY_RETIRED_SCOPE:
-        raise _key_retired()
+        raise _key_retired(user)
     if user.get("scope") not in (None, KEY_ROTATION_SCOPE):
         raise HTTPException(status_code=403, detail="Invalid token scope")
     return user

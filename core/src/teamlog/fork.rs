@@ -66,12 +66,15 @@ fn parse(records: &[Value]) -> LogResult<Vec<Rec>> {
 /// device withdrew, or a key change of this account not lost here that names
 /// keys this device does not hold. Else the seqs of this account's lost
 /// changes that are not on the server's side, for the device to make again.
+/// `given_up`: hashes of lost records of other accounts the device's user
+/// confirmed their author gave up ('sezam team-log follow-server').
 pub fn fork_refusal(
     lost: &[Value],
     theirs: &[Value],
     user_id: Option<&str>,
     held_keys: Option<(&str, &str)>,
     withdrawn: &BTreeSet<String>,
+    given_up: &BTreeSet<String>,
 ) -> LogResult<(Option<String>, Vec<i64>)> {
     let lost = parse(lost)?;
     let theirs = parse(theirs)?;
@@ -176,6 +179,43 @@ pub fn fork_refusal(
         matches!(field(body, "type"), "org.recovery" | "org.recovery.wrap")
             && rekeyed_there.contains(field(body, "author"))
     };
+    // d14-tl (TeamLogMachine, deep run on 8ae294a): a server restored from a
+    // backup lost the admin's records, and another device of that admin, which
+    // never saw them, handed the role on the server's side, to this account in
+    // the end. That author makes nothing again there (not the admin any more),
+    // and this account is the one admin who could give the role back: waiting
+    // for it locked the team (the admin's devices set their lost changes aside
+    // as not_admin, this device waited for them). The lost records of an author
+    // who handed the role away there are followed without while this account
+    // is the admin at the server's head; the author's own devices hold them
+    // and make them again once the role is theirs again. Its identity rotation,
+    // which it makes again as a member too, is waited for. A device of any
+    // other account still waits (review 18c300f R16-H1: the server keeps a
+    // hand-over it refused and can serve it in place of a removal). This one
+    // gains no authority: what it signs as the admin its key could sign anyway.
+    let role_record = |body: &Map<String, Value>| {
+        field(body, "type") == "member.role" && data_field(body, "role") == "admin"
+    };
+    // Admin at the server's head (review 1 of d14-tl): the log holds several
+    // admins at once, so the last record there that sets this account's role
+    // or removes it decides, and it must be an admin grant; a member demoted
+    // or removed after its grant is no admin and waits.
+    let admin_here = user_id.is_some_and(|u| {
+        theirs
+            .iter()
+            .rev()
+            .find(|r| {
+                matches!(field(&r.body, "type"), "member.role" | "member.remove")
+                    && data_field(&r.body, "user_id") == u
+            })
+            .is_some_and(|r| role_record(&r.body))
+    });
+    // A grant to oneself is refused by the rules (replay: unchanged).
+    let handed_away: BTreeSet<&str> = theirs
+        .iter()
+        .filter(|r| admin_here && role_record(&r.body))
+        .map(|r| field(&r.body, "author"))
+        .collect();
     let mut missing = Vec::new();
     for rec in &lost {
         if made.contains(rec.key.as_str()) || (on_held && own_rotation(&rec.body)) {
@@ -188,7 +228,20 @@ pub fn fork_refusal(
             continue;
         }
         if !mine(&rec.body) {
-            if moved_there(&rec.body) || recovery_of_rekeyed(&rec.body) {
+            if moved_there(&rec.body)
+                || recovery_of_rekeyed(&rec.body)
+                || (handed_away.contains(field(&rec.body, "author"))
+                    && field(&rec.body, "type") != "member.keys")
+            {
+                continue;
+            }
+            // Review 1 of d14-tl: the author gave it up for good (its account
+            // handed the role away and keeps it so, or its user discarded the
+            // change): nothing makes it again. The device's user confirmed
+            // that and the fingerprint of the admin at the server's head out
+            // of band; only the records named then are followed without (a
+            // third device cannot tell this from R16-H1 by the log alone).
+            if given_up.contains(&rec.hash) {
                 continue;
             }
             return refuse(format!(

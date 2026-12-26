@@ -120,6 +120,32 @@ def test_dependencies_are_audited():
     assert any("pip_audit" in r and "--require-hashes" in r for r in runs)
 
 
+def _job(name: str) -> str:
+    return TESTS.read_text(encoding="utf-8").split(f"\n  {name}:\n", 1)[-1].split("\n\n  ", 1)[0]
+
+
+def test_the_two_halves_of_the_python_suite_are_the_whole_suite():
+    """One half runs what a pattern names, the other all it does not name, so
+    no test file can fall between them; each half runs on every push."""
+    job = _job("python-half")
+    assert "if: github.event_name != 'schedule'\n" in job and "continue-on-error" not in job
+    assert "        half: [r13, rest]\n" in job
+    suites = re.findall(r"- if: matrix\.half == '(\w+)'\n\s+run: python -m pytest -q (.+)\n", job)
+    assert len(suites) == job.count("python -m pytest") == 2
+    named = dict(suites)
+    assert named["rest"] == f"--ignore-glob='{named['r13']}'"
+    assert list(ROOT.glob(named["r13"]))
+
+
+def test_the_check_main_requires_is_green_only_when_both_halves_are():
+    """The branch rule asks for "python". A job that is skipped counts as
+    passed there, so this one always runs and says so when a half did not."""
+    job = _job("python")
+    assert "if: always() && github.event_name != 'schedule'\n" in job
+    assert "needs: python-half\n" in job
+    assert job.rstrip().endswith('- run: test "${{ needs.python-half.result }}" = success')
+
+
 def _image(text: str) -> str:
     return re.search(r"image:\s*(mariadb:\S+)", text).group(1)
 

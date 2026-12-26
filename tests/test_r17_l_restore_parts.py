@@ -59,6 +59,8 @@ class _Rows:
 
 
 class _Desktop(team_log_local.TeamLogMixin):
+    _user_id = "A"  # the founder's own device: its log goes in parts (R13 i10)
+
     def carry_keys_of_removed(self, removed):
         """A log follower only: no vault keys to carry (SyncClient: OwnKeysMixin)."""
 

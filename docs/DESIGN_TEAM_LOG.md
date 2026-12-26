@@ -105,6 +105,51 @@ re-key ešte neposlalo):
 `write`→`read` po novom kľúči tiež nestačí sám: objekty, ktoré člen podpísal, ostávajú podpísané ním.
 Re-key ich prezapečatí a podpíše adminom (už dnes), takže po novej generácii platí pravidlo §4.3.4.
 
+Do toho re-keyu (phone-demote) jadro drží `former_writers` (priečinok → členovia, ktorým `access.set`
+vzal `write` počas jeho aktuálneho kľúča, ako `former_admins`): stiahnutá kópia aktívneho člena
+(`item_refusal(..., sealing=False)`, `tombstone_refusal` stiahnutej kópie) zapečatená aktuálnym kľúčom
+je zapísaná, kým mohol zapisovať; nový zápis nie (push, `sealing`). Jeho obálka na ten kľúč (úroveň
+`write`, kým re-key nezapečatí novú na `read`) platí (`envelope_valid`). `folder.key` to končí;
+odobratý člen (`member.remove`) výnimku nemá, kým nie je aktívny (znovu pridaný pred re-keyom ju má
+opäť, ako `former_admins`: jeho kópie pod tým kľúčom zapísal, kým mohol). Predtým pravidlo pýtalo len dnešný prístup: každé zariadenie, ktoré
+kópiu posúdilo znova (mobil pri každom načítaní, full resync, nový prehliadač či zariadenie), odmietlo
+priečinky a položky, ktoré člen zapísal, a člen na novom zariadení neotvoril kľúč priečinka; re-key admina,
+ktorého full resync ich zahodil, ich nechal na starom kľúči natrvalo (x1). Cena: kópiu, ktorú taký člen
+podpíše po znížení tým istým kľúčom, server nevezme (push), no klamúci server ju môže podať a do re-keyu
+ju klienti vezmú; je to zápis pod kľúčom, pod ktorým denník členovi zápis dal, a podpísané údaje nenesú
+čas (rovnako `former_admins`). Re-key zníženia takú kópiu prezapečatí a podpíše adminom, takže ostane
+natrvalo. To isté okno berie aj stiahnuté zmazania a presuny von z priečinka, ktoré člen podpíše po znížení,
+a to pri hocičích položkách v ňom (`tombstone_refusal` a `move_refusal` so `sealing=False` dávajú pre
+bývalého zapisovateľa None); re-key ich nevráti, lebo položka už v priečinku nie je. Aj to treba klamúci
+server (server všetko odmietne, push). Obálka platí na úrovni `write` len členovi zníženému na `read`;
+bývalý zapisovateľ, ktorému denník nedáva úroveň (`write`→žiadny prístup), neotvorí kľúč obálkou žiadnej
+úrovne, ani keď kľúč sám vytvoril ako admin (review 3 B1, vektor
+`former_admin_key_author_write_to_none_opens_nothing`). Vektory `downgrade_*`,
+`a_reader_who_lost_access_never_wrote`.
+
+Presun von z tímového priečinka (review 1 B1) je odobratie z neho, a stiahnutý presun sa posudzuje
+ako stiahnutá kópia (`move_refusal(..., sealing=False)`: `wrote_there`, teda aj presun člena zníženého
+počas aktuálneho kľúča); push ostáva na `may_write`. Stiahnutý presun posudzuje aj kópiu, ktorú
+zariadenie v opúšťanom priečinku drží: ak už nie je časťou priečinka (zapečatená jeho nahradenou
+generáciou kľúča, alebo kľúčom, ktorý denník nepozná, a jej podpisovateľ tam zapisovať nemôže; takú
+kópiu by `item_refusal` odmietol), jej opustenie z priečinka nič neodoberá. Kópia pod aktuálnym kľúčom
+priečinka, pod kľúčom iného priečinka alebo bez kľúča je časťou priečinka, a pre push každá. Predtým
+zariadenie, ktoré ešte držalo položku v priečinku, z ktorého ju člen presunul, kým mohol zapisovať,
+odmietlo ten presun a každú ďalšiu verziu: telefón člena ju po re-keyi stratil natrvalo, čitateľov full
+resync ju zmazal (x1). Kópia, ktorej podpisovateľa zariadenie nevie (desktop si pri riadku podpisovateľa
+nedrží), je pod vlastným kľúčom účtu podpísaná vlastníkom toho kľúča (`personal_dek_signers`; inú takú
+kópiu `item_refusal` neberie), a ak ani ten nie je známy, je časťou priečinka (review 2 B1: posudzovaná ako
+podpísaná nikým, platná kópia zapisovateľa pod jeho osobným kľúčom nebola časťou priečinka a desktop vzal
+od klamúceho servera čitateľov presun von). Cena: zariadenie, ktoré drží kópiu pod nahradeným kľúčom
+priečinka, vezme od klamúceho servera aj presun von, ktorý podpísal čitateľ. Stačí na to akýkoľvek
+`folder.key` toho priečinka (zníženie, odobratie člena, odovzdanie), po ktorom server zariadeniu
+prezapečatenú kópiu z re-keyu zadrží. Telefón takú kópiu pri každom načítaní sám odmietne (stará
+generácia), takže nezmizne nič, čo ukazoval ako platné; zariadenie, ktoré kópiu znovu neposudzuje
+(desktop na delta pulle), ju do presunu ukazuje (napr. x2 = a1 v Fin/S2), presun potom vezme a jeho full resync
+položku nechá v cieľovom priečinku. Kópiu pod aktuálnym kľúčom priečinka čitateľ von nepresunie nikde.
+Vektory `downgrade_*` (otázky `move_refusal` s `sealing=False`),
+`downgrade_then_rekey_a_move_out_of_the_old_key`.
+
 ### 4.3 Rozhodovacie funkcie
 
 Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, nikdy predvolené „áno“.
@@ -187,6 +232,52 @@ Všetky vracajú áno/nie alebo hodnotu; chýbajúci údaj = **nie / chyba**, ni
   účtu chvíľu vidia rôzny stav. Zdieľať zoznam by vyžadovalo nosič pre celý účet, ktorý čítajú
   všetci klienti (balík účtu SZACCT01 sa zapisuje len s heslom); čaká na rozhodnutie. Test, ktorý
   hranicu drží: `tests/test_r18_l6_withdrawn_per_device.py` (strict xfail).
+- **Rola odovzdaná cez obnovený denník (R13 d14-tl):** server obnovený zo zálohy stratil záznamy
+  admina, ktoré člen už stiahol; iné zariadenie admina, ktoré ich nevidelo, potom na obnovenom
+  denníku odovzdalo rolu tomuto členovi. Člen čakal, kým ich autor urobí znova, autor (už nie
+  admin) ich odložil ako `not_admin` a tím bol zamknutý. Zariadenie nasleduje fork bez stratených
+  záznamov autora, ktorý na strane servera rolu odovzdal, kým je jeho účet adminom na hlave
+  servera: posledný záznam `member.role` alebo `member.remove` na strane servera, ktorý tento účet
+  menuje, je udelenie roly admin (denník pripúšťa viac adminov naraz; člen, ktorému rolu neskôr
+  vzali alebo ktorého odstránili, čaká). Rotáciu identity autora zariadenie čaká, tú autor urobí
+  znova aj ako člen; zariadenia autora urobia stratené zmeny znova, keď sa im rola vráti. Zariadenie
+  iného účtu stále čaká (R16-H1: server drží aj odmietnuté odovzdanie). Toto zariadenie tým nezíska
+  žiadnu autoritu: čo ako admin podpíše, by jeho kľúč podpísal aj tak (`core/src/teamlog/fork.rs`,
+  `tests/vectors/team_log_fork.json`, `tests/test_r13_fork_role_handed_after_restore.py`).
+  Člen tretieho účtu, ktorý stratené záznamy stiahol, čaká, kým ich autor urobí znova; z denníka
+  nevie rozlíšiť odovzdanie na trvalo od R16-H1 (rovnaký autor, rovnaká hlava). Keď ich autor
+  nikdy znova neurobí (rolu odovzdal na trvalo, alebo ich jeho používateľ zahodil cez
+  `sezam team-log discard`), cesta von je voľba používateľa, ktorú odmietnutie aj čakajúci stav
+  (`team_log_fork_waits`) menujú: opýta sa autora, či zmenu vzdal; porovná odtlačok admina na hlave
+  servera s tým, ktorý ukazuje zariadenie toho admina (`sezam fingerprint` spustený na zariadení
+  admina, nie autora, keď rola ostala inému členovi), a spustí `sezam team-log follow-server
+  ODTLAČOK`.
+  Kontrola odtlačku chráni len pred podvrhnutým kľúčom admina: pri R16-H1 je kľúč nového admina
+  pravý a prejde, takže jedinou poistkou je otázka autorovi mimo pásma. Zariadenie potom nasleduje fork bez
+  presne tých stratených záznamov iných účtov (hashe v `team_log_given_up`, jadro: `given_up` vo
+  `fork_refusal`); vlastné stratené zmeny urobí znova ako pri každom forku a každé iné odmietnutie
+  ostáva (`tests/test_r13_fork_given_up_follow_server.py`,
+  `tests/test_r13_one_way_handover_after_restore.py`).
+  Stránka (review 2 d14-tl): odmietnutý ťah zahodil kópiu denníka relácie, takže každý ďalší ťah
+  (aj po znovunačítaní) odmietal „differs“ natrvalo a nebolo čo nasledovať ani vzdať. Review 3:
+  overenú kópiu denníka drží v šifrovanom tímovom zázname (`kept_copies`, vedľa `withdrawn`) po
+  každom uloženom ťahu, ktorým sa hlava posunula, a relácia bez vlastnej kópie (znovunačítanie,
+  odmietnutý ťah) ju použije, len ak drží pin checkpointu a prehrá sa; kópia, ktorá pin drží, ostáva
+  vedľa novšej (nasledovaný fork), kým sa checkpoint neposunie. Stránka zatvorená počas obnovy
+  servera tak po otvorení nasleduje fork alebo ponúkne cestu von ako otvorená
+  (`tests/test_team_log_web_pull.py`, `test_a_page_closed_before_the_restore_*`). Review 4: z
+  uchovanej kópie dá stratené záznamy aj späť (R9-E) ako otvorená stránka; predtým stránka zatvorená
+  počas obnovy, ktorá denník len skrátila, odmietala „went back“, kým sa neozvalo zariadenie, ktoré
+  denník drží, a bez neho čakala natrvalo
+  (`test_a_page_closed_through_a_restore_that_only_shortened_the_log_puts_it_back`). Späť nedá
+  (otvorená ani znovu načítaná, `webTeamLogPutBack`) rotáciu identity tohto účtu na kľúče, ktoré
+  prehliadač nedrží, ani nič za ňou: vrátená by vyradila kľúč, ktorým obnovený server účet
+  prihlasuje, a keď zariadenie s novým kľúčom prevezme kľúče servera, kľúč z denníka nedrží nikto
+  (program `r13-tl-b-restore-rotation-rekey-lock`). Tú vráti zariadenie, ktoré nový kľúč drží. Cesta von je Dôvera tímu → „Nasledovať denník servera“: zoznam adminov na hlave
+  servera (z prehratia podpísaných záznamov), odtlačok napísaný používateľom, vzdané hashe v
+  `given_up` (`tests/test_r13_web_follow_server_after_restore.py`). Telefón (kópiu drží v
+  nastaveniach aj po odmietnutí): Nastavenia → „Nasledovať denník servera“, vzdané hashe v
+  nastavení `team_log_given_up` (`tests/test_r13_phone_follow_server_after_restore.py`).
 - **Server R9-F (review `1141a20`):**
   - *Rezervované ID:* `folder.key` ohlási priečinok a kľúč skôr, než prídu ich objekty. Nový objekt
     s takým ID vytvorí len admin alebo autor záznamu, a len ako typ, ktorý denník uvádza (priečinok =
@@ -278,8 +369,8 @@ každého priečinka, ktorý drží a smie pečatiť, zapečatí členovi na nov
 denníka; obálka ide von s priečinkom pri ďalšom pushi. Opakovanie po páde nepridá druhú
 obálku (vlastná obálka otvorená pre nový kľúč sa počíta) a pri dvoch rotáciách pred pullom
 dostane obálku len posledný kľúč. To isté robí prehliadač admina (`sealToRotatedMembers`
-po každom pulle, aj pri 304): obálky na aktuálne kľúče priečinkov, ktoré drží, pošle jednou
-atomickou dávkou a značku `rotation_sealed:<účet>:<genesis>` v IndexedDB posunie až po
+po každom pulle, aj pri 304): obálky na aktuálne kľúče priečinkov, ktoré drží, pošle naraz,
+server však prijme alebo odmietne každú zvlášť, a značku `rotation_sealed:<účet>:<genesis>` v IndexedDB posunie až po
 prijatí; obálka toho istého účtu (z desktopu alebo zo stratenej odpovede) otvorená pre nový
 kľúč sa počíta, takže sa nezdvojí (capability run 286). Mobil členov nespravuje, nepečatí.
 Kým admin nepulluje, člen sa odomkne a nečíta len tímové priečinky. Regresie `test_review9_member_rotation_envelope.py` (desktop, prehliadač, pád,

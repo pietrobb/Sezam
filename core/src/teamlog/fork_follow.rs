@@ -84,6 +84,9 @@ pub struct SplitIn {
     /// what the device withdrew: never followed back onto
     #[serde(default)]
     pub withdrawn: BTreeSet<String>,
+    /// lost records of other accounts the user confirmed were given up
+    #[serde(default)]
+    pub given_up: BTreeSet<String>,
 }
 
 pub fn split(i: SplitIn) -> Value {
@@ -113,6 +116,7 @@ pub fn split(i: SplitIn) -> Value {
         i.user_id.as_deref(),
         held,
         &i.withdrawn,
+        &i.given_up,
     ) {
         Err(_) => stand(),
         Ok((Some(refusal), _)) => json!({"refusal": refusal}),

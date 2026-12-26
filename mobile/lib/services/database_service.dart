@@ -12,6 +12,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'below_refused.dart';
+import 'key_store.dart';
+import 'queued_base.dart';
 import 'sync_core.dart';
 
 /// The vault database is of another schema version than this app's
@@ -65,7 +68,14 @@ Future<void> _queueWrite(DatabaseExecutor db, String id) => db.rawInsert(
   [id],
 );
 
-Future<void> _dropWrite(DatabaseExecutor db, String id) => db.delete(
+Future<void> _dropWrite(DatabaseExecutor db, String id) async {
+  await _unqueue(db, id);
+  await forgetQueuedBase(db, id); // web-p7 review 7 B1
+}
+
+/// The write of [id] leaves the outbox to be queued again at once (behind
+/// others): the copy it was made on stays kept (queued_base.dart).
+Future<void> _unqueue(DatabaseExecutor db, String id) => db.delete(
   'outbox',
   where: "kind = 'write' AND object_id = ?",
   whereArgs: [id],
@@ -317,14 +327,22 @@ class DatabaseService {
 
     return openDatabase(
       path,
-      version: 10,
+      version: 11,
       // R11 part 3: one schema. A database of another version is left as it
       // is (the open's transaction rolls back) and the vault is made again.
-      onUpgrade: (db, oldVersion, newVersion) => throw VaultSchemaRefused(
-        'This vault was made by an older Sezam (database version $oldVersion; '
-        'this app opens only $newVersion). Create the vault again; '
-        'nothing was changed.',
-      ),
+      // R1 (plan 3.7, review C11): version 10 only gains the append-only key
+      // store (key_store.dart), in the open's transaction; nothing else
+      // changes, so the vault keeps its rows.
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion != 10 || newVersion != 11) {
+          throw VaultSchemaRefused(
+            'This vault was made by an older Sezam (database version '
+            '$oldVersion; this app opens only $newVersion). Create the vault '
+            'again; nothing was changed.',
+          );
+        }
+        await createKeyStore(db);
+      },
       onDowngrade: (db, oldVersion, newVersion) => throw VaultSchemaRefused(
         'This vault has database version $oldVersion, this app knows up to '
         '$newVersion. Update Sezam to open it; nothing was changed.',
@@ -373,6 +391,7 @@ class DatabaseService {
         await _createSyncConflictsTable(db);
         await _createOutboxTable(db);
         await _createKnownKeysTable(db);
+        await createKeyStore(db);
 
         // settings — app settings
         await db.execute('''
@@ -431,6 +450,9 @@ class DatabaseService {
           throw StaleRowException(id, replacesVersion, current);
         }
       }
+      // web-p7 review 7 B1: the copy a change is made on is kept until it
+      // is sent (queued_base.dart).
+      if (queued) await keepQueuedBase(txn, id);
       // A server copy is its own base. A local change keeps the base of the
       // row it replaces, unless it is rebased on a newer server copy
       // (conflict "keep mine").
@@ -584,6 +606,7 @@ class DatabaseService {
     final db = await database;
     // The base stays the server copy the deleted row was (or was built on).
     await db.transaction((txn) async {
+      await keepQueuedBase(txn, id); // web-p7 review 7 B1
       final deleted = await txn.update(
         'vault_objects',
         {
@@ -691,6 +714,7 @@ class DatabaseService {
   }) async {
     final db = await database;
     await db.transaction((txn) async {
+      await keepQueuedBase(txn, id); // web-p7 review 7 B1
       final revived = await txn.update(
         'vault_objects',
         {
@@ -714,7 +738,7 @@ class DatabaseService {
       );
       for (final row in below) {
         final child = row['object_id'] as String;
-        await _dropWrite(txn, child);
+        await _unqueue(txn, child);
         await _queueWrite(txn, child);
       }
     });
@@ -755,10 +779,90 @@ class DatabaseService {
     return rows.isEmpty ? null : rows.first;
   }
 
-  /// Server copies held aside while a conflicting local object stays dirty.
+  /// Server copies held aside while a conflicting local object stays dirty,
+  /// then (web-p7 review 2 B1) the queued changes whose push conflicted below
+  /// a folder the pulls refused (field below_refused_folder; no server copy).
   Future<List<Map<String, dynamic>>> getSyncConflicts() async {
     final db = await database;
+    return [
+      ...await getSyncConflictShadows(),
+      ...await belowRefusedConflictRows(db),
+    ];
+  }
+
+  /// The server copies held aside only (the state hash counts them).
+  Future<List<Map<String, dynamic>>> getSyncConflictShadows() async {
+    final db = await database;
     return db.query('sync_conflicts', orderBy: 'detected_at ASC');
+  }
+
+  /// web-p7 review 2 B1: [id]'s queued write goes behind the others (the
+  /// folders put back above it go out first); what was sent of it stays.
+  Future<void> requeueBehind(String id) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'outbox',
+        columns: ['body'],
+        where: "kind = 'write' AND object_id = ?",
+        whereArgs: [id],
+      );
+      if (rows.isEmpty) return;
+      await _unqueue(txn, id);
+      await txn.insert('outbox', {
+        'kind': 'write',
+        'object_id': id,
+        'body': rows.first['body'],
+      });
+    });
+  }
+
+  /// web-p7 review 2 B1, 'Use the server's version' of a new folder or item
+  /// below a refused folder: it never reached the server and goes here.
+  Future<void> dropNewBelowRefused(String id) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
+      await _dropWrite(txn, id);
+      await dropBelowRefusedConflict(txn, id);
+    });
+  }
+
+  /// R13 phone-check: [ids], made here and never sent, go together.
+  Future<void> dropUnsent(List<String> ids) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final id in ids) {
+        await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
+        await _dropWrite(txn, id);
+      }
+    });
+  }
+
+  /// web-p7 review 7 B1, B3: 'Use the server's version' of a change below a
+  /// copy the pulls refused drops it: [id] becomes [held] again (the row it
+  /// was when the change was queued, queued_base.dart). Nothing of the
+  /// server's refused copy is taken.
+  Future<void> dropChangeBelowRefused(
+    String id,
+    Map<String, Object?> held,
+  ) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.insert(
+        'vault_objects',
+        held,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      await _dropWrite(txn, id);
+      await txn.delete(
+        'sync_conflicts',
+        where: 'object_id = ?',
+        whereArgs: [id],
+      );
+      await dropBelowRefusedConflict(txn, id);
+      await forgetStateBeforeKeep(txn, id);
+    });
   }
 
   /// Hold [serverRow] (a clean row: the verified server copy) aside as the
@@ -1043,9 +1147,13 @@ class DatabaseService {
 
   /// Atomically replace the complete local ciphertext snapshot after a verified
   /// explicit full resync. Dirty rows and conflict shadows are removed only in
-  /// the same transaction that stores the new checkpoint and sequence.
+  /// the same transaction that stores the new checkpoint and sequence. [kept]:
+  /// those of [objects] that stay as this phone held them.
+  /// R1 (review C11): the mirror only; the kept keys (key_store) stay, and
+  /// SyncService kept what the mirror opened before this runs.
   Future<void> replaceSnapshotAndCommitCheckpoint({
     required List<Map<String, Object?>> objects,
+    List<Map<String, dynamic>> kept = const [],
     required int seq,
     required String checkpointKey,
     required String encryptedCheckpoint,
@@ -1055,6 +1163,8 @@ class DatabaseService {
       await txn.delete('vault_objects');
       await txn.delete('sync_conflicts');
       await txn.delete('outbox', where: "kind = 'write'");
+      await forgetQueuedBases(txn); // web-p7 review 7 B1
+      await noteKeptThroughResync(txn, kept);
       for (final object in objects) {
         final queued = object['queued'] == 1;
         await txn.insert(
@@ -1082,15 +1192,19 @@ class DatabaseService {
 
   /// Atomically store DEK wraps moved to a new KEK and the checkpoint
   /// re-encrypted under it (taking over a password change), plus [settings]
-  /// that must land together with them.
+  /// that must land together with them, and what [alsoInTransaction] writes
+  /// (the key store's re-wrap, D2).
   Future<void> applyLocalRekey({
     required List<Map<String, dynamic>> rows,
     String? checkpointKey,
     String? encryptedCheckpoint,
     Map<String, String> settings = const {},
+    Future<void> Function(Transaction txn)? alsoInTransaction,
   }) async {
     final db = await database;
     await db.transaction((txn) async {
+      // D2: the kept keys move with the DEK rows, in this transaction.
+      if (alsoInTransaction != null) await alsoInTransaction(txn);
       for (final row in rows) {
         await txn.update(
           'vault_objects',

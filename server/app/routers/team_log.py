@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, Query
 from .. import team_log
 from ..database import Database, run_transaction
 from ..dependencies import get_db, get_rotation_user, get_team_log_reader, require_full_jwt
-from ..models.schemas import TeamLogAppend, TeamLogResponse
+from ..models.schemas import TeamLogAppend, TeamLogResponse, TeamLogRestore
 from .sync import _push_gate
 
 router = APIRouter(prefix="/api/team-log", tags=["team-log"])
@@ -65,7 +65,7 @@ async def append_team_log(
 
 @router.post("/restore", response_model=TeamLogResponse)
 async def restore_team_log(
-    req: TeamLogAppend,
+    req: TeamLogRestore,
     db: Database = Depends(get_db),
     user: dict = Depends(get_rotation_user),
 ) -> TeamLogResponse:

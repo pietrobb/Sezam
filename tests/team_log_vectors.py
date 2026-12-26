@@ -285,6 +285,12 @@ def build_vectors() -> dict:
         _q("move_refusal", D.uid, F1, None, True, answer=None),
         _q("move_refusal", C.uid, F1, F2, True, answer=NO_WRITE),
         _q("move_refusal", C.uid, F1, None, False, answer=NO_WRITE),
+        # move_refusal(..., own personal, sealing, the held copy's signer and key):
+        # a reader's pulled move out of a copy under the folder's current key.
+        _q("move_refusal", C.uid, F1, F2, False, False, B.uid, K[1], answer=NO_WRITE),
+        _q("move_refusal", B.uid, F1, F2, False, False, B.uid, K[1], answer=None),
+        # No held copy given: the folder left counts as it did.
+        _q("move_refusal", C.uid, F1, F2, False, False, answer=NO_WRITE),
     ]))
 
     removed = basic().remove(B)
@@ -320,6 +326,96 @@ def build_vectors() -> dict:
         _q("may_write", F1, B.uid, answer=False),
         _q("may_hold_key", B.uid, K[1], answer=True),
         _q("key_recipients", F1, answer=[[B.uid, B.epk, "read"], [C.uid, C.epk, "read"]]),
+        # phone-demote: what B sealed with the folder's current key while B
+        # could write there is still B's (a pulled copy), until the next key;
+        # a new write of B's is refused (sealing), and a reader never was one.
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=None),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, True, answer="folder waits for a re-key"),
+        _q("item_refusal", B.uid, ITEM, F1, K[9], True, False, answer=None),
+        _q("item_refusal", B.uid, ITEM, F1, K[9], True, True, answer=NO_WRITE),
+        _q("tombstone_refusal", B.uid, K[1], answer=NO_WRITE),
+        _q("item_refusal", C.uid, ITEM, F1, K[1], False, False, answer=NO_WRITE),
+        # Review 1 B2/B1: so are B's pulled deletion and move out of the
+        # folder (made while B could write); B's push and a reader's are not.
+        _q("tombstone_refusal", B.uid, K[1], False, answer=None),
+        _q("tombstone_refusal", C.uid, K[1], False, answer=NO_WRITE),
+        _q("move_refusal", B.uid, F1, F2, False, False, B.uid, K[1], answer=None),
+        _q("move_refusal", B.uid, F1, F2, False, True, B.uid, K[1], answer=NO_WRITE),
+        _q("move_refusal", C.uid, F1, F2, False, False, B.uid, K[1], answer=NO_WRITE),
+        # Review 2 B1: so is B's own copy under a key the log does not know.
+        _q("move_refusal", C.uid, F1, F2, False, False, B.uid, K[9], answer=NO_WRITE),
+        # Review 2 N2: asked without `sealing`, the move is a push (B's is not
+        # taken), with or without the own-personal flag.
+        _q("move_refusal", B.uid, F1, F2, answer=NO_WRITE),
+        _q("move_refusal", B.uid, F1, F2, False, answer=NO_WRITE),
+        # B's envelope says write until the downgrade's re-key seals one at
+        # read; a reader's never says more than the log.
+        _q("envelope_valid", A.uid, B.uid, K[1], "write", B.epk, answer=True),
+        _q("envelope_valid", A.uid, B.uid, K[1], "read", B.epk, answer=True),
+        _q("envelope_valid", A.uid, C.uid, K[1], "write", C.epk, answer=False),
+    ]))
+    s.append(_good("downgrade_write_to_none_keeps_the_writers_items",
+                   basic().access(F1, B, None), [
+        _q("is_stale", F1, answer=True),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=None),
+        _q("item_refusal", B.uid, ITEM, F1, K[9], True, True, answer=NO_WRITE),
+        _q("tombstone_refusal", B.uid, K[1], False, answer=None),
+        _q("move_refusal", B.uid, F1, None, False, False, B.uid, K[1], answer=None),
+    ]))
+    # Review 3 B1: B made F1's key as an admin, wrote there, lost the admin
+    # role and then F1 altogether. B may still hold the key (B made it) and
+    # is a former writer, but the log gives B no level: an envelope at any
+    # level is refused, so a new device of B's opens nothing in F1. Only a
+    # member lowered to read keeps the write-level envelope until the re-key.
+    s.append(_good("former_admin_key_author_write_to_none_opens_nothing",
+                   Log().genesis().member(B, "admin").member(C)
+                   .key(F1, 0, K[1], None, by=B).access(F1, B, "write").access(F1, C, "read")
+                   .add("member.role", A, {"user_id": B.uid, "role": "member"})
+                   .access(F1, B, None), [
+        _q("is_admin", B.uid, answer=False),
+        _q("is_stale", F1, answer=True),
+        _q("may_hold_key", B.uid, K[1], answer=True),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=None),
+        _q("envelope_valid", A.uid, B.uid, K[1], "write", B.epk, answer=False),
+        _q("envelope_valid", A.uid, B.uid, K[1], "read", B.epk, answer=False),
+    ]))
+    s.append(_good("downgrade_then_rekey_ends_the_writers_items",
+                   basic().access(F1, B, "read").key(F1, 1, K[2], K[1]), [
+        _q("is_stale", F1, answer=False),
+        _q("item_refusal", B.uid, ITEM, F1, K[2], False, False, answer=NO_WRITE),
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer="sealed with an old key generation"),
+        _q("envelope_valid", A.uid, B.uid, K[2], "write", B.epk, answer=False),
+        _q("envelope_valid", A.uid, B.uid, K[2], "read", B.epk, answer=True),
+        _q("tombstone_refusal", B.uid, K[1], False, answer=NO_WRITE),
+    ]))
+    # Review 1 B1: B moved an item out of F1 while B could write there; the
+    # downgrade's re-key then ended B's exception. A device still holding the
+    # item in F1 under its old key (or under a key the log does not know,
+    # signed by one who can no longer write there) holds no part of F1: the
+    # pulled move removes nothing from it. A copy under F1's current key, under
+    # another folder's key or signed by one who still writes there is part of
+    # F1, and so is every copy for a push.
+    s.append(_good("downgrade_then_rekey_a_move_out_of_the_old_key",
+                   basic().access(F1, B, "read").key(F1, 1, K[2], K[1]).key(F2, 0, K[3], None), [
+        _q("move_refusal", B.uid, F1, F2, False, False, B.uid, K[1], answer=None),
+        _q("move_refusal", C.uid, F1, F2, False, False, B.uid, K[1], answer=None),
+        _q("move_refusal", B.uid, F1, F2, False, False, B.uid, K[9], answer=None),
+        _q("move_refusal", B.uid, F1, F2, False, True, B.uid, K[1], answer=NO_WRITE),
+        _q("move_refusal", B.uid, F1, F2, False, False, A.uid, K[2], answer=NO_WRITE),
+        _q("move_refusal", C.uid, F1, F2, False, False, A.uid, K[2], answer=NO_WRITE),
+        _q("move_refusal", C.uid, F1, F2, False, False, A.uid, K[9], answer=NO_WRITE),
+        _q("move_refusal", C.uid, F1, F2, False, False, A.uid, K[3], answer=NO_WRITE),
+        _q("move_refusal", C.uid, F1, F2, False, False, A.uid, None, answer=NO_WRITE),
+        _q("move_refusal", C.uid, F1, F2, False, False, B.uid, None, answer=NO_WRITE),
+        _q("move_refusal", B.uid, F1, F2, answer=NO_WRITE),
+    ]))
+    s.append(_good("downgrade_then_remove_ends_the_writers_items",
+                   basic().access(F1, B, "read").remove(B), [
+        _q("item_refusal", B.uid, ITEM, F1, K[1], False, False, answer=NO_WRITE),
+    ]))
+    s.append(_good("a_reader_who_lost_access_never_wrote", basic().access(F1, C, None).access(F1, C, "read"), [
+        _q("item_refusal", C.uid, ITEM, F1, K[1], False, False, answer=NO_WRITE),
+        _q("envelope_valid", A.uid, C.uid, K[1], "write", C.epk, answer=False),
     ]))
     s.append(_good("upgrade_read_to_write", basic().access(F1, C, "write"), [
         _q("is_stale", F1, answer=False),

@@ -530,6 +530,112 @@ Dešifrovanie historických entries:
 
 **GC pravidlo:** `dek_archive` záznam sa maže LEN ak sa mažú aj VŠETKY príslušné `entry_history` záznamy. Nikdy nemažeš dek_archive bez mazania history.
 
+### 4.4a Uložené kľúče (`key_store`, R1, schéma 4)
+
+Zrkadlo kľúčov (`deks`, `dek_archive`, `access_envelopes`) nasleduje server a plný resync,
+reseed, abandon-rekey či prevzatie kľúčov ho prerezávajú. Kľúč, ktorý zariadenie otvorilo, sa
+preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_SQL`,
+`src/sezam/vault/key_store.py`):
+
+- riadok: `id` kľúča, `wrapped` = XChaCha20-Poly1305 pod podkľúčom KEK
+  (`HMAC(KEK, "sezam/key-store/wrap/v1")`), AAD viaže `id`, `kek_id`, `source` a väzbu
+  (`team_genesis`, `team_folder`, `team_author` záznamu `folder.key`, ktorý kľúč menoval pri
+  uložení; nikdy nie generáciu, review C5c), `key_mac` = HMAC toho istého nad AAD a kľúčom;
+- append-only: spúšťače odmietnu DELETE, INSERT s obsadeným slotom, id alebo (id, MAC) - teda aj
+  INSERT OR REPLACE a upsert - a UPDATE bajtov, KEK, MAC a väzby mimo prebalenia
+  (`sezam_key_store_rewrap()`, funkcia len toho spojenia a vlákna, `VaultDB.key_store_rewrap`);
+  väzba sa zapíše raz (NULL → hodnota), karanténa sa nezruší;
+- druhý kľúč pod tým istým id je vlastný riadok (`conflict_of`); v karanténe je, ak denník menuje
+  záznam staršieho riadku, inak sa drží (ak nesedí ani jeden, sú oba neaktívne a ďalšia zmena
+  denníka vyberie ten, ktorého záznam menuje); starší riadok sa do karantény nedáva (review C7);
+- plnenie len na zapisovacích cestách (review C8): vytvorenie kľúča, prijatie (pred zmazaním
+  vlastnej obálky, pred prepisom obalu), koniec pullu a plného resyncu, začiatok každej
+  deštruktívnej transakcie (`keep_all_openable`). Pri úplnom úložisku sú zápisy na začiatku
+  deštruktívnych transakcií bez účinku (všetko už uložil koniec pullu, prijatie, vytvorenie
+  a zmena identity); chránia zariadenie, ktorého úložisko úplné nie je (napr. po povýšení,
+  ktorého doplnenie nemohlo prebehnúť) - test `test_full_resync_keeps_first_what_no_pull_kept`;
+- doplnenie zo starších kópií ponechá vlastnému kľúču (otvorenému KEK) zdroj `kek`, teda aj
+  pravidlo vlastného autora (review C5a);
+- použitie: `DEKManager.unlock_dek` po kontrole autority (`_team_key_state`) a po zrkadle, ako
+  posledná možnosť; jadro `held_key_use` (`core/src/key_store.rs`) rozhodne Open / Inert /
+  Quarantined podľa potvrdeného denníka; výsledok sa necachuje;
+- zmena hesla, org recovery a prevzatie KEK účtu prebalia tabuľku v tej istej transakcii (D2);
+  obnova staršej kópie do nej prenesie riadky živého trezoru pod tým istým KEK, aj s karanténou;
+- povýšenie schémy 3 → 4 (`VaultDB._upgrade_3_to_4`) je jediné povýšenie: len DDL, pod výhradným
+  zámkom používania; prvé odomknutie potom doplní kľúče z toho, čo trezor otvára, a z uložených
+  kópií (len čítanie cez dočasnú kópiu, rovnaké kontroly).
+
+**Web (plán WP8).** Stránka drží kľúče, ktoré pull otvoril, v IndexedDB v store
+`keys` pod id `key_store:<účet>:<id KEK>:<id kľúča>` (iné bajty pod tým istým id:
+`…#<hash>`, stav `quarantined`). Záznam je XChaCha20-Poly1305 pod
+`BLAKE2b(KEK, "sezam/web-key-store/wrap/v1")`; AAD je JSON
+`["sezam-web-key-store-v1", účet, id kľúča, id KEK, zdroj, genesis, priečinok, autor,
+stav]`, id KEK je `BLAKE2b-128(KEK, "sezam/web-key-store/kek-id/v1")`. Väzba (genesis,
+priečinok, autor) je záznam `folder.key`, ktorý kľúč menoval pri uložení; vlastný kľúč
+(zdroj `kek`) sa viaže len na záznam, ktorý podpísal tento účet (C5a). Nezviazaný záznam
+dostane väzbu raz. Ukladá `keepWebKeys` na konci každého pullu pred checkpointom,
+číta `webKeysFromStore` v každom pulle (aj plnom) po krokoch 1 až 1d: na každý záznam
+sa pýta `held_key_use` s denníkom toho pullu (`may_use` = `mayHoldKey` alebo
+`may_open_superseded`); dva záznamy, ktoré by otvorili, neotvoria nič. Čo server
+posiela, má prednosť. Kľúč, ktorý denník menuje a nedovolí držať, ide do
+`supersededDeks` (len na prebalenie). Obnova odložených zmien so starým heslom prebalí
+záznamy starého KEK (`rewrapWebKeysOfOldKek`, jedna transakcia: nové záznamy a zmazanie
+starých) a vezme ich do relácie (`adoptWebKeysFromStore`). Bez odložených zmien sa
+prihlásenie pred pullom raz opýta na predchádzajúce heslo (`offerWebKeysOfOldKek`, dialóg
+hesla): KEK odvodí so stavmi hesla, ktoré si prehliadač pamätá (`kdf_states:<účet>`),
+a záznamy toho KEK prebalí; zrušený dialóg ich zmaže (`forgetWebKeysOfOldKek`), nesprávne
+heslo ich nechá na ďalšie prihlásenie. Vlastná zmena hesla stránky (`handleOrgRecovery`,
+`publishWebTeamAnchorLocked`) prebalí záznamy pod nový KEK v transakcii, ktorá ukladá
+žurnál (`journalWebKeyStore`, `saveKekRotationJournal`; žurnál nesie `key_store_from`,
+`key_store_to` a zoznamy id `key_store_copied` (originály, ktoré prebalil)
+a `key_store_put` (kópie, ktoré zapísal)); po prijatí serverom (aj v `resumeKekRotation`
+a `settleUnfinishedKekRotation`) `clearKekRotationJournal` zmaže len originály zo
+`key_store_copied`, po odmietnutí (409, stará epocha) len kópie z `key_store_put`
+(review 2 WP8, B1: kľúč uložený pod starým KEK až po zápise žurnálu, keď jeho POST
+zlyhal a relácia pokračovala, ostane na otázku na staré heslo). Záznamy pod novým KEK
+žurnálu, ktorý ešte čaká, ani originály, ktoré prebalil, sa neponúkajú ani nemažú
+(`webKeyStoreOtherRecords`). Pečatenie sa nemení: tímový
+priečinok pečatí aktuálny kľúč z denníka. Zápis, ktorý server odmietol pre denník,
+nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šifrový text
+(okrem `waits_for_team_log` a `refused_by_server`) sa proti tej istej hlave denníka znova
+nepošle (`state.webRefusedSends`,
+`webSendsRefusedAgain`); `pushVaultObject` a Retry najprv stiahnu denník a zapečatia
+zápis znova (`resealUnderFolderSuccessor` → jadro `reseal_targets`).
+### 4.4b Uložené kľúče na telefóne (`key_store`, R1, plán WP10, review C11)
+
+Telefón (`mobile/lib/services/key_store.dart`, databáza verzie 11) drží rovnakú tabuľku
+s rovnakým formátom riadku (podkľúče `sezam/key-store/wrap/v1` a `sezam/key-store/mac/v1`, AAD
+po bajtoch ako `key_store._binding` desktopu) a rovnakými pravidlami:
+
+- spúšťače `key_store_insert_once`, `key_store_no_delete`, `key_store_fixed`; väzba sa po zápise
+  nemení vôbec (telefón ju nedopĺňa neskôr); obal, `kek_id` a `key_mac` mení len
+  `rewrapKeyStore`, ktorý v svojej transakcii vloží a zmaže povolenku v tabuľke `key_store_rewrap`
+  (sqflite nemá funkciu len pre jedno spojenie ako desktop);
+- `VaultService._openMirrorKeys` otvorí zo zrkadla to, čo predtým `_loadDEKs` (riadky `dek`
+  pod KEK, obálky, vlastné archívy, kľúče pre neodoslané riadky), do vlastnej mapy aj so zdrojom
+  (`kek`, `envelope`, `archive`, `import`); `_loadDEKs` ju prevezme a potom `_openFromKeyStore`
+  doplní z úložiska, čo chýba: jadro `held_key_use` s `named` = záznam dôveryhodného denníka
+  (`may_use` = `TeamLog.mayHoldKey`), presne jeden riadok `open`, inak nič; sporný kľúč nie;
+  pri odmietnutom denníku (INV-7) nič (neviazaný riadok môže byť tímový kľúč, ktorý zoznam
+  odmietnutého denníka nepomenuje);
+- `keepAllOpenable` (zapisovacie cesty: koniec `_pull`, začiatok `_fullResync`, `rekeyLocalVault`
+  pred `_rekeyLocalVault`, pred `leaveTeamLog`) načíta denník nanovo, otvorí zrkadlo a uloží
+  všetko v jednej transakcii; vlastný kľúč (zdroj `kek`) sa viaže len na záznam tohto účtu (C5a);
+  kľúč, ktorý otvorí riadok pod KEK aj obálka, má zdroj `envelope`; pod nedôveryhodným denníkom
+  mapa nemá kľúč, ktorý denník menuje (riadky `dek` preskočí, obálky žiadajú pripnutý genesis,
+  čo jadro berie ako dôveru, archív a import žiadajú dôveryhodný denník), takže väzba je vždy
+  z dôveryhodného denníka;
+- druhý kľúč pod tým istým id: nový riadok s `conflict_of`, v karanténe, ak riadok uložený
+  predtým zodpovedá denníku; ak nezodpovedá ani jeden, id sa zapíše do nastavenia
+  `key_store_conflicts` (C7);
+- `_rekeyLocalVault` prebalí úložisko v transakcii `applyLocalRekey` (D2); prevzatie zmeny hesla
+  pri odomykaní sa spustí aj vtedy, keď sú všetky riadky úložiska pod iným KEK ako novým
+  (`SyncService.keptKeysBehind`) a predchádzajúce heslo alebo KEK je po ruke; import `.sezam-key`
+  (`AuthService._moveVaultToBackupKek`) volá `rekeyLocalVault` vždy, keď sa KEK zálohy líši od
+  aktuálneho, nielen keď ho potrebuje vlastný riadok `dek`. Každá zmena KEK ide cez
+  `rekeyLocalVault`; zmena, ktorá by úložisko obišla, by jeho riadky nechala pod starým KEK
+  a ďalšie uloženie by dalo ten istý kľúč do karantény (C7).
+
 ### 4.5 Generácia trezoru medzi procesmi (review a159e97 H10)
 
 GUI alebo `mcp-serve` ostávajú odomknuté s tým, čo načítali pri odomknutí: KEK, keypair, `user_id`,
@@ -811,6 +917,7 @@ Klient                                  Server
 | Invalidácia | `revoked_tokens` tabuľka |
 | Rotácia | Manuálna (admin restart). Staré JWT s predchádzajúcim kľúčom sú automaticky neplatné. |
 | Viazanie na DB | Podpisový kľúč = HMAC-SHA256(kľúč z `jwt_key.bin`, `"sezam jwt key of database\0"` ‖ `server_instance.instance_id`), náhodné id databázy vzniká v `create_schema` (review 7c10379). Zmazaná alebo nová DB pri ponechanom súbore tak odmietne všetky JWT starej DB vrátane odvolaných (predtým znova platili). Obnova DB zo zálohy id zachová: JWT odvolané po zálohe platia do expirácie (najviac 1 h). Po nasadení sa každé zariadenie raz prihlási znova (401 `token_invalid`). |
+| Účet založený znova | Token nesie aj čas vydania v milisekundách (`iatm`). Token vydaný pred vznikom riadku `users` účtu (`users.created_at`) server odmietne (401 `token_revoked`, `dependencies.issued_before_account`). Token bez `iatm` (spred tejto kontroly) sa porovná po sekundách (`iat < created_at // 1000`), takže onboarding token vydaný v sekunde vzniku riadku prejde. Dôvod (R13 reseed-authority, triáž d13-tle1): reseed aj rejoin založia riadok s `token_epoch` 0 a prehraný denník ho zvýši len niekoľkokrát, takže token odvolaný zmenou kľúča alebo odhlásením pred stratou dát (aj `revoked_tokens` zmizli s databázou) opäť sedel na epochu a čítal šifrované dáta účtu. Pri obnove zo zálohy (ten istý kľúč JWT) to platí pre rejoin člena; riadky, ktoré záloha obnoví, sa nezakladajú znova (obmedzenie v `docs/ZNAME_OBMEDZENIA.md`). Kontrola predpokladá hodiny servera, ktoré necúvajú: po skoku hodín späť krátko po vzniku riadku server odmieta aj nové tokeny (401, opakované prihlásenie), kým čas neprejde `created_at`; hodiny, ktoré pred stratou dát išli dopredu, môžu nechať starý token platiť (v produkcii ho aj tak zneplatní nový kľúč JWT novej databázy). Test `tests/test_r13_token_from_before_the_account.py`. |
 
 ### 6.3 Onboarding JWT
 
@@ -901,7 +1008,7 @@ signature = Ed25519_sign(signing_sk, signed_data)
 - **Bežný push** (desktop `SyncClient._push_once`, mobil `SyncService.push`) ide v po sebe idúcich dávkach (≤1000 objektov, ≤15 MiB, poradie zachované); každá prijatá dávka sa hneď označí ako odoslaná. Web posiela po jednom objekte.
 - **Objekt nad 1 MiB** sa nepošle, ostane lokálne a vráti sa ako konflikt s chybou „exceeds the server's 1 MiB limit per object“; zvyšok trezoru sa synchronizuje ďalej. Nový taký záznam sa už neuloží (`require_syncable_entry` na desktope, `requireSyncablePayload` na mobile, `assertSyncObjectFits` na webe). Review d150605 S2 (web): takú zmenu zaradenú staršou verziou Retry preskočí (`oversizedQueuedObjects`), ostatné odošle a potom ju pomenuje (`sync.queued_too_large`); lišta konfliktov ju ukáže a ponúkne „Zahodiť príliš veľké zmeny“ (najprv šifrovaný export). Tombstone záznamu nad limit nesie len názov a štítky, takže sa záznam dá zmazať. Review d150605 N5 (desktop): rovnako push pošle tombstone záznamu nad limit (uloženého pred `require_syncable_entry`) s prázdnymi poľami zapečatenými vo verzii jeho meta (`_emptied_tombstone_data`); lokálny riadok si obsah ponechá, takže obnova z koša na tomto zariadení ho má celý. Predtým sa zmazanie odmietalo ako záznam sám a iné zariadenia si staršiu kópiu nechali navždy. Review d150605 S3 (web): re-key journal, ktorý server nikdy neprijme (chyby veľkosti nesú `syncUnitTooLarge`), `finishWebRevocation` raz postaví nanovo zo stavu servera; ak ani ten nevojde, journal zahodí (nič z neho na server neprišlo), člena NEodoberie a povie to (`admin.rekey_too_large`). Retry pritom odošle ostatné zmeny a journal už neblokuje ďalšie odobratia.
 - **Atomická dávka** (re-key člena, zmena hesla, rotácia identity, Shamir obnova) sa server-side aplikuje celá alebo vôbec. Review d150605 #3: posun epochy nesie všetky vlastné DEK-y (každý tier-2 záznam má vlastný a nemažú sa), takže nad 1000 DEK sa zmena hesla nedala urobiť a Shamir obnova prešla lokálne, no každý ďalší push padal. Dávka nad limit jednej požiadavky sa preto pošle po častiach: najprv `POST /api/sync/stage {batch_id, start, objects}` (tabuľka `sync_staged_objects`, nič sa neaplikuje; nový batch zahodí starší, neukončené časti GC zmaže po dni), potom `POST /api/sync` so zvyškom a `staged_batch_id` + `staged_count`; server v jednej transakcii načíta a zmaže časti a aplikuje celú dávku (pri odmietnutí sa rollbackne aj zmazanie). Desktop `SyncClient._push_once`, web `postAtomicSyncBatch`. Odmietnutá vopred (`SyncUnitTooLarge`, aj v `org_recovery` pred snapshotom; web pred zápisom journalu) je len zmena nad 100 000 objektov / 255 MiB.
-- **Re-key s objektom nad 1 MiB** (review d150605 S1; záznam uložený pred kontrolou veľkosti): desktop ho odmietne už pred vytvorením dávky (`_require_one_sync_unit` → `SyncUnitTooLarge`); člen ostane vo fronte `queued_revocations` s dôvodom a `finish_queued_revocations` pokračuje ďalšími členmi (`QueuedRekeysBlocked.too_large`, `sezam push` aj GUI ho vypíšu). Staršia taká dávka v `pending_rekey_batch` sa neposiela, zvyšok pushu odíde a výsledok nesie `rekey_too_large` s cestou von: `sezam abandon-rekey`, skrátiť/rozdeliť záznam, `sezam push`.
+- **Re-key s objektom, ktorý server nevezme** (review d150605 S1, R13 rekey-net): položka, ktorá by po novom zapečatení prekročila 1 MiB alebo poslednú verziu, prípadne sa neotvorí, ostane na starom kľúči a je pomenovaná (`rekey_net.stays_because`, `stay_lines`); re-key ide bez nej. Priečinok s názvom, ktorý sa neotvorí, dostane za názov svoje id (`named_by_id`). Staršia dávka s takým objektom odíde bez položiek a tie idú po nej po jednej (`items_go_alone`).
 - Connect (CLI aj GUI) hlási „Data boli synchronizovane“ len vtedy, keď push prešiel bez konfliktov.
 
 **Označenie ako odoslané** (review 526419e #2): prijatý objekt sa označí ako odoslaný len vo verzii, ktorá sa naozaj poslala (`is_dirty = 0 … WHERE id = ? AND version = ? AND is_deleted = ?` na desktope aj mobile; web vyradí z fronty len rovnakú verziu). Úprava uložená počas pushu ostane neodoslaná a odíde pri ďalšom. Review d150605 S4: web (`isSameSyncVersion`) porovná aj payload — úprava uložená počas pushu dostane rovnakú verziu, lebo strom sa ešte neposunul; prijatý push ju nevyradí z fronty ani nezmaže jej konflikt.
@@ -1068,7 +1175,7 @@ Kľúče `vault_meta` týchto stavov číta a zapisuje len `pending_states.py` (
 | `sezam abandon-rekey --queued` | prázdna fronta |
 | `sezam abandon-pending-change` | žiadna neodoslaná zmena |
 
-Prístupová obálka (grant) má vlastný stav odoslania: `envelope_sync_state` drží id obálok, ktoré server má (z prijatého pushu alebo z pullu), a push posiela každú ostatnú. Predtým išla obálka len kým bol jej priečinok `is_dirty`; delený push (K1) a grant počas pushu (K2 porovnáva len verziu uzla) priečinok označili čistý skôr, než obálka došla, a člen priečinok nikdy nedostal (capability review vetvy #284, `tests/test_envelope_push_state.py`). Pri prvom použití staršieho trezoru sa obálky iných účtov označia ako uložené na serveri a vlastné idú ešte raz (server zhodnú obálku prijme ako idempotentný retry), takže dorazí aj grant, ktorý stratila staršia verzia. Neodoslané obálky `sezam status` započíta medzi neodoslané zmeny.
+Prístupová obálka (grant) má vlastný stav odoslania: `envelope_sync_state` drží id obálok, ktoré server má (z prijatého pushu alebo z pullu), a push posiela každú ostatnú. Predtým išla obálka len kým bol jej priečinok `is_dirty`; delený push (K1) a grant počas pushu (K2 porovnáva len verziu uzla) priečinok označili čistý skôr, než obálka došla, a člen priečinok nikdy nedostal (capability review vetvy #284, `tests/test_envelope_push_state.py`). Trezor staršej verzie sa neotvára (verzia schémy, 16.5); jeho neodoslané zmeny prenesie `sezam import --format older-sezam`, granty nie (16.5b). Neodoslané obálky `sezam status` započíta medzi neodoslané zmeny.
 
 `tests/test_pending_states_status.py` postaví každú kombináciu, ktorá môže vzniknúť (23; zmena hesla a re-key spolu nevzniknú, V4), a overí, že výpis obsahuje práve tieto stavy, že ich vypísané `drop` príkazy v poradí výpisu všetky odstránia a že nasledujúci push prejde bez konfliktu. `tests/test_pending_states_blocks.py` postaví každý stav (offline aj pripojený) a overí pre každú operáciu, že ju odmietne práve stav z tabuľky `BLOCKS` s jej hláškou a typom chyby, že každé pravidlo tabuľky rozhodne aspoň jeden prípad a že `sezam status` pre každý stav vypíše cestu von.
 
@@ -1268,6 +1375,8 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia: 
 
 **Token commitu (stavový test SM7).** Samotný `head_commit_seq` rollback neodhalí, keď iné zariadenie (alebo to isté) po obnove pushne skôr, než zariadenie pulluje: hlava dorastie na checkpoint alebo nad neho, pull vráti 304 alebo preskočí znova pridelené čísla. Server preto každej push transakcii pridelí náhodný token (`commit_log(last_seq, first_seq, token)`, push ho vráti ako `commit_token`). GC tieto riadky nemaže (jeden na push): aj zariadenie s kotvou pod `gc_floor_seq` musí rozlíšiť GC od straty commitov. Desktop drží kotvu `(seq, token)` posledného commitu, ktorý videl (pull `max_token` alebo vlastný push), a posiela ju ako `?check_seq=&check_token=` pri pulle a `check_seq`/`check_token` pri pushi. Pull vráti `check_token` servera pre to číslo: iný token je rollback (rovnako ako hlava pod checkpointom) a server s iným tokenom neodpovie 304. Push s inou kotvou server odmietne celý (409 „Server history changed“) ešte pred zápisom, aby na stratenej histórii nepristálo nič, čo na ňu nadväzuje (napr. audit záznam s rodičom, ktorý server stratil); desktop to hlási ako rollback. Commity spred zavedenia tokenu token nemajú a nekontrolujú sa. Web a mobil polia zatiaľ ignorujú. Token čísla sa hľadá jedným skokom po primárnom kľúči (`last_seq > seq-1 ORDER BY last_seq LIMIT 1`, potom `first_seq <= seq`); pôvodné `first_seq <= seq AND last_seq > seq-1` čítalo riadok každého neskoršieho pushu, a to pod globálnym zámkom pushu (review 7c10379, test `tests/test_review7_commit_token_seek.py`).
 
+**Kotva z odpovede na push (R13, hĺbkový beh d12-tl1).** Kotva po vlastnom pushi pochádza z jednej nepodpísanej odpovede (najvyššie `commit_seq` prijatých objektov a `commit_token`). Jedna odpoveď so zlým číslom alebo tokenom nechala kotvu, ktorú žiadny server nedrží, a každý ďalší poctivý pull ju čítal ako rollback až do plného resyncu. Kým takú kotvu nepotvrdí pull (odpoveď, ktorá ten istý commit pomenuje ako `max_commit_seq`/`max_token`, alebo novšia), drží pri sebe kotvu, ktorú nahradila (`before`), a podpisy objektov odoslaných odvtedy (`sent`). Keď brána pull dvakrát vyhodnotí ako `reissued`, desktop sa opýta na kotvu `before`: ak ju server drží (tá istá brána jadra) a zoznam nesie každý objekt zo `sent` s tým istým podpisom, odpoveď sa aplikuje a kotvu nahradí kotva pullu v tej istej transakcii (`sync_state._anchor_push`, `_settle_push_anchor`, `_advance_commit_anchor`). Push, ktorý niesol záznamy tímového logu alebo zmenu kľúčov, sa takto nepreveruje (`sent` je `null`) a zlá odpoveď naň ostáva rollbackom. Test: `tests/test_r13_push_answer_is_no_rollback.py`.
+
 **Audit záznamy pri full resyncu (stavový test SM6).** Audit je len na pridávanie: full resync si nechá lokálne audit záznamy, ktoré server nemá, a vlastné, ktoré server už raz prijal a stratil, pošle znova. Predtým ich zahodil; novší záznam, ktorý ich menuje ako rodiča (poslaný po obnove servera), potom zlyhal na `Audit DAG ... references missing parent(s)` pri každom full resyncu a novom zariadení.
 
 **Oživenie po GC nie je equivocation (stavový test SM8).** GC zabudne zmazanie, a tak zariadenie, ktoré malo neodoslanú úpravu, objekt pošle znova vo verzii, ktorá sa môže rovnať verzii zozbieraného tombstonu (alebo byť nižšia). Server by ju proti tombstonu odmietol; keď ju posiela, tombstone už nemá. Desktop preto živú kópiu cez vlastný odoslaný tombstone, ktorého `object_server_seq` je najviac `gc_floor_seq` z pullu, prevezme ako oživenie. Predtým ju hlásil ako equivocation a záznam ostal zmazaný len u toho, kto ho zmazal.
@@ -1318,11 +1427,15 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia: 
 
 **Cudzia zmena hesla na epoche, ktorú obnova servera stratila (stavový test SM30).** Notebook zmenil heslo a server ho prijal ako key epoch 2 (alebo telefón takú zmenu prevzal); potom sa server obnovil zo zálohy spred nej a iné zariadenie zmenilo heslo znova – server ho prijal tiež ako epochu 2. Epochy zariadenia sa so serverom zhodovali (SM12 videl len server pod nimi), takže pokračovalo s kľúčovým materiálom, ktorý server už nemá, a DEK zabalené odvtedy nevedelo otvoriť. Zariadenie si teraz pamätá SHA-256 serverového `encrypted_keypair` pre epochu, ktorú drží (`server_key_material_hash`: čo poslal jeho push zmeny, alebo čo prevzal cez `adopt_rotated_key_material`), a keď server pri tej istej epoche hlási iný `key_material_hash`, vyhodí `KeyEpochStale` – prevzatie s aktuálnym heslom účtu.
 
-**To isté na webe (stavový test SM80).** Stránka prihlásená po rotácii identity (epocha N+1) porovnávala len epochu: server obnovený zo zálohy spred rotácie a org recovery na desktope ho vrátili na N+1 s iným kľúčovým materiálom, takže relácia pokračovala a „Použiť verziu servera“ padlo na „invalid Ed25519 signature“. `pullAndBuildTree` si teraz pamätá `key_material_hash` z prvého pullu relácie (`state.keyMaterialHash`; po vlastnej rotácii hash nového wrapu) a pri inom hashi na tej istej epoche reláciu ukončí s `error.key_epoch_changed` (prihlásiť sa znova). Platí aj pre úplný pull uprostred relácie (Použiť verziu servera, prijatá obnova servera), ktorý začína so `syncObjects = null`. Test: `tests/test_review6_web_same_epoch_new_keys_sm80.py`.
+**To isté na webe (stavový test SM80).** Stránka prihlásená po rotácii identity (epocha N+1) porovnávala len epochu: server obnovený zo zálohy spred rotácie a org recovery na desktope ho vrátili na N+1 s iným kľúčovým materiálom, takže relácia pokračovala a „Použiť verziu servera“ padlo na „invalid Ed25519 signature“. `pullAndBuildTree` si teraz pamätá `key_material_hash` z prvého pullu relácie (`state.keyMaterialHash`; po vlastnej rotácii hash nového wrapu) a pri inom hashi na tej istej epoche reláciu ukončí s `error.key_epoch_changed` (prihlásiť sa znova). Platí aj pre úplný pull uprostred relácie (Použiť verziu servera, prijatá obnova servera), ktorý začína so `syncObjects = null`. Test: `tests/test_review6_web_same_epoch_new_keys_sm80.py`. Zápis (R13 d13-tle1): každý POST `/api/sync`, ktorý nesie `key_epoch` relácie (uloženie a Retry v `pushEncryptedVaultObjectLocked`, re-key dávka odobratia člena v `pushWebRekeyBatch`), pri 409 `stale_key_epoch` reláciu ukončí rovnako (`endSessionIfKeyEpochStale`: `error.key_epoch_changed`); front a žurnál re-key ostanú v IndexedDB. Predtým stránka ukázala surový text servera a každé Retry poslalo ten istý zápis do toho istého 409. Vlastná zmena hesla stránky (`applyKekRotationJournal`) si 409 `stale_key_epoch` rieši sama (žurnál zahodí kópie a hlási `KeyEpochChangedError`). Test: `tests/test_r13_web_stale_key_epoch.py`.
 
 **Re-key stiahnutý počas čakajúcej zmeny hesla (stavový test SM31).** Notebook zdieľal priečinok s Bobom; telefón Boba odobral (nepreklúčoval nič, SM23) a zmenil heslo, ale push zlyhal. Notebook potom priečinok preklúčoval. Jeho nový DEK je zabalený pod KEK, ktorý server ešte má a ktorý telefón už nahradil: priečinok bol na telefóne nečitateľný a jeho zmenu (musí niesť každý aktívny DEK) server odmietal pri každom pushi. Žurnál čakajúcej zmeny teraz drží aj starý KEK (`old_kek`, zapečatený novým ako ostatné položky žurnálu – kto má nový KEK, má už aj všetky DEK). Stiahnutý DEK, ktorý nový KEK neotvorí a starý áno, sa prebalí pod nový KEK o verziu vyššie (`DEKManager.rewrap_from`) a ide so zmenou; `pushed_dek_versions` drží verziu servera. Žurnál zaniká so zmenou (prijatá alebo zahodená).
 
 **Druhé zdieľanie prežilo odobratie člena (stavový test SM32).** Telefón aj notebook (ten istý admin účet) zdieľali priečinok s Bobom skôr, než videli zdieľanie toho druhého. Notebook Boba odobral a priečinok preklúčoval – stiahol pritom len obálku, ktorú držal. Obálka telefónu, teraz pre vyradený kľúč priečinka, ostala živá; telefón Bobov re-key zaradil (SM23), no k tomu kľúču nepatrí žiadny priečinok, takže nepreklúčoval nič a obálku nechal. `rekey_after_revocation` teraz pri DEK bez priečinka zmaže obálky odobratého člena a pošle ich tombstony v dávke (bez nového DEK).
+
+**Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné neodoslané zmazanie tohto zariadenia a len keď tu drží aktuálny kľúč priečinka (inak ostane na svojom kľúči a nič naň nečaká; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej ustúpi, ak je jeho zápis len to isté zapečatenie (rovnaký rodič, kľúč, a to aktuálny podľa denníka, a rovnaký otvorený obsah: `reseal_plan.server_holds_this_reseal`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
+
+**Kľúč, ktorý drží iné zariadenie (R13 d11-saq1, plán WP6).** Keď `DEKManager.unlock_dek` kľúč neotvorí ničím (riadok `deks` neexistuje a `key_store` ho nemá; pri staršej generácii tímového kľúča chýba nástupca, cez ktorého archív sa otvára), vyhodí `dek.KeyUnavailable(key, holders)`, podtriedu `KeyError`. `holders` dá potvrdený denník (`key_wait.holders_of`): kto ho podľa denníka smie držať, nie kto ho naozaj dostal – autor záznamu kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník dovoľuje držať; odobraného člena nemenuje nikdy (jeho zariadenie sa s tímom nesynchronizuje). Volajúci v synchronizácii ho mapujú na jeden stav `waits_for_key_held_elsewhere` (`src/sezam/vault/key_wait.py`, `KEY_WAITS_META`): rebase odmietnutej re-key dávky (`_rebase_pending_rekey`) dávku nechá a zapíše čakanie pre túto dávku; `_reseal_under_successors` podrží neodoslanú položku tohto zariadenia ako `FolderKeyNotHeld` (review 9 E3). Rozhodnutie, či dávka čaká (`key_wait.rekey_wait`), spája čakanie R16-Z SM26c (denník presunul priečinok na kľúč, ktorý tu nie je) a zapísané čakanie rebase; čakanie končí, keď kľúč príde (riadok `deks` alebo práve jeden riadok `key_store`, ktorý by `unlock_dek` otvoril – `key_store.may_open_held`; karanténny alebo inertný riadok sa nepočíta) alebo dávka zmizne; rebase, ktorý prejde, svoje zapísané čakanie zmaže. Dávka rotácie identity takto nečaká nikdy a vedľa varovania o návrate servera (rollback) push cestu cez držiteľa nemenuje: cestou von je tam úplná resynchronizácia (RC1 pravidlo b). Kým čaká, push pošle všetko mimo priečinkov dávky (`rekey_log_wait`). `push_with_queued_revocations` hlási čakanie (`rekey_waits`) aj vtedy, keď dávku vyrobil re-key po odovzdaní roly v tom istom volaní. Chyba kryptografie zo zrkadla ostáva `CryptoError`.
 
 **Znova zapečatený zápis v priečinku zmazanom inde (stavový test SM33).** Notebook zdieľal priečinok s Bobom a potom ho zmazal. Telefón, ktorý nevidel ani jedno, v ňom vytvoril záznam a Boba odobral (nepreklúčoval nič, SM23). Push notebooku priečinok preklúčoval a poslal zmazanie. Pull telefónu znova zapečatil jeho záznam novým kľúčom priečinka (SM28) a označil ho ako neodoslaný – až potom, čo pull obnovil priečinky s neodoslanou prácou, takže server záznam odmietal („parent folder is deleted“) pri každom pushi. `_reseal_under_successors` teraz po zmene spustí aj `_revive_folders_of_unsent`.
 
@@ -2360,7 +2473,9 @@ Lokálne zmeny po čase snapshotu sa obnovou stratia, ak nie sú na serveri. Tre
 
 **`sezam restore <súbor>`** vráti trezor zo zálohy `sezam export <súbor> --format backup` rovnakými krokmi 2–7 (heslo platné pri zálohe, `pre-restore` snapshot, zámok `inuse`). Trezor, ktorý ešte neexistuje, len vytvorí zo zálohy (review 526419e N3).
 
-**Verzia schémy.** Pri otvorení `sezam.db` sa pred akýmkoľvek zápisom porovná `vault_meta.schema_version` s verziou, ktorú tento Sezam pozná. Trezor novšej verzie (aj nečitateľná hodnota) sa odmietne (`VaultSchemaRefused`: aktualizujte Sezam) a súbor sa nezmení. Rovnako sa odmietne snapshot alebo záloha novšej schémy pri obnove. Trezor bez kľúča je pôvodná verzia 1 (review 526419e N3). Aktuálna je verzia 3 a je jediná (R11 časť 3): trezor staršej schémy sa neprestavuje, odmietne sa so správou „Create the vault again“ a súbor sa nezmení; pri otvorení sa nedopĺňajú ani tabuľky. Verzia d14d368 (pozná len 1) dnešný trezor odmietne hneď pri otvorení a nič nezapíše, namiesto pádu na `no such column: is_dirty` (review 18c300f R16-L7). Verzia formátu envelope (`schema_version` v AAD, stále 1) je iná hodnota a nemení sa. CLI hlási trezor novšej schémy aj nedostupný sync server jednou vetou, nie tracebackom.
+**Verzia schémy.** Pri otvorení `sezam.db` sa pred akýmkoľvek zápisom porovná `vault_meta.schema_version` s verziou, ktorú tento Sezam pozná. Trezor novšej verzie (aj nečitateľná hodnota) sa odmietne (`VaultSchemaRefused`: aktualizujte Sezam) a súbor sa nezmení. Rovnako sa odmietne snapshot alebo záloha novšej schémy pri obnove. Trezor bez kľúča je pôvodná verzia 1 (review 526419e N3). Aktuálna je verzia 3 a je jediná (R11 časť 3): trezor staršej schémy sa neprestavuje, odmietne sa so správou „Create the vault again“ a súbor sa nezmení; pri otvorení sa nedopĺňajú ani tabuľky. Verzia d14d368 (pozná len 1) dnešný trezor odmietne hneď pri otvorení a nič nezapíše, namiesto pádu na `no such column: is_dirty` (review 18c300f R16-L7). Verzia formátu envelope (`schema_version` v AAD, stále 1) je iná hodnota a nemení sa. CLI hlási trezor novšej schémy aj nedostupný sync server jednou vetou, nie tracebackom. GUI ho odlíši od zlého hesla (`schema_refused_text`), telefón ukáže vlastnú obrazovku.
+
+**Nedokončený trezor (review 13 06c2adf, odporúčanie 3).** `Vault.create` aj `import-key` zapíšu `root_node_id` ako posledný. `sezam.db` bez neho, bez záznamu a bez priečinka okrem koreňa je trezor, ktorého vytváranie spadlo (`db.unfinished_vault`): otvorenie hlási `VaultUnfinished` (nie „older Sezam“), `sezam init`, `import-key` a sprievodca GUI ho premenujú na `sezam.db.unfinished-<čas>` (aj s `-wal`/`-shm`, nič sa nemaže) a vytvoria trezor znova. Test `tests/test_r13_unfinished_vault.py`.
 
 ### 16.5a Kôš a história záznamu
 
@@ -2371,6 +2486,14 @@ Zmazanie záznamu aj priečinka necháva v `sezam.db` tombstone (`is_deleted = 1
 - **`sezam history CESTA`** vypíše staršie verzie polí záznamu (`entry_history`, ukladá sa pri každej úprave, len lokálne). `--show ID` ich zobrazí (citlivé polia ako `****`), `--restore ID` ich vráti; nahradená verzia sa pritom uloží do histórie. Full resync (`sezam pull --full-resync`) históriu zachová; zmaže len verzie záznamu, ktorý po resyncu neostal, alebo verzie pod DEK-om, ktorý neostal (review d615826, predtým zmazal celú tabuľku; test `tests/test_review6_full_resync_history.py`).
 
 Full resync a `snapshot restore` históriu a lokálne tombstones nahradia, preto sa pred nimi robí snapshot.
+
+### 16.5b Prechod na novú verziu a čítanie staršieho trezoru
+
+Formát zálohy (`sezam export --format backup`, snapshot) je kópia `sezam.db`; jeho verzia je `vault_meta.schema_version` (bez kľúča 1). Táto verzia otvára len svoju (3), staršiu odmietne pri `unlock` aj pri `sezam restore`. Čitateľ starších verzií `vault/older_vault.py` (`read_older_vault`) otvorí trezor alebo zálohu verzie 1 (verejné vydanie d14d368) až 2 len na čítanie (kópia v pamäti, súbor sa nemení) heslom toho trezoru: KEK z jeho `argon2_*`, kľúče z `deks` zabalené pod KEK, priečinky a záznamy podľa id kľúča v hlavičke obálky. Neodoslané zmeny sú vo verzii 1 `is_dirty = 1`, neskôr riadky `outbox` typu `write`. Kľúč tímového priečinka držaný obálkou (crypto_box) sa nečíta; také položky sa vypíšu ako neprečítané, nevynechajú sa potichu.
+
+`sezam import --format older-sezam <súbor>` zapíše neodoslané zmeny (`--everything`: všetko) do dnešného trezoru ako lokálne zmeny, odídu ďalším `sezam push`. Objekt s rovnakým id, ktorý dnešný trezor má (stiahnutý zo servera, kam ho starší trezor poslal), sa upraví na mieste; chýbajúci sa vytvorí aj s priečinkami. Zmazanie a presun sa vypíšu, neaplikujú. Lokálna história záznamov, audit a neodoslané granty sa neprenášajú. Test na skutočnom trezore d14d368: `tests/test_r13_older_vault_import.py`.
+
+Postup prechodu (aj v `PRIRUCKA_POUZIVATELA.md`, „Upgrading Sezam“): 1. starou verziou `sezam push` na každom zariadení (starý klient na novom serveri neodošle nič, napr. `key-vouchers` 405); 2. záloha starého trezoru (`sezam export --format backup`); 3. nový server: na novej prázdnej databáze, starú odmietne (16.7); tím sa vráti `sezam server reseed` z admin zariadenia a `sezam server rejoin` z ostatných, alebo nový server, `sezam init` a `sezam connect`; 4. neodoslané zmeny zo zálohy `sezam import --format older-sezam`.
 
 ### 16.6 Obnova servera z lokálnej kópie (`sezam server reseed`)
 
@@ -2402,13 +2525,15 @@ Dôkaz overuje, že žiadateľ drží súkromný kľúč identity, ktorú navrhu
    - všetky uzly a ich záznamy (okrem priečinkov zdieľaných iným používateľom, teda s cudzím DEK),
    - všetky vlastné DEK (`pushed_dek_versions` vynulované) a obálky k nim (`envelope_sync_state` vymazané),
    - archivované DEK (`reseed_archive_ids`; bežný push ich posiela len v re-key dávke),
+   - každý kľúč, ktorým je zapečatená kópia, ktorú posiela, a ktorý by server inak nedostal (nahradený tímový kľúč iného účtu, napríklad náhrobok v koši pod kľúčom druhého admina, alebo kľúč držaný už len v `key_store`): ako objekt kľúča účtu pod jeho KEK o verziu vyššie, s archívmi pod ním, a len ak ho potvrdený denník dovolí otvoriť (plán WP4, `key_resend.py`),
    - audit záznamy, ktorých podpis overí voči kľúčom nového servera (ostatné by zablokovali každý push, preto ostanú len lokálne),
    - `last_known_commit_seq = 0` a zmazaný sync checkpoint, inak by klient nový server bral ako rollback. `last_pushed_key_epoch = key_epoch`, lebo epochu už nastavil bootstrap.
+   Tímové priečinky, ktoré visia pod priečinkom iného účtu (koreň zakladateľa, ktorý odovzdal rolu), dá admin pod svoj koreň (`team_folders_home.bring_team_folders_home`, R13 i10): server neberie nič živé pod priečinkom, ktorý nemá, a cudzí koreň nepošle nik iný. Denník, ktorý založil iný účet, ide na prázdny server v jednej požiadavke (`TeamLogRestore`, najviac 20 000 záznamov), lebo server ho bez účtu zakladateľa vezme len od admina, ktorým končí (`_refuse_restored_founder`).
 5. Pushne a stiahne (nový checkpoint). Až potom zmaže `pending_server_reseed`. Ak server niečo odmietne, záznam ostane a ďalšie `sezam server reseed` pošle zvyšok.
 
 **Ostatné zariadenia účtu** majú checkpoint z pôvodného servera s vyšším `commit_seq`. Nový server preto hlásia ako rollback a nechajú si lokálne dáta, lebo ho nevedia odlíšiť od útoku. Po overení, že reseed urobil vlastník, sa zosynchronizujú cez `sezam pull --full-resync`.
 
-**Po reseede a po obnove zo zálohy vyhrá stav servera (RC1 pravidlo b, operátor 2026-12-03).** Automatické zlučovanie (lockout review M6 a stavové testy SM4–SM87, ktoré ponechávali a znova posielali, čo server stratil) bolo odstránené na desktope (`sync_resync.py`), mobile (`rowsTheServerLost`, opätovné aplikovanie neodoslaných) aj webe (`requeueWritesTheServerLost`). Full resync uloží neodoslané do súboru (desktop: šifrovaná kópia trezoru `*-unsent-before-full-resync.db` vedľa trezoru, alebo `--export-dirty PATH`) a prevezme stav servera. Kópia je jeden súbor (`journal_mode=DELETE`); `sezam restore` ju po obnovení zmaže a zmena hesla ju zahodí spolu so snímkami a priečinkami `.restore-*`, ktoré otvára staré heslo (R11-P1-7). Postup obnovy je v `docs/ZNAME_OBMEDZENIA.md`.
+**Po reseede a po obnove zo zálohy vyhrá stav servera (RC1 pravidlo b, operátor 2026-12-03).** Automatické zlučovanie (lockout review M6 a stavové testy SM4–SM87, ktoré ponechávali a znova posielali, čo server stratil) bolo odstránené na desktope (`sync_resync.py`), mobile (`rowsTheServerLost`, opätovné aplikovanie neodoslaných) aj webe (`requeueWritesTheServerLost`). Full resync uloží neodoslané do súboru (desktop: šifrovaná kópia trezoru `*-unsent-before-full-resync.db` vedľa trezoru, alebo `--export-dirty PATH`) a prevezme stav servera. Kópia drží celý trezor zariadenia; keď odpoveď full resyncu (od 0, s kotvou zariadenia, brána `pull_gate` ako pri pulle) ukáže, že server išiel späť, zapíše sa do kópie (aj do snímky `full-resync`) `server_rollback_head`, takže obnovená kópia sa synchronizuje od nuly a znova pošle, čo zariadenie odoslalo a server stratil (`saved_copy.py`, R13 d13-sae1); proti serveru, ktorý späť nešiel, sa príznak nezapíše (inak by `lost_by_server` vrátil, čo iné zariadenie zmazalo a GC zozbieral). Prvý plný resync po `sezam server rejoin` sa ráta ako server, ktorý išiel späť (`rejoined_not_resynced`, R13 i9), a obnovená kópia pošle aj položky iných, ktoré účet smie písať (`confirmed_copies`). Kópia je jeden súbor (`journal_mode=DELETE`); `sezam restore` ju po obnovení zmaže a zmena hesla ju zahodí spolu so snímkami a priečinkami `.restore-*`, ktoré otvára staré heslo (R11-P1-7). Postup obnovy je v `docs/ZNAME_OBMEDZENIA.md`.
 
 **Limity:** reseed obnoví jeden účet. Ostatní členovia tímu na prázdnom serveri neexistujú a musia sa pripojiť pozvánkou. Priečinky, ktoré im patria, a ich zdieľania musia obnoviť oni sami.
 
@@ -2434,7 +2559,20 @@ docker cp sezam-api:/app/data/jwt_key.bin ./jwt_key.bin
 
 Zálohu chráňte ako tajomstvo: `jwt_key.bin` s databázou stačí na podpísanie platných JWT a databáza obsahuje zabalené keypairy (offline hádanie hesiel, `9.4`). Obnovu raz za čas vyskúšajte na samostatnom stroji.
 
-**Obnova:** zastaviť `sezam-api`, naliať dump do prázdnej databázy (`gunzip -c … | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'`), vrátiť `jwt_key.bin` a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api`. Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má jej schému; databázu, ktorej chýba stĺpec, index alebo má staršiu kolaciu (vytvorila ju staršia verzia), odmietne pri štarte s výpisom toho, čo chýba, a nič v nej nezmení. Vtedy treba spustiť server na novej prázdnej databáze a tím vrátiť zo zariadení (`sezam server reseed`). Zariadenia potom:
+**Obnova:** zastaviť `sezam-api`, starú databázu zmazať a vytvoriť prázdnu, naliať do nej dump, vrátiť `jwt_key.bin` (na volume `sezam-api-data`) a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api`:
+
+```bash
+docker stop sezam-api
+docker exec sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" \
+  -e "DROP DATABASE IF EXISTS sezam; CREATE DATABASE sezam"'
+gunzip -c sezam-RRRR-MM-DD.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+# vrátiť jwt_key.bin a SEZAM_HMAC_SECRET, potom:
+docker start sezam-api
+```
+
+Krok `DROP DATABASE` / `CREATE DATABASE` nevynechávajte. Dump nahradí len tabuľky, ktoré sám menuje, a naliaty na starú databázu nič nehlási. Tabuľka, ktorú nemenuje (dump je spred aktualizácie, ktorá ju pridala), v nej ostane s novšími riadkami vedľa starých účtov a starého denníka. Server by potom spájal dva rôzne okamihy, napr. odobratého člena by mohol znova viesť ako aktívneho. Z databázy, ktorú chcete zmazať, si najprv urobte dump: obnova zo starej zálohy sa inak nedá vziať späť. Práva používateľa `sezam` na databázu `DROP DATABASE` nezruší.
+
+Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má jej schému; databázu, ktorej chýba stĺpec, index alebo má staršiu kolaciu (vytvorila ju staršia verzia), odmietne pri štarte s výpisom toho, čo chýba, a nič v nej nezmení. Vtedy treba spustiť server na novej prázdnej databáze a tím vrátiť zo zariadení (`sezam server reseed`). Zariadenia potom:
 
 - uvidia server ako rollback (nižší `commit_seq` ako ich checkpoint) a lokálne dáta si nechajú; po overení, že obnovu urobil prevádzkovateľ, `sezam pull --full-resync` (`16.6`; vyhrá stav servera, neodoslané sa uložia do súboru);
 - vrátia na server koniec tímového denníka, ktorý záloha nemá (`DESIGN_TEAM_LOG.md`, „Obnova servera“);
@@ -2442,9 +2580,16 @@ Zálohu chráňte ako tajomstvo: `jwt_key.bin` s databázou stačí na podpísan
 - člen, ktorý po zálohe rotoval identitu a zariadenie s novým kľúčom stratil: admin `sezam team-log readmit USER_ID --fingerprint FP`;
 - jediný admin s Shamir obnovou registrovanou po zálohe: kľúč obnovy, ktorý menuje denník, platí aj bez bloby (review 8595ec1 #4).
 
+**Oprava vlastného denníka (R13 log-repair, D5).** Každý záznam `team_log` server v tej istej transakcii uloží aj do tabuľky `vault_team_log_copy` (`server/app/log_copy.py`). Keď o riadky príde len `team_log` (zmazané, vrátená jedna tabuľka) a zvyšok je začiatkom kópie, server chýbajúce záznamy vráti sám: pred každou požiadavkou na `/api` a pri štarte, pod zámkom pushu, vo vlastnej transakcii a aj do `users` (odobratý člen je znova odobratý). Do logu napíše „The team log had lost N record(s)“. Je to **oprava, nie ochrana**: server, ktorý klame, drží aj kópiu, a kontroly na zariadeniach platia bez zmeny. Kópia nič neodmieta; keď uložený denník nepokračuje (poškodená, z iného denníka, kratšia), platí uložený denník a kópia sa urobí znova z neho.
+
+- **Obnova celej databázy ostáva, ako je opísaná vyššie.** Kópia pri poslednom zázname drží token posledného pushu (`commit_log`). Ak ho databáza nemá, išla späť celá a len kópia ostala (dump spred tejto verzie naliaty cez existujúcu databázu): záznamy by menovali kľúče, ktoré už na serveri nie sú, preto platí obnovená databáza a kópia sa urobí znova. Odobratie, ktoré dump nemá, vráti až zariadenie, ktoré ho drží.
+- **Kto maže tabuľky ručne** (nový tím na tej istej databáze), zmaže s `team_log` aj `vault_team_log_copy`, najlepšie celú databázu.
+- **Cena:** denník zaberá skoro dvakrát toľko, o 0,8 kB na záznam viac (0,8 MB na 1 000 záznamov; merané na 10.11). Pred požiadavkou pribudnú štyri čítania podľa primárneho kľúča (asi 0,5 ms); oprava 2 000 záznamov trvala 1,7 s.
+- Diera uprostred `team_log` nie je strata konca: denník sa neprehrá, server odpovedá 503 `team_log_unreadable` ako doteraz a kópiu nechá, aby z nej prevádzkovateľ riadky vrátil.
+
 JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
 
-**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databáza zo staršej verzie Sezamu má `users` v kolácii servera z čias jej vytvorenia (na 10.x `utf8mb4_general_ci`) a cudzí kľúč medzi stĺpcami s rôznou koláciou MariaDB odmietne (errno 150). `create_schema` preto nové tabuľky zakladá v kolácii a znakovej sade stĺpca `users.id` a do logu zapíše varovanie (review 4acfdde R11 #1, `tests/test_review11_mariadb_legacy_collation.py`). Existujúce tabuľky sa nekonvertujú. MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`). `SEZAM_TOMBSTONE_GC_DAYS` musí byť aspoň 7 (`MIN_TOMBSTONE_GC_DAYS`), inak server neštartuje (0 predtým zmazalo každý tombstone pri ďalšom behu GC).
+**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu zo staršej verzie Sezamu (iná kolácia, chýbajúci stĺpec, index alebo tabuľka, iný typ stĺpca) `create_schema` odmietne s tým, čo jej chýba, a nič nezmení (review 12 d70aba5 časť 3, `tests/test_r12_one_current_schema.py`); server sa spustí na novej prázdnej a tím sa vráti cez reseed a rejoin (16.5b). Jediná tabuľka, ktorá existujúcej databáze chýbať smie, je `vault_team_log_copy`: server ju pri štarte vytvorí a naplní z `team_log`. Druhá výnimka je schéma, ktorú server zabitý pri prvom vytváraní nedokončil: chýbajú jej len celé tabuľky a nemá riadok `server_instance` (zapisuje sa po poslednej tabuľke), tak sa dokončí (`_creation_interrupted`, review 13 06c2adf odporúčanie 3). MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`). `SEZAM_TOMBSTONE_GC_DAYS` musí byť aspoň 7 (`MIN_TOMBSTONE_GC_DAYS`), inak server neštartuje (0 predtým zmazalo každý tombstone pri ďalšom behu GC).
 
 ---
 
@@ -2494,7 +2639,7 @@ Po prihlásení má AI na serveri shell. Môže si do `~/.ssh/authorized_keys` p
 - Epocha poslednej aplikovanej politiky z mobilu platí len s `ai_remote_policy_mac`. Bez neho je 0, takže platná politika z mobilu zabrzdí znova.
 - Nový trezor (`Vault.create`, `import-key`) začína zapnutý a podpísaný. Pri zmene KEK (zmena hesla, prevzatá rotácia, org recovery) `rewrap_all_deks` prepodpíše, čo platilo pod starým KEK.
 - Zamknutý trezor MAC overiť nevie. `sezam ai status`, GUI a štart `mcp-serve` preto bez odomknutia ukazujú len to, čo trezor tvrdí. Každé volanie nástroja potrebuje odomknutý trezor, a teda platný MAC.
-- **Migrácia:** trezor sprzed tejto zmeny nemá MAC, takže AI je po aktualizácii vypnutá, kým vlastník raz nespustí `sezam ai on`.
+- Trezor bez MAC dnes vzniká len poškodením; AI je v ňom vypnutá, kým vlastník nespustí `sezam ai on`. Trezor staršej verzie sa neotvára (16.5).
 - **Replay starého ZAPNUTÉ (review 7c10379 H6).** `disable()` predtým MAC nechal, takže stačilo zapísať späť (`"1"`, stará epocha) a AI bola pri ďalšom odomknutí zapnutá. Bežiacu brzdu navyše uvoľnilo akékoľvek ZAPNUTÉ prečítané pri zamknutom trezore (MAC sa vtedy overiť nedá), po čom replay prešiel aj pod bežiacim brokerom. Teraz `disable()` MAC v tej istej transakcii zmaže (nový zapečatí len `sezam ai on`), brzdu brokera uvoľní len overené ZAPNUTÉ (`verified_on_epoch`: odomknutý trezor, platný MAC, epocha aspoň epocha brzdy) a broker odmietne ZAPNUTÉ s epochou nižšou, než najvyššia, pri ktorej počas behu videl VYPNUTÉ (aj `sezam ai off` z iného procesu). Test `tests/test_review7_ai_switch_replay_h6.py`.
 - **Dva brokery naraz (review 7c10379).** `disable()` čítal a potom zapisoval v odloženej transakcii. Keď medzi tým iný broker (iný proces nad tým istým trezorom) zapísal svoje VYPNUTÉ, SQLite zápis hneď odmietol (`database is locked`, `SQLITE_BUSY_SNAPSHOT`, ktorý `busy_timeout` neopakuje) a brzda sa neuložila. Teraz `disable()` aj zaradenie auditného záznamu na neskôr berú zámok na zápis pred čítaním (`VaultDB.transaction(immediate=True)`, `BEGIN IMMEDIATE`), takže druhý broker počká a započítajú sa obe vypnutia. Test `tests/test_review7_two_brokers_disable.py`.
 - **Brzda uložená iným procesom počas pripájania (review 1141a20).** HTTP a FTP po nadviazaní spojenia overovali len príznak brzdy v pamäti brokera. Keď brzda došla do trezoru, ale nie k brokeru (riadiaci kanál zahltený alebo nedostupný, `sezam ai off` vtedy zapíše vypínač sám), požiadavka práve sa pripájajúca odišla na server a agent dostal chybu až dodatočne. Kontrola po pripojení (a pri SSH na začiatku operácie) teraz číta aj uložený vypínač; chyba pri čítaní znamená prerušiť. Test `tests/test_review9_ai_off_other_process_connect.py`.
@@ -2705,7 +2850,7 @@ Riadky s rovnakým `folder` + `name` tvoria jeden záznam. Voliteľný stĺpec `
 
 Aby export + import nič nestratil (review 526419e N1): záznam bez polí je jeden riadok s prázdnym `field_key`; voliteľný stĺpec `field_type` drží typ poľa (`totp`); `tier` je efektívny tier záznamu, lebo tiery priečinkov v súbore nie sú (záznam v priečinku tier 2 sa vráti s tierom 2, nie viditeľný pre AI); `/` oddeľuje priečinky a lomka či spätná lomka v mene priečinka sa píše `\/` a `\\` (`Work\/Prod` je jeden priečinok). Iná spätná lomka sa berie doslova, staré súbory sa čítajú ako predtým. Bitwarden JSON (review d150605 N9): `/` v mene priečinka vnára ako v Bitwardene, preto export píše mená priečinkov rovnako escapované (`Work\/Prod`) a import ich číta tým istým `split_folder_path`; import už nezahodí položku bez polí (záznam bez polí sa tak exportuje). Predtým sa záznam bez polí pri návrate stratil a priečinok `Work/Prod` sa vrátil ako `Prod` v `Work`.
 
-Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktoré toto zariadenie nevie dešifrovať (chýbajúci DEK, poškodený blob). Ak nejaký chýba, súbor sa zapíše, ale export nehlási úspech: CLI skončí s chybou `… is INCOMPLETE: N folder(s) … and M entr(y/ies) …`, desktop ukáže „Export Incomplete“ s tými počtami (review 526419e N2).
+Export (CSV aj Bitwarden, CLI aj desktop) spočíta priečinky a záznamy, ktoré toto zariadenie nevie dešifrovať (chýbajúci DEK, poškodený blob, podpriečinok zdieľaného priečinka s vlastným kľúčom, ktorý členovi zdieľaný nebol). Ak nejaký chýba, export nezapíše nič a skončí s chybou `Nothing was written: … is INCOMPLETE: N folder(s) … and M entr(y/ies) …` (review 526419e N2, review 13 bod 5). S `--allow-incomplete` zapíše, čo zariadenie prečíta, a vypíše to isté varovanie; desktop sa v okne „Export Incomplete“ opýta, či uložiť aj tak. Priečinky zdieľané s členom sú v exporte (pod menom `(shared folder …)`, ak ich meno je pod kľúčom nadradeného priečinka admina); do počtu vynechaných sa nerátajú (predtým ich počet odčítal a člen dostal „INCOMPLETE: -1 folder(s)“, alebo jeho nečitateľný priečinok zostal skrytý).
 
 **Konflikty mien pri importe** (`skip` / `overwrite` / `duplicate`): položka sa páruje len so záznamom rovnakého mena, ktorý ešte nevzala iná položka toho istého importu (od najstaršieho). Dve položky „Gmail" v jednom priečinku tak nikdy nesplynú do jednej; opakovaný import ich spáruje každú s jedným existujúcim záznamom.
 

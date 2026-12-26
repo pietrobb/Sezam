@@ -43,31 +43,31 @@
   {
    "name": "a team log state at the highest seq is refused (next_body)",
    "op": "team_log_ask",
-   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"former_writers\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
    "refused": true
   },
   {
    "name": "a team log state below -1 is refused",
    "op": "team_log_ask",
-   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":-2,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"former_writers\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":-2,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
    "refused": true
   },
   {
    "name": "a team log state at the highest seq is refused (project)",
    "op": "team_log_project",
-   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"kind\":\"member.add\",\"author\":\"A\",\"data\":{}}",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"former_writers\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"kind\":\"member.add\",\"author\":\"A\",\"data\":{}}",
    "refused": true
   },
   {
    "name": "a team log state at the highest seq is refused (load)",
    "op": "team_log_load",
-   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}}}",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"former_writers\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775807,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}}}",
    "refused": true
   },
   {
    "name": "a team log state one below the highest is the last one with a next record",
    "op": "team_log_ask",
-   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775806,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
+   "input": "{\"state\":{\"access\":{},\"dek_index\":{},\"folders\":{},\"former_admins\":{},\"former_writers\":{},\"genesis_hash\":\"\",\"head_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"head_seq\":9223372036854775806,\"members\":{},\"org\":\"\",\"org_recovery\":{},\"org_recovery_wrap\":{},\"rules\":0,\"seen_keys\":{},\"stale\":{}},\"questions\":[{\"fn\":\"next_body\",\"args\":[\"member.add\",\"A\",{}]}]}",
    "ok": [
     {
      "author": "A",

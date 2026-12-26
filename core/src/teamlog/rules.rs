@@ -121,14 +121,24 @@ fn former_admin(state: &State, folder: &str, user_id: &str) -> bool {
         .is_some_and(|s| s.contains(user_id))
 }
 
+fn former_writer(state: &State, folder: &str, user_id: &str) -> bool {
+    state
+        .former_writers
+        .get(folder)
+        .is_some_and(|s| s.contains(user_id))
+}
+
 /// Whether `user_id` may have written in `folder`. A pulled copy (not
-/// `sealing`) by an admin who handed the role over while the folder's
-/// current key was current was written while admin.
+/// `sealing`) by an admin who handed the role over, or by a member lowered
+/// from write there, while the folder's current key was current was written
+/// while they could (phone-demote: judged by today's access alone, every
+/// device that judged it again refused it, and the re-key of the downgrade
+/// left it on the old key for good).
 fn wrote_there(state: &State, folder: &str, user_id: &str, sealing: bool) -> bool {
     may_write(state, folder, user_id)
         || (!sealing
             && state.members.get(user_id).is_some_and(|m| m.active)
-            && former_admin(state, folder, user_id))
+            && (former_admin(state, folder, user_id) || former_writer(state, folder, user_id)))
 }
 
 /// Why a live folder/item by `user_id` sealed with `dek_id` is not valid,
@@ -253,22 +263,59 @@ pub fn tombstone_refusal(
         .then_some("team log gives no write access here")
 }
 
+/// Whether the copy held in team folder `folder`, signed by `signer` and
+/// sealed with `dek_id`, is still part of it for a pulled copy's rule: not
+/// under a key generation of the folder the log replaced, and not under a
+/// key the log does not know whose signer could not have written there
+/// (item_refusal would refuse either). Leaving a copy that is not is no
+/// removal from the folder (phone-demote review 1 B1: once the downgrade's
+/// re-key ended the exception, a device that still held a demoted writer's
+/// item in the folder she had moved it out of while she could write refused
+/// that move and every later version of the item for good).
+///
+/// `signer` None: the copy's signer is not known (phone-demote review 2 B1:
+/// the desktop's held row keeps none, and judged as signed by nobody every
+/// copy under its own personal key counted as no part of the folder, so a
+/// reader's forged move out of a writer's valid copy was taken); such a copy
+/// is part of the folder.
+fn held_there(state: &State, folder: &str, signer: Option<&str>, dek_id: Option<&str>) -> bool {
+    let Some(dek_id) = dek_id else { return true };
+    match state.dek_index.get(dek_id) {
+        Some((key_folder, _)) if key_folder == folder => {
+            key_generation(state, folder, dek_id).0 == "current"
+        }
+        Some(_) => true,
+        None => signer.is_none_or(|s| wrote_there(state, folder, s, false)),
+    }
+}
+
 /// A folder/item leaving the team folder `old_folder` is a removal from it;
 /// leaving needs write access in the folder left. `own_personal` (TL7): the
 /// account's own object under a key the log does not know may leave for
-/// outside every team folder.
+/// outside every team folder. `sealing`: a new write (push); a pulled copy
+/// counts as a live copy's does (wrote_there: a move made by a member who
+/// was lowered from write there while the folder's current key was
+/// current), and `held`, the copy left (its signer and key), is judged too:
+/// leaving a copy that is no part of the folder any more removes nothing
+/// from it (held_there; its signer None: not known).
 pub fn move_refusal(
     state: &State,
     user_id: &str,
     old_folder: Option<&str>,
     new_folder: Option<&str>,
     own_personal: bool,
+    sealing: bool,
+    held: Option<(Option<&str>, Option<&str>)>,
 ) -> Option<&'static str> {
     if own_personal && new_folder.is_none() {
         return None;
     }
     match old_folder {
-        Some(old) if Some(old) != new_folder && !may_write(state, old, user_id) => {
+        Some(old)
+            if Some(old) != new_folder
+                && !wrote_there(state, old, user_id, sealing)
+                && (sealing || held.is_none_or(|(s, d)| held_there(state, old, s, d))) =>
+        {
             Some("team log gives no write access here")
         }
         _ => None,
@@ -306,7 +353,15 @@ pub fn envelope_valid(
         return false;
     }
     let by_role = is_admin(state, target_id).then_some("write");
-    level_of(state, folder, target_id).or(by_role) == level
+    let logged = level_of(state, folder, target_id).or(by_role);
+    // phone-demote: lowered to read while this key is current, the member's
+    // envelope says write until the downgrade's re-key seals one at read;
+    // refused, a device that had not opened the key yet (a new page, phone
+    // or desktop) read nothing in the folder until that re-key.
+    logged == level
+        || (logged == Some("read")
+            && level == Some("write")
+            && former_writer(state, folder, target_id))
 }
 
 /// An envelope giving `target_id` a key the log replaced, which the caller

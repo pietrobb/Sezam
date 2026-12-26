@@ -455,6 +455,10 @@ class TeamLogRecord(BaseModel):
 class TeamLogAppend(BaseModel):
     records: list[TeamLogRecord] = Field(min_length=1, max_length=1000)
 
+class TeamLogRestore(BaseModel):
+    # The whole log onto none; onto a stored one as an append (team_log._prepare).
+    records: list[TeamLogRecord] = Field(min_length=1, max_length=20_000)
+
 class TeamLogHead(BaseModel):
     seq: int
     hash: str

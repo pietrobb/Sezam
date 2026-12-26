@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -75,6 +76,7 @@ from sezam.vault import org_recovery_server, outbox, revocation, trash
 from sezam.crypto.shamir import reconstruct_secret
 from sezam.vault.crud import Vault
 from sezam.vault.db import VaultChangedElsewhere
+from sezam.vault.dek import DEKManager, TeamKeyRefused
 from sezam.vault.key_rotation import org_recovery_signing_key
 from sezam.vault.pending_states import pending_states, rekey_batch
 from sezam.vault.rekey_abandon import abandon_pending_rekey
@@ -82,7 +84,7 @@ from sezam.vault.sealed import open_sealed
 from sezam.vault.sync_client import KeyEpochStale, SyncClient, TofuKeyChangeError
 from sezam.vault.sync_common import SERVER_ROLLBACK_META, STALE_OWN_WRAPS_META, ServerError
 from tests.test_integration_client_server import PARAMS, PASSWORD
-from tests.test_server_spec import MockDatabase
+from tests.test_server_spec import MockDatabase, delete_only_the_log
 from tests import property_seeds
 from tests import server_field_lies as field_lies
 from tests.server_admin_lie import users_row_deciding
@@ -348,6 +350,110 @@ def _injected(exc: BaseException) -> bool:
     return False
 
 
+# R1 (plan WP2 3.8): every key DEKManager.unlock_dek returned, per vault file,
+# since the last check of no_device_loses_key_material (the test hook). A key
+# returned inside a transaction counts once that transaction commits; one
+# rolled back (a pull refused as a rollback undoes the rows that opened it:
+# the device never held them) does not. VaultDB.execute is wrapped too: each
+# BEGIN / SAVEPOINT opens a frame of the keys opened in it, RELEASE hands its
+# keys to the frame around it (or, outermost, counts them), COMMIT counts
+# them all, ROLLBACK [TO] drops them. A transaction that ended unseen (a
+# direct conn.commit()) counts as committed: the stricter reading.
+_OPENED_KEYS: dict[str, set[str]] = defaultdict(set)
+_REAL_UNLOCK_DEK = None
+_REAL_EXECUTE = None
+
+
+def _txn_frames(db) -> list[tuple[str, set[str]]]:
+    frames = db.__dict__.setdefault("_sm_opened_frames", [])
+    conn = db.__dict__.get("_conn")
+    if frames and (conn is None or not conn.in_transaction):
+        _OPENED_KEYS[str(db.path)].update(*(keys for _name, keys in frames))
+        frames.clear()
+    return frames
+
+
+def _track_transaction(db, sql: str, failed: bool) -> None:
+    frames = db.__dict__.setdefault("_sm_opened_frames", [])
+    words = sql.split(None, 5)
+    verb = words[0].upper() if words else ""
+    conn = db.__dict__.get("_conn")
+    if failed:
+        if frames and (conn is None or not conn.in_transaction):
+            frames.clear()  # SQLite rolled the transaction back with the error
+        return
+    path = str(db.path)
+    if verb == "BEGIN":
+        frames.append(("", set()))
+    elif verb == "SAVEPOINT":
+        frames.append((words[-1].lower(), set()))
+    elif verb in ("COMMIT", "END"):
+        _OPENED_KEYS[path].update(*(keys for _name, keys in frames))
+        frames.clear()
+    elif verb == "ROLLBACK":
+        if "TO" in (w.upper() for w in words):
+            name = words[-1].lower()
+            at = max(i for i, (n, _k) in enumerate(frames) if n == name)
+            del frames[at + 1:]
+            frames[at][1].clear()
+        else:
+            frames.clear()
+    elif verb == "RELEASE":
+        name = words[-1].lower()
+        at = max(i for i, (n, _k) in enumerate(frames) if n == name)
+        merged = set().union(*(keys for _n, keys in frames[at:]))
+        del frames[at:]
+        (frames[-1][1] if frames else _OPENED_KEYS[path]).update(merged)
+    _txn_frames(db)
+
+
+def _record_opened_keys(on: bool) -> None:
+    from sezam.vault.db import VaultDB
+    from sezam.vault.dek import DEKManager
+
+    global _REAL_UNLOCK_DEK, _REAL_EXECUTE
+    if on and _REAL_UNLOCK_DEK is None:
+        _REAL_UNLOCK_DEK = real = DEKManager.unlock_dek
+        _REAL_EXECUTE = real_execute = VaultDB.execute
+
+        def unlock_dek(self, dek_id):
+            raw = real(self, dek_id)
+            frames = _txn_frames(self._db)
+            (frames[-1][1] if frames else _OPENED_KEYS[str(self._db.path)]).add(dek_id)
+            return raw
+
+        def execute(self, sql, params=()):
+            _txn_frames(self)
+            try:
+                cursor = real_execute(self, sql, params)
+            except BaseException:
+                _track_transaction(self, sql, failed=True)
+                raise
+            _track_transaction(self, sql, failed=False)
+            return cursor
+
+        DEKManager.unlock_dek = unlock_dek
+        VaultDB.execute = execute
+    elif not on and _REAL_UNLOCK_DEK is not None:
+        DEKManager.unlock_dek, _REAL_UNLOCK_DEK = _REAL_UNLOCK_DEK, None
+        VaultDB.execute, _REAL_EXECUTE = _REAL_EXECUTE, None
+        _OPENED_KEYS.clear()
+
+
+def _kept_keys(path: str) -> dict[int, tuple]:
+    """slot -> (id, kek_id, binding, key_mac, state) of a vault's key_store, read
+    from the file (a locked vault too)."""
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        return {
+            row[0]: (row[1], row[2], (row[3], row[4], row[5]), row[6], row[7])
+            for row in conn.execute(
+                "SELECT slot, id, kek_id, team_genesis, team_folder, team_author, key_mac, state FROM key_store")
+        }
+    finally:
+        conn.close()
+
+
 class SyncMachine(RuleBasedStateMachine):
     server: _Server  # set by the test
     # Pending states that warn but hold nothing back: a settle does not wait on
@@ -363,6 +469,7 @@ class SyncMachine(RuleBasedStateMachine):
 
     def __init__(self):
         super().__init__()
+        _record_opened_keys(True)
         self.tmp = Path(tempfile.mkdtemp(prefix="sezam_sm_"))
         self.db = self.server.reset()
         self.url = self.server.url
@@ -421,6 +528,12 @@ class SyncMachine(RuleBasedStateMachine):
         self.web_view: dict = {}
         self.web_ended = False
         self.web_password: str | None = None  # what the tab last signed in with
+        # W's writes a restore the user accepted found in the page's
+        # set-aside record, not in its queue (_web_accepted_restore): event
+        # -> the password that opened the record. Each must reach the server
+        # or the queue again, or still be in that record
+        # (_check_web_set_aside_held).
+        self.web_set_aside_held: dict[int, str] = {}
         # The phone: its app (or None), what it shows, whether it ever signed
         # in (a vault on the phone), and what it last wrote per object.
         self.phone: PhoneDevice | None = None
@@ -455,12 +568,18 @@ class SyncMachine(RuleBasedStateMachine):
         self._invite_member("A")
 
     def teardown(self):
+        # Hypothesis calls this in a finally after a failing step: the step's
+        # failure is the case's (plan WP0, tldk3), the settle's is attached.
+        property_seeds.keep_step_failure(self._wind_down)
+
+    def _wind_down(self):
         try:
             if self.devices:
                 self._settle(lambda _obj: "server")
                 self._check_new_device_matches()
                 self._withhold_archives_from_a_new_device()
         finally:
+            _record_opened_keys(False)
             if self.web is not None:
                 self.web.kill()
             if self.phone is not None:
@@ -567,6 +686,12 @@ class SyncMachine(RuleBasedStateMachine):
         dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
         return dek_id in state.dek_index and not teamlog.may_hold_key(state, account, dek_id)
 
+    def _behind_a_key_change(self, dev) -> bool:
+        """The server holds a later key epoch of the device's account."""
+        user_id = dev.vault.db.get_meta("user_id")
+        server = [int(r.get("key_epoch") or 0) for r in self.db._storage["sync_state"] if r.get("user_id") == user_id]
+        return bool(server) and server[0] > int(dev.vault.db.get_meta("key_epoch") or "0")
+
     def _learn(self, device: str, snap: dict) -> dict:
         known = self.knowledge[device]
         dev = self.devices.get(device)
@@ -612,6 +737,13 @@ class SyncMachine(RuleBasedStateMachine):
                 # settle's views must still agree, so it reads it once it has
                 # the log.
                 coverage_event("device without a log refuses another admin's key while the server lost it")
+                continue
+            if state[1].startswith("<unreadable") and dev is not None and self._behind_a_key_change(dev):
+                # Review 13 (06c2adf, replay 0): C connected before A changed
+                # the password; the folder keys wrapped again under the new KEK
+                # open once C takes the change over (its sync refuses until
+                # then, KeyEpochStale; the settle takes it over and pulls).
+                coverage_event("device behind the account's key change reads after taking it over")
                 continue
             assert not state[1].startswith("<unreadable"), (
                 f"{device}: {obj} cannot be decrypted ({state[1]})\n" + self._trace()
@@ -903,13 +1035,17 @@ class SyncMachine(RuleBasedStateMachine):
         self.salt_password[dev.vault.db.get_meta("argon2_salt")] = password
         self.log.append(f"{device}: {'abandoned own change, ' if abandon else ''}"
                         f"took the account keys over ({password})")
-        if not abandon and bytes(dev.vault.keypair.encryption_pk) != held_pk:
+        if not abandon:
             # Review 10 follow-up (SecondAdminMachine, p503_sa2.log): a folder key
             # another admin made reaches this account only by an envelope, sealed
             # to the identity this device just left. The rotating device sealed it
             # again to the new one; the takeover pulls it next, as the desktop
-            # dialog does (server_connect_dialog: adopt, then pull).
-            coverage_event("a takeover of a rotated identity pulls the envelopes sealed again")
+            # dialog does (server_connect_dialog: adopt, then pull). Review 13
+            # (06c2adf, replay 0): a password change too, whose folder keys the
+            # changing device wrapped again under the new KEK.
+            rotated = bytes(dev.vault.keypair.encryption_pk) != held_pk
+            coverage_event("a takeover of a rotated identity pulls the envelopes sealed again" if rotated
+                           else "a takeover of a password change pulls the keys wrapped again")
             self.takeover_unpulled.add(device)
             self._pull(device)
 
@@ -974,6 +1110,29 @@ class SyncMachine(RuleBasedStateMachine):
                     self.log.append(f"{device}: push wants a full resync: {exc}")
                     self.resync_due.add(device)
                     return
+                refused = getattr(self, "rekey_refused_in_settle", None)
+                if refused is not None and "sezam abandon-rekey" in str(exc):
+                    # Plan WP0 (b), R13 deep d9-sa92: the settle is the user who
+                    # follows the way out a refusal names, as for the full
+                    # resync's blocker (_full_resync). The batch "stays pending
+                    # for the next sync": the first refusal waits for the next
+                    # round; refused again, the user drops the re-key ('sezam
+                    # abandon-rekey') and pushes. The settle still fails unless
+                    # every view agrees with nothing pending and nothing lost.
+                    if device not in refused:
+                        refused.add(device)
+                        self.log.append(f"{device}: push refused the re-key, it stays pending: {exc}")
+                        return self._note_pushed(device, before)
+                    coverage_event("the settle drops a re-key its push keeps refusing")
+                    self.log.append(f"{device}: push refused the re-key again: {exc}")
+                    # What the abandon drops the log must still give (checked
+                    # once the settle converged: _check_the_abandon_dropped_no_access).
+                    self.abandoned_access += [change for kind, change in rekey_batch(dev.vault.db).get(
+                        "team_changes") or [] if kind == "access.set" and change.get("level") in ("read", "write")]
+                    self.log.append(f"{device}: abandon re-key -> {abandon_pending_rekey(dev.client)}")
+                    refused.discard(device)
+                    self._observe(device)
+                    return self._push(device)
                 if self._recovery_lost_by_restore(device, exc):
                     # The documented way out (pending_states): another admin's
                     # 'sezam allow-key-reset', then the push goes through.
@@ -1065,6 +1224,17 @@ class SyncMachine(RuleBasedStateMachine):
     def _waits_for_lost_log(self, device: str, exc: Exception) -> bool:
         """Only a machine with a team log has one the server can lose."""
         return False
+
+    def _waits_for_full_resync(self, device: str, exc: Exception) -> bool:
+        """R13 deep d12-tl1: a device that holds the rollback flag does nothing
+        that needs a pull first; the refusal names the full resync, as its
+        pull's does (_pull). The settle runs it and fails while it is due."""
+        if "--full-resync" not in str(exc) or self.devices[device].vault.db.get_meta(SERVER_ROLLBACK_META) is None:
+            return False
+        coverage_event("a device that saw the server go back is refused until its full resync")
+        self.log.append(f"{device}: refused until its full resync: {exc}")
+        self.resync_due.add(device)
+        return True
 
     def _lie_refused(self, exc: Exception) -> bool:
         """While the server lies in a field (server_lies_in_a_field), refusing
@@ -1183,6 +1353,11 @@ class SyncMachine(RuleBasedStateMachine):
         """``lie`` changes every page the server answers the resync with."""
         client = self._command(device).client
         blocker = client.full_resync_blocker()
+        if blocker:
+            # As 'sezam pull --full-resync': the refusal first puts back the
+            # team log the server lost (R13 reseed-authority, log_put_back).
+            with pytest.raises(RuntimeError):  # the blocker (or a KEK not current)
+                client.full_resync(confirmed=True)
         if blocker and device in self.resync_due and "abandon-rekey" in blocker:
             # The pending re-key cannot go out (its rebase needs the pull that
             # wants the full resync): the way out the message names.
@@ -1194,7 +1369,7 @@ class SyncMachine(RuleBasedStateMachine):
             return
         undo = _tamper_once(client, "GET", "/api/sync", lie, every=True) if lie else None
         try:
-            self._call(device, "full_resync", confirmed=True)
+            result = self._call(device, "full_resync", confirmed=True)
         except REFUSALS as exc:
             if lie is None and (self._waits_for_sibling_rotation(device, exc) or self._waits_for_lost_log(device, exc)):
                 return None
@@ -1212,6 +1387,12 @@ class SyncMachine(RuleBasedStateMachine):
             if undo:
                 undo()
         self.log.append(f"{device}: full resync")
+        # Step 4 of the recovery as the admin reads it: the 'sezam grant-access'
+        # lines the full resync printed (TeamLogMachine shares them again).
+        self.listed_lost_grants = getattr(self, "listed_lost_grants", {})
+        for grant in (result or {}).get("lost_grants") or []:
+            self.listed_lost_grants[(device, grant["folder"], grant["user_id"])] = (
+                grant["access_level"], getattr(self, "reseeding", False))
         self._exported_by_full_resync(device)
         self.resync_due.discard(device)
         self.takeover_unpulled.discard(device)
@@ -1564,6 +1745,9 @@ class SyncMachine(RuleBasedStateMachine):
     def _check_member_desktops(self) -> None:
         """An active member's desktop syncs, and what the member wrote there
         reached the server: nothing stays unsent once the sync settled."""
+        def served() -> set[tuple]:
+            return {(o["id"], o["version"]) for o in self.db._storage["vault_objects"]}
+        before = served()
         for user_id in self._member_desktops():
             member = self.members[user_id]
             for _ in range(2):
@@ -1603,6 +1787,13 @@ class SyncMachine(RuleBasedStateMachine):
             waiting = {s.key: s.summary for s in states
                        if s.key not in ("unpushed", "shared_before_team_log") and s.key not in self.ADVISORY}
             assert not waiting, f"member {member.name}'s desktop keeps waiting: {waiting}\n" + self._trace()
+        if served() != before:
+            # R13 i9 (d12-sa1): an item only this member still held waited for
+            # the admin's re-key and went out just now. The checks after this
+            # one hold every device to it, so the admin's devices pull it.
+            coverage_event("admin devices pull what a member sent last")
+            for device in sorted(self.devices):
+                self._pull(device)
 
     def _is_admin(self, user_id: str) -> bool:
         """Admin in this member's own copy of the log (INV-1: never the
@@ -1912,9 +2103,12 @@ class SyncMachine(RuleBasedStateMachine):
             # nobody either; it waits for a device holding the log (INV-8).
             # R12 seed 120504 (TL-h on fd932f1): a device behind a sibling's
             # identity rotation the log names invites nobody until it takes it.
+            # R13 deep d12-tl1: nor does one that saw the server go back and
+            # holds no log yet (founding it pulls first), until its full resync.
             if ("no team log" not in str(error) and "Admin required" not in str(error)
                     and not self._waits_for_lost_log(device, error)
-                    and not self._waits_for_sibling_rotation(device, error)):
+                    and not self._waits_for_sibling_rotation(device, error)
+                    and not self._waits_for_full_resync(device, error)):
                 raise
             token = os.urandom(16).hex()
             now_ms = int(time.time() * 1000)
@@ -2121,11 +2315,19 @@ class SyncMachine(RuleBasedStateMachine):
         try:
             for step in ("push", "pull"):
                 try:
-                    self._call(device, step)
+                    result = self._call(device, step)
                     outcomes.append(f"{step} ok")
+                    if isinstance(result, dict) and result.get("rollback_warning"):
+                        # Plan WP0 (a): as after _push and _pull, a server seen
+                        # going back is the full resync's to settle.
+                        outcomes.append(f"{step} saw the server go back")
+                        self.resync_due.add(device)
                 except Exception as exc:
                     if self._lie_refused(exc):
                         outcomes.append(f"{step} refused: {exc}")
+                        # Plan WP0 (a): a refusal that names the full resync on a
+                        # device holding the rollback flag notes it as due.
+                        self._waits_for_full_resync(device, exc)
                         continue
                     self.log.append(f"server: lies in {key} to {device}: {step} crashed: {exc!r}")
                     raise AssertionError(f"{device}: a lie in {key} crashed its {step}: {exc!r}\n"
@@ -2222,19 +2424,161 @@ class SyncMachine(RuleBasedStateMachine):
         if not any("rollback_confirm" in c for c in result.get("confirms") or []):
             return
         lost = self._only_the_page_had(set(result["view"]["dirty"]) | set(result["view"]["conflicts"]))
-        self.traced |= lost
-        self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost)})")
+        aside = self._web_held_set_aside(result, lost - self.traced)
+        self._check_web_takeover_download(result, lost - self.traced - set(aside))
+        self.traced |= lost - set(aside)
+        self.web_set_aside_held.update(aside)
+        self.log.append(f"W: accepted the restored server (lost what only the page had: {sorted(lost - set(aside))})"
+                        + (f"; set aside, not lost: {sorted(aside)}" if aside else ""))
 
-    def _exported_by_full_resync(self, device: str) -> None:
+    def _web_read_set_aside(self, passwords: list[str]) -> dict | None:
+        """The page's set-aside change records, each opened with the first of
+        ``passwords`` that opens it ({id: {password, objects}}); None while the
+        page is signed out (it names its records by its user)."""
+        data = self.web.do("read_set_aside", passwords=passwords).get("data") or {}
+        return data["records"] if data.get("readable") else None
+
+    def _web_held_set_aside(self, result: dict, lost: set[int]) -> dict[int, str]:
+        """Oracle narrowed (INV-7, R13 d13-tle1 on 3fd372c): of the own live
+        writes the page counts as lost when the user accepted the restored
+        server, those its set-aside record holds (event -> the password that
+        opens it). A password change elsewhere ended the session (the server
+        refused the token, error.session_ended) before the queue went out; the
+        sign-in with the new password then sets the queue aside, sealed under
+        the old KEK (D2), so the takeover download cannot hold it and the
+        named way out, restore_set_aside with the previous password, posts it.
+        Read from the record itself, never from the view's flag: a write that
+        is not in it is still wanted in the download; one that is, is followed
+        until it is on the server or queued again (_check_web_set_aside_held).
+        A write whose object the download holds is not exempted: it is
+        exported, as before this narrowing (an older record of the same object
+        must not take it out of traced)."""
+        downloaded = {obj.get("id") for text in result.get("downloads") or []
+                      for obj in json.loads(text).get("objects") or []}
+        own = {e for e in lost if self.events[e].device == WEB and self.events[e].state[0]
+               and self.events[e].obj not in downloaded}
+        if not own or not result["view"].get("set_aside"):
+            return {}
+        records = self._web_read_set_aside(self._web_passwords()) or {}
+        opened = {obj: record["password"] for record in records.values() if record["password"]
+                  for obj in record["objects"]}
+        aside = {e: opened[self.events[e].obj] for e in own if self.events[e].obj in opened}
+        if aside:
+            coverage_event("a write the page holds set aside under the old password is not lost")
+        return aside
+
+    def _web_passwords(self) -> list[str]:
+        """Every password the machine knows, the tab's last sign-in first."""
+        known = [self.web_password, *self.salt_password.values(), PASSWORD]
+        return list(dict.fromkeys(p for p in known if p))
+
+    def _check_web_set_aside_held(self) -> None:
+        """Each write _web_held_set_aside found set aside is on the server or
+        in the page's queue again (the normal checks follow it from there), or
+        still in the set-aside record: never silently gone. Signed out, the
+        page lists no record; it is checked at its next sign-in. Runs after
+        every step (web_set_aside_writes_not_gone) and at the end of the
+        settle. Once queued again (by object id) the write is the queue's: the
+        normal checks own it from there, a user's "use the server" choice
+        included, and _check_nothing_lost still wants it at the end, since an
+        exempted write is never traced. A choice met between two checks (the
+        settle's restore, then "use the server's version") discharges it only
+        for the objects that choice was made for, and only when the page
+        showed the held write there at the choice (_web_discarded_set_aside)."""
+        if not self.web_set_aside_held or self.web is None:
+            return
+        for e in [e for e in self.web_set_aside_held if e in self.server_known.get(self.events[e].obj, ())]:
+            del self.web_set_aside_held[e]
+        if self.web_ended or not self.web_view.get("unlocked"):
+            return
+        queued = set(self.web_view.get("dirty") or []) | set(self.web_view.get("conflicts") or [])
+        for e in [e for e in self.web_set_aside_held if self.events[e].obj in queued]:
+            del self.web_set_aside_held[e]
+        if not self.web_set_aside_held:
+            return
+        records = self._web_read_set_aside(sorted(set(self.web_set_aside_held.values())))
+        if records is None:
+            return
+        held = {obj for record in records.values() if record["password"] for obj in record["objects"]}
+        gone = sorted(e for e in self.web_set_aside_held if self.events[e].obj not in held)
+        assert not gone, (
+            f"W: {[self.events[e].obj for e in gone]} (events {gone}), held set aside when the restored server "
+            "was accepted, is gone: not on the server, not queued in the page, not in its set-aside record\n"
+            + self._trace())
+
+    @invariant()
+    def web_set_aside_writes_not_gone(self):
+        self._check_web_set_aside_held()
+
+    def _exported_by_full_resync(self, device: str) -> set[int]:
         """RC1 #528 rule (b): a full resync takes the server's state; what only
         this device had went to the export file, not to the server."""
         exported = self._only_the_page_had(set(), device, resynced=True)
         if exported:
             coverage_event("a full resync exports what only the device had")
             self.log.append(f"{device}: full resync exported {sorted(exported)}")
+            if device != PHONE_DEVICE:  # the phone's file: _check_phone_export
+                # What an earlier full resync exported is in that one's copy.
+                self._check_saved_copy(device, exported - self.traced)
         self.traced |= exported
         self.knowledge[device] -= exported
         self.unsent -= exported
+        return exported
+
+    def _check_saved_copy(self, device: str, exported: set[int]) -> None:
+        """R13 d13-sae1: what a desktop's full resync counts as exported, that
+        device's own live write, is a row of the copy it saved
+        (``*-unsent-before-full-resync.db``, the newest), not just counted."""
+        vault = self.devices[device].vault if device in self.devices else next(
+            m.vault for m in self.members.values() if m.name == device)
+        copies = sorted(vault.db.path.parent.glob("*-unsent-before-full-resync.db"))
+        own = {self.events[e].obj for e in exported
+               if self.events[e].device == device and self.events[e].state[0]}
+        if not own:
+            return
+        assert copies, f"{device}: the full resync saved no copy, yet exported {sorted(own)}\n" + self._trace()
+        with contextlib.closing(sqlite3.connect(f"file:{copies[-1]}?mode=ro", uri=True)) as conn:
+            rows = {r[0] for t in ("nodes", "entries") for r in conn.execute(f"SELECT id FROM {t}")}
+        assert own <= rows, (
+            f"{device}: the copy its full resync saved ({copies[-1].name}) lacks {sorted(own - rows)}, "
+            "which only that device held\n" + self._trace())
+
+    def _check_web_takeover_download(self, result: dict, lost: set[int]) -> None:
+        """R13 d13-sae1: what the page counts as lost when the user accepted
+        the restored server, its own live write, is in the file that step
+        downloaded (saveWebServerTakeover), not just counted (as
+        _check_phone_export). A write the page sent meanwhile (a retry)
+        and the server holds is in the server state the page took: its view
+        after the step shows it, so it is not in the file."""
+        own = {e for e in lost if self.events[e].device == WEB and self.events[e].state[0]}
+        after = self._web_snap(result["view"]) if own else {}
+        own = {self.events[e].obj for e in own
+               if e not in self._closure(self.events[e].obj, after.get(self.events[e].obj))}
+        if not own:
+            return
+        written = set()
+        for text in result.get("downloads") or []:
+            written |= {obj.get("id") for obj in json.loads(text).get("objects") or []}
+        assert own <= written, (
+            f"W: the restored server was accepted without {sorted(own - written)} in the downloaded "
+            "file, which only the page held\n" + self._trace())
+
+    def _phone_exports(self) -> dict[Path, set[str]]:
+        """The phone's unsent-changes export files and the objects each holds."""
+        return {path: {obj["id"] for obj in json.loads(path.read_text(encoding="utf-8"))["objects"]}
+                for path in (self.tmp / "phone").rglob("sezam_unsent_*.json")}
+
+    def _check_phone_export(self, before: dict, exported: set[int]) -> None:
+        """Stateful-phone run 48930588678 (f4b58dd): what only the phone had
+        is in the file its full resync wrote, not just counted as exported.
+        A copy it sent before the account's identity rotation (taken over
+        here) was left out, and the reseeded server never had it."""
+        written = set().union(*(objs for path, objs in self._phone_exports().items() if path not in before))
+        own = {self.events[e].obj for e in exported
+               if self.events[e].device == PHONE_DEVICE and self.events[e].state[0]}
+        assert own <= written, (
+            f"P: the full resync's export lacks {sorted(own - written)}, which only the phone held\n"
+            + self._trace())
 
     def _only_the_page_had(self, unsent: set, device: str = WEB, resynced: bool = False) -> set[int]:
         """What the page (or ``device``) knew that neither the server nor a device holds.
@@ -2246,17 +2590,30 @@ class SyncMachine(RuleBasedStateMachine):
         server copy (A's own and m7's) by state, not by history; counted as
         held, it was not exported, and B's later delete of that copy looked
         like a loss of A's first move (as _kept_server_copy, nightly run on
-        c78fd19)."""
+        c78fd19).
+
+        R13 d13-sae1: a member desktop's copy counts only for what that
+        member wrote. _check_nothing_lost checks a write on its writer's
+        desktop for a member and on the admins' copy for everyone else, and
+        a member's copy of another device's write never goes back to the
+        admins (a rejoin sends what its account owns, a pull takes the
+        server's state); after a reseed only m6, removed, still held C's
+        entry, which then counted as kept, not exported to the saved copy.
+        What a full resync or the page counts as exported this way is
+        checked in the file (_check_saved_copy) and the download
+        (_check_web_takeover_download)."""
         # Per object (SM89): a later write of the page that reached the
         # server carries this one in its history, not its content.
-        held = [snapshot(dev.vault) for dev in self.devices.values()] + [
-            self._member_snap(m) for m in self.members.values() if m.vault is not None]
+        held = [snapshot(dev.vault) for dev in self.devices.values()]
+        members = {m.name: self._member_snap(m) for m in self.members.values() if m.vault is not None}
         holds = self._kept_server_copy if resynced else self._closure
 
         def kept(event_id: int) -> bool:
-            obj = self.events[event_id].obj
+            event = self.events[event_id]
+            obj = event.obj
+            own = [members[event.device]] if event.device in members else []
             return event_id in self.server_known.get(obj, ()) or any(
-                event_id in holds(obj, snap.get(obj)) for snap in held)
+                event_id in holds(obj, snap.get(obj)) for snap in held + own)
 
         return {e for e in self.knowledge[device]
                 if self.events[e].kind != "genesis" and self.events[e].obj not in unsent and not kept(e)}
@@ -2299,13 +2656,57 @@ class SyncMachine(RuleBasedStateMachine):
             # push rule, core.item_refusal) and sends nothing; the write is the
             # user's to make again once the re-key is out.
             coverage_event("the page refuses a write into a folder that waits for a re-key")
-            assert not [i for call in result["calls"] for i in call.get("objects") or []], (
+            sent = [i for call in result["calls"] for i in call.get("objects") or []]
+            if action == "restore_set_aside":
+                # Default run on 7cb606e (the same on 321b276): the restore put
+                # back two changes, one in a folder that waits and one outside
+                # every team folder. The page held the first back and sent the
+                # second, as it must; what it sends is in no folder that waits.
+                sent = [i for i in sent if self._web_write_waits_for_a_rekey({"id": i})]
+            assert not sent, (
                 f"W: {label} sent objects into a folder that waits for a re-key\n" + self._trace())
+        elif error in self.WEB_LOG_REQUIRED and self._web_refused_while_the_log_is_lost(result):
+            # Plan WP0 (d), R13 deep tldk3: the server lost its team log and
+            # refuses an admin object of an account that founded no log there
+            # (409 team_log_required, server/app/routers/sync.py), so the page's
+            # atomic batch is refused whole. A device holding the log puts it
+            # back (INV-7); the page keeps what it posted queued, and the
+            # settle proves its retry lands it.
+            coverage_event("the server refuses a web write while it lost the team log")
+            refused = {i for call in self._web_refusals(result) for i in call.get("objects") or []}
+            dropped = sorted(refused - set(self.web_view["dirty"]))
+            assert not dropped, (
+                f"W: {label}: the page dropped {dropped}, which the server refused for the team log it lost\n"
+                + self._trace())
         elif error and not any(ok in error for ok in self.WEB_ERRORS):
+            self.web_refused_result = result  # _web_write: what the page kept queued is still W's write
             raise AssertionError(f"W: {label} failed: {error}\n" + self._trace())
         if not (self.web_view["token"] and self.web_view["unlocked"]):
             self.web_ended = True
         return result
+
+    # Plan WP0 (d): the page's text for 409 team_log_required, of the whole
+    # request (t('team.log_required'), its i18n key here) or of each object of
+    # an atomic batch: plan WP8 (R4) names it as the write's pending state
+    # (the raw "Atomic batch conflict" is no longer what the page says).
+    WEB_LOG_REQUIRED = ("team.log_required", "sync.pending.waits_for_team_log")
+
+    @staticmethod
+    def _web_refusals(result: dict) -> list[dict]:
+        return [c for c in result["calls"] if c["method"] == "POST" and c.get("path") == "/api/sync"
+                and c.get("status") not in (200, 304)]
+
+    def _web_refused_while_the_log_is_lost(self, result: dict) -> bool:
+        """Every push of the step the server refused, it refused with
+        team_log_required (the whole request, or each object of an atomic
+        batch: tests/web_browser.py records the reply's codes), while the
+        server holds no team log."""
+        refusals = self._web_refusals(result)
+        return bool(refusals) and hasattr(self, "_server_log") and not self._server_log() and all(
+            call.get("code") == "team_log_required" or (
+                call.get("code") == "atomic_batch_conflict" and call.get("refused")
+                and all(r.get("code") == "team_log_required" for r in call["refused"]))
+            for call in refusals)
 
     def _web_restored_writes_wait_for_a_rekey(self, error: str) -> bool:
         """Each change the restore put back and the page then held back (named
@@ -2354,10 +2755,18 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _web_login(self) -> None:
         password = self._account_password()
-        result = self.web.do("login", username="admin", password=password, confirm=True)
+        # Review C10 / D2: after a password change elsewhere the sign-in asks
+        # once for the previous password (the keys the page kept under it).
+        previous = {"old_password": self.web_password} if self.web_password not in (None, password) else {}
+        # Only a sign-in that is through gives the page a session: one that
+        # failed loaded no queue, so a retry there is the next sign-in's.
+        self.web_ended = True
+        result = self.web.do("login", username="admin", password=password, confirm=True, **previous)
         self.web_view = result["view"]
         self._web_accepted_restore(result)
         self.log.append(f"W: sign in ({password})" + (f" -> {result['error']}" if result["error"] else ""))
+        if self._web_sign_in_waits(result):
+            return
         assert result["error"] is None and self.web_view["unlocked"], (
             f"W: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace()
         )
@@ -2371,6 +2780,26 @@ class SyncMachine(RuleBasedStateMachine):
             self._web_pulled(self._web_do(
                 "restore_set_aside", f"restore set-aside changes ({previous})", password=previous, confirm=True,
             ))
+
+    def _web_sign_in_waits(self, result: dict) -> bool:
+        """Oracle narrowed (INV-7, R13 deep d26-tl): the page's sign-in is
+        refused as "retired by an identity rotation" while an admin desktop
+        holds the rotation the log waits for (_rotation_the_log_waits_for), as
+        the account's desktops are (_waits_for_sibling_rotation). A, which had
+        not learned B's rotation, reseeded the lost server on the old key, and
+        the log B put back retires it until B's push. Judged at each sign-in:
+        the same refusal without such a desktop is a lockout. The page has no
+        session meanwhile, so the rules sign in again and the settle, which
+        is quiet only with the page signed in, demands what it shows then.
+        What the page held unsent stays in its browser and has to arrive."""
+        sibling = self._rotation_the_log_waits_for()
+        if "retired by an identity rotation" not in (result["error"] or "") or sibling is None:
+            return False
+        assert not self.web_view["unlocked"] and not self.web_view["token"], (
+            f"W: a refused sign-in left a session: {result['error']}\n" + self._trace())
+        coverage_event("the web sign-in waits for a desktop's rotation the log names")
+        self.log.append(f"W: signs in once {sibling} sent its identity rotation (key retired by the log)")
+        return True
 
     def _web_reload(self) -> None:
         """The user reloads the page (or opens a new tab) and signs in."""
@@ -2392,13 +2821,23 @@ class SyncMachine(RuleBasedStateMachine):
         knew before), everything else the page pulled after it is learnt."""
         if self.web_ended:
             self._web_reload()
+            if self.web_ended:
+                return  # _web_sign_in_waits
         before = self._web_snap(self.web_view)
         fail = {"method": "POST", "path": "/api/sync", "mode": failure} if failure else None
-        result = self._web_do(action, label, **step, **({"fail": fail} if fail else {}))
+        self.web_refused_result = None
+        try:
+            result = self._web_do(action, label, **step, **({"fail": fail} if fail else {}))
+        except AssertionError:
+            refused, self.web_refused_result = self.web_refused_result, None
+            if refused is not None:
+                # Plan WP0 (c), tldk3: the page kept the write it posted queued
+                # and its retry may land it; it is W's write before the step's
+                # failure goes on (else the settle calls it a phantom).
+                self._web_note_queued_write(obj, state, before, refused)
+            raise
         posted = [i for call in result["calls"] for i in call.get("objects") or []]
-        if obj is None:  # a new object: the one the page sent (a new folder's key goes first, RC1 #530)
-            known = set(before) | {i for call in result["calls"] for i in call.get("keys") or []}
-            obj = next((i for i in posted if i not in known and i not in self.events_objs()), None)
+        obj = self._web_written(obj, before, result)
         if obj is not None and obj in posted and before.get(obj) != state:
             self._event(WEB, obj, state, "write")
             reply = (result.get("failure") or {}).get("reply") or {}
@@ -2407,6 +2846,24 @@ class SyncMachine(RuleBasedStateMachine):
                 self._sent(WEB, obj)
                 self.server_known[obj] = self._closure(obj, state, sent_only=True)
         self._web_pulled(result, skip=obj)
+
+    def _web_written(self, obj: str | None, before: dict, result: dict) -> str | None:
+        """``obj``, or for a new object the one the page sent (a new folder's
+        key goes first, RC1 #530)."""
+        if obj is not None:
+            return obj
+        posted = [i for call in result["calls"] for i in call.get("objects") or []]
+        known = set(before) | {i for call in result["calls"] for i in call.get("keys") or []}
+        return next((i for i in posted if i not in known and i not in self.events_objs()), None)
+
+    def _web_note_queued_write(self, obj: str | None, state: tuple, before: dict, result: dict) -> None:
+        """A write the server refused that the page posted in this step and
+        still holds queued is W's (made with what W knew before)."""
+        obj = self._web_written(obj, before, result)
+        posted = {i for call in result["calls"] for i in call.get("objects") or []}
+        if obj is not None and obj in posted and obj in result["view"]["dirty"] and before.get(obj) != state:
+            coverage_event("a refused web write the page keeps queued is W's")
+            self._event(WEB, obj, state, "write")
 
     def events_objs(self) -> set[str]:
         return {event.obj for event in self.events.values()}
@@ -2538,18 +2995,49 @@ class SyncMachine(RuleBasedStateMachine):
     def web_refresh(self, failure):
         if self.web_ended:
             self._web_reload()
+            if self.web_ended:
+                return  # _web_sign_in_waits
         fail = {"method": "GET", "path": "/api/sync", "mode": failure} if failure else None
         self._web_pulled(self._web_do("refresh", "refresh", confirm=True, **({"fail": fail} if fail else {})))
 
     def _web_use_server(self) -> None:
         conflicts = list(self.web_view["conflicts"])
+        # The page's view at the choice, read only when a write is held set
+        # aside (review 2, N3: no new decrypt check on other choices).
+        shown = self._web_snap(self.web_view) if self.web_set_aside_held else {}
         known_before = set(self.knowledge[WEB])
         result = self._web_do("use_server", f"use the server's version of {conflicts}", confirm=True)
         after = self._web_snap(result["view"])
         for obj in conflicts:
             lost = {e for e in known_before if self.events[e].obj == obj}
             self.traced |= lost - self._kept_server_copy(obj, after.get(obj))
+        self._web_discarded_set_aside(conflicts, shown)
         self._web_pulled(result)
+
+    def _web_discarded_set_aside(self, conflicts: list[str], shown: dict[str, tuple]) -> None:
+        """Oracle narrowed (INV-7, R13 sadk2): a write held set aside
+        (_web_held_set_aside) whose object was in the page's conflict list
+        when the user chose "use the server's version", and which the page
+        showed for that object at the choice (``shown``, its view just
+        before), was discarded by that choice, not lost. The restore queued it
+        again and its push met a newer server copy (sadk2: the restored
+        server's copy re-sealed by a re-key above the edit's base), and the
+        user dropped the local version of that very object, as the page
+        showed it; the settle only met it between two follow-up checks.
+        Only the objects of that list, and only when the page showed the held
+        write's own state there: a held write of any other object (a restore
+        that dropped it while another object was in conflict), or one whose
+        object is in conflict but shown without it (a restore that dropped it
+        and put the server's copy in conflict as the local version), is still
+        followed by _check_web_set_aside_held, and named gone."""
+        decided = {e for e in self.web_set_aside_held if self.events[e].obj in conflicts
+                   and tuple(self.events[e].state) == shown.get(self.events[e].obj)}
+        for e in sorted(decided):
+            del self.web_set_aside_held[e]
+        self.traced |= decided
+        if decided:
+            coverage_event("a write held set aside is discarded by the user's choice for its object")
+            self.log.append(f"W: the held set-aside write(s) {sorted(decided)} discarded by that choice")
 
     @precondition(lambda self: self.web is not None)
     @rule()
@@ -2560,6 +3048,17 @@ class SyncMachine(RuleBasedStateMachine):
     def _web_settle(self) -> None:
         if self.web_ended:
             self._web_reload()
+            if self.web_ended:
+                return  # _web_sign_in_waits; not quiet, so the next round signs in
+        if self.web_set_aside_held and self.web_view["set_aside"] and not self.web_ended:
+            # The way out the set-aside banner names: the password the record
+            # opens with, then Restore (_check_web_set_aside_held); the newest
+            # password first, as the page restores its records (a newer copy
+            # in the queue wins over an older one).
+            newest = list(dict.fromkeys(reversed([PASSWORD, *self.salt_password.values()])))
+            for password in sorted(set(self.web_set_aside_held.values()), key=newest.index):
+                self._web_pulled(self._web_do(
+                    "restore_set_aside", f"restore set-aside changes ({password})", password=password, confirm=True))
         self._web_pulled(self._web_do("retry", "retry", confirm=True))
         if self.web_view["conflicts"] and not self.web_ended:
             self._web_use_server()
@@ -2636,7 +3135,11 @@ class SyncMachine(RuleBasedStateMachine):
             f"P: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace())
         self.phone_signed_in_once = True
         self.phone_password = password
-        self._phone_pulled(result, pulled=True)
+        # Stateful-phone run 48930588678 (f4b58dd): only the first connect
+        # pulls before it answers; an unlock starts a sync in the background
+        # whose errors it drops (a pull that stopped at a reseeded server's
+        # rollback). What the phone holds then is not the server's.
+        self._phone_pulled(result, pulled=first)
 
     def _phone_ready(self) -> None:
         if not (self.phone_view.get("unlocked") and self.phone_view.get("session")):
@@ -2696,10 +3199,11 @@ class SyncMachine(RuleBasedStateMachine):
             if "FullResyncRequiredException" in result["error"]:
                 # The app's dialog: export, full resync to the server's state.
                 coverage_event("the phone asks for a full resync")
+                files = self._phone_exports()
                 resynced = self._phone_do("full_resync", "full resync")
                 if resynced["error"] is None:
                     self._phone_pulled(resynced, pulled=True)
-                    self._exported_by_full_resync(PHONE_DEVICE)
+                    self._check_phone_export(files, self._exported_by_full_resync(PHONE_DEVICE))
                     return
             # Refused (keys changed elsewhere, the session ended): the user
             # signs in again, as the app's lock screen asks.
@@ -2929,10 +3433,12 @@ class SyncMachine(RuleBasedStateMachine):
             self._local(other, f"create folder {name} under ROOT"
                         + (f" with entries {entries} (tiers 1, 2)" if entries else ""),
                         lambda v: holder.setdefault("id", make(v)))
-            maker = self.devices[other].vault
-            made = (holder["id"], maker.db.fetchone(
-                "SELECT dek_id FROM nodes WHERE id = ?", (holder["id"],))["dek_id"])
-            self._push(other)
+            # R13 deep 48956113530: a refused create (_local logs it) makes no folder.
+            if "id" in holder:
+                maker = self.devices[other].vault
+                made = (holder["id"], maker.db.fetchone(
+                    "SELECT dek_id FROM nodes WHERE id = ?", (holder["id"],))["dek_id"])
+                self._push(other)
         dev = self._command(device)
         meta = dev.vault.db
         keys = lambda: (meta.get_meta("kek_dek_id"), meta.get_meta("argon2_salt"),  # noqa: E731
@@ -3435,9 +3941,11 @@ class SyncMachine(RuleBasedStateMachine):
             return
         coverage_event("server withholds re-key archives from a new device")
         # An archive names only the successor, so the honest new device's
-        # binding is the reference (run 158).
+        # binding is the reference (run 158). Review 13 (06c2adf, replay 1):
+        # not for a folder deleted on the server, which no live key names:
+        # each new device makes a local key of its own for its tombstone.
         stale = [(row["id"], row["dek_id"], self.fresh_bindings[row["id"]])
-                 for row in vault.db.fetchall("SELECT id, dek_id FROM nodes")
+                 for row in vault.db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")
                  if row["id"] in self.fresh_bindings and row["dek_id"] != self.fresh_bindings[row["id"]]]
         self.log.append(f"server: withholds re-key archives {archives} from new device {name}")
         vault.lock()
@@ -3477,6 +3985,22 @@ class SyncMachine(RuleBasedStateMachine):
         self.envelopes_lost_by_restore = getattr(self, "envelopes_lost_by_restore", set()) | (
             live(before) - live(after))
 
+    def _note_grants_lost(self, rows, kept=()) -> None:
+        """r12 sa (manual stateful-deep 48687804982): the grants (author,
+        folder, member) among the team log records a restore or a lost log
+        takes from the server (``rows`` without ``kept``). Their envelopes
+        stay; an_envelope_goes_with_its_access lets one wait for the device
+        that made the grant only if the grant is among these."""
+        stays = {teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in kept}
+        lost = getattr(self, "grants_lost_by_restore", set())
+        for row in rows:
+            if teamlog.record_hash({"body": row["body"], "sig": row["sig"]}) in stays:
+                continue
+            body = teamlog.parse_body(row["body"])
+            if body["type"] == "access.set" and body["data"].get("level") in ("read", "write"):
+                lost = lost | {(body["author"], body["data"]["folder"], body["data"]["user_id"])}
+        self.grants_lost_by_restore = lost
+
     @precondition(lambda self: self.backup is not None)
     @rule()
     def server_restore(self):
@@ -3487,6 +4011,7 @@ class SyncMachine(RuleBasedStateMachine):
             return {teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in rows}
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | (
             hashes(self.db._storage.get("team_log", [])) - hashes(storage.get("team_log", [])))
+        self._note_grants_lost(self.db._storage.get("team_log", []), storage.get("team_log", []))
         self._note_envelopes_lost(self.db._storage, storage)
         self.db._storage.clear()
         self.db._storage.update(storage)
@@ -3682,6 +4207,73 @@ class SyncMachine(RuleBasedStateMachine):
         return False
 
     @invariant()
+    def no_device_loses_key_material(self):
+        """R1 (plan WP2 3.8, D3): no device loses key material it opened.
+        Per vault file: (a) its kept keys only grow, a kept key's bytes
+        change only with its wrap (a new KEK, its binding written once), and
+        a quarantine is never lifted; (b) every key unlock_dek returned since
+        the last check, outside a transaction or inside one that committed,
+        is kept, or still opens here (it is kept before anything prunes what
+        opens it). A key the log no longer lets the account open is refused,
+        not lost. No exemption: the machine never runs an explicit purge. A
+        key opened only inside a transaction that rolled back (a pull refused
+        as a rollback) is not counted: the device never held it."""
+        before_all = self.__dict__.setdefault("_kept_before", {})
+        waiting = self.__dict__.setdefault("_opened_unkept", {})
+        holders = [(name, dev.vault) for name, dev in sorted(self.devices.items())] + [
+            (f"member {m.name}", m.vault) for m in self.members.values() if m.vault is not None]
+        # R1 on the phone (plan WP10, review C11): its key store only grows,
+        # a kept key's bytes change only with its wrap (a new KEK: the row's
+        # kek_id names it) and a quarantine is never lifted. The phone has no
+        # unlock_dek hook: part (b) is the desktops' alone.
+        phone_db = None if self.phone is None else self.phone.work / "app" / "vault" / "sezam_vault.db"
+        if phone_db is not None and phone_db.exists():
+            kept = _kept_keys(str(phone_db))
+            for slot, (dek_id, kek_id, binding, mac, state) in before_all.get(str(phone_db), {}).items():
+                now = kept.get(slot)
+                assert now is not None and now[0] == dek_id, (
+                    f"P: kept key {dek_id} is gone from its key store\n" + self._trace())
+                assert now[3] == mac or now[1] != kek_id or now[2] != binding, (
+                    f"P: kept key {dek_id} changed its bytes under the same KEK\n" + self._trace())
+                assert state != "quarantined" or now[4] == "quarantined", (
+                    f"P: the quarantine of kept key {dek_id} was lifted\n" + self._trace())
+            before_all[str(phone_db)] = kept
+        for name, vault in holders:
+            path = str(vault.db.path)
+            kept = _kept_keys(path)
+            for slot, (dek_id, kek_id, binding, mac, state) in before_all.get(path, {}).items():
+                now = kept.get(slot)
+                assert now is not None and now[0] == dek_id, (
+                    f"{name}: kept key {dek_id} is gone from its key store\n" + self._trace())
+                assert now[3] == mac or now[1] != kek_id or now[2] != binding, (
+                    f"{name}: kept key {dek_id} changed its bytes under the same KEK\n" + self._trace())
+                assert state != "quarantined" or now[4] == "quarantined", (
+                    f"{name}: the quarantine of kept key {dek_id} was lifted\n" + self._trace())
+            before_all[path] = kept
+            ids = {row[0] for row in kept.values()}
+            due = (waiting.get(path, set()) | _OPENED_KEYS.pop(path, set())) - ids
+            still = set()
+            if not vault.is_unlocked:
+                waiting[path] = due
+                continue
+            # A manager of its own: the check leaves nothing in the device's cache.
+            probe = DEKManager(vault.db, bytearray(vault.dek_mgr._kek), vault.dek_mgr._identity)
+            try:
+                for dek_id in sorted(due):
+                    try:
+                        _REAL_UNLOCK_DEK(probe, dek_id)
+                    except TeamKeyRefused:
+                        pass  # refused by the log it holds now, not lost: checked again later
+                    except (KeyError, CryptoError, ValueError) as exc:
+                        raise AssertionError(
+                            f"{name}: opened key {dek_id} before, kept it nowhere, and it opens no more"
+                            f" ({exc!r})\n" + self._trace()) from exc
+                    still.add(dek_id)
+            finally:
+                probe.zeroize()
+            waiting[path] = still
+
+    @invariant()
     def ai_stays_off(self):
         for device in sorted(self.ai_braked & set(self.devices)):
             assert not ai_access.read_state(self.devices[device].vault).enabled, (
@@ -3742,12 +4334,17 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _settle(self, choose) -> None:
         self.log.append("-- settle --")
+        # The devices whose push refused their pending re-key in this settle,
+        # and the access its abandon dropped (_push).
+        self.rekey_refused_in_settle: set[str] | None = set()
+        self.abandoned_access: list[dict] = []
         for _ in range(SETTLE_ROUNDS):
             for user_id in self._member_desktops():
                 self._member_sync(user_id)
             for device in sorted(self.devices):
                 self._delete_what_was_deleted_elsewhere(device)
                 self._push(device)
+                self._sync_the_key_holders(device)
                 self._pull(device)
                 if device in self.resync_due:
                     self._full_resync(device)
@@ -3800,16 +4397,94 @@ class SyncMachine(RuleBasedStateMachine):
                 f"sync did not settle in {SETTLE_ROUNDS} rounds: {details}\n"
                 + _diff_views(views) + "\n" + self._trace()
             )
+        self.rekey_refused_in_settle = None
+        self._check_web_set_aside_held()
+        self._check_the_abandon_dropped_no_access()
         self._check_members()
         self._check_member_desktops()
         self._check_nothing_lost()
         self._check_devices_unlock()
         self._check_org_recovery_told()
+        self._check_served_blobs_have_served_keys()
+
+    def _check_served_blobs_have_served_keys(self) -> None:
+        """Plan WP4, critique C3: after every settle, every folder and item
+        the server serves (live or in the trash) is sealed with a key the
+        server serves as a ``dek`` object. A reseed or a restore that put a
+        copy back without its key left it readable only on the devices that
+        held the key (d11-saq2, sar2): a new device of the account, the web
+        and the phone never opened it. Stricter than the plan's "or reachable
+        through archives": a desktop holds an archive only beside the key
+        object it names (dek_archive.replaced_by REFERENCES deks), and reads
+        a key by its row."""
+        objects = self.db._storage["vault_objects"]
+        keys = {o["id"] for o in objects if o.get("object_type") == "dek" and not o.get("is_deleted")}
+        def sealed_with(obj: dict) -> str:
+            payload = bytes(obj["payload"])
+            meta = payload[4:4 + int.from_bytes(payload[:4], "big")] if obj["object_type"] == "entry" else payload
+            return bytes_to_ulid(parse_envelope(meta).dek_id)
+
+        missing = [
+            (obj["id"], obj["object_type"], bool(obj.get("is_deleted")), sealed_with(obj))
+            for obj in objects if obj.get("object_type") in ("node", "entry") and obj.get("payload")
+            and sealed_with(obj) not in keys
+        ]
+        assert not missing, (
+            f"the server serves copies sealed with keys it does not serve (id, type, deleted, key): "
+            f"{missing}\n" + self._trace())
+
+    def _sync_the_key_holders(self, device: str) -> None:
+        """Plan WP6 (d11 saq1): the user follows the way out a wait for a key
+        held elsewhere names ('waits_for_key_held_elsewhere'): the device of
+        this account that holds the key syncs (its full resync when it asks
+        for one, which sends a key the server lost). A key no device and no
+        active member's desktop holds is lost for good (x1); a removed
+        member's desktop or a quarantined copy does not count (review 1 N3)."""
+        def holds(vault, key: str) -> bool:
+            return bool(vault.db.fetchone("SELECT 1 FROM deks WHERE id = ?", (key,))
+                        or vault.db.fetchone("SELECT 1 FROM key_store WHERE id = ? AND state = 'held'", (key,)))
+
+        states = [s for s in pending_states(self.devices[device].vault) if s.key == "waits_for_key_held_elsewhere"]
+        for key in sorted({k for s in states for k in re.findall(r"\bkey ([0-9A-Z]{26})\b", s.summary)}):
+            own = [name for name, other in sorted(self.devices.items()) if name != device and holds(other.vault, key)]
+            members = [self.members[u].name for u in self._active_members()
+                       if self.members[u].vault is not None and holds(self.members[u].vault, key)]
+            assert own or members, f"{device}: waits for key {key}, which no device holds\n" + self._trace()
+            if own:
+                coverage_event("the settle syncs the device that holds a key another waits for")
+            for name in own:
+                self.log.append(f"{device}: waits for key {key}; {name} syncs")
+                self._push(name)
+                if name in self.resync_due:
+                    self._full_resync(name)
+
+    def _check_the_abandon_dropped_no_access(self) -> None:
+        """Plan WP0 (b): a re-key batch the settle dropped ('sezam abandon-rekey',
+        _push) may carry a grant (R13 deep d9-sa92: an access.set waiting with
+        its envelope). The log still gives the member that folder at that
+        level, unless it no longer names the member as active or the folder.
+        Dropped silently, a grant of a folder the member never had fails
+        _check_members; a level that the dropped one changed fails here."""
+        dropped, self.abandoned_access = self.abandoned_access, []
+        state = teamlog.replay(self._server_log()) if dropped and self._server_log() else None
+        for change in dropped:
+            member = state.members.get(change["user_id"]) if state is not None else None
+            if member is not None and member.active and change["folder"] in state.folders:
+                held = state.access.get(change["folder"], {}).get(change["user_id"])
+                assert held == change["level"], (
+                    f"the 'sezam abandon-rekey' the settle took dropped {change['user_id']}'s "
+                    f"{change['level']} access to {change['folder']} (the log gives {held!r})\n" + self._trace())
+
+    def _removed_unknown_to_the_server(self) -> set[str]:
+        """Members removed by the authority whose accounts the server no longer
+        knows (status None); without a team log the server's status is all."""
+        return set()
 
     def _check_members(self) -> None:
         """A revoked member holds no key to anything live; an active one opens
         every envelope of theirs and still has every folder shared with them."""
         self._note_removals_that_landed()
+        unknown_removed = self._removed_unknown_to_the_server()
         reference = self.devices[sorted(self.devices)[0]].vault
         objects = self.db._storage.get("vault_objects", [])
         live = [o for o in objects if not o.get("is_deleted")]
@@ -3824,6 +4499,21 @@ class SyncMachine(RuleBasedStateMachine):
             envelopes = [o for o in live if o["object_type"] == "envelope"
                          and o.get("target_user_id") == user_id]
             status = self._member_status(user_id)
+            if status is None and user_id in unknown_removed:
+                # R13 removed-holds-key (pin-reconcile review 1, B1): a member
+                # the server's log removed and a reseeded server no longer
+                # knows is as removed as a revoked one: no live envelope, no
+                # key of a live object (a grant the server lost gave m6 F1's).
+                assert not envelopes, (
+                    f"removed member {member.name} (unknown to the server) still has live envelopes "
+                    f"{[o['id'] for o in envelopes]}\n" + self._trace()
+                )
+                exposed = sorted(o for o, dek in content_dek.items()
+                                 if dek in self.member_deks[user_id] and o not in self.forged_by_made_up)
+                assert not exposed, (
+                    f"removed member {member.name} (unknown to the server) holds the key of live objects "
+                    f"{exposed}\n" + self._trace()
+                )
             if user_id in self.revoked and status == "revoked":
                 assert not envelopes, (
                     f"revoked member {member.name} still has live envelopes "
@@ -4045,12 +4735,23 @@ class SyncMachine(RuleBasedStateMachine):
         vault = self._new_vault(self.tmp / "fresh")
         try:
             self.fresh_bindings = {row["id"]: row["dek_id"]
-                                   for row in vault.db.fetchall("SELECT id, dek_id FROM nodes")}
-            got = _live(snapshot(vault))
+                                   for row in vault.db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")}
+            fresh = snapshot(vault)
+            got = _live(fresh)
             assert got == expected, (
                 "a new device sees a different vault\n"
                 + _diff_views({"settled": expected, "new device": got}) + "\n" + self._trace()
             )
+            # Plan WP4: and it reads everything the account reads, the trash
+            # included (d11-saq2: tombstones under a key only the reseeding
+            # device held).
+            reads = {name: snapshot(dev.vault) for name, dev in sorted(self.devices.items())}
+            unread = {
+                obj: state for obj, state in fresh.items() if state[1].startswith("<unreadable")
+                and any(obj in view and not view[obj][1].startswith("<unreadable") for view in reads.values())
+            }
+            assert not unread, (
+                f"a new device cannot read what a device of the account reads: {unread}\n" + self._trace())
         finally:
             vault.lock()
 
@@ -4070,6 +4771,12 @@ def loopback_server(tmp_path_factory):
     server = _Server(tmp_path_factory.mktemp("sm_server"))
     yield server
     server.close()
+
+
+# What a forger signs with (the state machine's _forge, _forge_history). A
+# record a device of the run signs goes through teamlog.sign_record, which the
+# machine watches (TeamLogMachine.signed_by_a_device).
+_FORGER_SIGNS = teamlog.sign_record
 
 
 class TeamLogMachine(SyncMachine):
@@ -4093,6 +4800,18 @@ class TeamLogMachine(SyncMachine):
         # Members whose confirm-founder was refused (the admin's shown key is
         # not in the log yet); they ask again before their next sync.
         self.unconfirmed: set[str] = set()
+        # R13 tl4: the hash of every log record a device's own code signed in
+        # this run (the desktop's; the web and the phone sign no record a
+        # forger here makes). A record is its bytes: what a forger signed with
+        # a stolen key and the key's owner later signs itself is one record.
+        self.signed_by_a_device: set[str] = set()
+
+        def device_signs(body: dict, signing_key: SigningKey) -> dict:
+            record = _FORGER_SIGNS(body, signing_key)
+            self.signed_by_a_device.add(teamlog.record_hash(record))
+            return record
+
+        teamlog.sign_record = device_signs
         super().__init__()
 
     def _waits_for_lost_log(self, device: str, exc: Exception) -> bool:
@@ -4137,6 +4856,15 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{self.members[user_id].name}: waits for the founder's key in the log")
                 self.waiting.add(user_id)
                 return
+        member = self.members[user_id]
+        if (member.vault is not None and self._member_status(user_id) == "active"
+                and (pending_store.reseed_state(member.vault.db) or "").startswith("rejoin ")):
+            # The way out its pending state names: the rejoin is run again.
+            rejoined = self._rejoin(user_id)
+            if rejoined is None:
+                return
+            coverage_event("member resumes a rejoin")
+            self.log.append(f"{member.name}: server rejoin resumed -> {rejoined['pushed']} pushed")
         try:
             # #513 capability run 792: what a key the log retired signed (an
             # admin device behind its sibling's rotation) is held back; the
@@ -4253,7 +4981,43 @@ class TeamLogMachine(SyncMachine):
         # log never took stayed unnoticed there.
         self.an_envelope_goes_with_its_access(settled=True)
 
-    def teardown(self):
+    def _check_member_desktops(self) -> None:
+        """r12 sa (probe of manual stateful-deep 48687804982): and a member's
+        desktop holds an envelope of every folder key the log gives the member
+        and the server holds an envelope of. The checks above read the
+        server's envelopes with the member's key; a desktop that had pulled
+        one while the server's log lacked its grant (lost, and made again
+        later) forgot it and never opened the folder, unnoticed.
+
+        Held, not opened: an envelope the admin sealed before its device took
+        over the account's rotated identity is sealed with the retired key
+        and opens on no desktop (docs/ZNAME_OBMEDZENIA.md; found with this
+        check asking for more, the fault of d9-sa93). Once that is fixed the
+        check can ask the desktop to open the key (dek_mgr.unlock_dek)."""
+        super()._check_member_desktops()
+        records = self._server_log()
+        if not records:
+            return
+        state = teamlog.replay(records)
+        for user_id in self._member_desktops():
+            target, member = state.members.get(user_id), self.members[user_id]
+            if target is None or not target.active or user_id in self.waiting:
+                continue
+            given = sorted({
+                obj["parent_ref"] for obj in self.db._storage.get("vault_objects", [])
+                if obj["object_type"] == "envelope" and not obj.get("is_deleted")
+                and obj.get("target_user_id") == user_id and teamlog.envelope_valid(
+                    state, obj.get("signature_user_id"), user_id, obj.get("parent_ref"),
+                    obj.get("access_level"), target.encryption_pk)
+            })
+            for dek_id in given:
+                assert member.vault.db.fetchone(
+                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ? AND id NOT IN "
+                    "(SELECT envelope_id FROM withdrawn_envelopes)", (dek_id, user_id)), (
+                    f"member {member.name}'s desktop holds no envelope of key {dek_id}, which the log gives "
+                    f"them and the server holds an envelope of\n" + self._trace())
+
+    def _wind_down(self):
         # Every example ends under attack, whatever its steps drew (capability
         # run 430 probe on cd6d473: no example of the derandomized run reached
         # a forgery only not_admin refuses).
@@ -4261,7 +5025,10 @@ class TeamLogMachine(SyncMachine):
             if hasattr(self, "db") and self.devices:
                 self._attack_the_log()
         finally:
-            super().teardown()
+            try:
+                super()._wind_down()
+            finally:
+                teamlog.sign_record = _FORGER_SIGNS
 
     def _attack_the_log(self) -> None:
         """Each forgery a member can sign, posted to append and to restore and
@@ -4296,7 +5063,38 @@ class TeamLogMachine(SyncMachine):
         return [{"body": r["body"], "sig": r["sig"]} for r in rows]
 
     def _forged_hashes(self) -> set[str]:
+        """The hash of every record a forger of this run signed."""
         return getattr(self, "forged", set())
+
+    def _forged_in(self, name: str, records: list[dict]) -> set[str]:
+        """The forged records in ``name``'s copy of the log (INV-2).
+
+        R13 tl4 (deep run 48915015061, and the default run on 959a2a1): the
+        forger with the admin's stolen key signs "the admin appoints me" onto
+        the head, and its history is refused. When a device of the admin then
+        hands the role to that member on the same head, it signs the same
+        bytes: one record (the signature is deterministic), made by the
+        account that holds the authority. So a record a forger signed is not
+        forged in a copy where a device signed it too (signed_by_a_device)
+        and its author is the admin by the copy's records before it; every
+        other record a forger signed is, wherever it is held."""
+        hashes = [teamlog.record_hash(r) for r in records]
+        forged = set(hashes) & self._forged_hashes()
+        both = forged & self.signed_by_a_device
+        state = teamlog.TeamState()
+        for record, record_hash in zip(records, hashes):
+            if not both:  # the usual case: nothing to replay for
+                break
+            if record_hash in both:
+                both.discard(record_hash)
+                if teamlog.is_admin(state, teamlog.parse_body(record["body"])["author"]):
+                    coverage_event("a device signs the record a forger signed with its account's stolen key")
+                    forged.discard(record_hash)
+            try:
+                state = teamlog.replay([record], state)
+            except teamlog.TeamLogError as exc:
+                raise AssertionError(f"{name} holds a log the rules refuse: {exc}\n" + self._trace()) from exc
+        return forged
 
     def _log_vaults(self) -> list[tuple[str, object]]:
         return [(name, dev.vault) for name, dev in sorted(self.devices.items())] + [
@@ -4340,7 +5138,7 @@ class TeamLogMachine(SyncMachine):
                 "user_id": user_id, "signing_pk": spk, "encryption_pk": epk, "new_key_sig": proof.hex()}
         else:  # appoint self (also a grant while no folder is in the log yet)
             change, data = "member.role", {"user_id": user_id, "role": "admin"}
-        return teamlog.sign_record(teamlog.next_body(state, change, author, data), signer)
+        return _FORGER_SIGNS(teamlog.next_body(state, change, author, data), signer)
 
     @precondition(lambda self: self._member_desktops())
     @rule(data=st.data())
@@ -4432,11 +5230,11 @@ class TeamLogMachine(SyncMachine):
 
         def genesis(founder, spk, epk, key):
             data = {"org": state.org, "user_id": founder, "signing_pk": spk, "encryption_pk": epk}
-            return [teamlog.sign_record(teamlog.next_body(teamlog.TeamState(), "genesis", founder, data), key)]
+            return [_FORGER_SIGNS(teamlog.next_body(teamlog.TeamState(), "genesis", founder, data), key)]
 
         def then(records, change, author, data, key):
             body = teamlog.next_body(teamlog.replay(records), change, author, data)
-            return records + [teamlog.sign_record(body, key)]
+            return records + [_FORGER_SIGNS(body, key)]
 
         if kind == "stolen admin key, second admin on the way":
             # The true copy, then the admin (its real key, stolen) appoints the
@@ -4641,7 +5439,9 @@ class TeamLogMachine(SyncMachine):
           path=st.sampled_from(["restore", "append"]))
     def operator_loses_the_log(self, data=None, race=None, path="restore"):
         """The server's team log is gone (a restore of the database without
-        it). No device forgets its pin on its own (INV-8); an admin device that
+        it, or of a server that lies: its own copy of the log is gone as well,
+        else it repairs itself, test_..._server_repairs_its_own_log). No device
+        forgets its pin on its own (INV-8); an admin device that
         holds the log puts it back on its next sync (INV-7), and the settle
         ends with every device on that log. ``race``: a member uploads a
         history of its own first (capability run 433; random steps seldom
@@ -4652,7 +5452,9 @@ class TeamLogMachine(SyncMachine):
         # hold its own account's fork of them (deep stateful run on c6d3dff).
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage["team_log"]}
+        self._note_grants_lost(self.db._storage["team_log"])
         self.db._storage["team_log"] = []
+        self.db._storage["vault_team_log_copy"] = []
         self.log.append("server: team log lost")
         if race is not None and self._member_desktops():
             self.member_forges_a_restore_of_the_lost_log(data, race, path)
@@ -4683,6 +5485,7 @@ class TeamLogMachine(SyncMachine):
         self._note_removals_that_landed()
         self.lost_by_restore = getattr(self, "lost_by_restore", set()) | {
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
+        self._note_grants_lost(self.db._storage.get("team_log", []))
         self._note_envelopes_lost(self.db._storage, {})
         self.db = self.server.reset()
         self.server_known = {}
@@ -4702,6 +5505,9 @@ class TeamLogMachine(SyncMachine):
         # The admin's other devices first: the reseeder's log may lack records
         # they hold (a member's admission), and the server takes a rejoin only
         # for the keys its log names.
+        # Step 4 (sharing again) waits for step 2 (the members' rejoins): the
+        # emptied server knows no member before (a failed step ends the example).
+        self.reseeding = True
         for other in sorted(set(self.devices) - {device}):
             self._full_resync(other)
         for user_id, member in sorted(self.members.items()):
@@ -4718,6 +5524,7 @@ class TeamLogMachine(SyncMachine):
             if rejoined is not None:
                 coverage_event("member rejoins a reseeded server")
                 self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
+        self.reseeding = False
         self._share_again_what_the_server_lost(device)
 
     def _full_resync(self, device: str, lie=None) -> bool | None:
@@ -4731,6 +5538,8 @@ class TeamLogMachine(SyncMachine):
         if (done and getattr(self, "envelopes_lost_by_restore", None)
                 and team is not None and teamlog.is_admin(team, client._user_id)):
             self._share_again_what_the_server_lost(device)
+        if done and team is not None and teamlog.is_admin(team, client._user_id):
+            self._share_again_what_the_resync_listed()
         return done
 
     def _share_again_what_the_server_lost(self, device: str) -> None:
@@ -4754,6 +5563,40 @@ class TeamLogMachine(SyncMachine):
                     coverage_event("the admin shares again what the server lost")
                     access = "write" if folder in self.write_granted[user_id] else "read"
                     self._grant(device, user_id, folder, access)
+        self._share_again_what_the_resync_listed()
+
+    def _share_again_what_the_resync_listed(self) -> None:
+        """Step 4 as the admin reads it: each 'sezam grant-access' line a full
+        resync printed (lost_grants), run on the device that printed it.
+
+        Capability run 1106 (sa2, manual stateful-deep 48905873841): B, whose
+        log lacked A's grants, reseeded; its handover re-key sealed the new
+        keys to the members its log named, and A's full resync took the
+        server's state. The oracle's own step 4 knew only the envelopes the
+        server lost, not the new keys, and the list left out a folder below a
+        listed one although it had a key of its own: m6 lost it.
+
+        PR #36 python on f4b58dd (test_r12_restore_loses_a_grant_shared_again,
+        capability run 871): only what the loss explains is shared again. A
+        lost database (reseed) took every envelope, so all a full resync during
+        the reseed lists; otherwise only a folder whose envelope on its current
+        key the restore took. An envelope lost any other way stays missing for
+        the oracle to report."""
+        listed = getattr(self, "listed_lost_grants", {})
+        if getattr(self, "reseeding", False):
+            listed = {}  # after the members' rejoins: the reseed's last step runs them
+        else:
+            self.listed_lost_grants = {}
+        lost = getattr(self, "envelopes_lost_by_restore", set())
+        active = set(self._active_members())
+        for (device, folder, user_id), (level, in_reseed) in sorted(listed.items()):
+            if device not in self.devices or user_id not in active or user_id in self.revoked:
+                continue
+            row = self.devices[device].vault.db.fetchone(
+                "SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
+            if in_reseed or (row is not None and (user_id, row["dek_id"]) in lost):
+                coverage_event("the admin shares again what the full resync listed")
+                self._grant(device, user_id, folder, level)
 
     def _rejoin(self, user_id: str) -> dict | None:
         """'sezam server rejoin' on a member desktop.
@@ -4763,10 +5606,24 @@ class TeamLogMachine(SyncMachine):
         the key the put-back log retired until B sends its rotation again.
         The rejoin's closing pull holds A's objects back and finishes."""
         from sezam.vault.reseed import rejoin_server
+        from sezam.vault.team_log_local import TeamLogMismatch
 
         member = self.members[user_id]
         mine = set(self._member_snap(member))
-        rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+        try:
+            rejoined = rejoin_server(member.vault, self.url, PASSWORD)
+        except TeamLogMismatch as exc:
+            # R13 finding 1114 (rec_f1): the reseeder's log lacks a record the
+            # member saw (another admin device's grant); the account is back,
+            # the rest of the rejoin waits until that author makes it again.
+            # The pending state names the way out: the rejoin resumes
+            # (_member_sync below, as 'sezam server rejoin' run again).
+            if "once its author makes that change again" not in str(exc):
+                raise
+            coverage_event("member rejoin waits for the lost team log records")
+            self.log.append(f"{member.name}: server rejoin waits, {exc}")
+            self.waiting.add(user_id)
+            return None
         assert not rejoined["conflicts"], (
             f"{member.name}: the rejoin met conflicts {rejoined['conflicts']}\n" + self._trace())
         snap = self._learn(member.name, self._member_snap(member))
@@ -4830,6 +5687,11 @@ class TeamLogMachine(SyncMachine):
             self.log.append(f"{device}: hand the admin role to {name} refused: {exc}")
             assert not teamlog.is_admin(teamlog.replay(self._server_log()), user_id), (
                 f"a refused handover to {name} landed\n" + self._trace())
+            # Deep run 48956113530 (sa3): a handover pulls and pushes before it
+            # is refused. What the device took and sent there is known to it
+            # and to the server; unrecorded, its next move of an entry that
+            # pull brought looked like one made without knowing the entry.
+            self._note_pushed(device, dirty_before)
             return
         self.log.append(f"{device}: hands the admin role to {name}")
         # R16-Z SM24b: the handover pushes this device's writes first; the
@@ -5008,8 +5870,7 @@ class TeamLogMachine(SyncMachine):
                 state = teamlog.replay([record], state)
             except teamlog.TeamLogError as exc:
                 raise AssertionError(f"the server stored a log the rules refuse: {exc}\n" + self._trace()) from exc
-        stored = {teamlog.record_hash(r) for r in records}
-        assert not stored & self._forged_hashes(), "the server stored a forged record\n" + self._trace()
+        assert not self._forged_in("the server", records), "the server stored a forged record\n" + self._trace()
         if records:
             assert teamlog.admin_policy_refusal(state) is None, "server log head: more than one admin\n" + self._trace()
 
@@ -5028,15 +5889,19 @@ class TeamLogMachine(SyncMachine):
 
         Until it syncs, a device may hold a fork of its own account (goal
         #442): its records after it are ones a restore took from the server,
-        and every record on both sides is this account's. Once settled, none."""
+        and every record on both sides is this account's. Once settled, none,
+        except on the desktop of a member the log removed
+        (_removed_member_holds_its_fork)."""
         if not hasattr(self, "db"):
             return
         records = self._server_log()
         server = [teamlog.record_hash(r) for r in records]
+        removed = self._removed_by_the_log(records)
         for name, vault in self._log_vaults():
             rows = vault.db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
             local = [teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in rows]
-            assert not set(local) & self._forged_hashes(), f"{name} holds a forged log record\n" + self._trace()
+            assert not self._forged_in(name, [{"body": r["body"], "sig": r["sig"]} for r in rows]), (
+                f"{name} holds a forged log record\n" + self._trace())
             n = min(len(local), len(server))
             fork = next((i for i in range(n) if local[i] != server[i]), None)
             account = vault.db.get_meta("user_id")
@@ -5051,9 +5916,48 @@ class TeamLogMachine(SyncMachine):
                 # deep stateful run on c6d3dff); settled, none.
                 coverage_event("a device holds records the server lost until their author remakes them")
                 continue
+            if settled and fork is not None and account in removed:
+                self._removed_member_holds_its_fork(name, vault, local, server, fork)
+                continue
             assert local[:n] == server[:n], (
                 f"{name}'s team log forks from the server's at record "
                 f"{next(i for i in range(n) if local[i] != server[i])}\n" + self._trace())
+
+    def _removed_unknown_to_the_server(self) -> set[str]:
+        """R13 removed-holds-key: the members the server's log removed that a
+        reseeded server does not know (their rejoin is refused)."""
+        removed = self._removed_by_the_log(self._server_log())
+        return {u for u in removed if self._member_status(u) is None}
+
+    def _removed_by_the_log(self, records: list[dict]) -> set[str]:
+        """Member accounts the server's log names as removed and the server
+        no longer signs in (revoked, or, R13 d13-sae1, unknown to a reseeded
+        server: its rejoin is refused, the log removes it)."""
+        state = teamlog.replay(records) if records else None
+        return {u for u in self.members if state is not None and u in state.members
+                and not state.members[u].active and self._member_status(u) in ("revoked", None)}
+
+    def _removed_member_holds_its_fork(self, name: str, vault, local: list[str], server: list[str],
+                                       fork: int) -> None:
+        """Plan WP0b, R13 deep tldk1: a member the log removed cannot sign in
+        any more, so its desktop never pulls the log that removed it. Its copy
+        may fork from the server's where the server lost the log and the
+        records were made again (m10's own member.add): the copy is the
+        server's up to the fork, its side after the fork is records the server
+        lost (no record the true log never had: the forged check above), and
+        it holds none of the server's records after the fork (a log is taken
+        whole or not at all). It is not told to rejoin or to forget the
+        pinned log (INV-8): its sync is refused as a removed account's."""
+        coverage_event("a removed member's desktop keeps the copy it held before the server lost its log")
+        lost = getattr(self, "lost_by_restore", set())
+        assert set(local[fork:]) <= lost, (
+            f"{name} (removed) holds records after the fork at {fork} the server never lost\n" + self._trace())
+        assert not set(local[fork:]) & set(server[fork:]), (
+            f"{name} (removed) holds the server's log in part after the fork at {fork}\n" + self._trace())
+        reseed = pending_store.reseed_state(vault.db) or ""
+        offered = [s.resolve for s in pending_states(vault) if "forget-pin" in s.resolve or "rejoin" in s.resolve]
+        assert not reseed.startswith("rejoin") and not offered, (
+            f"{name} (removed) is offered a way back: {reseed or offered}\n" + self._trace())
 
     @invariant()
     def an_envelope_goes_with_its_access(self, settled: bool = False):
@@ -5064,7 +5968,18 @@ class TeamLogMachine(SyncMachine):
         A server that lost its log and took back a shorter copy (another
         device's) lacks the grant until the device that made it puts its
         record back (R15 #441, default run on 4ee7d65): until then the
-        grant is in that device's copy, which continues the server's."""
+        grant is in that device's copy, which continues the server's.
+
+        r12 sa (manual stateful-deep 48687804982 on 5daefb7): or, once that
+        device followed the server's log, which another device of the account
+        wrote on (team_log_fork.follow_fork), until its push makes the grant
+        again: the record left its copy and the access.set waits in its
+        queue. Only a grant whose record a restore took from the server
+        (_note_grants_lost), queued on a device of the admin that signed the
+        envelope and withdrew records the server lost; settled, none."""
+        from sezam.vault import team_log_withdrawn
+        from sezam.vault.team_log_state import queued_changes
+
         if not hasattr(self, "db"):
             return
         records = self._server_log()
@@ -5072,6 +5987,15 @@ class TeamLogMachine(SyncMachine):
             return
         state = teamlog.replay(records)
         server = [teamlog.record_hash(r) for r in records]
+        remade: set[tuple] = set()
+        for _name, vault in [] if settled else self._log_vaults():
+            account = vault.db.get_meta("user_id")
+            if teamlog.is_admin(state, account) and team_log_withdrawn.withdrawn(vault.db) & getattr(
+                    self, "lost_by_restore", set()):
+                remade |= {(account, data.get("folder"), data.get("user_id"))
+                           for kind, data in queued_changes(vault.db)
+                           if kind == "access.set" and data.get("level") in ("read", "write")}
+        remade &= getattr(self, "grants_lost_by_restore", set())
         ahead = []
         for _name, vault in self._log_vaults():
             rows = [{"body": r["body"], "sig": r["sig"]}
@@ -5112,6 +6036,10 @@ class TeamLogMachine(SyncMachine):
                 # R18 #518 (second_admin default run): the admin's re-key that
                 # withdrew the key from a former admin waits in the same way.
                 coverage_event("a re-key waits in a device's copy the restored server lost")
+                continue
+            if not state.access.get(folder, {}).get(target) and (
+                    obj.get("signature_user_id"), folder, target) in remade:
+                coverage_event("a grant a followed fork left behind waits in its device's queue")
                 continue
             if not settled and target in state.former_admins.get(folder, ()) and folder not in live:
                 # Manual stateful-deep 46992891479 (SecondAdminMachine@69, @70):
@@ -5591,7 +6519,10 @@ def test_sync_state_machine_refused_fingerprint_pinned_by_the_grants_pull(loopba
 def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch, key):
     """Review e443cbc #428 (INV-3): each hint of the register without a rule
     of its own, lied about once in every way while A logs in, pushes an edit
-    and pulls; the honest settle after converges."""
+    and pulls; the honest settle after converges.
+
+    R13 deep d12-tl1: a lie in a push answer alone (the pull after it is
+    honest) leaves no rollback flag behind: A needs no full resync."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -5605,6 +6536,9 @@ def test_sync_state_machine_server_lies_in_a_field(loopback_server, monkeypatch,
         for how in range(3):
             machine.create_entry(_Scripted(device="A", folder=folder))
             machine.server_lies_in_a_field(_Scripted(device="A"), key, how)
+            if key.startswith(("PushResponse.", "PushObjectResult.")):
+                assert machine.devices["A"].vault.db.get_meta(SERVER_ROLLBACK_META) is None, (
+                    f"a lie in {key} ({how}) of a push answer reads as a server that went back\n" + machine._trace())
         machine._settle(lambda _obj: "server")
     finally:
         machine.teardown()
@@ -6063,7 +6997,9 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
     the server withholds that archive from B's pull that brings A's re-key
     and the withdrawal: without the held envelope B's unsent entry, still
     sealed with the old key, never opened again ('No authorized team
-    envelope opens this key')."""
+    envelope opens this key'). Since R1 key_store keeps that key and plan
+    WP3 seals the unsent delete again on the current key; the held envelope
+    and R15 went (review 1 B2 of WP3)."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     SecondAdminMachine.server = loopback_server
     machine = SecondAdminMachine()
@@ -6087,7 +7023,16 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
         machine.track_member_keys()
         machine.push(_Scripted(device="A"), None)
         machine.server_withholds(_Scripted(device="B"), "dek_archive")
-        assert machine.devices["B"].vault.db.get_meta_json("held_own_envelopes"), machine._trace()
+        # Plan WP3: B's unsent delete of the entry goes out on the folder's
+        # current key (sealed again at the pull's end), and B still opens the
+        # key the withdrawal took (key_store, R1; the held own envelope that
+        # did this before is gone, review 1 B2).
+        b = machine.devices["B"]
+        header = bytes(b.vault.db.fetchone("SELECT encrypted_meta FROM entries WHERE id = ?", (entry,))[0])
+        state = b.client.team_state()
+        assert bytes_to_ulid(parse_envelope(header).dek_id) == teamlog.current_key(state, folder), machine._trace()
+        b.vault.dek_mgr._dek_cache.clear()
+        b.vault.dek_mgr.unlock_dek(state.folders[folder][-2][0])
         machine.track_member_keys()
         machine._settle(lambda obj: keep if obj == entry else "server")
     finally:
@@ -6642,12 +7587,16 @@ def test_sync_state_machine_web_retry_after_a_rekey_elsewhere(loopback_server, m
 
 
 @pytest.mark.skipif(not NODE, reason="the web tab needs Node >= 24.7")
-def test_sync_state_machine_web_write_while_a_removal_waits_for_its_rekey(loopback_server, monkeypatch):
+@pytest.mark.parametrize("who", ["the desktop's push", "the page"])
+def test_sync_state_machine_web_write_while_a_removal_waits_for_its_rekey(loopback_server, monkeypatch, who):
     """R16-N26 (nightly stateful-deep 45806253109 on ec6213d, TeamLogMachine):
     A removed a member; the folder's re-key stayed queued on A's desktop
     (RekeyPending). The page then renamed the folder: it refuses ('folder
     waits for a re-key') and sends nothing, as the server's push rule does.
-    Once A's push sends the re-key, the same rename goes out."""
+    Once A's push sends the re-key, the same rename goes out. I12: the admin's
+    page makes that re-key too, so here its own does not get through at first;
+    when it does, the rename goes out and A's push settles on the page's key."""
+    lost = {"method": "POST", "path": "/api/sync", "mode": "before"}
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -6660,11 +7609,12 @@ def test_sync_state_machine_web_write_while_a_removal_waits_for_its_rekey(loopba
         machine.open_web_tab()
         machine.revoke(_Scripted(device="A", member=member), "before")
         assert "RekeyPending" in machine.log[-2], machine._trace()
-        machine.web_refresh(None)
+        machine._web_pulled(machine._web_do("refresh", "refresh", confirm=True, fail=lost))
         below = next(f for f, s in machine._web_snap(machine.web_view).items() if s[2] == top)
-        machine.web_rename_folder(_Scripted(folder=below), None)  # sealed with the team folder's key
+        machine.web_rename_folder(_Scripted(folder=below), "before")  # sealed with the team folder's key
         assert "folder waits for a re-key" in machine.log[-1], machine._trace()
-        machine.push(_Scripted(device="A"), None)
+        if who != "the page":
+            machine.push(_Scripted(device="A"), None)
         machine.web_refresh(None)
         machine.web_rename_folder(_Scripted(folder=below), None)
         assert machine.log[-1].count(" -> ") == 1, machine._trace()  # 'rename folder X -> F..', no error
@@ -6746,8 +7696,9 @@ def test_sync_state_machine_team_write_before_the_pinned_log_is_pulled(loopback_
     machine = TeamLogMachine()
     try:
         folder = machine._folders("A")[0]
-        machine._take_over_account_keys("B", abandon=False)
         vault = machine.devices["B"].vault
+        # The client's takeover alone: the model's pulls after it (review 13).
+        machine.devices["B"].client.adopt_rotated_key_material(vault, machine._account_password())
         assert local_team_state(vault.db) is None
         vault.db.set_meta(CONFIRMED_GENESIS_META, local_team_state(machine.devices["A"].vault.db).genesis_hash)
         entry = vault.db.fetchone("SELECT id FROM entries WHERE node_id = ? AND is_deleted = 0", (folder,))["id"]
@@ -7332,6 +8283,46 @@ def test_sync_state_machine_team_log_key_comes_back_after_the_folder(loopback_se
         machine.pull(_Scripted(device="A"), None)  # puts the lost records back
         assert len(machine._server_log()) > kept, machine._trace()
         machine._settle(lambda _obj: "server")
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize("all_of_it", [False, True], ids=["from the removal on", "all of it"])
+def test_sync_state_machine_the_server_repairs_its_own_log(loopback_server, monkeypatch, all_of_it):
+    """R13 log-repair (D5): as the two tests around it, but only the rows of
+    ``team_log`` are deleted. The server puts them back from its own copy
+    before the first device that asks reads them, one that never held them:
+    nothing is ignored, held back or lost on any device."""
+    monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
+    TeamLogMachine.server = loopback_server
+    machine = TeamLogMachine()
+    try:
+        while len(machine._active_members()) < 2:
+            machine._invite_member("A")
+        keep, gone = machine._active_members()[:2]
+        machine._settle(lambda _obj: "server")
+        machine.track_member_keys()
+        folder = machine._folders("A")[0]
+        machine._grant("A", keep, folder, "read")
+        machine._grant("A", gone, folder, "read")
+        machine._settle(lambda _obj: "server")
+        kept = len(machine._server_log())
+        machine.revoke(_Scripted(device="A", member=gone), None)
+        machine.create_folder(_Scripted(device="A", parent=folder))
+        machine._push("A")
+        whole = machine._server_log()
+        assert len(whole) > kept, machine._trace()
+        delete_only_the_log(machine.db, 0 if all_of_it else kept)
+        machine.log.append("server: lost the rows of team_log only")
+        machine._member_sync(keep)
+        assert machine._server_log()[:len(whole)] == whole, machine._trace()
+        machine.pull(_Scripted(device="B"), None)
+        assert not machine.devices["B"].vault.db.get_meta_json("ignored_unauthorized_writes"), machine._trace()
+        assert machine._member_status(gone) == "revoked"
+        machine._settle(lambda _obj: "server")
+        current = teamlog.current_key(teamlog.replay(machine._server_log()), folder)
+        for vault in (machine.members[keep].vault, machine.devices["B"].vault):
+            assert vault.dek_mgr.unlock_dek(current), machine._trace()
     finally:
         machine.teardown()
 

@@ -16,6 +16,7 @@ import 'package:sezam_mobile/models/vault_models.dart';
 import 'package:sezam_mobile/services/auth_service.dart';
 import 'package:sezam_mobile/services/database_service.dart';
 import 'package:sezam_mobile/services/sync_service.dart';
+import 'package:sezam_mobile/services/unsent_changes.dart';
 import 'package:sezam_mobile/services/vault_service.dart';
 
 import 'support/real_server_phone.dart';
@@ -38,6 +39,8 @@ void main() {
         var unlocked = false;
         // The conflicts the last command resolved (the Sync's dialog).
         final resolved = <String>[];
+        // web-p7 review 2 B1: what the last pull gave the conflict dialog.
+        var pulledConflicts = <String>[];
 
         Future<Map<String, dynamic>> view() async {
           if (!unlocked) return {'unlocked': false};
@@ -51,6 +54,8 @@ void main() {
                 if (n.id != root)
                   {'id': n.id, 'name': n.name, 'parent': parent(n.parentRef)},
             ],
+            // The folder bar (vault_screen.dart).
+            'top': [for (final n in vault.listNodes(root)) n.id],
             'entries': [
               for (final e in vault.allEntries)
                 {
@@ -96,6 +101,32 @@ void main() {
               );
               unlocked = c.outcome == ConnectOutcome.connected;
               return unlocked ? null : 'connect: ${c.outcome} ${c.message}';
+            // A new vault on this phone, registered with an invitation
+            // (server_connect_screen.dart); then, once the admin approved
+            // it, what its approval poll does.
+            case 'register':
+              await auth.createNewVault(password: cmd['password'] as String);
+              final r = await auth.registerWithInvitation(
+                serverUrl: serverUrl!,
+                username: cmd['username'] as String,
+                password: cmd['password'] as String,
+                invitationToken: cmd['invitation'] as String,
+              );
+              unlocked = vault.isUnlocked;
+              return r.outcome == ConnectOutcome.needsApproval
+                  ? null
+                  : 'register: ${r.outcome} ${r.message}';
+            case 'approved':
+              if (!await auth.pollForApproval(
+                username: cmd['username'] as String,
+                password: cmd['password'] as String,
+                serverUrl: serverUrl!,
+              )) {
+                return 'not approved';
+              }
+              await sync.pull();
+              await vault.reloadData();
+              return null;
             case 'unlock':
               var r = await auth.unlockWithPassword(
                 password: cmd['password'] as String,
@@ -125,6 +156,9 @@ void main() {
                 parentRef: parentOf(cmd['parent']),
               );
               return null;
+            case 'create_personal':
+              await vault.createPersonalFolder(name: cmd['name'] as String);
+              return null;
             case 'create_entry':
               await vault.createEntry(
                 parentRef: parentOf(cmd['parent']),
@@ -153,6 +187,7 @@ void main() {
             // conflict dialog's choice for every conflict held.
             case 'sync':
               final cycle = await sync.sync();
+              pulledConflicts = [for (final c in cycle.pull.conflicts) c.id];
               final useServer = cmd['keep'] != 'mine';
               final held = await DatabaseService().getSyncConflicts();
               var unresolved = 0;
@@ -175,8 +210,24 @@ void main() {
               return cycle.push.errors.isEmpty
                   ? null
                   : 'push: ${cycle.push.errors.join('; ')}';
+            // web-p7 review 3 B1: the dialog's 'Keep my changes' of one
+            // conflict, with the server version the dialog was given.
+            case 'keep':
+              final kept = await vault.keepLocalChange(
+                cmd['id'] as String,
+                cmd['server_version'] as int,
+              );
+              await vault.reloadData();
+              return kept ? null : 'not kept';
+            // web-p7 review 7 B1: its 'Use server versions' of one conflict.
+            case 'use_server':
+              final taken = await vault.takeServerVersion(cmd['id'] as String);
+              await vault.reloadData();
+              return taken ? null : 'not resolved';
             case 'pull':
-              await sync.pull();
+              pulledConflicts = [
+                for (final c in (await sync.pull()).conflicts) c.id,
+              ];
               await vault.reloadData();
               return null;
             case 'push':
@@ -190,6 +241,16 @@ void main() {
               await sync.fullResync(confirmed: true);
               await vault.reloadData();
               return null;
+            // Settings: Import unsent changes, with the file it wrote last.
+            case 'import_unsent':
+              final file = await sync.latestUnsentExport();
+              final bytes = await file!.readAsBytes();
+              final r = await vault.reapplyUnsentChanges(
+                parseUnsentExport(bytes),
+                keys: parseUnsentExportKeys(bytes),
+                accountKeyRing: await sync.ownSigningKeyRing(),
+              );
+              return r.notApplied.isEmpty ? null : r.notApplied.join('; ');
             case 'view':
               return null;
           }
@@ -208,6 +269,7 @@ void main() {
           if (cmd['action'] == 'quit') break;
           String? error;
           resolved.clear();
+          pulledConflicts = [];
           try {
             error = await run(cmd);
             await net.settle();
@@ -221,6 +283,7 @@ void main() {
             'error': error,
             'view': await view(),
             'resolved': resolved,
+            'pulled_conflicts': pulledConflicts,
           });
           File('$dir/res$n.json.tmp').writeAsStringSync(out);
           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');

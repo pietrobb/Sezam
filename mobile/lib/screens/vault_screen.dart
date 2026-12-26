@@ -282,7 +282,21 @@ class _VaultScreenState extends State<VaultScreen>
               (conflict) =>
                   '${conflict.objectType} ${conflict.id}: '
                   'local v${conflict.localVersion} / '
-                  'server v${conflict.serverVersion}',
+                  'server v${conflict.serverVersion}'
+                  '${conflict.belowRefusedFolder == null ? '' : '\n'
+                            'The server holds a copy of folder '
+                            '${conflict.belowRefusedFolder} the team log '
+                            'refused. Keep my changes puts that folder back '
+                            'where this phone holds it.'}'
+                  '${!conflict.serverCopyRefused ? '' : '\n'
+                            "The server's copy of it is one the team log "
+                            'refused. Keep my changes replaces it with '
+                            'yours.'}'
+                  // web-p7 review 7 B1: what 'Use server versions' does here.
+                  '${conflict.belowRefusedFolder == null && !conflict.serverCopyRefused ? '' : '\n'
+                            'Use server versions drops your change (saved to '
+                            'a file first); this phone keeps the copy it held, '
+                            "not the server's refused one."}',
             ),
           ].join('\n\n'),
         ),
@@ -301,6 +315,7 @@ class _VaultScreenState extends State<VaultScreen>
     if (useServer == null || !mounted) return;
 
     var unresolved = 0;
+    _vault.lastDropExport = null;
     for (final conflict in conflicts) {
       final resolved = useServer
           ? await _vault.takeServerVersion(conflict.id)
@@ -316,6 +331,16 @@ class _VaultScreenState extends State<VaultScreen>
     }
     if (!mounted) return;
     setState(() {});
+    final dropped = _vault.lastDropExport;
+    if (dropped != null) {
+      // web-p7 review 7 B1: a change below a refused copy was dropped.
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Your change was dropped; it is saved in $dropped.'),
+          duration: const Duration(seconds: 8),
+        ),
+      );
+    }
     if (unresolved == 0) return;
     if (useServer) {
       // Shadows from before the per-object copy was stored: only a full
@@ -446,7 +471,9 @@ class _VaultScreenState extends State<VaultScreen>
     if (!mounted) return;
     void refused(String error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error)));
     }
 
     try {

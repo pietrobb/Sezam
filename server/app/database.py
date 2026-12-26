@@ -17,6 +17,7 @@ from typing import AsyncGenerator, Awaitable, Callable, Optional, TypeVar
 
 from .config import ServerConfig
 from .models.schemas import normalize_username
+from . import log_copy
 
 logger = logging.getLogger(__name__)
 
@@ -386,6 +387,15 @@ CREATE TABLE IF NOT EXISTS team_log (
     created_at      BIGINT NOT NULL,
     INDEX idx_team_log_author (author)
 ) ENGINE=InnoDB DEFAULT CHARSET=ascii;
+
+-- The same records again, stored with them (app/log_copy.py).
+CREATE TABLE IF NOT EXISTS vault_team_log_copy (
+    seq             BIGINT PRIMARY KEY,
+    hash            CHAR(64) NOT NULL,
+    body            TEXT NOT NULL,
+    sig             CHAR(128) NOT NULL,
+    commit_token    CHAR(32) NULL
+) ENGINE=InnoDB DEFAULT CHARSET=ascii;
 """
 
 SCHEMA_COLLATION = "utf8mb4_uca1400_ai_ci"
@@ -473,6 +483,21 @@ async def _outdated_schema(cur) -> Optional[list[str]]:
                 lacking.append(f"{table}.{column} as {_column_text(wanted)}, not {_column_text(have)}")
         lacking += [f"index {table}.{i}" for i in sorted(wanted_indexes) if (table, i) not in indexes]
     return lacking
+
+
+async def _creation_interrupted(cur, lacking: list[str]) -> bool:
+    """Review 13 of 06c2adf, recommendation 3: a server stopped while it
+    created a new database's tables left some of them and no server_instance
+    row (written after the last table), and every start after that refused
+    the database as one an older version created. Only whole tables may be
+    missing then: the ones there were created by this schema."""
+    if not lacking or not all(item.startswith("table ") for item in lacking):
+        return False
+    if "table server_instance" in lacking:
+        return True
+    await cur.execute("SELECT COUNT(*) FROM server_instance")
+    row = await cur.fetchone()
+    return not (row and row[0])
 
 
 INIT_SQL = """
@@ -576,6 +601,16 @@ class Database:
                     raise RuntimeError("Timed out waiting for the schema migration lock")
                 try:
                     lacking = await _outdated_schema(cur)
+                    if lacking and f"table {log_copy.TABLE}" in lacking:
+                        # The one table an existing database may lack (D5, the
+                        # owner's yes): made below, filled from the log at start.
+                        lacking.remove(f"table {log_copy.TABLE}")
+                    if await _creation_interrupted(cur, lacking):
+                        logger.warning(
+                            "The database's schema was left unfinished (%s): creating the rest",
+                            ", ".join(lacking),
+                        )
+                        lacking = []
                     if lacking:
                         raise RuntimeError(
                             "This database was created by an older Sezam server and lacks "

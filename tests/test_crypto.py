@@ -1570,6 +1570,12 @@ class TestDesktopPullConflicts:
             self.dek_id = dek_id
             self.dek = bytearray(b"\x61" * 32)
 
+        def unlock_dek(self, dek_id):
+            raise KeyError(dek_id)  # the fake holds no key the vault's key store could keep
+
+        def opened_by(self, dek_id):
+            return None
+
         def get_audit_dek(self):
             return self.dek_id, self.dek
 
@@ -1797,6 +1803,12 @@ class TestExplicitFullResync:
         def __init__(self, dek_id):
             self.dek_id = dek_id
             self.dek = bytearray(b"\x52" * 32)
+
+        def unlock_dek(self, dek_id):
+            raise KeyError(dek_id)  # the fake holds no key the vault's key store could keep
+
+        def opened_by(self, dek_id):
+            return None
 
         def get_audit_dek(self):
             return self.dek_id, self.dek
@@ -2036,7 +2048,9 @@ class TestWebPushConflictHandling:
         # The response body is now captured (was a bare `await apiFetch(...)`);
         # R11-P0-2: a folder key goes with its folder in one atomic batch.
         push = src.split("async function pushEncryptedVaultObjectLocked(", 1)[1].split("\nasync function ", 1)[0]
-        assert "const resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
+        assert "resp = bundle.length > 1" in push and ": await apiFetch('/api/sync'" in push
+        # R13 tl5: a refused atomic batch stays queued as a conflict.
+        assert "err.code === 'atomic_batch_conflict'" in push
         # Conflicts are inspected and surfaced as a distinguishable error.
         assert "resp.conflicts" in src
         assert "isSyncConflict" in src
@@ -2249,6 +2263,7 @@ function closeRevokeModal() {{}}
 async function renderAdminUserList() {{}}
 function alert(message) {{ alerts.push(message); }}
 function assertSyncUnitFits() {{}}
+async function noteWebStrays() {{}}
 {confirm}
 (async () => {{
   await confirmRevokeUser('USER');
@@ -2696,7 +2711,7 @@ class TestMobileConflictPreservation:
 
     def test_atomic_pull_preserves_dirty_rows_and_stores_server_shadow(self):
         src = self._source("services", "database_service.dart")
-        assert "version: 10" in src
+        assert "version: 11" in src
         assert "CREATE TABLE IF NOT EXISTS sync_conflicts" in src
         apply_pull = src.split("applyPullAndCommitCheckpoint", 1)[1].split(
             "// ── Settings", 1
@@ -3325,7 +3340,7 @@ if (!canEditObject(entry)) throw new Error('admin denied edit');
 
         assert "existingEntry && !canEditObject(existingEntry)" in web
         assert "if (!canEditObject(entry))" in web
-        assert "version: 10" in mobile_db
+        assert "version: 11" in mobile_db
         assert "access_level TEXT," in mobile_db
         assert "'access_level': accessLevel" in mobile_db
         assert "'access_level': pullObj.accessLevel" in mobile_sync

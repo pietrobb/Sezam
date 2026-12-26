@@ -123,15 +123,17 @@ def _deleted_subtree(vault: Vault, node_id: str) -> list[str]:
 def _resealed_entry(vault: Vault, row) -> tuple:
     meta = _open_sealed(vault, row["encrypted_meta"], row["id"], row["version"], BlobKind.ENTRY_META)
     data = _open_sealed(vault, row["encrypted_data"], row["id"], row["version"], BlobKind.ENTRY_DATA)
-    if row["dek_id"] is None:
+    noted = vault._key_in_place(row["encrypted_meta"], row["dek_id"], row["node_id"])
+    if noted is None:
         dek_id, dek = vault.dek_mgr.get_dek_for_node(row["node_id"])
     else:
-        dek_id, dek = row["dek_id"], vault.dek_mgr.unlock_dek(row["dek_id"])
+        dek_id, dek = noted, vault.dek_mgr.unlock_dek(noted)
     version = row["version"] + 1
     seal = dict(dek=dek, dek_id=ulid_to_bytes(dek_id), object_id=ulid_to_bytes(row["id"]), version=version)
     return (
         encrypt(plaintext=meta, blob_kind=BlobKind.ENTRY_META, **seal),
         encrypt(plaintext=data, blob_kind=BlobKind.ENTRY_DATA, **seal),
+        noted,
         version,
         row["id"],
     )
@@ -140,10 +142,12 @@ def _resealed_entry(vault: Vault, row) -> tuple:
 def _resealed_node(vault: Vault, row) -> tuple:
     meta = _open_sealed(vault, row["encrypted_meta"], row["id"], row["version"], BlobKind.NODE_META)
     header_dek_id = bytes_to_ulid(parse_envelope(bytes(row["encrypted_meta"])).dek_id)
-    if row["dek_id"] is not None and header_dek_id == row["dek_id"]:
-        dek_id, dek = row["dek_id"], vault.dek_mgr.unlock_dek(row["dek_id"])
-    else:
+    own = row["dek_id"] if header_dek_id == row["dek_id"] else None
+    dek_id = vault._key_in_place(row["encrypted_meta"], own, row["parent_id"])
+    if dek_id is None:
         dek_id, dek = vault.dek_mgr.get_dek_for_node(row["parent_id"])
+    else:
+        dek = vault.dek_mgr.unlock_dek(dek_id)
     version = row["version"] + 1
     blob = encrypt(
         plaintext=meta, dek=dek, dek_id=ulid_to_bytes(dek_id),
@@ -164,7 +168,7 @@ def _write(vault: Vault, nodes: list[tuple], entries: list[tuple]) -> None:
             nodes,
         )
         db.executemany(
-            "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, version = ?, "
+            "UPDATE entries SET encrypted_meta = ?, encrypted_data = ?, dek_id = ?, version = ?, "
             "is_deleted = 0 WHERE id = ?",
             entries,
         )

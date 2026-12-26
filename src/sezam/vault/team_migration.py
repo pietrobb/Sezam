@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 from .. import teamlog
 from ..models import new_ulid
-from . import oplock
+from . import oplock, unnamed_removal
 from .sync_common import CONFIRMED_MEMBER_KEYS_META, confirm_member_keys, vouched_access_level
 from .team_log_local import unlogged_folder_keys
 
@@ -305,6 +305,7 @@ def _admin_member(vault: Vault, client: SyncClient, user_id: str):
     member = state.members.get(user_id)
     if user_id == me or member is None or not member.active:
         raise ValueError(f"{user_id} is not another active member of the team log")
+    unnamed_removal.refuse_half_a_removal(state, user_id)
     return state, member
 
 
@@ -372,17 +373,30 @@ def hand_over_admin(
             "nothing was handed over."
         )
     state, member = _admin_member(vault, client, user_id)
-    waits = sorted(folder for folder in state.folders if not teamlog.may_seal(state, folder))
+    # R13 d15-sa review 5 B1: a folder waiting for a re-key this device can
+    # never make (it holds the folder's key as a row it does not open)
+    # refused every handover, the one way to a member who can: it goes to a
+    # member the log lets hold that key, whose push then makes the re-key.
+    waits = sorted(
+        folder for folder in state.folders if not teamlog.may_seal(state, folder) and not (
+            vault.holds_unopenable_key(key := teamlog.current_key(state, folder))
+            and teamlog.may_hold_key(state, user_id, key))
+    )
     if waits:
         raise RuntimeError(
             f"{len(waits)} team folder(s) wait for a re-key ('sezam push'); nothing was handed over."
         )
     # Review c78fd19 (R13-8): the new admin re-keys every folder this account
     # held only as admin (revocation.finish_handover_rekeys), so it needs each
-    # current key first.
+    # current key first. R13 d15-sa review 5 B1: also a key the log lets them
+    # hold by their access, when this vault holds no envelope of it for them
+    # (a re-key whose records the server's log lost withdrew it): made admin
+    # without it, every sync of theirs raised CryptoError on its re-key.
     lacking = [
         key for folder in sorted(state.folders)
         if not teamlog.may_hold_key(state, user_id, key := teamlog.current_key(state, folder))
+        or not vault.db.fetchone(
+            "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?", (key, user_id))
     ]
     envelope_ids = vault.seal_handover_envelopes(user_id, bytes.fromhex(member.encryption_pk), lacking)
     changes = [

@@ -14,7 +14,9 @@ from typing import Optional
 from .. import key_vouchers, teamlog
 from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
-from . import outbox, pending_states, sync_core
+from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed_removal
+from .misplaced import PULLED_MOVES_META, leaves_its_folder, note_pulled_move
+from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
 from .key_rotation import (
     open_old_kek,
@@ -25,7 +27,7 @@ from .sync_common import (
     STALE_OWN_WRAPS_META,
     logger,
 )
-from .sync_writers import UNKNOWN_KEY_ENVELOPES_META
+from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 
 
 class ApplyMixin:
@@ -89,6 +91,9 @@ class ApplyMixin:
                 )
                 if decision in ("sent", "adopt_as_base"):
                     self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
+                    # Review 8 B1: a drop goes back to the copy the change now builds on.
+                    queued_base.follow(self._db, obj_id, object_type, version, payload, parent_ref,
+                                       is_deleted, payload_hash)
                 # Stateful test SecondAdminMachine@40: the server holds this
                 # very change (here a delete another device made too), but the
                 # row also rides in this device's unsent re-key batch - its
@@ -98,12 +103,20 @@ class ApplyMixin:
                     pending_states.rekey_batch(self._db).get("object_ids") or []
                 ):
                     outbox.drop_write(self._db, obj_id)
-                if decision == "conflict":
+                # R13 d12-sa1 (plan WP3): another device of the folder's owner
+                # sealed the same server copy again first; this device's own
+                # seal of it gives way and the copy is applied below.
+                gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)
+                if decision == "conflict" and not gives_way:
                     self._record_pull_conflict(obj, payload, local_row["version"])
-                return
+                if not gives_way:
+                    return
 
         if object_type == "node":
+            held = self._db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (obj_id,))
             self._apply_node(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
+            if obj_id in self._pulled_moves:
+                note_pulled_move(self._db, obj_id, held["parent_id"], self._signer_id(obj))
         elif object_type == "entry":
             self._apply_entry(obj_id, parent_ref, payload, version, is_deleted, payload_hash)
         elif object_type == "dek":
@@ -129,6 +142,7 @@ class ApplyMixin:
         seq = self._db.fetchone(
             "SELECT commit_seq FROM object_server_seq WHERE object_id = ?", (obj_id,)
         )
+        row_hash, pulled_hash = local_hash, (payload_hash or "").lower()
         local_hash, payload_hash = self._copy_hashes(obj_id, existing, version, local_hash, payload_hash)
         decision = sync_core.call(
             "against_held",
@@ -142,6 +156,42 @@ class ApplyMixin:
                 "pulled": {"version": version, "hash": payload_hash or ""},
             }],
         )[0]
+        left_unsent = self._db.get_meta_json(pending_states.RESYNC_LEFT_UNSENT_META) or {}
+        if obj_id in left_unsent:
+            # R13 ph5 (sync_resync._unsent_work_on_held): the row is unsent
+            # work a full resync left in place of the server's copy, which
+            # waited. That work is in the copy the resync saved (rule (b));
+            # the row's version is this device's own number, confirmed by no
+            # server. The server copy it was made on (the very message held,
+            # R17-N1), or a later one, comes in; an older one is a rollback
+            # as ever. A row changed since (edited again, or taken from the
+            # server) is judged as any.
+            base_version, base_hash, left_version, left_hash, _parent = left_unsent[obj_id]
+            still_left = not existing["queued"] and (existing["version"], row_hash) == (left_version, left_hash)
+            from_base_on = version > base_version or (
+                version == base_version and pulled_hash == base_hash and self._held_as_verified(obj_id, version))
+            if decision == "apply" or not still_left or from_base_on:
+                self._db.set_meta_json(pending_states.RESYNC_LEFT_UNSENT_META, {
+                    i: left for i, left in left_unsent.items() if i != obj_id})
+                if decision != "apply" and still_left:
+                    logger.warning(
+                        "The server's copy of %s %s (version %d) replaces the unsent work a full "
+                        "resync left in its place", kind, obj_id, version)
+                    return False
+        rejoin_held = self._db.get_meta_json(pending_states.REJOIN_HELD_META) or []
+        if obj_id in rejoin_held:
+            self._db.set_meta_json(pending_states.REJOIN_HELD_META, [i for i in rejoin_held if i != obj_id])
+            if decision == "equivocation" and not existing["queued"]:
+                # R13 x1 (reseed._note_copies_held_back_at_rejoin): the rejoin's
+                # server state wins for what its closing pull held back. As rule
+                # (b), the copy replaced is in the file the rejoin saved, and
+                # reported (capability run 1096).
+                saved_to = self._db.get_meta(pending_states.REJOIN_HELD_SAVED_META)
+                logger.warning("Rejoin: the server's copy of %s %s replaces the one held (version %d); "
+                               "this device's copy is saved to %s", kind, obj_id, version, saved_to)
+                self._replaced_at_rejoin.append(
+                    {"id": obj_id, "type": kind, "version": version, "saved_to": saved_to})
+                return False
         if decision == "equivocation":
             logger.warning(
                 "EQUIVOCATION DETECTED on %s %s at version %d: local hash %s != server hash %s",
@@ -163,6 +213,16 @@ class ApplyMixin:
             # held here, so no voucher names it.
             self._verified_entries.pop(obj_id, None)
         return decision != "apply"
+
+    def _held_as_verified(self, obj_id: str, version: int) -> bool:
+        """The pulled copy that just verified is the message this device holds
+        at ``version``, signer and key included (held_signed)."""
+        verified = self._verified_entries.get(obj_id)
+        entry = key_vouchers.object_entry(*verified) if verified is not None else None
+        return entry is not None and self._db.fetchone(
+            "SELECT 1 FROM held_signed WHERE object_id = ? AND version = ? AND digest = ?",
+            (obj_id, version, entry[2]),
+        ) is not None
 
     def _copy_hashes(
         self, obj_id: str, existing, version: int, local_hash: str,
@@ -194,6 +254,29 @@ class ApplyMixin:
             f"{local_hash}|{existing['parent'] or ''}|{int(bool(existing['is_deleted']))}",
             f"{payload_hash or ''}|{pulled.get('parent_ref') or ''}|{int(bool(pulled.get('is_deleted')))}",
         )
+
+    def _follow_pulled_moves(self) -> None:
+        """The folders this pull moved take their target's keys here too
+        (personal_root.follow_pulled_move); what it sealed again goes out
+        with the next push."""
+        from .personal_root import follow_pulled_move
+        from .team_log_local import local_team_state
+
+        # Kept with the pull itself (R13 r2-launder): one that ended in between
+        # left the folder to fold_unlogged_folder_keys, which seals all of it.
+        noted = self._db.get_meta_json(PULLED_MOVES_META) or {}
+        moved = {**{node_id: [None, None] for node_id in self._pulled_moves}, **noted}
+        self._pulled_moves = []
+        if not moved or self._dek_mgr is None:
+            return
+        team = local_team_state(self._db)
+        for node_id, (held_in, signer) in moved.items():
+            with self._db.transaction(immediate=True):
+                resealed = follow_pulled_move(self._db, self._dek_mgr, node_id, team, held_in, signer)
+                if noted.pop(node_id, None) is not None:
+                    self._db.set_meta_json(PULLED_MOVES_META, noted)
+            for object_id in resealed:
+                self._push_cache.pop(object_id, None)
 
     def _apply_node(
         self, obj_id: str, parent_ref: Optional[str],
@@ -272,6 +355,8 @@ class ApplyMixin:
                 "is_deleted = ? WHERE id = ?",
                 (parent_ref, payload, dek_id, version, is_deleted, obj_id),
             )
+            if not is_deleted and existing["parent"] != parent_ref:
+                self._pulled_moves.append(obj_id)
         else:
             self._db.execute(
                 "INSERT INTO nodes (id, parent_id, encrypted_meta, dek_id, version, is_deleted) "
@@ -319,13 +404,17 @@ class ApplyMixin:
                 f"Entry {obj_id} payload too short ({len(payload)} bytes)"
             )
         meta_len = struct.unpack(">I", payload[:4])[0]
-        if 4 + meta_len > len(payload):
-            raise ValueError(
-                f"Entry {obj_id} meta_len {meta_len} exceeds payload size {len(payload)}"
-            )
-        encrypted_meta = payload[4:4 + meta_len]
-        encrypted_data = payload[4 + meta_len:]
+        encrypted_meta, encrypted_data = payload[4:4 + meta_len], payload[4 + meta_len:]
+        if len(encrypted_data) <= 4:
+            # rekey_net: too few for any data. It does not open, but it stops
+            # no pull (its own writer could not be removed). The length is held
+            # in the data's place, so that a delete builds on the copy as it
+            # came: four bytes held there are always that (schema.row_payload).
+            encrypted_meta, encrypted_data = payload[4:], payload[:4]
 
+        if existing and not existing["is_deleted"] and leaves_its_folder(
+                self._judged_team, existing["encrypted_meta"], encrypted_meta):
+            self._keep_replaced_fields(obj_id, existing)
         outbox.drop_write(self._db, obj_id)
         if existing:
             # A tombstone carries what was deleted (stateful test SM2): keeping
@@ -441,6 +530,8 @@ class ApplyMixin:
         if node_id is not None or foreign or scope not in ("root", "audit", "personal"):
             scope = None
         if existing:
+            if self._dek_mgr is not None:
+                key_store.keep_opened(self._dek_mgr, obj_id)  # R1: before its wrap is replaced
             self._db.execute(
                 "UPDATE deks SET node_id = ?, encrypted_dek = ?, version = ? WHERE id = ?",
                 (node_id, payload, version, obj_id),
@@ -491,6 +582,9 @@ class ApplyMixin:
         waiting = self._db.get_meta_json(UNKNOWN_KEY_ENVELOPES_META) or {}
         if waiting.pop(obj_id, None) is not None:  # this copy decides now
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
+        not_taken = self._db.get_meta_json(LOG_REFUSED_ENVELOPES_META) or {}
+        if not_taken.pop(obj_id, None) is not None:  # and here
+            self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
         if is_deleted:
             # Stateful test SM24a: another device of this account withdrew a
             # grant with no folder to re-key (tombstone GC took it there); this
@@ -505,9 +599,14 @@ class ApplyMixin:
                 "SELECT 1 FROM nodes WHERE dek_id = ? AND is_deleted = 0", (held["dek_id"],)
             ):
                 pending_states.note_withdrawn_holder(self._db, held["dek_id"], held["user_id"])
-            if self.hold_own_envelope(obj_id):
-                outbox.sent(self._db, outbox.WITHDRAWAL, obj_id)
-                return
+            # This account's own envelope goes even while own items here are
+            # sealed with its key: key_store keeps the key (R1, kept just
+            # below), which is what hold_own_envelope (R17 #501, R18 #518,
+            # p503_sa3) did; plan WP3 review 1 B2 removed that duplicate.
+            mine = self._db.fetchone(
+                "SELECT dek_id FROM access_envelopes WHERE id = ? AND user_id = ?", (obj_id, self._user_id))
+            if mine is not None and self._dek_mgr is not None:
+                key_store.keep_opened(self._dek_mgr, mine["dek_id"])  # R1: at receipt, before it goes
             self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (obj_id,))
             self._db.execute(
                 "INSERT OR IGNORE INTO withdrawn_envelopes (envelope_id) VALUES (?)", (obj_id,)
@@ -530,8 +629,15 @@ class ApplyMixin:
                 team, created_by, user_id, dek_id, obj.get("access_level"), target.encryption_pk,
             ):
                 logger.warning("Envelope %s refused by the team log", obj_id)
+                own_to_removed = unnamed_removal.goes_with_their_rekey(self, team, created_by, user_id, dek_id)
+                if not own_to_removed and teamlog.current_key(team, team.dek_index[dek_id][0]) == dek_id:
+                    # Not stored and not used; kept as the server sent it for
+                    # the pull after the log takes it, or removes its member
+                    # (LOG_REFUSED_ENVELOPES_META).
+                    not_taken[obj_id] = obj
+                    self._db.set_meta_json(LOG_REFUSED_ENVELOPES_META, not_taken)
                 if (
-                    created_by == self._user_id and target is not None and not target.active
+                    own_to_removed
                     and obj_id not in lost
                     and not self._db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (obj_id,))
                 ):
@@ -557,7 +663,9 @@ class ApplyMixin:
             logger.warning("Envelope %s on a key the team log does not know; held until it does", obj_id)
             waiting[obj_id] = obj
             self._db.set_meta_json(UNKNOWN_KEY_ENVELOPES_META, waiting)
+            unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)
             return
+        unnamed_removal.note_received_behind(self, team, obj_id, dek_id, user_id)
         # Save only a signature verified with the log's current key at receipt,
         # never a key picked from the server's archive after it was retired.
         if team is not None and dek_id in team.dek_index:

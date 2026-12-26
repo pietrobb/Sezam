@@ -10,6 +10,7 @@ raised on purpose.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -35,14 +36,26 @@ class PhoneDevice:
         self.log_path = work / "flutter.log"
         env = {**os.environ, "SEZAM_X3_SERVER": url, "SEZAM_X3_DIR": str(work)}
         self._log = open(self.log_path, "w", encoding="utf-8")
-        # The build is the part two flutter runs must not share; the first
-        # answer comes once the test runs.
-        with _mobile_build_lock():
+        # Held until close(): another flutter run in this mobile/ rewrites the
+        # native assets this phone has loaded (in place) and the phone crashed
+        # with a segmentation fault (R13 integration, pytest -n 3).
+        self._lock = contextlib.ExitStack()
+        self._lock.enter_context(_mobile_build_lock())
+        self.proc = None
+        started = False
+        try:
             self.proc = subprocess.Popen(
                 [flutter(), "test", "--reporter", "expanded", PHONE_TEST], cwd=MOBILE, env=env,
                 stdout=self._log, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
             )
             self.first = self.do("view")
+            started = True
+        finally:
+            if not started:  # a failed start lets the lock go for the next test
+                if self.proc is not None and self.proc.poll() is None:
+                    self.proc.kill()
+                    self.proc.wait(timeout=30)
+                self._lock.close()
 
     def _output(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
@@ -69,6 +82,12 @@ class PhoneDevice:
                 time.sleep(0.05)
 
     def close(self) -> str:
+        try:
+            return self._stop()
+        finally:
+            self._lock.close()  # held since the start (see __init__)
+
+    def _stop(self) -> str:
         if self.proc.poll() is None:
             self.do("quit")
             try:

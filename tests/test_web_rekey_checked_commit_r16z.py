@@ -34,6 +34,7 @@ let journal = null;
 let pulls = 0;
 const state = {{ userId: 'ME', keyEpoch: 3, syncCheckpoint: null }};
 function assertSyncUnitFits() {{}}
+async function noteWebStrays() {{}}
 function postAtomicSyncBatch(objects, fields) {{
   return apiFetch('/api/sync', {{ method: 'POST', body: {{ ...fields, objects, atomic_batch: true }} }});
 }}

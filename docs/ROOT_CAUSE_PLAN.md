@@ -91,7 +91,9 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   Rotácia nesie zoznamy novým kľúčom. Pre rotácie spred #443 a neaktívne účty
   (capability review run 480) každý desktop aj mobil (run 482) pošle zoznam verzií,
   ktoré drží, pri prvom sync s #443 a po každej rotácii, ktorú uvidí. Web medzi
-  reláciami nič overené nedrží, preto nič neposiela. Zvyšok: člen, ktorý takú
+  reláciami nič overené nedrží, preto nič neposiela. (Plán WP8: od R1 web drží
+  medzi reláciami kľúčový materiál, ktorý otvoril, nie však dôveru: každé použitie
+  sa rozhodne znova podľa denníka daného pullu, `held_key_use`.) Zvyšok: člen, ktorý takú
   verziu nikdy nedržal a ktorého účet ani žiadny admin ju nedrží, ju nedostane, kým
   sa nesynchronizuje podpisovateľ, admin alebo desktop či mobil jeho účtu, ktorý ju
   drží. Otvorené pre operátora: člen len s webom, ktorého podpisovateľ je jediný
@@ -183,6 +185,48 @@ nálezu sa začína otázkou, ktorý invariant porušuje. Ak taký nie je, dopln
   - Každý stav má export, zahodenie, prevzatie serverovej verzie alebo inú výslovnú akciu.
 - **Test:** po každom kroku state machine sa overí, že ku každému aktuálnemu stavu
   existuje akcia, ktorá ho z UI ukončí a nezahodí dáta bez potvrdenia.
+- **R1, kľúče (plán WP2):** kľúč, ktorý zariadenie otvorilo pod autoritou denníka,
+  sa drží v append-only tabuľke `key_store` a žiadny sync, plný resync, reseed,
+  abandon, prevzatie ani rotácia ho nezmaže; zrkadlo (`deks`, `dek_archive`,
+  `access_envelopes`) sa prerezáva ďalej. Použitie rozhoduje pri každom
+  otvorení jadro (`held_key_use`) podľa potvrdeného denníka; pečatí sa len
+  aktuálnym kľúčom z denníka. Staré heslo neotvorí nič: zmena hesla tabuľku
+  prebalí v tej istej transakcii (D2). Invariant stavového stroja
+  `no_device_loses_key_material`. Jediná výnimka z „nič sa nepovyšuje“
+  (R11 časť 3): schéma 3 → 4 pridá len túto tabuľku a jej spúšťače, pod
+  výhradným zámkom používania.
+  Telefón (plán WP10, review C11) má tú istú tabuľku s tými istými spúšťačmi
+  a pýta sa toho istého jadra; plní ju koniec každého pullu, začiatok plného
+  resyncu a zmena KEK či identity, prebalí ju zmena hesla. Jeho databáza
+  sa povyšuje 10 → 11 (len táto tabuľka).
+- **Kľúč, ktorý drží iné zariadenie (plán WP6):** `unlock_dek` vyhodí
+  `KeyUnavailable(key, holders)` (držitelia z potvrdeného denníka); každý
+  volajúci v synchronizácii to ukáže ako jeden stav
+  `waits_for_key_held_elsewhere` s cestou von, nie ako pád.
+- **R1 na webe (plán WP8, review C10):** stránka drží každý kľúč, ktorý pull
+  otvoril pod autoritou denníka, v IndexedDB (`key_store:<účet>:<id KEK>:<id
+  kľúča>`), zapečatený kľúčom odvodeným z KEK, s pôvodom (zdroj; genesis,
+  priečinok a autor záznamu `folder.key`) v AAD. Reload, plný pull ani
+  odhlásenie ho nezmažú. Každé použitie rozhoduje jadro (`held_key_use`) podľa
+  denníka toho pullu; kľúč, ktorý denník menuje a nedovolí držať, ide len na
+  prebalenie (`supersededDeks`). Iné bajty pod tým istým id sa uložia vedľa
+  v karanténe a nepoužijú sa. D2 („staré heslo neotvorí nič“): záznamy pod KEK,
+  ktorý zmena hesla inde nahradila, sa prebalia pod nový KEK len vtedy, keď
+  používateľ zadá staré heslo (pýta sa naň obnova odložených zmien, a keď nie
+  je nič odložené, raz prihlásenie); keď ho odmietne, zmažú sa. Zmena hesla na
+  samotnej stránke (org recovery, zverejnenie kotvy s novým heslom) prebalí
+  záznamy v transakcii IndexedDB, ktorá ukladá jej žurnál, a záznamy starého
+  KEK zmaže v tej, ktorá ho maže po prijatí serverom (review 1 WP8, B2).
+- **R3/R4 na webe (plán WP8):** zápis, ktorý server odmietol pre denník
+  (`conflicts[].code`/`error` 409 aj odpovede 200), je pomenovaný čakajúci stav
+  (`waits_for_team_log`, `sealed_with_old_generation`, `waits_for_rekey`,
+  `refused_by_team_log`, `refused_by_server`), nikdy „[object Object]“ ani
+  „Atomic batch conflict“. Rovnaký odmietnutý šifrový text sa proti tomu istému
+  denníku znova nepošle: uloženie aj Retry najprv stiahnu denník servera
+  a zápis zapečatia znova kľúčom, ktorý určí jadro (`reseal_target`); tak isto
+  obnova odložených zmien. Zápis, ktorý server zadržal pre stratený denník
+  (`team_log_required`), nebol odmietnutý pre svoj šifrový text: Retry ho
+  pošle znova, keď denník niektoré zariadenie vráti (review 1 WP8, B1).
 
 ### Prednosť INV-5 a INV-7 (review e443cbc, R15-P4)
 

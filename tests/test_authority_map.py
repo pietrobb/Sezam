@@ -31,7 +31,7 @@ from sezam.vault.sync_client import SyncClient
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HAS_QT = importlib.util.find_spec("PySide6") is not None
-NOT_AUTH = {"get_db", "get_config", "get_jwt_manager"}
+NOT_AUTH = {"get_db", "get_config", "get_jwt_manager", "whole_team_log"}
 SQL_WRITE = re.compile(r"\b(INSERT\s+(IGNORE\s+)?INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|REPLACE\s+INTO)\b", re.I)
 
 

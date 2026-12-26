@@ -22,10 +22,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/vault_models.dart';
 import 'auth_service.dart';
+import 'below_refused.dart';
 import 'crypto_service.dart';
 import 'database_service.dart';
+import 'key_store.dart';
 import 'key_rotation.dart';
 import 'key_vouchers.dart';
+import 'queued_base.dart';
 import 'sync_checkpoint.dart';
 import 'sync_core.dart';
 import 'sync_limits.dart';
@@ -138,18 +141,20 @@ Set<String> notServedRows(
   Set<String> served,
 ) => {
   ...(syncCore('not_served', {
-    'held': [
-      for (final row in rows)
-        {
-          'id': row['id'],
-          'object_type': row['object_type'],
-          'queued': row['queued'] == 1,
-          'is_deleted': row['is_deleted'] == 1,
-          'confirmed': row['commit_seq'] != null,
-        },
-    ],
-    'served': served.toList(),
-  }) as List).cast<String>(),
+            'held': [
+              for (final row in rows)
+                {
+                  'id': row['id'],
+                  'object_type': row['object_type'],
+                  'queued': row['queued'] == 1,
+                  'is_deleted': row['is_deleted'] == 1,
+                  'confirmed': row['commit_seq'] != null,
+                },
+            ],
+            'served': served.toList(),
+          })
+          as List)
+      .cast<String>(),
 };
 
 /// Of the [held] rows, the copies [own] says this account signed that the
@@ -160,27 +165,30 @@ List<Map<String, Object?>> lostByServerRows(
   List<Map<String, dynamic>> held,
   List<Map<String, dynamic>> served,
   bool Function(Map<String, dynamic> row) own,
-) => (syncCore('lost_by_server', {
-  'held': [
-    for (final row in held)
-      {
-        'id': row['id'],
-        'version': row['version'],
-        'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
-        'own': own(row),
-        'hash': row['payload_hash'] ?? '',
-      },
-  ],
-  'served': [
-    for (final row in served)
-      if (isServerConfirmedRow(row))
-        {
-          'id': row['id'],
-          'version': row['version'],
-          'hash': row['payload_hash'] ?? '',
-        },
-  ],
-}) as List<Object?>).cast<Map<String, Object?>>();
+) =>
+    (syncCore('lost_by_server', {
+              'held': [
+                for (final row in held)
+                  {
+                    'id': row['id'],
+                    'version': row['version'],
+                    'is_deleted': (row['is_deleted'] as int? ?? 0) != 0,
+                    'own': own(row),
+                    'hash': row['payload_hash'] ?? '',
+                  },
+              ],
+              'served': [
+                for (final row in served)
+                  if (isServerConfirmedRow(row))
+                    {
+                      'id': row['id'],
+                      'version': row['version'],
+                      'hash': row['payload_hash'] ?? '',
+                    },
+              ],
+            })
+            as List<Object?>)
+        .cast<Map<String, Object?>>();
 
 /// May a pull [reply] be applied: the core decides (core/src/gate.rs), as on
 /// the desktop and the web (tests/vectors/rollback_gate.json). [gone]: the
@@ -195,16 +203,16 @@ Object? pullGate(
 }) {
   final head = reply['head_commit_seq'];
   return (syncCore('gate', {
-            'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
-            'reply': {
-              'gone': gone,
-              'head_commit_seq': head is int ? head : null,
-              'check_token': reply['check_token'],
-            },
-            'rollback_pending': rollbackPending,
-            'recheck': recheck,
-          })
-          as Map<String, Object?>)['gate'];
+        'checkpoint': {'seq': lastSeq, 'anchor_token': checkToken},
+        'reply': {
+          'gone': gone,
+          'head_commit_seq': head is int ? head : null,
+          'check_token': reply['check_token'],
+        },
+        'rollback_pending': rollbackPending,
+        'recheck': recheck,
+      })
+      as Map<String, Object?>)['gate'];
 }
 
 /// Where deltas resume after an applied pull: the core's next_cursor (from
@@ -245,7 +253,11 @@ String computeStateHash(
             {
               'id': object['id'] as String,
               'version': object['version'] as int,
-              'payload_hash': crypto.sha256Hex(object['payload'] as Uint8List),
+              // web-p7 review 3 B2: a queued change counts as the copy it
+              // builds on (confirmedStateObject), whose hash goes as is.
+              'payload_hash':
+                  object['state_payload_hash'] as String? ??
+                  crypto.sha256Hex(object['payload'] as Uint8List),
               'parent_ref': object['parent_ref'],
               'is_deleted': deleted(object['is_deleted']),
               'object_type': object['object_type'] as String,
@@ -254,6 +266,35 @@ String computeStateHash(
         ],
       })
       as String;
+}
+
+/// web-p7 review 3 B2: the state hash fields of a vault_objects row as the
+/// server confirmed it. A queued change of a row the server confirmed (it
+/// keeps its commit_seq) counts as the copy it builds on: its base version
+/// and hash (the hash as is), with the row's parent, type and target, live
+/// (the phone moves nothing; a delete is made on a live copy). Counted with
+/// its new payload, the state at an unchanged seq changed here, not on the
+/// server: a pull at the same seq after an edit (after a push the server
+/// refused, the forged move of P7 pulled before the edit) said STATE
+/// MISMATCH on every Sync, and the conflict dialog was never reached.
+Map<String, dynamic> confirmedStateObject(Map<String, Object?> row) {
+  final base = row['base_version'];
+  final hash = row['base_hash'];
+  if (row['queued'] != 1 ||
+      row['commit_seq'] == null ||
+      base is! int ||
+      hash is! String) {
+    return stateObject(row);
+  }
+  return {
+    'id': row['id'] as String,
+    'version': base,
+    'state_payload_hash': hash,
+    'parent_ref': row['parent_ref'],
+    'is_deleted': 0,
+    'object_type': row['object_type'],
+    'target_user_id': row['target_user_id'],
+  };
 }
 
 /// The state hash fields of a vault_objects row or a server copy.
@@ -270,7 +311,12 @@ Map<String, dynamic> stateObject(Map<String, Object?> row) => {
 class SyncService {
   static final SyncService _instance = SyncService._();
   factory SyncService() => _instance;
-  SyncService._();
+  SyncService._() {
+    // web-p7 review 7 B1: 'Use the server's version' of a change below a
+    // refused copy writes it to an export file before it drops it.
+    _vault.exportBeforeDrop = (rows) async =>
+        (await _exportDirtyObjects(rows: rows))?.path;
+  }
 
   /// SharedPreferences key of the account name this phone signs in with.
   static const usernamePrefKey = 'sezam_username';
@@ -607,6 +653,43 @@ class SyncService {
   }
 
   static const keyVoucherMaxPages = 64;
+
+  /// Review 13 of 06c2adf (4): this account's signing keys, the current one
+  /// first, then each earlier one the rotation chain in the server's archive
+  /// vouches for (core/src/keyring.rs). Empty when the server cannot be
+  /// reached (an offline import still has the team log's keys); a server
+  /// whose current key is not this phone's is refused (TOFU), as on pull.
+  Future<List<Uint8List>> ownSigningKeyRing() async {
+    final userId = _vault.userId;
+    final signingPk = _vault.signingPublicKey;
+    if (!isConfigured ||
+        !isAuthenticated ||
+        userId == null ||
+        signingPk == null) {
+      return const [];
+    }
+    var unavailable = false;
+    try {
+      return await resolveAuthorSigningKeys(
+        ownerId: userId,
+        currentUserId: userId,
+        currentUserSigningPk: signingPk,
+        loadKnownKey: _db.getKnownKey,
+        fetchPublicKeys: (id) async {
+          try {
+            return await _fetchPublicKeys(id);
+          } catch (_) {
+            unavailable = true;
+            rethrow;
+          }
+        },
+        saveKnownKey: _db.upsertKnownKey,
+      );
+    } on SyncIntegrityException {
+      if (unavailable) return const [];
+      rethrow;
+    }
+  }
 
   Future<Map<String, dynamic>> _fetchPublicKeys(String userId) async {
     final response = await _http.get(
@@ -957,13 +1040,20 @@ class SyncService {
   /// Server assigns commit_seq for each accepted object.
   Future<PushResult> push() => _exclusive(_push);
 
-  Future<PushResult> _push() async {
+  /// [again]: the changes built on a collected tombstone go out ([_push]).
+  Future<PushResult> _push({bool again = false}) async {
     _ensureAuthenticated();
     if (await _db.getSetting(serverRollbackSetting) != null) {
       // R11-P0-4 (review 11 of de4a8891): a phone that saw the server go back
       // pushed on as if nothing happened. The pull first: one that matches
       // this phone's checkpoint clears the flag, else it throws.
       await _pull(fullResync: false);
+    }
+    if (await _vault.rootIsUnsent()) {
+      // R13 phone-check: another device may have made the account's root.
+      _pulledForRoot = await _pull(fullResync: false);
+      await _vault.reloadData();
+      await _vault.settleRoot();
     }
     // INV-7: a log refused at unlock holds back the team's rows only, each
     // reported with the refusal (its cause and way out); the personal tree's go.
@@ -1050,6 +1140,7 @@ class SyncService {
         : null;
     var acceptedCount = 0;
     var conflictCount = errors.length;
+    var rebuilt = false;
     // Review 526419e #1: at most 1000 objects / 16 MiB per request; each
     // chunk is marked clean as soon as it landed.
     for (final chunk in splitForPush(objects)) {
@@ -1110,6 +1201,47 @@ class SyncService {
           );
         }
       });
+      // web-p7 review 2 B1: a conflict below a folder the pulls refused is
+      // one the user resolves (getSyncConflicts names it).
+      await noteConflictsBelowRefused(db, [
+        for (final c in conflicts)
+          if (c is Map) Map<String, dynamic>.from(c),
+      ]);
+      if (!again) {
+        // R13 small-ends 2: an item deleted on another device whose tombstone
+        // the server collected. No pull brings a copy to choose from, and the
+        // change was refused on every sync. It goes on the collected copy, as
+        // on the desktop: an edit brings the item back, and the user can
+        // delete it. A conflict the app shows is left to the user's choice.
+        final open = {
+          for (final c in await _db.getSyncConflicts()) c['object_id'],
+        };
+        for (final c in conflicts) {
+          final version = c['server_version'];
+          final hash = c['server_payload_hash'];
+          if (c['code'] != collectedObjectCode ||
+              open.contains(c['id']) ||
+              // Unsigned: a base the server never takes (422 for the whole
+              // push) would hold back everything this phone has to send.
+              version is! int ||
+              version < 0 ||
+              version >= 0x7fffffff ||
+              hash is! String ||
+              !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
+            continue;
+          }
+          try {
+            await _vault.keepOverCollected(c['id'] as String, (
+              version: version,
+              hash: hash,
+            ));
+            rebuilt = true;
+          } catch (e) {
+            // That one stays refused; the rest of the push and the pull go on.
+            errors.add("${c['id']}: $e");
+          }
+        }
+      }
       acceptedCount += accepted.length;
       conflictCount += conflicts.length;
       errors.addAll(
@@ -1121,6 +1253,15 @@ class SyncService {
       );
     }
 
+    if (rebuilt) {
+      // What this push refused is refused again, and reported, by that one.
+      final after = await _push(again: true);
+      return PushResult(
+        accepted: acceptedCount + after.accepted,
+        conflicts: after.conflicts,
+        errors: after.errors,
+      );
+    }
     return PushResult(
       accepted: acceptedCount,
       conflicts: conflictCount,
@@ -1240,6 +1381,23 @@ class SyncService {
     }
   }
 
+  /// D2 (R1, review C11): the key store holds rows and none of them under
+  /// [kek] (a password change made elsewhere left them under the previous
+  /// KEK; the move takes them along with the key rows).
+  Future<bool> keptKeysBehind(Uint8List kek) async {
+    final kekDekId = await _db.getSetting('kek_dek_id');
+    if (kekDekId == null) return false;
+    final kekIds = [
+      for (final row in await (await _db.database).query(
+        'key_store',
+        columns: ['kek_id'],
+        distinct: true,
+      ))
+        row['kek_id'],
+    ];
+    return kekIds.isNotEmpty && !kekIds.contains(keyStoreKekId(kekDekId, kek));
+  }
+
   /// Move the local vault from [oldKek] to [newKek]: DEK wraps in place and
   /// the sync checkpoint, in one transaction. Throws
   /// [LocalDekRekeyException] (nothing changed) when [oldKek] is not the
@@ -1253,6 +1411,9 @@ class SyncService {
     Map<String, String> settings = const {},
   }) => _exclusive(
     () => _vault.whileKekFixed(() async {
+      // R1 (review C11): before the KEK or the identity changes (an envelope
+      // to the identity it replaces opens nothing afterwards).
+      await _vault.keepAllOpenable();
       await _rekeyLocalVault(
         oldKek: oldKek,
         newKek: newKek,
@@ -1417,19 +1578,7 @@ class SyncService {
       final hash = row['payload_hash'];
       if (changedIds.contains(row['id']) || hash is! String) continue;
       if (_signedByMe(row, signingPk)) continue;
-      changed.add({
-        ...row,
-        'client_signature': _crypto.signSyncObject(
-          id: row['id'] as String,
-          objectType: row['object_type'] as String,
-          parentRef: row['parent_ref'] as String?,
-          targetUserId: row['target_user_id'] as String?,
-          isDeleted: row['is_deleted'] as int? ?? 0,
-          version: row['version'] as int,
-          payloadHashHex: hash,
-          signingSecretKey: signingSecretKey,
-        ),
-      });
+      changed.add(_signedAgain(row, signingSecretKey));
     }
 
     String? checkpointKey;
@@ -1448,10 +1597,12 @@ class SyncService {
         );
       }
       if (checkpoint != null) {
+        final kept = await statesBeforeKeep(await _db.database);
         final stateHash = await _computeStateHash(
           replacements: [
             for (final row in changed)
-              if (isServerConfirmedRow(row)) stateObject(row),
+              if (isServerConfirmedRow(row))
+                kept[row['id']] ?? confirmedStateObject(row),
           ],
         );
         checkpointKey = _checkpointKey(checkpointUserId);
@@ -1494,7 +1645,15 @@ class SyncService {
         moved = {...moved, VaultService.formerKeksSetting: jsonEncode(former)};
       }
     }
-    if (changed.isEmpty && encryptedCheckpoint == null && moved == settings) {
+    final keysKept = (await (await _db.database).query(
+      'key_store',
+      columns: ['slot'],
+      limit: 1,
+    )).isNotEmpty;
+    if (changed.isEmpty &&
+        encryptedCheckpoint == null &&
+        moved == settings &&
+        !keysKept) {
       return;
     }
     await _db.applyLocalRekey(
@@ -1502,6 +1661,10 @@ class SyncService {
       checkpointKey: checkpointKey,
       encryptedCheckpoint: encryptedCheckpoint,
       settings: moved,
+      // D2 (R1, review C11): the kept keys go under the new KEK in the same
+      // transaction; the old password opens none of them.
+      alsoInTransaction: (txn) =>
+          rewrapKeyStore(txn, crypto: _crypto, oldKek: oldKek, newKek: newKek),
     );
   }
 
@@ -1597,11 +1760,16 @@ class SyncService {
   }) async {
     final objects = <String, Map<String, dynamic>>{};
     if (!replaceAll) {
+      final kept = await statesBeforeKeep(await _db.database);
       for (final row in await _db.getAllObjects()) {
         if (!isServerConfirmedRow(row)) continue;
-        objects[row['id'] as String] = stateObject(row);
+        objects[row['id'] as String] =
+            kept[row['id']] ?? confirmedStateObject(row);
       }
       for (final conflict in await _db.getSyncConflicts()) {
+        // web-p7 review 2 B1: a named conflict below a refused folder holds
+        // no server copy (getSyncConflictShadows: the copies held aside).
+        if (conflict.containsKey('below_refused_folder')) continue;
         // The server copy's signed fields (server_row; none kept before it).
         final raw = conflict['server_row'];
         final server = raw is String
@@ -1662,6 +1830,39 @@ class SyncService {
       return false;
     }
   }
+
+  /// Stateful-phone run 48930588678 (f4b58dd): a copy this phone sent before
+  /// the account's identity rotation, taken over here before a full resync,
+  /// carries the earlier key's signature. Today's key alone left it out of
+  /// the export, and the pull of a reseeded server without it lost it. A
+  /// server refused as for [ownSigningKeyRing] leaves the log's keys.
+  Future<List<Uint8List>> _accountSigningKeys() async {
+    var ring = const <Uint8List>[];
+    try {
+      ring = await ownSigningKeyRing();
+    } on SyncIntegrityException {
+      // the trusted log's keys and today's still count
+    }
+    return _vault.accountSigningKeys(accountKeyRing: ring);
+  }
+
+  bool _signedByAccount(Map<String, dynamic> row, List<Uint8List> keys) =>
+      keys.any((pk) => _signedByMe(row, pk));
+
+  Map<String, dynamic> _signedAgain(Map<String, dynamic> row, Uint8List key) =>
+      {
+        ...row,
+        'client_signature': _crypto.signSyncObject(
+          id: row['id'] as String,
+          objectType: row['object_type'] as String,
+          parentRef: row['parent_ref'] as String?,
+          targetUserId: row['target_user_id'] as String?,
+          isDeleted: row['is_deleted'] as int? ?? 0,
+          version: row['version'] as int,
+          payloadHashHex: row['payload_hash'] as String,
+          signingSecretKey: key,
+        ),
+      };
 
   Future<int> getDirtyObjectCount() async =>
       (await _db.getDirtyObjects()).length;
@@ -1783,20 +1984,21 @@ class SyncService {
     List<Map<String, dynamic>> held,
     Set<String> listed,
   ) async {
-    final signingPk = _vault.signingPublicKey;
-    if (held.isEmpty || signingPk == null) return const [];
+    if (held.isEmpty || _vault.signingPublicKey == null) return const [];
+    final accountKeys = await _accountSigningKeys();
     final served = await _db.getAllObjects();
-    final lost = lostByServerRows(
-      held,
-      served,
-      (row) => _signedByMe(row, signingPk),
-    );
+    // [held] is what this account signed or, in a team folder it writes, a
+    // colleague did (R13 i9).
+    final lost = lostByServerRows(held, served, (row) => true);
     final byId = {for (final row in held) row['id'] as String: row};
     return [
       for (final item in lost)
-        if (!listed.contains(item['id']))
+        if (!listed.contains(item['id']) &&
+            (item['conflict'] != true ||
+                _signedByAccount(byId[item['id']]!, accountKeys)))
           {
-            ...byId[item['id']]!,
+            // The import takes what this account signed; the pull verified it.
+            ..._signedAgain(byId[item['id']]!, _vault.signingSecretKey!),
             ...switch (item['base']) {
               {'version': final int v, 'hash': final String h} => {
                 'base_version': v,
@@ -1836,18 +2038,23 @@ class SyncService {
     final dirty = await _db.getDirtyObjects();
     final dirtyCount = dirty.length;
     if (_vault.isUnlocked) await _vault.keepKeysOfUnsent(evenOwn: true);
+    // R1 (review C11): what the mirror opens is kept before the server's
+    // rows replace it.
+    await _vault.keepAllOpenable();
     // R11-P0-3: what this phone holds, before the server's state replaces
     // it, and every key it is sealed under (a key held only for it is gone
     // after the next sync). The file first holds the queue (a failed pull
     // loses nothing), then also what the restored server lost.
     // R12-N7 (review 12 of d70aba5): those copies were only in memory from
     // the pull to the second write; the file holds them from before the pull.
-    final signingPk = _vault.signingPublicKey;
+    final accountKeys = _vault.signingPublicKey == null
+        ? const <Uint8List>[]
+        : await _accountSigningKeys();
     final held = [
       for (final row in await _db.getAllObjects())
         if (const {'node', 'entry', 'dek'}.contains(row['object_type']) &&
-            signingPk != null &&
-            _signedByMe(row, signingPk))
+            (_signedByAccount(row, accountKeys) ||
+                _vault.inTeamFolderIWrite(row)))
           row,
     ];
     final keys = _vault.isUnlocked
@@ -1858,6 +2065,12 @@ class SyncService {
       keys: keys,
       held: held,
     );
+    final root = _vault.rootNodeId;
+    final rootKey = _vault.isUnlocked
+        ? _vault.allNodes.where((n) => n.id == root).firstOrNull?.dekId
+        : null;
+    // Killed before the root is back (below), the next push makes one.
+    await _db.setSetting(VaultService.fullResyncSetting, '1');
     final pullResult = await _pull(fullResync: true);
     final export = written == null
         ? null
@@ -1866,7 +2079,29 @@ class SyncService {
     await _db.deleteSetting(forgottenLogResyncSetting);
     // RC1 rule (b): the server's state wins; the unsent changes stay only in
     // the export file (Settings can apply them again by hand).
-    if (_vault.isUnlocked) await _vault.reloadData();
+    if (_vault.isUnlocked) {
+      await _vault.reloadData();
+      if (_vault.allNodes.every((n) => n.id != _vault.rootNodeId)) {
+        // phone-check: a server restored from before this account's root
+        // reached it. Without a root this phone writes nothing, nor puts back
+        // what the file holds; the same root goes back, as on the desktop
+        // (a new one would be a second root beside another device's).
+        for (final row in held) {
+          if (row['id'] != root && row['id'] != rootKey) continue;
+          await _db.upsertObject(
+            id: row['id'] as String,
+            objectType: row['object_type'] as String,
+            payload: row['payload'] as Uint8List,
+            ownerId: row['owner_id'] as String?,
+            version: row['version'] as int,
+            payloadHash: row['payload_hash'] as String?,
+            clientSignature: row['client_signature'] as Uint8List?,
+            queued: true,
+          );
+        }
+        await _vault.reloadData();
+      }
+    }
     return FullResyncResult(
       pull: pullResult,
       dirtyCount: dirtyCount,
@@ -1874,8 +2109,54 @@ class SyncService {
     );
   }
 
+  /// web-p7 review 7 B1: the row of a copy a full resync refuses that this
+  /// phone keeps ([row]: the one it holds). Its queued change is in the
+  /// export file (rule b), so the row goes back to the copy held when the
+  /// change was queued (queued_base.dart): kept queued, a folder 'Keep my
+  /// changes' put back went out over the refused copy again, which the
+  /// server refuses for good to a member who may not write where it is, and
+  /// an edit stayed queued in the same conflict. A new folder or item, and
+  /// an item with no copy held, are only in the file; a folder with none
+  /// held (queued by an older Sezam) stays as it is here, not queued.
+  Future<Map<String, Object?>?> _heldThroughResync(
+    Map<String, Object?>? row,
+  ) async {
+    if (row == null || row['queued'] != 1) return row;
+    final held = await queuedBaseOf(await _db.database, row['id']! as String);
+    if (held != null) return held;
+    if (row['base_version'] == null || row['object_type'] == 'entry') {
+      return null;
+    }
+    return {
+      for (final MapEntry(:key, :value) in row.entries)
+        if (key != 'queued') key: value,
+    };
+  }
+
   /// Pull new objects from server since last known commit_seq.
-  Future<PullResult> pull() => _exclusive(() => _pull(fullResync: false));
+  Future<PullResult> pull() => _exclusive(() async {
+    final result = await _pull(fullResync: false);
+    final before = _pulledForRoot;
+    _pulledForRoot = null;
+    if (before == null) return result;
+    return PullResult(
+      newObjects: before.newObjects + result.newObjects,
+      maxCommitSeq: result.maxCommitSeq,
+      conflicts: {
+        for (final c in [...before.conflicts, ...result.conflicts]) c.id: c,
+      }.values.toList(),
+      equivocations: {
+        ...before.equivocations,
+        ...result.equivocations,
+      }.toList(),
+      heldForRetiredKey: result.heldForRetiredKey,
+      notServed: result.notServed,
+    );
+  });
+
+  /// What the pull before a root went out ([_push]) has to tell the user; the
+  /// pull after it reports it.
+  PullResult? _pulledForRoot;
 
   Future<PullResult> _pull({required bool fullResync}) async {
     _ensureAuthenticated();
@@ -2522,11 +2803,14 @@ class SyncService {
       for (final row in await _db.getAllObjects()) {
         if (heldIds.contains(row['id'])) {
           heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add(stateObject(row));
+          stateReplacements.add(confirmedStateObject(row));
         }
       }
     }
     final refusalReasons = <String, String>{};
+    // web-p7 review 2 B1: (version, hash) of each copy the log refuses
+    // (below_refused.dart).
+    final refusedHeld = <String, List<Object?>>{};
     if (teamLog != null) {
       final held = {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
@@ -2567,17 +2851,24 @@ class SyncService {
           noWriteAccess[pullObj.id] = served[pullObj.id];
         }
       }
+      // (Only a folder or item copy this phone holds is ever asked for: the
+      // walk goes up its own tree, the copy of a change is its own.)
+      for (final item in verified) {
+        final pullObj = item['object'] as PullObject;
+        if (refused.contains(pullObj.id)) {
+          refusedHeld[pullObj.id] = [pullObj.version, pullObj.payloadHash];
+        }
+      }
       verified.removeWhere(
         (item) => refused.contains((item['object'] as PullObject).id),
       );
       stateReplacements.removeWhere((r) => refused.contains(r['id']));
       if (fullResync) {
-        for (final row in [
-          for (final id in refused)
-            if (held[id] != null) held[id]!,
-        ]) {
+        for (final id in refused) {
+          final row = await _heldThroughResync(held[id]);
+          if (row == null) continue;
           heldBack.add(Map<String, dynamic>.from(row));
-          stateReplacements.add(stateObject(row));
+          stateReplacements.add(confirmedStateObject(row));
         }
       }
     }
@@ -2590,10 +2881,13 @@ class SyncService {
         for (final row in await _db.getAllObjects()) row['id'] as String: row,
       };
       final floor = data['gc_floor_seq'];
+      final keptByResync = await keptThroughResync(await _db.database);
       final decisions = {
         for (final item in verified)
           (item['object'] as PullObject).id: heldDecision(
-            held[(item['object'] as PullObject).id],
+            keptByResync(held[(item['object'] as PullObject).id])
+                ? null
+                : held[(item['object'] as PullObject).id],
             objectType: (item['object'] as PullObject).objectType,
             version: (item['object'] as PullObject).version,
             hash: (item['object'] as PullObject).payloadHash,
@@ -2735,6 +3029,7 @@ class SyncService {
     if (fullResync) {
       await _db.replaceSnapshotAndCommitCheckpoint(
         objects: rowsToApply,
+        kept: heldBack,
         seq: cursor,
         checkpointKey: _checkpointKey(),
         encryptedCheckpoint: encryptedCheckpoint,
@@ -2753,6 +3048,17 @@ class SyncService {
     // INV-7: the copy fetched again ends the refusal; the team keys open now.
     if (_vault.teamLogRefusal != null && _vault.isUnlocked)
       await _vault.reloadData();
+    // R1 (review C11): every key this pull's rows open is kept now; a later
+    // pull or full resync may take the row that opens it.
+    await _vault.keepAllOpenable();
+    await noteRefusedCopies(await _db.database, refusedHeld, {
+      for (final row in rowsToApply) row['id'] as String,
+    }, fullResync: fullResync);
+    final belowRefused = fullResync
+        ? const <PullConflict>[]
+        : (await belowRefusedConflictRows(
+            await _db.database,
+          )).map(PullConflict.fromMap).toList();
     // After the commit: a revived copy lost to a crash here is judged again.
     if (noWriteAccess.isEmpty) {
       await _db.deleteSetting(teamLogNoWriteAccessSetting);
@@ -2795,7 +3101,7 @@ class SyncService {
     return PullResult(
       newObjects: verified.length - conflicts.length,
       maxCommitSeq: maxSeq,
-      conflicts: conflicts,
+      conflicts: [...conflicts, ...belowRefused],
       equivocations: equivocations,
       heldForRetiredKey: {
         for (final MapEntry(key: id, value: obj) in heldForRetiredKey.entries)
@@ -2955,6 +3261,8 @@ class SyncService {
         withdrawn: await _teamLogWithdrawn(),
         // Capability finding 505: what a fork it follows left behind.
         withdraw: judgeOnly ? (_) async {} : _withdrawTeamRecords,
+        // Review 2 of d14-tl: what the user gave up ([followServerTeamLog]).
+        givenUp: await _teamLogGivenUp(),
       );
     } on TeamLogMismatch catch (e) {
       throw SyncIntegrityException('$e', teamLog: e);
@@ -2971,6 +3279,22 @@ class SyncService {
     // signature, under the lock generation the pull started with.
     final generation = _vault.lockGeneration;
     return TeamLogRemake(
+      lostKeys: (keyIds) async {
+        final lost = keyIds.toSet();
+        // 200: the server's MAX_HELD_IDS.
+        for (var i = 0; i < keyIds.length; i += 200) {
+          final response = await _http.post(
+            Uri.parse('$_serverUrl/api/objects/held'),
+            headers: _authHeaders(),
+            body: jsonEncode({'ids': keyIds.skip(i).take(200).toList()}),
+          );
+          _checkResponse(response, 'objects held');
+          for (final obj in jsonDecode(response.body)['objects'] as List) {
+            lost.remove(obj['id']);
+          }
+        }
+        return lost;
+      },
       sign: (body) {
         final secret = _vault.signingSecretKey;
         if (secret == null || _vault.lockGeneration != generation) {
@@ -3034,6 +3358,7 @@ class SyncService {
 
   static const teamLogSetAsideSetting = 'team_log_set_aside';
   static const teamLogWithdrawnSetting = 'team_log_withdrawn';
+  static const teamLogGivenUpSetting = 'team_log_given_up';
 
   @visibleForTesting
   TeamLogRemake? teamLogRemakeForTest() => _teamLogRemake();
@@ -3053,6 +3378,15 @@ class SyncService {
   /// of this account's records a fork it followed went on without.
   Future<Set<String>> _teamLogWithdrawn() async {
     final stored = await _db.getSetting(teamLogWithdrawnSetting);
+    return stored == null
+        ? {}
+        : {...(jsonDecode(stored) as List).cast<String>()};
+  }
+
+  /// Review 2 of d14-tl: hashes of other accounts' lost records the user gave
+  /// up ([followServerTeamLog]); the core follows a fork without them.
+  Future<Set<String>> _teamLogGivenUp() async {
+    final stored = await _db.getSetting(teamLogGivenUpSetting);
     return stored == null
         ? {}
         : {...(jsonDecode(stored) as List).cast<String>()};
@@ -3109,6 +3443,108 @@ class SyncService {
     }
     return null;
   }
+
+  /// Review 2 of d14-tl (desktop: 'sezam team-log follow-server'): while the
+  /// server's log is refused for a lost change of another account its author
+  /// may never make again, the admins at its head and what following it gives
+  /// up; null otherwise. Opening Settings only asks; it writes nothing.
+  Future<TeamLogFollowServer?> teamLogFollowServer() =>
+      _exclusive(() => _signedIn(_teamLogFollowServerOnce));
+
+  Future<TeamLogFollowServer?> _teamLogFollowServerOnce([
+    TeamLogMismatch? judged,
+  ]) async {
+    final refusal = judged ?? await _teamLogRefusalOnce(judgeOnly: true);
+    final local = _vault.teamLog;
+    if (refusal == null ||
+        !refusal.detail.contains(forkAuthorRemakes) ||
+        local == null) {
+      return null;
+    }
+    final first = await _http.get(
+      Uri.parse('$_serverUrl/api/team-log?since=-1'),
+      headers: _authHeaders(),
+    );
+    _checkResponse(first, 'team log');
+    final body = jsonDecode(first.body) as Map<String, dynamic>;
+    final headSeq = (body['head'] as Map?)?['seq'];
+    if (headSeq is! int) return null;
+    final served = [
+      for (final r in body['records'] as List? ?? const [])
+        Map<String, dynamic>.from(r as Map),
+    ];
+    for (
+      var page = 1;
+      page < teamLogPages && served.length <= headSeq;
+      page++
+    ) {
+      final response = await _http.get(
+        Uri.parse('$_serverUrl/api/team-log?since=${served.length - 1}'),
+        headers: _authHeaders(),
+      );
+      _checkResponse(response, 'team log');
+      final got = [
+        for (final r
+            in (jsonDecode(response.body) as Map)['records'] as List? ??
+                const [])
+          Map<String, dynamic>.from(r as Map),
+      ];
+      if (got.isEmpty) break;
+      served.addAll(got);
+    }
+    return teamLogFollowServerPlan(
+      TeamLog(_vault.verifyEd25519),
+      local.records,
+      served.take(headSeq + 1).toList(),
+      _vault.userId,
+    );
+  }
+
+  /// Settings' "Nasledovať denník servera": only while the server's log is
+  /// refused for a lost change of another account, and only with
+  /// [fingerprint] of an admin at its head as that admin's own device shows
+  /// it, the lost records of other accounts not on the server's side are
+  /// given up; the next sync follows without them. Own lost changes are made
+  /// again, every other refusal stands. R16-H1: the phone cannot tell a
+  /// hand-over the server kept from one made; the fingerprint guards only
+  /// against a substituted key, asking the author out of band is the user's.
+  /// Returns the hashes given up.
+  Future<List<String>> followServerTeamLog(String fingerprint) => _exclusive(
+    () => _signedIn(() async {
+      final refusal = await _teamLogRefusalOnce(judgeOnly: true);
+      if (refusal == null) return const <String>[];
+      final plan = await _teamLogFollowServerOnce(refusal);
+      if (plan == null) {
+        throw StateError(
+          "The server's team log is not refused for a change of another "
+          'account that could be given up; nothing was given up: $refusal',
+        );
+      }
+      final given = fingerprint.toLowerCase().replaceAll(
+        RegExp('[^0-9a-f]'),
+        '',
+      );
+      if (!plan.admins.any((admin) => admin.$2 == given)) {
+        throw StateError(
+          "The fingerprint is not the one of an admin at the server's "
+          "head (${plan.admins.map((a) => '${a.$1} (${a.$2})').join(', ')}); "
+          "compare it with the one that admin's device shows. Nothing was "
+          'given up.',
+        );
+      }
+      await _db.setSetting(
+        teamLogGivenUpSetting,
+        jsonEncode(
+          ({...await _teamLogGivenUp(), ...plan.giveUp}.toList()..sort()),
+        ),
+      );
+      debugPrint(
+        'Gave up ${plan.giveUp.length} lost team change(s) of other '
+        "accounts; following the server's team log",
+      );
+      return plan.giveUp;
+    }),
+  );
 
   /// Fetch the team log before an unlock when the cached copy is missing or
   /// does not verify ([verifiedTeamLogCopy]), under every pin this phone
@@ -3294,6 +3730,12 @@ class SyncService {
         o['id'] as String,
     ];
     final checkpoint = await _loadSyncCheckpoint();
+    // R1 (review C11): what the mirror opens now is kept before the pin goes.
+    // The log is refused here (only a lost one is forgotten), so that is only
+    // keys it does not name; its team keys were kept by the pulls while it
+    // was trusted, and nothing kept is dropped (D4: bound to the log, they
+    // open nothing without it).
+    await _vault.keepAllOpenable();
     // Left first: a crash below never takes it back from the account bundle.
     await forgetConfirmedTeamGenesis(userId, pins);
     await _db.leaveTeamLog(
@@ -3617,11 +4059,21 @@ class PullConflict {
   final int localVersion;
   final int serverVersion;
 
+  /// web-p7 review 2 B1: the folder above whose server copy the pulls
+  /// refused ('Keep my changes' puts it back where this phone holds it).
+  final String? belowRefusedFolder;
+
+  /// web-p7 review 3 B3: the server's copy of this object is one the pulls
+  /// refused ('Keep my changes' replaces it with this phone's change).
+  final bool serverCopyRefused;
+
   const PullConflict({
     required this.id,
     required this.objectType,
     required this.localVersion,
     required this.serverVersion,
+    this.belowRefusedFolder,
+    this.serverCopyRefused = false,
   });
 
   factory PullConflict.fromMap(Map<String, dynamic> value) => PullConflict(
@@ -3629,6 +4081,8 @@ class PullConflict {
     objectType: value['object_type'] as String,
     localVersion: value['local_version'] as int,
     serverVersion: value['server_version'] as int,
+    belowRefusedFolder: value['below_refused_folder'] as String?,
+    serverCopyRefused: value['server_copy_refused'] == true,
   );
 }
 
@@ -3733,6 +4187,10 @@ const serverRollbackSetting = 'server_rollback_head';
 /// Set when forgetting the team log dropped unsent changes (review 8bc70f7 M2).
 const forgottenLogResyncSetting = 'forgotten_log_resync';
 
+/// A write to an object whose delete tombstone the server collected
+/// (server/app/errors.py COLLECTED_OBJECT).
+const collectedObjectCode = 'collected_object';
+
 /// S6 (R11-P1-9): with other accounts and no team log the server takes nobody
 /// as the admin; what the phone tells the admin then.
 const teamLogRequiredCode = 'team_log_required';
@@ -3821,16 +4279,21 @@ class UsernameTakenException extends SyncException {
 /// Review 8595ec1 #1: the server refuses the login of an account the team
 /// log names as a current member with this phone's keys. A server restored
 /// from a backup older than the account: AuthService.rejoinServer brings it
-/// back under its id.
+/// back under its id. Plan WP0b (R13 deep tldk1, the desktop's
+/// AccountLostOnServer): a member an admin removed while this phone held an
+/// older copy of the log meets the same refusal, so the removal comes first.
 class AccountLostOnServerException extends SyncException {
   const AccountLostOnServerException()
     : super(
         operation: 'verify',
         statusCode: 401,
         message:
-            'The server does not know this account although the team log '
-            "names it with this phone's keys. If the server was restored from "
-            'a backup older than the account, rejoin it with your password.',
+            "The server refuses this account's sign-in although this phone's "
+            'copy of the team log names it as a member with its keys. If you '
+            'were removed from the team, nothing syncs any more: export your '
+            'own items. Only if the server was restored from a backup older '
+            'than the account (your admin knows), rejoin it with your '
+            "password; the server's team log refuses an account it removed.",
       );
 }
 

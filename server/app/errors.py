@@ -66,6 +66,9 @@ FOLDER_MOVE_CYCLE = "folder_move_cycle"
 # Review f474fc4 R18-H3: a live folder or item written below a deleted or
 # missing folder (nothing live may hang below one, review d150605 #1).
 PARENT_DELETED = "parent_deleted"
+# Review 13 (06c2adf) recommendation 7: a folder or item (or the deepest one a
+# moved folder holds) would have 64 folders or more above it.
+TOO_DEEP = "too_deep"
 
 ERROR_CODES = frozenset({
     HISTORY_CHANGED, STALE_KEY_EPOCH, KEY_CHANGE_MISSES_DEKS, WRONG_CURRENT_PASSWORD,
@@ -75,7 +78,7 @@ ERROR_CODES = frozenset({
     COLLECTED_OBJECT, TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_REQUIRED, TEAM_LOG_UNREADABLE,
     ACCOUNT_EXISTS, USERNAME_TAKEN, ORG_RECOVERY_SUPERSEDED, INVALID_KEY_VOUCHERS,
     KEY_VOUCHERS_INCOMPLETE, KEY_VOUCHERS_FULL, TEAM_LOG_ENVELOPE, FOLDER_KEY_MOVED, FOLDER_MOVE_CYCLE,
-    PARENT_DELETED,
+    PARENT_DELETED, TOO_DEEP,
 })
 
 

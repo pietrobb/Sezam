@@ -17,12 +17,12 @@ from __future__ import annotations
 
 from tests.test_review_web import _run, pytestmark  # noqa: F401
 
-SEAL = ["writesNotToSeal", "unauthorizedWrites", "sealingDekId", "isEncryptedEnvelope"]
-REKEY = ["buildWebRekeyBatch", "generateULID", "removalArchiveId", *SEAL]
-SWEEP = ["resealOwnWritesUnderSuccessors", *SEAL]
+SEAL = ["writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope"]
+REKEY = ["buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "generateULID", "removalArchiveId", *SEAL]
+SWEEP = ["resealOwnWritesUnderSuccessors", "syncPayloadBytes", "assertSyncObjectFits", *SEAL]
 
 STATE = r"""
-  var ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, BLOB_KIND = { NODE_META: 1 };
+  var ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, MAX_OBJECT_PAYLOAD_BYTES = 1048576, BLOB_KIND = { NODE_META: 1 };
   const OLD = '01JF0000000000000000000000';
   const rec = (id, object_type, parent_ref, signer, extra = {}) => ({
     id, object_type, parent_ref, signer, owner_id: signer, version: 1, is_deleted: 0, payload: '', ...extra });

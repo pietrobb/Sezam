@@ -24,15 +24,15 @@ from tests.web_tab import WebTab
 
 TEAMLOG_JS = (Path(__file__).parents[1] / "web" / "static" / "js" / "teamlog.js").read_text(encoding="utf-8")
 FUNCTIONS = [
-    "buildWebRekeyBatch", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
-    "writesNotToSeal", "unauthorizedWrites", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
+    "buildWebRekeyBatch", "webLostSuccessors", "webRemovedAndBack", "webTeamRekeyPlan", "webTeamLogTrusted", "webFounderLineage", "webTeamFolderAbove", "teamLogRefusedError",
+    "writesNotToSeal", "unauthorizedWrites", "webOneKeyPayload", "sealingDekId", "isEncryptedEnvelope", "payloadDekId", "webKeyAuthors",
     "webFolderTree", "provenDekSuccessors", "generateULID",
     "webLogAdmins", "removalArchiveId", "hexToBytes", "bytesToHex", "pushWebRekeyBatch", "handleInviteUser",
     "handleOnboarding", "normalizeUsername", "syncCheckpointKey", "idbKeysRequest",
     "invitationTeamGenesis", "loadConfirmedTeamGenesis", "saveConfirmedTeamGenesis",
     "forgottenTeamGenesisAad", "loadForgottenTeamGenesis", "saveForgottenTeamGenesis", "importAccountTeamAnchor", "anchorPin",
     "openTeamTrustModal", "closeTeamTrustModal", "handleConfirmTeamFounder",
-    "syncWebTeamLog", "catchUpWebTeamLog", "followWebTeamLogFork", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase",
+    "syncWebTeamLog", "webKeptTeamLog", "webTeamLogPutBack", "webCopyHoldsPin", "catchUpWebTeamLog", "followWebTeamLogFork", "webForkFollowServer", "webSettledThere", "webHeldTeamKeys", "webTeamLedgerAad", "loadWebTeamLedger", "saveWebTeamLedger", "noteWebTeamRecordsSent", "noteWebTeamRecordsTaken", "noteWebTeamLogStored", "sendWebTeamRecords", "restoreWebTeamLog", "teamLogPin", "assertTeamLogAllowsWrite", "webWriteState", "webPersonalWrite", "webPersonalTree", "pushEncryptedVaultObjectLocked", "webSendsWith", "renumberedAboveBase", "webBase", "withWebBase",
     "encryptAccountKeypair", "encodeAccountKeypair", "decodeAccountKeypair", "parsePreAnchor",
 ]
 ROOT = "01JR0000000000000000000001"
@@ -110,7 +110,7 @@ def _run(script: str, log: Log, me=A):
     """
     if script.lstrip().startswith("(async"):
         script = "return " + script.lstrip()
-    return _run_source(TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, BLOB_KIND = { NODE_META: 1 };\n" + "\n".join(_function(n) for n in FUNCTIONS),
+    return _run_source(TEAMLOG_JS + "\nvar ENVELOPE_ALG = 1, SCHEMA_VERSION = 1, TEAM_LOG_PAGES = 1000, MAX_OBJECT_PAYLOAD_BYTES = 1048576, BLOB_KIND = { NODE_META: 1 };\n" + "\n".join(_function(n) for n in FUNCTIONS),
                        "(async () => {" + prelude + script + "\n})()")
 
 
@@ -822,13 +822,28 @@ def test_a_member_without_team_folders_is_only_removed_from_the_log():
     assert result == {"types": ["member.remove"], "objects": 0}
 
 
-def test_a_member_already_removed_in_the_log_is_not_removed_again():
+@pytest.mark.parametrize("says", ["revoked", None, "active"])
+def test_a_member_already_removed_in_the_log_is_not_removed_again(says):
+    """The server revokes the account with the log's member.remove. One it
+    calls active was let in again in a part its log lost (R13 lost grant A):
+    removed again, on the keys the log named."""
     log = _team().remove(C)
     result = _run("""(async () => {
+        const says = %s;
+        const list = apiFetch;
+        apiFetch = async (url) => (await list(url)).filter(u => says || u.id !== ids.C)
+            .map(u => (u.id === ids.C ? { ...u, status: says } : u));
         const batch = await attempt();
-        return batch.team_log.map(r => JSON.parse(r.body).type);
-    })()""", log)
-    assert result == ["folder.key"]
+        const records = batch.team_log.map(r => JSON.parse(r.body));
+        const team = TL.replay(RECORDS, sodium);
+        return {
+            types: records.map(r => r.type),
+            own: records.filter(r => r.type === 'member.add')
+                .every(r => r.data.signing_pk === team.members[ids.C].signingPk),
+        };
+    })()""" % json.dumps(says), log)
+    again = ["member.add", "member.remove"] if says == "active" else []
+    assert result == {"types": [*again, "folder.key"], "own": True}
 
 
 def test_a_member_with_an_envelope_from_before_the_log_loses_the_current_key():

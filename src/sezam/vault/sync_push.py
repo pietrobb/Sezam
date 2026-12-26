@@ -12,12 +12,22 @@ from typing import Optional
 from .. import key_vouchers
 from ..models import new_ulid, ulid_to_bytes
 from .. import teamlog
-from . import oplock, outbox, pending_states
+from .bring_home import bring_home
+from . import key_resend, oplock, outbox, pending_states, sync_reask
 from .audit import AuditLog
 from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
-from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused
+from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused, take_root_made_meanwhile
 from .rekey_abandon import UNPULLED, meet_server
-from .rekey_trash import below_deleted_folder, refused_server_copy, trash_below_deleted_folder
+from .rekey_absent_accounts import leave_out_absent_accounts
+from .lost_rekey_record import put_back_lost_own_rekeys
+from .rekey_trash import (
+    below_deleted_folder, note_conflict_below_refused, refused_server_copy, supersede_refused_folder_above,
+    trash_below_deleted_folder,
+)
+from .rekey_net import items_go_alone, never_taken, unit_ids
+from .reseal_plan import confirmed_team
+from .resync_went_back import confirmed_copies
+from .misplaced import take_newer_contents
 from .sync_limits import (
     SyncUnitTooLarge,
     object_json_bytes,
@@ -41,7 +51,6 @@ from .sync_common import (
     KeyEpochStale,
     logger,
     _payload_len,
-    REKEY_TOO_LARGE_MESSAGE,
     _RekeyBatchConflict,
     RESEED_ARCHIVES_META,
     ATOMIC_BATCH_CONFLICT,
@@ -119,6 +128,9 @@ class PushMixin:
         refused = self._push_team_grants()
         if refused:
             resp = {**resp, "conflicts": list(resp.get("conflicts") or []) + refused}
+        came = bring_home(self)
+        if came and resp.get("reseal_waits"):
+            resp["reseal_waits"] = {i: why for i, why in resp["reseal_waits"].items() if i not in came}
         return resp
 
     def _envelope_object(self, row) -> dict:
@@ -198,7 +210,12 @@ class PushMixin:
                 "JOIN object_sent_version s ON s.object_id = t.id AND s.version = t.version"
             )
         ]
-        lost = lost_by_server(sent, snapshot.get("objects") or [])
+        served = snapshot.get("objects") or []
+        self._refresh_team_log()  # R13 i9: who writes where, as of now
+        lost = lost_by_server(sent, served) + [
+            copy for copy in lost_by_server(confirmed_copies(self, {row["id"] for row in sent}, served), served)
+            if not copy["conflict"]
+        ]
         with self._db.transaction():
             for copy in lost:
                 base = copy.get("base")
@@ -208,6 +225,9 @@ class PushMixin:
                     self._set_base(copy["id"], base["version"], base["hash"], parent=parents.get(copy["id"], ""))
                 outbox.queue_write(self._db, copy["id"])
                 self._push_cache.pop(copy["id"], None)
+            # C3: and the archives, envelopes and keys that open what it sent.
+            key_resend.requeue_keys_lost_by_restore(
+                self._db, self._dek_mgr, self._user_id, snapshot.get("objects") or [], self._push_cache)
         self._resend_audit_lost_by_restore(snapshot)
         self._db.execute("DELETE FROM vault_meta WHERE key = ?", (RESEND_LOST_META,))
         if lost:
@@ -232,18 +252,8 @@ class PushMixin:
         # Stateful test SM87: the DEKs it lost go out again too. A re-key the
         # restored server lost left items sealed with its new DEK; this push
         # sent them again without it, and no other device could open them.
-        held_deks = {
-            obj["id"] for obj in snapshot.get("objects") or []
-            if obj.get("object_type") == "dek"
-        }
-        pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-        if any(dek_id not in held_deks for dek_id in pushed):
-            self._db.set_meta_json(
-                "pushed_dek_versions",
-                {dek_id: v for dek_id, v in pushed.items() if dek_id in held_deks},
-            )
-            for dek_id in [k for k in pushed if k not in held_deks]:
-                self._push_cache.pop(dek_id, None)
+        for dek_id in key_resend.drop_lost_own_keys(self._db, snapshot.get("objects") or []):
+            self._push_cache.pop(dek_id, None)  # plan WP4: one rule for every path (key_resend)
         held = {
             obj["id"] for obj in snapshot.get("objects") or []
             if obj.get("object_type") == "audit"
@@ -360,6 +370,7 @@ class PushMixin:
             return self._push_personal_while_refused(refusal)
         if not self._token:
             self.authenticate()
+        take_root_made_meanwhile(self)
 
         # Collect dirty objects (uses push cache for idempotent retry)
         # Review 7c10379 H8: the batch landed with its reply lost and a pull
@@ -385,6 +396,7 @@ class PushMixin:
             self._refresh_team_log()
         self.continue_identity_in_log()
         self.fold_unlogged_folder_keys()
+        put_back_lost_own_rekeys(self)  # R13 d15-sa: the records a lost log took
         self.flush_team_log()
         # A re-key's new key goes to the log's recipients as the log is now;
         # a member removed meanwhile gets nothing the batch holds (R17-N8).
@@ -392,7 +404,9 @@ class PushMixin:
         self._reseal_team_rekey(self.team_state())
         self._rotation_envelopes_on_successors()
         self._rotation_seals_pulled_foreign_keys()
-        self.rotation_holds_back_stale(self.team_state())
+        rotation_team = self._team_state_with_queue()
+        self.rotation_holds_back_stale(rotation_team)
+        self._rotation_keeps_out_unlogged_keys(rotation_team)
         pending_rekey = pending_states.rekey_batch(self._db)
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
@@ -409,7 +423,7 @@ class PushMixin:
         # the rest goes out (it went under the key a removed member reads).
         objects = [obj for obj in objects if obj["id"] not in waits]
         atomic_batch = bool(pending_rekey) or password_rewrap_pending
-        required_ids = set(pending_rekey.get("object_ids", []))
+        required_ids = unit_ids(self._db, pending_rekey)
         if password_rewrap_pending:
             required_ids.update(self._key_change_dek_ids())
         missing_ids = required_ids - {obj["id"] for obj in objects}
@@ -455,26 +469,12 @@ class PushMixin:
         # a normal push afterwards. A member's unpushable top-level root
         # (review 2052248) or any unrelated conflicting edit would otherwise
         # sink the atomic batch on every sync.
-        rekey_too_large = None
-        if (
-            pending_rekey
-            and not password_rewrap_pending
-            and any(
-                payload_too_large(_payload_len(obj))
-                for obj in objects
-                if obj["id"] in required_ids
-            )
-        ):
-            # Review d150605 S1: a re-key batch (made before the per-object
-            # check) with an object the server never takes was refused on
-            # every sync and held back every other change. It waits for
-            # 'sezam abandon-rekey'; the rest goes out.
-            rekey_too_large = REKEY_TOO_LARGE_MESSAGE
-            logger.error(rekey_too_large)
-            objects = [obj for obj in objects if obj["id"] not in required_ids]
-            atomic_batch = False
-            if not objects:
-                return {"accepted": [], "conflicts": [], "rekey_too_large": rekey_too_large}
+        if pending_rekey and not password_rewrap_pending and any(
+            never_taken(obj) for obj in objects if obj["id"] in required_ids
+        ) and items_go_alone(self._db):
+            # Review d150605 S1: a re-key batch with an object the server never
+            # takes was refused on every sync; it goes out without its items.
+            raise _RekeyRebasedOnCollected()
         # Stateful test SM27: the unit's audit record names this device's
         # earlier records as parents. Left for the normal push after it, they
         # never came when that push failed: the server held a record whose
@@ -534,16 +534,17 @@ class PushMixin:
             # per request and 1 MiB per object. One push of everything was
             # refused as a whole on every sync (an import, a long offline
             # stretch of audit records, one big note blocked all of it).
-            too_large = [obj for obj in objects if payload_too_large(_payload_len(obj))]
+            too_large = [obj for obj in objects if never_taken(obj)]
             if too_large:
                 logger.error(
-                    "%d object(s) exceed the server's 1 MiB limit and stay local",
+                    "%d object(s) exceed the server's limits and stay local",
                     len(too_large),
                 )
                 too_large_ids = {obj["id"] for obj in too_large}
                 objects = [obj for obj in objects if obj["id"] not in too_large_ids]
             resp = {"accepted": [], "conflicts": [
-                {"id": obj["id"], "error": "exceeds the server's 1 MiB limit per object"}
+                {"id": obj["id"], "error": "exceeds the server's 1 MiB limit per object"
+                 if payload_too_large(_payload_len(obj)) else "exceeds the server's last version of an object"}
                 for obj in too_large
             ]}
             for chunk in split_for_push(objects):
@@ -561,8 +562,6 @@ class PushMixin:
                 "accepted": list(resp.get("accepted", [])) + list(rest.get("accepted", [])),
                 "conflicts": list(rest.get("conflicts", [])),
             }
-        if rekey_too_large:
-            resp = {**resp, "rekey_too_large": rekey_too_large}
         return resp
 
     def _push_personal_while_refused(self, refusal: Exception) -> dict:
@@ -842,23 +841,7 @@ class PushMixin:
                             ],
                         })
                     raise _RevokedEnvelopesRefused(str(exc)) from exc
-                moot = self._moot_envelope_tombstones(refused, pending_rekey)
-                if moot:
-                    # Stateful test (TeamLogMachine, p515 tl1): the server lost
-                    # its database and was reseeded; the re-key's withdrawal
-                    # of a removed member's envelope names an account the
-                    # server no longer has, and no envelope of it either (the
-                    # users foreign key). It withdraws nothing; resent, the
-                    # whole batch was refused on every push.
-                    pending_states.set_rekey_batch(self._db, {
-                        **pending_rekey,
-                        "envelope_tombstones": [
-                            t for t in pending_rekey.get("envelope_tombstones") or [] if t["id"] not in moot
-                        ],
-                        "object_ids": [i for i in pending_rekey.get("object_ids", []) if i not in moot],
-                    })
-                    for obj_id in moot:
-                        self._push_cache.pop(obj_id, None)
+                if leave_out_absent_accounts(self._db, pending_rekey, refused):
                     raise _RevokedEnvelopesRefused(str(exc)) from exc
                 dek_ids = {obj["id"] for obj in objects if obj["object_type"] == "dek"}
                 if (
@@ -959,8 +942,7 @@ class PushMixin:
         # The rotation bumped token_epoch: every older token, ours included, is dead.
         if resp.get("token"):
             self._token = resp["token"]
-        accepted_seqs = [acc.get("commit_seq") or 0 for acc in resp.get("accepted", [])]
-        self._advance_commit_anchor(max(accepted_seqs, default=0), resp.get("commit_token"))
+        self._anchor_push(resp, objects, not team_extra and "key_rotation" not in body)
         accepted_ids = {acc["id"] for acc in resp.get("accepted", [])}
         if atomic_batch and (
             resp.get("conflicts") or not required_ids.issubset(accepted_ids)
@@ -1067,6 +1049,7 @@ class PushMixin:
                     # was refused as a conflict on every push. It builds on that
                     # copy and supersedes it, as a re-key's copy does
                     # (sync_rekey onto_refused_copy).
+                    take_newer_contents(self, confirmed_team(self._db), {obj["id"]})
                     self._rebase_local(
                         obj["id"], obj["object_type"],
                         conflict["server_version"], conflict["server_payload_hash"],
@@ -1078,13 +1061,11 @@ class PushMixin:
                         "DELETE FROM object_sent_base WHERE object_id = ? AND version = ?",
                         (obj["id"], obj["version"]),
                     )
-                if obj and obj["object_type"] == "audit" and conflict.get("error") == "admin only":
-                    # Only an admin's device can send it again; this one stops.
-                    self._db.execute(
-                        "DELETE FROM outbox WHERE kind = 'audit' AND object_id = ? AND EXISTS "
-                        "(SELECT 1 FROM audit_log a WHERE a.id = ? AND a.actor_id <> ?)",
-                        (obj["id"], obj["id"], self._user_id),
-                    )
+                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
+                    if supersede_refused_folder_above(self, obj["id"]):  # d14-sa r2
+                        self._rebased_on_own_write = True
+                    else:  # web-p7 review 1 B4: a conflict the user resolves
+                        note_conflict_below_refused(self._db, obj, conflict)
                 if obj and obj["object_type"] == "envelope" and (
                     # R15 #441 (capability finding 494): an envelope sent without
                     # the access.set that gives its key (whatever lost it) is
@@ -1094,6 +1075,7 @@ class PushMixin:
                 ):
                     outbox.refuse(self._db, outbox.ENVELOPE, obj["id"])
             resp = self._envelopes_for_unknown_accounts(sent, resp, accepted_ids)
+            resp = outbox.audit_for_an_admin(self._db, self._user_id, sent, resp)
             personal_roots_refused(self._db, self._dek_mgr, resp.get("conflicts", []), list(accepted_ids))
             pending_states.note_refused_writes(self._db, sent, resp.get("conflicts", []), set(accepted_ids))
             pending_states.served_again(self._db, set(accepted_ids))
@@ -1204,24 +1186,6 @@ class PushMixin:
         if not unknown:
             return resp
         return {**resp, "conflicts": [c for c in resp.get("conflicts", []) if c.get("id") not in unknown]}
-
-    def _moot_envelope_tombstones(self, refused: list[dict], pending_rekey: Optional[dict]) -> set[str]:
-        """The ids of ``refused`` when each is the re-key's withdrawal of an
-        envelope for an account the server does not know ('unknown target
-        user') and the team log no longer names an active member; else empty."""
-        tombstones = {t["id"]: t for t in (pending_rekey or {}).get("envelope_tombstones") or []}
-        if not refused or not all(
-            c.get("error") == "unknown target user" and c.get("id") in tombstones for c in refused
-        ):
-            return set()
-        team = self.team_state()
-        if team is None:
-            return set()
-        for c in refused:
-            member = team.members.get(tombstones[c["id"]]["user_id"])
-            if member is not None and member.active:
-                return set()
-        return {c["id"] for c in refused}
 
     def dirty_object_count(self) -> int:
         """Return how many unsynchronized objects a full resync would overwrite."""

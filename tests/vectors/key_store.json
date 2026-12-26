@@ -1,0 +1,403 @@
+{
+ "about": "R1 (plan WP2, review C5/C7): whether a key this device kept in its append-only key_store may open what it sealed (core/src/key_store.rs held_key_use). The desktop (src/sezam/vault/key_store.py) asks the core and runs these cases; the page and the phone take them with WP8/WP10. The binding is (genesis, folder, author) of the folder.key record that named the key, never its generation.",
+ "cases": [
+  {
+   "name": "personal_key_opens",
+   "entry": {
+    "source": "kek",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME",
+   "expect": {
+    "use": "open"
+   }
+  },
+  {
+   "name": "personal_created_key_opens",
+   "entry": {
+    "source": "created",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME",
+   "expect": {
+    "use": "open"
+   }
+  },
+  {
+   "name": "personal_archive_key_opens",
+   "entry": {
+    "source": "archive",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME",
+   "expect": {
+    "use": "open"
+   }
+  },
+  {
+   "name": "bound_key_the_log_no_longer_names_is_inert",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "the log that named it is not the confirmed one"
+   }
+  },
+  {
+   "name": "bound_kek_key_the_log_no_longer_names_is_inert",
+   "entry": {
+    "source": "kek",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ME",
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "the log that named it is not the confirmed one"
+   }
+  },
+  {
+   "name": "named_key_under_its_record_opens",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "open"
+   }
+  },
+  {
+   "name": "named_key_the_log_does_not_let_hold_is_inert",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": false
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "the confirmed log does not let this account hold it"
+   }
+  },
+  {
+   "name": "fork_author_under_honest_log_is_inert_tks3",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "FORMER",
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "kept under another record than the one the confirmed log has"
+   }
+  },
+  {
+   "name": "other_genesis_is_inert_c18",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G0",
+    "folder": "F1",
+    "author": "ADM",
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "kept under another record than the one the confirmed log has"
+   }
+  },
+  {
+   "name": "other_folder_is_inert",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F2",
+    "author": "ADM",
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "kept under another record than the one the confirmed log has"
+   }
+  },
+  {
+   "name": "own_created_key_the_log_names_by_this_account_opens_c5a",
+   "entry": {
+    "source": "created",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ME",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "open"
+   }
+  },
+  {
+   "name": "own_kek_key_the_log_names_by_this_account_opens_c5a",
+   "entry": {
+    "source": "kek",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ME",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "open"
+   }
+  },
+  {
+   "name": "own_created_key_the_log_names_by_another_author_is_inert",
+   "entry": {
+    "source": "created",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "kept before the log named it, and the log names another author"
+   }
+  },
+  {
+   "name": "unbound_envelope_key_the_log_names_is_inert",
+   "entry": {
+    "source": "envelope",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ME",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "kept before the log named it, and the log names another author"
+   }
+  },
+  {
+   "name": "unbound_import_key_the_log_names_is_inert",
+   "entry": {
+    "source": "import",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ME",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "kept before the log named it, and the log names another author"
+   }
+  },
+  {
+   "name": "own_key_named_but_not_held_is_inert",
+   "entry": {
+    "source": "created",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ME",
+    "may_use": false
+   },
+   "user": "ME",
+   "expect": {
+    "use": "inert",
+    "reason": "the confirmed log does not let this account hold it"
+   }
+  },
+  {
+   "name": "quarantined_personal_tks4",
+   "entry": {
+    "source": "kek",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "quarantined"
+   },
+   "named": null,
+   "user": "ME",
+   "expect": {
+    "use": "quarantined"
+   }
+  },
+  {
+   "name": "quarantined_named_matching_tks4",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "state": "quarantined"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": true
+   },
+   "user": "ME",
+   "expect": {
+    "use": "quarantined"
+   }
+  },
+  {
+   "name": "quarantined_named_not_held_tks4",
+   "entry": {
+    "source": "envelope",
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "state": "quarantined"
+   },
+   "named": {
+    "genesis": "G1",
+    "folder": "F1",
+    "author": "ADM",
+    "may_use": false
+   },
+   "user": "ME",
+   "expect": {
+    "use": "quarantined"
+   }
+  }
+ ],
+ "refused": [
+  {
+   "name": "half_binding",
+   "entry": {
+    "source": "kek",
+    "genesis": "G1",
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME"
+  },
+  {
+   "name": "unknown_source",
+   "entry": {
+    "source": "server",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "held"
+   },
+   "named": null,
+   "user": "ME"
+  },
+  {
+   "name": "unknown_state",
+   "entry": {
+    "source": "kek",
+    "genesis": null,
+    "folder": null,
+    "author": null,
+    "state": "inert"
+   },
+   "named": null,
+   "user": "ME"
+  }
+ ]
+}

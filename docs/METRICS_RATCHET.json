@@ -1,7 +1,7 @@
 {
   "except_exception": {
     "what": "Python handlers for every exception (except Exception / BaseException)",
-    "baseline": 190,
+    "baseline": 188,
     "exceptions": []
   },
   "swallowing_catch_js": {

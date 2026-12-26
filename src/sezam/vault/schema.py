@@ -14,14 +14,79 @@ from typing import Optional
 # 3: R11 part 3, one schema: tables added since 2 were created on open in an
 # older vault and 1 was upgraded; nothing upgrades now, an older vault is
 # refused (db.check_vault_schema) and made again.
-SCHEMA_VERSION = 3
+# 4: R1 (docs/ROOT_CAUSE_PLAN.md INV-7), the append-only key_store. The one
+# upgrade there is: 3 -> 4 adds that table and its triggers, nothing else
+# (db.VaultDB._upgrade_3_to_4, under the exclusive in-use lock). A version 3
+# Sezam refuses a version 4 vault: it would prune the mirror without keeping.
+SCHEMA_VERSION = 4
+UPGRADABLE_FROM = 3
+
+# R1: key material this device opened under authority. Never pruned by sync,
+# resync, reseed, abandon, takeover or rotation; no foreign key to the mirror
+# (deks, dek_archive, access_envelopes), which is pruned freely. Whether a row
+# may be used is decided on every use against the confirmed team log
+# (key_store.held_key_use); sealing is never decided here.
+#
+# Review C4: append-only for real. INSERT refuses a row whose slot, whose
+# (id, key) or, for a first row, whose id is taken - so INSERT OR REPLACE and
+# upserts fail instead of replacing a row without a DELETE trigger firing.
+# The bytes and their binding change only inside a re-wrap (password change,
+# provenance written once), which sets the connection-local function
+# sezam_key_store_rewrap() (db.VaultDB.key_store_rewrap); no stored flag opens
+# them. Provenance (genesis, folder, author) is written once, NULL to a value
+# (review C5). A row is never deleted and never leaves quarantine.
+# Review C9: a second key under one id is a row of its own (conflict_of = the
+# slot of the first row), never a suffixed id.
+KEY_STORE_SQL = """
+CREATE TABLE IF NOT EXISTS key_store (
+    slot          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id            TEXT NOT NULL,             -- the DEK id every blob header names
+    conflict_of   INTEGER,                   -- NULL: the first key kept under id
+    wrapped       BLOB NOT NULL,             -- key_store._seal: AEAD under a KEK subkey; the AAD
+                                             -- binds id, kek_id, source and provenance
+    kek_id        TEXT NOT NULL,             -- the kek_dek_id of the KEK that wraps it
+    key_mac       TEXT NOT NULL,             -- HMAC(KEK subkey, binding || key)
+    source        TEXT NOT NULL CHECK (source IN ('kek', 'envelope', 'archive', 'created', 'import')),
+    team_genesis  TEXT,                      -- the folder.key record that named it when it was
+    team_folder   TEXT,                      --   bound (genesis, folder, author); NULL = not bound
+    team_author   TEXT,
+    kept_at       INTEGER NOT NULL,
+    state         TEXT NOT NULL DEFAULT 'held' CHECK (state IN ('held', 'quarantined')),
+    why           TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS key_store_key ON key_store(id, key_mac);
+CREATE INDEX IF NOT EXISTS key_store_id ON key_store(id);
+CREATE TRIGGER IF NOT EXISTS key_store_insert_once BEFORE INSERT ON key_store
+  WHEN EXISTS (SELECT 1 FROM key_store WHERE slot = NEW.slot)
+    OR EXISTS (SELECT 1 FROM key_store WHERE id = NEW.id AND key_mac = NEW.key_mac)
+    OR (NEW.conflict_of IS NULL AND EXISTS (SELECT 1 FROM key_store WHERE id = NEW.id))
+    OR (NEW.conflict_of IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM key_store WHERE slot = NEW.conflict_of AND id = NEW.id AND conflict_of IS NULL))
+  BEGIN SELECT RAISE(ABORT, 'R1: key_store is append-only (a kept key is never replaced)'); END;
+CREATE TRIGGER IF NOT EXISTS key_store_no_delete BEFORE DELETE ON key_store
+  BEGIN SELECT RAISE(ABORT, 'R1: key_store is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS key_store_fixed BEFORE UPDATE ON key_store
+  WHEN NEW.slot IS NOT OLD.slot OR NEW.id IS NOT OLD.id OR NEW.conflict_of IS NOT OLD.conflict_of
+    OR NEW.source IS NOT OLD.source OR NEW.kept_at IS NOT OLD.kept_at
+    OR (OLD.state = 'quarantined' AND NEW.state IS NOT 'quarantined')
+    OR (NEW.why IS NOT OLD.why AND NOT (OLD.state = 'held' AND NEW.state = 'quarantined'))
+    OR (OLD.team_genesis IS NOT NULL AND (NEW.team_genesis IS NOT OLD.team_genesis
+        OR NEW.team_folder IS NOT OLD.team_folder OR NEW.team_author IS NOT OLD.team_author))
+    OR ((NEW.wrapped IS NOT OLD.wrapped OR NEW.kek_id IS NOT OLD.kek_id OR NEW.key_mac IS NOT OLD.key_mac
+        OR NEW.team_genesis IS NOT OLD.team_genesis OR NEW.team_folder IS NOT OLD.team_folder
+        OR NEW.team_author IS NOT OLD.team_author) AND NOT sezam_key_store_rewrap())
+  BEGIN SELECT RAISE(ABORT, 'R1: a kept key changes only its wrap, in a re-wrap'); END;
+"""
 
 
 def row_payload(meta: bytes, data: Optional[bytes]) -> bytes:
-    """The sync payload of a folder (meta only) or an entry (u32be len(meta) || meta || data)."""
+    """The sync payload of a folder (meta only) or an entry (u32be len(meta) || meta || data).
+    Four bytes of data are the length of one framed wrong (sync_apply._apply_entry)."""
     meta = bytes(meta)
     if data is None:
         return meta
+    if len(data) == 4:
+        return bytes(data) + meta
     return struct.pack(">I", len(meta)) + meta + bytes(data)
 
 
@@ -289,4 +354,4 @@ CREATE TABLE IF NOT EXISTS vault_meta (
 );
 """
 
-SCHEMA_SQL += SYNC_CONFLICTS_SQL + BASE_VERSION_TRIGGERS_SQL
+SCHEMA_SQL += SYNC_CONFLICTS_SQL + BASE_VERSION_TRIGGERS_SQL + KEY_STORE_SQL

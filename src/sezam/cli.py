@@ -29,7 +29,7 @@ from .securefile import csv_escape, private_output
 from .usernames import normalize_username
 from .vault import ai_access, oplock
 from .vault.crud import Vault, require_usable_password
-from .vault.db import VaultSchemaRefused
+from .vault.db import VaultSchemaRefused, set_aside_unfinished, unfinished_vault
 
 logger = logging.getLogger(__name__)
 
@@ -727,6 +727,14 @@ def _org_recovery_after_connect(vault: Vault, password: str) -> None:
         click.echo(message, err=message.startswith("Warning"))
 
 
+def _set_aside_unfinished(vault_path: Path) -> None:
+    aside = set_aside_unfinished(vault_path / "sezam.db")
+    if aside is not None:
+        click.echo(
+            f"An interrupted vault creation left an unfinished vault; it was set aside as {aside}."
+        )
+
+
 @main.command()
 @click.option("--path", type=click.Path(), help="Vault path (default: ~/.sezam)")
 @click.option("--server", "-s", help="Server URL (e.g. https://sezam.example.com)")
@@ -734,9 +742,10 @@ def init(path: Optional[str], server: Optional[str]):
     """Create a new vault (first run wizard)."""
     vault_path = Path(path) if path else _get_vault_path()
 
-    if (vault_path / "sezam.db").exists():
+    if (vault_path / "sezam.db").exists() and not unfinished_vault(vault_path / "sezam.db"):
         click.echo(f"Vault already exists at {vault_path}")
         sys.exit(1)
+    _set_aside_unfinished(vault_path)
 
     # If server is provided, ask for username first
     username = None
@@ -906,6 +915,7 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
         if not url:
             raise ReseedError("No server URL: pass SERVER_URL.")
         result = rejoin_server(vault, url, password, username)
+        lost_grants = _lost_grant_lines(vault, result.get("lost_grants"))
     except ReseedError as exc:
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:
@@ -928,8 +938,39 @@ def server_rejoin(server_url: Optional[str], username: Optional[str]):
     if result.get("saved_to"):
         click.echo(f"The server's copies replaced these; this device's copy is saved to {result['saved_to']} "
                    "('sezam restore PATH' opens it).")
+        for line in lost_grants:
+            click.echo(line)
     elif result.get("kept_held"):
         click.echo(f"This device keeps its copies: {result['kept_held']}")
+
+
+def _lost_by_server_lines(names: dict[str, str], result: dict) -> list[str]:
+    """R13 i9: what the server that went back, or was reseeded, never had."""
+    lost = result.get("lost_by_server") or {}
+    folders, items = lost.get("nodes") or [], lost.get("entries") or []
+    named = ", ".join(f"'{names[i]}'" for i in folders if i in names)
+    return [
+        f"The server lost {len(folders)} folder(s){f' ({named})' if named else ''} and {len(items)} item(s) this "
+        f"device held. To put back what no other device does: sezam restore {result['saved_to']}",
+        "A shared folder that only a member still holds comes back once the admin makes that member the admin "
+        "('sezam team-log hand-over USER_ID') and the member restores.",
+    ] if folders or items else []
+
+
+def _lost_grant_lines(vault: Vault, lost: Optional[list[dict]]) -> list[str]:
+    """Review 13 recommendation 6: the grants a full resync found the server
+    lost, each with its command. Run while the vault is unlocked (the names)."""
+    if not lost:
+        return []
+    from .vault.trash import _node_name
+
+    lines = [f"The server no longer holds {len(lost)} grant(s) this account made; share each again:"]
+    for grant in lost:
+        row = vault.db.fetchone("SELECT id, encrypted_meta, version FROM nodes WHERE id = ?", (grant["folder"],))
+        name = _node_name(vault, row) if row is not None else "?"
+        write = " --write" if grant["access_level"] == "write" else ""
+        lines.append(f"  sezam grant-access {grant['user_id']} {grant['folder']}{write}   (folder '{name}')")
+    return lines
 
 
 def generate_keypair_info(vault_path: Path, password: str) -> str:
@@ -1409,9 +1450,10 @@ def import_key(source: str, path: Optional[str]):
     """
     vault_path = Path(path) if path else _get_vault_path()
 
-    if (vault_path / "sezam.db").exists():
+    if (vault_path / "sezam.db").exists() and not unfinished_vault(vault_path / "sezam.db"):
         click.echo(f"Vault already exists at {vault_path}. Cannot import into existing vault.", err=True)
         sys.exit(1)
+    _set_aside_unfinished(vault_path)
 
     click.echo("Import .sezam-key backup file.")
     click.echo("Enter the master password that was used when the key was exported.")
@@ -1502,13 +1544,14 @@ def import_key(source: str, path: Optional[str]):
         "VALUES (?, NULL, ?, ?, 1, 0)",
         (root_node_id, encrypted_meta, root_dek_id),
     )
-    vault._db.set_meta("root_node_id", root_node_id)
     from .vault.sync_writers import WRITES_AUDITED_META
 
     vault._db.set_meta(WRITES_AUDITED_META, "1")
     from .vault.ai_access import seal_new_vault
 
     seal_new_vault(vault._db, new_kek)
+    # Last, as in Vault.create: without it the vault is an unfinished one.
+    vault._db.set_meta("root_node_id", root_node_id)
     vault._db.conn.commit()
 
     vault.lock()
@@ -1852,6 +1895,7 @@ def revoke_user(user_id: str, server: Optional[str]):
             vault.lock()
             raise click.ClickException(f"Server authentication failed: {exc}") from exc
 
+    from .vault.rekey_net import stay_lines
     from .vault.revocation import RekeyPending, revoke_member
 
     try:
@@ -1864,6 +1908,8 @@ def revoke_user(user_id: str, server: Optional[str]):
         raise click.ClickException(f"Revocation failed: {exc}") from exc
     if client:
         click.echo(f"Server notified: user {user_id} revoked.")
+    for line in stay_lines(vault.db):
+        click.echo(f"Warning: {line}", err=True)
 
     vault.lock()
 
@@ -1943,7 +1989,13 @@ def unlock_recovery(user_id: str):
     is_flag=True,
     help="Explicitly approve writing plaintext secrets (required without a TTY).",
 )
-def export(dest: str, fmt: str, confirm_plaintext: bool):
+@click.option(
+    "--allow-incomplete",
+    is_flag=True,
+    help="Write the csv/bitwarden export even if some folders or entries cannot be "
+    "decrypted on this device (they are left out and listed).",
+)
+def export(dest: str, fmt: str, confirm_plaintext: bool, allow_incomplete: bool = False):
     """Export vault data in various formats."""
     if fmt in {"csv", "bitwarden"}:
         click.echo(f"WARNING: This will export ALL entries as PLAINTEXT {fmt.upper()}.", err=True)
@@ -1965,19 +2017,18 @@ def export(dest: str, fmt: str, confirm_plaintext: bool):
         vault._db.close()
         click.echo(f"Encrypted backup saved to {dest}")
 
-    elif fmt == "csv":
+    else:
+        exporter, done = {
+            "csv": (_export_csv, f"Plaintext CSV exported to {dest}"),
+            "bitwarden": (_export_bitwarden, f"Bitwarden JSON exported to {dest}"),
+        }[fmt]
         vault = _open_vault()
         _unlock_vault_fresh(vault)
-        skipped = _export_csv(vault, dest)
-        vault.lock()
-        _report_export(f"Plaintext CSV exported to {dest}", dest, skipped)
-
-    elif fmt == "bitwarden":
-        vault = _open_vault()
-        _unlock_vault_fresh(vault)
-        skipped = _export_bitwarden(vault, dest)
-        vault.lock()
-        _report_export(f"Bitwarden JSON exported to {dest}", dest, skipped)
+        try:
+            skipped = exporter(vault, dest, allow_incomplete)
+        finally:
+            vault.lock()
+        _report_export(done, dest, skipped)
 
 
 def export_incomplete_message(dest: str, skipped: dict) -> Optional[str]:
@@ -1987,16 +2038,40 @@ def export_incomplete_message(dest: str, skipped: dict) -> Optional[str]:
     return (
         f"{dest} is INCOMPLETE: {skipped['folders']} folder(s) (with everything in them) "
         f"and {skipped['entries']} entr(y/ies) could not be decrypted on this device "
-        "and are not in it. Do not rely on it as a full export; 'sezam pull' may "
-        "bring the missing keys, then export again."
+        "and are not in it (a folder inside a shared one that was not shared with "
+        "this account, a key this device has not pulled, or damaged data). Do not "
+        "rely on it as a full export; 'sezam pull' may bring the missing keys, then "
+        "export again."
     )
+
+
+class ExportIncomplete(click.ClickException):
+    """Review 13 of 06c2adf (5): an export that would leave data out writes
+    nothing unless the user accepts that (``allow_incomplete``)."""
+
+    def __init__(self, dest: str, skipped: dict):
+        self.skipped = skipped
+        super().__init__(
+            "Nothing was written: "
+            + export_incomplete_message(dest, skipped)
+            + " To write what this device can read anyway, add --allow-incomplete."
+        )
+
+
+def _exportable_entries(vault: Vault, dest: str, allow_incomplete: bool) -> tuple[list[dict], dict]:
+    skipped = {"folders": 0, "entries": 0}
+    entries = _collect_all_entries(vault, skipped=skipped)
+    if not allow_incomplete and export_incomplete_message(dest, skipped):
+        raise ExportIncomplete(dest, skipped)
+    return entries, skipped
 
 
 def _report_export(done: str, dest: str, skipped: dict) -> None:
     """An export that left data out must not report success (review 526419e N2)."""
     incomplete = export_incomplete_message(dest, skipped)
     if incomplete:
-        raise click.ClickException(incomplete)
+        click.echo(f"WARNING: {incomplete}", err=True)
+        return
     click.echo(done)
 
 
@@ -2207,7 +2282,12 @@ def _collect_all_entries(
     live = vault.db.fetchone(
         "SELECT COUNT(*) FROM nodes WHERE parent_id = ? AND is_deleted = 0", (node_id,)
     )[0]
-    skipped["folders"] += live - len(children)
+    # Review 13 of 06c2adf (5): the root also lists the personal roots and
+    # the folders shared with this account, which sit elsewhere in the tree;
+    # counted as children, they no longer hide a folder left out (the count
+    # went negative and a member's export said nothing).
+    borrowed = sum(1 for child in children if child["parent_id"] != node_id)
+    skipped["folders"] += live - (len(children) - borrowed)
     for child in children:
         child_path = f"{folder_path}/{child['name']}" if folder_path else child["name"]
         child_tier = folder_tier
@@ -2221,7 +2301,7 @@ def _collect_all_entries(
     return results
 
 
-def _export_csv(vault: Vault, dest: str) -> dict:
+def _export_csv(vault: Vault, dest: str, allow_incomplete: bool = False) -> dict:
     """Export all decrypted entries to CSV.
 
     Columns: folder,name,field_key,field_value,sensitive,tier,entry,field_type.
@@ -2233,8 +2313,7 @@ def _export_csv(vault: Vault, dest: str) -> dict:
     """
     from .importers.csv_import import join_folder_path
 
-    skipped = {"folders": 0, "entries": 0}
-    all_entries = _collect_all_entries(vault, skipped=skipped)
+    all_entries, skipped = _exportable_entries(vault, dest, allow_incomplete)
 
     with private_output(dest, "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -2287,7 +2366,7 @@ def _bitwarden_slots(fields: list[dict]) -> dict[int, str]:
     return taken
 
 
-def _export_bitwarden(vault: Vault, dest: str) -> dict:
+def _export_bitwarden(vault: Vault, dest: str, allow_incomplete: bool = False) -> dict:
     """Export all decrypted entries to Bitwarden JSON format.
 
     Format: {encrypted: false, folders: [...], items: [...]}
@@ -2298,8 +2377,7 @@ def _export_bitwarden(vault: Vault, dest: str) -> dict:
     """
     from .importers.csv_import import join_folder_path
 
-    skipped = {"folders": 0, "entries": 0}
-    all_entries = _collect_all_entries(vault, skipped=skipped)
+    all_entries, skipped = _exportable_entries(vault, dest, allow_incomplete)
     for entry in all_entries:
         entry["_folder_path"] = join_folder_path(entry.get("_folder_parts", ()))
 
@@ -2377,11 +2455,28 @@ def _export_bitwarden(vault: Vault, dest: str) -> dict:
 @click.argument("source", type=click.Path(exists=True))
 @click.option(
     "--format", "fmt",
-    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext"]),
+    type=click.Choice(["csv", "keepass", "bitwarden", "1password", "plaintext", "older-sezam"]),
     required=True,
 )
-def import_data(source: str, fmt: str):
-    """Import entries from CSV, KeePass, Bitwarden, 1Password, or plaintext."""
+@click.option(
+    "--everything", is_flag=True,
+    help="older-sezam: import every folder and entry, not only the changes it never sent.",
+)
+def import_data(source: str, fmt: str, everything: bool):
+    """Import entries from CSV, KeePass, Bitwarden, 1Password, plaintext, or
+    a vault / backup file an older Sezam made (older-sezam)."""
+    older = None
+    if fmt == "older-sezam":
+        from .vault.older_vault import OlderVaultError, read_older_vault
+
+        _check_rate_limit()
+        try:
+            older = read_older_vault(source, _get_password("Master password of the older vault: "))
+        except OlderVaultError as exc:
+            if "Wrong master password" in str(exc):
+                _record_failed_attempt()
+            raise click.ClickException(str(exc)) from exc
+        _clear_failed_attempts()
     vault = _open_vault()
     _unlock_vault(vault)
 
@@ -2406,6 +2501,13 @@ def import_data(source: str, fmt: str):
         count = _import_1password(vault, source)
     elif fmt == "plaintext":
         count = _import_plaintext(vault, source)
+    elif fmt == "older-sezam":
+        from .vault.older_vault import import_older_vault
+
+        report = import_older_vault(vault, older, everything=everything)
+        vault.lock()
+        _report_older_import(source, older.schema_version, report)
+        return
     else:
         click.echo(f"Unknown format: {fmt}", err=True)
         vault.lock()
@@ -2413,6 +2515,27 @@ def import_data(source: str, fmt: str):
 
     vault.lock()
     click.echo(f"Imported {count} entries.")
+
+
+def _report_older_import(source: str, schema_version: int, report: dict) -> None:
+    labels = {
+        "created_folders": "Folders created", "renamed_folders": "Folders renamed",
+        "created_entries": "Entries created", "updated_entries": "Entries updated",
+    }
+    click.echo(f"Read {source} (schema version {schema_version}).")
+    for key, label in labels.items():
+        if report[key]:
+            click.echo(f"{label}: {', '.join(report[key])}")
+    if not any(report[key] for key in labels):
+        click.echo("Nothing to import: today's vault already holds all of it.")
+    for line in report["not_applied"]:
+        click.echo(f"Not applied: {line}", err=True)
+    if report["unreadable"]:
+        click.echo(
+            f"NOT IMPORTED: {len(report['unreadable'])} item(s) under a team folder's key, which "
+            f"its password alone does not open: {', '.join(report['unreadable'])}.", err=True,
+        )
+    click.echo("The changes are sent on the next 'sezam push'.")
 
 
 def _import_1password(
@@ -3092,13 +3215,15 @@ def conflicts_resolve(object_id: str, keep: str):
     vault = _open_vault()
     _unlock_vault(vault)
     try:
-        _conflict_client(vault).resolve_conflict(object_id, keep)
+        saved = _conflict_client(vault).resolve_conflict(object_id, keep)
     except (KeyError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
     finally:
         vault.lock()
     if keep == "local":
         click.echo("Kept the local copy; run 'sezam push' to send it.")
+    elif saved:  # web-p7 review 7 B2: a change below a copy the team log refused
+        click.echo(f"Dropped your change; this device keeps the copy it held. The vault was saved to {saved}.")
     else:
         click.echo("Took the server copy.")
 
@@ -3241,7 +3366,9 @@ def pull(
                 raise click.UsageError("--drop-held and --full-resync are separate ways out")
             click.echo(f"Dropped {client.drop_retired_key_holds()} held-back change(s).")
         if full_resync:
-            blocker = client.full_resync_blocker()
+            from .vault.log_put_back import full_resync_refusal
+
+            blocker = full_resync_refusal(client)  # puts back the team log the server lost first
             if blocker:
                 raise RuntimeError(blocker)
             dirty_count = client.dirty_object_count()
@@ -3255,6 +3382,7 @@ def pull(
                 return
             # R11-P0-4 (review 11 of de4a8891): a yes alone (or --yes from a
             # script an agent runs in an unlocked session) is no confirmation.
+            held = {node["id"]: node["name"] for node in vault.list_nodes()}
             if not vault.verify_password(_get_password("Master password to confirm the full resync: ")):
                 click.echo("Wrong password; full resync cancelled.", err=True)
                 vault.lock()
@@ -3303,6 +3431,8 @@ def pull(
                 f"This device's copy from before the resync was saved to {result['saved_to']} "
                 "('sezam restore PATH' opens it); the server's state now applies."
             )
+            for line in _lost_by_server_lines(held, result) + _lost_grant_lines(vault, result.get("lost_grants")):
+                click.echo(line)
     except (RuntimeError, click.UsageError) as e:
         click.echo(f"Pull failed: {e}", err=True)
         vault.lock()

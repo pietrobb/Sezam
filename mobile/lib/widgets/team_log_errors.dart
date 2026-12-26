@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/sync_service.dart';
 import '../services/team_log_client.dart';
 
 /// Review c78fd19 (medium): what the user is told when the team log refuses a
@@ -12,9 +13,17 @@ String? teamLogErrorText(Object error) {
     return 'Tímový denník túto zmenu nedovolí (${error.reason}). '
         'Nič sa neuložilo.';
   }
-  if (error is TeamLogMismatch) {
+  // Review 2 of d14-tl: a sync refused on the team log names its way out
+  // (it was only the last words of the message).
+  final mismatch = error is SyncIntegrityException ? error.teamLog : error;
+  if (mismatch is TeamLogMismatch) {
+    if (mismatch.detail.contains(forkAuthorRemakes)) {
+      return 'Tímový denník na serveri nemá zmenu iného účtu, ktorú tento '
+          'telefón videl: ${mismatch.detail}. Ak ju autor vzdal: Nastavenia, '
+          'Nasledovať denník servera.';
+    }
     return 'Tímový denník na serveri nesedí s denníkom, ktorému tento telefón '
-        'dôveruje: ${error.detail}. Tímové zmeny sú zastavené; over odtlačok '
+        'dôveruje: ${mismatch.detail}. Tímové zmeny sú zastavené; over odtlačok '
         'zakladateľa s adminom.';
   }
   return null;

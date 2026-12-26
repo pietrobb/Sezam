@@ -30,6 +30,8 @@ SERVER_ROLLBACK_META = "server_rollback_head"
 # R11-P0-4: a restored copy from before a full resync; its first pull sends
 # again first what it sent and the server lost (sync_push._requeue_lost_by_restore).
 RESEND_LOST_META = "resend_lost_by_restore"
+# R13 i9: this member rejoined and has not run its full resync yet (saved_copy).
+REJOINED_META = "rejoined_not_resynced"
 # {seq, token}: the highest commit this device saw (pushed or pulled) and the
 # server's token for it (stateful test SM7).
 COMMIT_ANCHOR_META = "commit_anchor"
@@ -46,8 +48,10 @@ FULL_RESYNC_HINT = (
     "1) if the server is empty, an admin runs 'sezam server reseed' on the device with the newest team log; "
     "2) every other member runs 'sezam server rejoin'; "
     "3) every device runs 'sezam pull --full-resync'. The server's state wins: "
-    "what this device has not sent is saved to a file first ('sezam restore PATH' opens it); "
-    "4) the admin shares again what the server lost ('sezam grant-access')."
+    "this device's whole copy (also what it sent and the server lost) is saved to a file first "
+    "('sezam restore PATH' opens it and sends again what the server lost); "
+    "4) the admin shares again what the server lost: the admin's full resync lists each grant "
+    "with its 'sezam grant-access' command."
 )
 
 
@@ -165,14 +169,6 @@ def current_folder_key(
         seen.add(dek_id)
 
 
-REKEY_TOO_LARGE_MESSAGE = (
-    "The pending folder re-key holds an item over the server's 1 MiB limit per "
-    "item (saved before that limit was checked); the server never takes it. Run "
-    "'sezam abandon-rekey', shorten or split the item, then 'sezam push' re-keys "
-    "the folder again."
-)
-
-
 # Stable server error codes (review d615826 R6-H); must match server/app/errors.py.
 HISTORY_CHANGED = "history_changed"
 STALE_KEY_EPOCH = "stale_key_epoch"
@@ -197,6 +193,7 @@ COLLECTED_OBJECT = "collected_object"
 FOLDER_KEY_MOVED = "folder_key_moved"
 FOLDER_MOVE_CYCLE = "folder_move_cycle"
 PARENT_DELETED = "parent_deleted"
+TOO_DEEP = "too_deep"
 ACCOUNT_EXISTS = "account_exists"
 USERNAME_TAKEN = "username_taken"
 ORG_RECOVERY_SUPERSEDED = "org_recovery_superseded"
@@ -320,13 +317,24 @@ class ServerError(RuntimeError):
 
 class AccountLostOnServer(RuntimeError):
     """The server refuses the login of an account the team log names as a
-    current member with this device's keys (review 8595ec1 #1)."""
+    current member with this device's keys (review 8595ec1 #1).
+
+    Plan WP0b (R13 deep tldk1): the same refusal meets a member an admin
+    removed while this device held an older copy of the log (it never pulls
+    the record that removed it). The server answers both alike and nothing
+    signed reaches a device that cannot sign in, so the removal comes first,
+    with its own way out, and the rejoin only for a restore the admin names;
+    the server's log refuses the rejoin of an account it removed."""
 
     def __init__(self):
         super().__init__(
-            "The server does not know this account although the team log names it "
-            "with this device's keys. If the server was restored from a backup older "
-            "than the account, run 'sezam server rejoin' to bring it back under its id."
+            "The server refuses this account's sign-in although this device's copy of the "
+            "team log names it as a member with this device's keys. If you were removed "
+            "from the team, this device holds a copy of the log from before that and "
+            "nothing syncs any more: export your own items ('sezam export'). Only if the "
+            "server was restored from a backup older than the account (your admin knows), "
+            "run 'sezam server rejoin' to bring it back under its id; the server's team log "
+            "refuses an account it removed."
         )
 
 
@@ -442,6 +450,13 @@ def pull_warnings(result: dict) -> list[str]:
         )
     if result.get("equivocations"):
         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))
+    for saved_to in sorted({str(r["saved_to"]) for r in result.get("replaced_at_rejoin", [])}):
+        ids = [r["id"] for r in result["replaced_at_rejoin"] if str(r["saved_to"]) == saved_to]
+        warnings.append(
+            f"After the server rejoin, the server's copy replaced this device's copy of {len(ids)} "
+            f"item(s) or folder(s) ({', '.join(ids)}); this device's copy is saved to {saved_to} "
+            "('sezam restore PATH' opens it)."
+        )
     if result.get("conflicts"):
         warnings.append(
             f"SYNC CONFLICT: {len(result['conflicts'])} item(s) were changed both here "

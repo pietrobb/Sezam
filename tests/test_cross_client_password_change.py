@@ -318,11 +318,36 @@ MOBILE = ROOT / "mobile"
 PHONE_TEST = "test/cross_client_password_change_test.dart"
 
 
+_LOCK_DEPTH = [0]
+
+
 @contextmanager
 def _mobile_build_lock():
     """One 'flutter test' at a time in this mobile/ (pytest -n workers): two at
     once build into the same mobile/build and failed copying sqlite3.dll there
-    (PathExistsException, errno 183)."""
+    (PathExistsException, errno 183). Each start also writes the native
+    assets in mobile/build/native_assets in place (same inode), so a
+    flutter_tester still running from that directory crashed with a
+    segmentation fault when another one started; tests/phone_device.py holds
+    this lock for as long as its phone runs. Re-entrant in one process: the
+    holder's own nested use goes through (one test, one process, in turn)."""
+    if _LOCK_DEPTH[0]:
+        _LOCK_DEPTH[0] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[0] -= 1
+        return
+    with _mobile_build_lock_file():
+        _LOCK_DEPTH[0] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[0] -= 1
+
+
+@contextmanager
+def _mobile_build_lock_file():
     name = hashlib.sha256(str(MOBILE.resolve()).encode()).hexdigest()[:16]
     with open(Path(tempfile.gettempdir()) / f"sezam-flutter-{name}.lock", "a+b") as fh:
         if os.name == "nt":

@@ -17,7 +17,8 @@ Modes:
   msg FILE                      check one message (the commit-msg hook)
   range BASE HEAD [--verify-red]  check every commit in BASE..HEAD (CI);
                                 --verify-red also runs each red command on
-                                its <sha>, with the commit's own test files
+                                its <sha> and that tree's own sync core,
+                                with the commit's own test files
                                 (without product code: less the oracle's),
                                 and requires it to fail there (pytest exit 1;
                                 a run past --timeout, or one failing only on
@@ -29,6 +30,7 @@ Enable the hook once per clone: git config core.hooksPath .githooks
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import re
 import shlex
@@ -301,6 +303,35 @@ def probes_only_names(stdout: str, before: str) -> bool:
     return bool(errors) and all(MISSING_NAME.search(e) or NAME_PROBE.search(e) for e in errors)
 
 
+# core/'s git tree -> the directory its binding was built into, once per run.
+_CORES: dict[str, str] = {}
+
+
+def _core_tree(rev: str, repo: Path) -> str:
+    """The git tree of core/ at ``rev``, '' without one."""
+    done = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{rev}:core"], cwd=repo,
+                          capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _core_of(rev: str, work: Path, repo: Path) -> str:
+    """The sync core as of ``rev`` (checked out in ``work``), for the front of
+    PYTHONPATH: the installed one is HEAD's (CI builds it so).
+
+    R15 #428: a red of a change to core/ ran on the fixed core and passed.
+    CI run of 49e1fe4: the red of a commit that leaves core/ alone ran with
+    a core changed only later, which refused what that commit's own code
+    sends it. So the code before a commit always brings the core of its tree."""
+    tree = _core_tree(rev, repo)
+    if tree not in _CORES:
+        target = tempfile.mkdtemp(prefix="sezam-core-")
+        atexit.register(shutil.rmtree, target, ignore_errors=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target", target,
+                        str(work / "core" / "py")], check=True, capture_output=True)
+        _CORES[tree] = target
+    return _CORES[tree]
+
+
 def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) -> str:
     """'' when ``command`` fails on ``sha`` with the test files as of ``commit``."""
     try:
@@ -330,13 +361,8 @@ def verify_red(commit: str, sha: str, command: str, repo: Path, timeout: int) ->
             (work / path).parent.mkdir(parents=True, exist_ok=True)
             (work / path).write_bytes(content)
         paths = [str(work / "src"), str(work)]
-        if _git("diff", "--name-only", f"{commit}^", commit, "--", "core", cwd=repo).split():
-            # The code before a commit to the shared core includes that core:
-            # the installed one is the commit's own (CI installs HEAD's).
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps", "--target",
-                            str(work / ".sync-core"), str(work / "core" / "py")], check=True,
-                           capture_output=True)
-            paths.insert(0, str(work / ".sync-core"))
+        if _core_tree(full, repo) and _core_tree(full, repo) != _core_tree("HEAD", repo):
+            paths.insert(0, _core_of(full, work, repo))
         # COLUMNS: the summary lines whole, with the error they name.
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), COLUMNS="100000")
         try:

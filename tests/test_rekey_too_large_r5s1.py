@@ -4,22 +4,21 @@ An entry saved before the per-entry size check (526419e #1) could be over
 the server's 1 MiB limit per object. Re-keying its folder made an atomic
 batch the server never takes: every push raised SyncUnitTooLarge, so no
 other change went out, and in finish_queued_revocations the error stopped
-the whole queue - the next revoked member was never re-keyed. Now the re-key
-is refused before a batch exists (the member stays queued with the reason),
-an old batch like that waits for 'sezam abandon-rekey' while the rest of the
-push goes out, and the members after it are re-keyed.
+the whole queue - the next revoked member was never re-keyed. Now (R13
+rekey-net) the re-key goes out without that item, which stays on its old key
+and is named.
 """
 
 from __future__ import annotations
 
 import os
 
-import pytest
 from click.testing import CliRunner
 
 from sezam.vault import oplock, pending_states
 from sezam import cli
 from sezam.vault import crud
+from sezam.vault.rekey_net import stay_lines
 from sezam.vault.revocation import finish_queued_revocations, queued_revocations
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _client,
@@ -52,35 +51,35 @@ def _setup(url, db, tmp_path, monkeypatch):
     return admin, client, bob_id, carol_id, big
 
 
-def test_too_large_member_rekey_is_refused_and_the_queue_goes_on(
+def test_a_too_large_item_stops_no_re_key_and_the_queue_goes_on(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
+    """R13 rekey-net (D5 item 3): bob's re-key was refused for the item, so bob
+    kept a live envelope of the folder's current key until it was shortened."""
     url, db = server
-    admin, client, bob_id, carol_id, _big = _setup(url, db, tmp_path, monkeypatch)
+    admin, client, bob_id, carol_id, big = _setup(url, db, tmp_path, monkeypatch)
     with oplock.exclusive(admin.db.path):  # INV-6
         pending_states.set_revocation_queue(admin.db, [bob_id, carol_id])
 
-    with pytest.raises(RuntimeError) as waiting:
-        finish_queued_revocations(admin, client)
-    assert getattr(waiting.value, "done", None) == {carol_id: 1}
-    too_large = getattr(waiting.value, "too_large", {})
-    assert bob_id in too_large and "1024 KiB" in too_large[bob_id]
-    assert not (pending_states.rekey_batch(admin.db) or None)  # no batch made
-    assert not _envelopes_live(db, carol_id)
-    assert _envelopes_live(db, bob_id)
-    assert queued_revocations(admin) == [bob_id]
+    assert finish_queued_revocations(admin, client) == {bob_id: 1, carol_id: 1}
+    assert not _envelopes_live(db, carol_id) and not _envelopes_live(db, bob_id)
+    assert queued_revocations(admin) == []
+    client.push()
+    assert [big in line and "1 MiB" in line for line in stay_lines(admin.db)] == [True]
+    assert admin.read_entry(big)["fields"][0]["key"] == "note"
 
 
-def test_old_too_large_rekey_batch_does_not_hold_back_the_push(
+def test_an_old_too_large_rekey_batch_goes_out_without_its_items(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
     url, db = server
-    admin, client, bob_id, _carol_id, _big = _setup(url, db, tmp_path, monkeypatch)
+    admin, client, bob_id, _carol_id, big = _setup(url, db, tmp_path, monkeypatch)
     # A batch made before the check (as old versions did).
     with monkeypatch.context() as patched:
+        patched.setattr(crud, "stays_because", lambda *a, **k: None)
         patched.setattr(crud, "payload_too_large", lambda size: False)
         admin.rekey_after_revocation(bob_id)
-    assert (pending_states.rekey_batch(admin.db) or None)
+    assert big in pending_states.rekey_batch(admin.db)["object_ids"]
     other = admin.db.fetchone(
         "SELECT id FROM nodes WHERE id NOT IN "
         "(SELECT n.id FROM nodes n JOIN access_envelopes a ON a.dek_id = n.dek_id "
@@ -91,10 +90,7 @@ def test_old_too_large_rekey_batch_does_not_hold_back_the_push(
     result = client.push()
 
     assert any(a["id"] == new_entry for a in result["accepted"])
-    assert "sezam abandon-rekey" in result["rekey_too_large"]
-    assert (pending_states.rekey_batch(admin.db) or None)  # waits for the abandon
-    assert _envelopes_live(db, bob_id)
-
-    cli_result = CliRunner().invoke(cli.main, ["push"])
-    assert cli_result.exit_code == 0, cli_result.output
-    assert "sezam abandon-rekey" in cli_result.output
+    assert [c["id"] for c in result["conflicts"]] == [big]
+    assert not pending_states.rekey_batch(admin.db)  # before: it waited for 'sezam abandon-rekey'
+    assert not _envelopes_live(db, bob_id)
+    assert CliRunner().invoke(cli.main, ["push"]).exit_code == 0
