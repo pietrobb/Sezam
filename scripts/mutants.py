@@ -6984,6 +6984,27 @@ MUTANTS += (
         'security: a server that serves two contents of one version is not reported',
     ),
     Mutant(
+        "RT79", "open", "web/static/js/app.js",
+        "            if (takeoverHeld?.[id]) candidateSyncObjects[id] = { ...takeoverHeld[id], before_restore: true };\n",
+        "            if (acceptedBefore?.[id]) candidateSyncObjects[id] = { ...acceptedBefore[id], before_restore: true };\n",
+        ("tests/test_r13_restore_page.py::test_a_refused_copy_without_a_restore_excuses_no_equivocation",),
+        "security: with no restore, a copy the log refuses lets the server serve any other content of the version held, unreported",
+    ),
+    Mutant(
+        "RT80", "branch", "web/static/js/app.js",
+        "            .findLast(key => live(key) && (state.deks[key] || state.supersededDeks?.[key]));\n",
+        "            .find(key => live(key) && (state.deks[key] || state.supersededDeks?.[key]));\n",
+        ("tests/test_r13_restore_page.py::test_when_the_page_makes_the_next_key",),
+        "data lost: a folder re-keyed before the backup gets its next key from its first one; what the newest one seals stays behind",
+    ),
+    Mutant(
+        "RT81", "open", "web/static/js/app.js",
+        "            .findLast(key => live(key) && (state.deks[key] || state.supersededDeks?.[key]));\n",
+        "            .findLast(key => state.deks[key] || state.supersededDeks?.[key]);\n",
+        ("tests/test_r13_restore_page.py::test_when_the_page_makes_the_next_key",),
+        "lockout: the next key is made from one the server lost too, which it never takes",
+    ),
+    Mutant(
         "RT12", "revert", "web/static/js/app.js",
         '    if (await rekeyWebOverLostKeys(_sodium)) {\n',
         '    if (false) {\n',

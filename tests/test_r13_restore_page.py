@@ -157,8 +157,44 @@ def test_a_server_that_equivocates_afterwards_is_still_reported(waiting):
     assert [a for a in page.alerts if "EQUIVOCATION" in a and team.x in a]
 
 
+def test_a_refused_copy_without_a_restore_excuses_no_equivocation(story):  # noqa: F811
+    """Nobody restored anything. Dave's page holds version 2 of c; the server
+    serves it a copy of Carol's the log refuses, then another version 2."""
+    team, laptop, carol = story.team, story.team.laptop, story.team.vaults["carol"]
+    page = story.page("dave-page", "dave")
+
+    def row() -> dict:
+        return next(copy.deepcopy(o) for o in team.db._storage["vault_objects"] if o["id"] == team.c)
+
+    def serve(other) -> None:  # as the server's next change, in the place of a new item
+        filler = laptop.create_entry(team.folder, "filler", _pw("filler"))
+        _sync(laptop, team.url)
+        rows = team.db._storage["vault_objects"]
+        seq = next(o["commit_seq"] for o in rows if o["id"] == filler)
+        rows[:] = [o for o in rows if o["id"] not in (team.c, filler)] + [{**other, "commit_seq": seq}]
+    first = row()
+    carol.update_entry(team.c, fields=_pw("two"))
+    _sync(carol, team.url)
+    assert page.go()["c"] == "two"
+    carol.update_entry(team.c, fields=_pw("three"))
+    _sync(carol, team.url)
+    third = row()
+    rows = team.db._storage["vault_objects"]  # the laptop is shown the first one still, and seals it again
+    rows[:] = [o for o in rows if o["id"] != team.c] + [{**first, "commit_seq": third["commit_seq"]}]
+    _revoke(team, laptop, "carol")
+    _sync(laptop, team.url)
+    second = row()
+    assert (second["version"], third["version"]) == (2, 3)
+    serve(third)
+    page.go()
+    assert not page.alerts
+    serve(second)
+    assert "c" not in page.go()
+    assert [a for a in page.alerts if "EQUIVOCATION" in a and team.c in a]
+
+
 GATE = """(async () => {
-  // Folder F: K1, then K2. What the server serves, holds and this page opens.
+  // Folder F: K0, K1, then K2. What the server serves, holds and this page opens.
   const run = async ({ live = ['K1'], held = [], opens = ['K1'], admin = true, trusted = true, refused = false,
                        stale = false, access = {}, notes = [], superseded = [], made = [] } = {}) => {
     const asked = [], built = [];
@@ -166,7 +202,7 @@ GATE = """(async () => {
     state.syncObjects = Object.fromEntries(live.map(id => [id, { id, object_type: 'dek', is_deleted: 0 }]));
     state.deks = Object.fromEntries(opens.map(id => [id, 'key']));
     state.supersededDeks = Object.fromEntries(superseded.map(id => [id, 'key']));
-    state.teamLog = { team: { folders: { F: [['K1', 'a'], ['K2', 'a']] }, access: { F: access } } };
+    state.teamLog = { team: { folders: { F: [['K0', 'a'], ['K1', 'a'], ['K2', 'a']] }, access: { F: access } } };
     globalThis.SezamTeamLog = {
       currentKey: (team, folder) => team.folders[folder]?.at(-1)[0] ?? null,
       isStale: () => stale, isAdmin: (_team, id) => id === 'admin',
@@ -191,6 +227,8 @@ GATE = """(async () => {
   const note = (key, ...users) => ({ notes: [{ folder: 'F', key, users }] });
   return {
     lost: await run(),
+    'an earlier key is there too': await run({ live: ['K0', 'K1'], opens: ['K0', 'K1'] }),
+    'a later key opened is not there': await run({ live: ['K0'], opens: ['K0', 'K1'] }),
     'opened as an earlier key': await run({ opens: [], superseded: ['K1'] }),
     'opens no key there': await run({ opens: [] }),
     'the server holds it': await run({ held: ['K2'] }),
@@ -214,6 +252,7 @@ def test_when_the_page_makes_the_next_key():
     made = {name: got[:2] for name, got in out.items() if got[0]}
     assert made == {
         "lost": [True, "over K1"], "opened as an earlier key": [True, "over K1"],
+        "an earlier key is there too": [True, "over K1"], "a later key opened is not there": [True, "over K0"],
         "noted, who has no access any more": [True, "K2"], "noted, the folder waits": [True, "K2"],
     }
     assert out["lost"][3] and not out["the server refuses it"][3]

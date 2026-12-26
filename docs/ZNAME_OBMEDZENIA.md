@@ -3205,7 +3205,7 @@ istej verzie po prevzatí sa hlásia ďalej.
 
 Testy `tests/test_r13_restore_lost_key.py`, `tests/test_r13_restore_page.py`,
 `tests/test_r13_restore_meets_grant_key.py`,
-`tests/test_r13_restore_meets_edit_vs_move.py`, mutanty RT1 až RT78, MD1 až MD9.
+`tests/test_r13_restore_meets_edit_vs_move.py`, mutanty RT1 až RT81, MD1 až MD9.
 
 Ostáva:
 - Desktop, ktorému vlastný re-key nedošiel skôr, než niekto vrátil denník s K2,
