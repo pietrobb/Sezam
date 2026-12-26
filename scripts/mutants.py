@@ -80,6 +80,7 @@ I16C = "tests/test_r13_i16_imported_conflict_is_the_users.py"
 I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 WOT = "tests/test_r13_waiting_rotation_over_a_restored_server.py"
+PWL = "tests/test_r13_phone_sign_in_waits_for_the_log.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
@@ -2427,6 +2428,129 @@ MUTANTS = (
         "        went_back = self._own_wraps_the_restore_took(own, db.get_meta_json(\"pushed_dek_versions\") or {})\n",
         (WOT + "::test_a_lower_wrap_without_a_waiting_change_is_reported",),
         "R13 i14: newer wraps of a device with nothing waiting go down with the restored server",
+    ),
+    # R13 i17: a new phone's sign-in while the server has lost the team log.
+    Mutant(
+        "PL1", "revert", "mobile/lib/services/auth_service.dart",
+        "      ...trustBefore,\n",
+        "",
+        (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+        "R13 i17: a sign-in killed while the server lacks the log leaves its pin: once the team founds a "
+        "new log, the right password reads as wrong for good",
+    ),
+    Mutant(
+        "PL2", "revert", "mobile/lib/services/auth_service.dart",
+        "      if (joined.outcome != ConnectOutcome.connected) {\n"
+        "        await _putBackSecure(trustBefore);\n"
+        "      }\n",
+        "",
+        (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+        "R13 i17: a phone of another account keeps a pin of the account it was refused",
+    ),
+    Mutant(
+        "PL3", "open", "mobile/lib/services/auth_service.dart",
+        "    for (final MapEntry(:key, :value) in saved.entries) {\n"
+        "      if (value == null) {\n",
+        "    for (final MapEntry(:key, :value) in saved.entries) {\n"
+        "      if (value == null || accountTrustKeys(key.split(':').last).contains(key)) {\n",
+        (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+        "R13 i17: a failed sign-in drops the pin the user confirmed before (an invitation, a QR code): a "
+        "server ends it at will",
+    ),
+    Mutant(
+        "PL4", "revert", "mobile/lib/services/auth_service.dart",
+        "      } on TeamLogMismatch catch (e) {\n"
+        "        // The keys opened: a named refusal, never \"wrong password\" (run 411).\n"
+        "        return ConnectResult(\n"
+        "          outcome: ConnectOutcome.error,\n"
+        "          message: '$_joinFailed${teamLogSignInRefusal(e)}',\n"
+        "        );\n"
+        "      } catch (_) {\n",
+        "      } catch (_) {\n",
+        (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+        "R13 i17: account keys that name another log than the phone confirmed read as a wrong password",
+    ),
+    Mutant(
+        "PL5", "revert", "mobile/lib/services/auth_service.dart",
+        "          ? teamLogSignInRefusal(refusal)\n"
+        "          : e is SyncException\n",
+        "          ? '$e'\n"
+        "          : e is SyncException\n",
+        (PWL + "::test_the_phone_is_told_what_to_wait_for_and_signs_in_once_the_log_is_back",),
+        "R13 i17: a phone without a vault is sent to Settings to forget the pin and not told that the log "
+        "comes back",
+    ),
+    Mutant(
+        "PL6", "open", "mobile/lib/services/team_log_client.dart",
+        "    : refusal.offersForget\n    ? 'server",
+        "    : refusal.cause != ''\n    ? 'server",
+        (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+        "R13 i17: a fork or a log that went back (a lying server) reads as a wait for the admin's desktop",
+    ),
+    Mutant(
+        "PL7", "open", "tests/test_sync_state_machine.py",
+        "                or not hasattr(self, \"_server_log\") or self._server_log() or not holders):\n",
+        "                or not hasattr(self, \"_server_log\") or not holders):\n",
+        (PWL + "::test_the_wait_is_judged_at_each_sign_in",),
+        "R13 i17: a phone refused though the server has the log passes as waiting",
+    ),
+    Mutant(
+        "PL8", "open", "tests/test_sync_state_machine.py",
+        "                or not hasattr(self, \"_server_log\") or self._server_log() or not holders):\n",
+        "                or not hasattr(self, \"_server_log\") or self._server_log()):\n",
+        (PWL + "::test_a_wait_no_desktop_can_end_is_reported",),
+        "R13 i17: a wait no desktop can end passes",
+    ),
+    Mutant(
+        "PL9", "open", "tests/test_sync_state_machine.py",
+        "        if (\"does not match the independently confirmed genesis\" not in error\n"
+        "                or not",
+        "        if (not error\n"
+        "                or not",
+        (PWL + "::test_another_failure_while_the_log_is_lost_is_reported",),
+        "R13 i17: any failed first sign-in passes as the wait while the log is lost",
+    ),
+    Mutant(
+        "PL10", "open", "tests/test_sync_state_machine.py",
+        "        self.phone_waits = action == \"connect\" and self._phone_sign_in_waits(result)\n",
+        "        self.phone_waits = self._phone_sign_in_waits(result)\n",
+        (PWL + "::test_a_phone_that_holds_the_vault_does_not_wait",),
+        "R13 i17: a phone that holds the vault is locked out by a lost log, unnoticed",
+    ),
+    Mutant(
+        "PL11", "open", "tests/test_sync_state_machine.py",
+        "        assert not (view[\"unlocked\"] or view[\"open\"] or view[\"session\"]), (\n",
+        "        assert True, (\n",
+        (PWL + "::test_a_refused_sign_in_that_leaves_something_is_reported",),
+        "R13 i17: a refused sign-in that leaves a session or an open vault passes as the wait",
+    ),
+    Mutant(
+        "PL12", "open", "tests/test_sync_state_machine.py",
+        "        assert all(told in error for told in self.PHONE_TOLD) and \"Zabudnúť\" not in error, (\n",
+        "        assert \"Zabudnúť\" not in error or all(told in error for told in self.PHONE_TOLD), (\n",
+        (PWL + "::test_a_user_not_told_what_to_wait_for_is_reported",),
+        "R13 i17: a refusal that also sends the user to Settings passes",
+    ),
+    Mutant(
+        "PL13", "open", "tests/test_sync_state_machine.py",
+        "        assert all(told in error for told in self.PHONE_TOLD) and \"Zabudnúť\" not in error, (\n",
+        "        assert \"Zabudnúť\" not in error, (\n",
+        (PWL + "::test_a_user_not_told_what_to_wait_for_is_reported",),
+        "R13 i17: a refusal that does not say what ends the wait passes",
+    ),
+    Mutant(
+        "PL14", "open", "tests/test_sync_state_machine.py",
+        "            self.phone_waits or self.phone_view.get(\"dirty\")",
+        "            self.phone_view.get(\"dirty\")",
+        (PWL + "::test_the_wait_is_judged_at_each_sign_in",),
+        "R13 i17: the settle ends with a phone that never signed in",
+    ),
+    Mutant(
+        "PL15", "open", "mobile/lib/services/team_log_client.dart",
+        "    refusal.cause == 'anchor_conflict'\n",
+        "    refusal.cause == ''\n",
+        (PWL + "::test_a_sign_in_that_ends_without_the_account_leaves_the_trust_as_it_was",),
+        "R13 i17: a phone that confirmed another log is told to wait for a log that is there",
     ),
     # R13 sadk2: a write held set aside is discharged by "use the server's
     # version" only when its own object was in the conflict list.

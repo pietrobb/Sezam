@@ -543,6 +543,7 @@ class SyncMachine(RuleBasedStateMachine):
         self.phone: PhoneDevice | None = None
         self.phone_view: dict = {}
         self.phone_signed_in_once = False
+        self.phone_waits = False  # its first sign-in: _phone_sign_in_waits
         self.phone_password: str | None = None  # the one its vault opens with
         self.phone_wrote: dict[str, tuple] = {}
         self.log: list[str] = []
@@ -3187,12 +3188,44 @@ class SyncMachine(RuleBasedStateMachine):
         self.phone_view = result["view"]
         error = result["error"]
         self.log.append(f"P: {label}" + (f" -> {error.splitlines()[0][:160]}" if error else ""))
-        if error and not error.startswith(("refused:", "offline", "push:")):
+        self.phone_waits = action == "connect" and self._phone_sign_in_waits(result)
+        if error and not self.phone_waits and not error.startswith(("refused:", "offline", "push:")):
             raise AssertionError(f"P: {label} failed: {error}\n" + self._trace())
         return result
 
-    def _phone_sign_in(self) -> None:
-        """The app's lock screen: the account password, the server asked."""
+    # What the phone's refusal has to say (teamLogSignInRefusal in
+    # mobile/lib/services/team_log_client.dart): what is missing, who ends the
+    # wait and how. Settings' forget is on no screen of a phone without a vault.
+    PHONE_TOLD = ("timovy dennik", 'na svojom desktope spusti "sezam pull"', "Potom sa prihlas znova")
+
+    def _phone_sign_in_waits(self, result: dict) -> bool:
+        """Oracle narrowed (INV-7, R13 i17): the first sign-in of a phone is
+        refused while the server really holds no team log (its storage, not a
+        reply), the account keys name one, and a desktop of the account holds
+        it, whose next pull puts it back. The phone then has no session and no
+        open vault, and the user is told what to wait for. Judged at each
+        sign-in: with the log on the server, or on no desktop, the same
+        refusal is a lockout. The phone's rules sign in again; the settle,
+        whose desktops pull first, demands the phone signed in with what the
+        others show."""
+        error = result["error"] or ""
+        holders = [name for name, dev in sorted(self.devices.items())
+                   if dev.vault.db.fetchone("SELECT seq FROM team_log LIMIT 1")]
+        if ("does not match the independently confirmed genesis" not in error
+                or not hasattr(self, "_server_log") or self._server_log() or not holders):
+            return False
+        view = result["view"]
+        assert not (view["unlocked"] or view["open"] or view["session"]), (
+            f"P: a refused first sign-in left a session or an open vault: {error}\n" + self._trace())
+        assert all(told in error for told in self.PHONE_TOLD) and "Zabudnúť" not in error, (
+            f"P: the refused sign-in does not say what to wait for: {error}\n" + self._trace())
+        coverage_event("the phone's first sign-in waits for the team log the server lost")
+        self.log.append(f"P: signs in once {' or '.join(holders)} put the team log back")
+        return True
+
+    def _phone_sign_in(self) -> bool:
+        """The app's lock screen: the account password, the server asked.
+        False: the phone's first sign-in waits (_phone_sign_in_waits)."""
         password = self._account_password()
         if self.phone_view.get("unlocked"):
             self._phone_do("lock", "lock")
@@ -3202,6 +3235,8 @@ class SyncMachine(RuleBasedStateMachine):
         previous = {} if first or self.phone_password in (None, password) else {"previous": self.phone_password}
         result = self._phone_do("connect" if first else "unlock", f"sign in ({password})",
                                 username="admin", password=password, **previous)
+        if self.phone_waits:
+            return False
         assert result["error"] is None and self.phone_view["unlocked"] and self.phone_view["session"], (
             f"P: cannot sign in with the account password {password!r}: {result['error']}\n" + self._trace())
         self.phone_signed_in_once = True
@@ -3211,10 +3246,10 @@ class SyncMachine(RuleBasedStateMachine):
         # whose errors it drops (a pull that stopped at a reseeded server's
         # rollback). What the phone holds then is not the server's.
         self._phone_pulled(result, pulled=first)
+        return True
 
-    def _phone_ready(self) -> None:
-        if not (self.phone_view.get("unlocked") and self.phone_view.get("session")):
-            self._phone_sign_in()
+    def _phone_ready(self) -> bool:
+        return bool(self.phone_view.get("unlocked") and self.phone_view.get("session")) or self._phone_sign_in()
 
     def _phone_pulled(self, result: dict, pulled: bool, before_dirty: set = frozenset()) -> None:
         """What the phone shows: learnt. A send took what it held unsent
@@ -3234,7 +3269,8 @@ class SyncMachine(RuleBasedStateMachine):
                     self.server_known[obj] = self._closure(obj, state, sent_only=True)
 
     def _phone_sync(self, keep: str = "server") -> None:
-        self._phone_ready()
+        if not self._phone_ready():
+            return
         for obj in self.phone_view.get("not_served") or []:
             # R12-N1: as _delete_what_was_deleted_elsewhere on a desktop.
             held = self._phone_snap(self.phone_view)
@@ -3288,7 +3324,8 @@ class SyncMachine(RuleBasedStateMachine):
 
     def _phone_write(self, obj: str | None, state: tuple, label: str, action: str, **step) -> None:
         """A write on the phone, made with what it knew; the Sync sends it."""
-        self._phone_ready()
+        if not self._phone_ready():
+            return
         before = self._phone_snap(self.phone_view)
         result = self._phone_do(action, label, **step)
         if result["error"] is not None:
@@ -3314,7 +3351,8 @@ class SyncMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.phone is not None)
     @rule(data=st.data())
     def phone_create_entry(self, data):
-        self._phone_ready()
+        if not self._phone_ready():
+            return
         folder = self._pick(data, self._phone_folders(), "folder")
         if folder is None:
             return
@@ -3325,7 +3363,8 @@ class SyncMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.phone is not None)
     @rule(data=st.data())
     def phone_create_folder(self, data):
-        self._phone_ready()
+        if not self._phone_ready():
+            return
         parent = self._pick(data, self._phone_folders() + ["ROOT"], "parent")
         name = self._token("F")
         self._phone_write(None, (True, name, parent), f"create folder {name} under {parent}", "create_folder",
@@ -3334,7 +3373,8 @@ class SyncMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.phone is not None)
     @rule(data=st.data())
     def phone_edit_entry(self, data):
-        self._phone_ready()
+        if not self._phone_ready():
+            return
         entry = self._pick(data, self._phone_entries(), "entry")
         if entry is None:
             return
@@ -3346,7 +3386,8 @@ class SyncMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.phone is not None)
     @rule(data=st.data())
     def phone_delete_entry(self, data):
-        self._phone_ready()
+        if not self._phone_ready():
+            return
         entry = self._pick(data, self._phone_entries(), "entry")
         if entry is None:
             return
@@ -3366,6 +3407,8 @@ class SyncMachine(RuleBasedStateMachine):
         The phone may refuse or open offline; it must not throw, and after an
         honest sign-in the settle finds nothing forged or lost. What it showed
         meanwhile is not learnt."""
+        if not self._phone_ready():
+            return
         lied: list[str] = []
         if self.phone_view.get("unlocked"):
             self._phone_do("lock", "lock")
@@ -3389,7 +3432,8 @@ class SyncMachine(RuleBasedStateMachine):
         self._phone_sign_in()
 
     def _phone_quiet(self) -> bool:
-        return self.phone is None or not (self.phone_view.get("dirty") or self.phone_view.get("conflicts"))
+        return self.phone is None or not (
+            self.phone_waits or self.phone_view.get("dirty") or self.phone_view.get("conflicts"))
 
     # ── a malicious server: one lying reply, then honest again ──
 

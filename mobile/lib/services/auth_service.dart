@@ -1830,12 +1830,24 @@ class AuthService {
         );
       }
       final userObjectId = requireCanonicalUserObjectId(recovered.resp);
+      // R13 i17: opening the keys pins the team log they name; a sign-in that
+      // ends without the account takes that pin back (_moveDeviceToAccount).
+      final trustBefore = {
+        for (final key in accountTrustKeys(userObjectId))
+          key: await _secureStorage.read(key: key),
+      };
       try {
         keypairBytes = await _openAnchoredAccountKeypair(
           hexToBytes(encryptedKeypairHex),
           kek,
           userObjectId,
           fromServer: true,
+        );
+      } on TeamLogMismatch catch (e) {
+        // The keys opened: a named refusal, never "wrong password" (run 411).
+        return ConnectResult(
+          outcome: ConnectOutcome.error,
+          message: '$_joinFailed${teamLogSignInRefusal(e)}',
         );
       } catch (_) {
         return ConnectResult(
@@ -1938,7 +1950,7 @@ class AuthService {
           message: 'Pripojeny k serveru.',
         );
       }
-      return await _moveDeviceToAccount(
+      final joined = await _moveDeviceToAccount(
         serverUrl: serverUrl,
         username: username,
         kek: kek,
@@ -1947,8 +1959,13 @@ class AuthService {
         encryptedKeypairHex: encryptedKeypairHex,
         argon2SaltHex: argon2SaltHex,
         kdf: kdf,
+        trustBefore: trustBefore,
         onProgress: onProgress,
       );
+      if (joined.outcome != ConnectOutcome.connected) {
+        await _putBackSecure(trustBefore);
+      }
+      return joined;
     } on SyncException catch (e) {
       return ConnectResult(
         outcome: ConnectOutcome.error,
@@ -2033,14 +2050,18 @@ class AuthService {
         f.deleteSync();
       }
     }
-    for (final saved in savedKeys.entries) {
-      if (saved.value == null) {
-        await _secureStorage.delete(key: saved.key);
+    await _putBackSecure(savedKeys);
+    await _secureStorage.delete(key: _joinRestoreKey);
+  }
+
+  Future<void> _putBackSecure(Map<String, String?> saved) async {
+    for (final MapEntry(:key, :value) in saved.entries) {
+      if (value == null) {
+        await _secureStorage.delete(key: key);
       } else {
-        await _secureStorage.write(key: saved.key, value: saved.value!);
+        await _secureStorage.write(key: key, value: value);
       }
     }
-    await _secureStorage.delete(key: _joinRestoreKey);
   }
 
   void _deleteAsideDb(String dbPath) {
@@ -2163,6 +2184,10 @@ class AuthService {
   /// the account. A vault holding anything a server confirmed belongs to
   /// another account and is left alone. Until the account vault is open and
   /// those items are in it, every failure puts the device back as it was.
+  /// [trustBefore]: [accountTrustKeys] from before the account keys were
+  /// opened. A pin they left here after a failed join was one no screen of a
+  /// phone without the account can forget: once the team founded a new log,
+  /// this phone refused the account for good (R13 i17).
   Future<ConnectResult> _moveDeviceToAccount({
     required String serverUrl,
     required String username,
@@ -2172,6 +2197,7 @@ class AuthService {
     required String encryptedKeypairHex,
     required String argon2SaltHex,
     required AccountKdf kdf,
+    Map<String, String?> trustBefore = const {},
     ConnectProgressCallback? onProgress,
   }) async {
     final db = DatabaseService();
@@ -2233,6 +2259,7 @@ class AuthService {
     final savedKeys = {
       for (final key in _accountKeypairKeys)
         key: await _secureStorage.read(key: key),
+      ...trustBefore,
     };
     final dbPath = await DatabaseService.vaultDbPath();
 
@@ -2330,14 +2357,21 @@ class AuthService {
           isAdmin: before.isAdmin,
         );
       }
+      final refusal = e is SyncIntegrityException ? e.teamLog : null;
+      final reason = refusal != null
+          ? teamLogSignInRefusal(refusal)
+          : e is SyncException
+          ? e.message
+          : '$e';
       return ConnectResult(
         outcome: ConnectOutcome.error,
-        message:
-            'Pripojenie k uctu zlyhalo, telefon zostal bez zmeny: '
-            '${e is SyncException ? e.message : e}',
+        message: '$_joinFailed$reason',
       );
     }
   }
+
+  static const _joinFailed =
+      'Pripojenie k uctu zlyhalo, telefon zostal bez zmeny: ';
 
   /// The onboarding of an account registered under these keys, or null when
   /// the server has none (401).

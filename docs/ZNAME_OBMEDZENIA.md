@@ -134,6 +134,35 @@ Keď je B stratené navždy skôr, než push odišiel:
 Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
 `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
 
+### Nový telefón, kým server nemá tímový denník (R13 i17)
+
+Kľúče účtu menujú tímový denník (u pozvaného člena vždy, u admina od prvej
+zmeny hesla). Keď server denník stratil aj s druhou kópiou, nový telefón sa k
+účtu nepripojí a ostane bez zmeny: nemá čím overiť, komu tím patrí. Hláška
+povie, na čo čakať: admin na svojom desktope spustí `sezam pull`, ten denník
+na server vráti, a prihlásenie potom prejde. Stránka a nový desktop v tom
+istom čase otvoria len osobné položky a tím odmietnu; po návrate denníka
+ukážu všetko.
+
+Keď je denník stratený navždy, admin ho na desktope opustí (`sezam team-log
+forget-pin`), založí nový (`sezam team-log init`) a nový denník sa zverejní v
+kľúčoch účtu s novým heslom, z desktopu (`sezam team-log publish-anchor`)
+alebo zo stránky (Dôvera tímu: zabudnúť, potvrdiť zakladateľa, zverejniť).
+Telefón sa potom prihlási novým heslom, aj keď to predtým skúšal. Do
+`4d25c41` si z neúspešného pokusu nechal starý denník a pri správnom hesle
+navždy hlásil „Nespravne heslo“.
+
+Ostáva: telefón, ktorý si starý denník potvrdil sám (QR kód) alebo si ho
+nechal z pokusu so staršou verziou aplikácie, prihlásenie odmietne ďalej.
+Teraz však povie, že kľúče účtu menujú iný denník, nie že heslo je zlé.
+Pomôže vymazať dáta aplikácie (Android; vlastný trezor telefónu, ak ho má,
+treba najprv exportovať).
+
+Testy: `tests/test_r13_phone_sign_in_waits_for_the_log.py`,
+`mobile/test/r13_phone_first_sign_in_lost_log_test.dart`, program
+`TeamLogMachine-r13-i17-phone-signs-in-while-the-log-is-lost`, mutanty PL1 až
+PL15.
+
 ### Odobratý člen, ktorého denník servera nepoznal (R13 lost grant, A)
 
 Server môže stratiť koniec tímového denníka (alebo ho schválne odrezať). Admin

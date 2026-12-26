@@ -376,6 +376,13 @@ Future<void> keepAccountTeamGenesis(
 // they name none or one this phone left.
 String _accountAnchorKey(String userId) => 'sezam_account_team_anchor:$userId';
 
+/// What opening the account keys writes here for [userId]
+/// ([recordAccountTeamGenesis]): the genesis they name and its pin.
+List<String> accountTrustKeys(String userId) => [
+  'sezam_confirmed_team_genesis:$userId',
+  _accountAnchorKey(userId),
+];
+
 /// At unlock: note the genesis the account keys name ([genesis], null: none)
 /// and pin it as the core says. Never refuses: a conflict is refused where
 /// the team is used, as anchor_conflict (VaultService).
@@ -464,6 +471,28 @@ class TeamLogMismatch implements Exception {
   String toString() =>
       "TEAM LOG MISMATCH: the server's team log $detail${offersForget ? lostTeamLogHint : ''}";
 }
+
+/// R13 i17: why a phone without the account's vault does not sign in while the
+/// server lacks the log the account keys name, and what the user waits for. The
+/// offer to forget ([lostTeamLogHint]) names Settings, which such a phone does
+/// not have, and nothing here is to be forgotten: the sign-in leaves no pin.
+/// A log this phone confirmed before is another matter: no wait ends that.
+String teamLogSignInRefusal(TeamLogMismatch refusal) =>
+    refusal.cause == 'anchor_conflict'
+    ? 'heslo je spravne, ale kluce uctu menuju iny timovy dennik, nez aky ma '
+          'tento telefon potvrdeny (z QR kodu, pozvanky alebo skorsieho '
+          'pokusu). RISK: zly server to vie sposobit naschval. Over s adminom '
+          'mimo servera, ktory dennik plati'
+    : refusal.offersForget
+    ? 'server teraz neposkytuje timovy dennik, ktory menuju kluce tvojho uctu '
+          '(${refusal.detail}). Pockaj, kym ho tam admin vrati: staci, ak na '
+          'svojom desktope spusti "sezam pull". Potom sa prihlas znova. '
+          'RISK: zly server to vie sposobit naschval. Len ak ti admin mimo '
+          'servera potvrdi, ze dennik je strateny natrvalo a tim ma novy: na '
+          'inom zariadeni tohto uctu ho potvrd a zverejni s novym heslom '
+          '(desktop: "sezam team-log publish-anchor"), potom sa tu prihlas '
+          'novym heslom'
+    : '$refusal';
 
 /// A change the log refuses: never queued, the server would refuse it for good.
 class TeamLogRefused implements Exception {

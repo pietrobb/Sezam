@@ -28664,5 +28664,68 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-i17-phone-signs-in-while-the-log-is-lost": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "phone": true,
+  "why": "R13 i17 (TeamLogMachine with SEZAM_SM_PHONE=1, the same on 4f5cd84), reduced from 7 steps: A changes the password, so the account keys name the team log; the server loses the log; a new phone signs in ('P: sign in failed: TEAM LOG MISMATCH'). The refusal is right until a desktop puts the log back, but it did not say so and sent the user to Settings, which a phone without a vault does not have. The rules in between find the phone still waiting; after A's pull it signs in and works",
+  "steps": [
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": null
+    },
+    "draws": []
+   },
+   {
+    "rule": "open_phone",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "phone_create_entry",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "phone_create_entry",
+    "args": {},
+    "draws": [
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

@@ -43,7 +43,14 @@ void main() {
         var pulledConflicts = <String>[];
 
         Future<Map<String, dynamic>> view() async {
-          if (!unlocked) return {'unlocked': false};
+          if (!unlocked) {
+            // R13 i17: what a refused sign-in left open, as the app has it.
+            return {
+              'unlocked': false,
+              'open': vault.isUnlocked,
+              'session': sync.isAuthenticated,
+            };
+          }
           final root = vault.rootNodeId;
           String parent(String? p) => p == null || p == root ? 'ROOT' : p;
           return {
