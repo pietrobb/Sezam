@@ -1343,6 +1343,38 @@ Ostáva:
 - Položka, ktorú na nový server poslal admin, patrí adminovi; člen, ktorý ju
   napísal, ju číta, ale nemení (tak je to po každom reseede).
 
+Zakladateľ odovzdal rolu a už nepríde (R13 i10). Zakladateľ urobil adminom
+Dava (`sezam team-log hand-over`) a odišiel alebo ho Dave odobral; server potom
+prišiel o databázu. Dave je jediný admin a reseed z jeho počítača tím nevrátil:
+- server odmietol denník, lebo zakladateľ nemal účet, a ten mohlo vyrobiť len
+  zakladateľovo zariadenie. Denník teraz vráti aj admin tohto servera, ktorý je
+  zároveň adminom, **ktorým denník končí**, na vlastných kľúčoch; každý záznam
+  sa overí. Iný člen, bývalý admin ani admin iného tímu nie. Zakladateľ sa vráti
+  cez `sezam server rejoin` ako to, čo o ňom denník hovorí: člen, nikdy admin;
+  odobratý sa nevráti;
+- každý priečinok, ktorý zdieľal zakladateľ, ostal len na Davovom počítači:
+  visí pod zakladateľovým koreňom, ktorý na server pošle iba zakladateľ. Dave
+  ho nemohol presunúť ani premenovať a ďalší plný resync mu ho zahodil. Reseed
+  ho teraz dá pod Davov koreň (`team_folders_home.py`); kľúč, členovia aj obsah
+  ostanú. Názov bol zapečatený zakladateľovým kľúčom, takže sa priečinok volá
+  svojím id, kým ho Dave nepremenuje (`sezam status` ho menuje);
+- kópiu denníka, ktorú drží server sám, vráti aj vtedy, keď tu má účet admin,
+  ktorým denník končí. Databáza vyprázdnená pre nový tím ju nedostane;
+- záloha staršia ako Davov účet ho nepozná a rejoin odmietne. Hláška teraz
+  povie, čo ďalej: denník vráti synchronizáciou člen, ktorého záloha pozná;
+  keď taký nie je, prevádzkovateľ spustí server na novej prázdnej databáze a
+  Dave `sezam server reseed`.
+
+Testy `tests/test_r13_i10_reseed_without_the_founder.py`, mutanty O3, LR20 a
+FO1 – FO25.
+
+Ostáva:
+- Denník dlhší ako 1000 záznamov pošle naraz (najviac 20 000) len počítač.
+  Stránka a telefón ho vracajú po častiach a prvá časť končí pred odovzdaním
+  roly, preto ju server odmietne; po reseede z počítača to nevadí.
+- Keď Dave nemá počítač, len stránku alebo telefón, reseed nespustí (tak je to
+  pre každého admina).
+
 Ostáva:
 - Aktuálny kľúč priečinka, ktorý vyrobil iný účet, sa neposiela: otvára ho
   len obálka jeho autora a priečinok posiela jeho vlastník (pravidlo reseedu).

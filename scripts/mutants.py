@@ -352,10 +352,10 @@ MUTANTS = (
     ),
     Mutant(
         "O3", "open", SERVER,
-        # (_refuse_restored_founder's own row-None branch is equivalent: this
-        # check runs on every restored genesis.)
-        "            if row is None:\n                raise refuse(\"a restored genesis names a founder with no account here\")\n",
-        "            if False:\n                raise refuse(\"a restored genesis names a founder with no account here\")\n",
+        # R13 i10: this branch alone decides it now (_check_against_users
+        # refused every such genesis, the admin's reseed too).
+        "    if uploader_admin and core.is_admin(current, user_id):\n",
+        "    if row is None or uploader_admin and core.is_admin(current, user_id):\n",
         INV2 + SERVER_TL, "a restored genesis whose founder has no account here",
     ),
     Mutant(
@@ -5981,8 +5981,8 @@ MUTANTS = (
     ),
     Mutant(
         "LR20", "open", LOG_COPY,
-        "    if before is None and await team_log._user_row(",
-        "    if False and await team_log._user_row(",
+        "    if before is None and not await _is_this_team_s(",
+        "    if False and not await _is_this_team_s(",
         (f"{LRT}::test_a_database_emptied_for_a_new_team_does_not_get_the_old_log",),
         "lockout (R13 log-repair): a database emptied by hand for a new team does not get the old team's log",
     ),
@@ -10706,6 +10706,187 @@ MUTANTS += (
         '            raise\n',
         (I9 + "test_a_rejoin_shows_no_one_a_private_folder_and_does_not_fail_on_one",),
         "lockout: a member whose folder's key does not open can never rejoin",
+    ),
+)
+
+# R13 i10: the founder handed the role over and is gone; the server lost its database.
+I10 = "tests/test_r13_i10_reseed_without_the_founder.py::"
+HOME = "src/sezam/vault/team_folders_home.py"
+MUTANTS += (
+    Mutant(
+        "FO1", "revert", SERVER,
+        '        if not history and (row is None or row[0]',
+        '        if row is None or not history and (row[0]',
+        (I10 + "test_the_only_admin_brings_the_whole_team_back[left]",),
+        'lockout: the founder left for good, the server lost its database: nobody brings the team back',
+    ),
+    Mutant(
+        "FO2", "open", SERVER,
+        '    if uploader_admin and core.is_admin(current, user_id):\n',
+        '    if uploader_admin:\n',
+        (I10 + "test_nobody_else_and_nothing_else_does[not the last admin]",),
+        'takeover: whoever is the admin here puts back a log that another admin leads',
+    ),
+    Mutant(
+        "FO3", "open", SERVER,
+        '    if uploader_admin and core.is_admin(current, user_id):\n',
+        '    if core.is_admin(current, user_id):\n',
+        (I10 + "test_nobody_else_and_nothing_else_does[not admin here]",),
+        'takeover: an admin of the log only puts it back over the admin here',
+    ),
+    Mutant(
+        "FO4", "revert", SERVER,
+        '    whole = (restore and',
+        '    whole = (False and restore and',
+        (I10 + "test_how_long_an_upload_may_be",),
+        'lockout: a log longer than one upload never comes back, its first part ends before the handover',
+    ),
+    Mutant(
+        "FO5", "open", SERVER,
+        '    whole = (restore and state.head_seq < 0 and',
+        '    whole = (restore and',
+        (I10 + "test_how_long_an_upload_may_be",),
+        'an upload onto a stored log as long as a whole log',
+    ),
+    Mutant(
+        "FO6", "open", SERVER,
+        'len(records) > MAX_RECORDS_PER_APPEND\n             and await _is_admin_here(cur, state, user_id))',
+        'len(records) > MAX_RECORDS_PER_APPEND)',
+        (I10 + "test_how_long_an_upload_may_be",),
+        "a member's upload of a whole log's length is replayed",
+    ),
+    Mutant(
+        "FO7", "revert", LOG_COPY,
+        '        if team_log.core.is_admin(state, user_id):\n',
+        '        if False:\n',
+        (I10 + "test_the_servers_own_copy_of_the_log_comes_back_without_the_founder",),
+        "loss: the server's copy of the log never comes back once the founder is gone",
+    ),
+    Mutant(
+        "FO8", "open", LOG_COPY,
+        '        if team_log.core.is_admin(state, user_id):\n',
+        '        if await team_log._user_row(cur, user_id, lock=False):\n',
+        (I10 + "test_a_server_emptied_for_a_new_team_does_not_get_the_old_log_by_itself[a member]",),
+        "a member's account here brings the old team back by itself",
+    ),
+    Mutant(
+        "FO9", "open", LOG_COPY,
+        'row[0] == "active" and team_log._keys_match(',
+        'team_log._keys_match(',
+        (I10 + "test_a_server_emptied_for_a_new_team_does_not_get_the_old_log_by_itself[revoked]",),
+        'a revoked account here brings the old team back by itself',
+    ),
+    Mutant(
+        "FO10", "open", LOG_COPY,
+        'and team_log._keys_match(\n                row, {"signing_pk": member.signing_pk, "encryption_pk": member.encryption_pk})',
+        'and bool(member)',
+        (I10 + "test_a_server_emptied_for_a_new_team_does_not_get_the_old_log_by_itself[other keys]",),
+        "an account of the admin's id on other keys brings the old team back by itself",
+    ),
+    Mutant(
+        "FO11", "revert", "src/sezam/vault/team_log_local.py",
+        '        whole = (server_head is None and',
+        '        whole = (False and',
+        (I10 + "test_the_log_goes_whole_when_it_is_longer_than_one_upload",),
+        "lockout: the admin's desktop sends a part that ends before the handover, refused for good",
+    ),
+    Mutant(
+        "FO12", "branch", "src/sezam/vault/team_log_local.py",
+        '        whole = (server_head is None and bodies',
+        '        whole = (bodies',
+        (I10 + "test_the_log_goes_whole_when_it_is_longer_than_one_upload",),
+        'lockout: more than an append takes goes onto a stored log, refused for good',
+    ),
+    Mutant(
+        "FO13", "branch", "src/sezam/vault/team_log_local.py",
+        '\n                 and teamlog.is_admin(local, self._user_id))',
+        ')',
+        (I10 + "test_the_log_goes_whole_when_it_is_longer_than_one_upload",),
+        'lockout: a member sends a whole log, refused for its length',
+    ),
+    Mutant(
+        "FO14", "open", HOME,
+        '    if team is None or not teamlog.is_admin(team, db.get_meta("user_id")):\n',
+        '    if team is None:\n',
+        (I10 + "test_only_team_folders_the_admin_answers_for_move",),
+        "a member's device moves the admin's shared folders",
+    ),
+    Mutant(
+        "FO15", "open", HOME,
+        'row["parent_key"] not in foreign or ',
+        '',
+        (I10 + "test_only_team_folders_the_admin_answers_for_move",),
+        "every reseed moves the admin's own shared folders to the top",
+    ),
+    Mutant(
+        "FO16", "open", HOME,
+        ' or team_folder_at_or_above(db, team, row["parent"])',
+        '',
+        (I10 + "test_only_team_folders_the_admin_answers_for_move",),
+        'a folder inside a shared one leaves it',
+    ),
+    Mutant(
+        "FO17", "open", HOME,
+        ' AND n.is_deleted = 0", (folder,))',
+        '", (folder,))',
+        (I10 + "test_only_team_folders_the_admin_answers_for_move",),
+        'a folder in the trash moves',
+    ),
+    Mutant(
+        "FO18", "branch", HOME,
+        'max(row["version"], row["sent"] or 0) + 1',
+        'row["version"] + 1',
+        (I10 + "test_only_team_folders_the_admin_answers_for_move",),
+        'a moved folder reuses a version this device signed before',
+    ),
+    Mutant(
+        "FO19", "revert", HOME,
+        '            name = open_sealed(blob',
+        '            raise ValueError\n            name = open_sealed(blob',
+        (I10 + "test_a_folder_whose_name_opens_keeps_it",),
+        'a folder whose name opens loses it',
+    ),
+    Mutant(
+        "FO20", "revert", HOME,
+        '            rekey_net.note_stay(',
+        '            (lambda *_a: None)(',
+        (I10 + "test_the_only_admin_brings_the_whole_team_back[left]",),
+        'nobody tells the admin which folder lost its name',
+    ),
+    Mutant(
+        "FO21", "revert", "src/sezam/vault/reseed.py",
+        '            bring_team_folders_home(db, vault.dek_mgr)\n',
+        '            pass\n',
+        (I10 + "test_the_only_admin_brings_the_whole_team_back[left]",),
+        "loss: what the founder shared stays on the admin's desktop, and its full resync drops it",
+    ),
+    Mutant(
+        "FO22", "open", "src/sezam/vault/reseed.py",
+        '        if admin:  # R13 i10',
+        '        if True:  # R13 i10',
+        (I10 + "test_an_admin_who_only_rejoins_moves_nothing",),
+        "an admin's rejoin moves folders the server still has",
+    ),
+    Mutant(
+        "FO23", "revert", "src/sezam/vault/reseed.py",
+        '{exc}{_way_out_of_an_older_log(db, exc)}',
+        '{exc}',
+        (I10 + "test_a_backup_older_than_daves_account_names_the_way_out",),
+        "a backup older than the admin's account: the refusal names no way on",
+    ),
+    Mutant(
+        "FO24", "branch", "src/sezam/vault/reseed.py",
+        'exc.status != 401 or team is None or not teamlog.is_admin(team, db.get_meta("user_id"))',
+        'exc.status != 401 or team is None',
+        (I10 + "test_a_backup_older_than_daves_account_names_the_way_out",),
+        "a member is sent to 'sezam server reseed'",
+    ),
+    Mutant(
+        "FO25", "branch", "src/sezam/vault/reseed.py",
+        '    if exc.status != 401 or team is None or',
+        '    if team is None or',
+        (I10 + "test_a_backup_older_than_daves_account_names_the_way_out",),
+        'a server that is down reads as one to empty',
     ),
 )
 

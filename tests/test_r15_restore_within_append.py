@@ -139,7 +139,9 @@ def test_a_waiting_account_added_and_removed_again():
 
 def test_a_genesis_under_a_made_up_founder():
     """The server's admin founds a log as D (no account), which makes it the
-    admin and steps down: the founder registered before anyone else."""
+    admin and steps down. Refused until R13 i10, as was the honest log of a
+    team whose founder is gone, which looks the same; the admin of a server
+    without a log may found one anyway (exception E9). Nobody else may."""
     h = _honest_with_b()
     f = T.Forger(h, "A", teamlog.TeamState())
     key = h.keys.new()
@@ -152,7 +154,13 @@ def test_a_genesis_under_a_made_up_founder():
     assert f.labels == ["genesis(D->D)", "member.add(D->A)", "member.role(D->D)"]
     honest = copy.copy(h)
     honest.records = []
-    assert "founder with no account" in _refused(honest, _lost(h), f, "A")
+    storage = _lost(h)
+    assert not T.NormalPath(storage, "A").takes([], f.records)
+    assert T.restore(T._db(storage), f.records, IDS["A"]), T.REFUSED
+    assert "needs its founder" in _refused(honest, storage, f, "B")
+    for row in storage["users"]:
+        row["is_admin"] = 0
+    assert "needs its founder" in _refused(honest, storage, f, "A")
 
 
 def test_rules_1_records_today_take_back_a_retired_key():

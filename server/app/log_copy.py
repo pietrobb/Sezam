@@ -94,6 +94,21 @@ async def saw_push(cur, head_seq: int, commit_token: str) -> None:
         await cur.execute(f"UPDATE {TABLE} SET commit_token = %s WHERE seq = %s", (commit_token, head_seq))
 
 
+async def _is_this_team_s(cur, founder: str, state) -> bool:
+    """The team of the copied log is the one on this server: its founder has an
+    account here or, the founder gone before a reseed (R13 i10), the admin it
+    ends with has one, on the keys the log names."""
+    from . import team_log
+    if await team_log._user_row(cur, founder, lock=False) is not None:
+        return True
+    for user_id, member in state.members.items():
+        if team_log.core.is_admin(state, user_id):
+            row = await team_log._user_row(cur, user_id, lock=False)
+            return row is not None and row[0] == "active" and team_log._keys_match(
+                row, {"signing_pk": member.signing_pk, "encryption_pk": member.encryption_pk})
+    return False
+
+
 async def _put_back(cur) -> None:
     """The copy's records after the end of the stored log, if they continue it."""
     from . import team_log
@@ -113,8 +128,9 @@ async def _put_back(cur) -> None:
     except team_log.TeamLogError as exc:
         logger.error("The server's copy of the team log does not continue the stored one: %s", exc)
         return
-    if before is None and await team_log._user_row(cur, json.loads(records[0]["body"])["author"], lock=False) is None:
-        logger.error("The founder of the copied team log has no account here: its team is not brought back")
+    if before is None and not await _is_this_team_s(cur, json.loads(records[0]["body"])["author"], after):
+        logger.error("Neither the founder nor the admin of the copied team log has an account here: "
+                     "its team is not brought back")
         return  # emptied for a new team
     now_ms = int(time.time() * 1000)
     for record, step in zip(records, steps):

@@ -50,6 +50,7 @@ IDENTITY_CONTINUATION_META = "team_log_identity_continuation"
 _CONTINUATION_AAD = b"sezam/team-log-identity-continuation/v1/"
 FETCH_PAGES = 1000  # pages of up to 1000 records per pull
 TEAM_LOG_APPEND_MAX = 1000  # records per append the server takes (TeamLogAppend, PushRequest.team_log)
+TEAM_LOG_WHOLE_MAX = 20_000  # and per restore onto no log at all (TeamLogRestore)
 
 
 # INV-7 (docs/ROOT_CAUSE_PLAN.md): the one list of why a device refuses the

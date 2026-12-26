@@ -527,6 +527,17 @@ RESTORE_EXCEPTIONS = {
         "member holding such a key does not make itself the admin, with or "
         "without a genesis in the upload"
     ),
+    # server/app/team_log.py _refuse_restored_founder, row is None (R13 i10).
+    "E9 a founder without an account": (
+        "a genesis of an id the server has no account for, uploaded by the "
+        "server's admin (its users row: no log is held) where the log ends with "
+        "that account as its admin. The founder handed the role over and left, "
+        "the database was lost and the admin filled it again: refused, the team "
+        "never came back. An honest such log is not told from one the admin made "
+        "up, which gives it nothing: with no log here it may found one in its own "
+        "name, and every device that knew the team pins the genesis it knew. The "
+        "founder's id gets an account only through POST /auth/rejoin, as a member"
+    ),
 }
 
 
@@ -723,6 +734,10 @@ class NormalPath:
         for i in range(start, len(upload)):
             record = upload[i]
             body = teamlog.parse_body(record["body"])
+            if body["type"] == "genesis" and self._founder_gone(body["author"]):
+                coverage_event("restore exception E9 a founder without an account")
+                self._provision(body["data"])
+                next(u for u in self.db._storage["users"] if u["id"] == body["author"])["is_admin"] = 1
             if body["author"] not in self.mine:
                 return f"record {i} ({body['type']}) is signed as {NAME_OF.get(body['author'], '?')}, not by {self.me}"
             if body["v"] < teamlog.FORMAT_VERSION and (why := _todays_rules_refuse(self.kept + upload[:i], body)):
@@ -747,6 +762,13 @@ class NormalPath:
                 return self._cut(upload, i, about[-1] + 1 if about else 0)
             self._take(i, body, record)
         return self._send()
+
+    def _founder_gone(self, founder: str) -> bool:
+        """E9: no account, and the server's admin is the one the upload ends with."""
+        if not _no_account(self.db, founder) or not self.admin_here:
+            return False
+        me = teamlog.replay(self.kept + self.upload).members.get(IDS[self.me])
+        return me is not None and me.active and me.role == "admin"
 
     def _new_keys(self, data: dict) -> bool:
         row = next((u for u in self.db._storage["users"] if u["id"] == data["user_id"]), None)

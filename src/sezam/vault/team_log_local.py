@@ -41,6 +41,7 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     _CONTINUATION_AAD,
     FETCH_PAGES,
     TEAM_LOG_APPEND_MAX,
+    TEAM_LOG_WHOLE_MAX,
     MISMATCH_CAUSES,
     RISK_MARKER,
     LOST_LOG_HINT,
@@ -579,9 +580,13 @@ class TeamLogMixin:
         link = self._identity_link(local) or self._landed_rotation_link(local)
         bodies = [teamlog.parse_body(r["body"]) for r in rows]
         start = 0
+        # R13 i10: onto no log at all, the server takes another account's founding
+        # only from the admin the upload ends with: it goes whole.
+        whole = (server_head is None and bodies and bodies[0]["author"] != self._user_id
+                 and teamlog.is_admin(local, self._user_id))
         while start < len(rows):
             # R17-L: a part ends nowhere inside a readmit (its share links).
-            end = teamlog.restore_part_end(bodies, start, TEAM_LOG_APPEND_MAX)
+            end = teamlog.restore_part_end(bodies, start, TEAM_LOG_WHOLE_MAX if whole else TEAM_LOG_APPEND_MAX)
             part = [{"body": r["body"], "sig": r["sig"]} for r in rows[start:end]]
             if link is not None and end >= len(rows):
                 part.append(link)

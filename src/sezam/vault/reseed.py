@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from .. import teamlog
 from ..usernames import normalize_username
 from . import ai_access, key_resend, key_store, oplock, outbox, pending_states, sync_core, sync_reask
+from .team_folders_home import bring_team_folders_home
 from .team_log_state import local_team_state, settle_lost_rotation_keys, team_folder_at_or_above
 from .onboarding import complete_bootstrap_upload
 from .personal_root import fold_personal_tree_keys
@@ -207,12 +208,25 @@ def rejoin_server(vault: Vault, server_url: str, password: str, username: str | 
                         "the backup. Rejoin under another name: "
                         "'sezam server rejoin --username NEW_NAME'."
                     ) from exc
-                raise ReseedError(f"The server refused the rejoin: {exc}") from exc
+                raise ReseedError(f"The server refused the rejoin: {exc}{_way_out_of_an_older_log(db, exc)}") from exc
             else:
                 raise
         pending_states.mark_bootstrap_upload_pending(db, True)
         state = f"rejoin {server_url}"
     return _upload_and_push(vault, server_url, password, state, resumed)
+
+
+def _way_out_of_an_older_log(db, exc: ServerError) -> str:
+    """R13 i10: a backup from before the admin's own account. Nobody it still
+    lets in may hold the newer log (its founder left), and the refusal named
+    no way on."""
+    team = local_team_state(db)
+    if exc.status != 401 or team is None or not teamlog.is_admin(team, db.get_meta("user_id")):
+        return ""
+    return (". The server's team log does not name this account: its backup is older. A member it still names "
+            "puts the log back by syncing. If there is none, the server's operator starts it on a new empty "
+            "database (and keeps the old one), then 'sezam server reseed' on this device."
+            )
 
 
 def _upload_and_push(vault: Vault, server_url: str, password: str, state: str, resumed: bool) -> dict:
@@ -660,6 +674,8 @@ def _mark_everything_for_push(vault: Vault, client: SyncClient, server_url: str,
     db.begin()
     try:
         key_store.keep_all_openable(db, vault.dek_mgr)  # R1, before the journal and the mirror move
+        if admin:  # R13 i10 (a rejoined server still has the folder they hang below)
+            bring_team_folders_home(db, vault.dek_mgr)
         for node_id in node_ids:
             outbox.queue_write(db, node_id)
             outbox.queue_writes(db, "entries", "node_id = ?", (node_id,))

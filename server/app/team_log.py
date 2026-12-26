@@ -36,6 +36,10 @@ TeamLogError = core.TeamLogError
 logger = logging.getLogger(__name__)
 
 MAX_RECORDS_PER_APPEND = 1000
+# R13 i10: the admin may put a log back onto none at all in one request, so that
+# _refuse_restored_founder sees the admin it ends with (a first part of it ends
+# before the handover). The request body's limit holds as well.
+MAX_RECORDS_PER_WHOLE_RESTORE = 20_000
 # Review 8bc70f7 M6: a member signs nothing but its own member.keys, yet it
 # could make every push wait on the replay of 1000 records under the lock.
 MAX_RECORDS_FROM_MEMBER = 4
@@ -262,9 +266,11 @@ async def _is_admin_here(cur, state: TeamState, user_id: str) -> bool:
 async def _prepare(cur, records: list, user_id: str, *, restore: bool) -> Prepared:
     if not records:
         raise ApiError(400, TEAM_LOG_REFUSED, {"message": "no team log records"})
-    if len(records) > MAX_RECORDS_PER_APPEND:
-        raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
     state = await load_state(cur) or TeamState()
+    whole = (restore and state.head_seq < 0 and len(records) > MAX_RECORDS_PER_APPEND
+             and await _is_admin_here(cur, state, user_id))
+    if len(records) > (MAX_RECORDS_PER_WHOLE_RESTORE if whole else MAX_RECORDS_PER_APPEND):
+        raise ApiError(400, TEAM_LOG_REFUSED, {"message": "too many team log records"})
     # Review R17-R9s: a member's oversized batch is refused before its bodies
     # are parsed (all of them were, up to MAX_RECORDS_PER_APPEND of 4 KiB).
     if not restore and len(records) > MAX_RECORDS_FROM_MEMBER and not await _is_admin_here(cur, state, user_id):
@@ -443,8 +449,9 @@ async def _check_against_users(
     ``_refuse_restored_keys`` links them) and admin rights of a genesis
     (handed over since: ``_refuse_restored_founder``). An account with no
     row (a backup older than its registration, review 8595ec1 #1) comes back
-    through POST /auth/rejoin; only the founder, registered before anyone
-    else, has one always."""
+    through POST /auth/rejoin, the founder too (R13 i10: they handed the role
+    over and left, the database was lost, and the admin's reseed was refused
+    for good)."""
     kind, data = body["type"], body["data"]
     # The seq tells the client which queued change it was (review 8595ec1 #2).
     refuse = lambda message: ApiError(400, TEAM_LOG_REFUSED, {  # noqa: E731
@@ -452,10 +459,7 @@ async def _check_against_users(
     })
     if kind == "genesis":
         row = await _user_row(cur, data["user_id"])
-        if history:
-            if row is None:
-                raise refuse("a restored genesis names a founder with no account here")
-        elif row is None or row[0] != "active" or not row[1] or not _keys_match(row, data):
+        if not history and (row is None or row[0] != "active" or not row[1] or not _keys_match(row, data)):
             raise refuse("genesis must be signed by an active admin with the keys the server holds")
     elif kind == "member.add":
         row = await _user_row(cur, data["user_id"])
@@ -876,7 +880,9 @@ async def _refuse_restored_founder(
     """A restored genesis needs its founder to be an admin here, else the
     uploader must be an admin here and the restored log's last admin (the
     genesis check of an append). The founder's genesis keys are checked with
-    every other key the upload gives a member (``_refuse_restored_keys``)."""
+    every other key the upload gives a member (``_refuse_restored_keys``).
+    A founder without an account is no way in for anyone (R13 i10): only that
+    admin of the restored log, here on their own keys, puts it back."""
     genesis = next((b for b in bodies if b["type"] == "genesis"), None)
     if genesis is None:
         return
