@@ -13,10 +13,17 @@ before the restore no longer can. Nothing re-keyed the folder: the re-key
 after a handover (revocation.finish_handover_rekeys) waited for a key that
 could not come, and no pending state named it.
 
-``lost_with_a_former_admin``: the admin's device sees that the key is lost
-and makes the folder's next key from the generation it holds, which is the
-one the server's copies are sealed with. The folder.key record names the
-log's current key as the one it replaces, as the log's rules ask.
+R13 restore-2: the same with any key no device can send again. The admin's
+page removed a member and re-keyed the folder; the server went back to a
+backup before any desktop had synced; the page (which sends no key again) or
+a member's device put the log back. Nobody could write the folder any more.
+
+``lost_log_keys``: the admin's device sees that the key is lost and makes the
+folder's next key from the generation it holds, which is the one the
+server's copies are sealed with. The folder.key record names the log's
+current key as the one it replaces, as the log's rules ask. A device that
+comes back later with the lost key holds an earlier generation: what it wrote
+under it is sealed again as after any re-key.
 
 ``forget_superseded_own_keys``: the interim admin's device stops offering a
 key of its own that the server refused, once the log has moved past it.
@@ -35,11 +42,11 @@ from .reseal_plan import confirmed_team
 _HELD_IDS_PER_REQUEST = 200
 
 
-def lost_with_a_former_admin(vault, client, team, former_admin_id: str) -> dict[str, str]:
+def lost_log_keys(vault, client, team) -> dict[str, str]:
     """{current key of a folder: the earlier key of it held here}, for team
-    folders whose current key ``former_admin_id`` made as admin and that key
-    is lost: this device does not hold it and the server holds no key object
-    of it at all. Call as the log's admin (finish_handover_rekeys checked).
+    folders whose current key is lost: this device does not hold it and the
+    server holds no key object of it at all. Call as the log's admin
+    (finish_lost_key_rekeys checked).
 
     The server's word decides only whether a re-key is tried. That re-key is
     an ordinary atomic batch built on the copies held here: a server that
@@ -50,12 +57,8 @@ def lost_with_a_former_admin(vault, client, team, former_admin_id: str) -> dict[
     """
     db = vault.db
     held: dict[str, str] = {}
-    for folder in sorted(team.former_admins):
-        current, author = team.folders[folder][-1]
-        if former_admin_id not in team.former_admins[folder] or author != former_admin_id:
-            continue
-        if teamlog.is_admin(team, former_admin_id):
-            continue
+    for folder in sorted(team.folders):
+        current = teamlog.current_key(team, folder)
         if db.fetchone("SELECT 1 FROM deks WHERE id = ?", (current,)) is not None:
             continue
         row = db.fetchone("SELECT dek_id FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
@@ -84,8 +87,8 @@ def lost_with_a_former_admin(vault, client, team, former_admin_id: str) -> dict[
             lost.pop(obj.get("id"), None)
     if lost:
         logger.warning(
-            "%d team folder(s) are on a key %s made as admin that the server lost and this "
-            "device never held; they are re-keyed from the key before it", len(lost), former_admin_id,
+            "%d team folder(s) are on a key that the server lost and this device never "
+            "held; they are re-keyed from the key before it", len(lost),
         )
     return lost
 

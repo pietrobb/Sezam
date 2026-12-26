@@ -3518,7 +3518,7 @@ class Vault:
         return pending_states.key_change_pending(self._db)
 
     @oplock.held
-    def rekey_after_handover(self, former_admin_id: str, lost: Optional[dict] = None) -> int:
+    def rekey_after_handover(self, former_admin_id: str) -> int:
         """New admin: re-key the team folders a former admin held only as admin.
 
         Review c78fd19 (R13-8): after ``member.role`` admin -> member the
@@ -3531,15 +3531,10 @@ class Vault:
         key only through their envelope, which a removal ends
         (R16-N10, teamlog.envelope_valid) and a reseed cannot
         put back (R19). Returns the folders re-keyed (the batch is pending).
-
-        ``lost`` (lost_log_key.lost_with_a_former_admin): current keys they
-        made that the server lost and this vault never held, each with the
-        folder's earlier key held here. Such a folder gets its next key
-        from that earlier one.
         """
-        return self.rekey_after_revocation(former_admin_id, handover=True, lost=lost)
+        return self.rekey_after_revocation(former_admin_id, handover=True)
 
-    def _handover_rekey_rows(self, team, former_admin_id: str, lost: Optional[dict] = None) -> list[dict]:
+    def _handover_rekey_rows(self, team, former_admin_id: str) -> list[dict]:
         from nacl.exceptions import CryptoError
 
         rows = []
@@ -3580,13 +3575,6 @@ class Vault:
                         and self._db.fetchone(
                             "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
                             (dek_id, former_admin_id))):
-                    if made_by_them and dek_id in (lost or {}):
-                        # R13 d12-sa1 (review; lost_log_key): the key will
-                        # not come. The folder's next key is made from the
-                        # earlier one held here; its folder.key record names
-                        # the lost key as the one replaced (log_prev).
-                        rows.append({"dek_id": lost[dek_id], "sealed_here": 1, "log_prev": dek_id})
-                        continue
                     continue  # not pulled here yet: the next push re-keys it
                 rows.append({"dek_id": dek_id, "sealed_here": 1})
                 continue
@@ -3642,6 +3630,12 @@ class Vault:
 
         Args:
             revoked_user_id: The user_id of the revoked user.
+            handover: Nobody is removed: the folders ``revoked_user_id`` held
+                as admin (rekey_after_handover).
+            lost: Of a handover, only the folders whose current key, made by
+                them, the server lost and this vault never held, from the
+                earlier key held here (lost_log_key.lost_log_keys). The
+                folder.key record names the lost one as replaced (log_prev).
 
         Returns:
             Number of folders re-keyed.
@@ -3655,7 +3649,10 @@ class Vault:
 
         if handover:
             team = local_team_state(self._db)
-            rows = self._handover_rekey_rows(team, revoked_user_id, lost) if team is not None else []
+            if lost:
+                rows = [{"dek_id": old, "sealed_here": 1, "log_prev": key} for key, old in sorted(lost.items())]
+            else:
+                rows = self._handover_rekey_rows(team, revoked_user_id) if team is not None else []
             # The former admin stays a member: only the members queued for
             # removal are withheld, and the archive names nobody as removed.
             withheld = queued_for_removal(self._db)

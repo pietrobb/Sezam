@@ -246,9 +246,10 @@ def server_holds_this_reseal(client, obj: dict, payload: bytes) -> bool:
     The pulled copy passed the pull's checks before it came here (signed by
     an account the team log lets write there, under the folder's current
     key: sync_writers._unauthorized_writes). Asked here: both sides live,
-    the same parent, each blob sealed with the same key
-    on both sides, the name's key the one the log names current for its
-    folder, and the very same plaintext. Anything else, a key this device
+    the same parent, the pulled name's key the one the log names current for
+    its folder, and the very same plaintext (R13 restore-2: this device's seal
+    may be under the key before it: another one of the admin's made the next
+    key between this one's full resync and its push). Anything else, a key this device
     does not open included, stays the conflict it was (False): the user
     decides. A row of this device's unsent re-key batch stays queued (it
     carries the batch's new key; SecondAdminMachine@40).
@@ -287,12 +288,10 @@ def server_holds_this_reseal(client, obj: dict, payload: bytes) -> bool:
         if found is None or teamlog.current_key(team, found[0]) != name_key:
             return False
         for (held, blob_kind), (pulled, _kind) in zip(mine, theirs):
-            dek_id = parse_envelope(held).dek_id
-            if dek_id != parse_envelope(pulled).dek_id:
-                return False
-            dek = client._dek_mgr.unlock_dek(bytes_to_ulid(dek_id))
+            dek, their_dek = (
+                client._dek_mgr.unlock_dek(bytes_to_ulid(parse_envelope(blob).dek_id)) for blob in (held, pulled))
             if decrypt(held, dek, raw_id, row["version"], expected_blob_kind=blob_kind) != decrypt(
-                    pulled, dek, raw_id, obj.get("version", 1), expected_blob_kind=blob_kind):
+                    pulled, their_dek, raw_id, obj.get("version", 1), expected_blob_kind=blob_kind):
                 return False
     except (CryptoError, KeyError, ValueError):
         return False

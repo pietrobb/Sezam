@@ -49,7 +49,8 @@ from ..crypto.aead import parse_envelope
 from ..models import bytes_to_ulid
 from . import outbox
 from .rekey_trash import refused_for_good
-from .sync_writers import BELOW_REFUSED_WRITES_META, DEFERRED_WRITES_META
+from .sync_common import logger
+from .sync_writers import BELOW_REFUSED_WRITES_META, DEFERRED_WRITES_META, _sealing_dek_id
 
 
 def confirmed_folders(db) -> dict[str, int]:
@@ -65,6 +66,55 @@ def confirmed_folders(db) -> dict[str, int]:
             "(SELECT 1 FROM object_sent_version v WHERE v.object_id = n.id AND v.version = n.version)"
         )
     }
+
+
+def accepted_copies(db) -> dict[str, dict[str, int]]:
+    """Before the full resync: {table: {id: version}} of the live folders and
+    items held, without the ones changed here and not sent (rule (b): they
+    are in the saved copy). One the resync before queued is none of them:
+    put_back_for_resync took it back first."""
+    return {
+        table: {row["id"]: row["version"] for row in db.fetchall(
+            f"SELECT id, version FROM {table} WHERE is_deleted = 0 AND {outbox.not_queued(table)}")}
+        for table in ("nodes", "entries")
+    }
+
+
+def keep_of_a_writer_out(client, accepted: dict, unauthorized: set, server_copies: dict) -> dict[str, dict[str, int]]:
+    """Of ``accepted``, what the log's admin keeps and sends over the server's
+    refused copy, {table: {id: version}}: that copy is under a replaced key of
+    a folder its signer may no longer write (removed, or lowered). No log will
+    take it and no device of theirs brings it. In the full resync's
+    transaction.
+
+    R13 restore-2. The page removed Carol (F: K1 to K2) and the server went
+    back to a backup from before: her items are on K1 there. An admin's device
+    that never held them made K3, and every full resync after it dropped them
+    though it held them. What goes up is what this device had taken while she
+    could write, never the refused copy.
+
+    A deletion is refused in the same way in ordinary use: no re-key seals a
+    tombstone again, so what she deleted before her removal stays under the
+    replaced key (review 2, B1). It stands, unless the server lacks one of the
+    folder's keys from the deletion's own on: then she may have deleted after
+    the restore. A live copy needs no lost key: the device that holds that
+    key may have sent it again since."""
+    team = client.team_state()
+    kept: dict[str, dict[str, int]] = {"nodes": {}, "entries": {}}
+    if team is None or not teamlog.is_admin(team, client._user_id):
+        return kept
+    for table, rows in accepted.items():
+        for object_id in unauthorized & set(rows):
+            key = _sealing_dek_id(server_copies[object_id])
+            folder = team.dek_index.get(key, (None,))[0]
+            if (folder is None or teamlog.key_generation(team, folder, key)[0] != "old"
+                    or teamlog.may_write(team, folder, client._signer_id(server_copies[object_id]))):
+                continue
+            since = [k for k, _author in team.folders[folder][team.dek_index[key][1]:]]
+            if server_copies[object_id].get("is_deleted") and all(k in server_copies for k in since):
+                continue
+            kept[table][object_id] = rows[object_id]
+    return kept
 
 
 def _team_folder_lets_write(client, team, folder_id: str) -> bool:
@@ -166,5 +216,9 @@ def send_again(client, went_back: dict[str, dict], confirmed: dict[str, int]) ->
     for obj_id, server_copy in sorted(went_back.items()):
         version = int(server_copy.get("version") or 0)
         client._db.execute("UPDATE nodes SET version = ? WHERE id = ?", (confirmed[obj_id], obj_id))
-        client._rebase_local(obj_id, "node", max(version, confirmed[obj_id]), server_copy.get("payload_hash"))
+        try:
+            client._rebase_local(obj_id, "node", max(version, confirmed[obj_id]), server_copy.get("payload_hash"))
+        except RuntimeError as exc:  # its name does not open: it stays, and stops no full resync
+            logger.warning("Folder %s is not sent again: %s", obj_id, exc)
+            continue
         client._set_base(obj_id, version, server_copy.get("payload_hash"))

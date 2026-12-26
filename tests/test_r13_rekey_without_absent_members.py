@@ -28,7 +28,7 @@ from tests.test_r13_restore_requeued_rekey import _grant, _key, _on_server, _pw,
 from tests.test_review9_team_identity import _rotate
 
 
-def _revoke_fails(team, monkeypatch, path) -> None:
+def _revoke_fails(team, monkeypatch, path, name="carol") -> None:
     """Carol's removal while requests to ``path`` do not reach the server."""
     request = SyncClient._request
 
@@ -39,7 +39,7 @@ def _revoke_fails(team, monkeypatch, path) -> None:
     with monkeypatch.context() as patch:
         patch.setattr(SyncClient, "_request", down)
         with pytest.raises(revocation.RekeyPending):
-            _revoke(team, team.laptop, "carol")
+            _revoke(team, team.laptop, name)
 
 
 def _envelopes_for(team, name) -> list[str]:

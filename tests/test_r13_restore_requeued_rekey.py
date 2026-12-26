@@ -405,7 +405,8 @@ def _dave_on(device, team):
 def test_the_page_and_the_phone_name_no_key_the_server_lost(server, tmp_path, monkeypatch, device):  # noqa: F811
     """The page (or phone) alone makes the lost records again, those of G
     (shared first after the backup) included; the laptop stays closed. The
-    second desktop's push then makes the re-key."""
+    page makes the re-key too (R13 restore-2: an admin may have nothing but the
+    page); after the phone the second desktop's push does."""
     team = _team(server, tmp_path, monkeypatch)
     refresh, close = _page_or_phone(device, team)
     try:
@@ -422,7 +423,7 @@ def test_the_page_and_the_phone_name_no_key_the_server_lost(server, tmp_path, mo
         assert refresh(True) == ["v1"]
         state = _state(team.db)
         assert not state.members[team.ids["carol"]].active
-        assert teamlog.is_stale(state, team.folder)
+        assert teamlog.is_stale(state, team.folder) == (device == "phone")
         assert teamlog.current_key(state, team.folder) != lost_key
         _sync(team.second, team.url)
         assert refresh(False) == ["v1"]
@@ -619,7 +620,8 @@ def test_who_took_the_replaced_key_after_the_backup_does_not_keep_it(server, tmp
 
         if refresh:
             assert refresh(True) == ["v1"]
-            assert _key(team) == first_key
+            # R13 restore-2: the page noted them itself; the phone keys nothing.
+            assert (_key(team) == first_key) == (first == "phone")
             assert [level(name) for name in lost_holders] == [None, None]
         _resync(team, team.laptop)
         _sync(team.laptop, team.url)

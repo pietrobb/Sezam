@@ -153,7 +153,7 @@ def test_a_key_the_server_holds_is_not_lost(team, server):  # noqa: F811
     server holds no key object of the log's current key. Without a restore
     the admin that has not pulled the handover's envelope yet is in the same
     local state; the key is on its way, and the re-key waits for it."""
-    from sezam.vault.lost_log_key import lost_with_a_former_admin  # new with this fix
+    from sezam.vault.lost_log_key import lost_log_keys
 
     db, admin, admin_client, bob, bob_client = team
     bob_id = bob.db.get_meta("user_id")
@@ -164,7 +164,7 @@ def test_a_key_the_server_holds_is_not_lost(team, server):  # noqa: F811
     state = admin_client.team_state()
     assert teamlog.current_key(state, side) == bob_key
     assert not admin.db.fetchone("SELECT 1 FROM deks WHERE id = ?", (bob_key,))
-    assert lost_with_a_former_admin(admin, admin_client, state, bob_id) == {}
+    assert lost_log_keys(admin, admin_client, state) == {}
 
     admin_client.pull()  # the handover's envelope arrives: the ordinary re-key after a handover
     assert revocation.push_with_queued_revocations(admin, admin_client)["handover_rekeyed"] == {bob_id: 1}

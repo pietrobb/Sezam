@@ -735,7 +735,8 @@ def rekey_waiting_for_log_key(db, state: Optional[teamlog.TeamState], batch: dic
                 "message": (
                     f"The re-key of folder {data['folder']} waits: the team log moved it on to "
                     f"key {current}, which another device re-keyed and this one does not hold "
-                    "yet (the server lost it). It goes on once that device has synced."
+                    "yet (the server lost it). It goes on once that device has synced; if no "
+                    "device holds the key any more: 'sezam abandon-rekey', then 'sezam push'."
                 ),
             }
     return None

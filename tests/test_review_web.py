@@ -98,6 +98,8 @@ HELPERS = [
     # R13 r2-launder: a copy is for the readers of its key.
     "webOneKeyPayload", "webKeyWidens", "webStrayCopies", "webOpensWhole", "noteWebStrays",
     "webKeepWidens",
+    # R13 restore-2: the lost re-keys the page notes, the accounts the server lost.
+    "noteWebLostRekeys", "webAccountsTheServerLacks",
 ]
 
 # Top-level constants of the page those helpers read, added the same way.

@@ -92,6 +92,11 @@ class ResyncMixin:
         never used again); the folder's owner then refused the copy too and
         could not finish the re-key for it. A removed member's copy stays
         refused: the log no longer lets them write.
+
+        R13 restore-2: where the folder's current key is neither here nor in
+        the batch the log's admin takes them too: the server may have lost
+        that key, and the re-key over it (lost_log_key) seals what is here
+        again.
         """
         from .. import teamlog
         from .misplaced import folder_served_in
@@ -115,6 +120,8 @@ class ResyncMixin:
                 wanted |= {key, teamlog.current_key(team, team.dek_index[key][0])} - {None}
         held = held_now(self._dek_mgr, wanted) if self._dek_mgr is not None else {
             row["id"] for row in self._db.fetchall("SELECT id FROM deks")}
+        # What the same batch brings (all of them, for a new device).
+        here = held | {o["id"] for o in objects if o.get("object_type") == "dek" and not o.get("is_deleted")}
         taken = set()
         for obj in objects:
             if (
@@ -130,9 +137,10 @@ class ResyncMixin:
             own = signer == self._user_id and sent.get(obj["id"]) == (
                 int(obj.get("version") or 0), obj.get("payload_hash")
             )
+            current = teamlog.current_key(team, found[0])
+            lost = current not in here and teamlog.is_admin(team, self._user_id)
             finished_here = (
-                signer is not None and dek_id in held
-                and teamlog.current_key(team, found[0]) in held
+                signer is not None and (dek_id in held and current in held or lost and dek_id in here)
                 and teamlog.may_write(team, found[0], signer)
                 # In another team folder nobody can seal it: bring_home.py has it.
                 and folder_served_in(self._db, team, objects, obj) in (None, found[0])
@@ -732,6 +740,7 @@ class ResyncMixin:
             }
             for table in ("nodes", "entries")
         }
+        accepted = resync_went_back.accepted_copies(self._db)
         # R13 d14-sa review 2 (B3): and the folders a server confirmed.
         confirmed_folders = resync_went_back.confirmed_folders(self._db)
         own_sent_keys = {
@@ -825,6 +834,11 @@ class ResyncMixin:
             }
             server_copies = {obj["id"]: obj for obj in objects}
             waits_for_its_folder = self._kept_below_a_refused_folder(kept_sent, server_copies)
+            # R13 restore-2: and what it held of a writer who is out by now.
+            for table, kept in resync_went_back.keep_of_a_writer_out(
+                    self, accepted, unauthorized, server_copies).items():
+                kept_sent[table].update(kept)
+                waits_for_its_folder -= set(kept)  # no pull will take the server's copy
             went_back = resync_went_back.to_send_again(
                 self, confirmed_folders, unauthorized, objects, set(ids_by_type["dek"]))
             for obj in self._order_pulled_objects(objects):
