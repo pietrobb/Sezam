@@ -88,6 +88,7 @@ CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
 EK = "tests/test_r13_i22_envelope_of_a_replaced_key.py::"
 MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
 WRT = "tests/test_r13_i21_queued_removal.py"
+GLT = "tests/test_r13_i23_grant_changed_before_it_went_out.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
@@ -2129,6 +2130,50 @@ MUTANTS = (
         '"',
         (MBT + "::test_her_desktop_rejoins_and_the_grant_arrives",),
         'R13 i18: the notice names no way out for a member with only the page',
+    ),
+    # R13 i23 (TeamLogMachine, seed 190002): the level of a grant that never
+    # went out changes; the new grant takes its place, no batch withdraws it.
+    Mutant(
+        "GL1", "revert", "src/sezam/vault/crud.py",
+        '                if unsent and outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):\n',
+        '                if False and unsent and outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):\n',
+        (GLT + "::test_the_changed_grant_and_everything_else_go_out",),
+        'R13 i23: the changed grant waits as a batch the server refuses, and every push of the device with it',
+    ),
+    Mutant(
+        "GL2", "open", "src/sezam/vault/crud.py",
+        '                if unsent and outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):\n',
+        '                if outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):\n',
+        (GLT + "::test_an_envelope_the_server_has_is_still_withdrawn",),
+        'R13 i23: an envelope the server took without its records stays live beside the new one',
+    ),
+    Mutant(
+        "GL3", "open", "src/sezam/vault/crud.py",
+        '                if unsent and outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):\n',
+        '                if unsent:\n',
+        (GLT + "::test_an_unsent_envelope_without_log_records_is_still_withdrawn",),
+        'R13 i23: an envelope sent again, which the server may hold, is not withdrawn',
+    ),
+    Mutant(
+        "GL4", "branch", "src/sezam/vault/crud.py",
+        '                    outbox.sent(self._db, outbox.TEAM_GRANT, env["id"])\n                    continue\n',
+        '                    continue\n',
+        (GLT + "::test_changed_twice_only_the_last_level_counts",),
+        'R13 i23: the earlier access.set stays queued and decides the level of the new envelope',
+    ),
+    Mutant(
+        "GL5", "revert", "src/sezam/vault/crud.py",
+        '            if tombstones:\n                pending_states.set_rekey_batch(self._db, {\n                    "object_ids": [keep_id]',
+        '            if True:\n                pending_states.set_rekey_batch(self._db, {\n                    "object_ids": [keep_id]',
+        (GLT + "::test_it_goes_out_after_the_full_resync_a_restore_asks_for",),
+        'R13 i23: a batch with nothing to withdraw stops the full resync, and dropped as it asks it takes the grant',
+    ),
+    Mutant(
+        "GL6", "open", "src/sezam/vault/revocation.py",
+        'in unlogged_folder_keys(vault.db, team.dek_index, node_id)\n',
+        'in unlogged_folder_keys(vault.db, projected.dek_index, node_id)\n',
+        (GLT + "::test_a_private_subfolder_stays_closed",),
+        'R13 i23: the changed grant leaves a private subfolder to the one it replaces; the member reads it',
     ),
     # R13 d13-sae1 (saved copy): the copy a full resync saves restores in one
     # step when the server went back, and only then.

@@ -3441,6 +3441,29 @@ ktorú urobí plný resync); a člen, ktorý priečinok dostal až po strate, m�
 z času pred ňou rovnako starú kópiu položky pod K2, ktorú neotvorí: jeho `pull`
 ju ohlási ako rozpor a `sezam pull --full-resync` ju nahradí.
 
+**Úroveň grantu zmenená skôr, než grant odišiel** (R13 i23). Admin zdieľal
+priečinok bez spojenia („it goes with the next push“) a tomu istému členovi
+hneď dal inú úroveň. Druhý grant čakal ako dávka, ktorá sťahuje obálku prvého,
+no jeho `access.set` ostal vo fronte a určil úroveň novej obálky: server dávku
+odmietol a s ňou každý ďalší push zariadenia. Stačil jeden výpadok siete, bez
+chyby servera. `sezam abandon-rekey` aj full resync po obnove grant zahodili.
+Teraz nový grant nahradí čakajúci priamo vo fronte, prežije full resync a
+odíde s ďalším pushom. Ak prvý grant predsa došiel a stratila sa len odpoveď,
+zvýšenie prejde; zníženie server odmietne (chce nový kľúč), push to povie a
+zopakovaný príkaz ho spraví. Podpriečinok s vlastným kľúčom, ktorý admin
+nikomu nedal, ostáva členovi zatvorený aj po takej zmene: každý čakajúci grant
+nesie do denníka aj kľúče podpriečinkov, nespolieha sa na ten, ktorý nahrádza.
+Platí to aj pre podpriečinok, ktorý vznikol medzi oboma grantmi: ak ho má člen
+čítať, treba ho zdieľať zvlášť. Testy
+`tests/test_r13_i23_grant_changed_before_it_went_out.py`, mutanty GL1 až GL6.
+Ostáva: zvýšenie (read na write), ktoré ešte neodišlo, nad obálkou, ktorú
+server už má, je naďalej dávka. Kto ju zahodí cez `sezam abandon-rekey` (po
+obnove servera to full resync žiada), príde o zvýšenie a nikto mu to nepovie:
+členovi ostane čítanie, `sezam grant-access ... --write` treba zadať znova a
+prvý pokus po obnove môže server odmietnuť. Zahodené bez obnovy a zadané znova
+sa tvári hotové, no zariadenie člena, ktoré priečinok ešte nemalo, ho neotvorí,
+kým admin člena nezníži na čítanie (nový kľúč) a potom prípadne znova nezvýši.
+
 Testy `tests/test_r13_restore_requeued_rekey.py`,
 `tests/test_r13_rekey_without_absent_members.py`, `tests/test_r16_fork_following.py`, mutanty RS1 až RS51 (bez RS25, RS30 a RS35).
 

@@ -212,9 +212,12 @@ def _grant_in_team_log(
         # Review e443cbc R15 (goal #429): a folder below with a key of its own
         # goes into the log with it (unlogged_folder_keys); left out, every
         # client refused what it sealed, the admin's own items there too.
+        # Those the log lacks, not the queue: another waiting grant that
+        # records them may leave it (_withdraw_dead_envelopes), and the next
+        # push sealed a private subfolder under this folder's key (R13 i23).
         changes.extend(
             ("folder.key", {"folder": folder, "dek_id": dek_id, "prev_dek_id": None})
-            for folder, dek_id in unlogged_folder_keys(vault.db, projected.dek_index, node_id)
+            for folder, dek_id in unlogged_folder_keys(vault.db, team.dek_index, node_id)
             if folder != node_id
         )
     elif teamlog.current_key(projected, node_id) != row["id"]:

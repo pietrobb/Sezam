@@ -29747,5 +29747,81 @@
     ]
    }
   ]
+ },
+ "TeamLogMachine-r13-i23-grant-lowered-before-it-went-out": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 i23 (TeamLogMachine, seed 190002): the server is restored from before A's identity rotation; on the stale key epoch A shares a folder with m6 (write), then lowers it to read, both 'it goes with the next push'. The second grant waited as an atomic batch the server refuses, the way out A's full resync asks for dropped it, and m6 never got the folder. Now it takes the first one's place in the queue, stays through the full resync and goes with the next push",
+  "steps": [
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

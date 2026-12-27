@@ -3393,12 +3393,22 @@ class Vault:
         return envelope_id
 
     def _withdraw_dead_envelopes(self, keep_id: str, dek_id: str, user_id: str, dead: list) -> None:
-        """Withdraw ``dead`` envelopes of a member in one atomic unit with ``keep_id``."""
+        """Withdraw ``dead`` envelopes of a member in one atomic unit with ``keep_id``.
+
+        R13 i23 (TeamLogMachine, seed 190002): a grant still waiting with its
+        log records goes with them, and the server has nothing to withdraw:
+        ``keep_id`` stays a grant of its own. In a batch the earlier
+        access.set, still queued, decided the level the new envelope was sent
+        at, and the server refused every push of this device; dropped as the
+        full resync asks, the batch took the new access.set with it."""
         tombstones = []
         with self._db.transaction(immediate=True):
             for env in dead:
                 unsent = outbox.is_pending(self._db, outbox.ENVELOPE, env["id"])
                 self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
+                if unsent and outbox.has(self._db, outbox.TEAM_GRANT, env["id"]):
+                    outbox.sent(self._db, outbox.TEAM_GRANT, env["id"])
+                    continue
                 tombstones.append({
                     "id": env["id"],
                     "dek_id": dek_id,
@@ -3407,10 +3417,11 @@ class Vault:
                     "encrypted_dek": bytes(env["encrypted_dek"]).hex(),
                     "unsent": unsent,
                 })
-            pending_states.set_rekey_batch(self._db, {
-                "object_ids": [keep_id] + [t["id"] for t in tombstones],
-                "envelope_tombstones": tombstones,
-            })
+            if tombstones:
+                pending_states.set_rekey_batch(self._db, {
+                    "object_ids": [keep_id] + [t["id"] for t in tombstones],
+                    "envelope_tombstones": tombstones,
+                })
 
     def withdraw_unsent_grant(self, envelope_id: str) -> None:
         """Drop a local envelope the server refused (it was never shared)."""
