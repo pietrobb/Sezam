@@ -28977,5 +28977,467 @@
     "draws": []
    }
   ]
+ },
+ "SecondAdminMachine-r13-i20-the-other-desktops-rotations": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R13 i20 (SecondAdminMachine, 300 examples on 9a7b17a, the same on 4f5cd84 and 4d25c41), as found: 'A: full resync raised TeamLogMismatch ... its record 11 names keys this device does not hold'. B rotates the identity twice (K1, K2, K3), the server loses its team log, A takes K3 over and puts the log back with its one link K1 -> K3, the server loses its database and B reseeds it with its own copy. A refused K2 for good. Both members are revoked by then, so nobody runs the drawn race: the server is honest throughout.",
+  "steps": [
+   {
+    "rule": "setup_org_recovery",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_about_users",
+    "args": {
+     "lie": "revoked_active"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_about_users",
+    "args": {
+     "lie": "revoked_active"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "edit_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "restore_from_trash",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": false
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "A",
+       "B"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      4
+     ],
+     [
+      "A op",
+      "index",
+      1
+     ],
+     [
+      "B op",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "rotate onto own key"
+    },
+    "draws": []
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      1
+     ]
+    ]
+   }
+  ]
+ },
+ "SecondAdminMachine-r13-i20-min-the-other-desktops-rotations": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R13 i20, reduced to 8 steps (the two revocations only take away who would forge). tests/test_r13_fork_over_passed_rotations.py pins it outside the oracle, for the page and the phone too (mutants TW1 to TW12, TWw1 to TWw10, TWp1 to TWp10).",
+  "steps": [
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "rotate onto own key"
+    },
+    "draws": []
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      1
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-r13-i20-the-backup-brings-back-withdrawn-rotations": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 i20, by hand: as the programs before, but B and the member follow A's log first and then the server is restored from its backup, which holds B's. On 9a7b17a A refused K2 as a key it does not hold, B its own two rotations as withdrawn, and the member, who had seen both, never followed A's log ('m6 waits for team log records nobody holds').",
+  "steps": [
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_backup",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "race": null,
+     "path": "restore"
+    },
+    "draws": []
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_restore",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
  }
 }

@@ -110,6 +110,73 @@ def _settled_there(local: teamlog.TeamState, copy: list[dict], served: list[dict
             if body["type"] == "folder.key" and body["data"]["folder"] in keyed}
 
 
+def passed_rotations(copy: list[dict], served: list[dict], mine: teamlog.TeamState, there: teamlog.TeamState,
+                     user_id: str, held: list[str] | None, withdrawn: frozenset[str]) -> dict:
+    """What the core is asked about a fork whose two sides took different
+    identity rotations (member.keys) to the same keys: {moot, served, held,
+    withdrawn}, the arguments of its split.
+
+    I20 (SecondAdminMachine, deep run on 9a7b17a): laptop B rotated twice
+    (K1 -> K2 -> K3), the server lost its log, and laptop A, behind both, took
+    K3 over and put the log back with the one link it can sign, K1 -> K3 (R15,
+    SM21). Then the server lost its database, or went back to a backup, and
+    held B's log again. A refused K2 as "keys this device does not hold", for
+    good; so did B, which had withdrawn its own two when it followed A's link.
+    A member who had seen K2 waited for a rotation nobody makes again.
+
+    The last member.keys carries a proof by its new keys over the hash of all
+    before it (new_key_message), so whoever holds those keys made or accepted
+    every step to them; nobody else puts one in. An account whose keys
+    ``there`` are the ones this copy names, or went on from them (this
+    account: or are the ones it holds), lost nothing by the way it came to
+    them: ``moot`` names its rotations lost here. ``served`` leaves this
+    account's out but for the last, where the log ends on keys it came to
+    here too or holds, and ``held`` is what that one must name (not a rotation
+    this device has still to send).
+
+    Review 1 B1: this account went on to K4, and the server is back on K3.
+    Its last lost rotation is linked again, from the keys the server is on to
+    the ones held (core: linked_again), or not at all; those before it only
+    led there, and are ``moot`` too.
+
+    A rotation withdrawn here is followed again only to the keys this copy
+    names, or where this device withdrew all this account made there: keys
+    this copy left behind may be stolen, and sign more. The page's
+    TL.passedRotations, the phone's teamLogPassedRotations."""
+    def keys(state: teamlog.TeamState, uid: str) -> list[str]:
+        member = state.members.get(uid)
+        return [] if member is None else [member.signing_pk, member.encryption_pk]
+
+    def past_the_fork(records: list[dict], others: list[dict]) -> list[tuple[str, dict]]:
+        known = {teamlog.record_hash(record) for record in others}
+        hashed = [(teamlog.record_hash(record), record) for record in records]
+        return [(hash_, teamlog.parse_body(record["body"])) for hash_, record in hashed if hash_ not in known]
+
+    def way(records: list[tuple[str, dict]], uid: str) -> dict[str, list[str]]:
+        return {hash_: [body["data"]["signing_pk"], body["data"]["encryption_pk"]] for hash_, body in records
+                if body["type"] == "member.keys" and body["author"] == uid}
+
+    lost, made = past_the_fork(copy, served), past_the_fork(served, copy)
+    end = keys(there, user_id)
+    named = user_id in there.members and end == keys(mine, user_id)
+    own = list(way(made, user_id)) if named or end == held or end in way(lost, user_id).values() else []
+    moot: set[str] = set()
+    for uid in there.members:
+        steps = list(way(lost, uid))
+        if keys(mine, uid) in (keys(there, uid), *way(made, uid).values()):
+            moot.update(steps)
+        elif uid == user_id:
+            moot.update(steps[:-1])
+    if named or withdrawn.issuperset(hash_ for hash_, body in made if body["author"] == user_id):
+        withdrawn = withdrawn.difference(own)
+    return {
+        "moot": moot,
+        "served": [record for record in served if teamlog.record_hash(record) not in own[:-1]],
+        "held": end if named and own else held,
+        "withdrawn": withdrawn,
+    }
+
+
 def _note_who_held_the_replaced_keys(db, user_id: str, lost: list[dict]) -> None:
     """Of each folder this account's lost records re-keyed: whoever they gave
     or took access there may hold the key replaced, and the folder is back on
@@ -184,12 +251,14 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         moot = unnamed_removal.moot(copy, records)
     except teamlog.TeamLogError:
         return None, None  # a served record that is none: the core stands on it too
+    passed = passed_rotations(whole, records, local, state, client._user_id, held, team_log_withdrawn.withdrawn(db))
+    moot |= passed["moot"]
     gone = sorted(given_up(db) | moot | _settled_there(local, whole, records, state))
 
     def split_of(copy: list[dict]) -> dict:
         return sync_core.call(
-            "team_log_fork_split", local=copy, served=records, user_id=client._user_id, held_keys=held,
-            withdrawn=sorted(team_log_withdrawn.withdrawn(db)), given_up=gone,
+            "team_log_fork_split", local=copy, served=passed["served"], user_id=client._user_id,
+            held_keys=passed["held"], withdrawn=sorted(passed["withdrawn"]), given_up=gone,
         )
 
     split = split_of(copy)
@@ -209,6 +278,8 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     if "stand" in split:
         return None, None
     fork = split["fork"]
+    # Not of this account's rotations that only led to the last one (passed_rotations).
+    missing = [seq for seq in split["missing"] if teamlog.record_hash(whole[seq]) not in passed["moot"]]
     old = client._pending_old_keypair() if keypair is not None and split["relink"] else None
     try:
         old_pk = None if old is None else old.signing_pk.hex()
@@ -217,7 +288,7 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
             old.zeroize()
     take = sync_core.call(
         "team_log_fork_take", state=state.to_core(), head=server_head, lost=whole[fork:],
-        missing=split["missing"], user_id=client._user_id, held_keys=held, old_signing_pk=old_pk,
+        missing=missing, user_id=client._user_id, held_keys=held, old_signing_pk=old_pk,
     )
     if "stand" in take:
         return None, None

@@ -3354,6 +3354,38 @@ raz nesynchronizoval, nemá denník, ktorý ho menuje: rejoin odmietne a s tým
 istým trezorom sa znova nezaregistruje (denník kľúče odobratého účtu nevezme).
 Aj jeho treba odobrať a pozvať s novým trezorom.
 
+**Dva desktopy admina prišli k tým istým kľúčom inou cestou** (R13 i20, D4 (1);
+poctivý server). Desktop dvakrát zmenil kľúče identity (K1, K2, K3) a server to
+prijal. Server potom stratil denník. Notebook, ktorý o zmenách nevedel, prevzal
+K3 heslom a vrátil denník tak, ako ho mal, s jediným záznamom, ktorý vie
+podpísať: K1 na K3. Aj ten server prijal. Keď potom server prišiel o databázu a
+naplnil ho desktop, alebo sa obnovil zo zálohy, bol na ňom znova denník
+desktopu. Notebook ho odmietol natrvalo („names keys this device does not
+hold“): K2 nikdy nemal, hoci o záznam ďalej ho vystriedal K3, ktorý má. To isté
+stránka a mobil. Desktop, ktorý medzitým prešiel na denník notebooku, odmietol
+vlastné dve zmeny ako stiahnuté. A člen, ktorý videl K2, čakal na zmenu, ktorú
+už nikto neurobí.
+
+Posledná zmena kľúčov nesie dôkaz podpísaný novým kľúčom nad odtlačkom všetkého
+pred ňou. Kto má K3, teda každý krok k nemu urobil alebo prijal, a nikto iný tam
+krok nevloží. Zariadenie preto jadro na kroky medzi tým nepýta, ak denník
+servera končí na kľúčoch, ktoré účtu dáva aj jeho vlastná kópia, alebo cez ne
+pokračuje ďalej, alebo (pri vlastnom účte) na tých, ktoré drží. Ak účet medzitým
+prešiel ďalej, na K4, a server sa vrátil na K3, desktop, ktorý drží K4,
+posledný krok podpíše znova z kľúčov servera (heslo a plná synchronizácia);
+kroky pred ním k nemu len viedli. Stránka a mobil sa prihlásia znova a člen
+počká, kým to desktop admina urobí (`team_log_fork.passed_rotations`, web
+`TL.passedRotations`, mobil `teamLogPassedRotations`; spoločné prípady
+`tests/vectors/team_log_passed_rotations.json`). Všetko ostatné platí ako predtým:
+vlastné stratené zmeny sa urobia znova, na cudzie sa čaká, stiahnutá zmena roly
+ostáva stiahnutá a denník, ktorý končí na K2 alebo na neznámom kľúči, sa
+odmietne. Vlastnú stiahnutú zmenu kľúčov zariadenie prijme späť, len ak končí na
+kľúčoch z jeho kópie, alebo ak na strane servera nie je od tohto účtu nič, čo by
+samo nestiahlo: K2 mohol niekto ukradnúť. Testy
+`tests/test_r13_fork_over_passed_rotations.py`,
+`tests/test_r13_passed_rotations_rule.py`, mutanty TW1 až TW18, TWw1 až TWw14,
+TWp1 až TWp14.
+
 Testy `tests/test_r13_restore_requeued_rekey.py`,
 `tests/test_r13_rekey_without_absent_members.py`, `tests/test_r16_fork_following.py`, mutanty RS1 až RS51 (bez RS25, RS30 a RS35).
 
@@ -3370,6 +3402,19 @@ Ostáva:
   Zariadenie iného člena, ktorý to pridanie videl, naň čaká natrvalo, lebo ho
   už nikto neurobí; cesta von je `sezam team-log follow-server ODTLAČOK` (web
   a telefón: „Nasledovať denník servera“) po overení odtlačku s adminom.
+- Vlastný záznam, ktorý zariadenie stiahlo, lebo prešlo na iný denník, a ktorý
+  obnova zo zálohy vráti (I20, nález navyše; platilo aj predtým, bez zmeny
+  kľúčov): záloha drží grant z desktopu, server stratí denník, notebook vráti
+  kratší a pridá doň člena, desktop prejde naň a grant urobí znova, potom sa
+  server obnoví zo zálohy. Desktop jeho denník odmietne („one this device
+  withdrew“). Server, ktorý si odmietnutý záznam nechal, a obnovený server tu
+  zariadenie nerozozná. To isté platí, keď je záloha spomedzi dvoch zmien kľúčov
+  a iné zariadenie účtu na obnovenom denníku tím už zmenilo.
+- Stránka alebo mobil účtu, ktorého zmena kľúčov sa obnovou stratila celá
+  (záloha končí na K1, notebook medzitým tím zmenil), sa prihlási na K1, no
+  denník servera odmieta, lebo jej kópia končí na K3 (I20, nález navyše;
+  platilo aj predtým). Skončí to, keď desktop s K3 zosynchronizuje: zmenu pošle
+  znova. Ak ten desktop už nie je, treba nový prehliadač alebo novú inštaláciu.
 - Právo, ktoré druhý desktop dal po obnove nižšie, než bolo stratené: notebook
   zopakuje aj stratené vyššie právo a člen skončí s ním (v príklade vyššie má
   Eve zápis). Po obnove treba práva členov skontrolovať.

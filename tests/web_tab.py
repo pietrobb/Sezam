@@ -282,13 +282,15 @@ const tabActions = {
       context.buildSignedSyncObject = build;
     }
   },
-  // The key-change dialog of a periodic pull, answered "accept" (the user
-  // checked the member's new fingerprint with them).
-  async accept_key_change() {
+  // The key-change dialog of a periodic pull (with a username: of a sign-in),
+  // answered "accept" (the user checked the member's new fingerprint with them).
+  async accept_key_change(step) {
     const shown = [];
     const dialog = context.showMITMWarning;
     context.showMITMWarning = (...args) => { shown.push(args); };
-    try { await page('pullAndBuildTree')(); } catch (err) { /* the dialog's error */ } finally {
+    try {
+      await (step.username ? actions.login(step) : page('pullAndBuildTree')());
+    } catch (err) { /* the dialog's error */ } finally {
       context.showMITMWarning = dialog;
     }
     for (const [, userId, signingPk, encryptionPk] of shown) {

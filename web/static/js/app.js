@@ -11390,10 +11390,12 @@ async function followWebTeamLogFork(head, local, pin, _sodium) {
     // are the core's (core/src/teamlog/fork_follow.rs).
     const pins = pin && Number.isSafeInteger(pin.seq) ? [{ seq: pin.seq, hashes: [pin.hash] }] : [];
     const held = webHeldTeamKeys(_sodium);
-    const settled = webSettledThere(local, served, team, _sodium);
+    const passed = TL.passedRotations(local.records, served, local.team, team, state.userId || null, held,
+                                      ledger.withdrawn, _sodium);
+    const settled = [...webSettledThere(local, served, team, _sodium), ...passed.moot];
     const splitOf = (copy, pins) => {
         const removals = TL.forkRemovals(copy, served, state.userId || null, _sodium);
-        const split = TL.forkSplit(copy, served, pins, state.userId || null, held, ledger.withdrawn,
+        const split = TL.forkSplit(copy, passed.served, pins, state.userId || null, passed.held, passed.withdrawn,
                                new Set([...ledger.givenUp, ...removals.moot, ...settled]));
         return [removals, split];
     };

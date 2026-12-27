@@ -245,6 +245,16 @@ void main() {
               ];
               await vault.reloadData();
               return null;
+            // The Sync button's key-change dialog, answered "accept" (the user
+            // checked the member's new fingerprint with them).
+            case 'accept_key_change':
+              try {
+                await sync.pull();
+              } on TofuKeyChangeException catch (change) {
+                await sync.acceptTofuKeyChange(change, change.newFingerprint);
+                return null;
+              }
+              return 'no key change to accept';
             case 'push':
               final pushed = await sync.push();
               await vault.reloadData();

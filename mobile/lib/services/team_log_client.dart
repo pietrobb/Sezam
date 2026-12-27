@@ -947,6 +947,91 @@ List<Map<String, dynamic>> teamLogWithoutHalfReadmits(
   return local;
 }
 
+/// I20 (the desktop's team_log_fork.passed_rotations, which says why): a fork
+/// whose two sides took different identity rotations. [mine] and [there] are
+/// the two logs replayed; the arguments of the core's split.
+({
+  Set<String> moot,
+  List<Map<String, dynamic>> served,
+  List<String>? held,
+  Set<String> withdrawn,
+})
+teamLogPassedRotations(
+  List<Map<String, dynamic>> local,
+  List<Map<String, dynamic>> served,
+  TeamState mine,
+  TeamState there,
+  String? ownUserId,
+  List<String>? held,
+  Set<String> withdrawn,
+) {
+  List<String>? keys(TeamState team, Object? id) => switch (team.members[id]) {
+    null => null,
+    final m => [m.signingPk, m.encryptionPk],
+  };
+  bool equal(List<String>? a, List<String>? b) =>
+      a != null && b != null && a[0] == b[0] && a[1] == b[1];
+  Map<String, Map<String, dynamic>> pastTheFork(
+    List<Map<String, dynamic>> records,
+    List<Map<String, dynamic>> others,
+  ) {
+    final known = {for (final r in others) TeamLog.recordHash(r)};
+    return {
+      for (final (i, r) in records.indexed)
+        if (!known.contains(TeamLog.recordHash(r)))
+          TeamLog.recordHash(r): TeamLog.parseBody(r['body'], i),
+    };
+  }
+
+  Map<String, List<String>> way(
+    Map<String, Map<String, dynamic>> records,
+    String? id,
+  ) => {
+    for (final MapEntry(key: hash, value: body) in records.entries)
+      if (body['type'] == 'member.keys' && body['author'] == id)
+        if (body['data'] case final Map data)
+          hash: [data['signing_pk'] as String, data['encryption_pk'] as String],
+  };
+
+  final lost = pastTheFork(local, served);
+  final made = pastTheFork(served, local);
+  final end = keys(there, ownUserId);
+  final named = equal(end, keys(mine, ownUserId));
+  final known =
+      named ||
+      equal(end, held) ||
+      way(lost, ownUserId).values.any((step) => equal(step, end));
+  final own = known ? [...way(made, ownUserId).keys] : <String>[];
+  final moot = <String>{};
+  for (final id in there.members.keys) {
+    final steps = [...way(lost, id).keys];
+    final goneThrough = [
+      keys(there, id),
+      ...way(made, id).values,
+    ].any((step) => equal(step, keys(mine, id)));
+    if (goneThrough) {
+      moot.addAll(steps);
+    } else if (id == ownUserId) {
+      moot.addAll(steps.reversed.skip(1));
+    }
+  }
+  final again =
+      named ||
+      made.entries.every(
+        (e) => e.value['author'] != ownUserId || withdrawn.contains(e.key),
+      );
+  final passed = own.reversed.skip(1).toSet();
+  return (
+    moot: moot,
+    served: [
+      for (final r in served)
+        if (!passed.contains(TeamLog.recordHash(r))) r,
+    ],
+    held: named && own.isNotEmpty ? end : held,
+    withdrawn: again ? withdrawn.difference(own.toSet()) : withdrawn,
+  );
+}
+
 /// Goal #442 (bg344 random run of TeamLogMachine): the server lost its log
 /// and one device of this account put back a shorter copy, so it forks from
 /// what this phone holds. Review 18c300f R16-H1: the server keeps what a
@@ -995,7 +1080,16 @@ Future<LocalTeamLog?> _followFork(
         'hashes': [pin['hash']],
       },
   ];
-  final settled = _settledThere(local, served, team);
+  final passed = teamLogPassedRotations(
+    local.records,
+    served,
+    local.team,
+    team,
+    ownUserId,
+    ownKeys,
+    withdrawn,
+  );
+  final settled = {..._settledThere(local, served, team), ...passed.moot};
   (TeamLogForkRemovals, Map) splitOf(
     List<Map<String, dynamic>> copy,
     List<Map<String, dynamic>> pins,
@@ -1010,11 +1104,11 @@ Future<LocalTeamLog?> _followFork(
       removals,
       TeamLog.forkSplit(
         copy,
-        served,
+        passed.served,
         pins,
         ownUserId,
-        ownKeys,
-        withdrawn,
+        passed.held,
+        passed.withdrawn,
         givenUp: {...givenUp, ...removals.moot, ...settled},
       ),
     );

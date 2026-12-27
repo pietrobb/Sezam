@@ -300,6 +300,40 @@ const SezamTeamLog = (() => {
     return withoutHalfReadmits(local.filter((r) => !out.has(r)), served, sodium);
   }
 
+  // I20 (the desktop's team_log_fork.passed_rotations, which says why): a fork
+  // whose two sides took different identity rotations. `mine` and `there` are
+  // the two logs replayed; the arguments of forkSplit, {moot, served, held,
+  // withdrawn}.
+  function passedRotations(local, served, mine, there, userId, held, withdrawn, sodium) {
+    const keys = (team, id) => (team.members[id] ? `${team.members[id].signingPk} ${team.members[id].encryptionPk}` : '');
+    const pastTheFork = (records, others) => {
+      const known = new Set(others.map((r) => recordHash(r, sodium)));
+      return records.map((r) => [recordHash(r, sodium), r]).filter(([hash]) => !known.has(hash))
+        .map(([hash, r]) => [hash, parseBody(r.body, null)]);
+    };
+    const way = (records, id) => new Map(records.filter(([, body]) => body.type === 'member.keys' && body.author === id)
+      .map(([hash, body]) => [hash, `${body.data.signing_pk} ${body.data.encryption_pk}`]));
+    const [lost, made] = [pastTheFork(local, served), pastTheFork(served, local)];
+    const end = keys(there, userId);
+    const named = !!end && end === keys(mine, userId);
+    const known = !!end && [keys(mine, userId), held?.join(' '), ...way(lost, userId).values()].includes(end);
+    const own = known ? [...way(made, userId).keys()] : [];
+    const moot = new Set();
+    for (const id of Object.keys(there.members)) {
+      const steps = [...way(lost, id).keys()];
+      const goneThrough = [keys(there, id), ...way(made, id).values()].includes(keys(mine, id));
+      steps.slice(0, goneThrough ? undefined : id === userId ? -1 : 0).forEach((hash) => moot.add(hash));
+    }
+    const again = named || made.every(([hash, body]) => body.author !== userId || withdrawn.has(hash));
+    const passed = new Set(own.slice(0, -1));
+    return {
+      moot,
+      served: served.filter((r) => !passed.has(recordHash(r, sodium))),
+      held: named && own.length ? end.split(' ') : held,
+      withdrawn: new Set([...withdrawn].filter((hash) => !(again && own.includes(hash)))),
+    };
+  }
+
   // U7e (core/src/teamlog/rotated.rs, tests/vectors/rotated_seals.json): the
   // team keys sealed again to members who rotated their identity since seq
   // `done`, {seal: [{folder, dek_id, user_id, encryption_pk, level}], advance}.
@@ -329,7 +363,7 @@ const SezamTeamLog = (() => {
     isTeamFolder, currentKey, keyGeneration, isStale, maySeal, isAdmin, mayWrite, keyRecipients,
     mayHoldKey, envelopeValid, itemRefusal, tombstoneRefusal, moveRefusal, adminPolicyRefusal,
     signingKeyRetired, changeKey, readmitted, restorePartEnd, forkRefusal, forkAbandoned, forkFollows, forkSplit, forkTake, forkRemovals,
-    HALF_READMIT, withoutHalfReadmits,
+    HALF_READMIT, withoutHalfReadmits, passedRotations,
     resolveChange, removalKeys, rotatedSeals,
   };
 })();
