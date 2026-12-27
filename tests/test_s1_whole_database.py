@@ -145,7 +145,7 @@ async def test_a_database_that_lost_something_is_not_served(running, caplog, los
     lose(running.maria)
     await _refused(running, reason)
     said = next(r.getMessage() for r in caplog.records if "SEZAM DOES NOT SERVE" in r.getMessage())
-    assert reason in said and "DROP DATABASE" in said and "BACKUP.sql.gz | docker exec -i" in said
+    assert reason in said and "docker compose run --rm sezam-api python -m server.app.backup restore" in said
     # The whole backup poured back: the next start serves, nobody does anything else.
     running.maria.storage.clear()
     running.maria.storage.update(whole[0])
@@ -351,6 +351,7 @@ def lifespan(monkeypatch, tmp_path):
         pass
 
     monkeypatch.setattr(main, "_periodic_cleanup", note("cleanup"))
+    monkeypatch.setattr("server.app.backup.keep", note("backup"))
     monkeypatch.setattr(main, "_db_watchdog", note("watchdog"))
     monkeypatch.setattr(Database, "connect", connect)
 
@@ -380,11 +381,11 @@ async def test_a_refusing_worker_stays_and_says_so(running, lifespan):
 
 
 @pytest.mark.asyncio
-async def test_a_serving_worker_runs_both_tasks(running, lifespan):
+async def test_a_serving_worker_runs_its_tasks(running, lifespan):
     context, started = lifespan(running.maria)
     async with context:
         await asyncio.sleep(0)
-        assert sorted(started) == ["cleanup", "watchdog"]
+        assert sorted(started) == ["backup", "cleanup", "watchdog"]
         assert (await running.client.get("/health")).status_code == 200
 
 

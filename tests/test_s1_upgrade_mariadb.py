@@ -8,6 +8,7 @@ Skipped without SEZAM_TEST_MARIADB (see tests/test_review2_server_mariadb.py).
 from __future__ import annotations
 
 import asyncio
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,7 @@ from tests.test_review2_server_mariadb import _DSN, _parse_dsn, _push, _signed, 
 from tests.test_review9_server_mariadb import _append, _founded, _scalar  # noqa: E402
 
 INSTANCE = b"\x07" * 32
+BACKUPS = tempfile.TemporaryDirectory()  # an upgrade makes one before its first step
 
 
 async def _run(name: str, *statements: str) -> None:
@@ -40,7 +42,7 @@ async def _run(name: str, *statements: str) -> None:
 async def _worker(name: str) -> Database:
     params = _parse_dsn(_DSN)
     db = Database(SimpleNamespace(db_host=params["host"], db_port=params["port"], db_user=params["user"],
-                                  db_password=params["password"], db_name=name))
+                                  db_password=params["password"], db_name=name, backup_dir=BACKUPS.name))
     await db.connect()
     return db
 

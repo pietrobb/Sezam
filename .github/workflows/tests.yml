@@ -211,6 +211,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker compose up -d --build --wait --wait-timeout 300
       - run: curl -fsS http://127.0.0.1:8000/api/meta
+      # The operator's one command gives a lost table back while the service
+      # runs (server/app/restore.py). Nobody has an account here: such a
+      # database makes no backup by itself, so ask for one.
+      - run: docker compose run --rm -T sezam-api python -m server.app.backup now
+      - run: docker compose exec -T sezam-db mariadb -usezam -p"$SEZAM_DB_PASSWORD" sezam -e 'DROP TABLE team_log'
+      - run: docker compose run --rm -T sezam-api python -m server.app.backup restore 1 --yes
+      - run: docker compose restart sezam-api && docker compose up -d --wait --wait-timeout 120
+      - run: curl -fsS http://127.0.0.1:8000/api/meta
       - if: failure()
         run: docker compose logs --no-color
       - if: always()

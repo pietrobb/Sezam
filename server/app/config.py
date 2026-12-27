@@ -60,6 +60,9 @@ class ServerConfig:
     jwt_onboarding_expiry_seconds: int = 900  # 15 min
     jwt_signing_key_path: str = ""  # Path to Ed25519 private key file
 
+    # Backups (app/backup.py): a directory outside the database's volume
+    backup_dir: str = "backups"
+
     # Server
     host: str = "0.0.0.0"
     port: int = 8000
@@ -144,6 +147,7 @@ class ServerConfig:
             db_password=os.getenv("SEZAM_DB_PASSWORD", ""),
             db_name=os.getenv("SEZAM_DB_NAME", "sezam"),
             jwt_signing_key_path=os.getenv("SEZAM_JWT_KEY_PATH", "jwt_key.bin"),
+            backup_dir=os.getenv("SEZAM_BACKUP_DIR", "backups"),
             host=os.getenv("SEZAM_HOST", "0.0.0.0"),
             port=int(os.getenv("SEZAM_PORT", "8000")),
             base_url=os.getenv("SEZAM_BASE_URL", "http://localhost:8000"),

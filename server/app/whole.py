@@ -41,11 +41,8 @@ PUBLIC_TEXT = (
     "Nothing is lost on this device."
 )
 
-_RESTORE = """Restore the whole backup, all tables at once (docs/TECHNICKA_DOKUMENTACIA.md, 16.7):
-  docker stop sezam-api
-  docker exec sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS sezam; CREATE DATABASE sezam"'
-  gunzip -c BACKUP.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
-  docker start sezam-api"""
+_RESTORE = """Restore the whole backup (docs/TECHNICKA_DOKUMENTACIA.md, 16.7). One command, where compose.yaml is:
+  docker compose run --rm sezam-api python -m server.app.backup restore"""
 
 RESTORE = ("The database lost data. No table is repaired or restored alone: the others would not fit it.\n"
            + _RESTORE)

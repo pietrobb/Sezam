@@ -445,7 +445,7 @@ def _column_text(column: tuple) -> str:
     return f"{kind}{f'({size})' if size else ''}{'' if nullable else ' NOT NULL'}"
 
 
-async def _tables(cur) -> tuple[dict[str, dict[str, tuple]], set[str]]:
+async def all_tables(cur) -> tuple[dict[str, dict[str, tuple]], set[str]]:
     """The columns of every table there is, and the collations its text has."""
     await cur.execute(
         "SELECT TABLE_NAME, COLUMN_NAME, COLLATION_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
@@ -465,7 +465,7 @@ async def _tables(cur) -> tuple[dict[str, dict[str, tuple]], set[str]]:
 
 async def _lacking(cur) -> list[str]:
     """What the database lacks of SCHEMA_SQL."""
-    tables, collations = await _tables(cur)
+    tables, collations = await all_tables(cur)
     await cur.execute(
         "SELECT TABLE_NAME, INDEX_NAME FROM information_schema.STATISTICS "
         "WHERE TABLE_SCHEMA = DATABASE()"
@@ -484,6 +484,33 @@ async def _lacking(cur) -> list[str]:
                 lacking.append(f"{table}.{column} as {_column_text(wanted)}, not {_column_text(have)}")
         lacking += [f"index {table}.{i}" for i in sorted(wanted_indexes) if (table, i) not in indexes]
     return lacking
+
+
+async def look(cur) -> tuple[bytes, int, Optional[tuple]]:
+    """Id and version of a whole database, in this transaction, and what
+    whole.check found after the recorded end. NotWhole when it is not whole."""
+    if lacking := await _lacking(cur):
+        raise NotWhole(f"the database lacks {', '.join(lacking)}", whole.SHAPE)
+    await cur.execute("SELECT instance_id, schema_version FROM server_instance WHERE id = 1")
+    row = await cur.fetchone()
+    if row is None:
+        raise NotWhole("server_instance has lost its row")
+    return bytes(row[0]), row[1], await whole.check(cur)
+
+
+async def table_names(cur) -> list[str]:
+    """Without the views somebody made for himself: no backup holds them."""
+    await cur.execute("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'")
+    return sorted(row[0] for row in await cur.fetchall())
+
+
+async def drop_leftovers(cur) -> None:
+    """The tables of a restore that did not end. Under SCHEMA_LOCK_NAME, which
+    a running one holds too."""
+    if left := [name for name in await table_names(cur) if name.startswith((NEW, OLD))]:
+        await cur.execute("SET FOREIGN_KEY_CHECKS = 0")
+        await cur.execute("DROP TABLE IF EXISTS " + ", ".join(f"`{name}`" for name in left))
+        await cur.execute("SET FOREIGN_KEY_CHECKS = 1")
 
 
 async def _create_tables(cur, tables: dict[str, dict]) -> None:
@@ -560,6 +587,9 @@ SCHEMA_LOCK_NAME = "sezam_schema_migration"
 # No database selected, unknown column, no such table: dropped under a running server.
 SHAPE_ERRORS = frozenset({1046, 1054, 1146})
 MAINTENANCE_LOCK_NAME = "sezam_periodic_maintenance"
+RESTORE_LOCK_NAME = "sezam_restore"
+# Tables of a restore on their way in and out (app/restore.py).
+NEW, OLD = "restoring__", "replaced__"
 
 
 class Database:
@@ -572,6 +602,7 @@ class Database:
         self.instance_id: Optional[bytes] = None  # set by create_schema
         # Why this worker serves nothing any more, until it is started again.
         self.refusal: Optional[NotWhole] = None
+        self.last_backup = None  # the last good one the background task saw (app/backup.py)
         # Connections over which the database was found whole.
         self._seen_whole: weakref.WeakSet[aiomysql.Connection] = weakref.WeakSet()
 
@@ -611,19 +642,24 @@ class Database:
                         logger.info("Waiting for the worker that prepares the database")
                         await cur.execute("SELECT GET_LOCK(%s, 60)", (SCHEMA_LOCK_NAME,))
                     try:
-                        await self._bring_up_to_date(conn, cur)
-                        moved = await self._look(conn)
-                        if moved is not None:
-                            await whole.move_end(cur, *moved)
-                        await trim_stored_usernames(cur)
+                        await drop_leftovers(cur)
+                        await self.prepare(conn, cur)
                     finally:
                         await cur.execute("SELECT RELEASE_LOCK(%s)", (SCHEMA_LOCK_NAME,))
         except NotWhole as exc:
-            self._refuse(exc)
+            self.refuse(exc)
             raise
 
-    async def _bring_up_to_date(self, conn, cur) -> None:
-        tables, _ = await _tables(cur)
+    async def prepare(self, conn, cur, backed_up: bool = False) -> None:
+        """Under SCHEMA_LOCK_NAME. ``backed_up``: it was just read from a backup."""
+        await self._bring_up_to_date(conn, cur, backed_up)
+        moved = await self._look(conn)
+        if moved is not None:
+            await whole.move_end(cur, *moved)
+        await trim_stored_usernames(cur)
+
+    async def _bring_up_to_date(self, conn, cur, backed_up: bool) -> None:
+        tables, _ = await all_tables(cur)
         version = await upgrade.version_of(cur, tables)
         if version is not None and version > upgrade.SCHEMA_VERSION:
             raise NotWhole(f"a newer Sezam made this database (version {version}, this one knows up to "
@@ -635,7 +671,7 @@ class Database:
         elif lost := sorted(SCHEMA_SHAPE.keys() - tables.keys() - upgrade.new_tables(version)):
             raise NotWhole(f"the database lacks table {', '.join(lost)}", whole.SHAPE)
         try:
-            if version is not None:
+            if version is not None and not backed_up:
                 await upgrade.backup_before_upgrade(self._config, version)
             await upgrade.run_steps(cur, version or 0)
         except upgrade.FAILURES as exc:
@@ -655,19 +691,16 @@ class Database:
         await conn.begin()
         try:
             async with conn.cursor() as cur:
-                if lacking := await _lacking(cur):
-                    raise NotWhole(f"the database lacks {', '.join(lacking)}", whole.SHAPE)
-                await cur.execute("SELECT instance_id, schema_version FROM server_instance WHERE id = 1")
-                row = await cur.fetchone()
-                if row is None:
-                    raise NotWhole("server_instance has lost its row")
-                if self.instance_id is not None and (bytes(row[0]), row[1]) != (
-                        self.instance_id, upgrade.SCHEMA_VERSION):
+                # The lock goes with the command that restores (app/restore.py).
+                await cur.execute("SELECT IS_USED_LOCK(%s) <> CONNECTION_ID()", (RESTORE_LOCK_NAME,))
+                if (await cur.fetchone())[0]:
+                    raise NotWhole("a backup is being restored", whole.REPLACED)
+                *found, moved = await look(cur)
+                if self.instance_id is not None and found != [self.instance_id, upgrade.SCHEMA_VERSION]:
                     raise NotWhole("the database was replaced by another one while the server ran", whole.REPLACED)
-                moved = await whole.check(cur)
         finally:
             await conn.rollback()
-        self.instance_id = bytes(row[0])
+        self.instance_id = found[0]
         self._seen_whole.add(conn)
         return moved
 
@@ -675,7 +708,7 @@ class Database:
         if self.refusal is not None:
             raise NotWhole(self.refusal.reason, self.refusal.way_out)
 
-    def _refuse(self, why: NotWhole) -> None:
+    def refuse(self, why: NotWhole) -> None:
         self.refusal = why
         logger.critical("SEZAM DOES NOT SERVE: %s.\n%s", why.reason, why.way_out)
 
@@ -760,7 +793,7 @@ class Database:
                 try:
                     await self._look(conn)
                 except NotWhole as exc:
-                    self._refuse(exc)
+                    self.refuse(exc)
                     raise
             try:
                 yield conn
@@ -779,7 +812,7 @@ class Database:
                 await conn.commit()
             except BaseException as exc:
                 if isinstance(exc, NotWhole):
-                    self._refuse(exc)
+                    self.refuse(exc)
                 # A connection whose rollback failed never goes back to the
                 # pool. The rollback's connection error never hides the first
                 # error (a cancellation or Ctrl-C, which shutdown waits for);

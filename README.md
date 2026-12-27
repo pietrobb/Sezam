@@ -68,9 +68,20 @@ The first vault connected to an empty server becomes its admin; others join
 with an invitation from the admin.
 
 The API listens on `127.0.0.1:8000` only. Put a reverse proxy with TLS (Caddy,
-nginx) in front of it. Keep `.env` and the `jwt_key.bin` in the `sezam-api-data`
-volume together with the database backups; how to back up and restore the server
-is in section 16.7 of the [technical documentation](docs/TECHNICKA_DOKUMENTACIA.md).
+nginx) in front of it.
+
+The server backs itself up into `backups/` next to `compose.yaml`: daily, after
+every change of the team or of a password, and before an upgrade. **Copy that
+directory off the machine** (with `sudo`), and `.env` to another safe place. A
+backup holds no readable content, but it does hold account names and what an
+attacker needs to guess passwords offline. To go back to one (it lists them and
+asks; usually the newest that is not marked `before restore`):
+
+```
+docker compose run --rm sezam-api python -m server.app.backup restore
+```
+
+Details: section 16.7 of the [technical documentation](docs/TECHNICKA_DOKUMENTACIA.md).
 
 ## The AI broker
 

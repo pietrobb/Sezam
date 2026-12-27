@@ -530,6 +530,52 @@ def test_tracked_compose_is_self_contained_and_requires_secrets():
 
 
 
+def _init(tmp_path: Path, refuses: str = "nothing") -> tuple[int, list[str]]:
+    """Runs what compose.yaml runs before the server, on directories here and
+    with a chown that only writes down what it was asked for: exit code, paths."""
+    import yaml
+
+    compose = yaml.safe_load((ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    shell, option, script = compose["services"]["sezam-api-data-init"]["command"]
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    chown = tmp_path / "bin" / "chown"
+    chown.write_text(f"""#!/bin/sh
+echo "$(pwd): $*" >> {tmp_path}/asked
+case "$(pwd) $*" in *{refuses}*) echo "chown: Read-only file system" >&2; exit 1;; esac
+""")
+    chown.chmod(0o755)
+    (tmp_path / "asked").write_text("")
+    done = subprocess.run([shell, option, script.replace("/app/", f"{tmp_path}/app/")], check=False,
+                          env={"PATH": f"{tmp_path}/bin:/usr/bin:/bin"}, cwd="/")
+    return done.returncode, (tmp_path / "asked").read_text().splitlines()
+
+
+def test_the_backups_never_stop_the_server_and_a_shared_directory_keeps_its_files(tmp_path):
+    """Review of 316fb50: a disk that was read-only kept the server from starting,
+    and everything in a directory with other files got a new owner."""
+    app = tmp_path / "app"
+    (app / "data").mkdir(parents=True)
+    (app / "backups" / "photos").mkdir(parents=True)
+    ours = ("sezam-20260101T000000Z.sql.gz", "sezam-20260102T000000Z-before-upgrade.sql.gz", "team-changes.log")
+    for name in (*ours, "notes.txt", "photos/sezam-20260101T000000Z.sql.gz"):
+        (app / "backups" / name).write_text("x")
+        (app / "backups" / name).chmod(0o644)
+    code, asked = _init(tmp_path)
+    assert code == 0
+    data, directory, files = asked
+    assert data.endswith(f"-R sezam:sezam {app}/data") and directory == f"{app}/backups: sezam:sezam ."
+    assert sorted(files.split()[2:]) == [f"./{name}" for name in ours]
+    modes = {p.relative_to(app / "backups").as_posix(): p.stat().st_mode & 0o777
+             for p in (app / "backups").rglob("*") if p.is_file()}
+    assert modes == {name: 0o600 for name in ours} | {"notes.txt": 0o644, "photos/sezam-20260101T000000Z.sql.gz": 0o644}
+    assert app.joinpath("backups").stat().st_mode & 0o022 == 0
+
+    assert _init(tmp_path, refuses="app/backups")[0] == 0
+    (app / "backups").rename(app / "gone")
+    assert _init(tmp_path)[0] == 0
+    assert _init(tmp_path, refuses="app/data")[0] != 0  # without its own data it cannot run
+
+
 def test_forwarded_for_is_trusted_only_from_the_own_network_gateway():
     """Review 2052248: 172.16.0.0/12 trusted every Docker container, so any
     of them could spoof X-Forwarded-For (PIN limits, audit IPs)."""

@@ -547,6 +547,8 @@ class _Storage(dict):
 class MockDatabase:
     """In-memory Database replacement with dict-based storage."""
 
+    last_backup = None  # Database: the background task that sets it does not run here
+
     def __init__(self):
         self._storage: dict[str, list[dict]] = _Storage()
 

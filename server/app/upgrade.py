@@ -19,7 +19,6 @@ nothing. tests/test_s1_upgrade_mariadb.py holds the shape of both together.
 
 from __future__ import annotations
 
-import logging
 import re
 import subprocess
 from typing import Optional
@@ -27,8 +26,6 @@ from typing import Optional
 import pymysql
 
 from .config import ServerConfig
-
-logger = logging.getLogger(__name__)
 
 STEPS: tuple[tuple[str, ...], ...] = (
     # 1: from every database without a number (the public release of November
@@ -99,14 +96,11 @@ async def run_steps(cur, version: int) -> None:
 
 
 async def backup_before_upgrade(config: ServerConfig, version: int) -> None:
-    """The one place where the server backs its database up before it changes it.
+    """Before the first of the steps to run, while no worker serves. Raises one
+    of FAILURES when no good backup came out of it: no step runs then, and each
+    worker asks again every few minutes. After a crash in the middle of a step
+    it is called again with the same ``version``, and the backup from before
+    the first try stays the one."""
+    from . import backup
 
-    Package s2 fills this with its command (``python -m app.backup``). It is
-    called before the first of the steps to run, while no worker serves, and
-    must raise one of FAILURES when no good backup came out of it: no step runs
-    then, and each worker asks again every few minutes. After a crash in the
-    middle of a step it is called again with the same ``version``: the backup
-    made before the first try is the good one and has to stay."""
-    logger.warning(
-        "Upgrading the database from version %d to %d. This Sezam makes no backup of its own yet: "
-        "the only one is the backup you made", version, SCHEMA_VERSION)
+    await backup.before_upgrade(config, version)

@@ -11,6 +11,7 @@ __pycache__
 *.db-wal
 *.db-shm
 jwt_key.bin
+backups
 *.key
 *.pem
 *.p8

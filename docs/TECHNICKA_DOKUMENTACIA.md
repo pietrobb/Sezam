@@ -2540,38 +2540,53 @@ Dôkaz overuje, že žiadateľ drží súkromný kľúč identity, ktorú navrhu
 
 ### 16.7 Záloha a obnova servera (prevádzka)
 
-Review 8595ec1: návod chýbal. Server drží len šifrované dáta, ale bez zálohy všetky tri časti nižšie prevádzkovateľ obnoví len cez `sezam server reseed` (jeden účet, ostatní znova pozvánkou).
+**Zálohuje sa sám** (`server/app/backup.py`). Netreba nič nastaviť. Zálohy sú v adresári `backups` vedľa `compose.yaml` (iný sa dá v `.env`: `SEZAM_BACKUPS=/cesta`), nie na volume databázy. Má to byť adresár, v ktorom nič iné nie je: server si ho vezme (vlastník uid 999, nikto iný doň nezapíše). Iných súborov v ňom sa nedotkne. Keď doň zapisovať nemôže (disk len na čítanie), beží ďalej a v logu je `NO BACKUP:`. Keď prestane odpovedať sieťový disk, server beží ďalej tiež, ale v logu nie je nič: vidno to len na veku poslednej zálohy, ktorý rastie. Keď taký disk chýba alebo neodpovedá už pri `docker compose up`, kontajner nespustí samotný Docker. Vtedy vyhoď `SEZAM_BACKUPS` z `.env`, kým sa disk nevráti.
 
-**Čo zálohovať (všetko naraz, z toho istého okamihu):**
+- každý deň, minútu po zmene tímu, hesla alebo kľúčov (viac zmien naraz je jedna záloha) a pred prvým krokom aktualizácie;
+- celá databáza z jedného okamihu, skontrolovaná ako pri štarte servera, prečítaná späť a až potom pomenovaná `sezam-<čas UTC>.sql.gz`; vnútri je obyčajné SQL, verzia a kontrolný súčet;
+- ostávajú všetky z posledných dvoch dní, jedna na deň z tridsiatich dní, nikdy menej ako tri; tie spred aktualizácie alebo obnovy tridsať dní a posledná z nich vždy. Záloha s dátumom z budúcnosti (hodiny išli zle) ostáva, žiadnu inú nevytlačí a v zozname to má napísané;
+- prázdna databáza (nový stroj, `docker compose down -v`) sa sama nezálohuje, aby nevytlačila zálohy tímu. Keď ju uloží obnova alebo príkaz `now`, má v zozname `EMPTY`;
+- keď dochádza disk (pre databázu ostáva 1 GB alebo dvadsatina malého disku), ustúpia najstaršie, nikdy nie posledné tri. Keď nestačí ani to, nová záloha nevznikne, ostatné ostanú, server beží ďalej a v logu je `NO BACKUP:` s dôvodom.
 
-| Časť | Kde (compose.yaml) | Bez nej po obnove |
-|------|--------------------|-------------------|
-| Databáza `sezam` (MariaDB) | volume `sezam-db-data` | žiadne dáta, len `sezam server reseed` |
-| `jwt_key.bin` | volume `sezam-api-data` (`/app/data`, `SEZAM_JWT_KEY_PATH`) | nový kľúč: každé zariadenie sa raz prihlási znova (401 `token_invalid`), dáta ostanú |
-| `SEZAM_HMAC_SECRET` (a heslá DB) | `.env` vedľa `compose.yaml` | server neštartuje bez nej; s inou hodnotou neplatia rozdelané challenge, dôveryhodné siete vlastníkov (`recovery_trusted_nets`) ani limity podľa adries a falošné salty neznámych mien sa zmenia (rozlíšiteľné od starých) |
+Vek poslednej zálohy v hodinách ukáže `GET /health` (`backup_age_hours`) a `sezam status`.
 
-**Ako:** databázu konzistentne za behu, bez zámku tabuliek:
+**Čo si odkladať mimo stroja:**
+
+| Čo | Prečo |
+|----|-------|
+| adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza a zoznam zmien tímu. Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
+| `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
+
+`jwt_key.bin` (volume `sezam-api-data`) v zálohe nie je a k zálohám ho nedávajte: s databázou stačí na podpísanie platných prihlásení. Bez neho si server vyrobí nový a každý sa raz prihlási znova.
+
+**Čo prezradí samotná záloha.** Nijaký obsah: názvy, položky ani kľúče v nej nie sú čitateľné. Prezradí mená účtov, kto je v tíme, kto má prístup do ktorého priečinka (len čísla priečinkov), kedy a koľko sa zapisovalo a IP adresy z auditu servera. A dá sa na nej skúšať hádanie hesiel (zapečatené kľúče a overovače, Argon2id, `9.4`), preto ju chráňte ako databázu.
+
+**Obnova.** Jeden príkaz tam, kde je `compose.yaml`, aj keď server beží:
 
 ```bash
-docker exec sezam-db sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" \
-  --single-transaction --hex-blob --databases sezam' | gzip > sezam-$(date +%F).sql.gz
-docker cp sezam-api:/app/data/jwt_key.bin ./jwt_key.bin
+docker compose run --rm sezam-api python -m server.app.backup restore
 ```
 
-Zálohu chráňte ako tajomstvo: `jwt_key.bin` s databázou stačí na podpísanie platných JWT a databáza obsahuje zabalené keypairy (offline hádanie hesiel, `9.4`). Obnovu raz za čas vyskúšajte na samostatnom stroji.
+Vypíše zálohy s dátumami a spýta sa, ktorú: zvyčajne najnovšiu, ktorá nemá pri sebe `before restore`. Prečíta ju celú, zastaví obsluhu, terajšiu databázu uloží ako ďalšiu zálohu (`…-before-restore`, obnovou z nej sa dá vrátiť), zálohu naleje do tabuliek vedľa terajších a naraz ich vymení (`server/app/restore.py`). Zabitá v ktoromkoľvek kroku nechá starú alebo novú databázu, nikdy zmes. Staršiu zálohu prerobí na dnešnú verziu. Nakoniec povie, čo má kto spraviť, a vypíše zmeny tímu, o ktorých server už nevie. `list` zálohy len vypíše, `now` spraví jednu hneď.
 
-**Obnova:** zastaviť `sezam-api`, starú databázu zmazať a vytvoriť prázdnu, naliať do nej dump, vrátiť `jwt_key.bin` (na volume `sezam-api-data`) a rovnakú `SEZAM_HMAC_SECRET`, spustiť `sezam-api`:
+Na novom stroji, alebo keď MariaDB svoju databázu nevie prečítať, treba začať s prázdnou:
+
+```bash
+docker compose down && docker volume rm sezam_sezam-db-data   # len pri poškodenej; meno: docker volume ls
+docker compose up -d --build --wait                           # vedľa je .env a adresár backups
+docker compose run --rm sezam-api python -m server.app.backup restore
+```
+
+Ručný dump spred tejto verzie (`mariadb-dump … --databases sezam`) tento príkaz neotvorí. Vráti sa ako doteraz, do prázdnej databázy, a server si ho pri štarte prerobí:
 
 ```bash
 docker stop sezam-api
-docker exec sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" \
-  -e "DROP DATABASE IF EXISTS sezam; CREATE DATABASE sezam"'
-gunzip -c sezam-RRRR-MM-DD.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
-# vrátiť jwt_key.bin a SEZAM_HMAC_SECRET, potom:
+docker exec sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -e "DROP DATABASE IF EXISTS sezam; CREATE DATABASE sezam"'
+gunzip -c DUMP.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
 docker start sezam-api
 ```
 
-Krok `DROP DATABASE` / `CREATE DATABASE` nevynechávajte. Dump nahradí len tabuľky, ktoré sám menuje, a naliaty na starú databázu nič nehlási. Tabuľka, ktorú nemenuje (dump je spred aktualizácie, ktorá ju pridala), v nej ostane s novšími riadkami vedľa starých účtov a starého denníka. Server by potom spájal dva rôzne okamihy, napr. odobratého člena by mohol znova viesť ako aktívneho. Z databázy, ktorú chcete zmazať, si najprv urobte dump: obnova zo starej zálohy sa inak nedá vziať späť. Práva používateľa `sezam` na databázu `DROP DATABASE` nezruší.
+**`team-changes.log`** vedľa záloh (`server/app/team_changes.py`): jeden riadok na každý záznam tímového denníka a na každú zmenu hesla alebo kľúčov, napr. `2026-12-27 10:12 UTC karol (9f3a…) removed, by adam (…)`. Len sa dopisuje, aj po návrate databázy, takže po obnove vie, čo záloha nevie. Za vetou je v JSON sám podpísaný záznam: kto súbor prepíše, vie vymyslieť vetu, ale nie záznam, vie len odobrať posledné. Čokoľvek, čo súbor číta, sa preto riadi záznamami; meno účtu a otlačok jeho prihlasovacieho záznamu nepodpisuje nikto a sú len informácia.
 
 Po obnove zariadenia:
 
@@ -2583,9 +2598,9 @@ Po obnove zariadenia:
 
 JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
 
-**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`), od databázy prvého verejného vydania (6692bf3) po dnešnú. Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje; kým server vlastný príkaz na zálohu nemá, urobte ju pred aktualizáciou sami (príkaz vyššie), je to jediná cesta späť na staršiu verziu. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom.
+**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`), od databázy prvého verejného vydania (6692bf3) po dnešnú. Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje (`…-before-upgrade`, cesta späť na staršiu verziu); kým záloha nie je hotová, nespraví ani jeden. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom.
 
-**Databáza je celá, alebo server neobsluhuje** (`server/app/whole.py`). Server si s každou zmenou tímu zapíše v tej istej transakcii, kde sa tímový denník končí. Pri štarte a na každom novom spojení s MariaDB porovná denník, zoznam pushov, objekty a účty. Keď niečo chýba, nič neopravuje: na všetko odpovedá 503, zariadeniam sa nič nestratí. Kontajner je `unhealthy` a `docker logs sezam-api` ukáže `SEZAM DOES NOT SERVE:` s dôvodom a príkazmi:
+**Databáza je celá, alebo server neobsluhuje** (`server/app/whole.py`). Server si s každou zmenou tímu zapíše v tej istej transakcii, kde sa tímový denník končí. Pri štarte a na každom novom spojení s MariaDB porovná denník, zoznam pushov, objekty a účty. Keď niečo chýba, nič neopravuje: na všetko odpovedá 503, zariadeniam sa nič nestratí. Kontajner je `unhealthy` a `docker logs sezam-api` ukáže `SEZAM DOES NOT SERVE:` s dôvodom a príkazom:
 
 | Dôvod v logu | Čo sa stalo | Čo spraviť |
 |--------------|-------------|------------|

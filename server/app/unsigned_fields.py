@@ -345,6 +345,7 @@ FIELDS: dict[str, Field] = {
     # ── Other ───────────────────────────────────────────────────────────────
     "GET /health .status": Field(UNREAD),
     "GET /health .version": Field(UNREAD, _SHOWN),
+    "GET /health .backup_age_hours": Field(UNREAD, _SHOWN + " (sezam status)"),
 }
 
 _SIGNED_FIELDS = ("id", "object_type", "payload", "payload_hash", "parent_ref", "target_user_id", "version",

@@ -371,7 +371,7 @@ def main():
 
 def _server_request(server_url: str, method: str, path: str,
                      body: Optional[dict] = None,
-                     token: Optional[str] = None) -> dict:
+                     token: Optional[str] = None, timeout: float = 30) -> dict:
     """Make an HTTP request to the Sezam server. Returns parsed JSON."""
     import urllib.request
     import urllib.error
@@ -385,7 +385,7 @@ def _server_request(server_url: str, method: str, path: str,
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
 
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         from .vault.sync_common import ServerError
@@ -2985,6 +2985,24 @@ def abandon_rekey(yes: bool, queued: bool):
         )
 
 
+def _server_backup_line(server: str) -> Optional[str]:
+    """How old the server says its last backup is. None when it does not answer
+    at once, or is an older one: the rest of 'status' needs no server."""
+    from .vault.sync_common import ServerError
+
+    try:
+        answer = _server_request(server, "GET", "/health", timeout=3)
+    except (OSError, ValueError, ServerError):
+        return None
+    if not isinstance(answer, dict) or "backup_age_hours" not in answer:
+        return None
+    hours = answer["backup_age_hours"]
+    if not isinstance(hours, int):
+        return "Server backup: NONE. Its operator finds the reason in the server's log."
+    late = " Its operator finds the reason in the server's log." if hours > 48 else ""
+    return f"Server backup: {hours} hours old.{late}"
+
+
 @main.command("status")
 def status():
     """List everything this vault keeps waiting for the server, with the way out."""
@@ -2996,6 +3014,8 @@ def status():
     try:
         server = vault.db.get_meta("server_url")
         click.echo(f"Server: {server}" if server else "Server: not connected")
+        if server and (backup := _server_backup_line(server)):
+            click.echo(backup)
         states = pending_states(vault)
         old_snapshots = snapshots_of_other_passwords(vault.db.path.parent, vault.db.get_meta("argon2_salt"))
         unsent = unsent_copies(vault.db.path.parent)

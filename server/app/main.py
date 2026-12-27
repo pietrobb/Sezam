@@ -27,7 +27,7 @@ from .database import Database
 from .dependencies import get_db, set_globals, whole_database
 from .errors import ApiError
 from .models.schemas import MAX_REQUEST_BODY_BYTES
-from . import team_log as team_log_state
+from . import backup, team_log as team_log_state
 from .routers import ai_policy, audit, auth, recovery, share, sync, sync_held, team_log, users
 from .whole import NotWhole
 
@@ -358,6 +358,7 @@ async def lifespan(app: FastAPI):
                 await team_log_state.rebuild_write_acl(cur)
         jwt_mgr.bind_database(db.instance_id)
         tasks.append(asyncio.create_task(_periodic_cleanup(db, config)))
+        tasks.append(asyncio.create_task(backup.keep(db, config)))
     except NotWhole:
         # Said in the log. The worker stays and answers every request with 503:
         # one that ended here was started again twice a second.
@@ -528,7 +529,10 @@ async def health(db: Database = Depends(get_db)):
         await _db_ping(db)
     except Exception:
         return JSONResponse({"status": "unavailable"}, status_code=503)
-    return {"status": "ok", "version": "0.1.0"}
+    # As app/backup.py saw it last; None: no backup at all. The disk is not
+    # asked here: one that hangs would keep a thread for each of Docker's checks,
+    # and pushes need them.
+    return {"status": "ok", "version": "0.1.0", "backup_age_hours": backup.age_hours(db.last_backup)}
 
 
 _STATIC_REF = re.compile(r'((?:src|href)=")(/static/[A-Za-z0-9_./-]+)(?:\?v=[^"]*)?(")')

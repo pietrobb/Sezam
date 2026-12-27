@@ -2,16 +2,25 @@
 
 ``tests/test_server_spec.MockCursor`` keeps the rows; this adds what the start
 of the server asks and does: the columns and indexes there are, CREATE, ALTER
-and DROP TABLE (each commits by itself, as in MariaDB), a lost connection. The
-same statements run on a real MariaDB in tests/test_s1_upgrade_mariadb.py.
+and DROP TABLE (each commits by itself, as in MariaDB), a lost connection. And
+what a backup and a restore ask and do (tests/test_s2_backup.py): connections of
+their own (``aiomysql.connect`` with a ``Maria`` for the host), named locks, a
+snapshot, KILL, the text of a table, rows as literals, RENAME TABLE. The same
+statements run on a real MariaDB in tests/test_s1_upgrade_mariadb.py and
+tests/test_s2_backup_mariadb.py.
 """
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import json
 import pathlib
 import re
+import tempfile
 from types import SimpleNamespace
 
+import aiomysql
 import pymysql
 
 from server.app import database
@@ -78,9 +87,17 @@ class Maria:
         self.storage = storage if storage is not None else _Storage()
         for table in {column["TABLE_NAME"] for column in self.columns}:
             self.storage.setdefault(table, [])
+        self.views: set[str] = set()
         self.sql: list[str] = []
         self.dies_before = None  # part of the statement MariaDB does not get to
+        self.at = {}  # part of a statement -> what happens just before it, once
+        self.locks: dict[str, _Connection] = {}
+        self.connections: list[_Connection] = []
         self.connection = _Connection(self)
+        self._directory = tempfile.TemporaryDirectory()
+        self.backups = pathlib.Path(self._directory.name)
+        self.config = SimpleNamespace(db_host=self, db_port=0, db_user="", db_password="", db_name="",
+                                      backup_dir=str(self.backups))
 
     def tables(self) -> set[str]:
         return {column["TABLE_NAME"] for column in self.columns}
@@ -90,13 +107,16 @@ class Maria:
         self.indexes = [i for i in self.indexes if i[0] != table]
         self.storage.pop(table, None)
 
+    async def connect_alone(self) -> _Connection:
+        return _Connection(self)
+
     def reconnect(self) -> None:
         """MariaDB was restarted: the pool's next connection is a new one."""
         self.connection = _Connection(self)
 
     def server(self) -> database.Database:
         """A worker of the real server on this database."""
-        db = database.Database(SimpleNamespace())
+        db = database.Database(self.config)
         db._pool = _Pool(self)
         db._storage = self.storage
         return db
@@ -104,6 +124,29 @@ class Maria:
     def changes(self) -> list[str]:
         """The statements that may have changed something."""
         return [s for s in self.sql if re.match(r"\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b", s)]
+
+    def rename(self, old: str, new: str) -> None:
+        self.columns = [c | {"TABLE_NAME": new} if c["TABLE_NAME"] == old else c for c in self.columns]
+        self.indexes = [(new, i[1]) if i[0] == old else i for i in self.indexes]
+        dict.__setitem__(self.storage, new, self.storage.pop(old))
+
+
+def _connect(host=None, **rest):
+    return host.connect_alone() if isinstance(host, Maria) else _real_connect(host=host, **rest)
+
+
+_real_connect, aiomysql.connect = aiomysql.connect, _connect
+
+
+def _value(literal: str):
+    """One value of an INSERT, as MariaDB reads it."""
+    if literal == "NULL":
+        return None
+    if not literal.endswith("'"):
+        return int(literal)
+    text = re.sub(r"\\(.)", lambda m: {"0": "\0", "n": "\n", "r": "\r", "Z": "\x1a"}.get(m[1], m[1]),
+                  literal[literal.index("'") + 1:-1], flags=re.S)
+    return text.encode("utf-8", "surrogateescape") if literal.startswith("_binary") else text
 
 
 class _Pool:
@@ -113,6 +156,8 @@ class _Pool:
         self.maria = maria
 
     async def acquire(self):
+        if self.maria.connection.closed:
+            self.maria.reconnect()
         return self.maria.connection
 
     def release(self, conn) -> None:
@@ -128,20 +173,43 @@ class _Pool:
 class _Connection(MockConnection):
     def __init__(self, maria: Maria):
         super().__init__(maria.storage)
-        self.maria = maria
+        self.maria, self.closed, self.seen = maria, False, None
+        maria.connections.append(self)
 
-    def cursor(self):
-        return _Cursor(self.maria)
+    def cursor(self, kind=None):
+        return _Cursor(self.maria, self) if kind is None else _Unbuffered(self.maria, self)
+
+    async def query(self, sql: bytes) -> None:
+        await asyncio.sleep(0)  # somebody else's turn, as while MariaDB works
+        await self.cursor().execute(sql.decode("utf-8", "surrogateescape"))
+
+    async def rollback(self) -> None:
+        self.seen = None
+        await super().rollback()
+
+    def close(self) -> None:
+        self.closed = True
+        for name in [name for name, conn in self.maria.locks.items() if conn is self]:
+            del self.maria.locks[name]
 
 
-class _Cursor(MockCursor):
-    def __init__(self, maria: Maria):
-        super().__init__(maria.storage)
-        self.maria = maria
+class _Opening:
+    """aiomysql: ``await conn.cursor()`` or ``async with conn.cursor()``."""
+
+    def __await__(self):
+        return self.__aenter__().__await__()
+
+
+class _Cursor(_Opening, MockCursor):
+    def __init__(self, maria: Maria, conn: _Connection):
+        super().__init__(maria.storage if conn.seen is None else conn.seen)
+        self.maria, self.conn = maria, conn
 
     async def execute(self, query, args=()):
         maria, sql = self.maria, " ".join(re.sub(r"(?m)^--.*$", "", query).split())
-        if maria.dies_before is not None and maria.dies_before in sql:
+        for part in [part for part in maria.at if part in sql]:
+            maria.at.pop(part)()
+        if self.conn.closed or (maria.dies_before is not None and maria.dies_before in sql):
             raise pymysql.err.OperationalError(2013, "Lost connection to MySQL server during query")
         maria.sql.append(sql)
         self._results = []
@@ -151,8 +219,54 @@ class _Cursor(MockCursor):
             self._results = [tuple(c[f] for f in fields) for c in maria.columns]
         elif "information_schema.STATISTICS" in sql:
             self._results = list(maria.indexes)
-        elif "_LOCK(" in sql:
-            self._results = [(1,)]
+        elif "SELECT GET_LOCK(" in sql:
+            self._results = [(int(maria.locks.setdefault(args[0], self.conn) is self.conn),)]
+            if not self._results[0][0]:
+                await asyncio.sleep(0)  # waited for, in vain
+        elif "RELEASE_LOCK(" in sql:
+            self._results = [(maria.locks.pop(args[0]) is self.conn,)]
+        elif "IS_USED_LOCK(" in sql:  # ... <> CONNECTION_ID()
+            holder = maria.locks.get(args[0])
+            self._results = [(None if holder is None else int(holder is not self.conn),)]
+        elif "information_schema.PROCESSLIST" in sql:
+            self._results = [(n,) for n, c in enumerate(maria.connections) if not c.closed and c is not self.conn]
+        elif "information_schema.TABLES" in sql:
+            self._results = [(sum(len(repr(rows)) for rows in maria.storage.values()),)]
+        elif sql.startswith("KILL "):
+            maria.connections[int(sql[5:])].close()
+        elif sql.startswith("START TRANSACTION WITH CONSISTENT SNAPSHOT"):
+            self._storage = self.conn.seen = copy.deepcopy(maria.storage)
+        elif sql.startswith(("SET SESSION ", "SET NAMES ", "SET FOREIGN_KEY_CHECKS ")):
+            pass
+        elif sql.startswith("SHOW FULL TABLES"):
+            views = [] if "Table_type = 'BASE TABLE'" in sql else [(view, "VIEW") for view in maria.views]
+            self._results = [(table, "BASE TABLE") for table in sorted(maria.tables())] + views
+        elif sql.startswith("SHOW CREATE TABLE"):
+            table = sql.split("`")[1]
+            shape = [c for c in maria.columns if c["TABLE_NAME"] == table], [i for i in maria.indexes if i[0] == table]
+            self._results = [(table, f"CREATE TABLE `{table}` (\n  {json.dumps(shape)}\n)")]
+            if table in maria.views:
+                self._results = [(table, f"CREATE VIEW `{table}` AS select 1")]
+        elif sql.startswith("CREATE TABLE `"):  # what SHOW CREATE TABLE said
+            table = sql.split("`")[1]
+            columns, indexes = json.loads(sql[sql.index("(") + 1:sql.rindex(")")])
+            maria.columns += [c | {"TABLE_NAME": table} for c in columns]
+            maria.indexes += [(table, name) for _, name in indexes]
+            maria.storage[table] = []
+        elif sql.startswith("SELECT * FROM `"):
+            table = sql.split("`")[1]
+            names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]
+            self._results = [tuple(row.get(name) for name in names) for row in self._storage[table]]
+        elif sql.startswith("INSERT INTO `"):
+            table = sql.split("`")[1]
+            names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]
+            literals = re.findall(r"(?:_binary)?'(?:[^'\\]|\\.)*'|NULL|-?\d+", query[query.index("VALUES") + 6:], re.S)
+            values = [_value(literal) for literal in literals]
+            maria.storage[table] += [
+                dict(zip(names, values[n:n + len(names)])) for n in range(0, len(values), len(names))]
+        elif sql.startswith("RENAME TABLE "):
+            for old, new in re.findall(r"`(\w+)` TO `(\w+)`", sql):
+                maria.rename(old, new)
         elif sql.startswith("SHOW COLLATION"):
             self._results = [(UCA,)]
         elif sql.startswith("CREATE TABLE"):
@@ -174,7 +288,8 @@ class _Cursor(MockCursor):
                     for row in maria.storage[table]:
                         row[column["COLUMN_NAME"]] = default.strip("'") if "'" in default else int(default)
         elif sql.startswith("DROP TABLE IF EXISTS"):
-            maria.lose_table(sql.split()[4])
+            for table in re.findall(r"\w+", sql[len("DROP TABLE IF EXISTS"):]):
+                maria.lose_table(table)
         else:
             for table in re.findall(r"(?:\bFROM|\bINTO|^UPDATE) (\w+)", sql):
                 self._there(table)
@@ -183,3 +298,21 @@ class _Cursor(MockCursor):
     def _there(self, table: str) -> None:
         if table not in self.maria.tables():
             raise pymysql.err.ProgrammingError(1146, f"Table 'sezam.{table}' doesn't exist")
+
+
+class _Unbuffered(_Cursor):
+    """aiomysql.SSCursor: the rows come over the connection one by one."""
+
+    async def fetchone(self):
+        for part in [part for part in self.maria.at if part == "the next row"]:
+            self.maria.at.pop(part)()
+        if self.conn.closed:
+            raise pymysql.err.OperationalError(2013, "Lost connection to MySQL server during query")
+        return await super().fetchone()
+
+    async def close(self) -> None:
+        if self.conn.closed:
+            raise AttributeError("'NoneType' object has no attribute 'readexactly'")  # what it really does
+
+    async def __aexit__(self, *_):
+        await self.close()
