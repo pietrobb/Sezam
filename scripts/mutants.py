@@ -85,6 +85,7 @@ PWR = "tests/test_r13_phone_sign_in_waits_for_a_rotation.py"
 HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
 TWR = "tests/test_r13_passed_rotations_rule.py"
 CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
+EK = "tests/test_r13_i22_envelope_of_a_replaced_key.py::"
 MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
 WRT = "tests/test_r13_i21_queued_removal.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
@@ -12639,6 +12640,99 @@ MUTANTS += (
         'withdrawn',
         (TWR + "::test_the_phone_asks_the_same_and_its_pull_goes_by_it",),
         "x1: another account's record there keeps the phone's own rotations withdrawn",
+    ),
+    # R13 i22: an envelope of a folder key that was lost and replaced since.
+    Mutant(
+        "EK1", "revert", "src/sezam/vault/sync_own_keys.py",
+        'if found is not None or team is None or env["dek_id"] not in team.dek_index:',
+        'if True:',
+        (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[the second]", EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
+        "the envelope of a lost and replaced folder key waits for good, and with it a grant",
+    ),
+    Mutant(
+        "EK2", "revert", "src/sezam/vault/sync_own_keys.py",
+        'current, withdrawn = self._folder_key_now(env)',
+        'current, withdrawn = current_folder_key(\n                    self._db, self._dek_mgr, env["dek_id"], env["user_id"], 0)',
+        (EK + "test_an_identity_rotation_made_in_between_goes_out",),
+        "an identity rotation that carries such an envelope is refused whole on every push",
+    ),
+    Mutant(
+        "EK3", "revert", "src/sezam/vault/sync_rekey.py",
+        'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
+        '"AND p.envelope_id IS NULL",',
+        (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[a third one]",),
+        "the same envelope waits when this device had pulled it",
+    ),
+    Mutant(
+        "EK4", "open", "src/sezam/vault/sync_rekey.py",
+        'if withdrawn or (env["pulled"] and not waits) or holds_current(env, current):',
+        'if withdrawn or holds_current(env, current):',
+        (EK + "test_a_pulled_envelope_is_sealed_again_only_for_a_grant_made_here[False]",),
+        "H2: an envelope the server brought is sealed again as if made here",
+    ),
+    Mutant(
+        "EK12", "branch", "src/sezam/vault/sync_rekey.py",
+        '(env["pulled"] and not waits)',
+        'env["pulled"]',
+        (EK + "test_a_pulled_envelope_is_sealed_again_only_for_a_grant_made_here[True]",),
+        "a grant made here that waits with a pulled envelope is dropped with it",
+    ),
+    Mutant(
+        "EK13", "open", "src/sezam/vault/sync_rekey.py",
+        'new_id, current, env["user_id"], self._user_id,\n'
+        '                        vouched_access_level(self._db, env["id"], env["access_level"]),\n',
+        'new_id, current, env["user_id"], self._user_id,\n                        env["access_level"],\n',
+        (EK + "test_a_pulled_envelope_is_sealed_again_only_for_a_grant_made_here[True]",),
+        "a159e97 H3: the unsigned level of a pulled envelope goes into the one sealed here",
+    ),
+    Mutant(
+        "EK5", "branch", "src/sezam/vault/sync_own_keys.py",
+        'if current == env["dek_id"] or not held_now',
+        'if not held_now',
+        (EK + "test_the_current_key_is_not_replaced",),
+        "the folder's current key counts as replaced",
+    ),
+    Mutant(
+        "EK6", "branch", "src/sezam/vault/sync_own_keys.py",
+        'or not held_now(self._dek_mgr, [current]) or not self._db',
+        'or not self._db',
+        (EK + "test_a_new_key_that_does_not_open_decides_nothing",),
+        "a grant goes onto a key this device does not open: every pull fails",
+    ),
+    Mutant(
+        "EK7", "branch", "src/sezam/vault/sync_own_keys.py",
+        'or not self._db.fetchone(\n                "SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):',
+        ':',
+        (EK + "test_a_new_key_the_server_lost_again_decides_nothing",),
+        "a grant goes onto a key that has no row here",
+    ),
+    Mutant(
+        "EK8", "open", "src/sezam/vault/sync_own_keys.py",
+        'return current, not grant_waits or any(',
+        'return current, any(',
+        (EK + "test_a_later_removal_withholds_a_waiting_grant",),
+        "an envelope the log does not wait for is sealed again without the checks of its readers",
+    ),
+    Mutant(
+        "EK9", "open", "src/sezam/vault/sync_own_keys.py",
+        'if new in keys[gen + 1:])',
+        'if False)',
+        (EK + "test_a_later_removal_withholds_a_waiting_grant",),
+        "leak: a grant made before a later removal brings the removed member the next key",
+    ),
+    Mutant(
+        "EK10", "branch", "src/sezam/vault/sync_own_keys.py",
+        'if new in keys[gen + 1:])',
+        'if new in keys)',
+        (EK + "test_a_later_removal_withholds_a_waiting_grant",),
+        "a grant made after a removal is dropped for it",
+    ),
+    Mutant(
+        "EK11", "revert", "src/sezam/vault/sync_rekey.py",
+        'grant_waits=waits)',
+        'grant_waits=False)',
+        (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
+        "a grant reported as going with the next push is dropped",
     ),
 )
 

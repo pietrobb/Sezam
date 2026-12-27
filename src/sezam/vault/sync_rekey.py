@@ -23,7 +23,6 @@ from .schema import row_payload_hash
 from .sealed import open_sealed
 
 from .sync_common import (
-    current_folder_key,
     logger,
     queued_for_removal,
     reseal_key_row,
@@ -1000,11 +999,6 @@ class RekeyMixin:
             return
         if pending_states.blocker(self._db, pending_states.GRANT_AGAIN):
             return  # the pending re-key decides about these members
-        from ulid import ULID
-
-        def current_key(dek_id: str, user_id: str, granted_at: int, by_time: bool) -> tuple[Optional[str], bool]:
-            return current_folder_key(self._db, self._dek_mgr, dek_id, user_id, granted_at, by_time)
-
         # R16-Z SM19c: a grant never sent under a key a re-key replaced. Once
         # the folder's current key holds the member (or the re-key withdrew
         # them), the retired copy has nothing left to give; the server takes no
@@ -1059,19 +1053,19 @@ class RekeyMixin:
         candidates = []
         settled = []
         for env in self._db.fetchall(
-            "SELECT e.id, e.dek_id, e.user_id, e.access_level FROM access_envelopes e "
-            "JOIN deks d ON d.id = e.dek_id "
+            "SELECT e.id, e.dek_id, e.user_id, e.access_level, p.envelope_id AS pulled FROM access_envelopes e "
+            "JOIN deks d ON d.id = e.dek_id LEFT JOIN pulled_envelopes p ON p.envelope_id = e.id "
             "WHERE e.created_by = ? AND e.user_id != ? AND d.scope = 'folder' AND d.node_id IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM pulled_envelopes p WHERE p.envelope_id = e.id)",
+            f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, 'e.id')})",
             (self._user_id, self._user_id),
         ):
-            current, withdrawn = current_key(
-                env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds,
-                not (records_wait(env) or log_grants(env)),
-            )
+            waits = records_wait(env)
+            current, withdrawn = self._folder_key_now(env, by_time=not (waits or log_grants(env)), grant_waits=waits)
             if current is None:
                 continue
-            if withdrawn or holds_current(env, current):
+            # R13 i22: one pulled and queued again after the server lost it does
+            # not wait; only a grant made here (its log records wait) goes on (H2).
+            if withdrawn or (env["pulled"] and not waits) or holds_current(env, current):
                 settled.append(env["id"])
                 continue
             candidates.append((env, current))
@@ -1107,7 +1101,8 @@ class RekeyMixin:
                     "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (
-                        new_id, current, env["user_id"], self._user_id, env["access_level"],
+                        new_id, current, env["user_id"], self._user_id,
+                        vouched_access_level(self._db, env["id"], env["access_level"]),
                         create_envelope(
                             self._dek_mgr.unlock_dek(current), own_sk, bytes(key_row["encryption_pk"])
                         ),

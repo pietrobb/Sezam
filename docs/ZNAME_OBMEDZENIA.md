@@ -3419,6 +3419,28 @@ išiel späť, odobratie počká na full resync. Testy
   iné zariadenie admina kľúče člena z času, keď bol adminom, nestiahlo, priečinky
   neotvorí nikto z adminov (otvorí ich iný člen, ktorý ich má).
 
+**Obálka kľúča, ktorý sa stratil a medzitým ho nahradil iný** (R13 i22, poctivý
+server). Desktop B prekľúčoval priečinok (K1 na K2), server prišiel o databázu a
+naplnil ho znova desktop A, ktorý K2 nikdy nemal. Plný resync vrátil na B denník
+a dal K2 aj s obálkami čitateľov znova do fronty. Kým B stihol push, A sa
+zosynchronizoval a z K1 urobil K3 (`lost_log_key.py`). Že K3 nahradil K2, nehovorí
+žiadny archív, len denník, a na ten sa B nepýtal: obálky K2 mu ostali vo fronte,
+server ich odmietal pri každom pushi („envelope references unknown DEK“) a
+`sezam status` tvrdil, že ich `sezam push` pošle. Horšie boli dve veci, ktoré
+používateľ medzitým urobil na B: rotácia identity takú obálku niesla a server ju
+odmietol celú, takže z B už neodišlo nič, a grant čakajúci na svoj `access.set`
+nikdy nedošiel. Uviaznutý push ukončil plný resync, ale nič ho nemenovalo. Teraz rozhoduje
+overený denník (`sync_own_keys._folder_key_now`): obálka nahradeného kľúča odíde z
+fronty, keď je nový kľúč na zariadení, a čakajúci grant prejde na nový kľúč.
+Žiadny člen tým o nič nepríde: obálku nahradeného kľúča server neprijme, pod K2 na
+serveri nič nie je (čo ním B zapečatil, odíde pod K3) a čitateľovi z denníka,
+ktorý K3 nemá, ho zapečatí najbližší sync desktopu admina. Testy
+`tests/test_r13_i22_envelope_of_a_replaced_key.py`, mutanty EK1 až EK13. Ostáva: čo
+v tomto okne zmazal člen a A to nevidel, z koša zmizne (je v uloženej kópii,
+ktorú urobí plný resync); a člen, ktorý priečinok dostal až po strate, môže mať
+z času pred ňou rovnako starú kópiu položky pod K2, ktorú neotvorí: jeho `pull`
+ju ohlási ako rozpor a `sezam pull --full-resync` ju nahradí.
+
 Testy `tests/test_r13_restore_requeued_rekey.py`,
 `tests/test_r13_rekey_without_absent_members.py`, `tests/test_r16_fork_following.py`, mutanty RS1 až RS51 (bez RS25, RS30 a RS35).
 

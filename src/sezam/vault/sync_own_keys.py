@@ -240,6 +240,44 @@ class OwnKeysMixin:
                 )
             self._db.set_meta_json(HELD_OWN_ENVELOPES_META, keep)
 
+    def _folder_key_now(self, env, by_time: bool = True, grant_waits: bool = False) -> tuple[Optional[str], bool]:
+        """The key that replaced the one of this account's envelope ``env``, and
+        whether the member gets nothing for it (``current_folder_key``); (None,
+        False) when the key was not replaced, or the new one is not here yet.
+
+        R13 i22 (TeamLogMachine, seed 190001): the server lost its database
+        with the folder's newest key, and another desktop that never held that
+        key made the next one from the key before it (lost_log_key), so no
+        archive says what replaced the lost key. Its envelopes waited here
+        for good ('envelope references unknown DEK'), an unsent identity
+        rotation that carries one was refused whole on every push, and a grant
+        still waiting for its access.set never arrived. The log says it. No
+        server takes an envelope of a key the log replaced, and nothing the
+        server has is sealed with this one, so there it gives nobody anything;
+        a reader the log names who lacks the new key gets it by
+        _seal_again_what_the_log_keys_do_not_open. ``grant_waits``: a grant the
+        log does not have yet goes onto the new key, unless a later re-key is
+        tagged as that member's removal."""
+        from ulid import ULID
+
+        from .. import teamlog
+        from .dek import archive_removed
+        from .reseal_plan import held_now
+
+        found, withdrawn = current_folder_key(
+            self._db, self._dek_mgr, env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds, by_time)
+        team = self.team_state()
+        if found is not None or team is None or env["dek_id"] not in team.dek_index:
+            return found, withdrawn
+        folder, gen = team.dek_index[env["dek_id"]]
+        keys, current = [key for key, _author in team.folders[folder]], teamlog.current_key(team, folder)
+        if current == env["dek_id"] or not held_now(self._dek_mgr, [current]) or not self._db.fetchone(
+                "SELECT 1 FROM deks WHERE id = ? AND node_id = ?", (current, folder)):
+            return None, False
+        return current, not grant_waits or any(
+            archive_removed(archive, new, self._dek_mgr.unlock_dek(new), env["user_id"])
+            for old in keys for new, archive in self._dek_mgr._successor_links(old) if new in keys[gen + 1:])
+
     def _rotation_envelopes_on_successors(self) -> None:
         """R16-Z SM20 (deep stateful run): an unsent identity rotation re-sealed
         a grant under a folder key another device's re-key has since replaced
@@ -252,8 +290,6 @@ class OwnKeysMixin:
         pending = pending_states.rekey_batch(self._db)
         if not pending.get("identity_rotation") or self._dek_mgr is None or self._keypair is None:
             return
-        from ulid import ULID
-
         from ..crypto.envelope_crypto import create_envelope
 
         tombstoned = {item["id"] for item in pending.get("envelope_tombstones") or []}
@@ -272,9 +308,7 @@ class OwnKeysMixin:
         changed = False
         with self._db.transaction():
             for env in rows:
-                current, withdrawn = current_folder_key(
-                    self._db, self._dek_mgr, env["dek_id"], env["user_id"], ULID.from_str(env["id"]).milliseconds
-                )
+                current, withdrawn = self._folder_key_now(env)
                 if current is None:
                     continue
                 self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
