@@ -1914,8 +1914,8 @@ MUTANTS = (
     ),
     Mutant(
         "QR4", "revert", "src/sezam/vault/team_log_local.py",
-        '\n                or not any(kind == "member.remove" for kind, _data in self.pending_team_changes())):',
-        '):',
+        "f for f, former in team.former_admins.items() if former & removed):",
+        "f for f, former in team.former_admins.items() if former):",
         (WRT + "::test_nothing_is_pulled_without_need",),
         'R13 i21: every queued team change pulls first',
     ),
@@ -2009,6 +2009,13 @@ MUTANTS = (
         "                self._refresh",
         ("tests/test_review10_team_queue.py",),
         "R13 i21: a change the server refuses counts as a log that moved on, is sent again and stops every push",
+    ),
+    Mutant(
+        "QR18", "revert", "src/sezam/vault/team_log_local.py",
+        "f for f, former in team.former_admins.items() if former & removed):",
+        "f for f in team.folders if removed):",
+        (WRT + "::test_who_was_never_the_admin_is_out_at_once",),
+        "R13 i21: a device behind a password change holds back the removal of a member who was never the admin",
     ),
     # R13 i18: a grant waits for a member whose account a restore took; the
     # settle walks the way out the wait names, and only then.

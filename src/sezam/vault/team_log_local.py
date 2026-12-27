@@ -1204,7 +1204,7 @@ class TeamLogMixin:
         raise RuntimeError("The queued team changes were refused again and again; see 'sezam team-log queue'.")
 
     def _read_the_keys_of_who_is_removed(self) -> None:
-        """Before a removal that waited here goes out: pull the folders' current
+        """Before the removal of a former admin goes out: pull the folders' current
         keys this device does not open yet, while the log still lets it.
 
         R13 i21: C ordered a member's removal, which could not be sent. Another
@@ -1213,12 +1213,13 @@ class TeamLogMixin:
         next push sent the removal, which ended the only envelopes of those
         keys (R16-N10): no admin device opened the folders again. revoke_member
         pulls first; the queue goes out long after it. What the pull does not
-        bring holds up no removal."""
+        bring holds up no removal. Nobody else's removal waits for a pull: it
+        stops them at once, also from a device behind a password change."""
         team = self.team_state()
-        if (team is None or self._dek_mgr is None
-                or not any(kind == "member.remove" for kind, _data in self.pending_team_changes())):
+        if team is None or self._dek_mgr is None:
             return
-        for folder in sorted(team.folders):
+        removed = {data["user_id"] for kind, data in self.pending_team_changes() if kind == "member.remove"}
+        for folder in sorted(f for f, former in team.former_admins.items() if former & removed):
             try:
                 self._dek_mgr.unlock_dek(teamlog.current_key(team, folder))
             except (KeyError, CryptoError, ValueError):

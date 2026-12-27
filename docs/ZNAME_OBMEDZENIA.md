@@ -3406,10 +3406,11 @@ odobratý a nech si vyvezie vlastné položky.
 Opravená strata: kým odobratie čakalo, iné zariadenie urobilo člena na čas
 adminom, člen prezamkol priečinky a rolu vrátil. Push čakajúceho odobratia
 potom ukončil jedinú obálku nových kľúčov skôr, než ich niektoré zariadenie
-admina prečítalo, a priečinky už admin neotvoril. Desktop teraz pred takým
-odobratím stiahne kľúče, ktoré ešte neotvorí (`flush_team_log`); keď server
-išiel späť, odobratie počká na full resync. Testy
-`tests/test_r13_i21_queued_removal.py`, mutanty QR1 až QR17. Ostáva:
+admina prečítalo, a priečinky už admin neotvoril. Desktop teraz pred odobratím
+bývalého admina stiahne kľúče, ktoré ešte neotvorí (`flush_team_log`); keď
+server išiel späť, odobratie počká na full resync. Kto adminom nebol, toho
+odobratie zastaví hneď, aj z desktopu, ktorý ešte nepozná nové heslo. Testy
+`tests/test_r13_i21_queued_removal.py`, mutanty QR1 až QR18. Ostáva:
 
 - Čakajúce odobratie sa nedá vziať späť. `sezam abandon-rekey --queued` zahodí
   len poradie re-keyov a tvrdí, že člen si kľúče ponechá, no odobratie ostane vo

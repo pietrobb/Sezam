@@ -241,6 +241,22 @@ def test_nothing_is_pulled_without_need(story, monkeypatch, first):
     assert not queued_changes(story.second.db) and story.is_member() == (first == "another change waits")
 
 
+def test_who_was_never_the_admin_is_out_at_once(server, tmp_path, monkeypatch):  # noqa: F811
+    """CI on 16893f6: the second desktop does not know the new password yet, so
+    it can pull nothing and opens no key made since. That held back every
+    removal it ordered; only a former admin's keys are worth the wait."""
+    team = _team(server, tmp_path, monkeypatch)
+    team.laptop.change_password(PASSWORD, "a new password 1")
+    _sync(team.laptop, team.url)
+    revocation.revoke_member(team.laptop, _client(team.laptop, team.url), team.ids["dave"])
+    client = SyncClient(team.second.db, team.url, team.second.keypair, team.laptop.db.get_meta("user_id"))
+    client.set_dek_manager(team.second.dek_mgr)
+    with pytest.raises(revocation.RekeyPending, match="is revoked on the server"):
+        revocation.revoke_member(team.second, client, team.ids["carol"])
+    assert not team.second.opens_key(_key(team))
+    assert not _state(team.db).members[team.ids["carol"]].active and not queued_changes(team.second.db)
+
+
 # The reseed.
 
 
