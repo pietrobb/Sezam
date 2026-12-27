@@ -1,0 +1,1855 @@
+diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
+index 7b3e7cc..ad0d750 100644
+--- a/docs/TECHNICKA_DOKUMENTACIA.md
++++ b/docs/TECHNICKA_DOKUMENTACIA.md
+@@ -2554,7 +2554,7 @@ Vek poslednej zálohy v hodinách ukáže `GET /health` (`backup_age_hours`) a `
+ 
+ | Čo | Prečo |
+ |----|-------|
+-| adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza a zoznam zmien tímu. Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
++| adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza, zoznam zmien tímu a heslá zmenené po zálohe (zapečatené). Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
+ | `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
+ 
+ `jwt_key.bin` (volume `sezam-api-data`) v zálohe nie je a k zálohám ho nedávajte: s databázou stačí na podpísanie platných prihlásení. Bez neho si server vyrobí nový a každý sa raz prihlási znova.
+@@ -2586,7 +2586,13 @@ gunzip -c DUMP.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIAD
+ docker start sezam-api
+ ```
+ 
+-**`team-changes.log`** vedľa záloh (`server/app/team_changes.py`): jeden riadok na každý záznam tímového denníka a na každú zmenu hesla alebo kľúčov, napr. `2026-12-27 10:12 UTC karol (9f3a…) removed, by adam (…)`. Len sa dopisuje, aj po návrate databázy, takže po obnove vie, čo záloha nevie. Za vetou je v JSON sám podpísaný záznam: kto súbor prepíše, vie vymyslieť vetu, ale nie záznam, vie len odobrať posledné. Čokoľvek, čo súbor číta, sa preto riadi záznamami; meno účtu a otlačok jeho prihlasovacieho záznamu nepodpisuje nikto a sú len informácia.
++**`team-changes.log`** vedľa záloh (`server/app/team_changes.py`): jeden riadok na každý záznam tímového denníka a na každú zmenu hesla alebo kľúčov, napr. `2026-12-27 10:12 UTC karol (9f3a…) removed, by adam (…)`. Len sa dopisuje, aj po návrate databázy, takže po obnove vie, čo záloha nevie. Za vetou je v JSON sám podpísaný záznam: kto súbor prepíše, vie vymyslieť vetu, ale nie záznam, vie len odobrať posledné. Pri účte je za vetou celý prihlasovací záznam: zapečatený keypair, soli, overovač hesla a všetky vlastné zapečatené kľúče účtu (súkromné priečinky, u admina aj zdieľané). Zapisuje sa ešte pred odpoveďou na zmenu hesla. Na disk čaká najviac 2 sekundy: plný ani zaseknutý disk zmenu hesla nezastaví, riadok sa dopíše pri ďalšom pohľade (do 15 s, po chybe do 10 min).
++
++**Súbor je odteraz rovnako citlivý ako záloha** (`0600`, dá sa na ňom hádať heslo) a drží aj staré prihlasovacie záznamy, dlhšie než zálohy. Kto doň smie písať, vie účtu vrátiť staršie heslo alebo ho vymknúť. Jeden adresár záloh patrí jednému serveru. Keď súbor zmažete, server pri ďalšom štarte založí nový, len s dnešnými heslami; staršie zálohy sa potom obnovia so svojimi heslami.
++
++**Heslo zmenené po zálohe platí aj po obnove.** Databáza sa vrátila, či príkazom, alebo výmenou disku bez neho: server vezme zo súboru novší prihlasovací záznam a zapíše ho naraz so všetkými kľúčmi (pri obnove, pri každom štarte a keď si to všimne za behu). Uniknuté staré heslo ostane mŕtve a nové otvorí trezor aj na novom zariadení. Čo je novšie, hovorí poradie riadkov, nie hodiny ani číslo epochy. Berie sa len celok: tá istá identita účtu, kontrolný súčet riadka a ku každému vlastnému kľúču v databáze novší podpísaný. Inak sa nemení nič, platí heslo zo zálohy a obnova účet vymenuje (napr. zmena identity; tú vyrieši krok 4). Zariadenia si kľúče stiahnu ako každú inú zmenu; relácia starého hesla skončí.
++
++Keď nové heslo nikto nevie, alebo ho zvolil niekto cudzí: presuňte `team-changes.log` z adresára záloh preč a obnovte tú istú zálohu znova. Potom platí heslo zo zálohy.
+ 
+ Po obnove zariadenia:
+ 
+diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
+index b356dac..61657cf 100644
+--- a/docs/ZNAME_OBMEDZENIA.md
++++ b/docs/ZNAME_OBMEDZENIA.md
+@@ -81,8 +81,28 @@ používateľ nespraví tento postup:
+    vypíše full resync toho zariadenia. Príkaz prejde aj vtedy, keď iné
+    zariadenie priečinok medzitým prekľúčovalo a člen má obálku na nižšej úrovni.
+    Ak grant ostal v tímovom denníku niektorého zariadenia, kľúč príde sám (R13
+-   lost grant, D, nižšie). Zmeny kľúčov (heslo,
+-   rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
++   lost grant, D, nižšie). Zmeny kľúčov (rotácia
++   identity, odobratie člena), ktoré server stratil, sa urobia znova.
++
++**Heslo zmenené po zálohe platí ďalej**, staré ostane mŕtve: server ho vezme zo
++súboru `team-changes.log` vedľa záloh. Ten je preto rovnako citlivý ako záloha.
++Hranice:
++
++- Bez toho súboru (iný stroj, len samotná záloha) platia heslá zo zálohy. Kto
++  heslo menil pre únik, nech ho zmení znova.
++- Zmenu identity (`sezam rotate-identity`) súbor nevráti, obnova ju len
++  vymenuje. Platí posledné heslo spred nej.
++- Podiely obnovy organizácie, ktoré platili pri zálohe, po vrátení novšieho
++  hesla admina neplatia, ako po každej zmene hesla: admin ich vytlačí znova
++  (`sezam org-recovery-setup --replace`). Keď nevie ani heslo, pomôže posledný
++  bod: so starším heslom platia aj staré podiely.
++- Keď server spadne skôr, než riadok zapíše (zlomok sekundy, pri plnom alebo
++  zaseknutom disku dlhšie), a databáza sa vráti, platí heslo zo zálohy.
++- Nové heslo, ktoré nikto nevie alebo zvolil niekto cudzí: presunúť súbor preč a
++  obnoviť tú istú zálohu znova.
++
++Testy: `tests/test_s2_login_records.py`, `tests/test_s2_login_records_mariadb.py`,
++mutanty LR1 až LR30.
+ 
+ Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
+ neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
+diff --git a/scripts/mutants.py b/scripts/mutants.py
+index 7af09d3..afa8d5e 100644
+--- a/scripts/mutants.py
++++ b/scripts/mutants.py
+@@ -7164,6 +7164,221 @@ MUTANTS += (
+     ),
+ )
+ 
++# A password changed since the backup, back out of team-changes.log (package 3.0).
++LR = "tests/test_s2_login_records.py"
++MUTANTS += (
++    Mutant(
++        "LR1", "open", S2C,
++        'entry["at"] >= since_ms)]',
++        'True)]',
++        (f"{LR}::test_a_file_that_is_older_than_the_database_changes_nothing",),
++        'a file that does not know the password in the database takes it for an old one',
++    ),
++    Mutant(
++        "LR2", "open", S2C,
++        'in _newer(lines, here, since * 1000)]',
++        'in _newer(lines, here, since * 1000) if _["at"] >= since * 1000]',
++        (f"{LR}::test_a_clock_set_back_hides_no_removal",),
++        'a clock set back hides who was removed since the backup',
++    ),
++    Mutant(
++        "LR3", "open", S2C,
++        'if entry.get("sum") == _sum(entry) else None',
++        'if "sum" in entry else None',
++        (f"{LR}::test_a_line_with_one_wrong_character_is_no_login",),
++        'one wrong character in the file, and no password opens the account',
++    ),
++    Mutant(
++        "LR4", "branch", S2C,
++        '    except ValueError:\n        return None\n',
++        '    except ZeroDivisionError:\n        return None\n',
++        (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_not_as_it_was_written]",),
++        'one line of nonsense stops the restore',
++    ),
++    Mutant(
++        "LR5", "open", S2C,
++        'if (new.signing_pk, new.encryption_pk) != (now["signing_pk"], now["encryption_pk"]):',
++        'if new.signing_pk != now["signing_pk"]:',
++        (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_another_encryption_key]",),
++        "a keypair that is not the account's in the database",
++    ),
++    Mutant(
++        "LR6", "open", S2C,
++        'if (new.signing_pk, new.encryption_pk) != (now["signing_pk"], now["encryption_pk"]):',
++        'if new.encryption_pk != now["encryption_pk"]:',
++        (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_other_identity_keys]",),
++        "a keypair that is not the account's in the database",
++    ),
++    Mutant(
++        "LR7", "open", S2C,
++        'if key is None or not checked[id(key)].verified.get(signer):\n            return None\n',
++        'if key is None:\n            continue\n        if not checked[id(key)].verified.get(signer):\n            return None\n',
++        (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_without_a_key]",),
++        'a private folder stays under the old password and nobody opens it again',
++    ),
++    Mutant(
++        "LR8", "open", S2C,
++        'if key is None or not checked[id(key)].verified.get(signer):',
++        'if key is None:',
++        (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_a_key_somebody_wrote]",),
++        'a key nobody signed gets into the database',
++    ),
++    Mutant(
++        "LR9", "open", S2C,
++        'elif (key.version, key.payload_hash) != (mine["version"], mine["payload_hash"]):\n            return None\n',
++        'elif False:\n            return None\n',
++        (f"{LR}::test_a_key_as_new_as_the_newer_one_is_not_given_up",),
++        'a key that stays under another password than the keypair',
++    ),
++    Mutant(
++        "LR10", "branch", S2C,
++        'elif (key.version, key.payload_hash) != (mine["version"], mine["payload_hash"]):\n',
++        'else:\n',
++        (f"{LR}::test_a_key_the_password_change_left_as_it_was_is_no_obstacle",),
++        'one key nobody can open, and the leaked password is back',
++    ),
++    Mutant(
++        "LR11", "branch", S2C,
++        'in reversed(_newer(',
++        'in list(_newer(',
++        (f"{LR}::test_the_last_of_several_passwords_is_the_one",),
++        'not the last password comes back, but the first one since the backup',
++    ),
++    Mutant(
++        "LR12", "open", S2C,
++        'epoch = max(new.epoch, now["epoch"] + 1)',
++        'epoch = new.epoch',
++        (f"{LR}::test_the_number_of_the_key_change_never_repeats",),
++        'a device takes other keys for its own: the number is one it had',
++    ),
++    Mutant(
++        "LR13", "open", S2C,
++        ' + epoch - now["epoch"]\n',
++        ' + 1\n',
++        (f"{LR}::test_the_last_of_several_passwords_is_the_one",),
++        'a session opened with a password that is dead goes on',
++    ),
++    Mutant(
++        "LR14", "open", S2C,
++        '            if next_seq > first:\n',
++        '            if False:\n',
++        (f"{LR}::test_the_new_password_stays_and_the_leaked_one_is_dead",),
++        'no device learns that its keys are sealed anew',
++    ),
++    Mutant(
++        "LR15", "open", S2C,
++        '        await cur.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT")\n',
++        '',
++        (f"{LR}::test_a_line_is_never_of_two_passwords",),
++        'a line with the keypair of one password and the keys of another',
++    ),
++    Mutant(
++        "LR16", "open", S2C,
++        '            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")\n            first = next_seq = int((await cur.fetchone())[0])\n            now_ms, who = int(time.time() * 1000), []\n            for now, new, keys in await _found(cur, lines):\n',
++        '            seen = await _found(cur, lines)\n            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")\n            first = next_seq = int((await cur.fetchone())[0])\n            now_ms, who = int(time.time() * 1000), []\n            for now, new, keys in seen:\n',
++        (f"{LR}::test_a_password_changed_while_the_file_is_looked_at_stays",),
++        'a password changed this moment is overwritten',
++    ),
++    Mutant(
++        "LR17", "branch", S2C,
++        'if (same and "sum" in last) or',
++        'if same or',
++        (f"{LR}::test_a_file_of_an_older_sezam_gets_the_whole_logins",),
++        'after the upgrade the file knows no password until somebody changes his',
++    ),
++    Mutant(
++        "LR18", "open", S2C,
++        '(not settled and account["login"] in hashes)',
++        'False',
++        (f"{LR}::test_a_restore_right_after_an_image_does_not_take_the_image_for_the_last_word",),
++        'a wrong disk image and a restore, and the leaked password is back',
++    ),
++    Mutant(
++        "LR19", "branch", S2C,
++        'except (ValueError, RecursionError):',
++        'except ValueError:',
++        (f"{LR}::test_no_line_stops_a_start",),
++        'one line stops every start of the server',
++    ),
++    Mutant(
++        "LR20", "branch", S2B,
++        '        await team_changes.put_back(conn, team_changes.entries(directory))\n',
++        '',
++        (f"{LR}::test_the_background_task_finds_an_older_database_under_a_running_server",),
++        'an older disk under a running server brings the leaked password back',
++    ),
++    Mutant(
++        "LR21", "branch", S2B,
++        '        self.noted = None  # the next look goes over the file again\n',
++        '',
++        (f"{LR}::test_the_background_task_finds_an_older_database_under_a_running_server",),
++        'an older disk under a running server brings the leaked password back',
++    ),
++    Mutant(
++        "LR22", "branch", S2B,
++        'timeout=NOTE_WAIT_S)',
++        'timeout=None)',
++        (f"{LR}::test_a_hanging_disk_stops_no_password_change_and_holds_one_thread",),
++        'a disk that hangs stops every password change',
++    ),
++    Mutant(
++        "LR23", "open", S2B,
++        '_note(self.config, NOTE_WAIT_S)',
++        '_note(self.config)',
++        (f"{LR}::test_it_waits_for_another_that_writes_the_file_just_now",),
++        'of two passwords changed in one moment the second is lost with the database',
++    ),
++    Mutant(
++        "LR24", "branch", S2B,
++        'keeper = db.keeper = Keeper(',
++        'keeper = Keeper(',
++        (f"{LR}::test_a_server_that_runs_writes_it_down_at_once",),
++        'a password changed in the last 15 seconds is lost with the database',
++    ),
++    Mutant(
++        "LR25", "open", "server/app/routers/sync.py",
++        'if req.key_rotation is not None and db.keeper is not None:',
++        'if False:',
++        (f"{LR}::test_the_login_is_in_the_file_before_the_change_is_answered",),
++        'a password changed in the last 15 seconds is lost with the database',
++    ),
++    Mutant(
++        "LR26", "open", DATABASE,
++        '        return await self._newer_logins(conn)\n',
++        '        return []\n',
++        (f"{LR}::test_the_new_password_stays_and_the_leaked_one_is_dead",),
++        'a restore brings the leaked password back',
++    ),
++    Mutant(
++        "LR27", "branch", DATABASE,
++        'self._config.backup_dir), FILE_WAIT_S)',
++        'self._config.backup_dir), None)',
++        (f"{LR}::test_a_file_on_a_disk_that_hangs_stops_no_start",),
++        'a disk for the backups that hangs stops the whole server',
++    ),
++    Mutant(
++        "LR28", "branch", DATABASE,
++        '        except (OSError, pymysql.err.MySQLError) as exc:\n            logger.error("Whether',
++        '        except ZeroDivisionError as exc:\n            logger.error("Whether',
++        (f"{LR}::test_a_file_that_cannot_be_read_stops_no_start_and_is_read_later",),
++        'a disk for the backups with an error stops the whole server',
++    ),
++    Mutant(
++        "LR29", "open", S2R,
++        'if Backup(kept, 0, "").head["whole"] == "yes":',
++        'if True:',
++        (f"{LR}::test_a_damaged_database_is_not_written_down_before_a_restore",),
++        'a damaged database cannot be replaced by a backup',
++    ),
++    Mutant(
++        "LR30", "branch", S2R,
++        'await team_changes.write_new(conn, directory, settled=False)',
++        'pass',
++        (f"{LR}::test_a_full_disk_does_not_stop_a_password_change",),
++        'a password the full disk did not take is lost with the restore',
++    ),
++)
++
+ # R13 lost grant (A): members removed while the server's log did not name them.
+ RU = "tests/test_r13_removal_unnamed.py::"
+ RUS = "tests/test_r13_removal_unnamed_server.py::"
+diff --git a/server/app/backup.py b/server/app/backup.py
+index 01df5ea..3d022f0 100644
+--- a/server/app/backup.py
++++ b/server/app/backup.py
+@@ -57,6 +57,7 @@ DAY_S = 86_400
+ LOOK_EVERY_S = 15
+ JOIN_S = 60  # further changes of the team go into the same backup
+ RETRY_S = 600
++NOTE_WAIT_S = 2  # so long a password change waits for the disk
+ KEEP_ALL_S, KEEP_DAILY, KEEP_ALWAYS = 2 * DAY_S, 30, 3
+ # Left free on the disk, which is mostly the database's too: this much, or a
+ # twentieth of a small one.
+@@ -367,14 +368,16 @@ async def _take(config: ServerConfig, last: Optional[Backup]) -> None:
+             await write(conn, Path(config.backup_dir))
+ 
+ 
+-async def _note(config: ServerConfig) -> bool:
+-    async with alone(config) as conn:
++async def _note(config: ServerConfig, wait_s: int = 0) -> bool:
++    async with alone(config, wait_s) as conn:
+         if conn is None:
+             return False
+         directory = Path(config.backup_dir)
+         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+-        async with conn.cursor() as cur:
+-            await team_changes.write_new(cur, directory)
++        # First: a database that is older than the file gets the newer passwords
++        # back, before the file takes what it holds for the last state.
++        await team_changes.put_back(conn, team_changes.entries(directory))
++        await team_changes.write_new(conn, directory)
+         return True
+ 
+ 
+@@ -391,6 +394,20 @@ class Keeper:
+         self.noted: Optional[str] = None  # the team as the readable file knows it
+         self.changed_at: Optional[float] = None  # when the team first differed from the last backup
+ 
++    async def note(self) -> None:
++        """Somebody changed his password: into the file before he is told so, if
++        the disk lets it. The change does not depend on it: after NOTE_WAIT_S,
++        or without room on the disk, the next look writes it."""
++        self.noted = None  # the next look goes over the file again
++
++        async def write() -> None:
++            try:
++                await _elsewhere(_note(self.config, NOTE_WAIT_S))
++            except (NotWhole, *upgrade.FAILURES) as exc:
++                logger.error("%s does not know the new password yet: %s", team_changes.FILE, exc)
++
++        await asyncio.wait([asyncio.create_task(write())], timeout=NOTE_WAIT_S)
++
+     async def look(self) -> None:
+         async with self.db.transaction() as conn:
+             async with conn.cursor() as cur:
+@@ -412,7 +429,7 @@ class Keeper:
+ 
+ async def keep(db: "database.Database", config: ServerConfig) -> None:
+     """The background task of every worker."""
+-    keeper = Keeper(db, config)
++    keeper = db.keeper = Keeper(db, config)
+     pause = LOOK_EVERY_S
+     while True:
+         await asyncio.sleep(pause)
+diff --git a/server/app/database.py b/server/app/database.py
+index b63b50c..b6f9e79 100644
+--- a/server/app/database.py
++++ b/server/app/database.py
+@@ -588,6 +588,7 @@ SCHEMA_LOCK_NAME = "sezam_schema_migration"
+ SHAPE_ERRORS = frozenset({1046, 1054, 1146})
+ MAINTENANCE_LOCK_NAME = "sezam_periodic_maintenance"
+ RESTORE_LOCK_NAME = "sezam_restore"
++FILE_WAIT_S = 10  # for a disk that hangs, at the start
+ # Tables of a restore on their way in and out (app/restore.py).
+ NEW, OLD = "restoring__", "replaced__"
+ 
+@@ -603,6 +604,7 @@ class Database:
+         # Why this worker serves nothing any more, until it is started again.
+         self.refusal: Optional[NotWhole] = None
+         self.last_backup = None  # the last good one the background task saw (app/backup.py)
++        self.keeper = None  # that task, once it runs
+         # Connections over which the database was found whole.
+         self._seen_whole: weakref.WeakSet[aiomysql.Connection] = weakref.WeakSet()
+ 
+@@ -650,13 +652,32 @@ class Database:
+             self.refuse(exc)
+             raise
+ 
+-    async def prepare(self, conn, cur, backed_up: bool = False) -> None:
+-        """Under SCHEMA_LOCK_NAME. ``backed_up``: it was just read from a backup."""
++    async def prepare(self, conn, cur, backed_up: bool = False) -> list[str]:
++        """Under SCHEMA_LOCK_NAME. ``backed_up``: it was just read from a backup.
++        Returns who got back a newer password than the one in it."""
+         await self._bring_up_to_date(conn, cur, backed_up)
+         moved = await self._look(conn)
+         if moved is not None:
+             await whole.move_end(cur, *moved)
+         await trim_stored_usernames(cur)
++        return await self._newer_logins(conn)
++
++    async def _newer_logins(self, conn) -> list[str]:
++        """Somebody may have put the database back, with the command or without
++        it (an image of the disk). The server also starts when the file cannot
++        be read, or its disk hangs: then the background task does this later."""
++        from . import team_changes
++
++        try:
++            lines = await asyncio.wait_for(
++                asyncio.to_thread(team_changes.entries, self._config.backup_dir), FILE_WAIT_S)
++            who = await team_changes.put_back(conn, lines)
++        except (OSError, pymysql.err.MySQLError) as exc:
++            logger.error("Whether %s knows a newer password could not be seen yet: %s", team_changes.FILE, exc)
++            return []
++        for person in who:
++            logger.warning("The database is older than the password of %s: the newer one was put back", person)
++        return who
+ 
+     async def _bring_up_to_date(self, conn, cur, backed_up: bool) -> None:
+         tables, _ = await all_tables(cur)
+diff --git a/server/app/restore.py b/server/app/restore.py
+index 6e40f0e..ad77460 100644
+--- a/server/app/restore.py
++++ b/server/app/restore.py
+@@ -41,6 +41,8 @@ AFTERWARDS = """What to do now:
+ 3. The admin repeats what the team changed since the backup. Whoever was removed since then is back in the
+    team: remove them first.
+ More: docs/ZNAME_OBMEDZENIA.md, "Obnova servera po strate dát"."""
++ANOTHER_PASSWORD = f"""If nobody knows the newer password, or a stranger chose it: move {team_changes.FILE} out of the
++directory of the backups and restore the same backup again. Then the one of the backup opens it."""
+ 
+ 
+ def choose(directory, wanted: str | None, answer_to: Callable[[str], str]) -> Backup:
+@@ -145,6 +147,11 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+                         f"the present database cannot be read, so it cannot be kept ({exc}). Nothing was changed. "
+                         "Give MariaDB an empty volume (docs/TECHNICKA_DOKUMENTACIA.md, 16.7) and run this again") from exc
+                 say(f"The present database is kept as {kept.name}.")
++                if Backup(kept, 0, "").head["whole"] == "yes":
++                    try:  # a password changed a moment ago is in it, and nowhere else
++                        await team_changes.write_new(conn, directory, settled=False)
++                    except OSError as exc:
++                        say(f"{team_changes.FILE} may lack the last changes: {exc}")
+ 
+             for line in backup.statements(b.path):
+                 await conn.query(_beside(line))
+@@ -158,7 +165,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+                                       "Stop it ('docker compose stop sezam-api') and run this again")
+             await _swap(cur, OLD, NEW)
+             try:
+-                await db.prepare(conn, cur, backed_up=True)
++                newer = await db.prepare(conn, cur, backed_up=True)
+             except (NotWhole, *upgrade.FAILURES) as exc:
+                 await _swap(cur, NEW, OLD)
+                 await drop_leftovers(cur)
+@@ -166,7 +173,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+             await drop_leftovers(cur)
+             say(f"Restored: the database of {backup.when(b.made)}.")
+ 
+-            missing = await team_changes.lost(cur, directory, b.made)
++            missing = await team_changes.lost(cur, team_changes.entries(directory), b.made)
+             try:
+                 team_changes.append(
+                     directory, [f"{backup.when(time.time())} the database was restored from {b.path.name}\n"])
+@@ -174,6 +181,12 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+                 say(f"{team_changes.FILE} does not say so: {exc}")
+     finally:
+         conn.close()
++    if newer:
++        say("\nThese people changed their password after that backup. The newer one opens their vault, the one "
++            "of the backup does not:")
++        for person in newer:
++            say(f"  {person}")
++        say(ANOTHER_PASSWORD)
+     if missing:
+         say("\nThe team changed since that backup. The server does not know this any more:")
+         for sentence in missing:
+diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
+index 40093cd..c4bd78c 100644
+--- a/server/app/routers/sync.py
++++ b/server/app/routers/sync.py
+@@ -1327,6 +1327,8 @@ async def _sync_push(
+         if locked:
+             raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
+         raise
++    if req.key_rotation is not None and db.keeper is not None:
++        await db.keeper.note()  # from now on no restore brings the old password back
+     if rotated_token_epoch is not None:
+         response.token = create_jwt(
+             jwt_mgr.signing_key, user_id, username, bool(is_admin),
+@@ -1387,6 +1389,23 @@ async def _archive_key_material(cur, user_id: str, key_epoch: int, now_ms: int)
+         )
+ 
+ 
++async def replace_key_material(
++    cur, user_id: str, old_key_epoch: int, now_ms: int, encrypted_keypair: bytes, argon2_salt: bytes,
++    auth_salt: bytes, verify_salt: bytes, auth_proof_hash: str, argon2_params: Optional[str], token_epoch: int,
++) -> None:
++    """A password change, or one taken back out of team-changes.log (app/team_changes.py)."""
++    await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
++    await cur.execute(
++        "UPDATE users SET "
++        "encrypted_keypair = %s, argon2_salt = %s, auth_salt = %s, "
++        "verify_salt = %s, auth_proof_hash = %s, argon2_params = %s, "
++        "token_epoch = %s "
++        "WHERE id = %s",
++        (encrypted_keypair, argon2_salt, auth_salt, verify_salt, auth_proof_hash, argon2_params, token_epoch,
++         user_id),
++    )
++
++
+ async def _rotate_identity(
+     cur, user_id: str, identity, now_ms: int, retired_seq: int,
+     checked_vouchers: Optional[list] = None,
+@@ -1652,24 +1671,10 @@ async def _apply_key_rotation(
+     new_token_epoch = int((row[1] if row else 0) or 0) + 1
+     if identity is not None:
+         await _rotate_identity(cur, user_id, identity, now_ms, retired_seq, checked_vouchers)
+-    await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
+-    await cur.execute(
+-        "UPDATE users SET "
+-        "encrypted_keypair = %s, argon2_salt = %s, auth_salt = %s, "
+-        "verify_salt = %s, auth_proof_hash = %s, argon2_params = %s, "
+-        "token_epoch = %s "
+-        "WHERE id = %s",
+-        (
+-            new_keypair,
+-            bytes.fromhex(rotation.argon2_salt),
+-            bytes.fromhex(rotation.auth_salt),
+-            verify_salt,
+-            compute_auth_proof_hash(verify_salt, bytes.fromhex(rotation.auth_proof)),
+-            kdf_json,
+-            new_token_epoch,
+-            user_id,
+-        ),
+-    )
++    await replace_key_material(
++        cur, user_id, old_key_epoch, now_ms, new_keypair, bytes.fromhex(rotation.argon2_salt),
++        bytes.fromhex(rotation.auth_salt), verify_salt,
++        compute_auth_proof_hash(verify_salt, bytes.fromhex(rotation.auth_proof)), kdf_json, new_token_epoch)
+     return new_token_epoch
+ 
+ 
+diff --git a/server/app/team_changes.py b/server/app/team_changes.py
+index 232976f..108d263 100644
+--- a/server/app/team_changes.py
++++ b/server/app/team_changes.py
+@@ -10,21 +10,54 @@ the JSON is the signed record itself. Anybody who may write to the directory
+ can write any sentence there; he can invent or change no record, only take away
+ the last ones. So what reads this file (the restore's list, the later "new
+ start") goes by the records and shows their sentence as information, and gives
+-nobody a right. Of an account there is its name, its key epoch and the SHA-256
+-of its login record, as the server holds it; nobody signs that. Nothing here is
+-secret, and nothing is not in the backups too.
++nobody a right.
++
++Of an account there is its whole login record: its name, the keypair and every
++own key as its password seals them, and what the server checks the password by.
++All of it in one line or nothing. So the file is as secret as a backup (0600),
++and whoever may write to it can take a password back to an earlier one, or lock
++people out. When the database went back to an older state, ``put_back`` takes the
++newer login out of it: a password changed because it leaked stays dead, and the
++one people know opens the vault.
+ """
+ 
+ from __future__ import annotations
+ 
++import base64
+ import hashlib
+ import json
++import math
+ import os
++import secrets
+ import time
+ from pathlib import Path
+-from typing import Optional
++from typing import Annotated, Optional
++
++from pydantic import BaseModel, Field
++
++from .models.schemas import SyncObject
+ 
+ FILE = "team-changes.log"
++# The columns of ``users`` a password change writes; ``login`` is made of the first six.
++_LOGIN = ("signing_pk", "encryption_pk", "encrypted_keypair", "argon2_salt", "auth_salt", "argon2_params",
++          "verify_salt", "auth_proof_hash")
++
++
++_Hex = Annotated[str, Field(pattern="^([0-9a-f]{2})*$")]
++
++
++class Login(BaseModel):
++    """The login record in a line."""
++    epoch: int
++    signing_pk: _Hex
++    encryption_pk: _Hex
++    encrypted_keypair: _Hex
++    argon2_salt: _Hex
++    auth_salt: _Hex
++    argon2_params: Optional[str]
++    verify_salt: _Hex
++    auth_proof_hash: str
++    keys: list[SyncObject]
+ 
+ 
+ async def _end(cur) -> tuple[int, str]:
+@@ -39,17 +72,26 @@ async def _end(cur) -> tuple[int, str]:
+ async def _accounts(cur) -> dict[str, dict]:
+     await cur.execute("SELECT user_id, key_epoch FROM sync_state")
+     epochs = dict(await cur.fetchall())
+-    await cur.execute("SELECT id, username, key_fingerprint, signing_pk, encryption_pk, encrypted_keypair, "
+-                      "argon2_salt, auth_salt, argon2_params FROM users")
++    await cur.execute(f"SELECT id, username, key_fingerprint, {', '.join(_LOGIN)} FROM users")
+     found = {}
+     for user_id, name, key, *record in await cur.fetchall():
+-        text = "\n".join("" if part is None else part.hex() if isinstance(part, bytes) else str(part)
+-                         for part in record)
++        record = [part.hex() if isinstance(part, bytes) else part for part in record]
++        login = "\n".join("" if part is None else part for part in record[:6])
+         found[user_id] = {"account": user_id, "name": name, "key": key, "epoch": epochs.get(user_id) or 0,
+-                          "login": hashlib.sha256(text.encode()).hexdigest()}
++                          "login": hashlib.sha256(login.encode()).hexdigest(), **dict(zip(_LOGIN, record))}
+     return found
+ 
+ 
++async def _own_keys(cur, user_id: str) -> list[dict]:
++    """The keys a password change seals again, as a device sends them."""
++    await cur.execute(
++        "SELECT id, payload, parent_ref, version, payload_hash, client_signature, dek_scope FROM vault_objects "
++        "WHERE owner_id = %s AND object_type = 'dek' AND is_deleted = 0", (user_id,))
++    return [{"id": r[0], "object_type": "dek", "payload": base64.b64encode(r[1]).decode(), "parent_ref": r[2],
++             "version": r[3], "payload_hash": r[4], "signature": (r[5] or b"").hex(), "scope": r[6]}
++            for r in await cur.fetchall()]
++
++
+ async def fingerprint(cur) -> Optional[str]:
+     """Another one after every change of the team and of somebody's password or
+     keys. None: there is neither a team nor an account, the database is a new one."""
+@@ -59,14 +101,14 @@ async def fingerprint(cur) -> Optional[str]:
+     return hashlib.sha256(json.dumps(state).encode()).hexdigest()
+ 
+ 
+-def _entries(directory: Path) -> list[tuple[str, dict]]:
++def entries(directory) -> list[tuple[str, dict]]:
+     """(time and sentence, JSON) of each line. One that somebody or a crash broke is none."""
+-    path, found = directory / FILE, []
++    path, found = Path(directory) / FILE, []
+     for line in path.read_text("utf-8", "replace").split("\n") if path.exists() else ():
+         sentence, _, content = line.partition("  {")
+         try:
+             entry = json.loads("{" + content)
+-        except ValueError:
++        except (ValueError, RecursionError):
+             continue
+         of_account = {"account": str, "login": str, "epoch": int}
+         if all(isinstance(entry.get(name), kind)
+@@ -75,6 +117,11 @@ def _entries(directory: Path) -> list[tuple[str, dict]]:
+     return found
+ 
+ 
++def _sum(entry: dict) -> str:
++    text = json.dumps({name: part for name, part in entry.items() if name != "sum"}, sort_keys=True)
++    return hashlib.sha256(text.encode()).hexdigest()
++
++
+ def _line(at_ms: int, sentence: str, content: dict) -> str:
+     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at_ms / 1000))
+     return f"{when} {sentence}  {json.dumps(content)}\n"
+@@ -108,37 +155,157 @@ def _sentence(record: dict, people: dict[str, dict]) -> str:
+     return f"{said.format(**{**data, 'person': person})}, by {who(body['author'])}"
+ 
+ 
+-async def write_new(cur, directory: Path) -> None:
+-    """Adds what is not in the file yet. Under backup.LOCK; again after a crash."""
+-    known = [content for _, content in _entries(directory)]
+-    hashes = {c.get("hash") for c in known}
++async def write_new(conn, directory: Path, settled: bool = True) -> None:
++    """Adds what is not in the file yet. Under backup.LOCK; again after a crash.
++    ``settled``: the server goes on with this database, so of an account the
++    last line is the login it has. Otherwise only what the file never had."""
++    known = [content for _, content in entries(directory)]
++    hashes = {c.get("hash", c.get("login")) for c in known}
+     before = {c["account"]: c for c in known if "hash" not in c}
+-    people = await _accounts(cur)
+-    await cur.execute("SELECT hash, body, sig, created_at FROM team_log ORDER BY seq")
+     lines = []
+-    for record_hash, body, sig, at_ms in await cur.fetchall():
+-        if record_hash not in hashes:
+-            record = {"body": body, "sig": sig}  # as a device sent it
+-            lines.append(_line(at_ms, _sentence(record, people), {"at": at_ms, "hash": record_hash, "record": record}))
+-    now_ms = int(time.time() * 1000)
+-    for user_id, account in sorted(people.items()):
+-        last = before.get(user_id)
+-        if last is None or last["login"] != account["login"]:
+-            said = ("has an account" if last is None
++    async with conn.cursor() as cur:
++        # One moment of the database: a login and its keys, never those of two passwords.
++        await cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
++        await cur.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT")
++        people = await _accounts(cur)
++        await cur.execute("SELECT hash, body, sig, created_at FROM team_log ORDER BY seq")
++        for record_hash, body, sig, at_ms in await cur.fetchall():
++            if record_hash not in hashes:
++                record = {"body": body, "sig": sig}  # as a device sent it
++                lines.append(_line(at_ms, _sentence(record, people),
++                                   {"at": at_ms, "hash": record_hash, "record": record}))
++        now_ms = int(time.time() * 1000)
++        for user_id, account in sorted(people.items()):
++            last = before.get(user_id, {})
++            same = last.get("login") == account["login"]
++            if (same and "sum" in last) or (not settled and account["login"] in hashes):
++                continue
++            said = ("has an account" if not last
++                    else "has the same password and keys as before" if same  # an older Sezam wrote no record
+                     else "has a new password or new keys" if account["epoch"] >= last["epoch"]
+                     else "has an earlier password or earlier keys again")
+-            lines.append(_line(now_ms, f"{_who(account)} {said}", {"at": now_ms, **account}))
++            entry = {"at": now_ms, **account, "keys": await _own_keys(cur, user_id)}
++            lines.append(_line(now_ms, f"{_who(account)} {said}", {**entry, "sum": _sum(entry)}))
++        await conn.rollback()
+     append(directory, lines)
+ 
+ 
+-async def lost(cur, directory: Path, since: float) -> list[str]:
+-    """The sentences written after ``since`` about what this database does not
++def _newer(lines: list[tuple[str, dict]], here: set[str], since_ms: float = math.inf) -> list[tuple[str, dict]]:
++    """The lines behind the last one the database knows (``here``): of the team
++    log, and of each account. The order of the lines says what is newer, not
++    their time: a clock may have been set back. Of what the database knows no
++    line at all, those since ``since_ms``."""
++    def of(entry: dict) -> str:
++        return "" if "hash" in entry else entry["account"]
++
++    last = {of(entry): n for n, (_, entry) in enumerate(lines) if entry.get("hash", entry.get("login")) in here}
++    return [(sentence, entry) for n, (sentence, entry) in enumerate(lines)
++            if (n > last[of(entry)] if of(entry) in last else entry["at"] >= since_ms)]
++
++
++async def lost(cur, lines: list[tuple[str, dict]], since: float) -> list[str]:
++    """The sentences about what this database, of the time ``since``, does not
+     know (any more)."""
+     await cur.execute("SELECT hash FROM team_log")
+     here = {row[0] for row in await cur.fetchall()} | {a["login"] for a in (await _accounts(cur)).values()}
+-    return [sentence for sentence, content in _entries(directory)
+-            if content["at"] >= since * 1000
+-            and content.get("hash", content.get("login")) not in here]
++    return [sentence for sentence, _ in _newer(lines, here, since * 1000)]
++
++
++# -- A newer login, back into an older database --------------------------------
++
++def _login(entry: dict) -> Optional[Login]:
++    """None: an older Sezam wrote no record there, or it is not as it was written."""
++    try:
++        return Login(**entry) if entry.get("sum") == _sum(entry) else None
++    except ValueError:
++        return None
++
++
++async def _keys_for(cur, now: dict, new: Login) -> Optional[list]:
++    """(version now, key, what is written) of the keys that come with ``new``.
++    None when it does not fit ``now`` as a whole: other identity keys (step 4),
++    or an own key of this database is not in it, or no newer there. That one
++    would stay under the other password, and its folder closed for good."""
++    from .routers.sync import _check_objects
++
++    if (new.signing_pk, new.encryption_pk) != (now["signing_pk"], now["encryption_pk"]):
++        return None
++    signer = bytes.fromhex(now["signing_pk"])
++    checked, theirs, found = _check_objects(new.keys, (signer,)), {key.id: key for key in new.keys}, []
++    for mine in await _own_keys(cur, now["account"]):
++        key = theirs.get(mine["id"])
++        if key is None or not checked[id(key)].verified.get(signer):
++            return None
++        if key.version > mine["version"]:
++            found.append((mine["version"], key, checked[id(key)]))
++        elif (key.version, key.payload_hash) != (mine["version"], mine["payload_hash"]):
++            return None
++    return found
++
++
++async def _found(cur, lines: list[tuple[str, dict]]) -> list[tuple[dict, Login, list]]:
++    """For each account the newest login behind the one it has here that fits."""
++    people = await _accounts(cur)
++    found = {}
++    for _, entry in reversed(_newer(lines, {a["login"] for a in people.values()})):
++        user_id = entry.get("account")
++        if user_id in people and user_id not in found and (new := _login(entry)) is not None:
++            if (keys := await _keys_for(cur, people[user_id], new)) is not None:
++                found[user_id] = people[user_id], new, keys
++    return list(found.values())
++
++
++async def put_back(conn, lines: list[tuple[str, dict]]) -> list[str]:
++    """The database may have gone back to an older state: a backup, or an image
++    of the disk. Who has a newer login in ``lines`` gets it, as his password
++    change wrote it, in one transaction for all. Returns who, for the operator.
++
++    ``lines`` are read before this looks into the database: then a login that
++    changes meanwhile is one they do not know, and stays."""
++    from . import team_log, whole
++    from .routers.sync import replace_key_material
++
++    async with conn.cursor() as cur:
++        if not await _found(cur, lines):
++            return []
++        await conn.begin()
++        try:
++            # The first lock of every push, too; what it sees now is the last state.
++            await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
++            first = next_seq = int((await cur.fetchone())[0])
++            now_ms, who = int(time.time() * 1000), []
++            for now, new, keys in await _found(cur, lines):
++                user_id = now["account"]
++                # Never an epoch the devices know with other keys, nor a session of an older password.
++                epoch = max(new.epoch, now["epoch"] + 1)
++                await cur.execute("SELECT token_epoch FROM users WHERE id = %s FOR UPDATE", (user_id,))
++                token_epoch = int((await cur.fetchone())[0]) + epoch - now["epoch"]
++                await replace_key_material(
++                    cur, user_id, now["epoch"], now_ms, bytes.fromhex(new.encrypted_keypair),
++                    bytes.fromhex(new.argon2_salt), bytes.fromhex(new.auth_salt), bytes.fromhex(new.verify_salt),
++                    new.auth_proof_hash, new.argon2_params, token_epoch)
++                await cur.execute(
++                    "INSERT INTO sync_state (user_id, last_push_seq, last_pull_seq, last_activity, key_epoch) "
++                    "VALUES (%s, 0, 0, %s, 0) ON DUPLICATE KEY UPDATE user_id = user_id", (user_id, now_ms))
++                await cur.execute("UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (epoch, user_id))
++                for version, key, written in keys:
++                    await cur.execute(
++                        "UPDATE vault_objects SET payload = %s, version = %s, commit_seq = %s, payload_hash = %s, "
++                        "client_signature = %s, modified_at = %s, parent_ref = %s, dek_scope = %s "
++                        "WHERE id = %s AND version = %s",
++                        (written.payload, key.version, next_seq, key.payload_hash, written.signature, now_ms,
++                         key.parent_ref, key.scope, key.id, version))
++                    next_seq += 1  # every device gets it with its next pull
++                who.append(_who(now))
++            if next_seq > first:
++                await whole.commit(cur, next_seq, await team_log.load_state(cur))
++                await cur.execute("INSERT INTO commit_log (last_seq, first_seq, token) VALUES (%s, %s, %s)",
++                                  (next_seq - 1, first, secrets.token_hex(16)))
++            await conn.commit()
++        except BaseException:
++            await conn.rollback()
++            raise
++    return who
+ 
+ 
+ def append(directory: Path, lines: list[str]) -> None:
+diff --git a/tests/schema_double.py b/tests/schema_double.py
+index 1447fcd..02672bc 100644
+--- a/tests/schema_double.py
++++ b/tests/schema_double.py
+@@ -18,6 +18,7 @@ import json
+ import pathlib
+ import re
+ import tempfile
++import time
+ from types import SimpleNamespace
+ 
+ import aiomysql
+@@ -220,7 +221,10 @@ class _Cursor(_Opening, MockCursor):
+         elif "information_schema.STATISTICS" in sql:
+             self._results = list(maria.indexes)
+         elif "SELECT GET_LOCK(" in sql:
+-            self._results = [(int(maria.locks.setdefault(args[0], self.conn) is self.conn),)]
++            until = time.monotonic() + min(args[1] if len(args) > 1 else 0, 0.5)  # nobody waits a minute here
++            while maria.locks.setdefault(args[0], self.conn) is not self.conn and time.monotonic() < until:
++                await asyncio.sleep(0.01)
++            self._results = [(int(maria.locks[args[0]] is self.conn),)]
+             if not self._results[0][0]:
+                 await asyncio.sleep(0)  # waited for, in vain
+         elif "RELEASE_LOCK(" in sql:
+diff --git a/tests/test_review2_server_mariadb.py b/tests/test_review2_server_mariadb.py
+index 398701a..ce733df 100644
+--- a/tests/test_review2_server_mariadb.py
++++ b/tests/test_review2_server_mariadb.py
+@@ -41,7 +41,7 @@ def _parse_dsn(dsn: str) -> dict:
+ 
+ 
+ @pytest_asyncio.fixture
+-async def mariadb():
++async def mariadb(tmp_path):
+     if not _DSN:
+         if os.environ.get("SEZAM_REQUIRE_MARIADB"):
+             pytest.fail("SEZAM_REQUIRE_MARIADB is set but SEZAM_TEST_MARIADB is not")
+@@ -56,7 +56,7 @@ async def mariadb():
+         await cur.execute(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4")
+     db = Database(SimpleNamespace(
+         db_host=params["host"], db_port=params["port"], db_user=params["user"],
+-        db_password=params["password"], db_name=name,
++        db_password=params["password"], db_name=name, backup_dir=str(tmp_path),
+     ))
+     await db.connect()
+     try:
+diff --git a/tests/test_s2_login_records.py b/tests/test_s2_login_records.py
+new file mode 100644
+index 0000000..6def5ae
+--- /dev/null
++++ b/tests/test_s2_login_records.py
+@@ -0,0 +1,593 @@
++"""A password changed since the backup stays changed after the restore
++(server/app/team_changes.py ``put_back``).
++
++People change a password because somebody else has it. Until now a restore of an
++older database made the old one good again and the new one useless. The file
++beside the backups holds each login whole: the keypair and every own key, as
++the password seals them. The last one goes back into an older database, whoever
++put that there, or nothing of it does: a half would close folders for good.
++
++The real API and ``Database`` on tests/schema_double.py; on a real MariaDB with
++a real server and desktop in tests/test_s2_login_records_mariadb.py.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import base64
++import copy
++import hashlib
++import json
++import threading
++import time
++
++import pytest
++import pytest_asyncio
++
++pytest.importorskip("aiomysql")
++
++from server.app import backup, dependencies, team_changes, team_log  # noqa: E402
++from server.app.auth import create_jwt  # noqa: E402
++from tests.test_review2_rotation_server import _rotation  # noqa: E402
++from tests.test_s1_whole_database import running  # noqa: E402,F401
++from tests.test_s2_backup import _change, _data, _files, _restore, keeper  # noqa: E402,F401
++from tests.test_server_spec import app_client, mock_db  # noqa: E402,F401  (fixtures)
++from tests.test_team_log_server import ADMIN, BOB, CAROL, FOLDER, K1, K3, _auth  # noqa: E402
++from tests.test_team_log_server_push import _obj, _push  # noqa: E402
++
++OLD, NEW, NEWER = "the leaked one", "the new one", "a third one"
++PRIVATE, LATER = K3, "01JD0000000000000000000009"  # ADMIN's own folders; K1 is the shared one's
++
++
++def _keypair(password: str) -> bytes:
++    return bytes((1, 1, 7)) + hashlib.sha256(password.encode()).digest() * 5
++
++
++def _proof(password: str) -> bytes:
++    return hashlib.sha256(b"proof of " + password.encode()).digest()
++
++
++def _user(maria, who=ADMIN) -> dict:
++    return next(u for u in maria.storage["users"] if u["id"] == who)
++
++
++def _keys(maria, who=ADMIN) -> list[dict]:
++    return [o for o in maria.storage["vault_objects"]
++            if o["owner_id"] == who and o["object_type"] == "dek" and not o["is_deleted"]]
++
++
++def _sealed(password: str, key: str) -> bytes:
++    return f"{key} sealed with {password}".encode()
++
++
++async def _set_password(server, password: str, left: tuple = ()) -> None:
++    """ADMIN's password change as a device sends it: the keypair and every own
++    key, sealed again; ``left``: those it cannot open go as they are."""
++    epoch = next((s["key_epoch"] for s in server.maria.storage["sync_state"] if s["user_id"] == ADMIN), 0)
++    sk = server.team.sk[ADMIN]
++    resp = await server.client.post("/api/sync", json={
++        "objects": [_obj(sk, key["id"], "dek", bytes(key["payload"]) if key["id"] in left else
++                         _sealed(password, key["id"]), parent=key["parent_ref"],
++                         version=key["version"] + (key["id"] not in left)) for key in _keys(server.maria)],
++        "atomic_batch": True, "key_epoch": epoch + 1,
++        "key_rotation": {**await _rotation(server.client, sk, _keypair(password), _proof(password)),
++                         **({"current_auth_proof": _proof(server.password).hex()} if server.password else {})},
++    }, headers=_auth(server.team.token[ADMIN]))
++    assert resp.status_code == 200, resp.text
++    server.password, server.team.token[ADMIN] = password, resp.json()["token"]
++
++
++async def _is(server, password: str, *not_these: str) -> None:
++    """``password`` opens the account on a new device, and all of its keys; the others open nothing."""
++    maria = server.maria
++    for tried in (*not_these, password):
++        _user(maria)["recovery_attempts"] = 0
++        maria.storage["recovery_name_limits"] = []
++        resp = await server.client.post("/api/auth/recover", json={
++            "username": "admin", "auth_proof": _proof(tried).hex()})
++        assert (resp.status_code == 200) == (tried == password), (tried, resp.text)
++    assert resp.json()["encrypted_keypair"] == _keypair(password).hex()
++    assert {bytes(key["payload"]) for key in _keys(maria)} == {_sealed(password, key["id"]) for key in _keys(maria)}
++
++
++def _logins(maria, who=ADMIN) -> list[dict]:
++    return [entry for _, entry in team_changes.entries(maria.backups) if entry.get("account") == who]
++
++
++def _rewrite(maria, change) -> None:
++    """The file, its lines changed by hand; a checksum is made for each again."""
++    lines = []
++    for sentence, entry in team_changes.entries(maria.backups):
++        if "account" in entry:
++            entry = change(entry)
++            if "sum" in entry:
++                entry["sum"] = team_changes._sum(entry)
++        lines.append(f"{sentence}  {json.dumps(entry)}\n")
++    (maria.backups / team_changes.FILE).write_text("".join(lines))
++
++
++@pytest_asyncio.fixture
++async def server(running, keeper):  # noqa: F811
++    """ADMIN's password is OLD, with the key of a shared folder and one of his
++    own; ``server.backup`` is of then. The background task has looked."""
++    running.password = None
++    resp = await _push(running.client, running.team, ADMIN, [
++        _obj(running.team.sk[ADMIN], PRIVATE, "dek", b"sealed before there was a password")])
++    assert resp.status_code == 200, resp.text
++    dependencies.get_db().keeper = running.keeper = keeper
++    await _set_password(running, OLD)
++    await keeper.look()
++    running.backup, = _files(running.maria)
++    running.image, running.then = copy.deepcopy(dict(running.maria.storage)), _data(running.maria)
++    return running
++
++
++def _swap_the_disk(server) -> None:
++    server.maria.storage.clear()
++    server.maria.storage.update(copy.deepcopy(server.image))
++
++
++async def _start(server) -> None:
++    (await server.start()).keeper = server.keeper
++
++
++async def _put_the_image_back(server) -> None:
++    """The disk of the database, of the time of the backup, and a start."""
++    _swap_the_disk(server)
++    await _start(server)
++
++
++async def _by_command(server) -> list:
++    said: list = []
++    await _restore(server.maria, server.backup, said)
++    await _start(server)
++    return said
++
++
++# -- After the older database is back -----------------------------------------
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("back", (_by_command, _put_the_image_back))
++async def test_the_new_password_stays_and_the_leaked_one_is_dead(server, back):
++    maria = server.maria
++    await _set_password(server, NEW)
++    after, sessions = copy.deepcopy(_keys(maria)), dict(server.team.token)
++    epoch = maria.storage["sync_state"][0]["key_epoch"]
++    seq = server.image["commit_counter"][0]["next_seq"]
++    said = await back(server)
++    await _is(server, NEW, OLD)
++    kept = [{name: part for name, part in key.items() if name not in ("commit_seq", "modified_at")} for key in after]
++    assert [{name: key[name] for name in kept[0]} for key in _keys(maria)] == kept
++    # Every device gets the keys with its next pull, and sees that the server went back.
++    assert min(key["commit_seq"] for key in _keys(maria)) >= seq
++    assert maria.storage["commit_log"][-1]["first_seq"] == seq
++    assert maria.storage["commit_log"][-1]["last_seq"] == maria.storage["commit_counter"][0]["next_seq"] - 1
++    assert next(s for s in maria.storage["sync_state"] if s["user_id"] == ADMIN)["key_epoch"] == epoch
++    # The session of the old password is over, the one of the new password goes on.
++    assert (await server.client.get("/api/sync", headers=_auth(sessions[ADMIN]))).status_code == 200
++    assert _user(maria)["token_epoch"] == 2
++    if said is not None:
++        said = "\n".join(said)
++        assert "changed their password after that backup" in said and "admin (" in said and "restore the same" in said
++        assert "does not know this any more" not in said
++    # And once only: the next start finds nothing to do.
++    again = copy.deepcopy(dict(maria.storage))
++    await server.start()
++    assert dict(maria.storage) == again
++
++
++@pytest.mark.asyncio
++async def test_the_last_of_several_passwords_is_the_one(server):
++    await _set_password(server, NEW)
++    middle = server.team.token[ADMIN]
++    await _set_password(server, NEWER)
++    await _put_the_image_back(server)  # one look, not one more with a start after it
++    await _is(server, NEWER, OLD, NEW)
++    assert (await server.client.get("/api/sync", headers=_auth(middle))).status_code == 401
++
++
++@pytest.mark.asyncio
++async def test_the_background_task_finds_an_older_database_under_a_running_server(server):
++    """MariaDB alone was started again on an older disk, or the directory of the
++    file was not there at the start."""
++    await _set_password(server, NEW)
++    _swap_the_disk(server)
++    await _is(server, OLD, NEW)
++    await server.keeper.look()
++    await _is(server, NEW, OLD)
++    assert _logins(server.maria)[-1]["login"] == _logins(server.maria)[1]["login"]
++
++
++@pytest.mark.asyncio
++async def test_nobody_changed_a_password_and_nothing_is_touched(server):
++    await _change(server, "access.set", {"folder": FOLDER, "user_id": CAROL, "level": "write"})
++    await server.keeper.look()
++    await _by_command(server)
++    assert _data(server.maria) == server.then
++
++
++@pytest.mark.asyncio
++async def test_a_password_that_came_back_with_the_database_is_the_last_one(server):
++    """The newer one did not fit, the team went on with the old one: the order
++    of the lines says so, not the number of the key change."""
++    maria = server.maria
++    await _set_password(server, NEW)
++    _rewrite(maria, lambda entry: {**entry, "sum": ""} if entry["epoch"] == 2 else entry)
++    path = maria.backups / team_changes.FILE
++    path.write_text(path.read_text().replace(team_changes._sum(_logins(maria)[-1]), "damaged"))
++    await _put_the_image_back(server)
++    await _is(server, OLD, NEW)
++    await server.keeper.look()
++    assert [entry["epoch"] for entry in _logins(maria)] == [1, 2, 1]
++    server.password = OLD
++    server.team.token[ADMIN] = (await _signed_in(server))
++    await _set_password(server, NEWER)
++    assert [entry["epoch"] for entry in _logins(maria)] == [1, 2, 1, 2]
++    await _by_command(server)
++    await _is(server, NEWER, OLD, NEW)
++
++
++async def _signed_in(server) -> str:
++    return create_jwt(dependencies.get_jwt_manager().signing_key, ADMIN, "admin", True, 3600,
++                      token_epoch=_user(server.maria)["token_epoch"])
++
++
++@pytest.mark.asyncio
++async def test_the_number_of_the_key_change_never_repeats(server):
++    """The database is of a time line that had counted further: a device that
++    knows its number 7 with other keys would take the newer ones for its own."""
++    maria = server.maria
++    await _set_password(server, NEW)
++    state = next(s for s in server.image["sync_state"] if s["user_id"] == ADMIN)
++    state["key_epoch"] = 7
++    await _put_the_image_back(server)
++    await _is(server, NEW, OLD)
++    assert next(s for s in maria.storage["sync_state"] if s["user_id"] == ADMIN)["key_epoch"] == 8
++
++
++# -- Only as a whole, only the same person ------------------------------------
++
++def _without_a_key(entry):
++    return {**entry, "keys": [key for key in entry["keys"] if key["id"] != PRIVATE]}
++
++
++def _an_older_key(entry):
++    return {**entry, "keys": [{**key, "version": key["version"] - 1} for key in entry["keys"]]}
++
++
++def _a_key_somebody_wrote(entry):
++    return {**entry, "keys": [{**key, "payload": "AAAA", "payload_hash": hashlib.sha256(b"\0\0\0").hexdigest()}
++                              for key in entry["keys"]]}
++
++
++def _other_identity_keys(entry):
++    return {**entry, "signing_pk": "ab" * 32}
++
++
++def _another_encryption_key(entry):
++    return {**entry, "encryption_pk": "ab" * 32}
++
++
++def _no_password_yet(entry):
++    return {**entry, "encrypted_keypair": None}
++
++
++def _not_as_it_was_written(entry):
++    return {**entry, "argon2_salt": "no hex"}
++
++
++def _of_an_older_sezam(entry):
++    return {name: entry[name] for name in ("at", "account", "name", "key", "epoch", "login")}
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("change", (
++    _without_a_key, _an_older_key, _a_key_somebody_wrote, _other_identity_keys, _another_encryption_key,
++    _no_password_yet, _not_as_it_was_written, _of_an_older_sezam))
++async def test_a_login_that_does_not_fit_changes_nothing_and_is_named(server, change):
++    await _set_password(server, NEW)
++    _rewrite(server.maria, lambda entry: change(entry) if entry["epoch"] == 2 and entry["account"] == ADMIN else entry)
++    said = "\n".join(await _by_command(server))
++    assert _data(server.maria) == server.then
++    await _is(server, OLD, NEW)
++    assert "does not know this any more" in said and "has a new password or new keys" in said
++
++
++@pytest.mark.asyncio
++async def test_a_key_as_new_as_the_newer_one_is_not_given_up(server):
++    """Two time lines after an earlier restore: the same number, not the same key."""
++    await _set_password(server, NEW)
++    sk = server.team.sk[ADMIN]
++
++    def as_new_as_here(entry):
++        return {**entry, "keys": [_obj(sk, key["id"], "dek", b"of the other time line", parent=key["parent_ref"],
++                                       version=key["version"] - 1) for key in entry["keys"]]}
++
++    _rewrite(server.maria, lambda entry: as_new_as_here(entry) if entry["epoch"] == 2 else entry)
++    await _by_command(server)
++    assert _data(server.maria) == server.then
++
++
++@pytest.mark.asyncio
++async def test_a_key_the_password_change_left_as_it_was_is_no_obstacle(server):
++    """One this device never could open: it was sent as it is, and stays."""
++    await _set_password(server, NEW, left=(PRIVATE,))
++    await _put_the_image_back(server)
++    assert {bytes(key["payload"]) for key in _keys(server.maria)} == {_sealed(NEW, K1), _sealed(OLD, PRIVATE)}
++    assert _user(server.maria)["encrypted_keypair"] == _keypair(NEW)
++
++
++@pytest.mark.asyncio
++async def test_the_last_one_that_fits_is_better_than_the_leaked_one(server):
++    await _set_password(server, NEW)
++    await _set_password(server, NEWER)
++    _rewrite(server.maria, lambda entry: _other_identity_keys(entry) if entry["epoch"] == 3 else entry)
++    said = "\n".join(await _by_command(server))
++    await _is(server, NEW, OLD, NEWER)
++    assert said.count("admin (") == 2  # he got one back, and a still newer one is lost
++
++
++@pytest.mark.asyncio
++async def test_a_key_the_older_database_lacks_does_not_come_alone(server):
++    """Its folder is not there: a device brings both. The rest is taken."""
++    resp = await server.client.post("/api/sync", headers=_auth(server.team.token[ADMIN]), json={
++        "objects": [_obj(server.team.sk[ADMIN], LATER, "dek", _sealed(OLD, LATER))], "key_epoch": 1})
++    assert resp.status_code == 200, resp.text
++    await _set_password(server, NEW)
++    assert len(_logins(server.maria)[-1]["keys"]) == 3
++    await _by_command(server)
++    await _is(server, NEW, OLD)
++    assert {key["id"] for key in _keys(server.maria)} == {K1, PRIVATE}
++
++
++# -- The file is damaged, old, or of somebody else ----------------------------
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("cut", (1, 40, 900))
++async def test_half_a_last_line_is_no_login(server, cut):
++    await _set_password(server, NEW)
++    await _set_password(server, NEWER)
++    path = server.maria.backups / team_changes.FILE
++    path.write_bytes(path.read_bytes()[:-1 - cut])
++    await _put_the_image_back(server)
++    await _is(server, NEW, OLD, NEWER)
++
++
++@pytest.mark.asyncio
++async def test_a_line_with_one_wrong_character_is_no_login(server):
++    """What the server checks a password by cannot be checked itself: with it
++    wrong, no password opens the account."""
++    await _set_password(server, NEW)
++    path, entry = server.maria.backups / team_changes.FILE, _logins(server.maria)[-1]
++    proof = entry["auth_proof_hash"]
++    path.write_text(path.read_text().replace(proof, ("1" if proof[0] == "0" else "0") + proof[1:]))
++    await _by_command(server)
++    await _is(server, OLD, NEW)
++
++
++@pytest.mark.asyncio
++async def test_a_file_that_is_older_than_the_database_changes_nothing(server):
++    path = server.maria.backups / team_changes.FILE
++    older = path.read_bytes()
++    await _set_password(server, NEW)
++    await _set_password(server, NEWER)
++    path.write_bytes(older)
++    await server.start()
++    await _is(server, NEWER, OLD, NEW)
++    # Nor one that lacks only the login here: nobody can say what came after it.
++    await server.keeper.look()
++    _rewrite(server.maria, lambda entry: {**entry, "login": "0" * 64} if entry["epoch"] == 1 else entry)
++    said = "\n".join(await _by_command(server))
++    await _is(server, OLD, NEW, NEWER)
++    assert "has a new password" in said  # it is named, though
++
++
++@pytest.mark.asyncio
++async def test_the_file_of_another_server_or_of_people_who_are_gone_changes_nothing(server):
++    await _set_password(server, NEW)
++    _rewrite(server.maria, lambda entry: {**entry, "account": "01JX" + entry["account"][4:]})
++    await _by_command(server)
++    await _is(server, OLD, NEW)
++    assert len(server.maria.storage["users"]) == 3
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("garbage", (
++    b"\0" * 5000, b'x  {"at": 1, "account": "' + ADMIN.encode() + b'", "login": "l", "epoch": 9, "sum": 4}\n',
++    b'y  {"at": ' + b"[" * 100_000 + b"\n", "ř  {}\n".encode("latin2")))
++async def test_no_line_stops_a_start(server, garbage):
++    with open(server.maria.backups / team_changes.FILE, "ab") as file:
++        file.write(garbage)
++    await server.start()
++    await _is(server, OLD, NEW)
++
++
++@pytest.mark.asyncio
++async def test_a_file_that_cannot_be_read_stops_no_start_and_is_read_later(server, monkeypatch, caplog):
++    await _set_password(server, NEW)
++    with monkeypatch.context() as broken:
++        def gone(_directory):
++            raise OSError(5, "Input/output error")
++        broken.setattr(team_changes, "entries", gone)
++        await _put_the_image_back(server)
++    assert "Input/output error" in caplog.text
++    await _is(server, OLD, NEW)
++    await server.keeper.look()
++    await _is(server, NEW, OLD)
++
++
++@pytest.mark.asyncio
++async def test_a_file_on_a_disk_that_hangs_stops_no_start(server, monkeypatch):
++    from server.app import database
++    back, entries = threading.Event(), team_changes.entries
++    monkeypatch.setattr(database, "FILE_WAIT_S", 0.1)
++    monkeypatch.setattr(team_changes, "entries", lambda directory: back.wait(20) and entries(directory))
++    try:
++        await asyncio.wait_for(_put_the_image_back(server), 5)
++    finally:
++        back.set()
++    await _is(server, OLD, NEW)
++
++
++# -- Into the file ------------------------------------------------------------
++
++@pytest.mark.asyncio
++async def test_the_login_is_in_the_file_before_the_change_is_answered(server):
++    """No look of the background task is between them, and nobody else may read it."""
++    await _set_password(server, NEW)
++    last = _logins(server.maria)[-1]
++    assert bytes.fromhex(last["encrypted_keypair"]) == _keypair(NEW)
++    assert {key["id"] for key in last["keys"]} == {K1, PRIVATE}
++    assert (server.maria.backups / team_changes.FILE).stat().st_mode & 0o777 == 0o600
++
++
++@pytest.mark.asyncio
++async def test_a_server_that_runs_writes_it_down_at_once(server):
++    """``keep`` as app/main.py starts it; its next look is 15 seconds away."""
++    task = asyncio.create_task(backup.keep(dependencies.get_db(), server.maria.config))
++    await asyncio.sleep(0)
++    assert dependencies.get_db().keeper is not server.keeper
++    await _set_password(server, NEW)
++    assert bytes.fromhex(_logins(server.maria)[-1]["encrypted_keypair"]) == _keypair(NEW)
++    task.cancel()
++
++
++@pytest.mark.asyncio
++async def test_it_waits_for_another_that_writes_the_file_just_now(server):
++    """Another worker, or the password change of somebody else a moment ago."""
++    server.maria.locks[backup.LOCK] = "another"
++    asyncio.get_running_loop().call_later(0.2, server.maria.locks.pop, backup.LOCK)
++    await _set_password(server, NEW)
++    assert bytes.fromhex(_logins(server.maria)[-1]["encrypted_keypair"]) == _keypair(NEW)
++
++
++def _changed_by_hand(maria) -> None:
++    """A whole password change of another device, in between."""
++    _user(maria)["encrypted_keypair"] = _keypair(NEWER)
++    for key in _keys(maria):
++        key.update(payload=_sealed(NEWER, key["id"]), version=key["version"] + 1)
++
++
++@pytest.mark.asyncio
++async def test_a_line_is_never_of_two_passwords(server):
++    await _set_password(server, NEW)
++    (server.maria.backups / team_changes.FILE).unlink()
++    server.maria.at["dek_scope FROM vault_objects"] = lambda: _changed_by_hand(server.maria)
++    server.keeper.noted = None
++    await server.keeper.look()
++    first = _logins(server.maria)[0]
++    assert bytes.fromhex(first["encrypted_keypair"]) == _keypair(NEW)
++    assert {base64.b64decode(key["payload"]) for key in first["keys"]} == {_sealed(NEW, K1), _sealed(NEW, PRIVATE)}
++
++
++@pytest.mark.asyncio
++async def test_a_password_changed_while_the_file_is_looked_at_stays(server):
++    await _set_password(server, NEW)
++    _swap_the_disk(server)
++    server.maria.at["SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE"] = (
++        lambda: _changed_by_hand(server.maria))
++    await _start(server)
++    assert _user(server.maria)["encrypted_keypair"] == _keypair(NEWER)
++    assert {bytes(key["payload"]) for key in _keys(server.maria)} == {_sealed(NEWER, K1), _sealed(NEWER, PRIVATE)}
++
++
++@pytest.mark.asyncio
++async def test_a_full_disk_does_not_stop_a_password_change(server, monkeypatch, caplog):
++    append = team_changes.append
++
++    def full(_directory, _lines):
++        raise OSError(28, "No space left on device")
++
++    monkeypatch.setattr(team_changes, "append", full)
++    await _set_password(server, NEW)
++    await _is(server, NEW, OLD)
++    assert "No space left" in caplog.text
++    # There is room again; a restore before the next look has it, too.
++    monkeypatch.setattr(team_changes, "append", append)
++    await _by_command(server)
++    await _is(server, NEW, OLD)
++
++
++@pytest.mark.asyncio
++async def test_a_hanging_disk_stops_no_password_change_and_holds_one_thread(server, monkeypatch):
++    back, entries, waiting = threading.Event(), team_changes.entries, []
++
++    def hangs(directory):
++        waiting.append(threading.get_ident())
++        back.wait(20)
++        return entries(directory)
++
++    monkeypatch.setattr(backup, "NOTE_WAIT_S", 0.05)
++    monkeypatch.setattr(team_changes, "entries", hangs)
++    try:
++        for password in (NEW, NEWER, NEW + "!", NEWER + "!"):
++            await asyncio.wait_for(_set_password(server, password), 5)
++        assert len(waiting) == 1
++    finally:
++        back.set()
++    for _ in range(200):
++        await asyncio.sleep(0.01)
++        if len(_logins(server.maria)) > 1 and backup.LOCK not in server.maria.locks:
++            break
++    assert bytes.fromhex(_logins(server.maria)[-1]["encrypted_keypair"]) == _keypair(NEWER + "!")
++
++
++@pytest.mark.asyncio
++async def test_a_file_of_an_older_sezam_gets_the_whole_logins(server):
++    """Its lines have no keys in them: the first look writes them."""
++    maria = server.maria
++    _rewrite(maria, _of_an_older_sezam)
++    server.keeper.noted = None  # a new start
++    await server.keeper.look()
++    assert ["sum" in entry for entry in _logins(maria)] == [False, True]
++    await _set_password(server, NEW)
++    await _by_command(server)
++    await _is(server, NEW, OLD)
++
++
++@pytest.mark.asyncio
++async def test_a_restore_right_after_an_image_does_not_take_the_image_for_the_last_word(server):
++    """The operator put the disk of last week back, saw that it was the wrong
++    one, and restored last night's backup without a start in between."""
++    await _set_password(server, NEW)
++    _swap_the_disk(server)
++    await _by_command(server)
++    await _is(server, NEW, OLD)
++
++
++@pytest.mark.asyncio
++async def test_a_damaged_database_is_not_written_down_before_a_restore(server, monkeypatch):
++    maria = server.maria
++    with monkeypatch.context() as broken:
++        broken.setattr(team_changes, "append", lambda directory, lines: None)
++        await _set_password(server, NEW)
++    maria.lose_table("team_log")
++    await _by_command(server)
++    await _is(server, OLD, NEW)
++
++
++@pytest.mark.asyncio
++async def test_a_file_moved_away_brings_the_password_of_the_backup_back(server):
++    """The way out when a stranger chose the newer one, or nobody knows it."""
++    await _set_password(server, NEW)
++    await _by_command(server)
++    (server.maria.backups / team_changes.FILE).rename(server.maria.backups / "away.log")
++    await _by_command(server)
++    await _is(server, OLD, NEW)
++    await server.keeper.look()
++    await server.start()
++    await _is(server, OLD, NEW)
++
++
++# -- What the operator is told ------------------------------------------------
++
++@pytest.mark.asyncio
++async def test_a_clock_set_back_hides_no_removal(server, monkeypatch):
++    """By the time of its line the removal was before the backup."""
++    real = time.time
++    with monkeypatch.context() as wrong:
++        wrong.setattr(team_log.time, "time", lambda: real() - 7 * 86_400)
++        await _change(server, "member.remove", {"user_id": BOB})
++        await server.keeper.look()
++    said = "\n".join(await _by_command(server))
++    assert "bob" in said and "removed, by admin" in said
+diff --git a/tests/test_s2_login_records_mariadb.py b/tests/test_s2_login_records_mariadb.py
+new file mode 100644
+index 0000000..3bb3f1f
+--- /dev/null
++++ b/tests/test_s2_login_records_mariadb.py
+@@ -0,0 +1,358 @@
++"""A password changed since the backup, with a real desktop, a real server and
++the real command on a real MariaDB; and what only a real database shows: a kill
++after any statement, a password change in the middle of the file's look.
++
++Skipped without SEZAM_TEST_MARIADB (see tests/test_review2_server_mariadb.py).
++"""
++
++from __future__ import annotations
++
++import asyncio
++import os
++import pathlib
++import socket
++import subprocess
++import sys
++import time
++import urllib.request
++
++import pytest
++
++pytest.importorskip("aiomysql")
++
++import aiomysql  # noqa: E402
++import click  # noqa: E402
++
++from server.app import backup, team_changes  # noqa: E402
++from sezam import cli  # noqa: E402
++from sezam.vault.log_put_back import full_resync_refusal  # noqa: E402
++from sezam.vault.revocation import revoke_member  # noqa: E402
++from sezam.vault.sync_client import KeyEpochStale  # noqa: E402
++from tests.test_integration_client_server import (  # noqa: E402
++    PASSWORD,
++    _client,
++    _entry_value,
++    _logged_member,
++    _share_with_logged_member,
++    _vault,
++)
++from tests.test_r13_token_from_before_the_account import _change_password  # noqa: E402
++from tests.test_review2_server_mariadb import _DSN, _parse_dsn, _signed, mariadb  # noqa: E402,F401
++from tests.test_rollback_commit_token_sm7 import sees_rollback  # noqa: E402
++from tests.test_s1_upgrade_mariadb import _team, _worker, name  # noqa: E402,F401
++from tests.test_s2_backup_mariadb import _restore, config  # noqa: E402,F401
++
++ROOT = pathlib.Path(__file__).resolve().parent.parent
++NEW_PASSWORD = "after-the-leak-pw!"
++
++
++class Service:
++    """The server as compose.yaml runs it: a process, and its command beside it."""
++
++    def __init__(self, database: str, directory: pathlib.Path):
++        params = _parse_dsn(_DSN)
++        with socket.socket() as free:
++            free.bind(("127.0.0.1", 0))
++            self.port = free.getsockname()[1]
++        self.url, self.backups, self.process = f"http://127.0.0.1:{self.port}", directory / "backups", None
++        self.environment = {
++            **os.environ, "SEZAM_DB_HOST": params["host"], "SEZAM_DB_PORT": str(params["port"]),
++            "SEZAM_DB_USER": params["user"], "SEZAM_DB_PASSWORD": params["password"], "SEZAM_DB_NAME": database,
++            "SEZAM_BACKUP_DIR": str(self.backups), "SEZAM_JWT_KEY_PATH": str(directory / "jwt.key"),
++            "SEZAM_HMAC_SECRET": "of-this-test-only-0123456789abcdef", "SEZAM_BASE_URL": self.url,
++        }
++
++    def start(self) -> None:
++        self.process = subprocess.Popen(
++            [sys.executable, "-m", "uvicorn", "server.app.main:app", "--host", "127.0.0.1", "--port", str(self.port),
++             "--log-level", "warning"], cwd=ROOT, env=self.environment)
++        for _ in range(300):
++            try:
++                urllib.request.urlopen(f"{self.url}/health", timeout=2).close()
++                return
++            except OSError:
++                assert self.process.poll() is None, "the server ended"
++                time.sleep(0.1)
++        raise AssertionError("the server does not answer")
++
++    def stop(self) -> None:
++        if self.process is not None:
++            self.process.terminate()
++            self.process.wait(20)
++
++    def command(self, *words: str) -> str:
++        done = subprocess.run([sys.executable, "-m", "server.app.backup", *words], cwd=ROOT, env=self.environment,
++                              capture_output=True, text=True, timeout=120)
++        assert done.returncode == 0, done.stdout + done.stderr
++        return done.stdout
++
++
++@pytest.fixture
++def service(mariadb, name, tmp_path):  # noqa: F811
++    service = Service(name, tmp_path)
++    service.start()
++    yield service
++    service.stop()
++
++
++def _image(database: str) -> dict:
++    """Every row there is, as an image of the disk holds them."""
++    async def read():
++        db = await _worker(database)
++        try:
++            async with db.acquire() as conn, conn.cursor() as cur:
++                await cur.execute("SHOW TABLES")
++                rows = {}
++                for (table,) in await cur.fetchall():
++                    await cur.execute(f"SELECT * FROM `{table}`")
++                    rows[table] = await cur.fetchall()
++                return rows
++        finally:
++            await db.close()
++    return asyncio.run(read())
++
++
++def _put_back(database: str, image: dict) -> None:
++    async def write():
++        db = await _worker(database)
++        try:
++            async with db.acquire() as conn, conn.cursor() as cur:
++                await cur.execute("SET FOREIGN_KEY_CHECKS = 0")
++                for table, rows in image.items():
++                    await cur.execute(f"DELETE FROM `{table}`")
++                    if rows:
++                        await cur.executemany(
++                            f"INSERT INTO `{table}` VALUES ({', '.join(['%s'] * len(rows[0]))})", rows)
++                await cur.execute("SET FOREIGN_KEY_CHECKS = 1")
++        finally:
++            await db.close()
++    asyncio.run(write())
++
++
++def _opens_all(service: Service, directory: pathlib.Path, password: str):
++    """A device nobody has used yet, with nothing but the name and the password."""
++    device = _vault(directory, "admin")
++    cli._server_connect_flow(service.url, device, password)
++    assert _entry_value(device, "Mine", "bank", "password") == "private"
++    assert _entry_value(device, "Team", "vpn", "password") == "shared"
++    return device
++
++
++def _refused(service: Service, directory: pathlib.Path, password: str, capsys) -> None:
++    """The server takes it for a wrong password; the desktop then asks for an invitation."""
++    device = _vault(directory, "admin")
++    capsys.readouterr()
++    with pytest.raises((OSError, click.Abort)):  # nobody answers
++        cli._server_connect_flow(service.url, device, password)
++    assert "Na tomto serveri nemas ucet" in capsys.readouterr().out
++    assert _entry_value(device, "Mine", "bank", "password") is None
++    device.lock()
++
++
++@pytest.mark.parametrize("rekeyed", (False, True))
++@pytest.mark.parametrize("by_command", (True, False))
++def test_a_new_device_opens_the_vault_with_the_new_password_after_a_restore(service, name, tmp_path, capsys,  # noqa: F811
++                                                                             by_command, rekeyed):
++    """The whole way: people, a leak, a new password, the older database.
++
++    ``rekeyed``: since the backup a member was removed too, so the folder he
++    knew has another key, which the older database lacks; the old one names no
++    folder any more."""
++    url = service.url
++    laptop = _vault(tmp_path / "laptop", "admin")
++    mine = laptop.create_node("Mine")
++    laptop.create_entry(mine, "bank", [{"key": "password", "value": "private", "sensitive": True}])
++    team = laptop.create_node("Team")
++    laptop.create_entry(team, "vpn", [{"key": "password", "value": "shared", "sensitive": True}])
++    cli._server_connect_flow(url, laptop, PASSWORD)
++    phone = _opens_all(service, tmp_path / "phone", PASSWORD)
++    member = _logged_member(url, tmp_path, laptop)
++    _share_with_logged_member(url, laptop, member, team)
++    _client(laptop, url).push()
++    for _ in range(200):  # the background task knows the password, as a server that runs for a while does
++        if [e for _, e in team_changes.entries(service.backups) if e.get("epoch") == 0]:
++            break
++        time.sleep(0.1)
++    service.command("now")
++    image = _image(name)
++
++    if rekeyed:
++        revoke_member(laptop, _client(laptop, url), member)
++        _client(laptop, url).push()
++    _change_password(laptop, url, PASSWORD, NEW_PASSWORD)
++
++    if by_command:
++        first = service.command("list").splitlines()[0].split()[0]
++        said = service.command("restore", first, "--yes")
++        assert "changed their password after that backup" in said and "admin (" in said
++    else:
++        service.stop()
++        _put_back(name, image)
++        service.start()
++
++    tablet = _opens_all(service, tmp_path / "tablet", NEW_PASSWORD)
++    _refused(service, tmp_path / "thief", PASSWORD, capsys)
++
++    # The device that made the change goes on, and what it writes gets to the others.
++    client = _client(laptop, url)
++    assert sees_rollback(client)
++    assert full_resync_refusal(client) is None  # as 'sezam pull --full-resync' asks first
++    client.full_resync(confirmed=True)
++    laptop.create_entry(mine, "later", [{"key": "password", "value": "after", "sensitive": True}])
++    client.push()
++    _client(tablet, url).pull()
++    assert _entry_value(tablet, "Mine", "later", "password") == "after"
++    assert _entry_value(tablet, "Team", "vpn", "password") == "shared"
++    # A device that still has the old password asks for the new one, and goes on.
++    behind = _client(phone, url)
++    with pytest.raises(KeyEpochStale):
++        behind.full_resync(confirmed=True)
++    behind.adopt_rotated_key_material(phone, NEW_PASSWORD)
++    _client(phone, url).full_resync(confirmed=True)
++    assert _entry_value(phone, "Mine", "later", "password") == "after"
++    # Somebody can change it once more, and the last one is the one.
++    _change_password(tablet, url, NEW_PASSWORD, NEW_PASSWORD + "2")
++    _opens_all(service, tmp_path / "third", NEW_PASSWORD + "2").lock()
++    for vault in (laptop, phone, tablet):
++        vault.lock()
++
++
++# -- Killed, and in the middle of each other ----------------------------------
++
++KEYS = ("01JD0000000000000000000007", "01JD0000000000000000000008")
++
++
++async def _change(db, user: dict, number: int) -> None:
++    """What the push of a password change writes; ``number``: which password it is."""
++    async with db.transaction() as conn, conn.cursor() as cur:
++        await cur.execute("SELECT next_seq FROM commit_counter WHERE id = 1 FOR UPDATE")
++        seq = (await cur.fetchone())[0]
++        for n, key in enumerate(KEYS):
++            sealed = _signed(user["sk"], key, number, "dek")
++            await cur.execute(
++                "REPLACE INTO vault_objects (id, object_type, owner_id, signature_user_id, dek_scope, payload, version, "
++                "commit_seq, payload_hash, client_signature, modified_at) "
++                "VALUES (%s, 'dek', %s, %s, 'folder', FROM_BASE64(%s), %s, %s, %s, %s, 1)",
++                (key, user["id"], user["id"], sealed.payload, number, seq + n, sealed.payload_hash,
++                 bytes.fromhex(sealed.signature)))
++        await cur.execute(
++            "UPDATE users SET encrypted_keypair = %s, argon2_salt = 's', auth_salt = 's', verify_salt = 's', "
++            "auth_proof_hash = %s, token_epoch = %s WHERE id = %s", (b"%d" % number, f"{number}", number, user["id"]))
++        await cur.execute("UPDATE sync_state SET key_epoch = %s WHERE user_id = %s", (number, user["id"]))
++        await cur.execute("INSERT INTO commit_log (last_seq, first_seq, token) VALUES (%s, %s, REPEAT('p', 32))",
++                          (seq + 1, seq))
++        await cur.execute("UPDATE commit_counter SET next_seq = %s", (seq + 2,))
++
++
++async def _login(db, user: dict) -> tuple:
++    """The keypair, how its password is checked, and every own key: of one password or a mix."""
++    async with db.acquire() as conn, conn.cursor() as cur:
++        await cur.execute("SELECT encrypted_keypair, auth_proof_hash FROM users WHERE id = %s", (user["id"],))
++        account = await cur.fetchone()
++        await cur.execute("SELECT id, version, payload_hash, client_signature FROM vault_objects "
++                          "WHERE object_type = 'dek' ORDER BY id")
++        return account, await cur.fetchall()
++
++
++async def _written(config) -> None:  # noqa: F811
++    assert await backup._note(config)
++
++
++@pytest.mark.asyncio
++async def test_killed_after_any_statement_an_account_has_one_password_and_all_its_keys(mariadb, name, config,  # noqa: F811
++                                                                                      monkeypatch):
++    team = await _team(mariadb)
++    await _change(mariadb, team.admin, 1)
++    old = await _login(mariadb, team.admin)
++    await _written(config)
++    path = await backup._now(config)
++    await _change(mariadb, team.admin, 2)
++    new = await _login(mariadb, team.admin)
++    await _written(config)
++    query, seen, victim, done, last = aiomysql.Connection.query, set(), None, 0, None
++
++    async def counted(self, sql, unbuffered=False):
++        nonlocal done
++        answer = await query(self, sql, unbuffered)
++        text = sql.encode("utf-8", "surrogateescape") if isinstance(sql, str) else bytes(sql)
++        if self is victim and (done or text.startswith(b"RENAME")):
++            done += 1
++            if done == last:
++                self.close()
++                raise RuntimeError("killed")
++        return answer
++
++    connect = backup.connect
++
++    async def connected(config):  # noqa: F811
++        nonlocal victim
++        victim = await connect(config)
++        return victim
++
++    monkeypatch.setattr(backup, "connect", connected)
++    monkeypatch.setattr(aiomysql.Connection, "query", counted)
++    await _restore(config, path)  # how many there are
++    total, first = done, 1
++    assert await _login(mariadb, team.admin) == new and total > 40
++    for last in range(first, total + 1):
++        victim, done = None, 0
++        with pytest.raises(Exception):
++            await _restore(config, path)
++        done, last = -(10**6), None
++        between = await _worker(name)  # as it is, nobody has started yet
++        now = await _login(between, team.admin)
++        await between.close()
++        assert now in (old, new)
++        seen.add(now == new)
++        server = await _worker(name)
++        server._config.backup_dir = config.backup_dir
++        await server.create_schema()
++        assert await _login(server, team.admin) == new
++        await server.close()
++    assert seen == {True, False}
++
++
++@pytest.mark.asyncio
++async def test_a_line_is_of_one_password_when_somebody_changes_it_meanwhile(mariadb, config, monkeypatch):  # noqa: F811
++    team = await _team(mariadb)
++    await _change(mariadb, team.admin, 1)
++    accounts = team_changes._accounts
++
++    async def and_then_he_changed_it(cur):
++        found = await accounts(cur)
++        monkeypatch.setattr(team_changes, "_accounts", accounts)
++        await _change(mariadb, team.admin, 2)
++        return found
++
++    conn = await backup.connect(config)
++    monkeypatch.setattr(team_changes, "_accounts", and_then_he_changed_it)
++    await team_changes.write_new(conn, pathlib.Path(config.backup_dir))
++    await team_changes.write_new(conn, pathlib.Path(config.backup_dir))
++    conn.close()
++    lines = [e for _, e in team_changes.entries(config.backup_dir) if e.get("account") == team.admin["id"]]
++    assert [(e["auth_proof_hash"], {key["version"] for key in e["keys"]}) for e in lines] == [("1", {1}), ("2", {2})]
++
++
++@pytest.mark.asyncio
++async def test_a_password_changed_while_the_file_is_looked_at_stays(mariadb, config, monkeypatch):  # noqa: F811
++    team = await _team(mariadb)
++    await _change(mariadb, team.admin, 1)
++    await _written(config)
++    path = await backup._now(config)
++    await _change(mariadb, team.admin, 2)
++    await _written(config)
++    lines, found = team_changes.entries(config.backup_dir), team_changes._found
++    (pathlib.Path(config.backup_dir) / team_changes.FILE).unlink()
++    await _restore(config, path)
++
++    async def and_then_he_changed_it(cur, lines):
++        answer = await found(cur, lines)
++        monkeypatch.setattr(team_changes, "_found", found)
++        await _change(mariadb, team.admin, 3)
++        return answer
++
++    monkeypatch.setattr(team_changes, "_found", and_then_he_changed_it)
++    conn = await backup.connect(config)
++    assert await team_changes.put_back(conn, lines) == []
++    conn.close()
++    assert (await _login(mariadb, team.admin))[0] == (b"3", "3")
+diff --git a/tests/test_server_spec.py b/tests/test_server_spec.py
+index 642dfe4..64dff95 100644
+--- a/tests/test_server_spec.py
++++ b/tests/test_server_spec.py
+@@ -547,7 +547,7 @@ class _Storage(dict):
+ class MockDatabase:
+     """In-memory Database replacement with dict-based storage."""
+ 
+-    last_backup = None  # Database: the background task that sets it does not run here
++    last_backup = keeper = None  # Database: the background task that sets them does not run here
+ 
+     def __init__(self):
+         self._storage: dict[str, list[dict]] = _Storage()
