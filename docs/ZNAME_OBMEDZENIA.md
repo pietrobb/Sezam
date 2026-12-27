@@ -156,8 +156,16 @@ tom, či sa desktop pred GC synchronizoval. Hranica je bez podpisu: vymyslená
 stojí najviac jeden zoznam navyše, čakanie sama neukončí. Ostáva:
 
 - Ak člen tú položku drží, zoznam bez podpisu zmazanie nedokáže (R12-N1).
-  Položka ostane, `sezam status` ju menuje a zmazanie čaká ďalej. Pomôže `sezam
-  pull --drop-held` a `sezam pull --full-resync`.
+  Položka ostane a zmazanie čaká, kým to používateľ neukončí. `sezam status` to
+  od R13 i25 hovorí: zmazanie už žiadny pull neprinesie, člen sa má opýtať, či
+  ho druhý účet naozaj urobil, a potom spustiť `sezam push` a `sezam pull
+  --full-resync`. Ten vezme stav servera (bez položky) a predtým uloží kópiu
+  trezora aj s neodoslanou prácou. Zmazať položku u seba člen spravidla nesmie
+  (nie je jej autor). `sezam pull --drop-held` ukončí len čakanie, položka
+  ostane. Testy: `tests/test_r13_i25_member_holds_a_collected_delete.py`,
+  program
+  `TeamLogMachine-r13-i25-member-holds-the-folder-whose-delete-was-collected`,
+  mutanty CD1 až CD10. Telefón člena túto radu ešte nemá: hovorí ako predtým.
 - Telefón člena si zoznam od 0 sám nevypýta (ako pri x2 nižšie), takže na
   zozbierané zmazanie upozorňuje pri každej synchronizácii, kým nedostane plný
   resync alebo sa nepripojí znova. Dáta má všetky a posiela ďalej.

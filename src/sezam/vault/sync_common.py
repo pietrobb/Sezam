@@ -450,8 +450,8 @@ def pull_warnings(result: dict) -> list[str]:
     if result.get("held_for_retired_key"):
         warnings.append(
             f"{result['held_for_retired_key']} change(s) signed by a key the team log retired are "
-            "held back until that account syncs the device that changed its key; the rest of the "
-            "pull came in."
+            "held back until that account syncs the device that changed its key ('sezam status' "
+            "says more); the rest of the pull came in."
         )
     if result.get("equivocations"):
         warnings.append(equivocation_warning([e["id"] for e in result["equivocations"]]))

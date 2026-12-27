@@ -1783,6 +1783,7 @@ class SyncMachine(RuleBasedStateMachine):
             assert not unsent, (
                 f"member {member.name}'s desktop never sent {sorted(unsent)}\n" + self._trace()
             )
+            self._end_the_wait_for_collected_deletes(user_id)
             # Review 7c10379 (state machine: the second admin gets stuck): a
             # revocation of a member whose folders another admin shared stayed
             # queued on this desktop for good. (Unsent changes are checked above,
@@ -1803,6 +1804,9 @@ class SyncMachine(RuleBasedStateMachine):
             coverage_event("admin devices pull what a member sent last")
             for device in sorted(self.devices):
                 self._pull(device)
+
+    def _end_the_wait_for_collected_deletes(self, user_id: str) -> None:
+        """Without a team log no key is retired (TeamLogMachine)."""
 
     def _is_admin(self, user_id: str) -> bool:
         """Admin in this member's own copy of the log (INV-1: never the
@@ -4918,7 +4922,8 @@ class SyncMachine(RuleBasedStateMachine):
                 + "\n" + self._trace()
             )
 
-    def _check_nothing_lost(self) -> None:
+    def _check_nothing_lost(self, only: str | None = None) -> None:
+        """Every change, or those made on the desktop of the member ``only``."""
         admins = snapshot(self.devices[sorted(self.devices)[0]].vault)
         # What a member wrote on their desktop is theirs: the admins hold no
         # key for it, so it is checked on that desktop.
@@ -4931,7 +4936,7 @@ class SyncMachine(RuleBasedStateMachine):
             m.name: {r["id"] for t in ("nodes", "entries") for r in m.vault.db.fetchall(f"SELECT id FROM {t}")}
             - set(members[m.name]) for m in self.members.values() if m.vault is not None}
         for event in self.events.values():
-            if event.kind == "genesis":
+            if event.kind == "genesis" or only not in (None, event.device):
                 continue
             reference = members.get(event.device, admins)
             if event.obj not in reference and event.obj in sealed_away.get(event.device, ()):
@@ -5267,27 +5272,109 @@ class TeamLogMachine(SyncMachine):
         check asking for more, the fault of d9-sa93). Once that is fixed the
         check can ask the desktop to open the key (dek_mgr.unlock_dek)."""
         super()._check_member_desktops()
+        for user_id in self._member_desktops():
+            self._check_member_holds_its_envelopes(user_id)
+
+    def _check_member_holds_its_envelopes(self, user_id: str) -> None:
         records = self._server_log()
         if not records:
             return
         state = teamlog.replay(records)
-        for user_id in self._member_desktops():
-            target, member = state.members.get(user_id), self.members[user_id]
-            if target is None or not target.active or user_id in self.waiting:
-                continue
-            given = sorted({
-                obj["parent_ref"] for obj in self.db._storage.get("vault_objects", [])
-                if obj["object_type"] == "envelope" and not obj.get("is_deleted")
-                and obj.get("target_user_id") == user_id and teamlog.envelope_valid(
-                    state, obj.get("signature_user_id"), user_id, obj.get("parent_ref"),
-                    obj.get("access_level"), target.encryption_pk)
-            })
-            for dek_id in given:
-                assert member.vault.db.fetchone(
-                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ? AND id NOT IN "
-                    "(SELECT envelope_id FROM withdrawn_envelopes)", (dek_id, user_id)), (
-                    f"member {member.name}'s desktop holds no envelope of key {dek_id}, which the log gives "
-                    f"them and the server holds an envelope of\n" + self._trace())
+        target, member = state.members.get(user_id), self.members[user_id]
+        if target is None or not target.active or user_id in self.waiting:
+            return
+        given = sorted({
+            obj["parent_ref"] for obj in self.db._storage.get("vault_objects", [])
+            if obj["object_type"] == "envelope" and not obj.get("is_deleted")
+            and obj.get("target_user_id") == user_id and teamlog.envelope_valid(
+                state, obj.get("signature_user_id"), user_id, obj.get("parent_ref"),
+                obj.get("access_level"), target.encryption_pk)
+        })
+        for dek_id in given:
+            assert member.vault.db.fetchone(
+                "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ? AND id NOT IN "
+                "(SELECT envelope_id FROM withdrawn_envelopes)", (dek_id, user_id)), (
+                f"member {member.name}'s desktop holds no envelope of key {dek_id}, which the log gives "
+                f"them and the server holds an envelope of\n" + self._trace())
+
+    def _held_deletes_the_server_collected(self, user_id: str) -> set[str]:
+        """What the member's desktop holds back for a retired key, if ALL of it
+        is deletes that can no longer come in: a delete of a folder or item the
+        desktop still has live, signed by a key the server's log retired, of an
+        object the server no longer has in any form (its storage, not a reply).
+        A held change, or a delete the server still has, leaves nothing."""
+        vault = self.members[user_id].vault
+        held = vault.db.get_meta_json(pending_store.RETIRED_KEY_HELD_META) or {}
+        records = self._server_log()
+        if not held or not records:
+            return set()
+        client = self._new_client(vault)
+        state = teamlog.replay(records)
+        named = [teamlog.parse_body(record["body"])["data"] for record in records]
+        on_server = {o["id"] for o in self.db._storage["vault_objects"]}
+
+        def retired_signer(copy: dict) -> bool:
+            signer = client._signer_id(copy)
+            return any(
+                teamlog.signing_key_retired(state, signer, data["signing_pk"])
+                and client._signed_by(copy, bytes.fromhex(data["signing_pk"]))
+                for data in named if data.get("user_id") == signer and isinstance(data.get("signing_pk"), str))
+
+        for obj, copy in held.items():
+            if not (copy.get("is_deleted") and obj not in on_server and retired_signer(copy)
+                    and self._has_live(vault, obj)):
+                return set()
+        return set(held)
+
+    @staticmethod
+    def _has_live(vault, obj: str) -> bool:
+        return vault.db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0 UNION ALL "
+                                 "SELECT 1 FROM entries WHERE id = ? AND is_deleted = 0", (obj, obj)) is not None
+
+    def _end_the_wait_for_collected_deletes(self, user_id: str) -> None:
+        """Oracle narrowed (INV-7, R13 i25): a member's desktop holds an item
+        an admin device deleted while it was behind its account's identity
+        rotation, holds the delete back (a retired key signed it), and the
+        server collected it before the rotation arrived. Nobody sends it
+        again, and the unsigned list from 0 proves no delete (R12-N1), so the
+        desktop waits until its user takes the way out 'sezam status' names:
+        what is unsent went out (checked before this), then the full resync.
+
+        Only for _held_deletes_the_server_collected, judged when the settle
+        has synced everything; any other wait or fault of the desktop is
+        reported before the resync, which would end it too. After it
+        the desktop no longer shows what was deleted, and the checks demand
+        what they always demand."""
+        deletes = self._held_deletes_the_server_collected(user_id)
+        if not deletes:
+            return
+        member = self.members[user_id]
+        [told] = [s for s in pending_states(member.vault) if s.key == "held_for_retired_key"]
+        assert (f"No pull brings {len(deletes)} of them in" in told.resolve
+                and "'sezam push', then 'sezam pull --full-resync'" in told.resolve), (
+            f"{member.name}: holds deletes the server collected and is not told what to do: {told}\n" + self._trace())
+        # The full resync takes the server's state, so it would end any other
+        # fault of this desktop too. What the settle demands of the desktop is
+        # demanded before it: no other wait, the envelopes, the member's own
+        # changes (the admins hold what the member's last sync sent).
+        others = {s.key: s.summary for s in pending_states(member.vault)
+                  if s.key not in ("held_for_retired_key", "unpushed", "shared_before_team_log")
+                  and s.key not in self.ADVISORY}
+        assert not others, f"member {member.name}'s desktop keeps waiting: {others}\n" + self._trace()
+        self._check_member_holds_its_envelopes(user_id)
+        for device in sorted(self.devices):
+            self._pull(device)
+        self._check_nothing_lost(only=member.name)
+        coverage_event("the settle ends a member's wait for deletes the server collected")
+        self.log.append(f"{member.name}: full resync, the way out of {len(deletes)} held delete(s) "
+                        "the server collected")
+        self._new_client(member.vault).full_resync(confirmed=True)
+        self._exported_by_full_resync(member.name)
+        self._member_sync(user_id)
+        left = sorted(obj for obj in deletes if self._has_live(member.vault, obj))
+        assert not left, (
+            f"{member.name}: still shows {left}, deleted elsewhere, after the full resync 'sezam status' names\n"
+            + self._trace())
 
     def _wind_down(self):
         # Every example ends under attack, whatever its steps drew (capability
