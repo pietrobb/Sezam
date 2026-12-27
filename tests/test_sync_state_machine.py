@@ -492,6 +492,8 @@ class SyncMachine(RuleBasedStateMachine):
         self.backup: tuple | None = None
         # Accounts a restore took from the server: made after the backup.
         self.accounts_lost_by_restore: set[str] = set()
+        # Members the admin removed, told that the removal waits (revoke).
+        self.removals_ordered: set[str] = set()
         # Devices whose pull said only a full resync gets them going again.
         self.resync_due: set[str] = set()
         # Devices that took over a rotated identity and have not pulled since
@@ -1545,13 +1547,19 @@ class SyncMachine(RuleBasedStateMachine):
         if member is None:
             return
         dev, name = self.devices[device], self.members[member].name
-        before = _dirty_ids(dev.vault)
+        before, waited = _dirty_ids(dev.vault), self._removals_that_wait([device])
         undo = _fail_once(dev.client, "POST", "/api/sync", failure) if failure else None
         try:
             count = revocation.revoke_member(dev.vault, dev.client, member)
             self.log.append(f"{device}: revoke {name} -> re-keyed {count}")
         except RuntimeError as exc:  # RekeyPending, or the server call failed
             self.log.append(f"{device}: revoke {name}: {type(exc).__name__}: {exc}")
+            if member in self._removals_that_wait([device]) - waited:
+                [told] = [s for s in pending_states(dev.vault) if s.key == "queued_revocations"]
+                assert member in str(exc) and "stays queued" in str(exc) and (
+                    member in told.summary and "'sezam push'" in told.resolve), (
+                    f"{device}: the removal of {name} waits and the user is not told: {exc} / {told}\n" + self._trace())
+                self.removals_ordered.add(member)
         finally:
             if undo:
                 undo()
@@ -1559,6 +1567,11 @@ class SyncMachine(RuleBasedStateMachine):
             self.revoked.add(member)
         self.log.append(f"   {name} is {self._member_status(member)} on the server")
         self._note_pushed(device, before, undo)
+
+    def _removals_that_wait(self, devices) -> set[str]:
+        """Members whose signed removal waits on one of these desktops."""
+        return {data["user_id"] for device in devices
+                for kind, data in self.devices[device].client.pending_team_changes() if kind == "member.remove"}
 
     def _member_rekey_pending(self) -> list[str]:
         """Devices with a pending member re-key (an identity rotation waits the same
@@ -5846,6 +5859,7 @@ class TeamLogMachine(SyncMachine):
             teamlog.record_hash({"body": r["body"], "sig": r["sig"]}) for r in self.db._storage.get("team_log", [])}
         self._note_grants_lost(self.db._storage.get("team_log", []))
         self._note_envelopes_lost(self.db._storage, {})
+        waited = self._removals_that_wait(self.devices) & self.removals_ordered
         self.db = self.server.reset()
         self.server_known = {}
         self.backup = None  # the operator had none
@@ -5872,10 +5886,13 @@ class TeamLogMachine(SyncMachine):
         for user_id, member in sorted(self.members.items()):
             if member.vault is None:
                 continue
+            held = snapshot(member.vault)
             try:
                 rejoined = self._rejoin(user_id)
             except ReseedError as exc:
                 # The log names it no more (removed): nothing to rejoin.
+                if user_id in waited - self.revoked:
+                    self._note_a_removal_the_reseed_sent(user_id, held)
                 assert user_id in self.revoked, (
                     f"{member.name}: the rejoin of a current member was refused: {exc}\n" + self._trace())
                 self.log.append(f"{member.name}: server rejoin refused, {exc}")
@@ -5885,6 +5902,33 @@ class TeamLogMachine(SyncMachine):
                 self.log.append(f"{member.name}: server rejoin -> {rejoined['pushed']} pushed")
         self.reseeding = False
         self._share_again_what_the_server_lost(device)
+
+    def _note_a_removal_the_reseed_sent(self, user_id: str, held: dict) -> None:
+        """R13 i21 (TeamLogMachine, deep run on 6954a64): C ordered a removal
+        that could not be sent and waited; the server lost its database, and
+        C's reseed put the log back and the removal with it. The refusal of
+        that member's rejoin is right.
+
+        Only for a removal the admin ordered, was told of and that waited when
+        the database was lost, and only once the server's log holds it signed
+        (any other refused member is one the log names, locked out). The
+        member's desktop keeps all it held and says what happened; the settle
+        then demands that no device waits for the re-key any more and that no
+        key of theirs opens anything live (_check_members)."""
+        member = self.members[user_id]
+        now = teamlog.replay(self._server_log()).members.get(user_id)
+        if now is None or now.active:
+            return
+        try:
+            told = f"synced: {self._new_client(member.vault).pull()}"
+        except RuntimeError as exc:
+            told = str(exc)
+        assert "removed from the team" in told and "export your own items" in told, (
+            f"{member.name}: is removed and its desktop does not say so: {told}\n" + self._trace())
+        assert snapshot(member.vault) == held, f"{member.name}: the refused rejoin changed the vault\n" + self._trace()
+        coverage_event("a reseed sends a removal that waited")
+        self.log.append(f"{member.name}: is out, the reseed sent the removal that waited")
+        self.revoked.add(user_id)
 
     def _full_resync(self, device: str, lie=None) -> bool | None:
         """R12 seed 120506 (TeamLogMachine @73/@74): after a server restore the

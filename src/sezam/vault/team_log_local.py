@@ -1168,8 +1168,15 @@ class TeamLogMixin:
             self._refresh_team_log()
 
         def post(records):
-            if records:
+            if not records:
+                return
+            try:
                 self._request("POST", "/api/team-log", {"records": records}, auth=True)
+            except RuntimeError as exc:
+                if not server_error(exc, 409, TEAM_LOG_HEAD_MOVED):
+                    raise
+                self._refresh_team_log()  # the next round judges the queue on it
+                raise teamlog.TeamLogError(TEAM_LOG_HEAD_MOVED, None) from exc
 
         # Review 8595ec1 #2: a change the log or the server refuses is set
         # aside (status shows it), the rest goes out and the push goes on.
@@ -1178,6 +1185,7 @@ class TeamLogMixin:
             if not self.pending_team_changes():
                 return
             try:
+                self._read_the_keys_of_who_is_removed()
                 self._send_team_records(post)
                 return
             except teamlog.TeamLogError:
@@ -1194,6 +1202,29 @@ class TeamLogMixin:
                 if not self._set_aside(pending, self._server_refused_team_changes(pending, exc)):
                     raise
         raise RuntimeError("The queued team changes were refused again and again; see 'sezam team-log queue'.")
+
+    def _read_the_keys_of_who_is_removed(self) -> None:
+        """Before a removal that waited here goes out: pull the folders' current
+        keys this device does not open yet, while the log still lets it.
+
+        R13 i21: C ordered a member's removal, which could not be sent. Another
+        device made that member the admin for a while; they re-keyed the
+        folders and handed the role back, and nobody had pulled that yet. C's
+        next push sent the removal, which ended the only envelopes of those
+        keys (R16-N10): no admin device opened the folders again. revoke_member
+        pulls first; the queue goes out long after it. What the pull does not
+        bring holds up no removal."""
+        team = self.team_state()
+        if (team is None or self._dek_mgr is None
+                or not any(kind == "member.remove" for kind, _data in self.pending_team_changes())):
+            return
+        for folder in sorted(team.folders):
+            try:
+                self._dek_mgr.unlock_dek(teamlog.current_key(team, folder))
+            except (KeyError, CryptoError, ValueError):
+                if warning := self.pull().get("rollback_warning"):
+                    raise RuntimeError(warning)  # the full resync it names comes first
+                return
 
     def accept_own_team_log(self, records: list[dict]) -> teamlog.TeamState:
         """Store records the server accepted (it answered 200 on them)."""

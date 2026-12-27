@@ -86,6 +86,7 @@ HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
 TWR = "tests/test_r13_passed_rotations_rule.py"
 CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
 MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
+WRT = "tests/test_r13_i21_queued_removal.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
 MOVE_RULE = "tests/test_r13_demoted_writer_move_rule_bindings.py"
@@ -1885,6 +1886,127 @@ MUTANTS = (
         "    elif verb in (\"COMMIT\", \"END\"):\n        frames.clear()\n",
         ("tests/test_key_store_oracle_hook.py",),
         "Review 1 B1: no_device_loses_key_material leaves out every key opened in a transaction that committed",
+    ),
+    # R13 i21: a member's removal waits on the desktop that ordered it; what goes
+    # with it, and when the state machine takes a refused rejoin for right.
+    Mutant(
+        "QR1", "revert", "src/sezam/vault/team_log_local.py",
+        '                self._read_the_keys_of_who_is_removed()\n',
+        '',
+        (WRT + "::test_the_keys_she_made_as_the_admin_are_read_before_she_goes",),
+        'R13 i21: a removal that waited goes out before the keys the member made as the admin are read',
+    ),
+    Mutant(
+        "QR2", "revert", "src/sezam/vault/team_log_local.py",
+        '                self._refresh_team_log()  # the next round judges the queue on it\n                raise teamlog.TeamLogError(TEAM_LOG_HEAD_MOVED, None) from exc\n',
+        '                raise\n',
+        (WRT + "::test_the_keys_she_made_as_the_admin_are_read_before_she_goes",),
+        'R13 i21: the log moved on, and the removal goes out on it before anybody asked what the member made meanwhile',
+    ),
+    Mutant(
+        "QR3", "open", "src/sezam/vault/team_log_local.py",
+        '                    raise RuntimeError(warning)  # the full resync it names comes first\n',
+        '                    pass\n',
+        (WRT + "::test_a_server_that_went_back_is_settled_before_the_removal_goes",),
+        'R13 i21: the removal goes to a server that went back, before the keys it still serves are read',
+    ),
+    Mutant(
+        "QR4", "revert", "src/sezam/vault/team_log_local.py",
+        '\n                or not any(kind == "member.remove" for kind, _data in self.pending_team_changes())):',
+        '):',
+        (WRT + "::test_nothing_is_pulled_without_need",),
+        'R13 i21: every queued team change pulls first',
+    ),
+    Mutant(
+        "QR5", "revert", "src/sezam/vault/team_log_local.py",
+        '            try:\n                self._read_the_keys_of_who_is_removed()\n',
+        '            self._read_the_keys_of_who_is_removed()\n            try:\n',
+        (WRT + "::test_a_rotation_the_server_lost_goes_before_the_pull",),
+        'R13 i21: a session that may send its rotation alone never gets to send it: the pull before the removal is refused',
+    ),
+    Mutant(
+        "QR6", "open", "tests/test_sync_state_machine.py",
+        ' & self.removals_ordered\n',
+        '\n',
+        (WRT + "::test_any_other_refused_rejoin_is_still_reported",),
+        'R13 i21: a member refused though no admin ordered the removal passes',
+    ),
+    Mutant(
+        "QR7", "open", "tests/test_sync_state_machine.py",
+        'waited = self._removals_that_wait(self.devices) & self.removals_ordered',
+        'waited = set(self.removals_ordered)',
+        (WRT + "::test_any_other_refused_rejoin_is_still_reported",),
+        'R13 i21: a member refused passes though no removal waited when the database was lost',
+    ),
+    Mutant(
+        "QR8", "open", "tests/test_sync_state_machine.py",
+        '        if now is None or now.active:\n            return\n        try:\n            told',
+        '        try:\n            told',
+        (WRT + "::test_any_other_refused_rejoin_is_still_reported",),
+        'R13 i21: a member the log still names is locked out and it passes',
+    ),
+    Mutant(
+        "QR9", "open", "tests/test_sync_state_machine.py",
+        '        assert "removed from the team" in told and "export',
+        '        assert "export',
+        (WRT + "::test_a_removed_member_who_is_not_told_is_reported",),
+        "R13 i21: a removed member's desktop that does not name the removal passes",
+    ),
+    Mutant(
+        "QR10", "open", "tests/test_sync_state_machine.py",
+        '"removed from the team" in told and "export your own items" in told, (\n            f"{member.name}: is',
+        '"removed from the team" in told, (\n            f"{member.name}: is',
+        (WRT + "::test_a_removed_member_who_is_not_told_is_reported",),
+        "R13 i21: a removed member's desktop that names no way to keep their items passes",
+    ),
+    Mutant(
+        "QR11", "open", "tests/test_sync_state_machine.py",
+        '        assert snapshot(member.vault) == held, f',
+        '        assert True, f',
+        (WRT + "::test_a_refused_rejoin_that_changes_the_vault_is_reported",),
+        'R13 i21: a refused rejoin that changes what the member holds passes',
+    ),
+    Mutant(
+        "QR12", "open", "tests/test_sync_state_machine.py",
+        '                assert member in str(exc) and "stays',
+        '                assert "stays',
+        (WRT + "::test_an_admin_who_is_not_told_that_it_waits_is_reported",),
+        'R13 i21: a refused removal whose error does not name the member passes',
+    ),
+    Mutant(
+        "QR13", "open", "tests/test_sync_state_machine.py",
+        '                assert member in str(exc) and "stays queued" in str(exc) and (',
+        '                assert member in str(exc) and (',
+        (WRT + "::test_an_admin_who_is_not_told_that_it_waits_is_reported",),
+        'R13 i21: a refused removal whose error does not say that it waits passes',
+    ),
+    Mutant(
+        "QR14", "open", "tests/test_sync_state_machine.py",
+        '                    member in told.summary and "\'sezam push\'"',
+        '                    "\'sezam push\'"',
+        (WRT + "::test_an_admin_who_is_not_told_that_it_waits_is_reported",),
+        'R13 i21: a waiting removal whose status does not name the member passes',
+    ),
+    Mutant(
+        "QR15", "open", "tests/test_sync_state_machine.py",
+        ' and "\'sezam push\'" in told.resolve), (\n                    f"{device}: the removal',
+        '), (\n                    f"{device}: the removal',
+        (WRT + "::test_an_admin_who_is_not_told_that_it_waits_is_reported",),
+        'R13 i21: a waiting removal whose status does not name the push passes',
+    ),
+    Mutant(
+        "QR16", "open", "tests/test_sync_state_machine.py",
+        '            if member in self._removals_that_wait([device]) - waited:\n',
+        '            if member in self._removals_that_wait([device]):\n',
+        (WRT + "::test_a_removal_that_waited_before_is_not_judged_again",),
+        'R13 i21: a second refused order of the same removal is judged as the first',
+    ),
+    Mutant(
+        "QR17", "open", "src/sezam/vault/team_log_local.py",
+        "                if not server_error(exc, 409, TEAM_LOG_HEAD_MOVED):\n                    raise\n                self._refresh",
+        "                self._refresh",
+        ("tests/test_review10_team_queue.py",),
+        "R13 i21: a change the server refuses counts as a log that moved on, is sent again and stops every push",
     ),
     # R13 i18: a grant waits for a member whose account a restore took; the
     # settle walks the way out the wait names, and only then.

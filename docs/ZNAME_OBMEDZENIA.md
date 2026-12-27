@@ -3394,6 +3394,31 @@ samo nestiahlo: K2 mohol niekto ukradnúť. Testy
 `tests/test_r13_passed_rotations_rule.py`, mutanty TW1 až TW18, TWw1 až TWw14,
 TWp1 až TWp14.
 
+**Odobratie, ktoré čakalo vo fronte** (R13 i21). Admin odoberie člena na
+desktope, ktorý odobratie nevie odoslať (výpadok siete, iné zariadenie medzitým
+rotovalo identitu). `sezam revoke-user` aj `sezam status` povedia, že odobratie
+čaká, a odíde s najbližším pushom. Ak medzitým server príde o databázu a tento
+desktop ho naplní (`sezam server reseed`), odíde s denníkom: člen je v ňom
+odobratý, jeho rejoin server odmietne a priečinky prezamkne najbližší push. Je
+to správne; odobratému ostane, čo mal, a jeho desktop povie, že bol zrejme
+odobratý a nech si vyvezie vlastné položky.
+
+Opravená strata: kým odobratie čakalo, iné zariadenie urobilo člena na čas
+adminom, člen prezamkol priečinky a rolu vrátil. Push čakajúceho odobratia
+potom ukončil jedinú obálku nových kľúčov skôr, než ich niektoré zariadenie
+admina prečítalo, a priečinky už admin neotvoril. Desktop teraz pred takým
+odobratím stiahne kľúče, ktoré ešte neotvorí (`flush_team_log`); keď server
+išiel späť, odobratie počká na full resync. Testy
+`tests/test_r13_i21_queued_removal.py`, mutanty QR1 až QR17. Ostáva:
+
+- Čakajúce odobratie sa nedá vziať späť. `sezam abandon-rekey --queued` zahodí
+  len poradie re-keyov a tvrdí, že člen si kľúče ponechá, no odobratie ostane vo
+  fronte (`sezam status` ho menuje ďalej), odíde s ďalším pushom a re-key s ním.
+  Kto si to rozmyslel, pozve člena znova, s novým trezorom.
+- Ak desktop odoslal odobratie a zanikol skôr, než priečinky prezamkol, a žiadne
+  iné zariadenie admina kľúče člena z času, keď bol adminom, nestiahlo, priečinky
+  neotvorí nikto z adminov (otvorí ich iný člen, ktorý ich má).
+
 Testy `tests/test_r13_restore_requeued_rekey.py`,
 `tests/test_r13_rekey_without_absent_members.py`, `tests/test_r16_fork_following.py`, mutanty RS1 až RS51 (bez RS25, RS30 a RS35).
 
