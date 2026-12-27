@@ -27,7 +27,7 @@ index 7b3e7cc..ad0d750 100644
  Po obnove zariadenia:
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..61657cf 100644
+index b356dac..9d27a5c 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -81,8 +81,28 @@ používateľ nespraví tento postup:
@@ -57,15 +57,15 @@ index b356dac..61657cf 100644
 +  obnoviť tú istú zálohu znova.
 +
 +Testy: `tests/test_s2_login_records.py`, `tests/test_s2_login_records_mariadb.py`,
-+mutanty LR1 až LR30.
++mutanty LR1 až LR31.
  
  Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
  neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..afa8d5e 100644
+index 7af09d3..9c6734d 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -7164,6 +7164,221 @@ MUTANTS += (
+@@ -7164,6 +7164,228 @@ MUTANTS += (
      ),
  )
  
@@ -281,6 +281,13 @@ index 7af09d3..afa8d5e 100644
 +        'pass',
 +        (f"{LR}::test_a_full_disk_does_not_stop_a_password_change",),
 +        'a password the full disk did not take is lost with the restore',
++    ),
++    Mutant(
++        "LR31", "open", S2C,
++        '            await conn.rollback()  # nothing any more after the commit\n',
++        '            pass\n',
++        (f"{LR}::test_an_error_in_the_middle_leaves_no_half_of_a_login",),
++        'the keypair of one password and the keys of another: nobody opens the vault',
 +    ),
 +)
 +
@@ -528,7 +535,7 @@ index 40093cd..c4bd78c 100644
  
  
 diff --git a/server/app/team_changes.py b/server/app/team_changes.py
-index 232976f..108d263 100644
+index 232976f..e6f6209 100644
 --- a/server/app/team_changes.py
 +++ b/server/app/team_changes.py
 @@ -10,21 +10,54 @@ the JSON is the signed record itself. Anybody who may write to the directory
@@ -652,7 +659,7 @@ index 232976f..108d263 100644
  def _line(at_ms: int, sentence: str, content: dict) -> str:
      when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at_ms / 1000))
      return f"{when} {sentence}  {json.dumps(content)}\n"
-@@ -108,37 +155,157 @@ def _sentence(record: dict, people: dict[str, dict]) -> str:
+@@ -108,37 +155,156 @@ def _sentence(record: dict, people: dict[str, dict]) -> str:
      return f"{said.format(**{**data, 'person': person})}, by {who(body['author'])}"
  
  
@@ -824,9 +831,8 @@ index 232976f..108d263 100644
 +                await cur.execute("INSERT INTO commit_log (last_seq, first_seq, token) VALUES (%s, %s, %s)",
 +                                  (next_seq - 1, first, secrets.token_hex(16)))
 +            await conn.commit()
-+        except BaseException:
-+            await conn.rollback()
-+            raise
++        finally:
++            await conn.rollback()  # nothing any more after the commit
 +    return who
  
  
@@ -879,10 +885,10 @@ index 398701a..ce733df 100644
      try:
 diff --git a/tests/test_s2_login_records.py b/tests/test_s2_login_records.py
 new file mode 100644
-index 0000000..6def5ae
+index 0000000..d6a29d5
 --- /dev/null
 +++ b/tests/test_s2_login_records.py
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,605 @@
 +"""A password changed since the backup stays changed after the restore
 +(server/app/team_changes.py ``put_back``).
 +
@@ -1296,6 +1302,18 @@ index 0000000..6def5ae
 +        broken.setattr(team_changes, "entries", gone)
 +        await _put_the_image_back(server)
 +    assert "Input/output error" in caplog.text
++    await _is(server, OLD, NEW)
++    await server.keeper.look()
++    await _is(server, NEW, OLD)
++
++
++@pytest.mark.asyncio
++async def test_an_error_in_the_middle_leaves_no_half_of_a_login(server):
++    """The connection lives on, and the server with it: with the whole old login."""
++    await _set_password(server, NEW)
++    server.maria.dies_before = "UPDATE vault_objects SET payload"
++    await _put_the_image_back(server)
++    server.maria.dies_before = None
 +    await _is(server, OLD, NEW)
 +    await server.keeper.look()
 +    await _is(server, NEW, OLD)
