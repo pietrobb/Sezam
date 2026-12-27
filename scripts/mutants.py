@@ -81,6 +81,8 @@ I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
 WOT = "tests/test_r13_waiting_rotation_over_a_restored_server.py"
 PWL = "tests/test_r13_phone_sign_in_waits_for_the_log.py"
+PWR = "tests/test_r13_phone_sign_in_waits_for_a_rotation.py"
+HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
 MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
 DEMOTED = "tests/test_r13_demoted_writer_keeps_her_items.py"
 MOVED = "tests/test_r13_demoted_writer_moved_item.py"
@@ -1605,7 +1607,7 @@ MUTANTS = (
     ),
     Mutant(
         "RA2", "branch", "src/sezam/vault/sync_reask.py",
-        "    held = {i: s for i, s in _held_not_asked(db).items() if i not in served}\n",
+        "    held = {i: s for i, s in _held_not_asked(db, gc_floor).items() if i not in served}\n",
         "    held = {}\n",
         ("tests/test_r13_x2_push_conflict_no_pull_explains.py",),
         "R13 x2: a copy held back for a retired key is never asked for again",
@@ -2480,6 +2482,108 @@ MUTANTS = (
         "            f\"W: a refused sign-in left a session",
         (RWT + "::test_only_the_refusal_itself_is_excused_during_the_wait",),
         "R13 d26-tl: a refused sign-in that leaves the page unlocked passes as a wait",
+    ),
+    # R13 i19: a new phone's sign-in while a desktop holds the rotation the log
+    # waits for, and the held deletes the server collected.
+    Mutant(
+        "PR1", "open", "tests/test_sync_state_machine.py",
+        "        if sibling is None or not self._server_log_retired_the_account_key():\n",
+        "        if not self._server_log_retired_the_account_key():\n",
+        (PWR + "::test_a_refusal_no_desktop_ends_is_reported",),
+        "R13 i19: a phone refused for a retired key passes as waiting though no desktop can end it",
+    ),
+    Mutant(
+        "PR2", "open", "tests/test_sync_state_machine.py",
+        "        if sibling is None or not self._server_log_retired_the_account_key():\n",
+        "        if sibling is None:\n",
+        (PWR + "::test_a_refusal_while_the_servers_log_retired_nothing_is_reported",),
+        "R13 i19: a server that refuses a key its log still names locks the phone out, unnoticed",
+    ),
+    Mutant(
+        "PR3", "open", "tests/test_sync_state_machine.py",
+        "        if \"retired by an identity rotation\" in error:\n"
+        "            return self._phone",
+        "        if error:\n"
+        "            return self._phone",
+        (PWR + "::test_another_failure_during_the_wait_is_reported",),
+        "R13 i19: any failed first sign-in of the phone is read as the wait for the rotation",
+    ),
+    Mutant(
+        "PR4", "open", "tests/test_sync_state_machine.py",
+        "        left = [k for k in (\"unlocked\", \"open\", \"session\") if result[\"view\"][k]]\n",
+        "        left = []\n",
+        (PWR + "::test_a_refused_sign_in_that_leaves_something_is_reported",),
+        "R13 i19: a refused sign-in that leaves a session or an open vault passes as the wait",
+    ),
+    Mutant(
+        "PR5", "open", "tests/test_sync_state_machine.py",
+        "        assert all(told in error for told in self.PHONE_TOLD_ROTATION), (\n",
+        "        assert True, (\n",
+        (PWR + "::test_a_user_not_told_what_to_wait_for_is_reported",),
+        "R13 i19: a refusal that does not say which device ends the wait passes",
+    ),
+    Mutant(
+        "PR6", "open", "tests/test_sync_state_machine.py",
+        "            member.signing_pk != bytes(account.get(\"signing_pk\") or b\"\").hex())\n",
+        "            True)\n",
+        (PWR + "::test_a_refusal_while_the_servers_log_retired_nothing_is_reported",),
+        "R13 i19: the account's own current key counts as one the server's log retired",
+    ),
+    Mutant(
+        "HD1", "revert", "src/sezam/vault/sync_pull.py",
+        "            if since == 0:\n                held_for_retired_key = sync_reask",
+        "            if False:\n                held_for_retired_key = sync_reask",
+        (HDC + "::test_a_member_does_not_wait_for_deletes_the_server_collected",),
+        "R13 i19: a desktop waits for good for deletes the server collected",
+    ),
+    Mutant(
+        "HD2", "open", "src/sezam/vault/sync_reask.py",
+        "        return object_id not in ids and bool(obj.get(\"is_deleted\")) and table",
+        "        return bool(obj.get(\"is_deleted\")) and table",
+        (HDC + "::test_deletes_the_server_still_holds_come_in",),
+        "R13 i19: a held delete the server still holds is forgotten",
+    ),
+    Mutant(
+        "HD3", "open", "src/sezam/vault/sync_reask.py",
+        "        return object_id not in ids and bool(obj.get(\"is_deleted\")) and table",
+        "        return object_id not in ids and table",
+        (HDC + "::test_only_a_collected_delete_ends",),
+        "R13 i19: a server that leaves a held change out of one list takes it from the device for good",
+    ),
+    Mutant(
+        "HD4", "open", "src/sezam/vault/sync_reask.py",
+        "            f\"SELECT 1 FROM {table} WHERE id = ? AND is_deleted = 0\", (object_id,)) is None\n",
+        "            f\"SELECT 1 FROM {table} WHERE id = ? AND is_deleted = 0\", (\"\",)) is None\n",
+        (HDC + "::test_a_delete_of_what_the_member_holds_waits_on",),
+        "R13 i19: a server that leaves a held delete out of one list keeps the item on this device, not waiting",
+    ),
+    Mutant(
+        "HD5", "open", "src/sezam/vault/sync_reask.py",
+        "    tables = {\"node\": \"nodes\", \"entry\": \"entries\"}\n",
+        "    tables = {\"node\": \"nodes\", \"entry\": \"entries\", \"envelope\": \"nodes\"}\n",
+        (HDC + "::test_only_a_collected_delete_ends",),
+        "R13 i19: a withheld withdrawal of access is forgotten, though the server collects none",
+    ),
+    Mutant(
+        "HD6", "revert", "src/sezam/vault/sync_reask.py",
+        "    reached = bool(obj.get(\"is_deleted\")) and isinstance(seq, int) and seq <= gc_floor\n",
+        "    reached = False\n",
+        (HDC + "::test_a_member_does_not_wait_for_deletes_the_server_collected[2]",),
+        "R13 i19: a desktop that synced before the tombstone GC waits for good for the deletes it collected",
+    ),
+    Mutant(
+        "HD7", "branch", "src/sezam/vault/sync_reask.py",
+        "    return f\"{_signature(obj)}:gc{gc_floor}\" if reached else _signature(obj)\n",
+        "    return f\"{_signature(obj)}:gc\" if reached else _signature(obj)\n",
+        (HDC + "::test_a_folder_collected_after_its_last_item_is_not_waited_for",),
+        "R13 i19: a deleted folder the server kept for an item under it, collected later, is waited for for good",
+    ),
+    Mutant(
+        "HD8", "open", "src/sezam/vault/sync_pull.py",
+        "sync_reask.after_pull(self._db, since == 0, asked_for, self._gc_floor)\n",
+        "sync_reask.after_pull(self._db, since == 0, asked_for, 0)\n",
+        (HDC + "::test_a_delete_that_waits_on_is_asked_for_once_per_floor",),
+        "R13 i19: a held delete the GC floor has reached has every pull ask the server's list from 0",
     ),
     # R13 i14: a DEK wrap below the version held before, on a restored server
     # with the device's own key change waiting: the oracle's narrowing.

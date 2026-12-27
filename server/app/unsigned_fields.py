@@ -200,7 +200,7 @@ FIELDS: dict[str, Field] = {
     "PullResponse.has_more": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.next_cursor": Field(HINT, "paging: a lie ends or repeats the pull, which withholding may do anyway"),
     "PullResponse.head_commit_seq": Field(HINT, "a lower head reports a rollback and asks for a full resync; a higher one hides one, which is withholding", (), ("server_lies_into_full_resync:check_token",)),
-    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged", (), ("server_lies:gc_floor",)),
+    "PullResponse.gc_floor_seq": Field(HINT, "a higher floor lets in only another copy of a collected tombstone's version, never an older version (core/src/pull.rs against_held, tests/test_inv3_replay_over_tombstone.py); it moves a first cursor up to the head at most and explains a lower seq only with every live object unchanged; one that reaches a held-back delete costs one more list from 0, whose word is judged as any (sync_reask)", (), ("server_lies:gc_floor",)),
     "PullResponse.check_token": Field(
         HINT, "a made-up one forces a full resync, which may only refuse or keep every key",
         (), ("server_lies_into_full_resync:check_token",)),

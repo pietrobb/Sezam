@@ -3211,6 +3211,8 @@ class SyncMachine(RuleBasedStateMachine):
         whose desktops pull first, demands the phone signed in with what the
         others show."""
         error = result["error"] or ""
+        if "retired by an identity rotation" in error:
+            return self._phone_sign_in_waits_for_a_rotation(result)
         holders = [name for name, dev in sorted(self.devices.items())
                    if dev.vault.db.fetchone("SELECT seq FROM team_log LIMIT 1")]
         if ("does not match the independently confirmed genesis" not in error
@@ -3224,6 +3226,45 @@ class SyncMachine(RuleBasedStateMachine):
         coverage_event("the phone's first sign-in waits for the team log the server lost")
         self.log.append(f"P: signs in once {' or '.join(holders)} put the team log back")
         return True
+
+    # As PHONE_TOLD, for the server's refusal of a retired key (_key_retired in
+    # server/app/dependencies.py).
+    PHONE_TOLD_ROTATION = (
+        "Open Sezam on the device where the keys were changed and sync it ('sezam push')",
+        "then try again here")
+
+    def _phone_sign_in_waits_for_a_rotation(self, result: dict) -> bool:
+        """Oracle narrowed (INV-7, R13 i19): as _web_sign_in_waits, for a
+        phone's first sign-in. It is refused while the server signs the
+        account in with a key its own log (its storage, not a reply) has
+        retired, and a desktop of the account holds the rotation that log
+        names (_rotation_the_log_waits_for), whose next push ends it. The
+        phone then has no session and no open vault, and the user is told
+        which device to sync. Judged at each sign-in: without the retired key
+        on the server, or without that desktop, the same refusal is a lockout.
+        The settle demands the phone signed in with what the others show."""
+        sibling = self._rotation_the_log_waits_for()
+        if sibling is None or not self._server_log_retired_the_account_key():
+            return False
+        error = result["error"]
+        left = [k for k in ("unlocked", "open", "session") if result["view"][k]]
+        assert not left, (
+            f"P: a refused first sign-in left a session or an open vault ({left}): {error}\n" + self._trace())
+        assert all(told in error for told in self.PHONE_TOLD_ROTATION), (
+            f"P: the refused sign-in does not say what to wait for: {error}\n" + self._trace())
+        coverage_event("the phone's first sign-in waits for a desktop's rotation the log names")
+        self.log.append(f"P: signs in once {sibling} sent its identity rotation (key retired by the log)")
+        return True
+
+    def _server_log_retired_the_account_key(self) -> bool:
+        """The server's stored log names another signing key for the account
+        than the account row the server signs in with."""
+        user_id = self.devices["A"].vault.db.get_meta("user_id")
+        account = next((u for u in self.db._storage.get("users", []) if u.get("id") == user_id), None)
+        state = teamlog.replay(self._server_log()) if hasattr(self, "_server_log") else None
+        member = state.members.get(user_id) if state is not None else None
+        return account is not None and member is not None and member.active and (
+            member.signing_pk != bytes(account.get("signing_pk") or b"").hex())
 
     def _phone_sign_in(self) -> bool:
         """The app's lock screen: the account password, the server asked.

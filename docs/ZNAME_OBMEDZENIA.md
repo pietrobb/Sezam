@@ -137,6 +137,35 @@ Keď je B stratené navždy skôr, než push odišiel:
 Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
 `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
 
+Nový telefón (R13 i19): prvé prihlásenie sa v tom čase odmietne tou istou
+hláškou, na telefóne nič neostane a po pushi B (alebo po reseede, keď je B
+stratené) to isté prihlásenie prejde, aj na telefóne, ktorý to už skúšal.
+Telefón, ktorý trezor už má, sa odomkne, píše ďalej a pri synchronizácii povie
+to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
+`TeamLogMachine-r13-i19-phone-signs-in-while-a-rotation-waits`, mutanty PR1 až
+PR6.
+
+Desktop člena si medzitým nechá bokom, čo A podpísalo vyradeným kľúčom
+(`held_for_retired_key`), aj zmazania. Ak server tie zmazania zozbieral (GC po
+`tombstone_gc_days`) skôr, než B poslalo rotáciu, nikto ich už znova nepošle a
+desktop do R13 i19 čakal navždy, hoci mal všetko ostatné. Teraz na zmazanie,
+ktoré zoznam servera od 0 už nemá a ktorého položku desktop nedrží, prestane
+čakať. Zoznam od 0 si naň vypýta znova vždy, keď hranica GC servera
+(`gc_floor_seq`) to zmazanie dosiahne alebo sa za ním posunie, takže nezáleží na
+tom, či sa desktop pred GC synchronizoval. Hranica je bez podpisu: vymyslená
+stojí najviac jeden zoznam navyše, čakanie sama neukončí. Ostáva:
+
+- Ak člen tú položku drží, zoznam bez podpisu zmazanie nedokáže (R12-N1).
+  Položka ostane, `sezam status` ju menuje a zmazanie čaká ďalej. Pomôže `sezam
+  pull --drop-held` a `sezam pull --full-resync`.
+- Telefón člena si zoznam od 0 sám nevypýta (ako pri x2 nižšie), takže na
+  zozbierané zmazanie upozorňuje pri každej synchronizácii, kým nedostane plný
+  resync alebo sa nepripojí znova. Dáta má všetky a posiela ďalej.
+
+Testy: `tests/test_r13_i19_held_delete_the_server_collected.py`, programy
+`TeamLogMachine-r13-i19-held-delete-the-server-collected` a `...-after-a-sync`,
+mutanty HD1 až HD8.
+
 ### Nový telefón, kým server nemá tímový denník (R13 i17)
 
 Kľúče účtu menujú tímový denník (u pozvaného člena vždy, u admina od prvej

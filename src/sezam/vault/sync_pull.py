@@ -222,7 +222,8 @@ class PullMixin:
         resp = fetch()
         # R13 x2: a push conflict or a copy held back for a retired key that
         # this delta does not bring: the list from 0 instead (sync_reask).
-        asked_for = sync_reask.ask_from_zero(self._db, {o.get("id") for o in resp["objects"]}) if since else None
+        asked_for = sync_reask.ask_from_zero(
+            self._db, {o.get("id") for o in resp["objects"]}, _seq(resp.get("gc_floor_seq")) or 0) if since else None
         asked_at_rest = asked_for is not None and not resp["objects"]  # after a delta that brought nothing
         if asked_for is not None:
             since = 0
@@ -332,6 +333,8 @@ class PullMixin:
             objects = self._with_held_back_writes(objects)
             self._revived_write_ids |= self._revived_key_change_ids | self._asked_again_taken()
             self._db.set_meta_json(pending_states.KEY_CHANGE_HELD_META, held_for_key_change)
+            if since == 0:
+                held_for_retired_key = sync_reask.without_collected(self._db, held_for_retired_key, served_now)
             self._db.set_meta_json(pending_states.RETIRED_KEY_HELD_META, held_for_retired_key)
             unauthorized = self._unauthorized_writes(objects)
             unauthorized -= self._writes_to_reseal_on_retired_keys(objects, unauthorized)
@@ -351,7 +354,7 @@ class PullMixin:
             self._resolve_entry_deks()
             self._adopt_server_root()
             pending_states.served_again(self._db, {obj.get("id") for obj in resp.get("objects", [])})
-            sync_reask.after_pull(self._db, since == 0, asked_for)
+            sync_reask.after_pull(self._db, since == 0, asked_for, self._gc_floor)
             if since == 0:
                 # What the server holds now: a rejoin's closing pull reads it.
                 self._served_from_zero = {obj.get("id") for obj in resp.get("objects", [])}

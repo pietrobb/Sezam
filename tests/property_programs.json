@@ -28796,5 +28796,186 @@
     "draws": []
    }
   ]
+ },
+ "TeamLogMachine-r13-i19-phone-signs-in-while-a-rotation-waits": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "phone": true,
+  "why": "R13 i19 (TeamLogMachine with SEZAM_SM_PHONE=1, 40 examples, seed 170002), reduced from 11 to 3 steps: B rotated the admin's identity and pushed, the server lost its database, A, which had not learned the rotation, reseeded it, and the log B put back retires A's key until B's next push. A new phone signs in then ('P: sign in failed: This key was retired by an identity rotation the server has yet to get again'). The refusal is right, says which device to sync and leaves nothing on the phone; the machine knew this wait for the desktops and the page only. After B's push the same sign-in works",
+  "steps": [
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "open_phone",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "phone_create_entry",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "phone_create_entry",
+    "args": {},
+    "draws": [
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
+ },
+ "TeamLogMachine-r13-i19-held-delete-the-server-collected": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 i19 (the longer blob of seed 170002), reduced from 11 to 4 steps, without the phone: A deleted a folder, B rotated the identity, the server lost its database and A reseeded it on the retired key. m6's desktop held back what A had signed, the deletes too; the server collected those deletes before B's change arrived, so nothing brought them in or replaced them and m6 waited for good ('member m6's desktop keeps waiting: held_for_retired_key')",
+  "steps": [
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ]
+ },
+ "TeamLogMachine-r13-i19-held-delete-the-server-collected-after-a-sync": {
+  "file": "test_sync_state_machine.py",
+  "target": "TeamLogMachine",
+  "why": "R13 i19 (review 1, B1): the same with one sync of m6 between the reseed and the tombstone GC, the ordinary order (the GC comes after 90 days, a desktop syncs daily). m6 had asked the server's list from 0 for the deletes it holds back while the server still held them; no pull asked again after the GC and m6 waited for good ('member m6's desktop keeps waiting: held_for_retired_key')",
+  "steps": [
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_server_and_a_device_reseeds",
+    "args": {},
+    "draws": [
+     [
+      "reseeder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   }
+  ]
  }
 }
