@@ -45,7 +45,6 @@ def _lose_the_log(db) -> None:
     from server.app import team_log
 
     db._storage["team_log"] = []
-    db._storage["vault_team_log_copy"] = []  # else the server repairs itself
     team_log.forget_cache()
 
 

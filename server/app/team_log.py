@@ -22,7 +22,7 @@ from typing import Optional
 
 import sezam_sync_core
 
-from . import authority, log_copy
+from . import authority, whole
 from .errors import TEAM_LOG_HEAD_MOVED, TEAM_LOG_REFUSED, TEAM_LOG_UNREADABLE, ApiError
 
 try:
@@ -181,14 +181,10 @@ async def rebuild_write_acl(cur) -> None:
     from an envelope on a key outside the log and took it away only when the
     envelope was withdrawn. The push no longer does either, so such a row
     would outlive its withdrawal. Only the log vouches for write access: no
-    log, no row; a log that does not replay, no row (every push refuses then).
+    log, no row (one that does not replay is not served at all, whole.py).
     """
     await cur.execute("DELETE FROM write_acl")
-    try:
-        state = await load_state(cur)
-    except ApiError as exc:
-        logger.error("write_acl left empty, the team log does not replay: %s", exc)
-        return
+    state = await load_state(cur)
     if state is None:
         return
     now = int(time.time() * 1000)
@@ -612,7 +608,7 @@ async def append(
             "message": "one admin per organisation for now: hand the role over in the same "
                        "append (member.role) instead of adding a second admin",
         })
-    await log_copy.follow(cur)
+    await whole.log_grew(cur, prepared.before, current)
     return current
 
 
@@ -974,7 +970,7 @@ async def restore(cur, records: list, user_id: str, *, prepared: Optional[Prepar
         )
         await _apply_to_users(cur, body, step)
     await _refuse_restored_keys(cur, prepared.before, bodies, steps, current, uploader_team_admin, lock=True)
-    await log_copy.follow(cur)
+    await whole.log_grew(cur, prepared.before, current)
     return current  # one admin at the end: _refuse_rules_beyond_appends
 
 

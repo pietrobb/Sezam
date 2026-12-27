@@ -23,6 +23,8 @@ from ulid import ULID
 
 aiomysql = pytest.importorskip("aiomysql")
 
+from fastapi import HTTPException  # noqa: E402
+
 from server.app.database import Database  # noqa: E402
 from server.app.models.schemas import PushRequest, SyncObject  # noqa: E402
 from server.app.routers.sync import sync_push  # noqa: E402
@@ -270,9 +272,10 @@ async def test_today_s_schema_restarts_and_a_pre_widen_column_is_refused(mariadb
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE server_audit MODIFY COLUMN commit_seq_range VARCHAR(100)")
-    with pytest.raises(RuntimeError, match=r"server_audit\.commit_seq_range as text, not varchar\(100\)"):
+    with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
-    async with mariadb.acquire() as conn:
+    assert "server_audit.commit_seq_range as text, not varchar(100)" in refused.value.reason
+    async with mariadb._connection() as conn:  # acquire() refuses from now on
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "

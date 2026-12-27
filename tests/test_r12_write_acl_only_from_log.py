@@ -17,7 +17,6 @@ import pytest
 
 from server.app import dependencies, main, team_log
 from server.app.config import ServerConfig
-from server.app.errors import TEAM_LOG_UNREADABLE, ApiError
 from tests.test_server_spec import app_client, mock_db  # noqa: F401  (fixtures)
 from tests.test_team_log_server import ADMIN, BOB, Team
 from tests.test_team_log_server_push import (
@@ -104,20 +103,10 @@ async def test_a_write_acl_row_from_an_envelope_does_not_outlive_the_upgrade(  #
 
 
 @pytest.mark.asyncio
-async def test_no_write_acl_without_a_log_that_replays(app_client, mock_db, monkeypatch):  # noqa: F811
-    """No log: one account, no row. A log that does not replay: no row either."""
+async def test_no_write_acl_without_a_log(mock_db):  # noqa: F811
+    """One account, no row. A log that does not replay is not served at all
+    (tests/test_s1_whole_database.py)."""
     mock_db._storage["write_acl"] = [{"user_id": BOB, "node_id": OUTSIDE, "granted_at": 1}]
-    async with mock_db.transaction() as conn:
-        async with conn.cursor() as cur:
-            await team_log.rebuild_write_acl(cur)
-    assert _acl(mock_db) == []
-    team = Team(mock_db)
-    await _team_folder(app_client, team)
-
-    async def unreadable(cur):
-        raise ApiError(503, TEAM_LOG_UNREADABLE, "does not replay")
-
-    monkeypatch.setattr(team_log, "load_state", unreadable)
     async with mock_db.transaction() as conn:
         async with conn.cursor() as cur:
             await team_log.rebuild_write_acl(cur)

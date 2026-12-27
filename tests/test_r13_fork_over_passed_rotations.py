@@ -72,7 +72,6 @@ def _rotated_twice(story) -> None:  # noqa: F811
 
 def _the_laptop_puts_the_lost_log_back(story, current: str | None = None) -> None:  # noqa: F811
     story.db._storage["team_log"] = []
-    story.db._storage["vault_team_log_copy"] = []  # else the server repairs itself
     _forget_server_cache()
     with pytest.raises(KeyEpochStale):
         story.laptop_client.pull()

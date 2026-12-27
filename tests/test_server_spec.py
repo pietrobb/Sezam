@@ -41,6 +41,7 @@ from nacl.signing import SigningKey, VerifyKey
 # NOT NULL DEFAULT columns from server/app/database.py that some INSERTs omit.
 _COLUMN_DEFAULTS = {
     "sync_state": {"last_push_seq": 0, "last_pull_seq": 0, "key_epoch": 0},
+    "commit_counter": {"log_seq": -1, "log_hash": ""},
 }
 
 class MockCursor:
@@ -345,7 +346,6 @@ class MockCursor:
             "sync_state": "user_id",
             "org_recovery_blobs": "id",
             "team_log": "seq",
-            "vault_team_log_copy": "seq",
             "ai_anchors": "anchor_key",
             "key_vouchers": "id",
         }
@@ -528,22 +528,20 @@ class MockConnection:
 
 
 class _Storage(dict):
-    """A test that sets ``storage["team_log"]`` stands for a server that lies,
-    or an operator who deletes the log and the server's copy of it: the copy
-    (server/app/log_copy.py) goes too. ``delete_only_the_log`` leaves it."""
+    """A test that sets ``storage["team_log"]`` stands for a server that lies:
+    it would say the same everywhere, so the end of the log recorded in
+    commit_counter (server/app/whole.py) goes with it. A real server that lost
+    only the log does not serve (tests/test_s1_whole_database.py)."""
 
     def __setitem__(self, table, rows):
-        if table == "team_log":
-            super().__setitem__("vault_team_log_copy", [])
         super().__setitem__(table, rows)
+        if table == "team_log" and self.get("commit_counter"):
+            last = max(rows, key=lambda row: row["seq"], default=None)
+            self["commit_counter"][0].update(
+                log_seq=last["seq"] if last else -1, log_hash=last["hash"] if last else "")
 
     def __deepcopy__(self, memo):
         return type(self)({table: copy.deepcopy(rows, memo) for table, rows in self.items()})
-
-
-def delete_only_the_log(db, keep: int = 0) -> None:
-    """An operator's act on one table: ``team_log`` ends after ``keep`` records."""
-    db._storage["team_log"][:] = sorted(db._storage["team_log"], key=lambda row: row["seq"])[:keep]
 
 
 class MockDatabase:
@@ -566,7 +564,7 @@ class MockDatabase:
             "share_pin_rate_limits", "server_audit", "provisioning_tokens", "invitation_tokens",
             "spent_challenges", "auth_challenge_limits", "org_recovery_rate_limits",
             "recovery_ip_limits", "recovery_probe_slots", "recovery_name_rations", "revoked_tokens", "write_acl", "commit_counter", "sync_state",
-            "org_recovery_blobs", "key_vouchers", "vault_team_log_copy",
+            "org_recovery_blobs", "key_vouchers",
         ]
         for t in tables:
             if t not in self._storage:
@@ -574,8 +572,11 @@ class MockDatabase:
         # Init commit_counter
         if not self._storage["commit_counter"]:
             self._storage["commit_counter"].append({
-                "id": 1, "next_seq": 1, "gc_floor_seq": 0,
+                "id": 1, "next_seq": 1, "gc_floor_seq": 0, "log_seq": -1, "log_hash": "",
             })
+
+    def require_whole(self) -> None:
+        pass
 
     @asynccontextmanager
     async def acquire(self):

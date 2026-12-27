@@ -24,11 +24,12 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainT
 
 from .config import JWTKeyManager, ServerConfig, require_hmac_secret
 from .database import Database
-from .dependencies import get_db, set_globals, whole_team_log
+from .dependencies import get_db, set_globals, whole_database
 from .errors import ApiError
 from .models.schemas import MAX_REQUEST_BODY_BYTES
-from . import log_copy, team_log as team_log_state
+from . import team_log as team_log_state
 from .routers import ai_policy, audit, auth, recovery, share, sync, sync_held, team_log, users
+from .whole import NotWhole
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +314,7 @@ async def _db_watchdog(db: Database, exit_process=os._exit) -> None:
             await _db_ping(db)
             failures = 0
             busy_since = None
-        except Exception:
+        except Exception as failed:
             if db.pool_exhausted():
                 try:
                     await asyncio.wait_for(
@@ -327,9 +328,9 @@ async def _db_watchdog(db: Database, exit_process=os._exit) -> None:
                         logger.warning("DB pool busy (every connection in use); the database answers")
                         continue
             failures += 1
-            logger.error("DB ping failed (%d/%d)", failures, WATCHDOG_MAX_FAILURES)
+            logger.error("DB ping failed (%d/%d): %s", failures, WATCHDOG_MAX_FAILURES, failed)
             if failures >= WATCHDOG_MAX_FAILURES:
-                logger.critical("DB pool unusable; exiting the worker for a restart")
+                logger.critical("The database is unusable; exiting the worker for a restart")
                 exit_process(1)
                 return
 
@@ -342,27 +343,31 @@ async def lifespan(app: FastAPI):
     jwt_mgr = JWTKeyManager(config.jwt_signing_key_path)
 
     await db.connect()
-    await db.create_schema()
-    async with db.acquire() as conn:
-        async with conn.cursor() as cur:
-            await cur.execute("SELECT 1 FROM users LIMIT 1")
-            require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
-    await log_copy.repair(db)
-    # Replays the log once before serving (review c78fd19: the first requests
-    # of a fresh worker each waited for it) and makes write_acl its access.
-    async with db.transaction() as conn:
-        async with conn.cursor() as cur:
-            await team_log_state.rebuild_write_acl(cur)
-    jwt_mgr.bind_database(db.instance_id)
     set_globals(config, db, jwt_mgr)
-
-    # Start periodic cleanup background task
-    cleanup_task = asyncio.create_task(_periodic_cleanup(db, config))
-    watchdog_task = asyncio.create_task(_db_watchdog(db))
+    tasks = []
+    try:
+        await db.create_schema()
+        async with db.acquire() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute("SELECT 1 FROM users LIMIT 1")
+                require_hmac_secret(config, has_accounts=await cur.fetchone() is not None)
+        # Makes write_acl the log's access; the log is replayed by now (review
+        # c78fd19: the first requests of a fresh worker each waited for it).
+        async with db.transaction() as conn:
+            async with conn.cursor() as cur:
+                await team_log_state.rebuild_write_acl(cur)
+        jwt_mgr.bind_database(db.instance_id)
+        tasks.append(asyncio.create_task(_periodic_cleanup(db, config)))
+    except NotWhole:
+        # Said in the log. The worker stays and answers every request with 503:
+        # one that ended here was started again twice a second.
+        pass
+    # Ends a worker that cannot serve; its next start looks at the database again.
+    tasks.append(asyncio.create_task(_db_watchdog(db)))
 
     yield
 
-    for task in (cleanup_task, watchdog_task):
+    for task in tasks:
         task.cancel()
         try:
             await task
@@ -512,7 +517,7 @@ for _router in (
     auth.bootstrap_router, auth.router, auth.keypair_router, users.router, sync.router, sync_held.router,
     team_log.router, share.router, audit.router, recovery.router, ai_policy.router,
 ):
-    app.include_router(_router, dependencies=[Depends(whole_team_log)])
+    app.include_router(_router, dependencies=[Depends(whole_database)])
 
 
 @app.get("/health")

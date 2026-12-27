@@ -199,6 +199,7 @@ def put_back(db, records: list) -> None:
             await team_log._apply_to_users(cur, body, step)
 
     _run(_locked(db, go))
+    db._storage["team_log"] = db._storage["team_log"]  # with its recorded end (_Storage)
 
 
 def _set_row_keys(db, uid: str, signing_pk: str, encryption_pk: str) -> None:
@@ -213,7 +214,8 @@ def _set_keys(db, uid: str, key: Key) -> None:
 
 def _db(storage: dict) -> MockDatabase:
     db = MockDatabase()
-    db._storage = copy.deepcopy(storage)
+    db._storage.update(copy.deepcopy(dict(storage)))
+    db._storage["team_log"] = db._storage.get("team_log", [])  # with its recorded end (_Storage)
     return db
 
 

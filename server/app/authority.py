@@ -11,8 +11,8 @@ from this file and from ``sezam.authority`` (``python scripts/authority_map.py``
 dependency (``dependencies:...``) listed here must be one the route uses, and
 every auth dependency the route uses must be listed.
 
-Every /api route also has ``dependencies:whole_team_log``, which lets nobody
-in: it puts back records this server itself had stored and lost (log_copy.py).
+Every /api route also has ``dependencies:whole_database``, which lets nobody
+in: it refuses everybody while the server's database is not whole (whole.py).
 """
 
 from __future__ import annotations

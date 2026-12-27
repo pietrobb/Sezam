@@ -177,7 +177,6 @@ def _types_and_the_log_is_lost(story) -> None:
     queued = tab.do("save_object", mode="entry", id=team.x, fields=_pw("edit"), fail=offline)
     assert len(queued["view"]["dirty"]) == 2
     team.db._storage["team_log"] = []
-    team.db._storage["vault_team_log_copy"] = []
     _client(team.laptop, team.url).pull()
 
 

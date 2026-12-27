@@ -106,7 +106,8 @@ uid = str(ULID())
 sql = (
     "SET autocommit=0;\nSTART TRANSACTION;\n"
     "DELETE FROM vault_objects;\nDELETE FROM users;\n"
-    "DELETE FROM team_log;\nDELETE FROM vault_team_log_copy;\n"
+    "DELETE FROM team_log;\nDELETE FROM commit_log;\n"
+    "UPDATE commit_counter SET next_seq = 1, gc_floor_seq = 0, log_seq = -1, log_hash = '' WHERE id = 1;\n"
     "INSERT INTO users (id,username,signing_pk,encryption_pk,key_fingerprint,"
     "status,is_admin,encrypted_keypair,argon2_salt,auth_salt,verify_salt,"
     "auth_proof_hash,recovery_locked,created_at) VALUES ("

@@ -53,6 +53,7 @@ class _Pool:
 def _db(conn) -> Database:
     db = Database(config=None)
     db._pool = _Pool(conn)
+    db._seen_whole.add(conn)  # served before (server/app/whole.py)
     return db
 
 

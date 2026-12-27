@@ -38,7 +38,6 @@ from tests.test_inv2_restore_within_append import (
 )
 from tests.test_r13_restore_requeued_rekey import _restore
 from tests.test_r13_rotation_meets_a_key_the_log_lost import _join
-from tests.test_server_spec import delete_only_the_log
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache
 
 
@@ -257,8 +256,8 @@ def test_the_log_goes_whole_when_it_is_longer_than_one_upload(story, monkeypatch
     rejoin_server(story.carol, story.url, PASSWORD)
 
     def longest_part(vault, kept: int) -> int:
-        delete_only_the_log(story.db, kept)
-        story.db._storage["vault_team_log_copy"][:] = []
+        rows = sorted(story.db._storage["team_log"], key=lambda row: row["seq"])
+        story.db._storage["team_log"] = rows[:kept]
         _forget_server_cache()
         client, parts = story.client(vault), []
         request = client._request
@@ -327,40 +326,11 @@ def test_a_backup_from_the_middle_of_the_reseed_gets_the_log_from_dave(story):
     log = story.log()
     story.lose_the_server()
     story.reseed()
-    for table in ("team_log", "vault_team_log_copy"):
-        story.db._storage[table][:] = []
+    story.db._storage["team_log"] = []
     _forget_server_cache()
     story.client(story.dave).pull()
     assert story.log() == log
     assert story.account(story.founder_id) is None
-
-
-def test_the_servers_own_copy_of_the_log_comes_back_without_the_founder(story):
-    story.dave_leads(removed=False)
-    story.lose_the_server()
-    story.reseed()
-    log = story.log()
-    delete_only_the_log(story.db)
-    _forget_server_cache()
-    cli._server_request(story.url, "POST", "/api/auth/challenge", {"username": "dave"})
-    assert story.log() == log
-
-
-@pytest.mark.parametrize("who", ["a member", "another admin", "revoked", "other keys", "nobody"])
-def test_a_server_emptied_for_a_new_team_does_not_get_the_old_log_by_itself(story, who):
-    story.dave_leads(removed=False)
-    row = dict(story.account(story.carol_id if who == "a member" else story.dave_id), is_admin=1)
-    if who == "another admin":
-        row["id"] = "0N" + "0" * 24
-    if who == "revoked":
-        row["status"] = "revoked"
-    if who == "other keys":
-        row["encryption_pk"] = b"\x07" * 32
-    delete_only_the_log(story.db)
-    story.db._storage["users"][:] = [] if who == "nobody" else [row]
-    _forget_server_cache()
-    cli._server_request(story.url, "POST", "/api/auth/challenge", {"username": "dave"})
-    assert story.log() == []
 
 
 def test_a_backup_older_than_daves_account_names_the_way_out(story):
@@ -475,7 +445,7 @@ def history():
                                     ("member.role", old, {"user_id": IDS[old], "role": "member"})])
         ends[new] = len(honest.records)
     storage = copy.deepcopy(honest.snapshots[-1][1])
-    storage["team_log"], storage["vault_team_log_copy"] = [], []
+    storage["team_log"] = []
     storage["users"] = [row for row in storage["users"] if row["id"] != IDS["A"]]
     REFUSED.clear()
     return honest, ends, storage
@@ -555,7 +525,7 @@ def test_how_long_an_upload_may_be(history, monkeypatch):
     monkeypatch.setattr(team_log, "MAX_RECORDS_PER_WHOLE_RESTORE", len(honest.records))
     db = _db(storage)
     assert restore(db, honest.records, IDS["C"]), REFUSED
-    db._storage["team_log"][:] = sorted(db._storage["team_log"], key=lambda row: row["seq"])[:ends["B"]]
+    db._storage["team_log"] = sorted(db._storage["team_log"], key=lambda row: row["seq"])[:ends["B"]]
     assert not restore(db, honest.records[ends["B"]:], IDS["B"])  # onto a stored log: an append's limit
     assert "too many team log records" in str(REFUSED[-1])
     assert not restore(_db(storage), honest.records, IDS["B"])  # a member's: refused before it is replayed
@@ -569,7 +539,7 @@ def _team_without_its_founder(data) -> tuple:
     for _ in range(data.draw(st.integers(2, 8), label="honest steps")):
         honest.step(data)
     storage = copy.deepcopy(honest.snapshots[-1][1])
-    storage["team_log"], storage["vault_team_log_copy"] = [], []
+    storage["team_log"] = []
     storage["users"] = [row for row in storage["users"] if row["id"] != IDS["A"]]
     return honest, storage
 

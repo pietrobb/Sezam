@@ -84,12 +84,11 @@ používateľ nespraví tento postup:
    lost grant, D, nižšie). Zmeny kľúčov (heslo,
    rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
 
-Keď server príde **len o tímový denník** (riadky tabuľky `team_log`) a zvyšok
-databázy má, vráti si ho sám z vlastnej druhej kópie, skôr než ho niekto číta
-(R13 log-repair, `docs/TECHNICKA_DOKUMENTACIA.md` 16.7); nikto nerobí nič. Je to
-oprava, nie ochrana. Nepomôže, keď kópia zmizla s ním (zmazané obe tabuľky,
-server, ktorý klame) ani keď sa celá databáza vrátila na zálohu: vtedy platí
-postup vyššie a stratené záznamy vráti zariadenie, ktoré ich drží.
+Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
+neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
+(`docs/TECHNICKA_DOKUMENTACIA.md` 16.7). Jednu tabuľku neopravuje. Potom platí
+postup vyššie. Pred serverom, ktorý klame, to nechráni: kontroly na
+zariadeniach platia bez zmeny.
 
 Scenáre: `server_restored_from_backup`, `own_write_only_the_client_had`
 (`tests/conformance/`), na desktope, webe aj mobile.
@@ -1435,15 +1434,13 @@ prišiel o databázu. Dave je jediný admin a reseed z jeho počítača tím nev
   ho teraz dá pod Davov koreň (`team_folders_home.py`); kľúč, členovia aj obsah
   ostanú. Názov bol zapečatený zakladateľovým kľúčom, takže sa priečinok volá
   svojím id, kým ho Dave nepremenuje (`sezam status` ho menuje);
-- kópiu denníka, ktorú drží server sám, vráti aj vtedy, keď tu má účet admin,
-  ktorým denník končí. Databáza vyprázdnená pre nový tím ju nedostane;
 - záloha staršia ako Davov účet ho nepozná a rejoin odmietne. Hláška teraz
   povie, čo ďalej: denník vráti synchronizáciou člen, ktorého záloha pozná;
   keď taký nie je, prevádzkovateľ spustí server na novej prázdnej databáze a
   Dave `sezam server reseed`.
 
-Testy `tests/test_r13_i10_reseed_without_the_founder.py`, mutanty O3, LR20 a
-FO1 – FO25.
+Testy `tests/test_r13_i10_reseed_without_the_founder.py`, mutanty O3,
+FO1 – FO6 a FO11 – FO25.
 
 Ostáva:
 - Denník dlhší ako 1000 záznamov pošle naraz (najviac 20 000) len počítač.

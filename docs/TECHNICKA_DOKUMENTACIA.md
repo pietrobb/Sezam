@@ -2493,7 +2493,7 @@ Formát zálohy (`sezam export --format backup`, snapshot) je kópia `sezam.db`;
 
 `sezam import --format older-sezam <súbor>` zapíše neodoslané zmeny (`--everything`: všetko) do dnešného trezoru ako lokálne zmeny, odídu ďalším `sezam push`. Objekt s rovnakým id, ktorý dnešný trezor má (stiahnutý zo servera, kam ho starší trezor poslal), sa upraví na mieste; chýbajúci sa vytvorí aj s priečinkami. Zmazanie a presun sa vypíšu, neaplikujú. Lokálna história záznamov, audit a neodoslané granty sa neprenášajú. Test na skutočnom trezore d14d368: `tests/test_r13_older_vault_import.py`.
 
-Postup prechodu (aj v `PRIRUCKA_POUZIVATELA.md`, „Upgrading Sezam“): 1. starou verziou `sezam push` na každom zariadení (starý klient na novom serveri neodošle nič, napr. `key-vouchers` 405); 2. záloha starého trezoru (`sezam export --format backup`); 3. nový server: na novej prázdnej databáze, starú odmietne (16.7); tím sa vráti `sezam server reseed` z admin zariadenia a `sezam server rejoin` z ostatných, alebo nový server, `sezam init` a `sezam connect`; 4. neodoslané zmeny zo zálohy `sezam import --format older-sezam`.
+Postup prechodu (aj v `PRIRUCKA_POUZIVATELA.md`, „Upgrading Sezam“): 1. starou verziou `sezam push` na každom zariadení (starý klient na novom serveri neodošle nič, napr. `key-vouchers` 405); 2. záloha starého trezoru (`sezam export --format backup`); 3. nový server na tej istej databáze, prerobí si ju sám (16.7); 4. neodoslané zmeny zo zálohy `sezam import --format older-sezam`.
 
 ### 16.6 Obnova servera z lokálnej kópie (`sezam server reseed`)
 
@@ -2573,7 +2573,7 @@ docker start sezam-api
 
 Krok `DROP DATABASE` / `CREATE DATABASE` nevynechávajte. Dump nahradí len tabuľky, ktoré sám menuje, a naliaty na starú databázu nič nehlási. Tabuľka, ktorú nemenuje (dump je spred aktualizácie, ktorá ju pridala), v nej ostane s novšími riadkami vedľa starých účtov a starého denníka. Server by potom spájal dva rôzne okamihy, napr. odobratého člena by mohol znova viesť ako aktívneho. Z databázy, ktorú chcete zmazať, si najprv urobte dump: obnova zo starej zálohy sa inak nedá vziať späť. Práva používateľa `sezam` na databázu `DROP DATABASE` nezruší.
 
-Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má jej schému; databázu, ktorej chýba stĺpec, index alebo má staršiu kolaciu (vytvorila ju staršia verzia), odmietne pri štarte s výpisom toho, čo chýba, a nič v nej nezmení. Vtedy treba spustiť server na novej prázdnej databáze a tím vrátiť zo zariadení (`sezam server reseed`). Zariadenia potom:
+Po obnove zariadenia:
 
 - uvidia server ako rollback (nižší `commit_seq` ako ich checkpoint) a lokálne dáta si nechajú; po overení, že obnovu urobil prevádzkovateľ, `sezam pull --full-resync` (`16.6`; vyhrá stav servera, neodoslané sa uložia do súboru);
 - vrátia na server koniec tímového denníka, ktorý záloha nemá (`DESIGN_TEAM_LOG.md`, „Obnova servera“);
@@ -2581,16 +2581,22 @@ Server nič nemigruje (review 12 na d70aba5, časť 3): dump z tejto verzie má 
 - člen, ktorý po zálohe rotoval identitu a zariadenie s novým kľúčom stratil: admin `sezam team-log readmit USER_ID --fingerprint FP`;
 - jediný admin s Shamir obnovou registrovanou po zálohe: kľúč obnovy, ktorý menuje denník, platí aj bez bloby (review 8595ec1 #4).
 
-**Oprava vlastného denníka (R13 log-repair, D5).** Každý záznam `team_log` server v tej istej transakcii uloží aj do tabuľky `vault_team_log_copy` (`server/app/log_copy.py`). Keď o riadky príde len `team_log` (zmazané, vrátená jedna tabuľka) a zvyšok je začiatkom kópie, server chýbajúce záznamy vráti sám: pred každou požiadavkou na `/api` a pri štarte, pod zámkom pushu, vo vlastnej transakcii a aj do `users` (odobratý člen je znova odobratý). Do logu napíše „The team log had lost N record(s)“. Je to **oprava, nie ochrana**: server, ktorý klame, drží aj kópiu, a kontroly na zariadeniach platia bez zmeny. Kópia nič neodmieta; keď uložený denník nepokračuje (poškodená, z iného denníka, kratšia), platí uložený denník a kópia sa urobí znova z neho.
-
-- **Obnova celej databázy ostáva, ako je opísaná vyššie.** Kópia pri poslednom zázname drží token posledného pushu (`commit_log`). Ak ho databáza nemá, išla späť celá a len kópia ostala (dump spred tejto verzie naliaty cez existujúcu databázu): záznamy by menovali kľúče, ktoré už na serveri nie sú, preto platí obnovená databáza a kópia sa urobí znova. Odobratie, ktoré dump nemá, vráti až zariadenie, ktoré ho drží.
-- **Kto maže tabuľky ručne** (nový tím na tej istej databáze), zmaže s `team_log` aj `vault_team_log_copy`, najlepšie celú databázu.
-- **Cena:** denník zaberá skoro dvakrát toľko, o 0,8 kB na záznam viac (0,8 MB na 1 000 záznamov; merané na 10.11). Pred požiadavkou pribudnú štyri čítania podľa primárneho kľúča (asi 0,5 ms); oprava 2 000 záznamov trvala 1,7 s.
-- Diera uprostred `team_log` nie je strata konca: denník sa neprehrá, server odpovedá 503 `team_log_unreadable` ako doteraz a kópiu nechá, aby z nej prevádzkovateľ riadky vrátil.
-
 JWT odvolané po zálohe platia do expirácie (najviac 1 h, `6.2`). Tombstony zmazané GC po zálohe sa vrátia; zariadenie, ktoré ich už stiahlo, ich už má.
 
-**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu zo staršej verzie Sezamu (iná kolácia, chýbajúci stĺpec, index alebo tabuľka, iný typ stĺpca) `create_schema` odmietne s tým, čo jej chýba, a nič nezmení (review 12 d70aba5 časť 3, `tests/test_r12_one_current_schema.py`); server sa spustí na novej prázdnej a tím sa vráti cez reseed a rejoin (16.5b). Jediná tabuľka, ktorá existujúcej databáze chýbať smie, je `vault_team_log_copy`: server ju pri štarte vytvorí a naplní z `team_log`. Druhá výnimka je schéma, ktorú server zabitý pri prvom vytváraní nedokončil: chýbajú jej len celé tabuľky a nemá riadok `server_instance` (zapisuje sa po poslednej tabuľke), tak sa dokončí (`_creation_interrupted`, review 13 06c2adf odporúčanie 3). MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`). `SEZAM_TOMBSTONE_GC_DAYS` musí byť aspoň 7 (`MIN_TOMBSTONE_GC_DAYS`), inak server neštartuje (0 predtým zmazalo každý tombstone pri ďalšom behu GC).
+**Aktualizácia servera.** Stačí spustiť novú verziu. Databáza si pamätá, ktoré kroky už má (`server_instance.schema_version`), a server pri štarte spraví chýbajúce sám a v poradí (`server/app/upgrade.py`), od databázy prvého verejného vydania (6692bf3) po dnešnú. Účty, dáta aj prihlásenia ostávajú, nová prázdna databáza netreba. Pred prvým krokom databázu zálohuje; kým server vlastný príkaz na zálohu nemá, urobte ju pred aktualizáciou sami (príkaz vyššie), je to jediná cesta späť na staršiu verziu. Server zabitý uprostred kroku zopakuje celý krok pri ďalšom štarte: MariaDB potvrdzuje každý `CREATE`, `ALTER` a `DROP` sama, preto sa každý príkaz kroku smie zopakovať a číslo sa zapíše až po poslednom.
+
+**Databáza je celá, alebo server neobsluhuje** (`server/app/whole.py`). Server si s každou zmenou tímu zapíše v tej istej transakcii, kde sa tímový denník končí. Pri štarte a na každom novom spojení s MariaDB porovná denník, zoznam pushov, objekty a účty. Keď niečo chýba, nič neopravuje: na všetko odpovedá 503, zariadeniam sa nič nestratí. Kontajner je `unhealthy` a `docker logs sezam-api` ukáže `SEZAM DOES NOT SERVE:` s dôvodom a príkazmi:
+
+| Dôvod v logu | Čo sa stalo | Čo spraviť |
+|--------------|-------------|------------|
+| `the team log … lacks number N`, `… has lost its row`, `… are not in users`, `nothing of the last push …`, `the database lacks table …` a podobné | databáza prišla o tabuľku alebo jej časť | obnoviť **celú** zálohu (vyššie), nie jednu tabuľku |
+| `a newer Sezam made this database` | na databáze už bežala novšia verzia; nič sa nezmenilo | spustiť novšiu verziu, alebo obnoviť zálohu spred aktualizácie |
+| `the upgrade from version N stopped` | zlyhal krok alebo záloha pred ním (napr. plný disk) | odstrániť príčinu |
+| `the database was replaced` | databázu niekto vymenil za behu | nič |
+
+Server sa asi po troch minútach vždy pozrie znova, takže po náprave začne obsluhovať aj bez reštartu. Nezistí tabuľku, v ktorej nič nechýba, len je staršia (napr. samotná `users` zo zálohy s tými istými účtami): vracajte vždy celú databázu.
+
+**MariaDB:** CI testuje ten istý obraz ako `compose.yaml` (`mariadb:11.8.3`). Schéma uvádza kolaciu `utf8mb4_uca1400_ai_ci` výslovne, takže tabuľky ju majú bez ohľadu na predvolenú kolaciu servera (10.11 predvolene `utf8mb4_general_ci`; review 8595ec1). Nová databáza preto potrebuje MariaDB 10.10 alebo novšiu (`utf8mb4_uca1400_ai_ci` je až od 10.10); na staršej server neštartuje a hlási to. Databázu s inou koláciou, chýbajúcim stĺpcom či indexom alebo iným typom stĺpca (vznikla pred prvým verejným vydaním) server odmietne a povie, čo jej chýba (`tests/test_r12_one_current_schema.py`). Prvé vytváranie, ktoré niečo zabilo, dokončí: riadok `server_instance` sa zapisuje posledný, a kým chýba, musia byť ostatné tabuľky prázdne. MariaDB 11.6+ s predvoleným `innodb_snapshot_isolation=ON` ukončí transakciu, ktorej zamknuté čítanie narazí na novší riadok, chybou 1020; server ju opakuje ako deadlock (`RETRYABLE_LOCK_ERRORS`). `SEZAM_TOMBSTONE_GC_DAYS` musí byť aspoň 7 (`MIN_TOMBSTONE_GC_DAYS`), inak server neštartuje (0 predtým zmazalo každý tombstone pri ďalšom behu GC).
 
 ---
 

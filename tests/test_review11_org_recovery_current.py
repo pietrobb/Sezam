@@ -16,6 +16,7 @@ from server.app.auth import auth_challenge_message
 import os
 
 import pytest
+from fastapi import HTTPException
 
 from sezam.vault.key_rotation import org_recovery_server_wrap, org_recovery_signing_key
 from sezam.vault.sync_common import server_error
@@ -118,9 +119,10 @@ async def test_a_database_from_before_log_seq_is_refused_unaltered(mariadb):  # 
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE org_recovery_blobs DROP COLUMN log_seq")
-    with pytest.raises(RuntimeError, match=r"org_recovery_blobs\.log_seq"):
+    with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
-    async with mariadb.acquire() as conn:
+    assert "org_recovery_blobs.log_seq" in refused.value.reason
+    async with mariadb._connection() as conn:  # acquire() refuses from now on
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "

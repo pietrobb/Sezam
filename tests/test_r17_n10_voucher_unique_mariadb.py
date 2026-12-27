@@ -10,6 +10,7 @@ import os
 import time
 
 import pytest
+from fastapi import HTTPException
 from ulid import ULID
 
 from tests.test_review2_server_mariadb import _add_user, mariadb  # noqa: F401
@@ -56,12 +57,14 @@ async def test_a_list_sent_again_is_stored_once(mariadb):  # noqa: F811
 
 @pytest.mark.asyncio
 async def test_a_database_without_the_unique_key_is_refused_unaltered(mariadb):  # noqa: F811
-    """Review 12 of d70aba5, part 3: no migration adds the key any more."""
+    """Review 12 of d70aba5, part 3: no numbered step adds the key; every
+    public release had it."""
     async with mariadb.acquire() as conn:
         async with conn.cursor() as cur:
             await cur.execute("ALTER TABLE key_vouchers DROP INDEX uq_kv_list")
-    with pytest.raises(RuntimeError, match=r"index key_vouchers\.uq_kv_list"):
+    with pytest.raises(HTTPException) as refused:
         await mariadb.create_schema()
-    async with mariadb.acquire() as conn:
+    assert "index key_vouchers.uq_kv_list" in refused.value.reason
+    async with mariadb._connection() as conn:  # acquire() refuses from now on
         async with conn.cursor() as cur:
             assert await _unique_key_columns(cur) == 0
