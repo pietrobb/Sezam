@@ -136,7 +136,7 @@ index cb11bc3..68cdbd4 100644
  Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_key_change_keeps_the_last_copy.py` (posledná kópia vlastného kľúča), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 1d1d412..0571cac 100644
+index 1d1d412..05032b5 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -4254,3 +4254,53 @@ Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
@@ -160,7 +160,7 @@ index 1d1d412..0571cac 100644
 +- **Kľúč, ktorý sa neotvorí ani z riadku, ani z uložených kópií (`key_store`),
 +  je pomenovaný a nič nezastaví.** Priečinok je v zozname s „(does not open)“ /
 +  „(neotvára sa)“ a s vetou, čo s tým. Ostatné sa číta aj píše, aj priečinky pod
-+  ním, ak majú kľúč vlastný; ich mená pod zavretým koreňom sa nedajú prečítať.
++  ním a položky v ňom, ak majú kľúč vlastný; mená priečinkov pod zavretým koreňom sa nedajú prečítať.
 +  Platí to pre CLI, GUI, relácie, AI prístup (MCP), diely obnovy, zmenu hesla,
 +  obnovenie z kópie, telefón aj web.
 +- **Riadok kľúča sa neprepíše kópiou, ktorá sa neotvára, a nezmaže sa.** Vymení
@@ -3274,10 +3274,10 @@ index 5923089..e098953 100644
              db.close()
 diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
 new file mode 100644
-index 0000000..c27c045
+index 0000000..96a2ed6
 --- /dev/null
 +++ b/tests/test_dead_own_key_shuts_nothing.py
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,643 @@
 +"""One own key that opens nowhere on this device keeps nothing else shut.
 +
 +SPEC G4: such a key is named and stops nothing. The right password is the one
@@ -3438,6 +3438,20 @@ index 0000000..c27c045
 +    assert _row(vault, key) == before
 +    assert {"db01", "shelf"} <= {t for t in SECRETS if _anywhere(vault, t)}
 +    assert any(s.key == "stale_own_wraps" for s in pending_states(vault))
++    vault.lock()
++
++
++@pytest.mark.parametrize("which", ["folder", "personal"])
++def test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open(tmp_path, which):
++    vault = _filled(tmp_path / "v")
++    folder = _folder(vault, {"folder": "Old lab", "personal": "Mine"}[which])
++    kept, dropped = (vault.create_entry(folder, name, _field("own"), tier=2) for name in ("kept", "dropped"))
++    _kill(vault, _key(vault, which))
++    vault.unlock(PASSWORD)
++    vault.update_entry(kept, fields=_field("typed"))
++    vault.delete_entry(dropped)
++    assert vault.get_field_value(kept, "password") == "typed"
++    assert [e["id"] for e in vault.list_entries(folder)] == [kept]
 +    vault.lock()
 +
 +

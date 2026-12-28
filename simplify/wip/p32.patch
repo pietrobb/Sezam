@@ -319,7 +319,7 @@ index b14fb21..a069bc2 100644
    **S4(b) part 2a (desktop binding):** `core/py` is the PyO3 wheel
    `sezam-sync-core` (module `sezam_sync_core`, one function `call`), a
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 3f744f5..64a0a8f 100644
+index 3f744f5..74dd655 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -559,6 +559,15 @@ preto drží aj v tabuľke `key_store` (`src/sezam/vault/schema.py` `KEY_STORE_S
@@ -366,7 +366,7 @@ index 3f744f5..64a0a8f 100644
  **Druhé zdieľanie prežilo odobratie člena (stavový test SM32).** Telefón aj notebook (ten istý admin účet) zdieľali priečinok s Bobom skôr, než videli zdieľanie toho druhého. Notebook Boba odobral a priečinok preklúčoval – stiahol pritom len obálku, ktorú držal. Obálka telefónu, teraz pre vyradený kľúč priečinka, ostala živá; telefón Bobov re-key zaradil (SM23), no k tomu kľúču nepatrí žiadny priečinok, takže nepreklúčoval nič a obálku nechal. `rekey_after_revocation` teraz pri DEK bez priečinka zmaže obálky odobratého člena a pošle ich tombstony v dávke (bez nového DEK).
  
 -**Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné neodoslané zmazanie tohto zariadenia a len keď tu drží aktuálny kľúč priečinka (inak ostane na svojom kľúči a nič naň nečaká; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej ustúpi, ak je jeho zápis len to isté zapečatenie (rovnaký rodič, kľúč, a to aktuálny podľa denníka, a rovnaký otvorený obsah: `reseal_plan.server_holds_this_reseal`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
-+**Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné neodoslané zmazanie, ktoré menuje čakajúca re-key dávka, a len keď tu drží aktuálny kľúč priečinka (iné zmazanie ide s kópiou, z ktorej vzniklo, a ostane na jej kľúči; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). Neodoslané napísané sa tu nepečatí nikdy (balík 3.2, `own_text.for_the_sender`). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej na konci pullu ustúpi, ak jeho zápis hovorí to isté (`second_pass.py`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
++**Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné zmazanie, ktoré menuje čakajúca re-key dávka alebo ktoré sa po strate servera posiela znova, a len keď tu drží aktuálny kľúč priečinka (inak ostane na svojom kľúči a nič naň nečaká; práve napísané zmazanie ide s kópiou, z ktorej vzniklo; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). Neodoslané napísané sa tu nepečatí nikdy (balík 3.2, `own_text.for_the_sender`). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej na konci pullu ustúpi, ak jeho zápis hovorí to isté (`second_pass.py`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
  
 -**Kľúč, ktorý drží iné zariadenie (R13 d11-saq1, plán WP6).** Keď `DEKManager.unlock_dek` kľúč neotvorí ničím (riadok `deks` neexistuje a `key_store` ho nemá; pri staršej generácii tímového kľúča chýba nástupca, cez ktorého archív sa otvára), vyhodí `dek.KeyUnavailable(key, holders)`, podtriedu `KeyError`. `holders` dá potvrdený denník (`key_wait.holders_of`): kto ho podľa denníka smie držať, nie kto ho naozaj dostal – autor záznamu kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník dovoľuje držať; odobraného člena nemenuje nikdy (jeho zariadenie sa s tímom nesynchronizuje). Volajúci v synchronizácii ho mapujú na jeden stav `waits_for_key_held_elsewhere` (`src/sezam/vault/key_wait.py`, `KEY_WAITS_META`): rebase odmietnutej re-key dávky (`_rebase_pending_rekey`) dávku nechá a zapíše čakanie pre túto dávku; `_reseal_under_successors` podrží neodoslanú položku tohto zariadenia ako `FolderKeyNotHeld` (review 9 E3). Rozhodnutie, či dávka čaká (`key_wait.rekey_wait`), spája čakanie R16-Z SM26c (denník presunul priečinok na kľúč, ktorý tu nie je) a zapísané čakanie rebase; čakanie končí, keď kľúč príde (riadok `deks` alebo práve jeden riadok `key_store`, ktorý by `unlock_dek` otvoril – `key_store.may_open_held`; karanténny alebo inertný riadok sa nepočíta) alebo dávka zmizne; rebase, ktorý prejde, svoje zapísané čakanie zmaže. Dávka rotácie identity takto nečaká nikdy a vedľa varovania o návrate servera (rollback) push cestu cez držiteľa nemenuje: cestou von je tam úplná resynchronizácia (RC1 pravidlo b). Kým čaká, push pošle všetko mimo priečinkov dávky (`rekey_log_wait`). `push_with_queued_revocations` hlási čakanie (`rekey_waits`) aj vtedy, keď dávku vyrobil re-key po odovzdaní roly v tom istom volaní. Chyba kryptografie zo zrkadla ostáva `CryptoError`.
 +**Kľúč, ktorý drží iné zariadenie (R13 d11-saq1, plán WP6).** Keď `DEKManager.unlock_dek` kľúč neotvorí ničím (riadok `deks` neexistuje a `key_store` ho nemá; pri staršej generácii tímového kľúča chýba nástupca, cez ktorého archív sa otvára), vyhodí `dek.KeyUnavailable(key, holders)`, podtriedu `KeyError`. `holders` dá potvrdený denník (`key_wait.holders_of`): kto ho podľa denníka smie držať, nie kto ho naozaj dostal – autor záznamu kľúča, ak je ešte aktívny, potom aktívni členovia, ktorým ho denník dovoľuje držať; odobraného člena nemenuje nikdy (jeho zariadenie sa s tímom nesynchronizuje). Volajúci v synchronizácii ho mapujú na jeden stav `waits_for_key_held_elsewhere` (`src/sezam/vault/key_wait.py`, `KEY_WAITS_META`): rebase odmietnutej re-key dávky (`_rebase_pending_rekey`) dávku nechá a zapíše čakanie pre túto dávku; neodoslanú položku tohto zariadenia podrží a pomenuje odosielateľ (`sync_send._judged`, balík 3.2), čo nič napísané nenesie, `_reseal_under_successors` (`FolderKeyNotHeld`, review 9 E3). Rozhodnutie, či dávka čaká (`key_wait.rekey_wait`), spája čakanie R16-Z SM26c (denník presunul priečinok na kľúč, ktorý tu nie je) a zapísané čakanie rebase; čakanie končí, keď kľúč príde (riadok `deks` alebo práve jeden riadok `key_store`, ktorý by `unlock_dek` otvoril – `key_store.may_open_held`; karanténny alebo inertný riadok sa nepočíta) alebo dávka zmizne; rebase, ktorý prejde, svoje zapísané čakanie zmaže. Dávka rotácie identity takto nečaká nikdy a vedľa varovania o návrate servera (rollback) push cestu cez držiteľa nemenuje: cestou von je tam úplná resynchronizácia (RC1 pravidlo b). Kým čaká, push pošle všetko mimo priečinkov dávky (`rekey_log_wait`). `push_with_queued_revocations` hlási čakanie (`rekey_waits`) aj vtedy, keď dávku vyrobil re-key po odovzdaní roly v tom istom volaní. Chyba kryptografie zo zrkadla ostáva `CryptoError`.
@@ -374,7 +374,7 @@ index 3f744f5..64a0a8f 100644
  **Znova zapečatený zápis v priečinku zmazanom inde (stavový test SM33).** Notebook zdieľal priečinok s Bobom a potom ho zmazal. Telefón, ktorý nevidel ani jedno, v ňom vytvoril záznam a Boba odobral (nepreklúčoval nič, SM23). Push notebooku priečinok preklúčoval a poslal zmazanie. Pull telefónu znova zapečatil jeho záznam novým kľúčom priečinka (SM28) a označil ho ako neodoslaný – až potom, čo pull obnovil priečinky s neodoslanou prácou, takže server záznam odmietal („parent folder is deleted“) pri každom pushi. `_reseal_under_successors` teraz po zmene spustí aj `_revive_folders_of_unsent`.
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 1d1d412..ad099e2 100644
+index 1d1d412..e2408ee 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -71,6 +71,28 @@ nestane nič; ako to beží, je v TECHNICKA_DOKUMENTACIA.md 10.2. Z toho ostáva
@@ -406,31 +406,6 @@ index 1d1d412..ad099e2 100644
  ## Obnova servera po strate dát
  
  Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
-@@ -1429,20 +1451,10 @@ Teraz (`src/sezam/vault/key_resend.py`):
- Testy `tests/test_reseed_sends_every_named_key.py`,
- `tests/test_restore_resends_lost_keys.py`, mutanty RD1 až RD4.
- 
--Spolu so zapečatením znova (plán WP3, vyššie): reseed znova zaradí všetko
--do fronty, takže náhrobok na nahradenom kľúči je v tej chvíli neodoslané
--zmazanie tohto zariadenia a push ho pred odoslaním zapečatí aktuálnym kľúčom
--priečinka, ak ho zariadenie drží (plán, časť 5: tak sa ruší výnimka R18-H3,
--na ktorej d11-saq2 závisel). Kópia na nahradenom kľúči iného účtu tak na
--reseedovaný server odíde len vtedy, keď zariadenie aktuálny kľúč priečinka
--nedrží (záložné pravidlo R18-H3); vtedy kôš otvára práve kľúč, ktorý pošle
--`key_resend`. Pôvodný predpoklad testu (neodoslané zmazanie ostane na kľúči
--člena až po reseed) od WP3 neplatí; test teraz používa odoslané zmazanie,
--ktoré re-key po odovzdaní minul, a beží v dvoch variantoch: zapečatenie pri
--reseede (kôš na aktuálnom kľúči, kľúč člena aj tak odíde) a záložné pravidlo
--(náhrobok odíde nezmenený na kľúči člena; bez `key_resend` ho nové
--zariadenie neprečíta, x1). Pinované programy d11-saq2 a sar2 už bez
--`send_keys_of_queued_writes` prejdú (pokrýva ich WP3).
-+Od balíka 3.2 sa zmazanie znova nepečatí ani pri reseede: odíde tak, ako
-+leží, na kľúči, ktorý mal server. Kôš na nahradenom kľúči iného účtu preto
-+otvára práve kľúč, ktorý pošle `key_resend`; bez neho by ho nové zariadenie
-+neprečítalo (x1), a to je scenár testu.
- 
- Kôš priečinka na stratenom kľúči (R13 d26-sa): reseed zo zariadenia, ktorého
- tímový denník je pred jeho kópiami (pull uložil denník a potom spadol), dáva
 diff --git a/mobile/test/decide_pulled_vectors_test.dart b/mobile/test/decide_pulled_vectors_test.dart
 new file mode 100644
 index 0000000..b2e757a
@@ -7083,6 +7058,19 @@ index aac830b..d5fe83c 100644
          second = story.new_desktop("second", "dave")
      story.client(story.dave).pull()
      first, late = story.client(story.dave), story.client(second)
+diff --git a/tests/test_r13_push_answer_is_no_rollback.py b/tests/test_r13_push_answer_is_no_rollback.py
+index 6ffa1eb..5b86d9d 100644
+--- a/tests/test_r13_push_answer_is_no_rollback.py
++++ b/tests/test_r13_push_answer_is_no_rollback.py
+@@ -121,7 +121,7 @@ def test_one_wrong_push_answer_then_an_honest_pull_is_no_rollback(server, tmp_pa
+     laptop, phone, client, phone_client = _synced(url, tmp_path)
+     left = _wrong_push_answers(monkeypatch, LIES[lie])
+     _add(laptop, "b")
+-    assert client.push()["accepted"]
++    assert client._push()["accepted"]  # without the pull that ends a push: that one settles it by itself (package 3.2)
+     assert left == [0]
+     assert _anchor(laptop)["seq"] != _server_anchor(db)["seq"] or _anchor(laptop)["token"] != _server_anchor(db)["token"]
+ 
 diff --git a/tests/test_r13_r2_home.py b/tests/test_r13_r2_home.py
 index 0450e9b..918ce45 100644
 --- a/tests/test_r13_r2_home.py
