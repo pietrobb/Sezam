@@ -543,7 +543,7 @@ index 7b3e7cc..8b24ac5 100644
  ---
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..a41599e 100644
+index b356dac..cee6003 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -35,6 +35,26 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
@@ -573,7 +573,7 @@ index b356dac..a41599e 100644
  ## Obnova servera po strate dát
  
  Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
-@@ -110,13 +130,13 @@ Známe pády hĺbkového testu v tejto oblasti:
+@@ -110,13 +130,14 @@ Známe pády hĺbkového testu v tejto oblasti:
  
  Notebook B zmenil kľúče účtu (`sezam rotate-identity`), server prišiel o
  databázu a naplnil ho notebook A, ktorý o zmene nevedel. Full resync B vráti
@@ -581,18 +581,20 @@ index b356dac..a41599e 100644
 -server odmietne A, stránku aj telefón účtu (`identity_key_retired`) a hláška
 -povie, čo treba: otvoriť Sezam na zariadení, kde sa kľúče menili, a
 -synchronizovať ho. Hneď po pushi B sa stránka aj telefón prihlásia tým istým
+-heslom a ukážu všetko; čo stránka neodoslala, ostalo v prehliadači a odíde.
 +denník, ten starý kľúč vyradí; B sa hneď spýta na heslo, ktoré má teraz server,
 +a rotáciu pošle znova. Kým sa tak nestane (B stratilo spojenie), server
 +odmietne A, stránku aj telefón účtu (`identity_key_retired`) a hláška povie, čo
-+treba: otvoriť Sezam na zariadení, kde sa kľúče menili, a synchronizovať ho. Hneď potom sa stránka aj telefón prihlásia tým istým
- heslom a ukážu všetko; čo stránka neodoslala, ostalo v prehliadači a odíde.
++treba: otvoriť Sezam na zariadení, kde sa kľúče menili, a synchronizovať ho.
++Hneď potom sa stránka aj telefón prihlásia tým istým heslom a ukážu všetko; čo
++stránka neodoslala, ostalo v prehliadači a odíde.
  
 -Keď je B stratené navždy skôr, než push odišiel:
 +Keď je B stratené navždy skôr, než ju poslalo:
  
  - Člen: `sezam allow-key-reset` od admina, `sezam rotate-identity`, `sezam
    team-log readmit`.
-@@ -137,7 +157,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
+@@ -137,7 +158,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
  `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
  
  Nový telefón (R13 i19): prvé prihlásenie sa v tom čase odmietne tou istou
@@ -601,6 +603,20 @@ index b356dac..a41599e 100644
  stratené) to isté prihlásenie prejde, aj na telefóne, ktorý to už skúšal.
  Telefón, ktorý trezor už má, sa odomkne, píše ďalej a pri synchronizácii povie
  to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
+@@ -3748,8 +3769,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
+ vpustená“ a ďalší re-key by jej dal nový kľúč). Desktop vypíše príkaz
+ `sezam grant-access`, ktorým jej admin kľúč dá, ak ju v tíme chce. Kto bol naozaj
+ znova vpustený, má obálku z toho prístupu, aj keď ju ďalšie stratené re-key
+-preniesli na novší kľúč, a kľúče dostane ďalej. Testy
+-`tests/test_r13_rotated_and_back.py`, mutanty I71 až I77. Ostáva: ak ju znova
++preniesli na novší kľúč, a kľúče dostane ďalej. Pre svoju novú identitu si Carol
++zapečatí sama kľúč, ktorý mala pred odobratím (zmena vlastných kľúčov, krok
++3.1): nedozvie sa tým nič nové a pre pravidlo P to nie je obálka od admina, takže
++nový kľúč nedostane. Testy
++`tests/test_r13_rotated_and_back.py`, mutanty I72 až I76. Ostáva: ak ju znova
+ vpustil iný admin a záznamy o tom server stratil tiež, čaká na ten príkaz.
+ 
+ Testy `tests/test_r13_rekey_net.py`, `tests/test_r13_rekey_net_page.py`,
 diff --git a/scripts/metrics_ratchet.py b/scripts/metrics_ratchet.py
 index 2b2b470..f260711 100644
 --- a/scripts/metrics_ratchet.py
@@ -9384,7 +9400,7 @@ index 0000000..922a51f
 +    held = KeyPair.from_private_bytes(raw, bytes(user["signing_pk"]), bytes(user["encryption_pk"]))
 +    return (held.signing_pk, held.encryption_pk) == (vault.keypair.signing_pk, vault.keypair.encryption_pk)
 diff --git a/tests/property_programs.json b/tests/property_programs.json
-index 31b661a..7306178 100644
+index 31b661a..d68dfcd 100644
 --- a/tests/property_programs.json
 +++ b/tests/property_programs.json
 @@ -14861,7 +14861,7 @@
@@ -9392,14 +9408,50 @@ index 31b661a..7306178 100644
    "file": "test_sync_state_machine.py",
    "target": "TeamLogMachine",
 -  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again.",
-+  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again. ROOT_CAUSE_PLAN step 3.1: a rotation waits on no device now, so m6 syncs after A's (step 6, added) and knows a record the server then loses.",
++  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again. ROOT_CAUSE_PLAN step 3.1: a rotation waits on no device now and A puts a lost one back before m6's rejoin, so steps 16 to 19 were added: A's rotation and a grant land, m6 sees them, B holds a grant of its own, then the server is lost.",
    "steps": [
     {
      "rule": "gc_tombstones",
-@@ -14928,6 +14928,17 @@
+@@ -15118,6 +15118,76 @@
       ]
      ]
     },
++   {
++    "rule": "rotate_identity",
++    "args": {
++     "failure": null
++    },
++    "draws": [
++     [
++      "device",
++      "index",
++      0
++     ]
++    ]
++   },
++   {
++    "rule": "grant",
++    "args": {
++     "access": "write"
++    },
++    "draws": [
++     [
++      "device",
++      "index",
++      0
++     ],
++     [
++      "member",
++      "index",
++      0
++     ],
++     [
++      "folder",
++      "index",
++      0
++     ]
++    ]
++   },
 +   {
 +    "rule": "member_sync",
 +    "args": {},
@@ -9411,10 +9463,33 @@ index 31b661a..7306178 100644
 +     ]
 +    ]
 +   },
++   {
++    "rule": "grant",
++    "args": {
++     "access": "read"
++    },
++    "draws": [
++     [
++      "device",
++      "index",
++      1
++     ],
++     [
++      "member",
++      "index",
++      0
++     ],
++     [
++      "folder",
++      "index",
++      1
++     ]
++    ]
++   },
     {
-     "rule": "grant",
-     "args": {
-@@ -21713,7 +21724,7 @@
+     "rule": "operator_loses_the_server_and_a_device_reseeds",
+     "args": {},
+@@ -21713,7 +21783,7 @@
   "TeamLogMachine-r13-tldk3-web-write-refused-for-the-lost-log-stays-queued": {
    "file": "test_sync_state_machine.py",
    "target": "TeamLogMachine",
@@ -9423,7 +9498,7 @@ index 31b661a..7306178 100644
    "steps": [
     {
      "rule": "move_entry",
-@@ -21831,13 +21842,6 @@
+@@ -21831,13 +21901,6 @@
       ]
      ]
     },
@@ -9437,7 +9512,7 @@ index 31b661a..7306178 100644
     {
      "rule": "invite_member",
      "args": {},
-@@ -21924,7 +21928,7 @@
+@@ -21924,7 +21987,7 @@
   "TeamLogMachine-r13-tldk1-removed-member-keeps-its-older-log": {
    "file": "test_sync_state_machine.py",
    "target": "TeamLogMachine",
@@ -9446,7 +9521,7 @@ index 31b661a..7306178 100644
    "steps": [
     {
      "rule": "rotate_identity",
-@@ -22005,7 +22009,7 @@
+@@ -22005,7 +22068,7 @@
     {
      "rule": "rotate_identity",
      "args": {
@@ -9455,7 +9530,7 @@ index 31b661a..7306178 100644
      },
      "draws": [
       [
-@@ -22241,6 +22245,19 @@
+@@ -22241,6 +22304,19 @@
       ]
      ]
     },
@@ -9475,7 +9550,7 @@ index 31b661a..7306178 100644
     {
      "rule": "yield_the_admin_role_and_take_it_back",
      "args": {
-@@ -28801,7 +28818,7 @@
+@@ -28801,7 +28877,7 @@
    "file": "test_sync_state_machine.py",
    "target": "TeamLogMachine",
    "phone": true,
@@ -9484,7 +9559,7 @@ index 31b661a..7306178 100644
    "steps": [
     {
      "rule": "rotate_identity",
-@@ -28835,7 +28852,13 @@
+@@ -28835,7 +28911,13 @@
     {
      "rule": "phone_create_entry",
      "args": {},
@@ -9499,7 +9574,7 @@ index 31b661a..7306178 100644
     },
     {
      "rule": "push",
-@@ -29823,5 +29846,652 @@
+@@ -29823,5 +29905,652 @@
      ]
     }
    ]
@@ -10860,6 +10935,19 @@ index b7fe160..ac3338e 100644
      laptop.unlock(NEW_PASSWORD)
      _client(laptop, url).push()
      laptop.create_entry(folder, "web", [{"key": "password", "value": "after", "sensitive": True}])
+diff --git a/tests/test_auth_challenge_domain.py b/tests/test_auth_challenge_domain.py
+index d0f212e..4c8afca 100644
+--- a/tests/test_auth_challenge_domain.py
++++ b/tests/test_auth_challenge_domain.py
+@@ -29,7 +29,7 @@ def _client(replies: list[dict]):
+     client._token = None
+     client._get_username = lambda: "alice"
+     client._report_legacy_kdf_params = lambda: None
+-    client._pending_old_keypair = lambda: None
++    client._linked_to = None
+     sent: list[tuple[str, dict]] = []
+ 
+     def request(method, path, body=None, auth=False):
 diff --git a/tests/test_change_below_deleted_folder_sm34.py b/tests/test_change_below_deleted_folder_sm34.py
 index 0af0e86..99fac95 100644
 --- a/tests/test_change_below_deleted_folder_sm34.py
@@ -14796,12 +14884,22 @@ index 1fc0b9a..b27441c 100644
      phone_client.pull()
      phone.lock()
      phone.unlock(RECOVERED)
+diff --git a/tests/test_org_recovery_epoch.py b/tests/test_org_recovery_epoch.py
+index 6bb0dc4..475e5b1 100644
+--- a/tests/test_org_recovery_epoch.py
++++ b/tests/test_org_recovery_epoch.py
+@@ -146,4 +146,4 @@ def test_cli_change_password_warns_that_web_org_recovery_went_stale(
+         cli.main, ["change-password"], input=f"{PASSWORD}\n{NEW_PASSWORD}\n{NEW_PASSWORD}\n"
+     )
+     assert result.exit_code == 0, result.output
+-    assert "organization recovery shares" in result.output
++    assert "the printed recovery shares no longer work on the server" in result.output
 diff --git a/tests/test_org_recovery_in_one_request.py b/tests/test_org_recovery_in_one_request.py
 new file mode 100644
-index 0000000..96bdbd9
+index 0000000..2233ebd
 --- /dev/null
 +++ b/tests/test_org_recovery_in_one_request.py
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,379 @@
 +"""Printed recovery shares: set up and used on the server, or nothing changed.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The shares are what a
@@ -15054,19 +15152,14 @@ index 0000000..96bdbd9
 +    folder = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
 +    laptop.create_entry(folder, "later", [{"key": "password", "value": "x", "sensitive": True}])
 +    _syncs(laptop, url)
-+    has_log = _client(laptop, url).team_state() is not None
 +    laptop.lock()
 +    _restore(db, kept)
 +    vault = Vault(tmp_path / "laptop")
 +    with pytest.raises(ServerWentBack, match="went back to an older state"):
 +        vault.org_recovery(shares, NEW)
 +    assert not vault.is_unlocked
-+    if backup == "before the setup" and not has_log:
-+        # Nothing on the server or in a log knows these shares.
-+        with pytest.raises(NotChanged, match="does not know the recovery key"):
-+            org_recovery_server.reset_with_shares(vault, shares, NEW, take_server_state=True)
-+        _opens_with(tmp_path / "laptop", PASSWORD, NEW).lock()
-+        return
++    # Before the setup, and alone without a team log: nothing there knows these
++    # shares, so he starts the log as before a first invitation, and it names them.
 +    org_recovery_server.reset_with_shares(vault, shares, NEW, take_server_state=True)
 +    _reads_everything(vault)
 +    assert org_recovery_server.registration_issue(vault) is None
@@ -16687,6 +16780,47 @@ index 0644635..a34f207 100644
  
  
  def _grant_offline(team, monkeypatch, name, level="write") -> None:
+diff --git a/tests/test_r13_i25_member_holds_a_collected_delete.py b/tests/test_r13_i25_member_holds_a_collected_delete.py
+index e5182ce..5a22ac9 100644
+--- a/tests/test_r13_i25_member_holds_a_collected_delete.py
++++ b/tests/test_r13_i25_member_holds_a_collected_delete.py
+@@ -72,8 +72,7 @@ def _story(machine, delete="folder", access="read", rotation_sent=True, collecte
+         entry = next(e for e, (_, _, parent) in _live(snapshot(machine.devices["A"].vault)).items()
+                      if parent == top and e in machine._entries("A"))
+         machine.delete_entry(_Scripted(device="A", entry=entry))
+-    machine.rotate_identity(_Scripted(device="B"), None)
+-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
++    sm.reseed_behind_a_key_change(machine)
+     machine._member_sync(user_id)
+     story.deletes = {i for i, o in _held(story.vault).items() if o["is_deleted"]}
+     story.rows = [copy.deepcopy(o) for o in machine.db._storage["vault_objects"] if o["id"] in story.deletes]
+@@ -81,7 +80,7 @@ def _story(machine, delete="folder", access="read", rotation_sent=True, collecte
+         machine.gc_tombstones()
+         machine._member_sync(user_id)
+     if rotation_sent:
+-        machine._push("B")
++        machine._full_resync("B")  # B's keys go out again
+         for _ in range(2):
+             machine._member_sync(user_id)
+     machine.track_member_keys()
+@@ -167,7 +166,7 @@ def test_what_still_comes_in_is_told_apart(machine):  # noqa: F811
+     left = _held(story.vault)
+     assert left and not [i for i in story.deletes if i in left or machine._has_live(story.vault, i)]
+     assert COMES in _told(story.vault).resolve and "No pull brings" not in _told(story.vault).resolve
+-    machine._push("B")
++    machine._full_resync("B")
+     for _ in range(2):
+         machine._member_sync(story.user_id)
+     assert not _held(story.vault) and not {WAIT, KEPT} & _waiting(story.vault)
+@@ -178,7 +177,7 @@ def test_a_delete_the_server_still_has_comes_in(machine):  # noqa: F811
+     story = _story(machine, rotation_sent=False, collected=False)
+     told = _told(story.vault).resolve
+     assert COMES in told and "No pull brings" not in told
+-    machine._push("B")
++    machine._full_resync("B")
+     for _ in range(2):
+         machine._member_sync(story.user_id)
+     assert not _held(story.vault) and not any(machine._has_live(story.vault, i) for i in story.deletes)
 diff --git a/tests/test_r13_phone_key_store.py b/tests/test_r13_phone_key_store.py
 index bc290c5..0292a88 100644
 --- a/tests/test_r13_phone_key_store.py
@@ -16873,6 +17007,79 @@ index f8e46de..02d03eb 100644
  
      for name in ("dave", "carol"):
          assert rejoin_server(team.vaults[name], team.url, PASSWORD)["conflicts"] == []
+diff --git a/tests/test_r13_review_zz11_programs.py b/tests/test_r13_review_zz11_programs.py
+index a95c5be..42d0d4b 100644
+--- a/tests/test_r13_review_zz11_programs.py
++++ b/tests/test_r13_review_zz11_programs.py
+@@ -75,7 +75,7 @@ def test_a_device_behind_the_password_change_refuses_to_sync_and_reads_after_tak
+             if machine._behind_a_key_change(dev):
+                 with pytest.raises(KeyEpochStale):
+                     dev.client.pull()
+-                machine._take_over_account_keys(name, abandon=False)
++                machine._take_over_account_keys(name)
+             assert not machine._behind_a_key_change(dev)
+             unreadable = {obj: state for obj, state in snapshot(dev.vault).items()
+                           if str(state[1]).startswith("<unreadable")}
+diff --git a/tests/test_r13_rotated_and_back.py b/tests/test_r13_rotated_and_back.py
+index 540e2af..64253de 100644
+--- a/tests/test_r13_rotated_and_back.py
++++ b/tests/test_r13_rotated_and_back.py
+@@ -11,6 +11,11 @@ sealed one to her as well.
+ 
+ The same question is asked before those envelopes are sealed. A member really
+ let in again has such an envelope from the grant, and still gets the keys.
++
++Since ROOT_CAUSE_PLAN step 3.1 her own device seals to her new identity what she
++opened before (SPEC Q8), here the key from before her removal. That gives her
++nothing she did not have, and it is no word of the admin: rule P stops the next
++re-key as before.
+ """
+ 
+ from __future__ import annotations
+@@ -126,6 +131,14 @@ def _opens(run, name="carol") -> bool:
+     return True
+ 
+ 
++def _from_the_admin(run) -> list[str]:
++    """The levels the admin sealed the current key to Carol with; not what her own device did."""
++    hers, mine = run.ids["carol"], teamlog.current_key(_state(run.db), run.folder)
++    return sorted(o["access_level"] for o in run.db._storage["vault_objects"]
++                  if o["object_type"] == "envelope" and o["target_user_id"] == hers and o["parent_ref"] == mine
++                  and not o["is_deleted"] and o["signature_user_id"] != hers)
++
++
+ def _bob_goes_only_after_carol(run) -> None:
+     said = run.admin.remove("bob")
+     assert run.ids["carol"] in said and ("again first" in said or "rekey_removed_is_back" in said), said
+@@ -142,7 +155,7 @@ def _bob_goes_only_after_carol(run) -> None:
+ def test_a_removed_member_gets_no_key_for_a_new_identity(story, by):
+     run = story(by)
+     _carol_rotates(run)
+-    assert _envelopes(run, "carol") == [] and not _opens(run)
++    assert _from_the_admin(run) == [] and _envelopes(run, "carol") == ["write"]
+     _bob_goes_only_after_carol(run)
+ 
+ 
+@@ -159,7 +172,7 @@ def test_nor_when_the_server_hides_that_her_envelope_was_withdrawn(story):
+     held = "SELECT id FROM access_envelopes WHERE user_id = ? AND dek_id = ?", (run.ids["carol"], run.k1)
+     before = [row["id"] for row in run.short.db.fetchall(*held)]
+     _carol_rotates(run)
+-    assert before and [row["id"] for row in run.short.db.fetchall(*held)] == before and _envelopes(run, "carol") == []
++    assert before and [row["id"] for row in run.short.db.fetchall(*held)] == before and _from_the_admin(run) == []
+     _bob_goes_only_after_carol(run)
+ 
+ 
+@@ -178,7 +191,9 @@ def test_nor_when_the_admin_rotates(story):
+ def test_a_member_let_in_again_before_the_loss_gets_the_key(story, by, changes):
+     run = story(by, changes)
+     _carol_rotates(run)
+-    assert _envelopes(run, "carol") == ["write"] and _opens(run)
++    # The page still seals for a member who rotated on an older version.
++    assert _from_the_admin(run) == (["write"] if by == "page" else [])
++    assert set(_envelopes(run, "carol")) == {"write"} and _opens(run)
+     assert run.admin.remove("bob") == ""
+     run.admin.pull()
+     assert _state(run.db).members[run.ids["carol"]].active and _opens(run)
 diff --git a/tests/test_r13_rotation_meets_a_key_the_log_lost.py b/tests/test_r13_rotation_meets_a_key_the_log_lost.py
 index 1506662..a77e8ae 100644
 --- a/tests/test_r13_rotation_meets_a_key_the_log_lost.py
@@ -18036,6 +18243,46 @@ index efa3aa0..7d215f2 100644
      with pytest.raises(KeyEpochStale):
          laptop_client.pull()
      laptop_client.adopt_rotated_key_material(laptop, "phone-pw-sm31!")
+diff --git a/tests/test_rekey_rebase_waits_for_missing_key.py b/tests/test_rekey_rebase_waits_for_missing_key.py
+index 5b424bd..0fc1510 100644
+--- a/tests/test_rekey_rebase_waits_for_missing_key.py
++++ b/tests/test_rekey_rebase_waits_for_missing_key.py
+@@ -372,9 +372,6 @@ def test_a_recorded_wait_ends_with_its_batch_or_its_key(tmp_path):
+     # Another batch (made after this one went) does not wait for it.
+     assert key_wait.rekey_wait(db, None, {"dek_map": {"OLD": "NEW2"}}) is None
+     assert key_wait.rekey_wait(db, None, {}) is None
+-    # An identity rotation re-wraps this account's own keys: it never waits
+-    # for a folder key held elsewhere (MK14).
+-    assert key_wait.rekey_wait(db, None, {**batch, "identity_rotation": True}) is None
+     # Review 1 N2: a quarantined kept copy opens nothing; the key has not
+     # arrived and the batch still waits (MK15).
+     with db.transaction():
+diff --git a/tests/test_renamed_account_login.py b/tests/test_renamed_account_login.py
+index 4c6db2c..a1a15b4 100644
+--- a/tests/test_renamed_account_login.py
++++ b/tests/test_renamed_account_login.py
+@@ -97,7 +97,7 @@ def _desktop(confirm):
+     client._keypair = generate_keypair()
+     client._token = None
+     client._report_legacy_kdf_params = lambda: None
+-    client._pending_old_keypair = lambda: None
++    client._linked_to = None
+     sent = []
+     replies = [{"challenge": generate_challenge()[0].hex()}, {"token": "jwt", "username": "carol-2"},
+                {"challenge": generate_challenge()[0].hex()}, confirm]
+diff --git a/tests/test_renamed_account_rotated_n8.py b/tests/test_renamed_account_rotated_n8.py
+index 4b57acc..18e4b62 100644
+--- a/tests/test_renamed_account_rotated_n8.py
++++ b/tests/test_renamed_account_rotated_n8.py
+@@ -70,7 +70,7 @@ def test_desktop_takes_over_under_the_current_name():
+     client._db = db
+     client._keypair = generate_keypair()
+     client._token = None
+-    client._pending_old_keypair = lambda: None
++    client._linked_to = None
+     challenge, _ = generate_challenge()
+     body = json.dumps({
+         "detail": {"error": "Identity key rotated", "username": "carol-2"},
 diff --git a/tests/test_reseed_sends_every_named_key.py b/tests/test_reseed_sends_every_named_key.py
 index 2a85e13..3fefae5 100644
 --- a/tests/test_reseed_sends_every_named_key.py
@@ -18199,6 +18446,20 @@ index 4468d8f..bb6ee1f 100644
      assert not _client(laptop, url).push()["conflicts"]
      with pytest.raises(KeyEpochStale):
          phone_client.pull()
+diff --git a/tests/test_review10_stateful_seeds.py b/tests/test_review10_stateful_seeds.py
+index 9f2e12f..2d08642 100644
+--- a/tests/test_review10_stateful_seeds.py
++++ b/tests/test_review10_stateful_seeds.py
+@@ -146,7 +146,8 @@ def test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it(
+             getattr(machine, rule)(_Scripted(**draws), **args)
+             _invariants(machine)
+         # The failed password change ran (the server took it, the reply was lost).
+-        assert "B: push failed (after)" in machine.log, machine._trace()
++        assert any(line.startswith("B: change password") and "not confirmed (after)" in line
++                   for line in machine.log), machine._trace()
+     finally:
+         machine.teardown()
+ 
 diff --git a/tests/test_review11_lone_admin_without_log.py b/tests/test_review11_lone_admin_without_log.py
 index f8bb333..3f2ada5 100644
 --- a/tests/test_review11_lone_admin_without_log.py
@@ -19989,27 +20250,6 @@ index ee7e289..12fa30a 100644
 +    assert _client(laptop, url).push()["conflicts"] == []
 +    assert not laptop.db.fetchall("SELECT object_id FROM outbox WHERE kind = 'envelope' AND state = 'queued'")
      laptop.lock()
-diff --git a/tests/test_review8_sm_sibling_rekey_171717.py b/tests/test_review8_sm_sibling_rekey_171717.py
-index 6ad702b..3dfb83b 100644
---- a/tests/test_review8_sm_sibling_rekey_171717.py
-+++ b/tests/test_review8_sm_sibling_rekey_171717.py
-@@ -14,6 +14,7 @@ import sys
- 
- from sezam.crypto.aead import parse_envelope
- from sezam.models import bytes_to_ulid
-+from tests.key_changes import change_keys
- from tests import test_sync_state_machine as sm
- from tests.test_sync_state_machine import SecondAdminMachine, loopback_server  # noqa: F401
- 
-@@ -55,7 +56,7 @@ def test_every_device_binds_the_folder_to_the_key_its_items_use(loopback_server,
-         m.gc_tombstones()
-         m.delete_folder(_Draws(device="B", folder=f1))
-         m.server_lies_about_users(_Draws(device="B"), "member_admin")
--        m.change_password(_Draws(device="A"), None)
-+        change_keys(m, _Draws(device="A"), None)
-         m.revoke(_Draws(device="B", member=m7), "before")
-         m.gc_tombstones()
-         m.abandon_rekey(_Draws(device="B"))
 diff --git a/tests/test_review9_audit_generation_race.py b/tests/test_review9_audit_generation_race.py
 index 61b44ca..e9bb038 100644
 --- a/tests/test_review9_audit_generation_race.py
