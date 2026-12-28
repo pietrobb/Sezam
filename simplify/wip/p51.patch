@@ -1,3 +1,97 @@
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+index 0c50a36..58e12f5 100644
+--- a/.github/workflows/tests.yml
++++ b/.github/workflows/tests.yml
+@@ -66,14 +66,56 @@ jobs:
+           python scripts/commit_discipline.py range "$BASE" "$HEAD" --verify-red
+ 
+   # The branch rule of main asks for a check named "python": green only when
+-  # both halves are, red when one failed, was cancelled or did not run.
++  # both halves and the rules are, red when one failed, was cancelled or did
++  # not run.
+   python:
+     if: always() && github.event_name != 'schedule'
+-    needs: python-half
++    needs: [python-half, rules]
+     runs-on: ubuntu-latest
+     timeout-minutes: 5
+     steps:
+       - run: test "${{ needs.python-half.result }}" = success
++      - run: test "${{ needs.rules.result }}" = success
++
++  # tests/model/README.md: the rules Sezam is being changed to. Do they fit
++  # together (the worlds of the model that end in seconds: 38 of 109), and does
++  # the program follow them (every story of the model on the real desktop and
++  # the real server, with each request and each reply lost)? Together about
++  # 6 minutes, beside the halves.
++  rules:
++    if: github.event_name != 'schedule'
++    runs-on: ubuntu-latest
++    timeout-minutes: 20
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
++      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
++        with:
++          python-version: "3.11"
++      - run: python tests/model/search.py small
++      # Review 10 section 5: packages come from uv.lock with their hashes;
++      # only this repository's own two are built here, without dependencies.
++      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
++        with:
++          version: "0.9.24"
++      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
++      - run: python -m pip install --require-hashes -r requirements-ci.txt
++      - run: python -m pip install --no-deps --no-build-isolation ./core/py
++      - run: python -m pip install --no-deps --no-build-isolation -e .
++      - run: python -m pytest -q tests/model/replay.py
++
++  # The whole model: every world as far as MODEL.md searched it, every planted
++  # mistake and every other rule. About three hours of computing, so it runs at
++  # night and by hand; only the standard library.
++  rules-whole:
++    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
++    runs-on: ubuntu-latest
++    timeout-minutes: 300
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
++      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
++        with:
++          python-version: "3.11"
++      - run: python tests/model/search.py all
+ 
+   python-half:
+     if: github.event_name != 'schedule'
+diff --git a/docs/SIMPLIFICATION.md b/docs/SIMPLIFICATION.md
+new file mode 100644
+index 0000000..428265d
+--- /dev/null
++++ b/docs/SIMPLIFICATION.md
+@@ -0,0 +1,25 @@
++# The simplification in numbers
++
++Sezam is being changed to a smaller set of rules: [`tests/model/RULES.md`](../tests/model/RULES.md). The model beside them tries every order of events, and `tests/model/replay.py` asks after each package whether the program follows them. What it does not do yet, and the package that brings it, is in [`tests/model/not_yet.json`](../tests/model/not_yet.json).
++
++Each package fills in what it changed and leaves the rest. A number that got worse needs a sentence in the last column.
++
++| | Before (3e68a17) | Now | Goal |
++|---|---|---|---|
++| Names under which the desktop keeps side notes | 110 | 110 | 1 |
++| Kinds of stored operations and tables | 34 | 34 | falls |
++| Waiting states of the desktop | 26 | 26 | 4 |
++| Exceptions in "download again" | not counted | not counted | none besides RULES.md, section 11 |
++| Clicks after a loss, for each other device | not limited | not limited | 1, checked by the replay |
++| Stories the program passes, of the model's | 11 of 54 | 11 of 54 | all |
++| Stories the program passes, of an ordinary day | 18 of 29 | 18 of 29 | all |
++| Entries on the list "not yet" (stories and kinds of cuts) | 70 | 70 | 0 |
++| Excuses in the judge of the random model ("because it waits") | about 20 | about 20 | 0 |
++| Mutants whose subject the simplification takes away | 886 of 1,751 | 886 | 0 |
++| Program lines | 129,033 | 129,033 | about 3,000 fewer by step 4 |
++| Test lines | 189,642 | 189,642 | falls with step 5 |
++| Document lines (`docs/*.md`) | 10,955 | 10,980 | under 6,000 |
++
++Program lines: desktop 58,312, server 13,502, page 16,294, phone 27,328, core 13,597. Test lines: Python 167,411 without `tests/model/`, phone 22,231.
++
++How they are counted: `git ls-files 'src/*.py' | xargs cat | wc -l`, and the same with `server/*.py`, `web/static/js/*.js` without `vendor/`, `mobile/lib/*.dart`, `core/*.rs`, `tests/*.py`, `mobile/*test*.dart`. The first three rows are the counters `stored_side_notes`, `stored_operations` and `waiting_states` of `scripts/metrics_ratchet.py`, which package 3.1 adds. The rows of stories come from `python tests/model/replay.py tell`.
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
 index 7b3e7cc..522fd44 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
@@ -81,10 +175,18 @@ index b356dac..b62b540 100644
  Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
  neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..a9d5f3c 100644
+index 7af09d3..0f8e70f 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -7122,8 +7122,8 @@ MUTANTS += (
+@@ -88,6 +88,7 @@ HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
+ TWR = "tests/test_r13_passed_rotations_rule.py"
+ CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
+ EK = "tests/test_r13_i22_envelope_of_a_replaced_key.py::"
++STORY = "tests/model/replay.py::test_the_program_follows_the_rules"
+ MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
+ WRT = "tests/test_r13_i21_queued_removal.py"
+ GLT = "tests/test_r13_i23_grant_changed_before_it_went_out.py"
+@@ -7122,8 +7123,8 @@ MUTANTS += (
      ),
      Mutant(
          "BR11", "revert", S2R,
@@ -95,7 +197,7 @@ index 7af09d3..a9d5f3c 100644
          (f"{S2}::test_a_backup_of_an_older_sezam_is_upgraded",),
          'the backup of before an upgrade cannot be restored',
      ),
-@@ -7164,6 +7164,284 @@ MUTANTS += (
+@@ -7164,6 +7165,284 @@ MUTANTS += (
      ),
  )
  
@@ -380,6 +482,72 @@ index 7af09d3..a9d5f3c 100644
  # R13 lost grant (A): members removed while the server's log did not name them.
  RU = "tests/test_r13_removal_unnamed.py::"
  RUS = "tests/test_r13_removal_unnamed_server.py::"
+@@ -13229,6 +13508,65 @@ MUTANTS += (
+         (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
+         "a grant reported as going with the next push is dropped",
+     ),
++    # tests/model/README.md: a story of the model told to the real desktop and
++    # server notices what a review of one module would not (package 5.1).
++    Mutant(
++        "MR1", "branch", "src/sezam/vault/sync_apply.py",
++        '''"own_earlier_push": self._own_sent_version(
++                            obj_id, version, payload_hash),''',
++        '"own_earlier_push": False,',
++        (STORY + "[edit again before the answer to the first one is there]",),
++        "an own earlier edit whose reply was lost becomes a conflict",
++    ),
++    Mutant(
++        "MR2", "open", "src/sezam/vault/sync_apply.py",
++        'gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)',
++        'gives_way = decision == "conflict"',
++        (STORY + "[edit at the same time, keep mine]",),
++        "lost text: a pull puts a colleague's text over an unsent edit and asks nobody",
++    ),
++    Mutant(
++        "MR3", "branch", "src/sezam/vault/sync_pull.py",
++        '''if keep == "server":
++                table =''',
++        '''if keep:
++                table =''',
++        (STORY + "[edit at the same time, keep mine]",),
++        "lost text: 'keep mine' keeps theirs",
++    ),
++    Mutant(
++        "MR4", "open", "src/sezam/vault/dek.py",
++        "raw_dek = generate_dek()",
++        '''held = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
++        raw_dek = bytearray(self.unlock_dek(held["dek_id"])) if held else generate_dek()''',
++        (STORY + "[remove somebody who has an unsent edit]",),
++        "leak: the new folder key of a removal is the old one under a new name",
++    ),
++    Mutant(
++        "MR5", "open", "src/sezam/vault/revocation.py",
++        '''# stateful test SM46
++    try:
++        return vault.rekey_after_revocation(user_id)''',
++        '''# stateful test SM46
++    try:
++        return 0''',
++        (STORY + "[remove somebody who has an unsent edit]",),
++        "leak: a removal makes no new folder key, the removed member opens what is there",
++    ),
++    Mutant(
++        "MR6", "branch", "server/app/routers/sync.py",
++        "cur, user_id, old_key_epoch, now_ms, new_keypair, bytes.fromhex(rotation.argon2_salt),",
++        "cur, user_id, old_key_epoch, now_ms, bytes(row[0]), bytes.fromhex(rotation.argon2_salt),",
++        (STORY + "[new password]",),
++        "the server takes a new password and keeps the old login record: nobody signs in again",
++    ),
++    Mutant(
++        "MR7", "branch", "server/app/routers/sync.py",
++        "payload_bytes, obj.version, commit_seq, obj.is_deleted,",
++        "payload_bytes, obj.version, commit_seq, 0,",
++        (STORY + "[delete]",),
++        "the server takes a deletion and goes on showing the item",
++    ),
+ )
+ 
+ # Review 10 section 7 point 5: these run on every pull request too (the
 diff --git a/server/app/backup.py b/server/app/backup.py
 index 01df5ea..bfd8c36 100644
 --- a/server/app/backup.py
@@ -1171,10 +1339,10 @@ index 0000000..6502719
 +They are answered in RULES.md, section 9. The five of the first model: 1 is answered (yes, but from a foreign log only "who is admin" is believed), 2 is [Q11], 3 became [Q2], 4 is no longer needed because of [Q4], 5 is [Q16]. The four sentences of section 3 change nothing a person sees, except that a copy from a wrong hour is not ticked.
 diff --git a/tests/model/README.md b/tests/model/README.md
 new file mode 100644
-index 0000000..adcd121
+index 0000000..8a6888e
 --- /dev/null
 +++ b/tests/model/README.md
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,153 @@
 +# The model of the simplified rules
 +
 +A small program that knows the rules of `RULES.md` and tries **every order of events** in small worlds. It uses only the
@@ -1186,10 +1354,18 @@ index 0000000..adcd121
 +
 +    python tests/model/replay.py tell "forgotten password"   # these stories, in words, with the first difference
 +    python tests/model/replay.py write                       # takes off the list what passes now; then lower LISTED
-+    python -m pytest -q tests/model/replay.py                # what the CI job "rules" runs, with the small worlds (small.sh)
++    python -m pytest -q tests/model/replay.py                # what the CI job "rules" runs, about five minutes
 +
-+A step of the program that gets a new way of working changes in `program.py` (one function per step), never the picture. An entry
-+that is not on the list is a defect to repair, not to add.
++A step of the program that gets a new way of working changes in `program.py` (one function per step), never the picture. What
++differs and is not on the list is a defect to repair, not to add. A story is listed with the exact step and thing; a cut only by
++the kind of step and of thing, because a story that goes further after a package brings new cuts of the same kind. So as long as
++a kind of cut is listed, a second defect of that kind hides behind it.
++
++What a telling compares after each step, of the device that acted and of the server, and at the end of all devices: the state
++the device shows; for each item its text, whether it is unsent, whether the device asks which version to keep; which password
++opens the device and the account; what waits; each row as the server has it, opened with every key each person ever got; who is in
++the team with which rights. What it does not show: two requests at the same moment, a damaged journal, the windows, the page and
++the phone, a lying server, a real MariaDB. Those have tests of their own.
 +
 +## The model by itself (in this directory)
 +
@@ -1209,6 +1385,7 @@ index 0000000..adcd121
 +| `model.py` | what is stored, one function per message, the failures, all events of one state, "everybody does what his device says" |
 +| `run.py` | the search, the properties, stories in plain sentences |
 +| `worlds.py` | the worlds: devices, items, which events and how many of each |
++| `search.py` | `small`: the worlds that end in seconds (the CI job "rules"); `all`: every world and every mistake (every night) |
 +| `stories.py`, `stories.json` | the shortest story of every other rule and every mistake, as steps a program can follow |
 +| `daily.json` | stories of an ordinary day, without a loss |
 +| `program.py`, `telling.py`, `replay.py` | the real program moved through the same steps; one story told to both; all stories, as tests |
@@ -1677,10 +1854,10 @@ index 0000000..7dc79a4
 +        print("   missing:", " + ".join(c))
 diff --git a/tests/model/daily.json b/tests/model/daily.json
 new file mode 100644
-index 0000000..d5b529f
+index 0000000..fbf1202
 --- /dev/null
 +++ b/tests/model/daily.json
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,31 @@
 +[
 +{"name": "share a folder", "world": "taken out, then shared", "steps": [["share", 0, 1, 0]]},
 +{"name": "reading only, then writing again", "world": "lower right", "steps": [["read only", 0, 1, 0], ["contact", 1, null], ["share", 0, 1, 0], ["contact", 1, null], ["edit", 1, 0], ["push", 1, 0, null]]},
@@ -1692,6 +1869,7 @@ index 0000000..d5b529f
 +{"name": "one deletes, the other edits", "world": "edits", "steps": [["delete", 0, 0], ["edit", 1, 0], ["push", 0, 0, null], ["contact", 1, null], ["resolve", 1, 0, "mine"], ["push", 1, 0, null]]},
 +{"name": "one edits, the other deletes", "world": "edits", "steps": [["edit", 0, 0], ["delete", 1, 0], ["push", 0, 0, null], ["contact", 1, null], ["resolve", 1, 0, "mine"], ["push", 1, 0, null]]},
 +{"name": "delete", "world": "edits", "steps": [["delete", 0, 0], ["push", 0, 0, null], ["contact", 1, null]]},
++{"name": "an item is damaged on the server's disk, another one is edited", "world": "two folders", "budget": {"spoil": 1, "edit": 2}, "steps": [["edit", 1, 0], ["push", 1, 0, null], ["spoil", 0], ["edit", 1, 1], ["push", 1, 1, null], ["contact", 0, null]]},
 +{"name": "remove somebody while an edit of one's own waits", "world": "tiny", "steps": [["edit", 0, 0], ["remove", 0, 2]]},
 +{"name": "remove somebody while an edit waits elsewhere", "world": "tiny", "steps": [["edit", 1, 0], ["remove", 0, 2], ["push", 1, 0, null]]},
 +{"name": "remove somebody while the admin has an open conflict", "world": "tiny", "budget": {"edit": 2}, "steps": [["edit", 0, 0], ["edit", 1, 0], ["push", 1, 0, null], ["contact", 0, null], ["remove", 0, 2]]},
@@ -4189,17 +4367,227 @@ index 0000000..cc6b40d
 +    raise Stuck("; ".join(f"{n}: {st}" for n, st in where) or "all in step, but not equal")
 diff --git a/tests/model/not_yet.json b/tests/model/not_yet.json
 new file mode 100644
-index 0000000..fe51488
+index 0000000..2786041
 --- /dev/null
 +++ b/tests/model/not_yet.json
-@@ -0,0 +1 @@
-+[]
+@@ -0,0 +1,211 @@
++[
++ {
++  "package": "3.1",
++  "kind": "later",
++  "why": "A new password, new keys and printed shares are changed on the device first and sent afterwards. When the line breaks, the device already opens with the new password, or a journal waits, until the next push.",
++  "stories": {},
++  "cuts": {
++   "new keys": [
++    "the device waits for"
++   ],
++   "password": [
++    "the device has not sent the item",
++    "the device opens with",
++    "the device waits for"
++   ],
++   "use shares": [
++    "a person signs in with",
++    "the device waits for"
++   ]
++  }
++ },
++ {
++  "package": "3.2",
++  "kind": "later",
++  "why": "An edit is sealed when it is typed. After a new folder key an edit that waited elsewhere no longer fits, and its owner is asked for the version to keep although nobody else edited.",
++  "stories": {
++   "remove somebody while an edit waits elsewhere": "step 4: Boris's laptop asks which version of the shared item",
++   "remove somebody, with a second device of the admin that has an unsent edit": "step 3: Anna's desktop asks which version of the shared item"
++  },
++  "cuts": {}
++ },
++ {
++  "package": "3.3a",
++  "kind": "later",
++  "why": "A removal is several requests: the name in the log, the new folder key, the edits. When the line breaks between them the rest waits in a queue, and until it has gone out the removed person's old key opens the items. An open conflict of the admin holds up the new key.",
++  "stories": {
++   "remove somebody while the admin has an open conflict": "step 5: on the server the shared item opens for"
++  },
++  "cuts": {
++   "remove": [
++    "on the server the item opens for",
++    "the device waits for",
++    "the server has the item"
++   ]
++  }
++ },
++ {
++  "package": "3.3b",
++  "kind": "later",
++  "why": "A right can be lowered to reading only: it cannot be taken away, and no command makes a new folder key. Lowering leaves the folder waiting for a new key, and until that has gone out the right cannot be raised again. A lost request waits in the queue of team changes.",
++  "stories": {
++   "lower right; mistake=queue of team changes": "step 2: a right can be lowered to reading, not taken away",
++   "two folders; mistake=the tree decides; the harm": "step 5: a right can be lowered to reading, not taken away",
++   "lower right; rights_shown=no": "step 1: a right can be lowered to reading, not taken away",
++   "reading only, then writing again": "step 3: Boris in the team",
++   "take a right away": "step 1: a right can be lowered to reading, not taken away",
++   "new folder key": "step 1: no command gives a folder a new key"
++  },
++  "cuts": {
++   "read only": [
++    "the device waits for"
++   ]
++  }
++ },
++ {
++  "package": "3.4",
++  "kind": "later",
++  "why": "Handing over the role takes away the old admin's own right to the shared folders. An invitation or a share whose request was lost waits in the queue of team changes.",
++  "stories": {
++   "handover, private folder; mistake=the shared folder hangs in the founder's folder": "step 1: Anna in the team",
++   "former admin forges a right; start_rights=handed-in logs": "step 2: Anna in the team",
++   "former admin starts; base=own only": "step 1: Anna in the team",
++   "any ticks; own_copy=by the new log": "step 1: Anna in the team",
++   "hand over": "step 1: Anna in the team",
++   "hand over, then the new admin removes somebody": "step 1: Anna in the team"
++  },
++  "cuts": {
++   "invite": [
++    "the device waits for"
++   ],
++   "admit": [
++    "on the server the item opens for"
++   ]
++  }
++ },
++ {
++  "package": "4.1",
++  "kind": "later",
++  "why": "Numbers count upwards and are not times, so a wrong clock of the server changes nothing yet.",
++  "stories": {
++   "clock, edits; late_numbers=refused": "step 2: numbers are not times",
++   "clock, two starts; late_numbers=refused": "step 1: numbers are not times",
++   "clock, password; late_numbers=refused": "step 1: numbers are not times",
++   "clock, private edits; late_ticks=like others": "step 2: numbers are not times"
++  },
++  "cuts": {}
++ },
++ {
++  "package": "4.1b",
++  "kind": "later",
++  "why": "After new keys the person's other device asks for the password even though it is the same.",
++  "stories": {
++   "new keys of the admin": "step 2: Anna's desktop says"
++  },
++  "cuts": {
++   "new keys": [
++    "the device says"
++   ]
++  }
++ },
++ {
++  "package": "4.2a",
++  "kind": "defect",
++  "why": "One damaged row on the server stops the whole pull of every device that does not have it yet: nothing else arrives either. By the rules (G4) the row is named and left.",
++  "stories": {
++   "an item is damaged on the server's disk, another one is edited": "step 6: Anna's laptop says"
++  },
++  "cuts": {
++   "push": [
++    "the device says"
++   ]
++  }
++ },
++ {
++  "package": "4.2b",
++  "kind": "later",
++  "why": "A private folder is shared as it is, with the rows in it, so the item leaves the private place before the device has heard the answer. By the rules the shared folder gets new rows.",
++  "stories": {},
++  "cuts": {
++   "share private": [
++    "the device shows the item"
++   ]
++  }
++ },
++ {
++  "package": "4.3",
++  "kind": "later",
++  "why": "The replay's server does not lie. What a device finds out about a liar changes with this package; until then the tests of a lying server (tests/test_sync_state_machine.py) judge it.",
++  "stories": {
++   "liar, edits; mistake=missing means deleted": "step 1: the server of the replay does not lie; what a device finds out about a liar changes with this package"
++  },
++  "cuts": {}
++ },
++ {
++  "package": "4.4",
++  "kind": "later",
++  "why": "After a loss the server goes on as if nothing had happened: it does not wait for a start, and the operator has no command for one.",
++  "stories": {
++   "two losses, removal; mistake=no start number": "step 2: the server waits for a start",
++   "keys; mistake=old own key deleted": "step 4: the server waits for a start",
++   "edits; mistake=no token check": "step 7: the operator has no command for a new start",
++   "tiny; mistake=writes while waiting": "step 3: the server waits for a start",
++   "removal; mistake=newer information ignored": "step 4: the server waits for a start",
++   "tiny; mistake=no file": "step 3: the server waits for a start",
++   "removal; mistake=no R8": "step 4: the server waits for a start",
++   "password; mistake=old login wins": "step 2: the server waits for a start",
++   "password; mistake=login record alone": "step 1: the server waits for a start",
++   "private edits; numbers=one more": "step 2: the server waits for a start",
++   "taken out, then shared; start_rows=server": "step 6: the server waits for a start",
++   "a member seizes the role; ask_whom=the maker": "step 1: the server waits for a start",
++   "password; file_logins=not taken": "step 3: the server waits for a start",
++   "forgotten password; shares=on the server": "step 2: the server waits for a start",
++   "private edits; pretick=own": "step 2: the server waits for a start",
++   "private edits; pretick=lacking": "step 3: the server waits for a start",
++   "items with a creator; keep_creator=no": "step 1: the server waits for a start",
++   "edits; list_rows=unsent only": "step 2: the server waits for a start",
++   "two losses, edits; old_copies=one": "step 2: the server waits for a start",
++   "edits; save=before download": "step 2: the server waits for a start",
++   "removal; download_older=yes": "step 8: the server waits for a start",
++   "lower right; team_change_on=server's rows": "step 6: the server waits for a start",
++   "lost device, admin; no_admin_left=stuck": "step 3: the server waits for a start",
++   "removal; loss_proof=any record": "step 4: the server waits for a start",
++   "new folder, admin; folder_keys=as the record has them, more_keys=same record": "step 5: the server waits for a start",
++   "new folder, two devices, one lost; folder_keys=as the record has them": "step 9: the operator has no command for a new start",
++   "new folder, two losses; more_keys=same record": "step 4: the server waits for a start"
++  },
++  "cuts": {}
++ },
++ {
++  "package": "4.5",
++  "kind": "later",
++  "why": "New keys of a person wait on every other device until its owner has confirmed the fingerprint. No program can make a start or accept one.",
++  "stories": {
++   "keys and password; mistake=the request stays": "step 2: Anna's laptop waits for",
++   "keys; mistake=changed keys are not ticked": "step 2: Anna's laptop waits for",
++   "liar, forged row; writers=server": "step 4: no program can make a new start",
++   "new keys": "step 2: Anna's laptop waits for"
++  },
++  "cuts": {}
++ },
++ {
++  "package": "4.5b",
++  "kind": "defect",
++  "why": "Joining is two requests. When the reply to the first or the whole second one is lost, the invitation is used up and the account has no keys: a second try says \"Invitation already used\", the admin cannot approve, and the name stays taken for a while.",
++  "stories": {},
++  "cuts": {
++   "join": [
++    "a person asks to be admitted"
++   ]
++  }
++ },
++ {
++  "package": "4.8",
++  "kind": "later",
++  "why": "The page keeps no rows, and the replay moves desktops.",
++  "stories": {
++   "browser; mistake=login record alone": "step 0: the page keeps no rows; the replay moves desktops"
++  },
++  "cuts": {}
++ }
++]
 diff --git a/tests/model/program.py b/tests/model/program.py
 new file mode 100644
-index 0000000..83fe0c9
+index 0000000..a0f3240
 --- /dev/null
 +++ b/tests/model/program.py
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,639 @@
 +"""The real program, moved through the steps of the model (model.py).
 +
 +A `Program` is one team: the real server application on the real database code (tests/schema_double.py), asked over HTTP in this
@@ -4207,8 +4595,8 @@ index 0000000..83fe0c9
 +it calls what a person's click or command calls. Nothing here repairs, repeats or helps: what the program refuses stays refused.
 +What it does not have at all raises `NotYet` with the package of the simplification that brings it.
 +
-+`picture` says what a person at a device sees, and what is really on the server: it opens every row with every key anybody ever
-+got, and trusts no table. replay.py makes the same picture of the model and compares.
++`device_picture` says what a person at a device sees, `server_picture` what is really on the server: it opens every row with
++every key a person ever got, and trusts no table. telling.py makes the same pictures of the model and compares.
 +"""
 +from __future__ import annotations
 +
@@ -4237,9 +4625,9 @@ index 0000000..83fe0c9
 +from server.app.main import app
 +from sezam import cli, teamlog
 +from sezam.crypto import kdf
-+from sezam.crypto.aead import BlobKind, parse_envelope
++from sezam.crypto.aead import BlobKind
 +from sezam.crypto.envelope_crypto import open_envelope
-+from sezam.models import EntryData, bytes_to_ulid
++from sezam.models import EntryData
 +from sezam.vault import org_recovery_server, pending_states, revocation, team_migration
 +from sezam.vault.crud import Vault, open_server_keypair
 +from sezam.vault.sealed import open_sealed
@@ -4270,19 +4658,21 @@ index 0000000..83fe0c9
 +        self.package = package
 +
 +
-+LACKING = {
-+    "take right": ("3.3b", "a right can be lowered to reading, not taken away"),
-+    "new folder key": ("3.3b", "no command gives a folder a new key"),
-+    "command": ("4.4", "the operator has no command for a new start"),
-+    "open start": ("4.5", "no program can make a new start"),
-+    "finish start": ("4.5", "no program can make a new start"),
-+    "accept": ("4.5", "no program can accept a new start"),
-+    "look": ("4.3", "no list of the saved copy"),
-+    "ask": ("4.5b", "nobody can ask to be admitted again"),
-+    "clock ahead": ("4.1", "numbers are not times"),
-+    "clock right": ("4.1", "numbers are not times"),
-+    "right gone": ("3.2", "an edit without a right cannot be kept as a private item"),
-+}
++LACKING = {kind: (package, what) for package, what, kinds in (
++    ("3.2", "an edit without a right cannot be kept as a private item", "right gone"),
++    ("3.3b", "a right can be lowered to reading, not taken away", "take right"),
++    ("3.3b", "no command gives a folder a new key", "new folder key"),
++    ("4.1", "numbers are not times", "clock ahead, clock right"),
++    ("4.3", "no list of the saved copy, and no \"download again\"", "look, download again, start download"),
++    ("4.3", "the server of the replay does not lie; what a device finds out about a liar changes with this package",
++     "lie, switch, forged row, forge"),
++    ("4.4", "the operator has no command for a new start", "command"),
++    ("4.5", "no program can make a new start", "open start, finish start"),
++    ("4.5", "no program can accept a new start", "accept, remove again, lower again, set right again"),
++    ("4.5b", "nobody can ask to be admitted again", "ask, admit back"),
++    ("4.6a", "a member cannot take the role with the operator's code", "seize"),
++    ("4.8", "the page keeps no rows; the replay moves desktops", "page"),
++) for kind in kinds.split(", ")}
 +
 +
 +@contextlib.contextmanager
@@ -4378,7 +4768,7 @@ index 0000000..83fe0c9
 +        self.entries = [[] for _ in world.items]
 +        self.vaults, self.hidden, self.shown = [None] * len(world.devices), {}, [NEW] * len(world.devices)
 +        self.passwords, self.said = {p: password(120 + p) for p in range(3)}, ""
-+        self.keys, self.secrets = {p: {} for p in range(3)}, {p: [] for p in range(3)}
++        self.keys, self.secrets = {p: set() for p in range(3)}, {p: [] for p in range(3)}
 +        self.images, self.invitations, self.words, self.senders = [], {}, {}, set()
 +        self.text = self.new_password = ""      # what the person types in this step
 +
@@ -4387,6 +4777,8 @@ index 0000000..83fe0c9
 +    def set_up(self) -> None:
 +        """The model's first state, made by the steps a new team goes through. A person without a device has one here that
 +        nobody sees: his keys count when we ask who can open what."""
++        if any(kind == "page" for *_, kind in self.world.devices):
++            raise NotYet(*LACKING["page"])
 +        for p in range(3):
 +            if self.world.joined[p] is not None:
 +                vault = self._new_vault(self._first_place(p), p, self.passwords[p])
@@ -4401,10 +4793,11 @@ index 0000000..83fe0c9
 +        for i, (_name, place, *creator) in enumerate(self.world.items):
 +            if i not in self.world.empty:
 +                owner = place if isinstance(place, int) else creator[0] if creator else 0
++                self._sync(self._of(owner))
 +                self.type(self._of(owner), i, first_text(i))
 +                self._sync(self._of(owner))
 +                if not isinstance(place, int) and not creator:       # "everybody may edit it": a switch of the page
-+                    next(r for r in self.server.maria.storage["vault_objects"] if r["id"] in self.entries[i])["write_policy"] = "shared"
++                    self._rows(i)[0]["write_policy"] = "shared"
 +        for d, (_name, p, _kind) in enumerate(self.world.devices):
 +            if self.world.joined[p] is not None:
 +                if self.vaults[d] is None:
@@ -4520,7 +4913,10 @@ index 0000000..83fe0c9
 +        return [e["id"] for e in vault.list_entries(self._folder(i)) if e["id"] in self.entries[i]]
 +
 +    def _read(self, vault: Vault, entry: str) -> str:
-+        return next(f["value"] for f in vault.read_entry(entry, audit=False)["fields"] if f["key"] == "text")
++        try:
++            return next(f["value"] for f in vault.read_entry(entry, audit=False)["fields"] if f["key"] == "text")
++        except (CryptoError, KeyError, RuntimeError):
++            return CLOSED                           # it is in the list and does not open
 +
 +    def sign_in(self, d: int) -> None:
 +        p = self.person(d)
@@ -4530,7 +4926,6 @@ index 0000000..83fe0c9
 +        self.said += said.getvalue()
 +        if vault.db.get_meta("server_url"):
 +            self._trust(vault)
-+
 +
 +    def _ask(self, d: int, work=None) -> None:
 +        """One message of a device, then what this device tells its person."""
@@ -4561,6 +4956,7 @@ index 0000000..83fe0c9
 +            self.shown[d] = STEP if not team or me and me.active else OUT
 +
 +    def do(self, kind: str, *args) -> None:
++        kind = "lie" if kind in ("contact", "push", "sign in", "type password") and args and isinstance(args[-1], tuple) else kind
 +        if kind in LACKING:
 +            raise NotYet(*LACKING[kind])
 +        getattr(self, kind.replace(" ", "_"))(*args)
@@ -4669,14 +5065,15 @@ index 0000000..83fe0c9
 +            self.users[p], self.shown[d] = vault.db.get_meta("user_id"), OUT
 +
 +    def admit(self, d: int, q: int) -> None:
-+        """Approve, name in the log, and the rights of the model's "admit": write everywhere."""
-+        def work(client):
-+            client.approve_user(self.users[q])
-+            team_migration.add_member(self.vaults[d], client, self.users[q], lambda _: True)
-+            for folder in self.folders.values():
-+                revocation.grant_member(self.vaults[d], client, self.users[q], folder, "write", lambda _: True)
++        """Several clicks: approve, name him in the log, and the right of the model's "admit": write in every folder."""
++        def approve(client):
++            if next(u for u in client.list_users() if u["id"] == self.users[q])["status"] == "pending":     # as the button does
++                client.approve_user(self.users[q])
 +
-+        self._ask(d, work)
++        self._ask(d, approve)
++        self._ask(d, lambda client: team_migration.add_member(self.vaults[d], client, self.users[q], lambda _: True))
++        for folder in self.folders.values():
++            self._right(d, q, folder, 2)
 +
 +    # ------------------------------------------------------------ the operator, and what can happen to a server
 +
@@ -4764,7 +5161,7 @@ index 0000000..83fe0c9
 +                "no" if not member or not member.active else "admin" if member.role == "admin" else
 +                {FOLDERS[self.world.areas[a]]: LEVELS[team.access.get(f, {}).get(self.users[p])] for a, f in self.folders.items()})
 +            out[f"{NAMES[p]} signs in with"] = self._signs_in_with(p, user)
-+            out[f"{NAMES[p]} asks to be admitted"] = bool(user) and user["status"] == "pending"
++            out[f"{NAMES[p]} asks to be admitted"] = bool(user and user.get("encrypted_keypair")) and user["status"] == "pending"
 +        return out
 +
 +    def _signs_in_with(self, p: int, user: dict | None) -> str:
@@ -4777,12 +5174,12 @@ index 0000000..83fe0c9
 +                return word
 +        return CLOSED
 +
-+    def _open(self, row: dict, keys: dict) -> str | None:
-+        """The text of an entry as the server has it, with this person's keys."""
++    def _open(self, row: dict, keys: set[bytes]) -> str | None:
++        """The text of an entry as the server has it, if any of this person's keys opens it."""
 +        payload = bytes(row["payload"])
 +        size = int.from_bytes(payload[:4], "big")
 +        data = payload[4 + size:]
-+        for key in keys.get(bytes_to_ulid(parse_envelope(data).dek_id), ()):
++        for key in keys:
 +            with contextlib.suppress(CryptoError, ValueError):
 +                plain, _ = open_sealed(data, key, row["id"], row["version"], BlobKind.ENTRY_DATA, deleted=False)
 +                return next(f.value for f in EntryData.from_json(plain).fields if f.key == "text")
@@ -4796,7 +5193,7 @@ index 0000000..83fe0c9
 +                self.secrets[p].append(bytes(vault.keypair.encryption_sk))
 +            for row in vault.db.fetchall("SELECT id FROM deks"):
 +                with contextlib.suppress(CryptoError, ValueError, KeyError, RuntimeError):
-+                    self.keys[p].setdefault(row["id"], set()).add(bytes(vault.dek_mgr.unlock_dek(row["id"])))
++                    self.keys[p].add(bytes(vault.dek_mgr.unlock_dek(row["id"])))
 +        rows = self.server.maria.storage["vault_objects"]
 +        senders = {bytes(u["encryption_pk"]) for u in self.server.maria.storage["users"]} | self.senders
 +        self.senders = senders
@@ -4807,12 +5204,13 @@ index 0000000..83fe0c9
 +            for secret in self.secrets[p]:
 +                for sender in senders:
 +                    with contextlib.suppress(CryptoError, ValueError):
-+                        self.keys[p].setdefault(row["parent_ref"], set()).add(bytes(open_envelope(bytes(row["payload"]), secret, sender)))
++                        self.keys[p].add(bytes(open_envelope(bytes(row["payload"]), secret, sender)))
 +
 +    def close(self) -> None:
 +        for vault in [*filter(None, self.vaults), *self.hidden.values()]:
 +            vault.lock()
 +        shutil.rmtree(self.home, ignore_errors=True)
++
 +
 +def password(number: int) -> str:
 +    return f"A password with the number {number}"
@@ -4842,10 +5240,10 @@ index 0000000..fb32c05
 +"private edits;numbers=one more;limit=100000" "former admin forges a right;start_rights=handed-in logs;limit=60000" "taken out, then shared;start_rows=server;limit=60000" "liar, forged row;writers=server;limit=60000" "a member seizes the role;ask_whom=the maker;limit=60000" "password;file_logins=not taken;limit=60000" "forgotten password;shares=on the server;limit=60000" "lower right;rights_shown=no;limit=60000" "private edits;pretick=own;limit=100000" "private edits;pretick=lacking;limit=100000" "items with a creator;keep_creator=no;limit=60000" "edits;list_rows=unsent only;limit=100000" "edits;unreadable=silent;limit=60000" "two losses, edits;old_copies=one;limit=100000" "edits;save=before download;limit=60000" "removal;download_older=yes;limit=60000" "edits;own_earlier=conflict;limit=60000" "lower right;team_change_on=server's rows;limit=100000" "lost device, admin;no_admin_left=stuck;limit=60000" "former admin starts;base=own only;limit=60000" "removal;loss_proof=any record;limit=100000" "any ticks;own_copy=by the new log;limit=60000" "new folder, admin;folder_keys=as the record has them;more_keys=same record;limit=60000" "new folder, two devices, one lost;folder_keys=as the record has them" "new folder, two losses;more_keys=same record" "new folder, two backups;more_keys=new number;limit=250000" "clock, edits;late_numbers=refused" "clock, two starts;late_numbers=refused" "clock, password;late_numbers=refused;limit=60000" "clock, private edits;late_ticks=like others"
 diff --git a/tests/model/replay.py b/tests/model/replay.py
 new file mode 100644
-index 0000000..76d1596
+index 0000000..60a79f1
 --- /dev/null
 +++ b/tests/model/replay.py
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,200 @@
 +"""Does the program follow the rules? Every story of the model, told to the real desktop and the real server (telling.py).
 +
 +    python -m pytest -q tests/model/replay.py               # all; the CI job `rules` runs it
@@ -4865,6 +5263,7 @@ index 0000000..76d1596
 +
 +import functools
 +import json
++import logging
 +import sys
 +from pathlib import Path
 +
@@ -4873,13 +5272,15 @@ index 0000000..76d1596
 +ROOT = Path(__file__).resolve().parents[2]
 +sys.path[:0] = [str(ROOT)] if str(ROOT) not in sys.path else []
 +
++from sezam.vault import revocation  # noqa: E402
++from sezam.vault.sync_client import SyncClient  # noqa: E402
 +from tests.model import program as P  # noqa: E402
 +from tests.model.telling import WORLDS, Difference, Telling  # noqa: E402
 +
 +HERE = Path(__file__).resolve().parent
 +STORIES = {s["name"]: s for f in ("stories.json", "daily.json") for s in json.loads((HERE / f).read_text(encoding="utf-8"))}
 +NOT_YET = HERE / "not_yet.json"
-+LISTED = 0                  # stories and kinds of cuts on the list "not yet": never raise it
++LISTED = 70                  # stories and kinds of cuts on the list "not yet": never raise it
 +
 +
 +def groups() -> list[dict]:
@@ -4901,9 +5302,9 @@ index 0000000..76d1596
 +def kind_of_cut(story: dict, label, what: str) -> tuple[str, str]:
 +    """("remove", "the device waits for"): the step in which the line broke, and what differs, without names."""
 +    world = WORLDS[story["world"]]
-+    names = {**{d[0]: "the device" for d in world.devices}, **{i[0]: "the item" for i in world.items}, **dict.fromkeys(P.NAMES, "a person")}
-+    for name, general in names.items():
-+        what = what.replace(name, general)
++    for general, names in (("the device", world.devices), ("the item", world.items), ("a person", [(name,) for name in P.NAMES])):
++        for name, *_ in names:
++            what = what.replace(name, general)
 +    return label[0], what
 +
 +
@@ -4916,15 +5317,15 @@ index 0000000..76d1596
 +def tell(name: str) -> tuple[Difference | None, list]:
 +    """The first difference of the plain telling, and of each cut one that differs: (how it was cut, its kind, the difference).
 +    After the first difference of the plain telling there is nothing to cut; a cut that ends like it is not counted again."""
-+    plain, cuts = Telling(server(), STORIES[name]), []
++    story, cuts = STORIES[name], []
++    plain = Telling(server(), story)
 +    first = plain.tell()
-+    for step, requests in plain.requests.items():
-+        for k in range(1, requests + 1):
-+            for what in ("request", "reply"):
-+                if first is None or step < first.step:
-+                    found = Telling(server(), STORIES[name], (step, k, what)).tell()
-+                    if found and not (first and (found.sentence, found.what) == (first.sentence, first.what)):
-+                        cuts.append((f"step {step}, {what} {k} lost", kind_of_cut(STORIES[name], plain.labels[step], found.what), found))
++    lines = [(step, k, what) for step, requests in plain.requests.items() if not first or step < first.step
++             for k in range(1, requests + 1) for what in ("request", "reply")]
++    for step, k, what in lines:
++        found = Telling(server(), story, (step, k, what)).tell()
++        if found and not (first and (found.sentence, found.what) == (first.sentence, first.what)):
++            cuts.append((f"step {step}, {what} {k} lost", kind_of_cut(story, plain.labels[step], found.what), found))
 +    return first, cuts
 +
 +
@@ -4942,10 +5343,17 @@ index 0000000..76d1596
 +def test_the_list_only_becomes_shorter():
 +    met = {kind for name in STORIES for _how, kind, _d in tell(name)[1]}
 +    assert cuts_listed() <= met, f"take these cuts off the list not_yet.json, they pass now: {cuts_listed() - met}"
-+    entries = [*(story for g in groups() for story in g["stories"]), *((k, w) for g in groups() for k, ws in g["cuts"].items() for w in ws)]
++    entries = [story for g in groups() for story in g["stories"]]
++    entries += [(kind, what) for g in groups() for kind, whats in g["cuts"].items() for what in whats]
 +    assert len(entries) == len(set(entries)) == LISTED, "what passes leaves the list, and LISTED goes down with it"
 +    assert set(stories_listed()) <= set(STORIES)
 +    assert all(g["package"] and g["why"] and g["kind"] in ("later", "defect") for g in groups())
++
++
++def test_a_story_that_passes_has_to_leave_the_list(monkeypatch):
++    monkeypatch.setattr(sys.modules[__name__], "stories_listed", lambda: {"share a folder": "step 1: something"})
++    with pytest.raises(AssertionError, match="take this story off the list"):
++        test_the_program_follows_the_rules("share a folder")
 +
 +
 +def test_every_mistake_and_every_other_rule_has_its_story():
@@ -4954,33 +5362,83 @@ index 0000000..76d1596
 +    assert [r for r in stories.runs() if (r[0], r[1]) not in told] == []
 +
 +
++def _no_new_key(vault, client, user_id):
++    return 0
++
++
++def _theirs_instead(client, object_id, keep):
++    return RESOLVE(client, object_id, "server")
++
++
++def _not_while_an_edit_waits(program, d, q):
++    if not program.vaults[d].db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write'"):
++        REMOVE(program, d, q)
++
++
++RESOLVE, REMOVE = SyncClient.resolve_conflict, P.Program.remove
++PLANTED = {
++    "an own earlier edit counts as a conflict": (
++        SyncClient, "_own_sent_version", lambda *_: False,
++        "edit again before the answer to the first one is there", (2, 1, "reply"), "asks which version of the shared item"),
++    "a removal is stopped by an edit that waits": (
++        P.Program, "remove", _not_while_an_edit_waits,
++        "remove somebody while an edit of one's own waits", None, "on the server the shared item opens for"),
++    "LEAK: a removal leaves the folder on its old key": (
++        revocation, "_rekey_without", _no_new_key,
++        "remove somebody who has an unsent edit", None, "on the server the shared item opens for"),
++    "LOST: \"keep mine\" keeps theirs": (
++        SyncClient, "resolve_conflict", _theirs_instead,
++        "edit at the same time, keep mine", None, "shows the shared item"),
++}
++
++
++@pytest.mark.parametrize("mistake", PLANTED)
++def test_a_planted_mistake_turns_the_replay_red(monkeypatch, mistake):
++    """The program follows the rules in these tellings (the test above); with the mistake it does not, and this is where."""
++    place, name, wrong, story, lose, what = PLANTED[mistake]
++    monkeypatch.setattr(place, name, wrong)
++    found = Telling(server(), STORIES[story], lose).tell()
++    assert found and what in found.what, found
++
++
 +# ---------------------------------------------------------------- by hand
 +
 +
 +def write() -> list[str]:
-+    """Takes off the list what passes, and moves what differs elsewhere now. It adds nothing: returns what is not listed."""
++    """Takes off the list what passes. A story that differs at another place now is noted there, in the group of the package the
++    program itself names or else in its old one: look whether that is still the right one. It adds nothing: returns what is not
++    on the list."""
 +    now = {name: tell(name) for name in STORIES}
 +    met = {kind for _first, cuts in now.values() for _how, kind, _d in cuts}
 +    listed = groups()
++    before = [(g, name, was) for g in listed for name, was in g["stories"].items()]
 +    for g in listed:
-+        g["stories"] = {name: where(now[name][0]) for name in g["stories"] if now[name][0]}
++        g["stories"] = {}
 +        g["cuts"] = {kind: left for kind, whats in g["cuts"].items() if (left := [w for w in whats if (kind, w) in met])}
++    for g, name, was in before:
++        if first := now[name][0]:
++            named = next((other for other in listed if first.package and other["package"] == first.package), g)
++            named["stories"][name] = where(first)
++            if where(first) != was:
++                print(f"MOVED, under {named['package']} now: {name}: {was} -> {where(first)}")
 +    NOT_YET.write_text(json.dumps([g for g in listed if g["stories"] or g["cuts"]], indent=1) + "\n", encoding="utf-8")
 +    return [f"{name}: {where(first)}" for name, (first, _) in now.items() if first and name not in stories_listed()] + [
 +        f"a cut in {kind[0]!r}: {kind[1]}" for kind in sorted(met - cuts_listed())]
 +
 +
 +def main(command: str, words: str = "") -> int:
++    logging.disable(logging.WARNING)
 +    if command == "write":
 +        new = write()
 +        print(f"LISTED = {len(stories_listed()) + len(cuts_listed())}", *(f"NOT ON THE LIST, repair it: {n}" for n in new), sep="\n")
 +        return bool(new)
-+    for name in STORIES:
-+        if words in name:
-+            first, cuts = tell(name)
-+            print(f"\n{name}: {'passes' if first is None else ''}")
-+            for how, d in ([("plainly", first)] if first else []) + [(how, d) for how, _, d in cuts]:
-+                print(f"  {how}\n    step {d.step}: {d.sentence}\n    {d.words()}")
++    chosen = [name for name in STORIES if words in name]
++    for name in chosen:
++        first, cuts = tell(name)
++        print(f"\n{name}: {'passes' if first is None else ''}")
++        for how, d in ([("plainly", first)] if first else []) + [(how, d) for how, _, d in cuts]:
++            print(f"  {how}\n    step {d.step}: {d.sentence}\n    {d.words()}")
++    print(f"\n{sum(tell(name)[0] is None for name in chosen)} of {len(chosen)} stories pass without a cut")
 +    return 0
 +
 +
@@ -5804,11 +6262,66 @@ index 0000000..2717773
 +    sys.exit(main(sys.argv[1]))
 diff --git a/tests/model/stories.json b/tests/model/stories.json
 new file mode 100644
-index 0000000..fe51488
+index 0000000..c714e46
 --- /dev/null
 +++ b/tests/model/stories.json
-@@ -0,0 +1 @@
-+[]
+@@ -0,0 +1,56 @@
++[
++{"name": "two losses, removal; mistake=no start number", "world": "two losses, removal", "rules": {"mistake": "no start number"}, "finding": "3 more than one \"accept\" on a device", "steps": [["backup"], ["restore", 0], ["open start", 0], ["finish start", 0, [[2, [2]]], true], ["accept", 0, null], ["remove", 0, 2], ["accept", 1, null], ["put back all", 0]]},
++{"name": "tiny; mistake=no operator code", "world": "tiny", "rules": {"mistake": "no operator code"}, "finding": "7 TROUBLE WITHOUT A LOSS: a device says \"Start to accept\"", "steps": [["open start", 0], ["finish start", 0, [[1, [2]], [2, [2]]], true]]},
++{"name": "tiny; mistake=removal waits", "world": "tiny", "rules": {"mistake": "removal waits"}, "finding": "1 LEAK WITHOUT ANY LOSS", "steps": [["remove waits", 0, 1], ["edit", 0, 0], ["push", 0, 0, null]]},
++{"name": "edits; mistake=token of own commits only", "world": "edits", "rules": {"mistake": "token of own commits only"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["edit", 0, 0]]},
++{"name": "keys; mistake=old own key deleted", "world": "keys", "rules": {"mistake": "old own key deleted"}, "finding": "3 STUCK: no way out: Anna's laptop: Not in the team", "steps": [["backup"], ["new keys", 0], ["put back all", 0]]},
++{"name": "lower right; mistake=queue of team changes", "world": "lower right", "rules": {"mistake": "queue of team changes"}, "finding": "1 LEAK WITHOUT ANY LOSS", "steps": [["share waits", 0, 1], ["take right", 0, 1, 0], ["contact", 0, null], ["contact", 0, null], ["edit", 0, 0], ["push", 0, 0, null]]},
++{"name": "edits; mistake=no token check", "world": "edits", "rules": {"mistake": "no token check"}, "finding": "2 LOST TEXT: at the step \"contact\"", "steps": [["edit", 0, 0], ["backup"], ["push", 0, 0, null], ["contact", 0, null], ["put back", 0], ["contact", 0, null]]},
++{"name": "tiny; mistake=writes while waiting", "world": "tiny", "rules": {"mistake": "writes while waiting"}, "finding": "1 THE SERVER TOOK A CHANGE WHILE IT WAITS FOR A START", "steps": [["edit", 0, 0], ["backup"], ["restore", 0], ["push", 0, 0, null]]},
++{"name": "tiny; mistake=sealed when typed", "world": "tiny", "rules": {"mistake": "sealed when typed"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["edit", 0, 0]]},
++{"name": "tiny; mistake=sealed when typed; the harm", "world": "tiny", "rules": {"mistake": "sealed when typed"}, "finding": "1 LEAK WITHOUT ANY LOSS", "steps": [["backup"], ["remove", 0, 1], ["edit", 0, 0], ["push", 0, 0, null]]},
++{"name": "removal; mistake=newer information ignored", "world": "removal", "rules": {"mistake": "newer information ignored"}, "finding": "1 WRONG TICK ALTHOUGH A DEVICE HAD TOLD THE SERVER", "steps": [["remove", 0, 2], ["contact", 0, null], ["lose file"], ["wipe"], ["open start", 1], ["contact", 0, null], ["finish start", 1, [[1, [2]], [2, [2]]], true]]},
++{"name": "tiny; mistake=no file", "world": "tiny", "rules": {"mistake": "no file"}, "finding": "1 WRONG TICK ALTHOUGH NO INFORMATION FILE WAS LOST", "steps": [["backup"], ["remove", 0, 1], ["restore", 0], ["open start", 0], ["finish start", 0, [[1, [2]], [2, [2]]], true]]},
++{"name": "removal; mistake=no R8", "world": "removal", "rules": {"mistake": "no R8"}, "finding": "1 SEALED FOR SOMEBODY THE DEVICE KNOWS AS REMOVED", "steps": [["remove", 0, 2], ["contact", 0, null], ["lose file"], ["wipe"], ["open start", 1], ["finish start", 1, [[1, [2]], [2, [2]]], true], ["accept", 0, null], ["edit", 0, 0], ["push", 0, 0, null]]},
++{"name": "tiny; mistake=conflict stops a removal", "world": "tiny", "rules": {"mistake": "conflict stops a removal"}, "finding": "1 A REMOVAL IS REFUSED although the admin's device is in step", "steps": [["edit", 0, 0]]},
++{"name": "password; mistake=old login wins", "world": "password", "rules": {"mistake": "old login wins"}, "finding": "1 PASSWORD: an older login record replaces the newest one", "steps": [["password", 0], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true]]},
++{"name": "liar, edits; mistake=missing means deleted", "world": "liar, edits", "rules": {"mistake": "missing means deleted"}, "finding": "2 LOST TEXT: at the step \"contact\"", "steps": [["contact", 0, ["hides", 0]], ["contact", 1, ["hides", 0]]]},
++{"name": "tiny; mistake=envelopes not checked", "world": "tiny", "rules": {"mistake": "envelopes not checked"}, "finding": "1 LEAK WITHOUT ANY LOSS", "steps": [["remove", 0, 1], ["contact", 0, null], ["edit", 0, 0], ["push", 0, 0, null]]},
++{"name": "two folders; mistake=the tree decides", "world": "two folders", "rules": {"mistake": "the tree decides"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["misplaced", 0]]},
++{"name": "two folders; mistake=the tree decides; the harm", "world": "two folders", "rules": {"mistake": "the tree decides"}, "finding": "1 SEALED FOR SOMEBODY THE DEVICE KNOWS AS REMOVED", "steps": [["edit", 1, 0], ["backup"], ["push", 1, 0, null], ["contact", 0, null], ["take right", 0, 1, 0], ["restore", 0], ["open start", 0], ["finish start", 0, [[1, [0, 2]]], false], ["accept", 0, null], ["look", 0, 0, "tick"], ["misplaced", 0], ["push", 0, 0, null]]},
++{"name": "keys and password; mistake=the request stays", "world": "keys and password", "rules": {"mistake": "the request stays"}, "finding": "1 PASSWORD: an older login record replaces the newest one", "steps": [["new keys", 1], ["contact", 0, null], ["contact", 1, null], ["lose file"], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 0, null], ["accept", 1, null], ["accept", 2, null], ["ask", 2], ["contact", 1, null], ["password", 1], ["admit back", 0, 1]]},
++{"name": "handover, private folder; mistake=the shared folder hangs in the founder's folder", "world": "handover, private folder", "rules": {"mistake": "the shared folder hangs in the founder's folder"}, "finding": "3 STUCK: no way out: no device can make the start", "steps": [["hand over", 0, 1], ["wipe"]]},
++{"name": "password; mistake=login record alone", "world": "password", "rules": {"mistake": "login record alone"}, "finding": "3 STUCK: goes round in a circle", "steps": [["wipe"]]},
++{"name": "browser; mistake=login record alone", "world": "browser", "rules": {"mistake": "login record alone"}, "finding": "3 STUCK: goes round in a circle", "steps": [["edit", 1, 0], ["wipe"]]},
++{"name": "keys; mistake=changed keys are not ticked", "world": "keys", "rules": {"mistake": "changed keys are not ticked"}, "finding": "3 ASKS TO BE ADMITTED although the admin's device knew the keys he has", "steps": [["new keys", 1], ["contact", 0, null], ["wipe"]]},
++{"name": "private edits; numbers=one more", "world": "private edits", "rules": {"numbers": "one more"}, "finding": "2 LOST TEXT: at the step \"contact\"", "steps": [["edit", 1, 0], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 2, null], ["look", 2, 0, "untick"], ["edit", 2, 0], ["push", 2, 0, null], ["accept", 1, null], ["contact", 2, null], ["look", 1, 0, "OK"], ["push", 1, 0, null], ["contact", 1, null], ["contact", 2, null]]},
++{"name": "former admin forges a right; start_rights=handed-in logs", "world": "former admin forges a right", "rules": {"start_rights": "handed-in logs"}, "finding": "1 A RIGHT GIVEN BACK that the screen showed ALTHOUGH THE INFORMATION FILE KNEW IT", "steps": [["backup"], ["hand over", 0, 1], ["contact", 0, null], ["put back all", 0], ["command"], ["forge", 0, 2], ["open start", 1], ["finish start", 1, [[0, [2]], [2, [2]]], true]]},
++{"name": "taken out, then shared; start_rows=server", "world": "taken out, then shared", "rules": {"start_rows": "server"}, "finding": "1 THE START SEALS A TEXT FOR SOMEBODY WHO WAS NEVER TO HAVE IT", "steps": [["edit", 0, 0], ["backup"], ["push", 0, 0, null], ["share", 0, 1, 0], ["contact", 0, null], ["restore", 0], ["open start", 0], ["finish start", 0, [[1, [2]]], true]]},
++{"name": "liar, forged row; writers=server", "world": "liar, forged row", "rules": {"writers": "server"}, "finding": "1 THE ADMIN SIGNS WHAT SOMEBODY WROTE WHO MAY NOT, and his device knew it", "steps": [["remove", 0, 2], ["switch", 0], ["forged row", 0], ["finish start", 0, [[1, [2]]], true, ["waits"]]]},
++{"name": "a member seizes the role; ask_whom=the maker", "world": "a member seizes the role", "rules": {"ask_whom": "the maker"}, "finding": "1 A DEVICE FOLLOWS SOMEBODY WHO MADE HIMSELF ADMIN", "steps": [["wipe"], ["seize", 1], ["accept", 0, null]]},
++{"name": "password; file_logins=not taken", "world": "password", "rules": {"file_logins": "not taken"}, "finding": "1 PASSWORD: the server gives out an older password although the information file knows better", "steps": [["backup"], ["password", 0], ["restore", 0]]},
++{"name": "forgotten password; shares=on the server", "world": "forgotten password", "rules": {"shares": "on the server"}, "finding": "3 STUCK: no way out: no device can make the start", "steps": [["forget", 0], ["wipe"]]},
++{"name": "lower right; rights_shown=no", "world": "lower right", "rules": {"rights_shown": "no"}, "finding": "1 A RIGHT GIVEN BACK and no screen showed it", "steps": [["take right", 0, 1, 0], ["lose file"], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true]]},
++{"name": "private edits; pretick=own", "world": "private edits", "rules": {"pretick": "own"}, "finding": "2 \"OK\" PUTS AN OLDER TEXT OVER A NEWER ONE", "steps": [["edit", 1, 0], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 1, null], ["look", 1, 0, "OK"], ["push", 1, 0, null], ["accept", 2, null], ["look", 2, 0, "OK"]]},
++{"name": "private edits; pretick=lacking", "world": "private edits", "rules": {"pretick": "lacking"}, "finding": "2 \"OK\" LEAVES ONE'S OWN NEWER TEXT IN THE FILE", "steps": [["edit", 1, 0], ["backup"], ["restore", 0], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 1, null], ["look", 1, 0, "OK"]]},
++{"name": "items with a creator; keep_creator=no", "world": "items with a creator", "rules": {"keep_creator": "no"}, "finding": "2 THE CREATOR OF AN ITEM MAY NOT EDIT IT ANY MORE", "steps": [["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]], [2, [2]]], true]]},
++{"name": "edits; list_rows=unsent only", "world": "edits", "rules": {"list_rows": "unsent only"}, "finding": "2 LOST TEXT: at the step \"accept\"", "steps": [["backup"], ["restore", 0], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["spoil", 0], ["accept", 0, null], ["accept", 1, null]]},
++{"name": "edits; unreadable=silent", "world": "edits", "rules": {"unreadable": "silent"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["edit", 0, 0], ["push", 0, 0, null], ["contact", 1, null], ["spoil", 0]]},
++{"name": "two losses, edits; old_copies=one", "world": "two losses, edits", "rules": {"old_copies": "one"}, "finding": "2 LOST TEXT: at the step \"accept\"", "steps": [["edit", 0, 0], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 0, null], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 0, null]]},
++{"name": "edits; save=before download", "world": "edits", "rules": {"save": "before download"}, "finding": "2 LOST TEXT: at the step \"accept\"", "steps": [["edit", 0, 0], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 0, null]]},
++{"name": "removal; download_older=yes", "world": "removal", "rules": {"download_older": "yes"}, "finding": "1 SEALED FOR SOMEBODY THE DEVICE KNOWS AS REMOVED", "steps": [["backup"], ["remove", 0, 2], ["contact", 0, null], ["put back all", 0], ["download again", 0], ["edit", 0, 0], ["push", 0, 0, null]]},
++{"name": "edits; own_earlier=conflict", "world": "edits", "rules": {"own_earlier": "conflict"}, "finding": "3 minor: a conflict with one's own earlier edit", "steps": [["edit", 0, 0], ["push", 0, 0, null], ["edit", 0, 0], ["contact", 0, null]]},
++{"name": "lower right; team_change_on=server's rows", "world": "lower right", "rules": {"team_change_on": "server's rows"}, "finding": "2 LOST TEXT: only the server had it, then the server lost it", "steps": [["edit", 1, 0], ["push", 1, 0, null], ["contact", 1, null], ["take right", 0, 1, 0], ["contact", 1, null], ["wipe"]]},
++{"name": "lost device, admin; no_admin_left=stuck", "world": "lost device, admin", "rules": {"no_admin_left": "stuck"}, "finding": "3 STUCK: no way out: the only admin has no device any more and the server lost his login record", "steps": [["lose device", 0], ["lose file"], ["wipe"]]},
++{"name": "former admin starts; base=own only", "world": "former admin starts", "rules": {"base": "own only"}, "finding": "3 STUCK: no way out: no device can make the start", "steps": [["hand over", 0, 1], ["command"], ["open start", 0], ["backup"], ["finish start", 0, [[1, [2]]], true], ["accept", 1, null], ["restore", 0]]},
++{"name": "removal; loss_proof=any record", "world": "removal", "rules": {"loss_proof": "any record"}, "finding": "3 more than one \"accept\" on a device", "steps": [["remove", 0, 2], ["contact", 2, null], ["lose file"], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]], [2, [2]]], true]]},
++{"name": "any ticks; own_copy=by the new log", "world": "any ticks", "rules": {"own_copy": "by the new log"}, "finding": "2 THE ADMIN PRESSED OK AND AN ITEM HIS OWN DEVICE HOLDS IS GONE FROM THE FOLDER", "steps": [["hand over", 0, 1], ["backup"], ["restore", 0], ["open start", 1], ["finish start", 1, [], true]]},
++{"name": "new folder, admin; folder_keys=as the record has them, more_keys=same record", "world": "new folder, admin", "rules": {"folder_keys": "as the record has them", "more_keys": "same record"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["edit", 0, 0], ["password", 0], ["type password", 1, null], ["lose file"], ["wipe"]]},
++{"name": "new folder, two devices, one lost; folder_keys=as the record has them", "world": "new folder, two devices, one lost", "rules": {"folder_keys": "as the record has them"}, "finding": "2 A PRIVATE ITEM ON THE SERVER OPENS FOR NOBODY", "steps": [["edit", 1, 0], ["backup"], ["password", 1], ["type password", 2, null], ["put back all", 0], ["push", 1, 0, null], ["type password", 2, null], ["lose device", 1]]},
++{"name": "new folder, two losses; more_keys=same record", "world": "new folder, two losses", "rules": {"more_keys": "same record"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["edit", 1, 0], ["push", 1, 0, null], ["backup"], ["wipe"], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 2, null], ["password", 2], ["restore", 0]]},
++{"name": "new folder, two backups; more_keys=new number", "world": "new folder, two backups", "rules": {"more_keys": "new number"}, "finding": "1 PASSWORD: an older login record replaces the newest one", "steps": [["edit", 1, 0], ["backup"], ["password", 1], ["backup"], ["put back all", 0], ["push", 1, 0, null], ["put back all", 1], ["type password", 1, null]]},
++{"name": "clock, edits; late_numbers=refused", "world": "clock, edits", "rules": {"late_numbers": "refused"}, "finding": "3 STUCK: no way out: all in step, but not equal", "steps": [["edit", 0, 0], ["clock ahead"], ["push", 0, 0, null], ["wipe"]]},
++{"name": "clock, two starts; late_numbers=refused", "world": "clock, two starts", "rules": {"late_numbers": "refused"}, "finding": "3 STUCK: no way out: no device can make the start", "steps": [["clock ahead"], ["wipe"], ["open start", 0], ["backup"], ["finish start", 0, [], true], ["put back", 0]]},
++{"name": "clock, password; late_numbers=refused", "world": "clock, password", "rules": {"late_numbers": "refused"}, "finding": "3 STUCK: no way out: no device can make the start", "steps": [["clock ahead"], ["password", 0], ["type password", 0, null], ["lose file"], ["wipe"]]},
++{"name": "clock, private edits; late_ticks=like others", "world": "clock, private edits", "rules": {"late_ticks": "like others"}, "finding": "2 LOST TEXT: at the step \"contact\"", "steps": [["edit", 1, 0], ["clock ahead"], ["backup"], ["push", 1, 0, null], ["clock right"], ["restore", 0], ["open start", 0], ["finish start", 0, [[1, [2]]], true], ["accept", 1, null], ["edit", 1, 0], ["push", 1, 0, null], ["contact", 1, null], ["look", 1, 0, "OK"], ["push", 1, 0, null], ["contact", 1, null]]}
++]
 diff --git a/tests/model/stories.py b/tests/model/stories.py
 new file mode 100644
 index 0000000..b1d6276
@@ -5891,10 +6404,10 @@ index 0000000..f313dd1
 +        print(f"    {n}. {line}" if not line.startswith(("--", "   ")) else f"    {line}")
 diff --git a/tests/model/telling.py b/tests/model/telling.py
 new file mode 100644
-index 0000000..8919486
+index 0000000..36b194e
 --- /dev/null
 +++ b/tests/model/telling.py
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,244 @@
 +"""One story told to the model and to the real program at the same time (program.py), and what differs between them.
 +
 +After each step both make a picture of the device that acted and of the server; at the end, when everybody has done what his
@@ -5959,6 +6472,7 @@ index 0000000..8919486
 +        world = WORLDS[story["world"]]
 +        self.world = world._replace(budget={**world.budget, **story.get("budget", {})})
 +        self.texts, self.requests, self.labels, self.left_out = {0: P.NOTHING}, {}, {}, []
++        self.words = {}                     # the model's number of a password -> what is typed
 +
 +    # ------------------------------------------------------------ the model's side
 +
@@ -5966,6 +6480,13 @@ index 0000000..8919486
 +        for c, _number, flags, _, _, copy_of in s.typed:
 +            if c not in self.texts:
 +                self.texts[c] = P.NOTHING if flags & 1 else self.texts.get(copy_of) if copy_of else f"text {c}"
++
++    def _learn_password(self, s, d: int, word: str) -> None:
++        """The same password has another number in a story in which the edits went out first."""
++        self.words.setdefault(s.truth.pws[M.person(d)], word)
++
++    def _password(self, number: int) -> str:
++        return self.words.setdefault(number, P.password(number))
 +
 +    def _offered(self, s, label):
 +        """This step under the right rules; or the one of its kind on the same device that comes first (other ticks)."""
@@ -5977,7 +6498,7 @@ index 0000000..8919486
 +        return (exact or near or [None])[0]
 +
 +    def device_picture(self, s, d: int, says: bool = True) -> dict:
-+        name, D, p = self.world.devices[d][0], s.devs[d], M.person(d)
++        name, D = self.world.devices[d][0], s.devs[d]
 +        out = {f"{name} says": M.state_of(s, d)} if says else {}
 +        if not D.login:
 +            return out
@@ -5988,7 +6509,7 @@ index 0000000..8919486
 +            out[f"{name} asks which version of {item[0]}"] = M.in_conflict(s, d, i)
 +            if D.old[i]:
 +                out[f"{name} has a saved copy of {item[0]}"] = [self.texts[c] for c in D.old[i]]
-+        out[f"{name} opens with"] = P.password(D.login.pw)
++        out[f"{name} opens with"] = self._password(D.login.pw)
 +        out[f"{name} waits for"] = []
 +        return out
 +
@@ -6005,7 +6526,7 @@ index 0000000..8919486
 +            out[f"{P.NAMES[p]} in the team"] = "no" if not m else "admin" if M.team(db.log).admin == p else {
 +                P.FOLDERS[self.world.areas[a]]: m[1][a] for a in areas}
 +            login = db.acc[p].status == 1 and db.acc[p].login
-+            out[f"{P.NAMES[p]} signs in with"] = P.password(login.pw) if login else P.NOTHING
++            out[f"{P.NAMES[p]} signs in with"] = self._password(login.pw) if login else P.NOTHING
 +            out[f"{P.NAMES[p]} asks to be admitted"] = bool(db.asks[p])
 +        return out
 +
@@ -6027,6 +6548,8 @@ index 0000000..8919486
 +            try:
 +                self.program.set_up()
 +                return self._all_equal(0, "at the beginning", s) or self._steps(s)
++            except P.NotYet as lacking:
++                return Difference(0, "at the beginning", str(lacking), "", "", lacking.package)
 +            finally:
 +                self.program.close()
 +
@@ -6063,6 +6586,7 @@ index 0000000..8919486
 +        elif label[0] in MESSAGES and (sent := self._send_all(s, d)) is not s and (also := self._offered(sent, label)):
 +            after.append(also[1])                           # edits may go out with any other message of their device
 +            self._learn_texts(also[1])
++            self._learn_password(also[1], d, self._password(new.truth.pws[M.person(d)]))
 +        if label[0] == "invite" and self.lose and self.lose[0] == number:
 +            after = [s]                                     # a link that nobody got invites nobody
 +        try:
@@ -6080,7 +6604,8 @@ index 0000000..8919486
 +        except P.NotYet as lacking:
 +            return new, Difference(number, sentence, str(lacking), "", "", lacking.package)
 +        self.server.time_passes()
-+        s, difference = self._which(number, sentence, after, d)
++        asked = label[0] in MESSAGES or label[0] == "contact"      # only then the device knows more about the server
++        s, difference = self._which(number, sentence, after, d, says=asked)
 +        return M.tidy(s), difference
 +
 +    def _send_all(self, s, d: int):
@@ -6097,10 +6622,12 @@ index 0000000..8919486
 +        return s
 +
 +    def _which(self, number, sentence, states, d, says=True):
-+        """The first of these states of the model whose picture fits, or the first and what differs."""
++        """The first of these states of the model whose picture fits, or the one that comes nearest and what differs."""
 +        real = {**self.program.server_picture(), **(self.program.device_picture(d, says) if d is not None else {})}
-+        found = [(s, self._difference(number, sentence, self._model(s, d, says), real)) for s in states]
-+        return next((x for x in found if x[1] is None), found[0])
++        found = [(s, {what: (model.get(what), real.get(what)) for what in {**real, **model} if model.get(what) != real.get(what)})
++                 for s, model in ((s, self._model(s, d, says)) for s in states)]
++        s, differs = min(found, key=lambda x: len(x[1]))
++        return s, next((Difference(number, sentence, what, *values) for what, values in differs.items()), None)
 +
 +    def _program(self, label, new, lose=None) -> None:
 +        kind, *args = label
@@ -6109,18 +6636,12 @@ index 0000000..8919486
 +        if kind in ("edit", "delete"):
 +            self.program.text = self.texts[new.devs[d].unsent[args[1]][0]]
 +        if kind in ("password", "join", "use shares"):
-+            self.program.new_password = P.password(new.truth.pws[M.person(d)])
++            self.program.new_password = self._password(new.truth.pws[M.person(d)])
 +        self.program.do(kind, *[a for a in args if a is not None])
 +        self.line.lose = None
 +
 +    def _model(self, s, d, says=True) -> dict:
 +        return {**self.server_picture(s), **(self.device_picture(s, d, says) if d is not None else {})}
-+
-+    def _difference(self, number, sentence, model: dict, real: dict) -> Difference | None:
-+        for what in {**real, **model}:
-+            if model.get(what) != real.get(what):
-+                return Difference(number, sentence, what, model.get(what), real.get(what))
-+        return None
 +
 +    def _all_equal(self, number, sentence, s) -> Difference | None:
 +        for d in range(len(self.world.devices)):
@@ -6352,6 +6873,36 @@ index 1447fcd..8ec17cf 100644
          elif sql.startswith("INSERT INTO `"):
              table = sql.split("`")[1]
              names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]
+diff --git a/tests/test_r17_ci_hygiene.py b/tests/test_r17_ci_hygiene.py
+index dc39778..0563ec7 100644
+--- a/tests/test_r17_ci_hygiene.py
++++ b/tests/test_r17_ci_hygiene.py
+@@ -142,8 +142,23 @@ def test_the_check_main_requires_is_green_only_when_both_halves_are():
+     passed there, so this one always runs and says so when a half did not."""
+     job = _job("python")
+     assert "if: always() && github.event_name != 'schedule'\n" in job
+-    assert "needs: python-half\n" in job
+-    assert job.rstrip().endswith('- run: test "${{ needs.python-half.result }}" = success')
++    assert "needs: [python-half, rules]\n" in job
++    assert job.rstrip().endswith(
++        '- run: test "${{ needs.python-half.result }}" = success\n'
++        '      - run: test "${{ needs.rules.result }}" = success'
++    )
++
++
++def test_the_rules_and_the_replay_run_on_every_push_and_the_whole_model_at_night():
++    """tests/model/replay.py is not named test_*, so that the halves do not
++    grow: only this job runs it, and without the job nobody would notice."""
++    job = _job("rules")
++    assert "if: github.event_name != 'schedule'\n" in job and "continue-on-error" not in job
++    assert "      - run: python tests/model/search.py small\n" in job
++    assert job.rstrip().endswith("- run: python -m pytest -q tests/model/replay.py")
++    whole = _job("rules-whole")
++    assert "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n" in whole
++    assert "continue-on-error" not in whole and "      - run: python tests/model/search.py all" in whole
+ 
+ 
+ def _image(text: str) -> str:
 diff --git a/tests/test_review2_rotation_server.py b/tests/test_review2_rotation_server.py
 index 486097f..990fd03 100644
 --- a/tests/test_review2_rotation_server.py
