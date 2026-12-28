@@ -1737,7 +1737,7 @@ index 9a93327..b490365 100644
  
  async def _blob_is_stale(cur, created_by: str, blob_epoch) -> bool:
 diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
-index 40093cd..8b72cab 100644
+index 40093cd..3bf3609 100644
 --- a/server/app/routers/sync.py
 +++ b/server/app/routers/sync.py
 @@ -60,7 +60,7 @@ from .auth import (
@@ -1807,7 +1807,7 @@ index 40093cd..8b72cab 100644
                      conflicts.append(PushObjectResult(
                          id=obj.id, error="target_user_id is admin only"
                      ))
-@@ -858,7 +879,7 @@ async def _sync_push(
+@@ -858,13 +879,16 @@ async def _sync_push(
  
                  # Non-admins may manage only their own metadata-free personal DEKs.
                  # Shared envelopes, archives and audit records remain admin-only.
@@ -1816,7 +1816,17 @@ index 40093cd..8b72cab 100644
                      conflicts.append(PushObjectResult(
                          id=obj.id, error="admin only", code=admin_code,
                      ))
-@@ -1308,6 +1329,8 @@ async def _sync_push(
+                     continue
+                 if not is_admin and stored_type == "dek":
+-                    if _not_a_personal_dek(obj):
++                    # Who gave the admin role away still owns the keys he made for
++                    # the team's folders: with a new password he seals them again.
++                    kept = existing[5] if rotation is not None and existing and existing[2] == user_id else None
++                    if _not_a_personal_dek(obj, kept):
+                         conflicts.append(PushObjectResult(
+                             id=obj.id, error="invalid personal DEK metadata", code=admin_code,
+                         ))
+@@ -1308,6 +1332,8 @@ async def _sync_push(
                  "WHERE user_id = %s",
                  (req.key_epoch, now_ms, user_id),
              )
@@ -1825,7 +1835,7 @@ index 40093cd..8b72cab 100644
          return PushResponse(
              accepted=accepted, conflicts=conflicts, commit_token=commit_token,
          ), rotated_token_epoch
-@@ -1318,7 +1341,7 @@ async def _sync_push(
+@@ -1318,7 +1344,7 @@ async def _sync_push(
          # took the whole pool and /health answered 503.
          async with _push_gate():
              response, rotated_token_epoch = await run_transaction(db, _apply)
@@ -1834,7 +1844,7 @@ index 40093cd..8b72cab 100644
          # Counted outside the rolled-back push: guessing the password here
          # is bounded by the same per-name lock as /recover.
          async with db.transaction() as conn:
-@@ -1326,7 +1349,7 @@ async def _sync_push(
+@@ -1326,7 +1352,7 @@ async def _sync_push(
                  locked = await record_wrong_account_proof(cur, config, user_id)
          if locked:
              raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
@@ -1843,6 +1853,21 @@ index 40093cd..8b72cab 100644
      if rotated_token_epoch is not None:
          response.token = create_jwt(
              jwt_mgr.signing_key, user_id, username, bool(is_admin),
+@@ -1982,10 +2008,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
+     return refused
+ 
+ 
+-def _not_a_personal_dek(obj) -> bool:
+-    """A member pushes only personal DEKs: none names a folder, a user, a level or a share."""
++def _not_a_personal_dek(obj, kept_folder: Optional[str] = None) -> bool:
++    """A member pushes only personal DEKs: none names a folder (but the one an
++    own key names here already), a user, a level or a share."""
+     return (
+-        obj.parent_ref is not None or obj.target_user_id is not None
++        obj.parent_ref not in (None, kept_folder) or obj.target_user_id is not None
+         or obj.access_level is not None or obj.write_policy == "shared"
+     )
+ 
 diff --git a/server/app/team_log.py b/server/app/team_log.py
 index d338657..2e482c7 100644
 --- a/server/app/team_log.py
@@ -10468,7 +10493,7 @@ index 065813d..f6760c7 100644
      finally:
          recovered.lock()
 diff --git a/tests/test_account_anchor_bundle.py b/tests/test_account_anchor_bundle.py
-index 7597cd4..fd720b6 100644
+index 7597cd4..95d0d27 100644
 --- a/tests/test_account_anchor_bundle.py
 +++ b/tests/test_account_anchor_bundle.py
 @@ -13,6 +13,7 @@ import pytest
@@ -10479,7 +10504,22 @@ index 7597cd4..fd720b6 100644
  from tests.node_support import node_cmd, requires_node
  from tests.test_integration_client_server import server  # noqa: F401
  from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
-@@ -534,44 +535,69 @@ def test_web_recovery_publishes_browser_pin_into_legacy_bundle(team, server, tmp
+@@ -319,11 +320,9 @@ def test_web_recovery_preserves_account_anchor_and_retry(team, server, tmp_path,
+     try:
+         kwargs = {"fail": {"method": "POST", "path": "/api/sync", "mode": failure}} if failure else {}
+         result = tab.do("org_recovery", shares=shares[:2], total_shares=3, password=new_password, **kwargs)
+-        if failure:
+-            assert result["failure"]["fired"] and result["error"], result
+-        else:
+-            assert result["error"] is None, result
+-            assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
++        # One lost request or reply is made good in the same step (step 3.1).
++        assert result["error"] is None and bool(failure) == bool((result.get("failure") or {}).get("fired")), result
++        assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
+         profile = tab.close()
+     finally:
+         tab.kill()
+@@ -534,44 +533,69 @@ def test_web_recovery_publishes_browser_pin_into_legacy_bundle(team, server, tmp
          fresh.lock()
  
  
@@ -10574,7 +10614,7 @@ index 7597cd4..fd720b6 100644
      """Capability run 269: the anchored bundle records the password state it left.
  
      Publishing moved P0 -> P1; the server may keep the P0 bundle without the
-@@ -579,22 +605,22 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+@@ -579,22 +603,22 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
      """
      from sezam.crypto.kdf import Argon2Params, derive_kek
      from sezam.vault.crud import PRE_ANCHOR_PASSWORD_REFUSED
@@ -10604,7 +10644,7 @@ index 7597cd4..fd720b6 100644
          kek0 = derive_kek(PASSWORD, s0, p0_params)
          assert aead.parse_pre_anchor(states) == [
              (s0, p0_params.time_cost, p0_params.memory_cost, p0_params.parallelism, aead.pre_anchor_check(kek0))]
-@@ -605,77 +631,74 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+@@ -605,77 +629,74 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
          current = p1
          if path == "later-change":
              current = PASSWORD + "-third"
@@ -10706,7 +10746,7 @@ index 7597cd4..fd720b6 100644
      finally:
          vault.lock()
  
-@@ -722,11 +745,28 @@ def test_desktop_conflicting_anchor_rebind_is_atomic(tmp_path, pin):
+@@ -722,11 +743,28 @@ def test_desktop_conflicting_anchor_rebind_is_atomic(tmp_path, pin):
          vault.lock()
  
  
@@ -10736,7 +10776,7 @@ index 7597cd4..fd720b6 100644
      from tests.test_integration_client_server import PASSWORD, _client, _vault
      from tests.test_team_log_desktop_changes import _ops
  
-@@ -739,27 +779,11 @@ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path,
+@@ -739,27 +777,11 @@ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path,
      item = admin.create_entry(_ops(admin), "after-anchor", [{"key": "password", "value": "still-readable"}])
      client = _client(admin, url)
      client.push()
@@ -10767,7 +10807,7 @@ index 7597cd4..fd720b6 100644
      user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
      _, actual = aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek, user["id"].encode())
      assert actual == genesis
-@@ -817,8 +841,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+@@ -817,8 +839,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
          # An ordinary password change of a trusting device publishes it too.
          owner_client = _client(owner, url)
          owner_client.prepare_key_change()
@@ -10777,7 +10817,7 @@ index 7597cd4..fd720b6 100644
          _client(owner, url).push()
      else:
          monkeypatch.setattr(cli, "_open_vault", lambda: owner)
-@@ -830,20 +853,18 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+@@ -830,20 +851,18 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
          monkeypatch.setattr(cli, "_clear_failed_attempts", lambda: None)
          monkeypatch.setattr(cli, "_clear_session", lambda: None)
          if case == "response-lost":
@@ -10808,7 +10848,7 @@ index 7597cd4..fd720b6 100644
          else:
              out = CliRunner().invoke(cli.main, ["team-log", "publish-anchor"])
              if case in ("untrusted", "same-password"):
-@@ -897,7 +918,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+@@ -897,7 +916,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
              assert fresh.keypair.pre_anchor == owner.keypair.pre_anchor != b""
              for device in (owner, fresh):
                  with pytest.raises(ValueError, match="before the team anchor"):
@@ -10817,7 +10857,7 @@ index 7597cd4..fd720b6 100644
          if unpublished:
              assert not _client(fresh, url).team_log_trusted()
              assert fresh.db.fetchone("SELECT id FROM entries WHERE id = ?", (item,)) is None
-@@ -912,7 +933,9 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+@@ -912,7 +931,9 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
  
  
  @pytest.mark.parametrize("case", ["publish", "lost", "adopted"])
@@ -10828,7 +10868,7 @@ index 7597cd4..fd720b6 100644
      """Review 1141a20 H2: the founder a phone confirmed reaches the account's next devices.
  
      Capability run 264: only with a NEW password (the same one, a wrong
-@@ -927,6 +950,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+@@ -927,6 +948,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
      from sezam.crypto.envelope_crypto import compute_fingerprint
      from sezam.vault.crud import Vault
      from sezam.vault.revocation import grant_member
@@ -10836,7 +10876,7 @@ index 7597cd4..fd720b6 100644
      from tests.test_cross_client_password_change import _phone
      from tests.test_integration_client_server import PARAMS, PASSWORD, _client
      from tests.test_team_log_desktop_changes import _ops
-@@ -956,11 +980,13 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+@@ -956,11 +978,13 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
          assert {k: row()[k] for k in key_fields} == {k: baseline[0][k] for k in key_fields}
  
      def changed_elsewhere():
@@ -10854,7 +10894,7 @@ index 7597cd4..fd720b6 100644
          baseline[0] = copy.deepcopy(row())
  
      out = _phone(url, tmp_path, {
-@@ -982,7 +1008,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+@@ -982,7 +1006,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
          assert fresh.get_field_value(item, "password") == "actual-shared-secret"
          # Capability run 269: the phone recorded the password state it left.
          with pytest.raises(ValueError, match="before the team anchor"):
@@ -10863,7 +10903,46 @@ index 7597cd4..fd720b6 100644
      finally:
          fresh.lock()
  
-@@ -1136,7 +1162,7 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+@@ -1045,8 +1069,8 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+     user = next(u for u in db._storage["users"] if u["id"] == user_id)
+     before = bytes(user["encrypted_keypair"])
+     pre_anchor_row = copy.deepcopy(user)
+-    refused = {"wrong-password": "team.publish_wrong_password", "same-password": "team.publish_same_password",
+-               "recovery-admin": "team.publish_recovery"}.get(case)
++    refused = {"wrong-password": "team.publish_wrong_password",
++               "same-password": "team.publish_same_password"}.get(case)
+     new_password = PASSWORD if case == "same-password" else "Web-Published-Anchor-2026!"
+     password = "Wrong-Password-2026!" if case == "wrong-password" else PASSWORD
+     tab = WebTab(url, tmp_path / f"{case}.log")
+@@ -1061,10 +1085,9 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+         if refused:
+             assert refused in (result["error"] or ""), result
+             assert not any(c["method"] == "POST" and c["path"] == "/api/sync" for c in result["calls"]), result
+-        elif case == "response-lost":
+-            assert "reply lost" in (result["error"] or ""), result
+-        else:
++        else:  # 'response-lost' too: the server's salt says that it took it
+             assert result["error"] is None, result
++            assert ("key_change.print_shares" in result["alerts"]) == (case == "recovery-admin"), result
+         # The confirmation itself holds in this browser either way.
+         assert any(e["password"] == "actual-shared-secret" for e in result["view"]["entries"]), result
+         profile = tab.close()
+@@ -1091,11 +1114,11 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+         proof[:] = bytes(len(proof))
+     if refused:
+         assert bytes(user["encrypted_keypair"]) == before and anchor is None
+-        if case == "recovery-admin":
+-            with urllib.request.urlopen(url + "/api/org-recovery/status") as resp:
+-                assert json.loads(resp.read())["stale"] is False
+         return
+     assert anchor == genesis
++    if case == "recovery-admin":  # the printed shares open the KEK the account left
++        with urllib.request.urlopen(url + "/api/org-recovery/status") as resp:
++            assert json.loads(resp.read())["stale"] is True
+ 
+     if case == "rollback":
+         user.clear()
+@@ -1136,7 +1159,7 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
          assert fresh.get_field_value(item, "password") == "actual-shared-secret"
          if login_password != PASSWORD:  # capability run 269: the browser recorded the state it left
              with pytest.raises(ValueError, match="before the team anchor"):
@@ -10872,7 +10951,7 @@ index 7597cd4..fd720b6 100644
      finally:
          fresh.lock()
      tab = WebTab(url, tmp_path / "fresh-web.log")
-@@ -1148,8 +1174,10 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+@@ -1148,8 +1171,10 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
          tab.kill()
  
  
@@ -10885,7 +10964,7 @@ index 7597cd4..fd720b6 100644
      from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
      from tests.test_integration_client_server import PASSWORD, _client
  
-@@ -1158,23 +1186,29 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
+@@ -1158,23 +1183,29 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
      _found_with_bob(client, bob)
      genesis = client.team_state().genesis_hash
      encrypted = admin.db.get_meta("encrypted_keypair")
@@ -11082,7 +11161,7 @@ index 8de0fa9..c45ee2b 100644
      vault.lock()
      assert _opens_with(tmp_path / "v", MASTER)
 diff --git a/tests/test_cross_client_password_change.py b/tests/test_cross_client_password_change.py
-index 1456c34..906e3ff 100644
+index 1456c34..ed69a6d 100644
 --- a/tests/test_cross_client_password_change.py
 +++ b/tests/test_cross_client_password_change.py
 @@ -33,6 +33,7 @@ import pytest
@@ -11103,7 +11182,44 @@ index 1456c34..906e3ff 100644
      laptop.unlock(NEW_PASSWORD)
      _client(laptop, url).push()
      folder = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
-@@ -447,8 +447,7 @@ def test_password_changed_on_desktop_or_web_then_phone_takes_it_over(
+@@ -264,14 +264,10 @@ def test_password_changed_on_web_then_desktop_takes_it_over(server, tmp_path):
+     assert _passwords(web) == {"db01": "s3cret", "desk": "after"}
+ 
+ 
+-def test_interrupted_web_org_recovery_finishes_at_the_next_login(server, tmp_path):  # noqa: F811
+-    """Review 688edcb K1, capability run 79.
+-
+-    The org recovery's rotation push is lost after the journal was saved. The
+-    next login with the new password replays the journal; the server takes the
+-    new password only on proof of the recovery key (the first challenge is
+-    spent and the old password is forgotten). Before, the replay carried no
+-    proof: 403, the server kept the old password and the login failed.
++def test_an_interrupted_web_org_recovery_changed_nothing_and_is_done_again(server, tmp_path):  # noqa: F811
++    """Review 688edcb K1, capability run 79; step 3.1: the browser keeps nothing
++    of a recovery that never reached the server, so nothing waits for the next
++    sign-in. The new password is not one, and the same shares set it again.
+     """
+     url, db = server
+     laptop = _vault(tmp_path / "laptop", "admin")
+@@ -297,13 +293,14 @@ def test_interrupted_web_org_recovery_finishes_at_the_next_login(server, tmp_pat
+     })
+     assert interrupted["error"] is not None
+     assert epoch() == 0
+-    assert any(row["id"] == "pending_kek_rotation:admin" for row in browser["idb"]["keys"])
++    assert not any(row["id"].startswith("pending_") for row in browser["idb"]["keys"])
++    assert _web_login(url, "admin", WEB_PASSWORD, browser)["error"] == "error.wrong_password"
+ 
+-    web = _web_login(url, "admin", WEB_PASSWORD, browser)
++    web = _web(url, browser, {
++        "action": "org_recovery", "shares": setup["shares"][:2], "total_shares": 3, "password": WEB_PASSWORD})
+     assert web["error"] is None, web
+     assert epoch() == 1
+     assert _passwords(web) == {"db01": "s3cret"}
+-    assert not any(row["id"] == "pending_kek_rotation:admin" for row in browser["idb"]["keys"])
+ 
+     # The server took the new password: a new device gets in with it, not the old one.
+     with pytest.raises(Exception):
+@@ -447,8 +444,7 @@ def test_password_changed_on_desktop_or_web_then_phone_takes_it_over(
          after = {"db01": "s3cret", "desk": "after"}
  
          def changed():
@@ -12725,10 +12841,10 @@ index c65b69b..f159055 100644
      phone.lock()
 diff --git a/tests/test_key_change_cut_everywhere.py b/tests/test_key_change_cut_everywhere.py
 new file mode 100644
-index 0000000..d6fa8c4
+index 0000000..ae3a5e6
 --- /dev/null
 +++ b/tests/test_key_change_cut_everywhere.py
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,673 @@
 +"""A change of the password, the KDF or the own keys: on the server or nowhere.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The user's greatest
@@ -12760,6 +12876,7 @@ index 0000000..d6fa8c4
 +from sezam.vault.sync_client import KeyEpochStale, SyncClient
 +from sezam.vault.sync_common import STALE_OWN_WRAPS_META
 +from tests.key_changes import server_has_the_keys_of
++from tests.node_support import node_cmd
 +from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 +    PASSWORD,
 +    _client,
@@ -13335,6 +13452,42 @@ index 0000000..d6fa8c4
 +    _client(admin, url).change_password(admin, PASSWORD, NEW, rotate_identity=True)
 +    assert server_has_the_keys_of(db, admin)
 +    assert admin.get_field_value(vpn, "password") == "ops-pw"
++    for vault in (admin, bob):
++        vault.lock()
++
++
++@pytest.mark.parametrize("program", ["desktop", "page"])
++def test_who_gave_the_admin_role_away_changes_his_password(server, tmp_path, program):  # noqa: F811
++    """The key he made for a team folder is still his own object. The server
++    took it from an admin only, so he could never change his password again."""
++    from sezam.vault.team_migration import hand_over_admin
++    from tests.web_tab import WebTab
++
++    new = "Given-Away-2026!"
++    url, db = server
++    admin = _vault(tmp_path / "admin", "admin")
++    ops = admin.create_node("Ops")
++    vpn = admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
++    cli._server_connect_flow(url, admin, PASSWORD)
++    bob_id, bob = _logged_member(url, tmp_path, admin, keep=True)
++    client = _client(admin, url)
++    hand_over_admin(admin, client, bob_id, lambda _fp: True)
++    admin_id = admin.db.get_meta("user_id")
++    assert next(u for u in db._storage["users"] if u["id"] == admin_id)["is_admin"] == 0
++    if program == "desktop":
++        assert client.change_password(admin, PASSWORD, new).unopened == []
++    else:
++        node_cmd()
++        tab = WebTab(url, tmp_path / "tab.log")
++        try:
++            assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
++            result = tab.do("change_password", password=PASSWORD, new_password=new)
++            assert result["error"] is None, result
++        finally:
++            tab.kill()
++    assert _server_opens_with(url, new) and not _server_opens_with(url, PASSWORD)
++    if program == "desktop":
++        assert admin.get_field_value(vpn, "password") == "ops-pw"
 +    for vault in (admin, bob):
 +        vault.lock()
 +
@@ -15908,6 +16061,514 @@ index 9e5fd30..7cba9e6 100644
          assert _status(vault).get("stale") is False
          assert org_recovery_server.registration_issue(vault) is None
      finally:
+diff --git a/tests/test_page_password_change.py b/tests/test_page_password_change.py
+new file mode 100644
+index 0000000..0d49e8f
+--- /dev/null
++++ b/tests/test_page_password_change.py
+@@ -0,0 +1,292 @@
++"""The page changes the password: on the server, or it did not happen.
++
++docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3; the page's half of
++tests/test_key_change_cut_everywhere.py. The change is cut at every step: a
++request that does not arrive, a reply that does not, a refusal, the browser
++killed before each of its writes. Afterwards exactly one password signs in,
++in this browser, in another one and on the desktop, and everything opens.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++
++import pytest
++
++from sezam import cli
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.crypto.kdf import Argon2Params, derive_kek_and_proof
++from sezam.models import new_ulid, ulid_to_bytes
++from tests.key_changes import change_keys
++from tests.test_integration_client_server import (  # noqa: F401  (fixture)
++    PASSWORD,
++    _client,
++    _entry_value,
++    _logged_member,
++    _share_with_logged_member,
++    _vault,
++    server,
++)
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.web_tab import WebTab
++
++NEW = "Changed-On-The-Page-2026!"
++SECRETS = {"db01": "s3cret", "bank": "pin"}
++CHANGE = {"method": "POST", "path": "/api/sync"}
++
++
++class Account:
++    """The admin's account, its desktop, and the browser the page runs in."""
++
++    def __init__(self, url, db, tmp_path):
++        self.url, self.db, self.tmp_path = url, db, tmp_path
++        self.desktop = _vault(tmp_path / "desktop", "admin")
++        folder = self.desktop.create_node("Servers")
++        self.desktop.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++        mine = self.desktop.create_personal_folder("Mine")
++        self.desktop.create_entry(mine, "bank", [{"key": "password", "value": "pin", "sensitive": True}])
++        cli._server_connect_flow(url, self.desktop, PASSWORD)
++        self.user_id = self.desktop.db.get_meta("user_id")
++        self.idb = None
++        self.tabs = []
++
++    def tab(self, password=PASSWORD, *, fresh=False) -> WebTab:
++        tab = WebTab(self.url, self.tmp_path / f"tab{len(self.tabs)}.log", idb=None if fresh else self.idb)
++        self.tabs.append(tab)
++        if password is not None:
++            login = tab.do("login", username="admin", password=password)
++            assert login["error"] is None, login
++        return tab
++
++    def row(self) -> dict:
++        return next(u for u in self.db._storage["users"] if u["id"] == self.user_id)
++
++    def server_takes(self, password: str) -> bool:
++        """Whether the login record on the server is this password's."""
++        row = self.row()
++        kek, proof = derive_kek_and_proof(
++            password, bytes(row["argon2_salt"]), Argon2Params.from_dict(json.loads(row["argon2_params"])))
++        from server.app.auth import compute_auth_proof_hash
++
++        kek[:] = bytes(len(kek))
++        return compute_auth_proof_hash(bytes(row["verify_salt"]), bytes(proof)) == row["auth_proof_hash"]
++
++    def epoch(self) -> int:
++        return next(s for s in self.db._storage["sync_state"] if s["user_id"] == self.user_id)["key_epoch"]
++
++    def only(self, password: str, other: str, **login) -> None:
++        """`password` signs in and opens everything, `other` does not: in this browser and in a new one."""
++        assert self.server_takes(password) and not self.server_takes(other)
++        for fresh in (False, True):
++            tab = self.tab(None, fresh=fresh)
++            wrong = tab.do("login", username="admin", password=other)
++            assert wrong["error"] and not wrong["view"]["unlocked"], wrong
++            right = tab.do("login", username="admin", password=password, **login)
++            assert right["error"] is None, right
++            assert opened(right) == SECRETS, right["view"]
++            if fresh:
++                tab.kill()
++            else:
++                self.idb = tab.close()
++                assert not [r for r in self.idb["keys"] if r["id"].startswith("pending_kek_rotation:")]
++
++
++def opened(result: dict) -> dict:
++    entries = result["view"]["entries"]
++    assert not any(e["undecryptable"] for e in entries), entries
++    return {e["name"]: e["password"] for e in entries}
++
++
++@pytest.fixture
++def account(server, tmp_path):  # noqa: F811
++    account = Account(*server, tmp_path)
++    yield account
++    for tab in account.tabs:
++        tab.kill()
++    if account.desktop.is_unlocked:
++        account.desktop.lock()
++
++
++def test_a_changed_password_opens_every_program(account):
++    """Changed in the page's settings: the same session goes on, and the new
++    password opens the desktop, a new desktop and a new browser; the old none."""
++    tab = account.tab()
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW)
++    assert result["error"] is None and "key_change.done" in result["alerts"], result
++    assert account.epoch() == 1 and opened(result) == SECRETS
++    saved = tab.do("save_object", mode="entry", name="after", parent="ROOT",
++                   fields=[{"key": "password", "value": "page"}])
++    assert saved["error"] is None and saved["view"]["dirty"] == [], saved
++    account.idb = tab.close()
++    SECRETS_AFTER = {**SECRETS, "after": "page"}
++
++    client = _client(account.desktop, account.url)
++    with pytest.raises(RuntimeError, match="Wrong current account password"):
++        client.adopt_rotated_key_material(account.desktop, PASSWORD)
++    client.adopt_rotated_key_material(account.desktop, NEW)
++    client.pull()
++    assert _entry_value(account.desktop, "Servers", "db01", "password") == "s3cret"
++    fresh = _vault(account.tmp_path / "fresh", "admin")
++    cli._server_connect_flow(account.url, fresh, NEW)
++    assert _entry_value(fresh, "Servers", "db01", "password") == "s3cret"
++    fresh.lock()
++    for new_browser in (False, True):
++        assert opened(account.tab(NEW, fresh=new_browser).do("refresh")) == SECRETS_AFTER
++    old = account.tab(None, fresh=True).do("login", username="admin", password=PASSWORD)
++    assert old["error"] == "error.wrong_password", old
++
++
++@pytest.mark.parametrize("cut", ["before", "status"])
++def test_offline_or_refused_changes_nothing(account, cut):
++    tab = account.tab()
++    fail = {**CHANGE, "mode": cut, "status": 403, "detail": "no", "always": True}
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW, fail=fail)
++    # Nobody can tell a request that did not arrive from one whose reply did not.
++    assert result["error"] == ("key_change.not_confirmed" if cut == "before"
++                               else 'key_change.not_done {"reason":"no"}'), result
++    assert account.epoch() == 0 and result["view"]["unlocked"]
++    again = tab.do("refresh")
++    assert again["error"] is None and opened(again) == SECRETS, again
++    account.idb = tab.close()
++    account.only(PASSWORD, NEW)
++
++
++def test_offline_before_the_change_says_so(account):
++    tab = account.tab()
++    down = {"method": "GET", "path": "/api/sync", "mode": "before", "always": True}
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW, fail=down)
++    assert result["error"] == "key_change.offline", result
++    assert not [c for c in result["calls"] if c["method"] == "POST" and c["path"] == "/api/sync"]
++
++
++def test_a_lost_reply_is_found_out_by_the_salt(account):
++    """The server took it, its reply did not come: the page asks for the
++    account's salt, and goes on under the new password without another word."""
++    tab = account.tab()
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW, fail={**CHANGE, "mode": "after"})
++    assert result["error"] is None and result["view"]["unlocked"], result
++    assert account.epoch() == 1
++    saved = tab.do("save_object", mode="entry", name="after", parent="ROOT",
++                   fields=[{"key": "password", "value": "page"}])  # its token is signed for again
++    assert saved["error"] is None and saved["view"]["dirty"] == [], saved
++    account.idb = tab.close()
++    for new_browser in (False, True):
++        assert opened(account.tab(NEW, fresh=new_browser).do("refresh")) == {**SECRETS, "after": "page"}
++
++
++def test_a_request_the_network_lost_goes_again(account):
++    tab = account.tab()
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW, fail={**CHANGE, "mode": "before"})
++    assert result["error"] is None and account.epoch() == 1, result
++    account.idb = tab.close()
++    account.only(NEW, PASSWORD)
++
++
++def test_no_answer_at_all_is_said_and_the_next_sync_asks(account):
++    """The server took it, and nothing answers any more: the page says that it
++    does not know, keeps nothing, and the next sync asks for the new password."""
++    tab = account.tab()
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW, fail={
++        "method": "POST", "path": "/api/sync", "mode": "after", "then_dead": True})
++    assert result["error"] == "key_change.not_confirmed" and result["view"]["unlocked"], result
++    assert account.epoch() == 1
++    later = tab.do("refresh")
++    assert later["error"] and not later["view"]["unlocked"], later
++    assert later["view"]["loginError"] in ("error.key_epoch_changed", "error.session_ended"), later
++    account.idb = tab.close()
++    account.only(NEW, PASSWORD, confirm=True, old_password=PASSWORD)
++
++
++def test_the_browser_killed_before_every_write(account):
++    """The browser dies before write 0, 1, 2 ... of the change: at each of them
++    one password opens the account, the one the server has."""
++    current, landed, cuts = PASSWORD, set(), 0
++    while True:
++        new = f"Cut-Number-{cuts:02d}-2026!"
++        tab = account.tab(current)
++        result = tab.do("change_password", password=current, new_password=new, die_at=cuts)
++        if not result.get("died"):
++            break
++        account.idb = result["idb"]
++        taken = account.server_takes(new)
++        landed.add(taken)
++        account.only(*((new, current) if taken else (current, new)), confirm=True, old_password=current)
++        current, cuts = (new if taken else current), cuts + 1
++    assert result["error"] is None and landed == {False, True} and cuts >= 3, (result["error"], landed, cuts)
++    account.idb = tab.close()
++    account.only(new, current)
++
++
++def test_wrong_same_or_weak_password_sends_nothing(account):
++    tab = account.tab()
++    for current, chosen, why in [
++        ("not-this-one", NEW, "team.publish_wrong_password"), (PASSWORD, PASSWORD, "team.publish_same_password"),
++        (PASSWORD, "short", "error.password_policy"),
++    ]:
++        result = tab.do("change_password", password=current, new_password=chosen)
++        assert result["error"] == why, result
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW, confirm_password="Another-One-2026!")
++    assert result["error"] == "error.password_mismatch", result
++    assert account.epoch() == 0
++
++
++def test_another_device_was_first(account):
++    """The desktop changed the password while the page's dialog was open: the
++    page asks for that password, and its own change did not happen."""
++    tab = account.tab()
++    change_keys(account.desktop, PASSWORD, "desktop-was-first-pw")
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW)
++    assert not result["view"]["unlocked"] and result["view"]["loginError"] in (
++        "error.key_epoch_changed", "error.session_ended"), result
++    account.idb = tab.close()
++    account.only("desktop-was-first-pw", NEW, confirm=True, old_password=PASSWORD)
++
++
++@pytest.mark.parametrize("new_browser", [False, True])
++def test_the_page_opens_what_the_person_sealed_to_himself(server, tmp_path, new_browser):  # noqa: F811
++    """New keys made on the desktop: the envelopes of the team's folders are
++    sealed by the person, not by an admin, and the page reads and writes them."""
++    url, _db = server
++    admin = _vault(tmp_path / "admin", "admin")
++    ops = admin.create_node("Ops")
++    admin.create_entry(ops, "vpn", [{"key": "password", "value": "ops-pw", "sensitive": True}])
++    cli._server_connect_flow(url, admin, PASSWORD)
++    member_id, member = _logged_member(url, tmp_path, admin, keep=True)
++    _share_with_logged_member(url, admin, member_id, ops, "write")
++    idb = None
++    if not new_browser:
++        tab = WebTab(url, tmp_path / "before.log")
++        assert tab.do("login", username="member", password=PASSWORD)["error"] is None
++        idb = tab.close()
++    client = _client(member, url)
++    client.pull()
++    client.change_password(member, PASSWORD, NEW, rotate_identity=True)
++    tab = WebTab(url, tmp_path / "after.log", idb=idb)
++    try:
++        login = tab.do("login", username="member", password=NEW, confirm=True, old_password=PASSWORD)
++        assert login["error"] is None and opened(login) == {"vpn": "ops-pw"}, login
++        saved = tab.do("save_object", mode="entry", name="note", parent=ops,
++                       fields=[{"key": "password", "value": "mine"}])
++        assert saved["error"] is None and saved["view"]["dirty"] == [], saved
++    finally:
++        tab.kill()
++        for vault in (admin, member):
++            vault.lock()
++
++
++def test_a_key_that_does_not_open_does_not_stop_the_change(account):
++    """SPEC G4: an own key sealed under a KEK nobody here has stays as it is
++    and is told; everything else opens under the new password."""
++    dek_id = new_ulid()
++    client = _client(account.desktop, account.url)
++    client._request("POST", "/api/sync", {"key_epoch": 0, "objects": [client._make_sync_object(
++        dek_id, "dek", encrypt_dek_wrap(
++            dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
++            dek_archive_id=ulid_to_bytes(dek_id), version=1))]}, auth=True)
++    result = account.tab().do("change_password", password=PASSWORD, new_password=NEW)
++    assert result["error"] is None and account.server_takes(NEW), result
++    assert any(a.startswith("key_change.unopened") and '"count":1' in a for a in result["alerts"]), result
++    held = next(o for o in account.db._storage["vault_objects"] if o["id"] == dek_id)
++    assert held["version"] == 1
++    assert opened(account.tab(NEW, fresh=True).do("refresh")) == SECRETS
+diff --git a/tests/test_page_printed_shares.py b/tests/test_page_printed_shares.py
+new file mode 100644
+index 0000000..37353b9
+--- /dev/null
++++ b/tests/test_page_printed_shares.py
+@@ -0,0 +1,204 @@
++"""The page's printed shares: set up in one request, used in one request.
++
++docs/ROOT_CAUSE_PLAN.md step 3.1: the blob the shares open and the team log's
++word for it go together, and a new password set with the shares carries their
++wrap of its KEK. Cut at every step, the account opens with the password the
++server has, and the shares the user holds go on working.
++"""
++
++from __future__ import annotations
++
++import json
++import urllib.request
++
++import pytest
++
++from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
++from tests.test_page_password_change import (  # noqa: F401  (fixture)
++    CHANGE,
++    SECRETS,
++    account,
++    opened,
++)
++from tests.test_review_web import pytestmark  # noqa: F401
++from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401  (fixture)
++from tests.web_tab import WebTab
++
++NEW = "Set-With-The-Shares-2026!"
++SETUP = {"threshold": 2, "total_shares": 3, "password": PASSWORD}
++
++
++def _status(account) -> dict:
++    with urllib.request.urlopen(account.url + "/api/org-recovery/status") as resp:
++        return json.loads(resp.read())
++
++
++def _set_up(account, tab, **step) -> list[str]:
++    result = tab.do("org_recovery_setup", **SETUP, **step)
++    assert result["error"] is None and len(result["shares"]) == 3, result
++    return result["shares"]
++
++
++def _recover(account, shares, password, *, fresh=True, **step) -> dict:
++    """The shares on the sign-in screen, in a new browser or this one's next tab."""
++    # The server takes five recoveries in an hour; a test makes more.
++    account.db._storage["org_recovery_rate_limits"] = []
++    tab = account.tab(None, fresh=fresh)
++    result = tab.do("org_recovery", shares=shares[:2], total_shares=3, password=password, **step)
++    if not fresh and not result.get("died"):
++        account.idb = tab.close()
++    return result
++
++
++def test_the_blob_and_its_log_records_are_one_request(team, tmp_path):  # noqa: F811
++    _db, admin, client, bob, _bob_client = team
++    _found_with_bob(client, bob)
++    tab = WebTab(client._server_url, tmp_path / "tab.log")
++    try:
++        assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
++        result = tab.do("org_recovery_setup", **SETUP)
++        assert result["error"] is None and len(result["shares"]) == 3, result
++        posted = [c["path"] for c in result["calls"] if c["method"] == "POST"]
++        assert posted == ["/api/sync"], result["calls"]
++        refused = tab.do("org_recovery_setup", **SETUP, confirm=True,
++                         fail={**CHANGE, "mode": "status", "status": 400, "detail": "the log says no"})
++        assert "the log says no" in refused["error"] and refused["shares"] == result["shares"], refused
++    finally:
++        tab.kill()
++    client.pull()
++    state, me = client.team_state(), admin.db.get_meta("user_id")
++    with urllib.request.urlopen(client._server_url + "/api/org-recovery/blob") as resp:
++        blob = json.loads(resp.read())
++    assert state.org_recovery_wrap[me]["wrapped_kek"] == blob["wrapped_kek"]
++
++
++def test_shares_show_only_when_the_server_has_them(account):
++    tab = account.tab()
++    first = _set_up(account, tab)
++    for fail, error in [
++        ({**CHANGE, "mode": "status", "status": 409, "detail": "no", "always": True}, "key_change.not_done"),
++        ({**CHANGE, "mode": "before", "always": True}, "recovery.setup_not_confirmed"),
++        ({"method": "GET", "path": "/api/sync", "mode": "before", "always": True}, "key_change.offline"),
++    ]:
++        result = tab.do("org_recovery_setup", **SETUP, confirm=True, fail=fail)
++        assert error in result["error"] and result["shares"] == first, result
++    # None of them landed: the ones handed out before still work.
++    assert _recover(account, first, NEW)["error"] is None
++    account.idb = None
++    account.only(NEW, PASSWORD)
++
++
++def test_a_lost_reply_of_the_setup_is_found_out(account):
++    """The page asks for the blob: it is its own, so the shares are shown and work."""
++    tab = account.tab()
++    shares = _set_up(account, tab, fail={**CHANGE, "mode": "after"})
++    assert _recover(account, shares, NEW)["error"] is None
++
++
++def test_the_same_shares_work_after_every_recovery(account):
++    tab = account.tab()
++    shares = _set_up(account, tab)
++    account.idb = tab.close()
++    result = _recover(account, shares, NEW, fresh=False)
++    assert result["error"] is None and opened(result) == SECRETS, result
++    assert not _status(account)["stale"] and account.epoch() == 1
++    account.only(NEW, PASSWORD)
++    again = _recover(account, shares, "Set-Once-More-2026!")
++    assert again["error"] is None and opened(again) == SECRETS, again
++    account.only("Set-Once-More-2026!", NEW)
++
++
++@pytest.mark.parametrize("cut", ["reply", "all"])
++def test_a_recovery_whose_answer_is_lost(account, cut):
++    tab = account.tab()
++    shares = _set_up(account, tab)
++    account.idb = tab.close()
++    result = _recover(account, shares, NEW, fresh=False,
++                      fail={**CHANGE, "mode": "after", "then_dead": cut == "all"})
++    assert account.epoch() == 1
++    if cut == "reply":
++        assert result["error"] is None and result["view"]["unlocked"], result
++    else:
++        assert result["error"] == "recovery.not_confirmed" and not result["view"]["unlocked"], result
++    account.only(NEW, PASSWORD, confirm=True, old_password=PASSWORD)
++    assert _recover(account, shares, "Set-Once-More-2026!")["error"] is None
++
++
++def test_the_browser_killed_before_every_write_of_a_recovery(account):
++    """At each cut the password the server has signs in, and the shares work again."""
++    tab = account.tab()
++    shares = _set_up(account, tab)
++    account.idb = tab.close()
++    current, landed, cuts = PASSWORD, set(), 0
++    while True:
++        new = f"Cut-Number-{cuts:02d}-2026!"
++        result = _recover(account, shares, new, fresh=False, die_at=cuts)
++        if not result.get("died"):
++            break
++        account.idb = result["idb"]
++        taken = account.server_takes(new)
++        landed.add(taken)
++        account.only(*((new, current) if taken else (current, new)), confirm=True, old_password=current)
++        current, cuts = (new if taken else current), cuts + 1
++    assert result["error"] is None and landed == {False, True} and cuts >= 3, (result["error"], landed, cuts)
++    account.only(new, current)
++
++
++def test_unsent_work_of_this_browser_survives_a_forgotten_password(account):
++    """A folder made offline (its own new key under the old KEK) and an entry
++    in it: after the recovery they go out, though nobody knows the old password."""
++    tab = account.tab()
++    shares = _set_up(account, tab)
++    down = {**CHANGE, "mode": "before", "always": True}
++    tab.do("save_object", mode="folder", name="Offline", parent="ROOT", fail=down)
++    held = tab.do("view")["view"]
++    assert held["dirty"], held
++    account.idb = tab.close()
++    result = _recover(account, shares, NEW, fresh=False)
++    assert result["error"] is None and result["view"]["set_aside"] == [], result
++    tab = account.tab(NEW)
++    assert tab.do("retry")["error"] is None
++    assert tab.do("view")["view"]["dirty"] == []
++    nodes = account.tab(NEW, fresh=True).do("view")["view"]["nodes"]
++    assert "Offline" in {n["name"] for n in nodes if not n["undecryptable"]}, nodes
++
++
++def test_a_password_change_says_that_the_shares_are_old(account):
++    """Until now the page refused it for an account with printed shares."""
++    tab = account.tab()
++    _set_up(account, tab)
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW)
++    assert result["error"] is None and "key_change.print_shares" in result["alerts"], result
++    assert _status(account)["stale"] is True
++    fresh = tab.do("org_recovery_setup", threshold=2, total_shares=3, password=NEW, confirm=True)
++    assert fresh["error"] is None and not _status(account)["stale"], fresh
++    assert _recover(account, fresh["shares"], "Set-Once-More-2026!")["error"] is None
++
++
++def test_who_is_no_admin_any_more_still_gets_in_with_the_shares(account):
++    """The organisation's blob is not his to renew: his new password goes without it."""
++    tab = account.tab()
++    shares = _set_up(account, tab)
++    account.idb = tab.close()
++    account.row()["is_admin"] = 0
++    result = _recover(account, shares, NEW, fresh=False)
++    assert result["error"] is None and opened(result) == SECRETS, result
++    account.only(NEW, PASSWORD)
++
++
++@pytest.mark.parametrize("landed", [False, True])
++def test_a_change_an_older_page_left_half_done(account, landed):
++    """Its journal: the server's salt says whether it happened. Nothing waits
++    for it, and a password that never became one is explained."""
++    tab = account.tab()
++    account.idb = tab.close()
++    salt = bytes(account.row()["argon2_salt"]).hex() if landed else "ab" * 16
++    account.idb["keys"].append({"id": "pending_kek_rotation:admin", "__json": json.dumps({
++        "id": "pending_kek_rotation:admin", "journal": {"username": "admin", "argon2_salt": salt}})})
++    tab = account.tab(None)
++    wrong = tab.do("login", username="admin", password=NEW)
++    assert wrong["error"] == ("error.wrong_password" if landed else "key_change.old_unfinished"), wrong
++    right = tab.do("login", username="admin", password=PASSWORD)
++    assert right["error"] is None and opened(right) == SECRETS, right
++    account.idb = tab.close()
++    assert not [r for r in account.idb["keys"] if r["id"].startswith("pending_kek_rotation:")]
 diff --git a/tests/test_password_control_chars.py b/tests/test_password_control_chars.py
 index cc3e00b..86d66da 100644
 --- a/tests/test_password_control_chars.py
@@ -23319,6 +23980,1672 @@ index 3593822..ce22e0e 100644
      {
       "fn": "item_refusal",
       "args": [
+diff --git a/tests/web_browser.py b/tests/web_browser.py
+index e6944ef..d8a8ea9 100644
+--- a/tests/web_browser.py
++++ b/tests/web_browser.py
+@@ -27,6 +27,9 @@ for (const [name, rows] of Object.entries(input.idb || {})) {
+   for (const row of rows) stores[name].set(row[keyPaths[name]], unpack(row.__json));
+ }
+ const later = fn => setTimeout(fn, 0);
++// A step's die_at: the browser is killed before its write transaction number die_at.
++let dieAt = null;
++let onDeath = () => {};
+ const indexedDB = {
+   open() {
+     const req = {};
+@@ -35,6 +38,11 @@ const indexedDB = {
+       createObjectStore() {},
+       transaction(names, mode) {
+         const tx = { error: null };
++        // A transaction lands whole or not at all: the browser dies between two.
++        if (mode === 'readwrite' && dieAt !== null && dieAt-- === 0) {
++          onDeath();
++          return { objectStore: () => new Proxy({}, { get: () => () => ({}) }) };
++        }
+         tx.objectStore = name => {
+           const store = stores[name];
+           const op = run => {
+@@ -176,6 +184,7 @@ const context = {
+   confirm: message => { confirms.push(String(message)); return confirmAnswer; },
+   addEventListener() {}, removeEventListener() {},
+   fetch: async (url, options = {}) => {
++    if (failNext?.dead) throw new Error('network down (injected)');
+     // A step with drop_key_rotation loses the connection on the rotation push.
+     if (dropKeyRotation && options.method === 'POST' && url.endsWith('/api/sync') &&
+         String(options.body).includes('"key_rotation"')) {
+@@ -199,7 +208,8 @@ const context = {
+       (failNext.paths || [failNext.path]).includes(call.path) &&
+       (!failNext.rekey || call.rekeyed?.length) ? failNext : null;
+     if (failure) {
+-      if (!failure.always) failNext = null;
++      // 'then_dead': nothing answers for the rest of the step.
++      if (!failure.always) failNext = failure.then_dead ? { dead: true } : null;
+       failure.fired = true;
+       call.status = `injected ${failure.mode}`;
+       calls.push(call);
+@@ -286,7 +296,7 @@ const actions = {
+     document.getElementById('shamir-total').value = String(step.total_shares);
+     document.getElementById('shamir-password').value = step.password;
+     await vm.runInContext('handleShamirGenerate', context)();
+-    const modal = created.find(el => el.id === 'shamir-shares-modal');
++    const modal = created.filter(el => el.id === 'shamir-shares-modal').pop();
+     shares = modal ? [...modal.innerHTML.matchAll(/<code>(\d+:[0-9a-f]+)<\/code>/g)].map(m => m[1]) : [];
+     return document.getElementById('shamir-setup-error');
+   },
+diff --git a/tests/web_tab.py b/tests/web_tab.py
+index ae1139b..f775a6e 100644
+--- a/tests/web_tab.py
++++ b/tests/web_tab.py
+@@ -217,6 +217,16 @@ const tabActions = {
+     stepData = { readable: true, records };
+     return null;
+   },
++  // Settings → change the account password.
++  async change_password(step) {
++    page('openPasswordChangeModal')();
++    for (const [id, value] of [['current', step.password], ['new', step.new_password],
++        ['confirm', step.confirm_password ?? step.new_password]]) {
++      document.getElementById(`password-change-${id}`).value = value;
++    }
++    await page('handlePasswordChange')({ preventDefault() {} });
++    return document.getElementById('password-change-error');
++  },
+   async founder(step) {
+     if (step.open) await page('openTeamTrustModal')();
+     if (step.cancel) page('closeTeamTrustModal')();
+@@ -409,6 +419,8 @@ async function runCommand(step) {
+   const failure = step.fail ? { ...step.fail } : null;
+   stepData = null;
+   failNext = failure;
++  dieAt = step.die_at ?? null;
++  onDeath = () => reply({ died: true, calls: calls.slice(callsAt), idb: idbDump() }, () => process.exit(0));
+   confirmAnswer = !!step.confirm;
+   // The password dialog (R11-P0-4): a confirming user types the account's
+   // password, the one this step signs in with or the last sign-in's.
+@@ -432,11 +444,13 @@ async function runCommand(step) {
+     clearTimeout(timer);
+   }
+   failNext = null;
++  dieAt = null;
+   confirmAnswer = false;
+   passwordAnswer = null;
+   oldPasswordAnswer = null;
+   const view = pageView();
+   view.set_aside = await setAside();
++  view.loginError = document.getElementById('login-error').textContent;
+   reply({
+     error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
+     confirms: confirms.slice(confirmsAt), shares,
+diff --git a/web/static/js/app.js b/web/static/js/app.js
+index f716ed6..80563b8 100644
+--- a/web/static/js/app.js
++++ b/web/static/js/app.js
+@@ -1238,6 +1238,9 @@ function setupEventListeners() {
+     });
+     document.getElementById('bootstrap-confirm')?.addEventListener('input', validateBootstrapConfirmPassword);
+     document.getElementById('lock-btn')?.addEventListener('click', handleLock);
++    document.getElementById('password-btn')?.addEventListener('click', openPasswordChangeModal);
++    document.getElementById('password-change-form')?.addEventListener('submit', handlePasswordChange);
++    document.getElementById('password-change-cancel')?.addEventListener('click', closePasswordChangeModal);
+     document.getElementById('team-trust-btn')?.addEventListener('click', openTeamTrustModal);
+     document.getElementById('team-trust-form')?.addEventListener('submit', handleConfirmTeamFounder);
+     document.getElementById('team-trust-cancel')?.addEventListener('click', closeTeamTrustModal);
+@@ -1293,6 +1296,8 @@ function setupEventListeners() {
+             if (orgRecovery) { closeOrgRecoveryModal(); return; }
+             if (!document.getElementById('team-trust-modal')?.classList.contains('hidden')) {
+                 closeTeamTrustModal();
++            } else if (!document.getElementById('password-change-modal')?.classList.contains('hidden')) {
++                closePasswordChangeModal();
+             } else if (!document.getElementById('audit-panel')?.classList.contains('hidden')) {
+                 closeAuditPanel();
+             } else if (!document.getElementById('delete-modal')?.classList.contains('hidden')) {
+@@ -1705,28 +1710,13 @@ async function handleLogin(e) {
+     resetSession();  // never merge a new login into leftovers of a previous one
+     const loginSession = state.sessionSerial;
+     let loginDerivedKey = null;
++    let meta = null;
+ 
+     try {
+         const _sodium = await ensureSodium();
+ 
+-        // 0. Finish an interrupted org-recovery KEK rotation, if any. One that
+-        // cannot finish must not lock the account out of this browser (review
+-        // 2052248): the normal login below decides whether the password works.
+-        let unfinishedRotation = null;
+-        let resumedRecoveryStore = null;
+-        try {
+-            const resumed = await resumeKekRotation(username, password, _sodium);
+-            if (resumed && resumed.recovery_signing_pk) resumedRecoveryStore = resumed;
+-        } catch (resumeErr) {
+-            if (resumeErr instanceof KeyEpochChangedError ||
+-                    resumeErr instanceof KekRotationRefusedError ||
+-                    resumeErr instanceof TofuKeyChangeError) throw resumeErr;
+-            console.warn('Interrupted password change could not be finished:', resumeErr.message || resumeErr);
+-            unfinishedRotation = await loadKekRotationJournal(username);
+-        }
+-
+         // 1. Get meta (argon2 params + salts)
+-        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(username)}`);
++        meta = await apiFetch(`/api/meta?username=${encodeURIComponent(username)}`);
+ 
+         if (!meta.argon2_salt) {
+             throw new Error(t('error.user_not_found'));
+@@ -1815,24 +1805,13 @@ async function handleLogin(e) {
+         // replaced: the previous password seals them again, before the pull
+         // that reads them; declined, they go. Never fails the sign-in.
+         try {
+-            await dropDeadKekRotationJournal(username, meta, _sodium);
+-        } catch (journalErr) {
+-            console.warn('A password change no sign-in can finish was not dropped:', journalErr.message || journalErr);
+-        }
+-        try {
++            await idbKeysRequest('readwrite', store => store.delete(`pending_kek_rotation:${username}`));
+             await offerWebKeysOfOldKek(_sodium);
+         } catch (keyStoreErr) {
+             console.warn('Keys kept under the previous password not offered:', keyStoreErr.message || keyStoreErr);
+         }
+         // 8. Pull vault and build tree
+         await pullAndBuildTree();
+-        await settleUnfinishedKekRotation(unfinishedRotation, meta);
+-        if (resumedRecoveryStore) {
+-            // A recovery finished only now: its wrap goes to the log too (R11, low).
+-            const unanchored = await anchorWebOrgRecovery(
+-                resumedRecoveryStore.recovery_signing_pk, resumedRecoveryStore, _sodium);
+-            if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
+-        }
+ 
+         // What a password change set aside, in this login or an earlier one:
+         // revocations are finished, unsent changes offered back (review
+@@ -1870,6 +1849,9 @@ async function handleLogin(e) {
+             error.textContent = t('error.tofu_key_changed');
+         } else {
+             error.textContent = err.message || t('error.login_failed');
++            if (err.wrongPassword && await unfinishedOldPasswordChange(username, meta)) {
++                error.textContent = t('key_change.old_unfinished');
++            }
+         }
+         error.classList.remove('hidden');
+         // Without this the browser stayed at TEAM LOG MISMATCH for good: the
+@@ -2433,12 +2415,14 @@ function clearSensitiveDom() {
+     _totpTimers = [];
+ 
+     state.teamTrustReview = null;
++    document.getElementById('password-change-form')?.reset();
+     document.getElementById('team-trust-form')?.reset();
+     document.getElementById('team-trust-details')?.replaceChildren();
+     document.getElementById('team-trust-error')?.replaceChildren();
+     // The password dialog is in the page once: removed, the next takeover
+     // or import could not ask.
+-    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-confirm-modal']);
++    const staticModals = new Set(['entry-modal', 'delete-modal', 'team-trust-modal', 'password-change-modal',
++        'password-confirm-modal']);
+     document.querySelectorAll('.modal-overlay').forEach(el => {
+         if (staticModals.has(el.id)) el.classList.add('hidden');
+         else el.remove();
+@@ -2469,14 +2453,6 @@ class KeyEpochChangedError extends Error {
+     }
+ }
+ 
+-/** The server refused an interrupted org-recovery password change for good. */
+-class KekRotationRefusedError extends Error {
+-    constructor() {
+-        super(t('recovery.rotation_refused'));
+-        this.name = 'KekRotationRefusedError';
+-    }
+-}
+-
+ function endSessionForKeyEpochChange() {
+     endSessionWithMessage('error.key_epoch_changed');
+ }
+@@ -6504,13 +6480,16 @@ async function saveToIndexedDB(data) {
+         tx.oncomplete = resolve;
+         tx.onerror = () => reject(tx.error);
+     });
+-    // Review 8595ec1 #5: a tab of this account with the old KEK locks now,
+-    // before it seals anything under it (onWebKeypairChanged).
+-    if (typeof BroadcastChannel === 'function' && data.encrypted_keypair) {
+-        const channel = new BroadcastChannel('sezam-keypair');
+-        channel.postMessage({ userId: data.user_id });
+-        channel.close();
+-    }
++    if (data.encrypted_keypair) announceWebKeypair(data.user_id);
++}
++
++/** Review 8595ec1 #5: a tab of this account with the old KEK locks now,
++ * before it seals anything under it (onWebKeypairChanged). */
++function announceWebKeypair(userId) {
++    if (typeof BroadcastChannel !== 'function') return;
++    const channel = new BroadcastChannel('sezam-keypair');
++    channel.postMessage({ userId });
++    channel.close();
+ }
+ 
+ async function loadFromIndexedDB() {
+@@ -7741,14 +7720,6 @@ async function renderSetAsideWebChanges() {
+     banner.append(message, list, password, restore);
+ }
+ 
+-// ── KEK rotation journal (org recovery) ──
+-// Holds only ciphertext under the NEW KEK plus public data, so a crash
+-// between server writes can be resumed by logging in with the new password.
+-
+-function kekRotationRecordId(username) {
+-    return `pending_kek_rotation:${username}`;
+-}
+-
+ async function idbKeysRequest(mode, op) {
+     const db = await openDB();
+     const tx = db.transaction('keys', mode);
+@@ -7988,45 +7959,10 @@ async function rewrapWebKeysOfOldKek(oldKek, _sodium) {
+     return from.length;
+ }
+ 
+-/**
+- * This account's kept keys under another KEK: not the current KEK's, not
+- * those of a password change of this browser still in flight (its journal's
+- * new KEK), and, while the session is under that new KEK, not the originals
+- * that journal sealed again (its clear takes them once the server took the
+- * change, or keeps them if it refused it). Review B3-1 of WP8 (B1): under any
+- * other KEK they are another KEK's like the rest, for the old-password
+- * question (a journal no sign-in can finish hid them for good).
+- */
++/** This account's kept keys under another KEK than the current one, for the old-password question. */
+ async function webKeyStoreOtherRecords(_sodium) {
+     const current = webKeyStoreKekId(state.kek, _sodium);
+-    const keep = new Set([current]);
+-    const journal = state.username ? await loadKekRotationJournal(state.username) : null;
+-    if (journal?.key_store_to) keep.add(journal.key_store_to);
+-    const copied = new Set(journal?.key_store_to === current && Array.isArray(journal.key_store_copied)
+-        ? journal.key_store_copied : []);
+-    return Object.values(await webKeyStoreRecords()).filter(r => !keep.has(r.kek_id) && !copied.has(r.id));
+-}
+-
+-/**
+- * Review B3-1 of WP8 (B1, x1 and D2): a journal of this page's password
+- * change that no sign-in can finish any more. The sign-in's KEK is neither
+- * its old nor its new one (the password changed elsewhere since) and the
+- * server's salt is not its own (the server never took it), so neither
+- * resumeKekRotation (its new password) nor settleUnfinishedKekRotation (its
+- * key material served) ever clears it. It goes, and only it: the records it
+- * sealed again and its copies are then another KEK's, which the old-password
+- * question seals again or drops (offerWebKeysOfOldKek). A journal written
+- * before the key store (no key_store_* ids) stays as it was.
+- */
+-async function dropDeadKekRotationJournal(username, meta, _sodium) {
+-    const journal = await loadKekRotationJournal(username);
+-    if (typeof journal?.key_store_from !== 'string' || typeof journal.key_store_to !== 'string') return false;
+-    const current = webKeyStoreKekId(state.kek, _sodium);
+-    if (current === journal.key_store_from || current === journal.key_store_to) return false;
+-    if (!meta?.argon2_salt ||
+-            String(journal.argon2_salt).toLowerCase() === String(meta.argon2_salt).toLowerCase()) return false;
+-    await clearKekRotationJournal(username);
+-    return true;
++    return Object.values(await webKeyStoreRecords()).filter(r => r.kek_id !== current);
+ }
+ 
+ /** The KEK ids of webKeyStoreOtherRecords. */
+@@ -8139,150 +8075,372 @@ async function adoptWebKeysFromStore(_sodium) {
+         state.deks, state.supersededDeks, _sodium);
+ }
+ 
+-// D2 (review 1 of WP8, B2): a password change made on this page seals the
+-// keys this browser kept again under the new KEK in the transaction that
+-// saves its journal (`keyRecords`, webKeysSealedAgain), and the records under
+-// the old KEK it sealed again go in the one that clears it once the server
+-// took the change (journal.key_store_copied); a change the server refused
+-// takes the new copies with it (journal.key_store_put). Review 2 of WP8 (B1):
+-// only those: a key kept under the old KEK after the journal was written
+-// (its POST failed and the session went on) stays for the old-password
+-// question (offerWebKeysOfOldKek). The old password opens nothing kept here.
+-async function saveKekRotationJournal(journal, keyRecords = []) {
+-    await idbKeysRequest('readwrite', store => {
+-        keyRecords.forEach(record => store.put(record));
+-        return store.put({ id: kekRotationRecordId(journal.username), journal });
+-    });
++// ── A new password: on the server, or it did not happen ──
++//
++// SPEC 2 and 3 (docs/ROOT_CAUSE_PLAN.md step 3.1; desktop: vault/key_change.py).
++// The new login record is built in memory and goes out as ONE request; this
++// browser writes nothing before the server has it. So one of the two
++// passwords always opens the account, and there is no journal to finish:
++// - refused, or offline: nothing was changed, the current one opens it;
++// - taken: this browser takes it over in one IndexedDB transaction;
++// - cut in between (no answer, the tab closed): the next sign-in here is one
++//   after a change made on another device, with the new password.
++
++const KEY_CHANGE_TRIES = 3;
++// Something moved on since the pull the request was built on: pull, build again.
++const KEY_CHANGE_MOVED_ON = ['atomic_batch_conflict', 'key_change_misses_deks', 'team_log_head_moved'];
++
++/** What the server is asked before a change: no answer means nothing was changed. */
++async function pullForKeyChange(session) {
++    try {
++        await pullAndBuildTreeLocked(session);
++    } catch (err) {
++        throw err.noAnswer || err.status >= 500 ? new Error(t('key_change.offline')) : err;
++    }
+ }
+ 
+-/** Seal this browser's kept keys under `newKek` into `journal` (its key_store_* ids); the records to save with it. */
+-async function journalWebKeyStore(journal, oldKek, newKek, _sodium) {
+-    journal.key_store_from = webKeyStoreKekId(oldKek, _sodium);
+-    journal.key_store_to = webKeyStoreKekId(newKek, _sodium);
+-    const { put, from } = await webKeysSealedAgain(oldKek, newKek, _sodium);
+-    journal.key_store_copied = from;
+-    journal.key_store_put = put.map(record => record.id);
+-    return put;
+-}
+-
+-async function loadKekRotationJournal(username) {
+-    const record = await idbKeysRequest('readonly', store => store.get(kekRotationRecordId(username)));
+-    return record && record.journal ? record.journal : null;
+-}
+-
+-// `drop`: the journal's key_store_from (the server took the change: the
+-// originals it sealed again go) or key_store_to (it refused it: its copies
+-// go), with the journal. Only the ids the journal lists (review 2 of WP8, B1).
+-async function clearKekRotationJournal(username, journal = null, drop = null) {
+-    const listed = !journal ? null
+-        : drop === 'key_store_from' ? journal.key_store_copied
+-        : drop === 'key_store_to' ? journal.key_store_put : null;
+-    // Only the journal's own KEK's records, whatever its lists say (a
+-    // defence against a journal edited in IndexedDB; review B3-1 note 2).
+-    const prefix = journal && drop ? `key_store:${journal.user_id}:${journal[drop]}:` : null;
+-    const ids = Array.isArray(listed) ? listed.filter(id => typeof id === 'string' && id.startsWith(prefix)) : [];
+-    await idbKeysRequest('readwrite', store => {
+-        ids.forEach(id => store.delete(id));
+-        return store.delete(kekRotationRecordId(username));
+-    });
++/**
++ * Sends `objects` with `fields()` (built for each try: a challenge serves
++ * once) and returns once the server has them. After a try without an answer
++ * `taken()` asks the server (true, false, null: no answer either): the server
++ * takes one of the tries, and refuses the next as stale or its token as dead.
++ */
++async function deliverWebKeyRequest(objects, fields, taken) {
++    let unsure = false;
++    let failed = null;
++    let refused = false;
++    for (let tries = 0; tries < KEY_CHANGE_TRIES; tries++) {
++        let sending = false;
++        try {
++            const body = await fields();
++            sending = true;
++            const reply = await postAtomicSyncBatch(objects, body, { once: true });
++            if (reply?.token) state.token = reply.token;  // a new password ends every older token
++            return;
++        } catch (err) {
++            failed = err;
++        }
++        refused = failed.status >= 400 && failed.status < 500;
++        unsure ||= sending && !refused;
++        const has = unsure ? await taken() : false;
++        if (has) return;
++        if (!refused || has === null) continue;
++        if (failed.status !== 401) throw failed;
++        // The token ran out: with a new one it goes again.
++        if (await refreshJWT() === false) {
++            endSessionWithMessage('error.session_ended');
++            throw new Error(t('error.session_ended'));
++        }
++    }
++    if (refused && !unsure) throw failed;
++    throw Object.assign(new Error(t(unsure ? 'key_change.not_confirmed' : 'key_change.offline')), { notConfirmed: unsure });
+ }
+ 
+-// Idempotent replay (review 2052248 #1): ONE push carries the re-wrapped DEKs,
+-// the key_epoch advance and the new key material, which the server applies in
+-// a single transaction — never new DEK wraps under an old password or the
+-// reverse. Then the recovery blob.
+-async function applyKekRotationJournal(
+-    journal, authProof, signingSk, _sodium, recoverySigningSk = null, currentProof = null
+-) {
+-    if (!journal.deks.length && !journal.publishes_anchor) throw new Error(t('recovery.no_active_dek'));
+-    let keyEpoch = Number(journal.key_epoch);
+-    if (journal.key_epoch === undefined) {
+-        // Journal written before epochs were journaled: advance the current one.
+-        const head = await apiFetch('/api/sync?since_commit_seq=0');
+-        keyEpoch = Number(head && head.key_epoch) + 1;
+-    }
+-    if (!Number.isSafeInteger(keyEpoch) || keyEpoch < 1) {
+-        throw new Error('Invalid key rotation journal');
+-    }
+-    // Replacing key material needs a fresh challenge signed by the signing key.
+-    const challenge = await apiFetch('/api/auth/challenge', {
+-        method: 'POST', body: { username: journal.username }, noAuth: true,
+-    });
+-    const challengeSig = signAuthChallenge(challenge.challenge, signingSk, _sodium);
+-    const keyRotation = {
+-        encrypted_keypair: journal.encrypted_keypair,
+-        argon2_salt: journal.argon2_salt,
+-        auth_salt: journal.argon2_salt, // legacy field; Option B derives proof from argon2_salt
+-        auth_proof: bytesToHex(authProof),
+-        argon2_params: journal.argon2_params,
+-        challenge: challenge.challenge,
+-        signature: bytesToHex(challengeSig),
+-    };
+-    if (currentProof) keyRotation.current_auth_proof = bytesToHex(currentProof);
+-    if (recoverySigningSk) {
+-        // Review 688edcb K1: without the old password the server takes the
+-        // new one only on proof of the reconstructed recovery key.
+-        const recoveryChallenge = await apiFetch('/api/org-recovery/challenge', {
+-            method: 'POST', body: {}, noAuth: true,
+-        });
+-        keyRotation.recovery_challenge = recoveryChallenge.challenge;
+-        keyRotation.recovery_signature = bytesToHex(
+-            signAuthChallenge(recoveryChallenge.challenge, recoverySigningSk, _sodium)
+-        );
++/**
++ * One request for a new password or new printed shares, until the server has
++ * it. `build()` makes it from what the last pull brought: {objects, fields,
++ * records (of the team log), ...}. Returns what was built. Lock held.
++ */
++async function sendWebKeyRequest(build, taken, session, _sodium) {
++    for (let tries = 1; ; tries++) {
++        if (session !== state.sessionSerial) throw new Error(t('team.stale'));
++        const built = await build();
++        assertSyncUnitFits(built.objects);
++        try {
++            await sendWebTeamRecords(built.records, () => deliverWebKeyRequest(built.objects, built.fields, taken), _sodium);
++            return built;
++        } catch (err) {
++            endSessionIfKeyEpochStale(err);
++            if (tries === KEY_CHANGE_TRIES || !KEY_CHANGE_MOVED_ON.includes(err.code)) {
++                throw err.status ? new Error(t('key_change.not_done', { reason: err.message })) : err;
++            }
++        }
++        await pullForKeyChange(session);
+     }
+-    let resp;
++}
++
++/** Does the server have the login record made with `salt` (only this change can have made it)? */
++async function webServerHasSalt(salt) {
+     try {
+-        resp = await postAtomicSyncBatch(journal.deks, {
+-            key_epoch: keyEpoch,
+-            key_rotation: keyRotation,
++        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(state.username)}`);
++        return String(meta.argon2_salt || '').toLowerCase() === salt;
++    } catch (err) {
++        console.warn('The server does not say which password it has:', err.message || err);
++        return null;
++    }
++}
++
++/**
++ * Every own key the server has, sealed again under `kek` at its next version,
++ * and the ids of those that do not open here: they stay as they are (SPEC G4)
++ * and do not stop the change. Ours is what our KEK opens, whomever the server
++ * calls its owner (review 7c10379); a colleague's is under his KEK (review d615826).
++ */
++async function ownDeksUnder(kek, _sodium) {
++    const objects = [];
++    const unopened = [];
++    for (const obj of Object.values(state.syncObjects || {})) {
++        if (obj.object_type !== 'dek' || obj.is_deleted) continue;
++        const again = await rewrappedDek(obj, Number(obj.version) + 1, state.kek, kek, _sodium);
++        if (again) objects.push(again);
++        else if ((obj.signer || obj.owner_id || state.userId) === state.userId) unopened.push(obj.id);
++    }
++    return { objects, unopened };
++}
++
++/** The key object `obj`, under `oldKek`, as `version` under `newKek`; null when `oldKek` does not open it. */
++async function rewrappedDek(obj, version, oldKek, newKek, _sodium) {
++    if (!kekOpensKey(obj, oldKek, _sodium)) return null;
++    const raw = unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium);
++    try {
++        return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
++    } finally {
++        _sodium.memzero(raw);
++    }
++}
++
++/**
++ * Review 1141a20 H2: what the new bundle says of the team: the genesis this
++ * browser trusts without the server's word, so the account's next device
++ * trusts the same log. Capability runs 264, 269, 273: only under a password
++ * that never opened a bundle without it (`preAnchor` lists them): under one
++ * that did, the server could hand a new device the older bundle.
++ */
++async function webAnchorForNewPassword(newPassword, _sodium) {
++    let genesis = state.keypair.confirmedGenesis || state.confirmedTeamGenesis || null;
++    let preAnchor = mergePreAnchor(state.keypair.preAnchor, await loadPreAnchorHistory(state.userId));
++    if (!state.keypair.confirmedGenesis) {
++        // The password left now opened bundles without the anchor. INV-3
++        // (review e443cbc): of a forgotten one only the salt and params this
++        // browser saw it open with count, never the server's word for them;
++        // unknown here, no anchor is published.
++        const left = state.kdf
++            ? addPreAnchor(null, hexToBytes(state.kdf.argon2_salt), state.kdf.argon2_params, state.kek, _sodium)
++            : await webKdfStateOf(state.userId, state.kek, _sodium);
++        if (left) preAnchor = mergePreAnchor(preAnchor, left);
++        else genesis = null;
++    }
++    if (genesis && await passwordReopensPreAnchor(newPassword, preAnchor, _sodium)) {
++        throw new Error(t('team.publish_pre_anchor_password'));
++    }
++    return { genesis, preAnchor };
++}
++
++/**
++ * Replace the password of the signed-in account; the server has it when this
++ * returns the number of own keys that do not open here. `proof()` gives what
++ * the server takes the new one on: the current password's proof, or the
++ * printed shares' signature. `also(kek, epoch)`: the shares' blob for the
++ * same request. Call with the sync lock held, after a pull.
++ */
++async function replaceWebPasswordLocked(newPassword, params, proof, also, session, _sodium) {
++    const { genesis, preAnchor } = await webAnchorForNewPassword(newPassword, _sodium);
++    const salt = _sodium.randombytes_buf(16);
++    const kdf = { argon2_salt: bytesToHex(salt), argon2_params: params };
++    const derived = await deriveKEK(newPassword, salt, params);
++    const kek = derived.slice(0, 32);
++    try {
++        if (session !== state.sessionSerial) throw new Error(t('team.stale'));
++        const { signingSk, encryptionSk } = state.keypair;
++        const keys = new Uint8Array([...signingSk, ...encryptionSk]);
++        let bundle;
++        try {
++            bundle = bytesToHex(genesis
++                ? encryptAccountKeypair(keys, genesis, kek, generateULID(), state.userId, _sodium, preAnchor)
++                : encryptKeypairWrap(keys, kek, generateULID(), state.userId, _sodium));
++        } finally {
++            _sodium.memzero(keys);
++        }
++        const built = await sendWebKeyRequest(async () => {
++            const { objects, unopened } = await ownDeksUnder(kek, _sodium);
++            const epoch = state.keyEpoch + 1;
++            const { records = [], ...more } = also ? also(kek, epoch) : {};
++            return {
++                objects, unopened, epoch, records,
++                fields: async () => {
++                    const { challenge } = await apiFetch('/api/auth/challenge', {
++                        method: 'POST', body: { username: state.username },
++                    });
++                    return {
++                        key_epoch: epoch, ...more, ...(records.length ? { team_log: records } : {}),
++                        key_rotation: {
++                            encrypted_keypair: bundle, ...kdf, auth_salt: kdf.argon2_salt,
++                            auth_proof: bytesToHex(derived.subarray(32, 64)), unopened_deks: unopened, challenge,
++                            signature: bytesToHex(signAuthChallenge(challenge, signingSk, _sodium)),
++                            ...await proof(),
++                        },
++                    };
++                },
++            };
++        }, () => webServerHasSalt(kdf.argon2_salt), session, _sodium);
++        await takeOverWebPassword({ kek, kdf, bundle, genesis, preAnchor, ...built }, session, _sodium);
++        return built.unopened.length;
++    } finally {
++        _sodium.memzero(kek);
++        _sodium.memzero(derived);
++    }
++}
++
++/** The server has the new password: this browser takes it over, in one transaction. */
++async function takeOverWebPassword({ kek, kdf, bundle, genesis, preAnchor, epoch, objects }, session, _sodium) {
++    const signInAgain = () => Object.assign(new Error(t('key_change.sign_in_again')), { passwordChanged: true });
++    if (session !== state.sessionSerial) throw signInAgain();  // locked meanwhile
++    try {
++        await withWebDirtyStateLock(webDirtyStateRecordId(), async () => {
++            const { put, from } = await webRecordsSealedAgain(kek, kdf, _sodium);
++            if (!genesis && preAnchor?.length) {
++                put.push({ id: `pre_anchor_history:${state.userId}`, states: bytesToHex(preAnchor) });
++            }
++            put.push({ id: 'keypair', encrypted_keypair: bundle, user_id: state.userId });
++            await idbKeysRequest('readwrite', store => {
++                put.forEach(record => store.put(record));
++                from.forEach(id => store.delete(id));
++                return null;
++            });
++            if (session !== state.sessionSerial) throw signInAgain();
++            // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
++            const oldKek = state.kek;
++            state.kek = kek.slice();
++            _sodium.memzero(oldKek);
++            state.kdf = kdf;
++            state.keyEpoch = epoch;
++            state.keyMaterialHash = bytesToHex(_sodium.crypto_hash_sha256(hexToBytes(bundle)));
++            Object.assign(state.keypair, { confirmedGenesis: genesis, preAnchor });
++            for (const { id, version, payload } of objects) Object.assign(state.syncObjects[id], { version, payload });
++            state.outboxLoaded = false;  // read again, as sealed above
+         });
+     } catch (err) {
+-        // Another device changed the password first (same or newer epoch):
+-        // this rotation lost for good. Resending it would fail forever, so
+-        // drop it; the account password is now the other device's.
+-        if (String(err && err.message).startsWith('Stale key epoch')) {
+-            await clearKekRotationJournal(journal.username, journal, 'key_store_to');
+-            throw new KeyEpochChangedError();
+-        }
+-        // Review e4cd15a (low): every other 409 refuses this exact journal for
+-        // good (a data key added or changed elsewhere since it was written).
+-        // It used to be resent at every login, forever; drop it and say so.
+-        if (err && err.status === 409) {
+-            await clearKekRotationJournal(journal.username, journal, 'key_store_to');
+-            throw new KekRotationRefusedError();
++        console.warn('The new password was not stored in this browser:', err.message || err);
++        if (session === state.sessionSerial) endSessionWithMessage('key_change.sign_in_again');
++        throw signInAgain();
++    }
++    announceWebKeypair(state.userId);
++    await rememberWebKdfState(_sodium);
++}
++
++/**
++ * What the current KEK seals in this browser, sealed again under `kek`: {put:
++ * records, from: ids to delete}. The kept keys (R1), the queue (a new key in
++ * it is wrapped under the KEK too) and what this browser vouches for.
++ */
++async function webRecordsSealedAgain(kek, kdf, _sodium) {
++    const { put, from } = await webKeysSealedAgain(state.kek, kek, _sodium);
++    const again = async (id, field, aad, more = {}, change = plain => plain) => {
++        const stored = await idbKeysRequest('readonly', store => store.get(id));
++        const plain = openUnderKey(stored?.[field], aad, state.kek, _sodium);
++        if (plain) put.push({ ...stored, ...more, [field]: sealUnderKey(await change(plain), aad, kek, _sodium) });
++    };
++    const underKek = async value => {
++        if (!value || typeof value !== 'object') return value;
++        if (value.object_type === 'dek') {
++            return await rewrappedDek(value, Number(value.version), state.kek, kek, _sodium) || value;
+         }
+-        throw err;
++        for (const key of Object.keys(value)) value[key] = await underKek(value[key]);
++        return value;
++    };
++    for (const kind of ['write_grants', 'strays']) {
++        await again(`${kind}:${state.userId}`, 'encrypted_grants', webWriteGrantsAAD(kind));
+     }
+-    // The rotation bumps token_epoch: every older token, ours included, is dead.
+-    if (resp && resp.token) state.token = resp.token;
+-    const accepted = new Set(((resp && resp.accepted) || []).map(obj => obj.id));
+-    const conflicts = new Map(((resp && resp.conflicts) || []).map(obj => [obj.id, obj]));
+-    for (const obj of journal.deks) {
+-        if (accepted.has(obj.id)) continue;
+-        const conflict = conflicts.get(obj.id);
+-        // Already applied by an interrupted earlier attempt.
+-        if (!conflict || conflict.server_payload_hash !== obj.payload_hash) {
+-            throw new Error(t('recovery.rewrap_rejected'));
+-        }
+-    }
+-    state.keyEpoch = Math.max(state.keyEpoch || 0, keyEpoch);
+-    state.keyMaterialHash = bytesToHex(_sodium.crypto_hash_sha256(hexToBytes(journal.encrypted_keypair)));
+-    let stored = null;
+-    if (journal.recovery_store) {
+-        try {
+-            const body = journalRecoveryStore(journal, keyEpoch);
+-            await apiFetch('/api/org-recovery/store', { method: 'POST', body });
+-            stored = body;
+-        } catch (err) {
+-            // A journal from before review d615826 has no recovery signature;
+-            // the password change itself landed. Org recovery then reports
+-            // stale and is set up again.
+-            if (!(err && err.status === 403)) throw err;
+-            console.warn('The server did not re-store the org recovery blob:', err.message || err);
++    await again(webDirtyStateRecordId(), 'encrypted_dirty_state', webDirtyStateAAD(), { kdf }, async plain =>
++        new TextEncoder().encode(JSON.stringify(await underKek(JSON.parse(new TextDecoder().decode(plain))))));
++    return { put, from };
++}
++
++function sealUnderKey(plain, aad, key, _sodium) {
++    const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
++    return bytesToHex(nonce) + bytesToHex(_sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(plain, aad, null, nonce, key));
++}
++
++/** The plaintext of a sealUnderKey record, or null: none, or another key's. */
++function openUnderKey(sealedHex, aad, key, _sodium) {
++    if (!sealedHex) return null;
++    const sealed = hexToBytes(sealedHex);
++    try {
++        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, sealed.slice(24), aad, sealed.slice(0, 24), key);
++    } catch {
++        return null;
++    }
++}
++
++/**
++ * The person changes the password, knowing the current one: Settings, and
++ * with a founder just confirmed (publishWebTeamAnchorLocked). Afterwards the
++ * page says what the new one does not open. Lock held, after a pull.
++ */
++async function changeWebPasswordLocked(password, newPassword, session, _sodium) {
++    if (session !== state.sessionSerial || !state.kek) throw new Error(t('team.stale'));
++    if (Object.keys(state.outbox || {}).length || Object.keys(state.syncConflicts || {}).length ||
++            (state.outboxOps || []).length) {
++        throw new Error(t('team.publish_unsent'));
++    }
++    const proof = await currentPasswordProof(password);
++    if (!proof) throw new Error(t('team.publish_wrong_password'));
++    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
++    if (!meetsNewPasswordPolicy(newPassword)) throw new Error(t('error.password_policy'));
++    const unopened = await replaceWebPasswordLocked(newPassword, state.kdf.argon2_params,
++        async () => ({ current_auth_proof: proof }), null, session, _sodium);
++    const notes = unopened ? [t('key_change.unopened', { count: unopened })] : [];
++    try {
++        await pullAndBuildTreeLocked(session);
++        const recovery = await apiFetch('/api/org-recovery/status');
++        // The printed shares open the KEK before this one.
++        if (recovery?.configured && recovery.stale && recovery.created_by === state.userId) {
++            notes.push(t('key_change.print_shares'));
+         }
++    } catch (err) {
++        console.warn('The password is changed; the pull after it failed:', err.message || err);
++    }
++    if (notes.length) alert(notes.join('\n\n'));
++}
++
++function openPasswordChangeModal() {
++    closePasswordChangeModal();
++    document.getElementById('password-change-error').classList.add('hidden');
++    document.getElementById('password-change-modal').classList.remove('hidden');
++}
++
++function closePasswordChangeModal() {
++    document.getElementById('password-change-form').reset();
++    document.getElementById('password-change-modal').classList.add('hidden');
++}
++
++async function handlePasswordChange(event) {
++    event.preventDefault();
++    const [current, chosen, again] = ['current', 'new', 'confirm']
++        .map(name => document.getElementById(`password-change-${name}`).value);
++    const error = document.getElementById('password-change-error');
++    const button = document.getElementById('password-change-submit');
++    const session = state.sessionSerial;
++    error.classList.add('hidden');
++    button.disabled = true;
++    try {
++        if (chosen !== again) throw new Error(t('error.password_mismatch'));
++        const _sodium = await ensureSodium();
++        await withWebSyncLock(async () => {
++            await pullForKeyChange(session);
++            await changeWebPasswordLocked(current, chosen, session, _sodium);
++        });
++        closePasswordChangeModal();
++        alert(t('key_change.done'));
++    } catch (err) {
++        error.textContent = err.message;
++        error.classList.remove('hidden');
++    } finally {
++        button.disabled = false;
+     }
+-    await clearKekRotationJournal(journal.username, journal, 'key_store_from');
+-    return stored; // the org recovery blob now stored, for the team log
++}
++
++/**
++ * A change an older version of this page left half done (its journal): it is
++ * on the server when the server has its salt, or it did not happen. The page
++ * is the server's, so no old one can finish it; nothing waits for that. A
++ * sign-in ends the record; one refused while the server never took the
++ * change says that the password from before it is the one.
++ */
++async function unfinishedOldPasswordChange(username, meta) {
++    const record = await idbKeysRequest('readonly', store => store.get(`pending_kek_rotation:${username}`));
++    return !!record?.journal && !!meta?.argon2_salt &&
++        String(record.journal.argon2_salt).toLowerCase() !== String(meta.argon2_salt).toLowerCase();
+ }
+ 
+ // Hex auth proof of `password` when it is the password of this session's KEK
+@@ -8348,144 +8506,6 @@ async function fetchOrgRecoveryBlob(secret, _sodium) {
+     return { recoveryKeys, blobResp };
+ }
+ 
+-// Bytes the recovery key signs to re-store its server blob without the
+-// password (review d615826); the core's (docs/CORE_UNIFICATION.md U6c).
+-function orgRecoveryRewrapMessage(userId, keyEpoch, threshold, totalShares, wrappedKek) {
+-    return hexToBytes(globalThis.SezamSyncCore.call('org_recovery_rewrap_message', {
+-        user_id: userId, key_epoch: Number(keyEpoch), threshold, total_shares: totalShares,
+-        wrapped_kek: bytesToHex(wrappedKek),
+-    }));
+-}
+-
+-// The blob carries the epoch of the KEK it wraps (review 688edcb #3b).
+-// Journals saved before that have it only as the journal's own key_epoch.
+-function journalRecoveryStore(journal, keyEpoch) {
+-    const store = journal.recovery_store;
+-    return { ...store, key_epoch: store.key_epoch ?? keyEpoch };
+-}
+-
+-// After a login whose resume of the journal failed: if the server already
+-// serves the journal's key material, its push went through and only the
+-// recovery blob may be missing. Store that and drop the journal; if even that
+-// fails, the journal stays and the next login tries again (without blocking).
+-async function settleUnfinishedKekRotation(journal, meta) {
+-    if (!journal || !meta || !meta.argon2_salt ||
+-            String(journal.argon2_salt).toLowerCase() !== String(meta.argon2_salt).toLowerCase()) {
+-        return false;
+-    }
+-    try {
+-        if (journal.recovery_store) {
+-            let keyEpoch = Number(journal.key_epoch);
+-            if (journal.key_epoch === undefined) {
+-                // The server serves this journal's key material: its epoch is the KEK's.
+-                const head = await apiFetch('/api/sync?since_commit_seq=0');
+-                keyEpoch = Number(head && head.key_epoch);
+-            }
+-            await apiFetch('/api/org-recovery/store', {
+-                method: 'POST', body: journalRecoveryStore(journal, keyEpoch),
+-            });
+-        }
+-        // The server serves this journal's key material: the change landed.
+-        await clearKekRotationJournal(journal.username, journal, 'key_store_from');
+-        return true;
+-    } catch (err) {
+-        console.warn('Could not finish the recovery part of a password change:', err.message || err);
+-        return false;
+-    }
+-}
+-
+-// Called at login: if an org-recovery rotation was interrupted and the typed
+-// password is the NEW one, finish the server writes before normal login.
+-async function resumeKekRotation(username, password, _sodium) {
+-    const journal = await loadKekRotationJournal(username);
+-    if (!journal) return false;
+-    const derived = await deriveKEK(password, hexToBytes(journal.argon2_salt), journal.argon2_params);
+-    let keypairBytes = null;
+-    let recoverySk = null;
+-    let currentProof = null;
+-    const previousToken = state.token;
+-    try {
+-        try {
+-            ({ keypairBytes } = decryptLoginKeypair(
+-                hexToBytes(journal.encrypted_keypair), derived.subarray(0, 32), journal.user_id, _sodium
+-            ));
+-        } catch {
+-            return false; // not the new password — continue with the normal login
+-        }
+-        const signingSk = keypairBytes.subarray(0, 64);
+-        const challenge = await apiFetch('/api/auth/challenge', {
+-            method: 'POST', body: { username }, noAuth: true,
+-        });
+-        const signature = signAuthChallenge(challenge.challenge, signingSk, _sodium);
+-        const auth = await apiFetch('/api/auth/verify', {
+-            method: 'POST',
+-            body: { username, challenge: challenge.challenge, signature: bytesToHex(signature) },
+-            noAuth: true,
+-        });
+-        state.token = auth.token;
+-        // Review 688edcb K1 (capability run 79): the server takes the new
+-        // password only on proof of the recovery key, and the first attempt's
+-        // challenge is spent. The journal holds that key under the new KEK,
+-        // so the resume signs a fresh challenge itself.
+-        recoverySk = journalRecoverySigningSk(journal, derived.subarray(0, 32), _sodium);
+-        currentProof = openJournalSecret(
+-            journal.current_proof, journalCurrentProofAad(journal.user_id), derived.subarray(0, 32), _sodium
+-        );
+-        const stored = await applyKekRotationJournal(
+-            journal, derived.subarray(32, 64), signingSk, _sodium, recoverySk, currentProof
+-        );
+-        return stored || true;
+-    } finally {
+-        state.token = previousToken;
+-        if (keypairBytes) _sodium.memzero(keypairBytes);
+-        if (recoverySk) _sodium.memzero(recoverySk);
+-        if (currentProof) _sodium.memzero(currentProof);
+-        _sodium.memzero(derived);
+-    }
+-}
+-
+-// The org recovery signing key travels in the journal sealed under the NEW
+-// KEK, so only the new password can resume the rotation with it.
+-function journalRecoverySkAad(userId) {
+-    return new TextEncoder().encode(`sezam-kek-journal-recovery-sk-v1:${userId}`);
+-}
+-
+-function sealJournalSecret(secret, aad, newKek, _sodium) {
+-    const nonce = _sodium.randombytes_buf(_sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+-    const ciphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(secret, aad, null, nonce, newKek);
+-    const sealed = new Uint8Array(nonce.length + ciphertext.length);
+-    sealed.set(nonce, 0);
+-    sealed.set(ciphertext, nonce.length);
+-    return bytesToHex(sealed);
+-}
+-
+-function openJournalSecret(sealedHex, aad, newKek, _sodium) {
+-    if (!sealedHex) return null;
+-    const sealed = hexToBytes(sealedHex);
+-    if (sealed.length < 25) return null;
+-    try {
+-        return _sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+-            null, sealed.slice(24), aad, sealed.slice(0, 24), newKek
+-        );
+-    } catch {
+-        return null;
+-    }
+-}
+-
+-function sealJournalRecoverySigningSk(recoverySk, newKek, userId, _sodium) {
+-    return sealJournalSecret(recoverySk, journalRecoverySkAad(userId), newKek, _sodium);
+-}
+-
+-function journalRecoverySigningSk(journal, newKek, _sodium) {
+-    return openJournalSecret(journal.recovery_signing_sk, journalRecoverySkAad(journal.user_id), newKek, _sodium);
+-}
+-
+-// An anchor publication changes the password: the server takes it on the
+-// proof of the OLD one, kept in the journal under the new KEK for the resume.
+-function journalCurrentProofAad(userId) {
+-    return new TextEncoder().encode(`sezam-kek-journal-current-proof-v1:${userId}`);
+-}
+-
+ // ── TOFU Key Cache (spec 2.4) ──
+ 
+ /**
+@@ -8778,8 +8798,8 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
+     try {
+         return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+     } catch (err) {
+-        if (err?.name !== 'TimeoutError') throw err;
+-        throw new Error(`No answer from the server in ${timeoutMs / 1000} s`);
++        const lost = err?.name === 'TimeoutError' ? new Error(`No answer from the server in ${timeoutMs / 1000} s`) : err;
++        throw Object.assign(lost, { noAnswer: true });
+     }
+ }
+ 
+@@ -8799,8 +8819,9 @@ async function apiFetch(path, options = {}) {
+         body: options.body ? JSON.stringify(options.body) : undefined,
+     });
+ 
+-    // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops)
+-    if (resp.status === 401 && state.token && !path.startsWith('/api/auth/')) {
++    // On 401, attempt JWT refresh and retry once (skip for auth endpoints to avoid loops).
++    // `once`: a 401 may say that this very request was taken already (deliverWebKeyRequest).
++    if (resp.status === 401 && state.token && !options.once && !path.startsWith('/api/auth/')) {
+         const refreshed = await refreshJWT();
+         if (refreshed === 'unavailable') {
+             // Keep the session: the next request tries the refresh again.
+@@ -9051,7 +9072,7 @@ function splitForPush(objects) {
+ 
+ // One all-or-nothing push (review d150605 #3): the parts over one request go
+ // to /api/sync/stage first and the last request applies all of it at once.
+-async function postAtomicSyncBatch(objects, fields) {
++async function postAtomicSyncBatch(objects, fields, options = {}) {
+     assertSyncUnitFits(objects);
+     const chunks = splitForPush(objects);
+     const body = { ...fields, objects: chunks[chunks.length - 1] || [], atomic_batch: true };
+@@ -9060,14 +9081,14 @@ async function postAtomicSyncBatch(objects, fields) {
+         let staged = 0;
+         for (const chunk of chunks.slice(0, -1)) {
+             await apiFetch('/api/sync/stage', {
+-                method: 'POST', body: { batch_id: batchId, start: staged, objects: chunk },
++                ...options, method: 'POST', body: { batch_id: batchId, start: staged, objects: chunk },
+             });
+             staged += chunk.length;
+         }
+         body.staged_batch_id = batchId;
+         body.staged_count = staged;
+     }
+-    return apiFetch('/api/sync', { method: 'POST', body });
++    return apiFetch('/api/sync', { ...options, method: 'POST', body });
+ }
+ 
+ function pushEncryptedVaultObject(vaultObj) {
+@@ -10554,7 +10575,7 @@ function syncPositionAfter(lastSeq, pulled) {
+ 
+ // The raw sync object this browser keeps of a verified pulled object.
+ // owner_id (the server's ACL owner) tells our KEK-wrapped DEKs from
+-// colleagues' ones for org recovery (ownKekDekIdsToRewrap).
++// colleagues' ones for a new password (ownDeksUnder).
+ function syncObjectRecord(obj) {
+     return {
+         id: obj.id,
+@@ -10875,87 +10896,12 @@ async function handleForgetTeamPin(event) {
+ // Review 1141a20 H2: the pin this browser holds independently (invitation
+ // #g=, founder confirmation) goes into the encrypted account bundle, so the
+ // account's next browser, phone or desktop trusts the same log without the
+-// server. Capability run 264: only together with a NEW password. The wrap
+-// binds no epoch, so under the same password the server could hand a new
+-// device the account's older salt + keys without the genesis and they would
+-// open; the new password cannot open them. Journaled first (the old proof
+-// sealed under the new KEK): a lost response is finished by the next login
+-// with the new password (resumeKekRotation). Call with the sync lock held.
++// server. Capability run 264: only together with a NEW password
++// (webAnchorForNewPassword). Call with the sync lock held, after a pull.
+ async function publishWebTeamAnchorLocked(password, newPassword, session, _sodium) {
+-    const userId = state.userId;
+-    const ended = () => session !== state.sessionSerial || userId !== state.userId || !state.kek;
+-    if (ended()) throw new Error(t('team.stale'));
+     const genesis = await loadConfirmedTeamGenesis(_sodium);
+     if (!genesis || state.teamLog?.team.genesisHash !== genesis) throw new Error(t('team.publish_untrusted'));
+-    if (Object.keys(state.outbox || {}).length || Object.keys(state.syncConflicts || {}).length ||
+-            (state.outboxOps || []).length) {
+-        throw new Error(t('team.publish_unsent'));
+-    }
+-    const proofHex = await currentPasswordProof(password);
+-    if (!proofHex) throw new Error(t('team.publish_wrong_password'));
+-    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
+-    if (!meetsNewPasswordPolicy(newPassword)) throw new Error(t('error.password_policy'));
+-    const knownPreAnchor = mergePreAnchor(state.keypair.preAnchor, await loadPreAnchorHistory(userId));
+-    if (await passwordReopensPreAnchor(newPassword, knownPreAnchor, _sodium)) {
+-        throw new Error(t('team.publish_pre_anchor_password'));
+-    }
+-    const status = await apiFetch('/api/org-recovery/status');
+-    if (status && status.configured && status.created_by === userId && !status.stale) {
+-        throw new Error(t('team.publish_recovery'));
+-    }
+-    if (ended()) throw new Error(t('team.stale'));
+-    const keyEpoch = state.keyEpoch + 1;
+-    const argon2Params = state.kdf.argon2_params;
+-    const newSalt = _sodium.randombytes_buf(16);
+-    const derived = await deriveKEK(newPassword, newSalt, argon2Params);
+-    const newKek = derived.slice(0, 32);
+-    const authProof = derived.slice(32, 64);
+-    const currentProof = hexToBytes(proofHex);
+-    _sodium.memzero(derived);
+-    try {
+-        if (ended()) throw new Error(t('team.stale'));
+-        const deks = await rewrapOwnDeks(newKek, _sodium, true);
+-        const kpData = new Uint8Array(96);
+-        kpData.set(state.keypair.signingSk, 0);
+-        kpData.set(state.keypair.encryptionSk, 64);
+-        // Capability run 269: the password state left now opened bundles without the anchor.
+-        const preAnchor = state.keypair.confirmedGenesis ? knownPreAnchor
+-            : addPreAnchor(knownPreAnchor, hexToBytes(state.kdf.argon2_salt), argon2Params, state.kek, _sodium);
+-        let encryptedKeypair;
+-        try {
+-            encryptedKeypair = encryptAccountKeypair(kpData, genesis, newKek, generateULID(), userId, _sodium, preAnchor);
+-        } finally {
+-            _sodium.memzero(kpData);
+-        }
+-        const journal = {
+-            username: state.username, user_id: userId,
+-            argon2_salt: bytesToHex(newSalt), argon2_params: argon2Params,
+-            encrypted_keypair: bytesToHex(encryptedKeypair), deks, key_epoch: keyEpoch,
+-            publishes_anchor: true,
+-            current_proof: sealJournalSecret(currentProof, journalCurrentProofAad(userId), newKek, _sodium),
+-        };
+-        assertSyncUnitFits(deks);
+-        await saveKekRotationJournal(journal, await journalWebKeyStore(journal, state.kek, newKek, _sodium));
+-        await applyKekRotationJournal(journal, authProof, state.keypair.signingSk, _sodium, null, currentProof);
+-        if (ended()) return;
+-        for (const obj of deks) {
+-            state.syncObjects[obj.id] = { ...state.syncObjects[obj.id], version: obj.version, payload: obj.payload };
+-        }
+-        // Review 11 part 5.6 (W6): the old KEK opens nothing now; wipe it.
+-        const oldKek = state.kek;
+-        state.kek = newKek.slice();
+-        _sodium.memzero(oldKek);
+-        state.kdf = { argon2_salt: journal.argon2_salt, argon2_params: argon2Params };
+-        state.keypair.confirmedGenesis = genesis;
+-        state.keypair.preAnchor = preAnchor;
+-        await rememberWebKdfState(_sodium);
+-        await saveToIndexedDB({ encrypted_keypair: journal.encrypted_keypair, user_id: userId });
+-    } finally {
+-        _sodium.memzero(newKek);
+-        _sodium.memzero(authProof);
+-        _sodium.memzero(currentProof);
+-    }
+-    await pullAndBuildTreeLocked(session);
++    await changeWebPasswordLocked(password, newPassword, session, _sodium);
+ }
+ 
+ async function openTeamTrustModal() {
+@@ -12108,43 +12054,43 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium, unnamed = false) {
+  * Review 8595ec1 #4: the team log names this admin's org recovery key, so a
+  * server restored from before the registration still takes its reset proof,
+  * and (capability run 316) carries the KEK wrap the shares open, so it still
+- * serves that too without any desktop keeping a copy.
+- * The setup stands without it: the server takes the newest of its blob and
+- * the keys the log names (review 4acfdde R11 #2), so the older shares are
+- * void either way. Returns why the log refused, or '' (said to the admin, not
+- * only to the console: a restored server would lack the new key).
++ * serves that too without any desktop keeping a copy. The records for the
++ * request that stores `blob`; none where this browser signs no log.
+  */
+-async function anchorWebOrgRecovery(recoveryPkHex, store, _sodium) {
++function webOrgRecoveryRecords(blob, _sodium) {
+     const TL = globalThis.SezamTeamLog;
+-    const team = state.teamLog?.team || null;
+-    if (!team || !TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium)) return '';
+-    const wrap = {
+-        wrapped_kek: store.wrapped_kek, key_epoch: store.key_epoch,
+-        threshold: store.threshold, total_shares: store.total_shares,
++    let team = state.teamLog?.team || null;
++    if (!team || !TL.isAdmin(team, state.userId) || !webTeamLogTrusted(_sodium)) return [];
++    const records = [];
++    const append = (kind, data) => {
++        const record = TL.signRecord(TL.nextBody(team, kind, state.userId, data), state.keypair.signingSk, _sodium);
++        team = TL.applyRecord(team, record, _sodium);
++        records.push(record);
+     };
+-    try {
+-        const records = [];
+-        let after = team;
+-        const append = (kind, data) => {
+-            const record = TL.signRecord(TL.nextBody(after, kind, state.userId, data), state.keypair.signingSk, _sodium);
+-            after = TL.applyRecord(after, record, _sodium);
+-            records.push(record);
+-        };
+-        if ((team.orgRecovery || {})[state.userId] !== recoveryPkHex) {
+-            append('org.recovery', { recovery_pk: recoveryPkHex });
+-        }
+-        const logged = (after.orgRecoveryWrap || {})[state.userId] || null;
+-        const changed = !logged || Object.keys(wrap).some(k => logged[k] !== wrap[k]);
+-        if (changed && Number.isInteger(wrap.key_epoch)) append('org.recovery.wrap', wrap);
+-        if (records.length) {
+-            await sendWebTeamRecords(records, () => apiFetch('/api/team-log', { method: 'POST', body: { records } }),
+-                                     _sodium);
++    if ((team.orgRecovery || {})[state.userId] !== blob.recovery_signing_pk) {
++        append('org.recovery', { recovery_pk: blob.recovery_signing_pk });
++    }
++    const { wrapped_kek, key_epoch, threshold, total_shares } = blob;
++    append('org.recovery.wrap', { wrapped_kek, key_epoch, threshold, total_shares });
++    return records;
++}
++
++/** New printed shares: their blob and the log's word for it in one request. Sync lock held. */
++async function registerWebRecoveryLocked(blob, session, _sodium) {
++    await pullForKeyChange(session);
++    const path = `/api/org-recovery/blob?recovery_signing_pk=${blob.recovery_signing_pk}`;
++    await sendWebKeyRequest(async () => {
++        const records = webOrgRecoveryRecords(blob, _sodium);
++        return { objects: [], records, fields: async () => ({
++            key_epoch: blob.key_epoch, org_recovery: blob, ...(records.length ? { team_log: records } : {}),
++        }) };
++    }, async () => {
++        try {
++            return (await apiFetch(path)).wrapped_kek === blob.wrapped_kek;
++        } catch (err) {
++            return err.status === 404 ? false : null;
+         }
+-        return '';
+-    } catch (err) {
+-        console.warn('The team log did not take the org recovery key:', err.message || err);
+-        return String(err.message || err);
+-    }
++    }, session, _sodium);
+ }
+ 
+ function teamLogRefusedError(reason) {
+@@ -14132,6 +14078,7 @@ async function handleShamirGenerate() {
+         }
+         // A new setup voids every share of the current one: say so first.
+         let replaceOtherAdmin = false;
++        const session = state.sessionSerial;
+         // Review c02cc47 R17-R9s: who set it up is told to a session only.
+         const current = await apiFetch('/api/org-recovery/status');
+         if (current && current.configured) {
+@@ -14168,28 +14115,31 @@ async function handleShamirGenerate() {
+         _sodium.memzero(recoverySigningKeypair.privateKey);
+         _sodium.memzero(recoveryKey);
+ 
+-        // 5. Store wrapped blob on server
+-        const store = {
++        // 5. The blob and its log records go in one request. The shares are
++        // shown once the server has it: refused, the ones before still work.
++        const blob = {
+             wrapped_kek: bytesToHex(wrappedBlob),
+             recovery_signing_pk: bytesToHex(recoverySigningPk),
+             threshold: threshold,
+             total_shares: total,
+             replace_other_admin: replaceOtherAdmin,
++            expected_signing_pk: (current?.configured && current.recovery_signing_pk) || null,
+             // The epoch of the KEK wrapped above, not the server's
+             // (review 688edcb #3b): a stale KEK must not look current.
+             key_epoch: state.keyEpoch,
+             current_auth_proof: currentAuthProof,
+         };
+-        await apiFetch('/api/org-recovery/store', { method: 'POST', body: store });
+-        const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
++        await withWebSyncLock(() => registerWebRecoveryLocked(blob, session, _sodium));
+ 
+         // 6. Show shares in a modal
+         closeShamirSetupModal();
+         showShamirSharesModal(shares, threshold, total);
+-        if (unanchored) alert(t('recovery.anchor_failed', { error: unanchored }));
+-
++        pullAndBuildTree().catch(err => {  // the log with the new recovery key
++            console.warn('The shares are set up; the pull after it failed:', err.message || err);
++        });
+     } catch (err) {
+-        errorEl.textContent = t('recovery.setup_failed', { error: err.message || t('common.unknown_error') });
++        errorEl.textContent = err.notConfirmed ? t('recovery.setup_not_confirmed')
++            : t('recovery.setup_failed', { error: err.message || t('common.unknown_error') });
+         errorEl.classList.remove('hidden');
+     }
+ }
+@@ -14330,74 +14280,6 @@ function closeOrgRecoveryModal() {
+     if (modal) modal.remove();
+ }
+ 
+-/**
+- * Ids of this account's active DEK objects, all of which our KEK opened, or
+- * null when one of them did not unwrap (re-keying the rest would strand it
+- * under the old KEK). An object without signer or owner_id counts as ours.
+- */
+-function ownKekDekIdsToRewrap(syncObjects, kekDekIds, userId) {
+-    // Review d615826: state.syncObjects did not keep owner_id, so every
+-    // colleague's DEK counted as ours and recovery failed in every
+-    // organization with more than one user (see syncObjectRecord).
+-    // Review 7c10379: owner_id is the server's word. A server naming a
+-    // colleague owner of one of our DEKs left it out of the rewrap, and it
+-    // stayed under the KEK the recovery replaced. Ours is what our KEK opens
+-    // or what we signed (the verified signer).
+-    const opened = new Set(kekDekIds || []);
+-    const own = Object.values(syncObjects || {}).filter(obj =>
+-        obj.object_type === 'dek' && !obj.is_deleted &&
+-        (opened.has(obj.id) || (obj.signer || obj.owner_id || userId) === userId)
+-    ).map(obj => obj.id);
+-    if (own.length === 0 || own.some(id => !opened.has(id))) return null;
+-    return own;
+-}
+-
+-// Every active DEK of this account wrapped under `kek` at the next version:
+-// the atomic batch of a key epoch advance.
+-// `allowNone`: an account that holds no DEK of its own (a member reading only
+-// shared folders) rewraps nothing.
+-async function rewrapOwnDeks(kek, _sodium, allowNone = false) {
+-    const ownDekIds = ownKekDekIdsToRewrap(state.syncObjects, state.kekDekIds, state.userId);
+-    if (ownDekIds === null) {
+-        const opened = new Set(state.kekDekIds || []);
+-        const hasOwn = Object.values(state.syncObjects || {}).some(obj =>
+-            obj.object_type === 'dek' && !obj.is_deleted &&
+-            (opened.has(obj.id) || (obj.signer || obj.owner_id || state.userId) === state.userId));
+-        if (allowNone && !hasOwn) return [];
+-        throw new Error(t('recovery.unlock_all_deks_failed'));
+-    }
+-    const rewrappedDeks = [];
+-    for (const dekId of ownDekIds) {
+-        const current = state.syncObjects[dekId];
+-        const dekBytes = state.deks[dekId];
+-        if (!dekBytes) {
+-            throw new Error(t('recovery.missing_dek', { id: dekId }));
+-        }
+-        const version = Number(current.version) + 1;
+-        const wrappedDek = wrapDEK(dekBytes, dekId, version, kek, _sodium);
+-        const payloadHash = await sha256hexBytes(wrappedDek);
+-        const signature = signSyncObject(
+-            _sodium, dekId, 'dek', current.parent_ref || null,
+-            current.target_user_id || null, 0, version, hexToBytes(payloadHash)
+-        );
+-        rewrappedDeks.push({
+-            id: dekId,
+-            object_type: 'dek',
+-            payload: bytesToBase64(wrappedDek),
+-            parent_ref: current.parent_ref || null,
+-            target_user_id: current.target_user_id || null,
+-            version,
+-            is_deleted: 0,
+-            payload_hash: payloadHash,
+-            signature: bytesToHex(signature),
+-        });
+-    }
+-    if (rewrappedDeks.length === 0) {
+-        throw new Error(t('recovery.no_active_dek'));
+-    }
+-    return rewrappedDeks;
+-}
+-
+ async function handleOrgRecovery(threshold, totalShares) {
+     const errorEl = document.getElementById('org-recovery-error');
+     const spinnerEl = document.getElementById('org-recovery-spinner');
+@@ -14460,7 +14342,7 @@ async function handleOrgRecovery(threshold, totalShares) {
+     spinnerEl.classList.remove('hidden');
+     document.getElementById('org-recovery-submit-btn').disabled = true;
+ 
+-    let opened = false;
++    let changed = false;
+     try {
+         const _sodium = await ensureSodium();
+ 
+@@ -14521,13 +14403,6 @@ async function handleOrgRecovery(threshold, totalShares) {
+         const { keypairBytes, confirmedGenesis, preAnchor } = decryptLoginKeypair(
+             encryptedData, recoveredKek, keypairResp.user_id, _sodium
+         );
+-        // Capability runs 269, 273: never back to a password that opened a bundle without the anchor.
+-        const knownPreAnchor = mergePreAnchor(preAnchor, await loadPreAnchorHistory(keypairResp.user_id));
+-        // Without an anchor in the new bundle a return loses no pin (checked below).
+-        if (confirmedGenesis && await passwordReopensPreAnchor(newPassword, knownPreAnchor, _sodium)) {
+-            _sodium.memzero(keypairBytes);
+-            throw new Error(t('team.publish_pre_anchor_password'));
+-        }
+ 
+         // Parse keypair: signing_sk(64) + encryption_sk(32)
+         const signingSk = keypairBytes.slice(0, 64);
+@@ -14557,142 +14432,45 @@ async function handleOrgRecovery(threshold, totalShares) {
+         state.isAdmin = authResp.is_admin;
+         state.keypair = { signingSk, signingPk, encryptionSk, confirmedGenesis, preAnchor };
+         state.kek = recoveredKek;
++        state.kdf = null;  // the forgotten password's: only webKdfStateOf knows it
+         _sodium.memzero(keypairBytes);
+         if (confirmedGenesis) await importAccountTeamAnchor(_sodium);
+ 
+         // Recovery must first unlock every active DEK with the old KEK (§9.4).
+         await pullAndBuildTree();
+ 
+-        // 7. Derive new KEK from new password and re-wrap all key material
++        // 7. The new password goes to the server, proved by the recovery key
++        // (review 688edcb K1), with the shares' own wrap of its KEK in the
++        // same request: the same shares work after it. Refused or offline
++        // nothing changed: they still work with the KEK of before.
+         const metaResp = await fetch(API_BASE + '/api/meta');
+         const meta = await metaResp.json();
+-        const argon2Params = normalizeKdfParams(meta.argon2_web_params);
+-
+-        const newSalt = _sodium.randombytes_buf(16);
+-        const newDerivedKey = await deriveKEK(newPassword, newSalt, argon2Params);
+-        const newKek = newDerivedKey.subarray(0, 32);
+-        const authProof = newDerivedKey.subarray(32, 64);
+-
+-        // Re-wrap every active DEK of this account with the new KEK and push one
+-        // atomic batch. Colleagues' DEK objects and DEKs shared with us via
+-        // envelopes are not under our KEK (lockout review #3: counting them made
+-        // recovery fail in every multi-user organization).
+-        const rewrappedDeks = await rewrapOwnDeks(newKek, _sodium);
+-
+-        // Keep org recovery usable after the KEK rotation.
+-        const newRecoveryNonce = _sodium.randombytes_buf(
+-            _sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
+-        );
+-        const newRecoveryCiphertext = _sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
+-            newKek, aad, null, newRecoveryNonce, recoveryKeys.wrapKey
+-        );
+-        const newWrappedRecovery = new Uint8Array(
+-            newRecoveryNonce.length + newRecoveryCiphertext.length
+-        );
+-        newWrappedRecovery.set(newRecoveryNonce, 0);
+-        newWrappedRecovery.set(newRecoveryCiphertext, newRecoveryNonce.length);
+-
+-        // Re-encrypt keypair with canonical KEYPAIR_WRAP AAD.
+-        const kpData = new Uint8Array(96);
+-        kpData.set(signingSk, 0);
+-        kpData.set(encryptionSk, 64);
+-        // Review 1141a20 H2: also publish this browser's independent pin for new devices.
+-        let publishedGenesis = confirmedGenesis || await loadConfirmedTeamGenesis(_sodium) || null;
+-        let publishedPreAnchor = knownPreAnchor;
+-        if (!confirmedGenesis) {
+-            // The recovered KEK's password state opened the bundle without the
+-            // anchor: recorded, published now or by this browser's later
+-            // publication. INV-3 (review e443cbc): with the salt + params this
+-            // browser saw that password open (bound to the recovered KEK by
+-            // its check), never the server's unsigned argon2_salt / params: a
+-            // wrong pair hides the forgotten password from passwordReopensPreAnchor.
+-            const left = await webKdfStateOf(keypairResp.user_id, recoveredKek, _sodium);
+-            if (left) {
+-                publishedPreAnchor = mergePreAnchor(knownPreAnchor, left);
+-                await savePreAnchorHistory(keypairResp.user_id, publishedPreAnchor);
+-            } else {
+-                // Unknown here: an anchor published now could not refuse that
+-                // password again. The bundle stays without it, as it came; a
+-                // device that knew the password publishes it with its state.
+-                publishedGenesis = null;
+-            }
+-            if (publishedGenesis && await passwordReopensPreAnchor(newPassword, publishedPreAnchor, _sodium)) {
+-                _sodium.memzero(kpData);
+-                throw new Error(t('team.publish_pre_anchor_password'));
+-            }
+-        }
+-        const newEncryptedKeypair = publishedGenesis
+-            ? encryptAccountKeypair(kpData, publishedGenesis, newKek, generateULID(), state.userId, _sodium,
+-                publishedPreAnchor)
+-            : encryptKeypairWrap(kpData, newKek, generateULID(), state.userId, _sodium);
+-        _sodium.memzero(kpData);
+-
+-        // 8. Journal every server write first (ciphertext under the new KEK +
+-        // public data only), then apply. An interruption is finished by the
+-        // next login with the new password (resumeKekRotation).
+-        assertSyncUnitFits(rewrappedDeks);
+-        const rotationJournal = {
+-            username: keypairResp.username,
+-            user_id: state.userId,
+-            argon2_salt: bytesToHex(newSalt),
+-            argon2_params: argon2Params,
+-            encrypted_keypair: bytesToHex(newEncryptedKeypair),
+-            deks: rewrappedDeks,
+-            key_epoch: state.keyEpoch + 1,
+-            recovery_signing_sk: sealJournalRecoverySigningSk(
+-                recoverySigningKeypair.privateKey, newKek, state.userId, _sodium
+-            ),
+-            recovery_store: {
+-                wrapped_kek: bytesToHex(newWrappedRecovery),
+-                recovery_signing_pk: bytesToHex(recoverySigningKeypair.publicKey),
+-                threshold,
+-                total_shares: totalShares,
+-                key_epoch: state.keyEpoch + 1,
+-                // Review d615826: the server re-stores this recovery key's
+-                // blob without the password only signed by the key itself.
+-                recovery_signature: bytesToHex(_sodium.crypto_sign_detached(
+-                    orgRecoveryRewrapMessage(
+-                        state.userId, state.keyEpoch + 1, threshold, totalShares,
+-                        newWrappedRecovery
+-                    ),
+-                    recoverySigningKeypair.privateKey
+-                )),
++        const session = state.sessionSerial;
++        const unopened = await withWebSyncLock(() => replaceWebPasswordLocked(
++            newPassword, normalizeKdfParams(meta.argon2_web_params),
++            async () => {
++                const { challenge } = await apiFetch('/api/org-recovery/challenge', { method: 'POST', body: {} });
++                return {
++                    recovery_challenge: challenge,
++                    recovery_signature: bytesToHex(
++                        signAuthChallenge(challenge, recoverySigningKeypair.privateKey, _sodium)),
++                };
+             },
+-        };
+-        await saveKekRotationJournal(rotationJournal,
+-            await journalWebKeyStore(rotationJournal, recoveredKek, newKek, _sodium));
+-        try {
+-            await applyKekRotationJournal(
+-                rotationJournal, authProof, signingSk, _sodium, recoverySigningKeypair.privateKey
+-            );
+-        } finally {
+-            _sodium.memzero(authProof);
+-        }
+-        for (const obj of rewrappedDeks) {
+-            state.syncObjects[obj.id] = {
+-                ...state.syncObjects[obj.id],
+-                version: obj.version,
+-                payload: obj.payload,
+-            };
+-        }
+-        state.kek = newKek;
+-        state.kdf = { argon2_salt: bytesToHex(newSalt), argon2_params: argon2Params };
+-        if (publishedGenesis) {
+-            state.keypair.confirmedGenesis = publishedGenesis;
+-            state.keypair.preAnchor = publishedPreAnchor;
+-        }
+-        await rememberWebKdfState(_sodium);
+-
++            // An account that is no admin now keeps no organisation recovery.
++            !state.isAdmin ? null : (newKek, epoch) => {
++                const blob = {
++                    wrapped_kek: sealUnderKey(newKek, aad, recoveryKeys.wrapKey, _sodium),
++                    recovery_signing_pk: bytesToHex(recoverySigningKeypair.publicKey),
++                    threshold, total_shares: totalShares, key_epoch: epoch,
++                };
++                return { org_recovery: blob, records: webOrgRecoveryRecords(blob, _sodium) };
++            },
++            session, _sodium,
++        ));
++        changed = true;
+         _sodium.memzero(recoverySigningKeypair.privateKey);
+         _sodium.memzero(recoveryKeys.wrapKey);
+         _sodium.memzero(recoveryKey);
+-        _sodium.memzero(recoveredKek);
+-
+-        // Save to IndexedDB for future logins
+-        await saveToIndexedDB({
+-            encrypted_keypair: bytesToHex(newEncryptedKeypair),
+-            user_id: state.userId,
+-        });
+ 
+         spinnerEl.classList.add('hidden');
+         closeOrgRecoveryModal();
+@@ -14700,17 +14478,9 @@ async function handleOrgRecovery(threshold, totalShares) {
+         // Start normal session
+         startJwtRefreshTimer();
+         await pullAndBuildTree();
+-        // Review 4acfdde R11 (low): the log's org.recovery.wrap still wrapped
+-        // the old KEK, so a server restored from a backup served the shares a
+-        // wrap of the forgotten password. The desktop logs the new one too.
+-        const store = rotationJournal.recovery_store;
+-        const unanchored = await anchorWebOrgRecovery(store.recovery_signing_pk, store, _sodium);
+         await renderUserInfoWithFingerprint(keypairResp.username);
+         showScreen('vault-screen');
+-        opened = true;
+-
+-        alert(t('recovery.success'));
+-        if (unanchored) alert(t('recovery.wrap_anchor_failed', { error: unanchored }));
++        alert(t('recovery.success') + (unopened ? `\n\n${t('key_change.unopened', { count: unopened })}` : ''));
+ 
+     } catch (err) {
+         spinnerEl.classList.add('hidden');
+@@ -14720,10 +14490,16 @@ async function handleOrgRecovery(threshold, totalShares) {
+             endSessionForKeyEpochChange();
+             return;
+         }
++        if (changed || err.passwordChanged) {
++            closeOrgRecoveryModal();
++            endSessionWithMessage('key_change.sign_in_again');
++            return;
++        }
+         // Review 11 part 5.6 (W6): signed in with the recovered keypair and
+         // KEK, the page stays on the login screen; wipe them and the token.
+-        if (!opened) resetSession();
+-        errorEl.textContent = t('recovery.failed', { error: err.message || t('common.unknown_error') });
++        resetSession();
++        errorEl.textContent = err.notConfirmed ? t('recovery.not_confirmed')
++            : t('recovery.failed', { error: err.message || t('common.unknown_error') });
+         errorEl.classList.remove('hidden');
+     }
+ }
+diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
+index 4cfeea9..56c29eb 100644
+--- a/web/static/js/i18n.js
++++ b/web/static/js/i18n.js
+@@ -19,13 +19,12 @@
+             'team.publish_password': 'Voliteľné, so zmenou hesla: nové zariadenia tohto účtu budú dôverovať rovnakému tímu. Súčasné heslo účtu',
+             'team.publish_new_password': 'Nové heslo účtu (nikdy predtým nepoužité — ani na inom zariadení)',
+             'team.publish_confirm_password': 'Nové heslo znova',
+-            'team.publish_same_password': 'Nové heslo musí byť iné: so starým by server mohol novému zariadeniu podstrčiť staršie kľúče bez odtlačku. Nič nebolo zverejnené.',
++            'team.publish_same_password': 'Nové heslo musí byť iné ako súčasné. Nič sa nezmenilo.',
+             'team.publish_pre_anchor_password': 'Toto heslo otváralo účet pred zverejnením odtlačku tímu: server by pod ním mohol novému zariadeniu dať staršie kľúče bez neho. Zvoľ heslo, ktoré si ešte nepoužil. Nič nebolo zmenené.',
+-            'team.publish_mismatch': 'Nové heslá sa nezhodujú. Nič nebolo zverejnené.',
+-            'team.publish_recovery': 'Zmena hesla v prehliadači by zneplatnila organizačnú obnovu, ktorú tento účet nastavil. Nič nebolo zverejnené; nové zariadenia potvrdia zakladateľa samy.',
++            'team.publish_mismatch': 'Nové heslá sa nezhodujú. Nič sa nezmenilo.',
+             'team.publish_untrusted': 'Tímový denník nie je v tomto prehliadači potvrdený. Nič nebolo zverejnené.',
+-            'team.publish_unsent': 'Najprv odošlite alebo vyriešte neodoslané zmeny. Nič nebolo zverejnené.',
+-            'team.publish_wrong_password': 'Nesprávne heslo účtu. Nič nebolo zverejnené.',
++            'team.publish_unsent': 'Najprv odošlite alebo vyriešte neodoslané zmeny. Nič sa nezmenilo.',
++            'team.publish_wrong_password': 'Nesprávne heslo účtu. Nič sa nezmenilo.',
+             'team.forget_password': 'Heslo účtu',
+             'team.forget_wrong_password': 'Nesprávne heslo účtu. Nič nebolo zabudnuté ani zahodené.',
+             'team.saved_publish_failed': 'Zakladateľ je potvrdený v tomto prehliadači, ale zverejnenie pre nové zariadenia zlyhalo: {error}',
+@@ -108,6 +107,17 @@
+             'error.recover_locked': 'Nesprávne heslo. Po mnohých neúspešných pokusoch server overí ďalšie heslo pre tento účet až o pár minút (admin vie zámok hneď zrušiť).',
+             'error.recover_unavailable': 'Server sa nepodarilo kontaktovať. Skús to znova.',
+             'error.key_epoch_changed': 'Heslo účtu bolo zmenené na inom zariadení. Prihlás sa novým heslom.',
++            'key_change.button': 'Heslo',
++            'key_change.title': 'Zmeniť heslo účtu',
++            'key_change.help': 'Nové heslo platí na všetkých zariadeniach. Kým ho server neprevezme, nič sa nemení a platí súčasné.',
++            'key_change.done': 'Heslo je zmenené. Na ostatných zariadeniach sa prihláste novým.',
++            'key_change.offline': 'Ste offline. Nič sa nezmenilo, platí súčasné heslo.',
++            'key_change.not_done': 'Nestalo sa: {reason}. Nič sa nezmenilo.',
++            'key_change.not_confirmed': 'Nepotvrdené, overuje sa: odpoveď servera neprišla. Tento prehliadač nič nezmenil. Ak server zmenu prevzal, najbližšia synchronizácia vypýta nové heslo; inak platí súčasné.',
++            'key_change.sign_in_again': 'Heslo je zmenené. Prihláste sa novým heslom.',
++            'key_change.unopened': 'Kľúče, ktoré sa tu neotvoria ({count}), ostali, ako boli.',
++            'key_change.print_shares': 'Vytlačené diely obnovy patria k predchádzajúcemu heslu. Nastavte obnovu organizácie znova a vytlačte nové.',
++            'key_change.old_unfinished': 'Zmena hesla, ktorú tento prehliadač začal v staršej verzii, sa na server nedostala. Platí heslo spred nej.',
+             'error.session_refresh_unavailable': 'Prihlásenie sa teraz nedá obnoviť (server alebo sieť nie sú dostupné). Ostávate prihlásený; neodoslané zmeny zostali uložené, skúste to o chvíľu znova.',
+             'error.session_ended': 'Server ukončil prihlásenie (napr. heslo účtu bolo zmenené na inom zariadení). Prihlás sa znova; neodoslané zmeny zostali uložené.',
+             'error.tofu_key_changed': 'Kľúč používateľa sa zmenil. Over ho a v dialógu ho prijmi, potom sa prihlás znova.',
+@@ -354,7 +364,6 @@
+             'recovery.replace_own': 'Obnova organizácie už je nastavená. Nové nastavenie zneplatní všetky doterajšie diely. Pokračovať?',
+             'recovery.replace_stale': 'Doterajšia obnova organizácie je zastaraná (heslo sa medzitým zmenilo) a jej diely už nefungujú. Nastaviť ju znova?',
+             'recovery.replace_other_admin': 'Obnovu organizácie nastavil iný správca. Nové nastavenie zneplatní všetky jeho diely. Naozaj ju nahradiť?',
+-            'recovery.anchor_failed': 'Nové diely platia a doterajšie sú neplatné, ale tímový denník nový kľúč obnovy neprijal ({error}). Server obnovený zo zálohy by ho nepoznal: nastavte obnovu neskôr znova.',
+             'recovery.title': 'Obnova organizácie',
+             'recovery.enter_shares': 'Zadajte {threshold} dielov obnovovacieho kľúča.',
+             'recovery.share_label': 'Diel {index}',
+@@ -371,17 +380,13 @@
+             'recovery.decrypt_failed': 'Obnova zlyhala — diely sú nesprávne alebo poškodené.',
+             'recovery.keypair_missing': 'Server nemá šifrované kľúče administrátora.',
+             'recovery.success': 'Obnova bola úspešná. Prihlásili ste sa s novým heslom.',
+-            'recovery.wrap_anchor_failed': 'Tímový denník neprijal kľúč nového hesla zabalený pre obnovu ({error}). Server obnovený zo zálohy by dielom ponúkol kľúč starého hesla: nastavte obnovu neskôr znova.',
+             'recovery.failed': 'Obnova zlyhala: {error}',
++            'recovery.not_confirmed': 'Nepotvrdené: odpoveď servera neprišla. Skúste sa prihlásiť novým heslom; ak neplatí, zopakujte obnovu tými istými dielmi.',
+             'recovery.setup_failed': 'Nastavenie obnovy zlyhalo: {error}',
++            'recovery.setup_not_confirmed': 'Nepotvrdené: odpoveď servera neprišla. Nové diely sa neukážu, lebo nie je isté, že platia. Keď bude server dostupný, vytvorte ich znova; dovtedy sa nespoliehajte ani na staršie.',
+             'recovery.new_password': 'Nové hlavné heslo',
+             'recovery.print_title': 'Sezam — diely obnovy organizácie',
+             'recovery.print_heading': 'Sezam — obnova organizácie ({threshold} z {total})',
+-            'recovery.unlock_all_deks_failed': 'Nepodarilo sa odomknúť všetky aktívne dátové kľúče.',
+-            'recovery.missing_dek': 'Chýba aktívny objekt dátového kľúča {id}.',
+-            'recovery.no_active_dek': 'Trezor nemá žiadny aktívny dátový kľúč.',
+-            'recovery.rewrap_rejected': 'Server neprijal atomickú zmenu všetkých dátových kľúčov.',
+-            'recovery.rotation_refused': 'Server natrvalo odmietol prerušenú zmenu hesla z organizačnej obnovy (dátové kľúče sa medzitým zmenili na inom zariadení), preto bola zahodená. Prihláste sa aktuálnym heslom účtu, alebo obnovu zopakujte.',
+             'audit.detail.sync_push': 'Odoslanie synchronizácie{range}',
+             'audit.detail.sync_pull': 'Stiahnutie synchronizácie',
+             'share.title': 'Bezpečné zdieľanie',
+@@ -427,13 +432,12 @@
+             'team.publish_password': 'Optional, with a password change: new devices of this account will trust the same team. Current account password',
+             'team.publish_new_password': 'New account password (never used before, on any device)',
+             'team.publish_confirm_password': 'New password again',
+-            'team.publish_same_password': 'The new password must differ: with the old one the server could hand a new device older keys without the fingerprint. Nothing was published.',
++            'team.publish_same_password': 'The new password must differ from the current one. Nothing was changed.',
+             'team.publish_pre_anchor_password': 'This password opened the account before the team fingerprint was published: under it the server could give a new device older keys without it. Choose a password you have not used before. Nothing was changed.',
+-            'team.publish_mismatch': 'The new passwords do not match. Nothing was published.',
+-            'team.publish_recovery': 'A browser password change would invalidate the org recovery this account set up. Nothing was published; new devices confirm the founder themselves.',
++            'team.publish_mismatch': 'The new passwords do not match. Nothing was changed.',
+             'team.publish_untrusted': 'The team log is not confirmed in this browser. Nothing was published.',
+-            'team.publish_unsent': 'Send or resolve the unsent changes first. Nothing was published.',
+-            'team.publish_wrong_password': 'Wrong account password. Nothing was published.',
++            'team.publish_unsent': 'Send or resolve the unsent changes first. Nothing was changed.',
++            'team.publish_wrong_password': 'Wrong account password. Nothing was changed.',
+             'team.forget_password': 'Account password',
+             'team.forget_wrong_password': 'Wrong account password. Nothing was forgotten or dropped.',
+             'team.saved_publish_failed': 'The founder is confirmed in this browser, but publishing for new devices failed: {error}',
+@@ -516,6 +520,17 @@
+             'error.recover_locked': 'Wrong password. After many failed attempts the server checks the next password for this account only in a few minutes (an admin can lift the lock at once).',
+             'error.recover_unavailable': 'Could not reach the server. Try again.',
+             'error.key_epoch_changed': 'The account password was changed on another device. Sign in with the new password.',
++            'key_change.button': 'Password',
++            'key_change.title': 'Change the account password',
++            'key_change.help': 'The new password applies on every device. Until the server has it nothing changes and the current one stays.',
++            'key_change.done': 'The password is changed. Sign in with the new one on your other devices.',
++            'key_change.offline': 'You are offline. Nothing was changed; the current password stays.',
++            'key_change.not_done': 'Not done: {reason}. Nothing was changed.',
++            'key_change.not_confirmed': 'Not confirmed, checking: the server\'s answer did not arrive. This browser changed nothing. If the server took the change, the next sync asks for the new password; if not, the current one stays.',
++            'key_change.sign_in_again': 'The password is changed. Sign in with the new password.',
++            'key_change.unopened': 'Keys that do not open here ({count}) stayed as they were.',
++            'key_change.print_shares': 'The printed recovery shares belong to the previous password. Set up organization recovery again and print new ones.',
++            'key_change.old_unfinished': 'A password change this browser started in an older version never reached the server. The password from before it is the one that applies.',
+             'error.session_refresh_unavailable': 'The sign-in cannot be renewed right now (the server or network is unavailable). You stay signed in and unsent changes are kept; try again shortly.',
+             'error.session_ended': 'The server ended this sign-in (for example, the account password was changed on another device). Sign in again; unsent changes are kept.',
+             'error.tofu_key_changed': 'A user\'s key has changed. Verify it, accept it in the dialog, then sign in again.',
+@@ -762,7 +777,6 @@
+             'recovery.replace_own': 'Organization recovery is already set up. A new setup voids every existing share. Continue?',
+             'recovery.replace_stale': 'The current organization recovery is out of date (the password changed since) and its shares no longer work. Set it up again?',
+             'recovery.replace_other_admin': 'Organization recovery was set up by another admin. A new setup voids all of their shares. Replace it anyway?',
+-            'recovery.anchor_failed': 'The new shares are valid and the earlier ones are void, but the team log did not take the new recovery key ({error}). A server restored from a backup would not know it: set up recovery again later.',
+             'recovery.title': 'Organization recovery',
+             'recovery.enter_shares': 'Enter {threshold} recovery-key shares.',
+             'recovery.share_label': 'Share {index}',
+@@ -779,17 +793,13 @@
+             'recovery.decrypt_failed': 'Recovery failed — the shares are incorrect or damaged.',
+             'recovery.keypair_missing': 'The server does not have the administrator’s encrypted keys.',
+             'recovery.success': 'Recovery succeeded. You are signed in with the new password.',
+-            'recovery.wrap_anchor_failed': 'The team log did not take the new password\'s key wrapped for recovery ({error}). A server restored from a backup would offer the shares the old password\'s key: set up recovery again later.',
+             'recovery.failed': 'Recovery failed: {error}',
++            'recovery.not_confirmed': 'Not confirmed: the server\'s answer did not arrive. Try to sign in with the new password; if it does not apply, repeat the recovery with the same shares.',
+             'recovery.setup_failed': 'Recovery setup failed: {error}',
++            'recovery.setup_not_confirmed': 'Not confirmed: the server\'s answer did not arrive. The new shares are not shown, because it is not known whether they work. Generate them again when the server answers; until then do not rely on earlier ones either.',
+             'recovery.new_password': 'New master password',
+             'recovery.print_title': 'Sezam — organization recovery shares',
+             'recovery.print_heading': 'Sezam — organization recovery ({threshold} of {total})',
+-            'recovery.unlock_all_deks_failed': 'Not all active data keys could be unlocked.',
+-            'recovery.missing_dek': 'Active data-key object {id} is missing.',
+-            'recovery.no_active_dek': 'The vault has no active data key.',
+-            'recovery.rewrap_rejected': 'The server rejected the atomic rotation of all data keys.',
+-            'recovery.rotation_refused': 'The server refused the interrupted password change from organizational recovery for good (the data keys changed on another device meanwhile), so it was dropped. Log in with the account\'s current password, or run the recovery again.',
+             'audit.detail.sync_push': 'Synchronization upload{range}',
+             'audit.detail.sync_pull': 'Synchronization download',
+             'share.title': 'Secure Share',
 diff --git a/web/static/js/vendor/sezam-sync-core.js b/web/static/js/vendor/sezam-sync-core.js
 index 0e2c52a..121d5c9 100644
 --- a/web/static/js/vendor/sezam-sync-core.js
@@ -23340,15 +25667,63 @@ index 0e2c52a..121d5c9 100644
  let loaded = false;
  let broken = false;
 diff --git a/web/templates/index.html b/web/templates/index.html
-index a1b7b2a..97d51ed 100644
+index a1b7b2a..cda5801 100644
 --- a/web/templates/index.html
 +++ b/web/templates/index.html
-@@ -441,7 +441,7 @@
+@@ -155,6 +155,7 @@
+                 <div class="header-right">
+                     <span id="user-info" title="Kliknutím zobrazíte podrobnosti odtlačku kľúča" data-i18n-title="vault.fingerprint_title"></span>
+                     <button id="audit-btn" class="header-btn hidden" title="Auditný záznam" data-i18n="vault.audit" data-i18n-title="vault.audit_title">Audit</button>
++                    <button id="password-btn" class="header-btn" title="Zmeniť heslo účtu" data-i18n="key_change.button" data-i18n-title="key_change.title">Heslo</button>
+                     <button id="team-trust-btn" class="header-btn" data-i18n="team.title">Dôvera tímu</button>
+                     <button id="lock-btn" title="Zamknúť" data-i18n="vault.lock" data-i18n-title="vault.lock">Zamknúť</button>
+                 </div>
+@@ -283,6 +284,35 @@
+             </div>
+         </div>
+ 
++        <div id="password-change-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="password-change-title">
++            <div class="modal-panel modal-panel-small">
++                <div class="modal-inner">
++                    <h2 id="password-change-title" class="modal-title" data-i18n="key_change.title">Zmeniť heslo účtu</h2>
++                    <p class="modal-message" data-i18n="key_change.help">Nové heslo platí na všetkých zariadeniach. Kým ho server neprevezme, nič sa nemení a platí súčasné.</p>
++                    <form id="password-change-form" autocomplete="off">
++                        <div class="modal-input-group">
++                            <label for="password-change-current" data-i18n="recovery.setup_password">Aktuálne heslo účtu</label>
++                            <input id="password-change-current" type="password" autocomplete="current-password" required>
++                        </div>
++                        <div class="modal-input-group">
++                            <label for="password-change-new" data-i18n="recovery.new_password">Nové hlavné heslo</label>
++                            <input id="password-change-new" type="password" autocomplete="new-password" minlength="14" required>
++                            <p class="password-requirements" data-i18n="password.requirements">Minimálne 14 znakov, malé aj veľké písmeno a aspoň jeden špeciálny znak.</p>
++                        </div>
++                        <div class="modal-input-group">
++                            <label for="password-change-confirm" data-i18n="password.confirm_label">Potvrďte heslo</label>
++                            <input id="password-change-confirm" type="password" autocomplete="new-password" minlength="14" required>
++                        </div>
++                        <div class="modal-buttons">
++                            <button id="password-change-cancel" type="button" class="modal-btn cancel" data-i18n="common.cancel">Zrušiť</button>
++                            <button id="password-change-submit" type="submit" class="modal-btn save" data-i18n="key_change.title">Zmeniť heslo účtu</button>
++                        </div>
++                        <div id="password-change-error" class="error hidden" role="alert"></div>
++                    </form>
++                </div>
++            </div>
++        </div>
++
+         <div id="team-trust-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="team-trust-title">
+             <div class="modal-panel">
+                 <div class="modal-inner">
+@@ -441,9 +471,9 @@
              integrity="sha384-XOR3aNvHciLPIf6r+2glkrmbBbLmIJ1EChMXjw8eBKBf8gE0rDq1TyUNuRdorOqi"></script>
      <!-- The shared sync core (core/, built by core/build_web.py). -->
      <script src="/static/js/vendor/sezam-sync-core.js"
 -            integrity="sha384-oT6M5e6YZhdUrm/CX3aahwjQwmzN7Dl8ddQeu0rro80PtA3ALS8oPOCLcpzgdUFm"></script>
+-    <script src="/static/js/i18n.js?v=20261120-1"></script>
 +            integrity="sha384-+mUyC6wRwd9bpwwwhDClhM1dazO+UXpdQEpG93+4F43q9/O+4MsCO06seUzO/ZcP"></script>
-     <script src="/static/js/i18n.js?v=20261120-1"></script>
++    <script src="/static/js/i18n.js?v=20261228-1"></script>
      <script src="/static/js/teamlog.js?v=20261113-1"></script>
-     <script src="/static/js/app.js?v=20261120-1"></script>
+-    <script src="/static/js/app.js?v=20261120-1"></script>
++    <script src="/static/js/app.js?v=20261228-1"></script>
+ </body>
+ </html>
