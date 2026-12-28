@@ -175,18 +175,19 @@ index b356dac..b62b540 100644
  Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
  neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..0f8e70f 100644
+index 7af09d3..b94b995 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -88,6 +88,7 @@ HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
+@@ -88,6 +88,8 @@ HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
  TWR = "tests/test_r13_passed_rotations_rule.py"
  CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
  EK = "tests/test_r13_i22_envelope_of_a_replaced_key.py::"
 +STORY = "tests/model/replay.py::test_the_program_follows_the_rules"
++PLANTED = "tests/model/replay.py::test_a_planted_mistake_turns_the_replay_red"
  MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
  WRT = "tests/test_r13_i21_queued_removal.py"
  GLT = "tests/test_r13_i23_grant_changed_before_it_went_out.py"
-@@ -7122,8 +7123,8 @@ MUTANTS += (
+@@ -7122,8 +7124,8 @@ MUTANTS += (
      ),
      Mutant(
          "BR11", "revert", S2R,
@@ -197,7 +198,7 @@ index 7af09d3..0f8e70f 100644
          (f"{S2}::test_a_backup_of_an_older_sezam_is_upgraded",),
          'the backup of before an upgrade cannot be restored',
      ),
-@@ -7164,6 +7165,284 @@ MUTANTS += (
+@@ -7164,6 +7166,284 @@ MUTANTS += (
      ),
  )
  
@@ -482,7 +483,7 @@ index 7af09d3..0f8e70f 100644
  # R13 lost grant (A): members removed while the server's log did not name them.
  RU = "tests/test_r13_removal_unnamed.py::"
  RUS = "tests/test_r13_removal_unnamed_server.py::"
-@@ -13229,6 +13508,65 @@ MUTANTS += (
+@@ -13229,6 +13509,162 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -544,6 +545,103 @@ index 7af09d3..0f8e70f 100644
 +        "payload_bytes, obj.version, commit_seq, 0,",
 +        (STORY + "[delete]",),
 +        "the server takes a deletion and goes on showing the item",
++    ),
++    # What the first review of the replay planted and it did not notice.
++    Mutant(
++        "MR8", "open", "src/sezam/vault/dek.py",
++        """dek_to_wrap=old_raw_dek,
++            wrapping_key=new_raw_dek,
++            wrapping_key_id=ulid_to_bytes(new_dek_id),""",
++        """dek_to_wrap=new_raw_dek,
++            wrapping_key=old_raw_dek,
++            wrapping_key_id=ulid_to_bytes(old_dek_id),""",
++        (STORY + "[remove somebody who has an unsent edit]",),
++        "leak: the archive holds the new folder key sealed under the old one, which the removed member has",
++    ),
++    Mutant(
++        "MR9", "open", "src/sezam/vault/revocation.py",
++        """        raise _rekey_not_sent(vault, user_id, exc) from exc
++    return rekey_count""",
++        """        if pending_states.rekey_batch(vault.db):
++            pending_states.clear_rekey_batch(vault.db)
++            pending_states.set_revocation_queue(vault.db, [])
++            vault.db.execute("DELETE FROM outbox")
++        raise _rekey_not_sent(vault, user_id, exc) from exc
++    return rekey_count""",
++        (STORY + "[remove somebody who has an unsent edit]",),
++        "leak for ever: the new folder key of a removal gets no answer, and the device forgets to send it",
++    ),
++    Mutant(
++        "MR10", "branch", "src/sezam/vault/sync_push.py",
++        """        finally:
++            if "key_rotation" in body:
++""",
++        """        except OSError:
++            if "key_rotation" in body:
++                self._db.set_meta("argon2_salt", "00" * 32)
++            raise
++        finally:
++            if "key_rotation" in body:
++""",
++        (STORY + "[new password]",),
++        "a new password whose reply is lost leaves a wrong salt: no password opens the device any more",
++    ),
++    Mutant(
++        "MR11", "open", "src/sezam/vault/revocation.py",
++        """        raise _rekey_not_sent(vault, user_id, exc) from exc
++    return rekey_count""",
++        """        vault.db.execute("UPDATE entries SET is_deleted = 1 WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')")
++        raise _rekey_not_sent(vault, user_id, exc) from exc
++    return rekey_count""",
++        (STORY + "[remove somebody while an edit of one's own waits]",),
++        "lost text: an interrupted removal deletes the items that wait to be sent",
++    ),
++    Mutant(
++        "MR12", "open", "src/sezam/vault/revocation.py",
++        """    result = dict(client.push())
++    refused = finish_queued_into(vault, client, rekeyed, blocked, too_large) or refused
++""",
++        """    try:
++        result = dict(client.push())
++    except RuntimeError as exc:
++        if "removed from the team" in str(exc):
++            vault.db.execute("UPDATE entries SET is_deleted = 1 WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')")
++        raise
++    refused = finish_queued_into(vault, client, rekeyed, blocked, too_large) or refused
++""",
++        (STORY + "[remove somebody who has an unsent edit]",),
++        "lost text: the server refuses a removed member's push, and his program throws away what he typed",
++    ),
++    Mutant(
++        "MR13", "open", "src/sezam/vault/sync_push.py",
++        """                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2""",
++        """                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
++                    outbox.drop_write(self._db, obj["id"])
++                    self._db.execute("UPDATE entries SET version = 0 WHERE id = ?", (obj["id"],))""",
++        (STORY + "[edit at the same time, sent before looking, keep mine]",),
++        "lost text: an edit the server refuses leaves the outbox, and the next pull puts theirs over it",
++    ),
++    # The replay made blind again where it was: it has to notice that itself.
++    Mutant(
++        "MR14", "open", "tests/model/telling.py",
++        "if x is s), s, lasting",
++        "if x is s), s, None",
++        (PLANTED + "[LEAK: a removal whose new folder key got no answer never sends it]",),
++        "what a cut leaves behind for good counts as something that waits",
++    ),
++    Mutant(
++        "MR15", "open", "tests/model/program.py",
++        'if r["object_type"] in ("dek", "dek_archive")]',
++        'if r["object_type"] in ("dek",)]',
++        (PLANTED + "[LEAK: the old folder key opens the new one on the server]",),
++        "nobody tries the keys in the archive on the server",
++    ),
++    Mutant(
++        "MR16", "open", "tests/model/telling.py",
++        "if found is None and not self.program.can(*label):",
++        "if found is None:",
++        (PLANTED + "[LOST: a removed person's program throws away what the server refuses]",),
++        "a step the rules do not offer is left out in silence",
 +    ),
  )
  
@@ -1854,10 +1952,10 @@ index 0000000..7dc79a4
 +        print("   missing:", " + ".join(c))
 diff --git a/tests/model/daily.json b/tests/model/daily.json
 new file mode 100644
-index 0000000..fbf1202
+index 0000000..6cf2992
 --- /dev/null
 +++ b/tests/model/daily.json
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,33 @@
 +[
 +{"name": "share a folder", "world": "taken out, then shared", "steps": [["share", 0, 1, 0]]},
 +{"name": "reading only, then writing again", "world": "lower right", "steps": [["read only", 0, 1, 0], ["contact", 1, null], ["share", 0, 1, 0], ["contact", 1, null], ["edit", 1, 0], ["push", 1, 0, null]]},
@@ -1865,6 +1963,8 @@ index 0000000..fbf1202
 +{"name": "edit in turn on two devices of one person", "world": "ordinary, own changes", "budget": {"edit": 2}, "steps": [["edit", 1, 1], ["push", 1, 1, null], ["contact", 2, null], ["edit", 2, 1], ["push", 2, 1, null], ["contact", 1, null]]},
 +{"name": "edit at the same time, keep mine", "world": "edits", "steps": [["edit", 0, 0], ["edit", 1, 0], ["push", 0, 0, null], ["contact", 1, null], ["resolve", 1, 0, "mine"], ["push", 1, 0, null]]},
 +{"name": "edit at the same time, keep theirs", "world": "edits", "steps": [["edit", 0, 0], ["edit", 1, 0], ["push", 0, 0, null], ["contact", 1, null], ["resolve", 1, 0, "theirs"]]},
++{"name": "edit at the same time, sent before looking, keep mine", "world": "edits", "steps": [["edit", 0, 0], ["edit", 1, 0], ["push", 0, 0, null], ["push", 1, 0, null], ["resolve", 1, 0, "mine"], ["push", 1, 0, null]]},
++{"name": "edit at the same time, sent before looking, keep theirs", "world": "edits", "steps": [["edit", 0, 0], ["edit", 1, 0], ["push", 0, 0, null], ["push", 1, 0, null], ["resolve", 1, 0, "theirs"]]},
 +{"name": "edit again before the answer to the first one is there", "world": "edits", "steps": [["edit", 1, 0], ["push", 1, 0, null], ["edit", 1, 0], ["contact", 1, null], ["push", 1, 0, null]]},
 +{"name": "one deletes, the other edits", "world": "edits", "steps": [["delete", 0, 0], ["edit", 1, 0], ["push", 0, 0, null], ["contact", 1, null], ["resolve", 1, 0, "mine"], ["push", 1, 0, null]]},
 +{"name": "one edits, the other deletes", "world": "edits", "steps": [["edit", 0, 0], ["delete", 1, 0], ["push", 0, 0, null], ["contact", 1, null], ["resolve", 1, 0, "mine"], ["push", 1, 0, null]]},
@@ -4584,10 +4684,10 @@ index 0000000..2786041
 +]
 diff --git a/tests/model/program.py b/tests/model/program.py
 new file mode 100644
-index 0000000..a0f3240
+index 0000000..c49bb38
 --- /dev/null
 +++ b/tests/model/program.py
-@@ -0,0 +1,639 @@
+@@ -0,0 +1,658 @@
 +"""The real program, moved through the steps of the model (model.py).
 +
 +A `Program` is one team: the real server application on the real database code (tests/schema_double.py), asked over HTTP in this
@@ -4625,9 +4725,9 @@ index 0000000..a0f3240
 +from server.app.main import app
 +from sezam import cli, teamlog
 +from sezam.crypto import kdf
-+from sezam.crypto.aead import BlobKind
++from sezam.crypto.aead import BlobKind, decrypt_dek_wrap
 +from sezam.crypto.envelope_crypto import open_envelope
-+from sezam.models import EntryData
++from sezam.models import EntryData, ulid_to_bytes
 +from sezam.vault import org_recovery_server, pending_states, revocation, team_migration
 +from sezam.vault.crud import Vault, open_server_keypair
 +from sezam.vault.sealed import open_sealed
@@ -4955,6 +5055,11 @@ index 0000000..a0f3240
 +            me = team and team.members.get(self.users[self.person(d)])
 +            self.shown[d] = STEP if not team or me and me.active else OUT
 +
++    def can(self, kind: str, d=None, *_args) -> bool:
++        """Has the program this step at all, and the person this device? Then he can try it at any moment."""
++        there = kind in ("sign in", "join") or not isinstance(d, int) or self.vaults[d] is not None
++        return kind not in LACKING and hasattr(self, kind.replace(" ", "_")) and there
++
 +    def do(self, kind: str, *args) -> None:
 +        kind = "lie" if kind in ("contact", "push", "sign in", "type password") and args and isinstance(args[-1], tuple) else kind
 +        if kind in LACKING:
@@ -5186,7 +5291,8 @@ index 0000000..a0f3240
 +        return None
 +
 +    def _collect_keys(self) -> None:
-+        """Every folder key each person ever got: what his devices open, and every envelope for him on the server."""
++        """Every folder key each person ever got: what his devices open, every envelope for him on the server, and every key
++        that lies there sealed with one of these."""
 +        people = [(self.person(d), v) for d, v in enumerate(self.vaults) if v] + list(self.hidden.items())
 +        for p, vault in people:
 +            if bytes(vault.keypair.encryption_sk) not in self.secrets[p]:
@@ -5205,11 +5311,24 @@ index 0000000..a0f3240
 +                for sender in senders:
 +                    with contextlib.suppress(CryptoError, ValueError):
 +                        self.keys[p].add(bytes(open_envelope(bytes(row["payload"]), secret, sender)))
++        sealed = [(bytes(r["payload"]), ulid_to_bytes(r["id"]), r["version"]) for r in rows if r["object_type"] in ("dek", "dek_archive")]
++        for keys in self.keys.values():
++            new = keys
++            while new := {key for row in sealed for by in new if (key := _unsealed(*row, by))} - keys:
++                keys |= new
 +
 +    def close(self) -> None:
 +        for vault in [*filter(None, self.vaults), *self.hidden.values()]:
 +            vault.lock()
 +        shutil.rmtree(self.home, ignore_errors=True)
++
++
++@functools.lru_cache(maxsize=None)
++def _unsealed(payload: bytes, name: bytes, version: int, by: bytes) -> bytes | None:
++    """A key that lies on the server sealed with another one."""
++    with contextlib.suppress(CryptoError, ValueError):
++        return bytes(decrypt_dek_wrap(payload, by, name, version))
++    return None
 +
 +
 +def password(number: int) -> str:
@@ -5240,10 +5359,10 @@ index 0000000..fb32c05
 +"private edits;numbers=one more;limit=100000" "former admin forges a right;start_rights=handed-in logs;limit=60000" "taken out, then shared;start_rows=server;limit=60000" "liar, forged row;writers=server;limit=60000" "a member seizes the role;ask_whom=the maker;limit=60000" "password;file_logins=not taken;limit=60000" "forgotten password;shares=on the server;limit=60000" "lower right;rights_shown=no;limit=60000" "private edits;pretick=own;limit=100000" "private edits;pretick=lacking;limit=100000" "items with a creator;keep_creator=no;limit=60000" "edits;list_rows=unsent only;limit=100000" "edits;unreadable=silent;limit=60000" "two losses, edits;old_copies=one;limit=100000" "edits;save=before download;limit=60000" "removal;download_older=yes;limit=60000" "edits;own_earlier=conflict;limit=60000" "lower right;team_change_on=server's rows;limit=100000" "lost device, admin;no_admin_left=stuck;limit=60000" "former admin starts;base=own only;limit=60000" "removal;loss_proof=any record;limit=100000" "any ticks;own_copy=by the new log;limit=60000" "new folder, admin;folder_keys=as the record has them;more_keys=same record;limit=60000" "new folder, two devices, one lost;folder_keys=as the record has them" "new folder, two losses;more_keys=same record" "new folder, two backups;more_keys=new number;limit=250000" "clock, edits;late_numbers=refused" "clock, two starts;late_numbers=refused" "clock, password;late_numbers=refused;limit=60000" "clock, private edits;late_ticks=like others"
 diff --git a/tests/model/replay.py b/tests/model/replay.py
 new file mode 100644
-index 0000000..60a79f1
+index 0000000..058ca58
 --- /dev/null
 +++ b/tests/model/replay.py
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,253 @@
 +"""Does the program follow the rules? Every story of the model, told to the real desktop and the real server (telling.py).
 +
 +    python -m pytest -q tests/model/replay.py               # all; the CI job `rules` runs it
@@ -5256,26 +5375,32 @@ index 0000000..60a79f1
 +
 +not_yet.json lists what the program cannot do yet, per package of the simplification that brings it: the stories, each with the
 +step and the thing at which the pictures first differ; and the cuts, by the kind of step in which the line broke and the thing
-+that differs then. "later" means that the program works another way until that package; "defect" that a person can meet it
-+today. The list only becomes shorter: what is not on it is red, what is on it and passes is red, and LISTED never goes up.
++that differs then, until the device synchronises again or "for good". "later" means that the program works another way until that
++package; "defect" that a person can meet it today. The list only becomes shorter: what is not on it is red, what is on it and
++passes is red, and LISTED never goes up.
 +"""
 +from __future__ import annotations
 +
 +import functools
 +import json
 +import logging
++import re
 +import sys
 +from pathlib import Path
++from typing import NamedTuple
 +
 +import pytest
 +
 +ROOT = Path(__file__).resolve().parents[2]
 +sys.path[:0] = [str(ROOT)] if str(ROOT) not in sys.path else []
 +
-+from sezam.vault import revocation  # noqa: E402
++from sezam.crypto.aead import encrypt_dek_wrap  # noqa: E402
++from sezam.models import ulid_to_bytes  # noqa: E402
++from sezam.vault import pending_states, revocation  # noqa: E402
++from sezam.vault.dek import DEKManager  # noqa: E402
 +from sezam.vault.sync_client import SyncClient  # noqa: E402
 +from tests.model import program as P  # noqa: E402
-+from tests.model.telling import WORLDS, Difference, Telling  # noqa: E402
++from tests.model.telling import WORLDS, Difference, Telling, alike  # noqa: E402
 +
 +HERE = Path(__file__).resolve().parent
 +STORIES = {s["name"]: s for f in ("stories.json", "daily.json") for s in json.loads((HERE / f).read_text(encoding="utf-8"))}
@@ -5313,25 +5438,34 @@ index 0000000..60a79f1
 +    return P.Server()
 +
 +
++class Told(NamedTuple):
++    first: Difference | None    # of the plain telling
++    cuts: list                  # what differs after a cut: (how it was cut, its kind, the difference)
++    left_out: list              # the steps that neither the rules nor the program offer
++
++    def nothing(self, name) -> bool:
++        return len(self.left_out) == len(STORIES[name]["steps"])
++
++
 +@functools.cache
-+def tell(name: str) -> tuple[Difference | None, list]:
-+    """The first difference of the plain telling, and of each cut one that differs: (how it was cut, its kind, the difference).
-+    After the first difference of the plain telling there is nothing to cut; a cut that ends like it is not counted again."""
++def tell(name: str) -> Told:
++    """After the first difference of the plain telling there is nothing to cut; a cut that ends like it is not counted again."""
 +    story, cuts = STORIES[name], []
 +    plain = Telling(server(), story)
 +    first = plain.tell()
 +    lines = [(step, k, what) for step, requests in plain.requests.items() if not first or step < first.step
 +             for k in range(1, requests + 1) for what in ("request", "reply")]
 +    for step, k, what in lines:
-+        found = Telling(server(), story, (step, k, what)).tell()
-+        if found and not (first and (found.sentence, found.what) == (first.sentence, first.what)):
-+            cuts.append((f"step {step}, {what} {k} lost", kind_of_cut(story, plain.labels[step], found.what), found))
-+    return first, cuts
++        cut = Telling(server(), story, (step, k, what), first)
++        last = cut.tell()
++        found = [("", d) for d in cut.waited] + [("for good: ", last)] * bool(last and not alike(last, first))
++        cuts += [(f"step {step}, {what} {k} lost", kind_of_cut(story, plain.labels[step], how_long + d.what), d) for how_long, d in found]
++    return Told(first, cuts, plain.left_out)
 +
 +
 +@pytest.mark.parametrize("name", STORIES)
 +def test_the_program_follows_the_rules(name):
-+    first, cuts = tell(name)
++    first, cuts, _left_out = tell(name)
 +    listed, known = stories_listed().get(name), cuts_listed()
 +    assert not first or listed, f"the program leaves the rules in step {first.step}: {first.sentence} {first.words()}"
 +    assert first or not listed, "take this story off the list not_yet.json: it passes now"
@@ -5341,8 +5475,8 @@ index 0000000..60a79f1
 +
 +
 +def test_the_list_only_becomes_shorter():
-+    met = {kind for name in STORIES for _how, kind, _d in tell(name)[1]}
-+    assert cuts_listed() <= met, f"take these cuts off the list not_yet.json, they pass now: {cuts_listed() - met}"
++    met = {kind for name in STORIES for _how, kind, _d in tell(name).cuts}
++    assert cuts_listed() <= met, f"no cut ends like this now. Unless a story is red too, it passes; replay.py write: {cuts_listed() - met}"
 +    entries = [story for g in groups() for story in g["stories"]]
 +    entries += [(kind, what) for g in groups() for kind, whats in g["cuts"].items() for what in whats]
 +    assert len(entries) == len(set(entries)) == LISTED, "what passes leaves the list, and LISTED goes down with it"
@@ -5375,7 +5509,30 @@ index 0000000..60a79f1
 +        REMOVE(program, d, q)
 +
 +
-+RESOLVE, REMOVE = SyncClient.resolve_conflict, P.Program.remove
++def _archived_the_wrong_way(keys, old, node_id, removed_user_id=None):
++    old_key = bytes(keys.unlock_dek(old))
++    new, new_key = REKEY(keys, old, node_id, removed_user_id)
++    archive = keys._db.fetchone("SELECT id FROM dek_archive WHERE replaced_by = ?", (new,))["id"]
++    keys._db.execute("UPDATE dek_archive SET encrypted_dek = ? WHERE id = ?", (
++        encrypt_dek_wrap(new_key, old_key, ulid_to_bytes(old), ulid_to_bytes(archive)), archive))
++    return new, new_key
++
++
++def _forgotten(vault, user_id, exc):
++    pending_states.clear_rekey_batch(vault.db)
++    vault.db.execute("DELETE FROM outbox")
++    return RuntimeError(str(exc))
++
++
++def _thrown_away(client):
++    try:
++        return PUSH(client)
++    except RuntimeError:
++        client._db.execute("UPDATE entries SET is_deleted = 1 WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')")
++        raise
++
++
++RESOLVE, REMOVE, REKEY, PUSH = SyncClient.resolve_conflict, P.Program.remove, DEKManager.rekey_folder, SyncClient.push
 +PLANTED = {
 +    "an own earlier edit counts as a conflict": (
 +        SyncClient, "_own_sent_version", lambda *_: False,
@@ -5386,6 +5543,15 @@ index 0000000..60a79f1
 +    "LEAK: a removal leaves the folder on its old key": (
 +        revocation, "_rekey_without", _no_new_key,
 +        "remove somebody who has an unsent edit", None, "on the server the shared item opens for"),
++    "LEAK: the old folder key opens the new one on the server": (
++        DEKManager, "rekey_folder", _archived_the_wrong_way,
++        "remove somebody who has an unsent edit", None, "on the server the shared item opens for"),
++    "LEAK: a removal whose new folder key got no answer never sends it": (
++        revocation, "_rekey_not_sent", _forgotten,
++        "remove somebody who has an unsent edit", (2, 2, "request"), "on the server the shared item opens for"),
++    "LOST: a removed person's program throws away what the server refuses": (
++        SyncClient, "push", _thrown_away,
++        "remove somebody who has an unsent edit", None, "Boris's laptop shows the shared item"),
 +    "LOST: \"keep mine\" keeps theirs": (
 +        SyncClient, "resolve_conflict", _theirs_instead,
 +        "edit at the same time, keep mine", None, "shows the shared item"),
@@ -5405,40 +5571,46 @@ index 0000000..60a79f1
 +
 +
 +def write() -> list[str]:
-+    """Takes off the list what passes. A story that differs at another place now is noted there, in the group of the package the
-+    program itself names or else in its old one: look whether that is still the right one. It adds nothing: returns what is not
-+    on the list."""
-+    now = {name: tell(name) for name in STORIES}
-+    met = {kind for _first, cuts in now.values() for _how, kind, _d in cuts}
++    """Takes off the list what passes. A story that goes further now is noted at its new place, in the group of the package the
++    program itself names or else in its old one: look whether that is still the right one. It adds nothing: while something differs
++    that is not on the list, or a story differs earlier than before, it returns that and leaves the list alone."""
++    now, was = {name: tell(name) for name in STORIES}, {name: int(re.match(r"step (\d+)", at)[1]) for name, at in stories_listed().items()}
++    met = {kind for told in now.values() for _how, kind, _d in told.cuts}
++    if new := [f"{name}: {where(t.first)}" for name, t in now.items() if t.first and t.first.step < was.get(name, t.first.step + 1)] + [
++            f"a cut in {kind[0]!r}: {kind[1]}" for kind in sorted(met - cuts_listed())]:
++        return new
 +    listed = groups()
 +    before = [(g, name, was) for g in listed for name, was in g["stories"].items()]
 +    for g in listed:
 +        g["stories"] = {}
 +        g["cuts"] = {kind: left for kind, whats in g["cuts"].items() if (left := [w for w in whats if (kind, w) in met])}
 +    for g, name, was in before:
-+        if first := now[name][0]:
++        if first := now[name].first:
 +            named = next((other for other in listed if first.package and other["package"] == first.package), g)
 +            named["stories"][name] = where(first)
 +            if where(first) != was:
 +                print(f"MOVED, under {named['package']} now: {name}: {was} -> {where(first)}")
 +    NOT_YET.write_text(json.dumps([g for g in listed if g["stories"] or g["cuts"]], indent=1) + "\n", encoding="utf-8")
-+    return [f"{name}: {where(first)}" for name, (first, _) in now.items() if first and name not in stories_listed()] + [
-+        f"a cut in {kind[0]!r}: {kind[1]}" for kind in sorted(met - cuts_listed())]
++    return []
 +
 +
 +def main(command: str, words: str = "") -> int:
 +    logging.disable(logging.WARNING)
 +    if command == "write":
 +        new = write()
-+        print(f"LISTED = {len(stories_listed()) + len(cuts_listed())}", *(f"NOT ON THE LIST, repair it: {n}" for n in new), sep="\n")
++        print(*(f"NOT ON THE LIST, repair it: {n}" for n in new), *["Nothing is written."] * bool(new),
++              f"LISTED = {len(stories_listed()) + len(cuts_listed())}", sep="\n")
 +        return bool(new)
 +    chosen = [name for name in STORIES if words in name]
 +    for name in chosen:
-+        first, cuts = tell(name)
-+        print(f"\n{name}: {'passes' if first is None else ''}")
++        first, cuts, left_out = tell(name)
++        print(f"\n{name}: {'' if first else 'tells nothing' if tell(name).nothing(name) else 'passes'}")
++        if left_out:
++            print(f"  neither the rules nor the program offer step {', '.join(map(str, left_out))}")
 +        for how, d in ([("plainly", first)] if first else []) + [(how, d) for how, _, d in cuts]:
 +            print(f"  {how}\n    step {d.step}: {d.sentence}\n    {d.words()}")
-+    print(f"\n{sum(tell(name)[0] is None for name in chosen)} of {len(chosen)} stories pass without a cut")
++    passing = [name for name in chosen if not tell(name).first]
++    print(f"\n{len(passing)} of {len(chosen)} stories pass without a cut, {sum(tell(n).nothing(n) for n in passing)} of them tell nothing")
 +    return 0
 +
 +
@@ -6404,10 +6576,10 @@ index 0000000..f313dd1
 +        print(f"    {n}. {line}" if not line.startswith(("--", "   ")) else f"    {line}")
 diff --git a/tests/model/telling.py b/tests/model/telling.py
 new file mode 100644
-index 0000000..36b194e
+index 0000000..5475b9d
 --- /dev/null
 +++ b/tests/model/telling.py
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,267 @@
 +"""One story told to the model and to the real program at the same time (program.py), and what differs between them.
 +
 +After each step both make a picture of the device that acted and of the server; at the end, when everybody has done what his
@@ -6418,6 +6590,8 @@ index 0000000..36b194e
 +- the reply to the k-th request lost: the same, and the device goes on without having heard anything.
 +
 +Only requests that can change something count. The model is never asked what the program did, and the program never helped.
++After a cut something may differ until the device synchronises once more: that is noted, and the story goes on. What differs then
++too, differs for good. A step the rules do not offer (a removed person sends his edit) is asked of the program all the same.
 +"""
 +from __future__ import annotations
 +
@@ -6466,8 +6640,9 @@ index 0000000..36b194e
 +
 +
 +class Telling:
-+    def __init__(self, server: P.Server, story: dict, lose: tuple | None = None):
-+        """``lose``: (step, k, "request" or "reply")."""
++    def __init__(self, server: P.Server, story: dict, lose: tuple | None = None, plain: Difference | None = None):
++        """``lose``: (step, k, "request" or "reply"). ``plain``: where the story ends without a cut; it goes no further with one."""
++        self.plain, self.waited = plain, []         # what differed after the cut, and no more after one synchronisation
 +        self.server, self.story, self.lose, self.lost = server, story, lose, lose and lose[1:]
 +        world = WORLDS[story["world"]]
 +        self.world = world._replace(budget={**world.budget, **story.get("budget", {})})
@@ -6558,9 +6733,10 @@ index 0000000..36b194e
 +        for label in self.story["steps"]:
 +            number += 1
 +            found = self._offered(s, label)
-+            if found is None:
-+                self.left_out.append(number)
++            if found is None and not self.program.can(*label):
++                self.left_out.append(number)                # the program does not offer it either
 +                continue
++            found = found or (_tuple(label), s)             # nothing may change by it
 +            s, difference = self._step(number, s, *found[:2])
 +            if difference:
 +                return difference
@@ -6593,8 +6769,8 @@ index 0000000..36b194e
 +            if self.lose and self.lose[0] == number:
 +                first, self.lose = self.lose[1:] == (1, "request"), None
 +                self._program(label, new, self.lost)
-+                s, difference = self._which(number, sentence, [s, sent, *after] if first else [*after, s, sent], d, says=False)
-+                again = None if difference or any(s is x for x in after) else self._offered(s, label)
++                was, s, difference = self._compare(number, sentence, [s, sent, *after] if first else [*after, s, sent], label, False)
++                again = None if difference or any(was is x for x in after) else self._offered(s, label)
 +                return self._step(number, s, *again[:2]) if again else (M.tidy(s), difference)
 +            self._program(label, new)
 +            self.requests[number] = self.line.sent
@@ -6605,8 +6781,23 @@ index 0000000..36b194e
 +            return new, Difference(number, sentence, str(lacking), "", "", lacking.package)
 +        self.server.time_passes()
 +        asked = label[0] in MESSAGES or label[0] == "contact"      # only then the device knows more about the server
-+        s, difference = self._which(number, sentence, after, d, says=asked)
++        _was, s, difference = self._compare(number, sentence, after, label, asked)
 +        return M.tidy(s), difference
++
++    def _compare(self, number, sentence, states, label, says):
++        """Which of these states of the model the program is in: (this one, what it is now, what differs)."""
++        d = None if label[0] in NO_DEVICE else label[1]
++        s, difference = self._which(number, sentence, states, d, says)
++        if not difference or not self.lost or d is None or alike(difference, self.plain):
++            return s, s, difference
++        self.program.push(d)                        # the person presses "synchronise": is it done then, or never?
++        self.program.contact(d)
++        self.server.time_passes()
++        typed = [label[0] in ("password", "use shares") and M.type_password(x, d) or x for x in states]
++        done = [self._contact(self._send_all(x, d), d) for x in typed]
++        s, lasting = self._which(number, sentence, done, d)
++        self.waited += [] if lasting else [difference]
++        return next(was for was, x in zip(states, done) if x is s), s, lasting
 +
 +    def _send_all(self, s, d: int):
 +        """What waits on this device goes out, and it pulls."""
@@ -6648,6 +6839,10 @@ index 0000000..36b194e
 +            if (difference := self._which(number, sentence, [s], d)[1]):
 +                return difference
 +        return None
++
++
++def alike(one: Difference | None, other: Difference | None) -> bool:
++    return bool(one and other) and (one.sentence, one.what) == (other.sentence, other.what)
 +
 +
 +def _tuple(label):

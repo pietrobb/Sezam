@@ -700,7 +700,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..dfdb972 100644
+index 7af09d3..a8d09e5 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,13 @@ class Mutant:
@@ -804,7 +804,7 @@ index 7af09d3..dfdb972 100644
          "            pass\n",
          ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
          "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
-@@ -1525,11 +1523,11 @@ MUTANTS = (
+@@ -1525,27 +1523,19 @@ MUTANTS = (
      ),
      # R13 deep run d9 (sa93): an identity rotation after the server lost its team log.
      Mutant(
@@ -820,7 +820,9 @@ index 7af09d3..dfdb972 100644
      ),
      Mutant(
          "RU2", "revert", "src/sezam/vault/sync_pull.py",
-@@ -1538,14 +1536,6 @@ MUTANTS = (
+         "            self._seal_again_what_the_log_keys_do_not_open()\n",
+-        "",
++        "            pass\n",
          ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
          "R13 sa93: an envelope sealed under a retired identity is never sealed again for its reader",
      ),
@@ -835,6 +837,15 @@ index 7af09d3..dfdb972 100644
      # R13 deep run 48915015061 (sa3).
      Mutant(
          "LS1", "revert", "src/sezam/vault/pending_states.py",
+@@ -1731,7 +1721,7 @@ MUTANTS = (
+         "        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):\n",
+         "        if sent is None or len(signed) != len(accepted) or not all(signed.values()):\n",
+         ("tests/test_r13_push_answer_is_no_rollback.py",),
+-        "INV-5: a push that carried a key change is vouched for by the objects a pull list serves",
++        "INV-5: a push that carried team log records is vouched for by the objects a pull list serves",
+     ),
+     Mutant(
+         "PA1d", "revert", "src/sezam/vault/sync_state.py",
 @@ -1921,13 +1911,6 @@ MUTANTS = (
          (WRT + "::test_nothing_is_pulled_without_need",),
          'R13 i21: every queued team change pulls first',
@@ -8909,7 +8920,7 @@ index 73220dc..4fe4187 100644
              key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what the server's copy opens
              state_hash = self._compute_state_hash()
 diff --git a/src/sezam/vault/sync_state.py b/src/sezam/vault/sync_state.py
-index c051f17..c17fe70 100644
+index c051f17..44038ea 100644
 --- a/src/sezam/vault/sync_state.py
 +++ b/src/sezam/vault/sync_state.py
 @@ -35,18 +35,16 @@ class SyncStateMixin:
@@ -8935,6 +8946,15 @@ index c051f17..c17fe70 100644
  
      # ── Sync Checkpoint (spec 8.3) ──
  
+@@ -336,7 +334,7 @@ class SyncStateMixin:
+         such an anchor keeps beside it the anchor it replaced (``before``) and
+         the signature of every object sent since (``sent``), for
+         _settle_push_anchor. ``sent`` is None when a push carried more than
+-        objects (team log records, a key change): no pull list shows those.
++        objects (team log records): no pull list shows those.
+         """
+         accepted = {acc.get("id"): acc.get("commit_seq") for acc in resp.get("accepted") or []}
+         seq = max((s for s in accepted.values() if isinstance(s, int)), default=0)
 diff --git a/src/sezam/vault/sync_vouchers.py b/src/sezam/vault/sync_vouchers.py
 index d371782..acf30ab 100644
 --- a/src/sezam/vault/sync_vouchers.py
@@ -17109,10 +17129,24 @@ index e5182ce..5a22ac9 100644
          machine._member_sync(story.user_id)
      assert not _held(story.vault) and not any(machine._has_live(story.vault, i) for i in story.deletes)
 diff --git a/tests/test_r13_passed_rotations_rule.py b/tests/test_r13_passed_rotations_rule.py
-index 144e5f9..12b7830 100644
+index 144e5f9..e11202a 100644
 --- a/tests/test_r13_passed_rotations_rule.py
 +++ b/tests/test_r13_passed_rotations_rule.py
-@@ -102,11 +102,12 @@ def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
+@@ -97,16 +97,25 @@ def _outcome(case: dict, follow) -> None:
+ 
+ 
+ @pytest.mark.parametrize("case", [c for c in CASES if c["held_keys"]], ids=lambda c: c["name"])
+-def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
++def test_a_desktops_pull_follows_or_refuses(tmp_path, monkeypatch, case):
++    asked = []
++
++    def call(name, **given):
++        if name == "team_log_fork_split":
++            asked.append(given["held_keys"])
++        return sync_core.call(name, **given)
++
++    monkeypatch.setattr(team_log_fork, "sync_core", SimpleNamespace(call=call))
+     device = _device(tmp_path, _keys_of(case), case["local"], case["served"])
      try:
          team_log_withdrawn.withdraw(device._db, case["withdrawn"])
          again = _made_again(case)
@@ -17129,17 +17163,20 @@ index 144e5f9..12b7830 100644
                  if old != end:
                      with pytest.raises(TeamLogMismatch):
                          device._sync_team_log(_head(case["served"]))
-@@ -114,7 +115,7 @@ def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
+@@ -114,8 +123,10 @@ def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
          held = [row["hash"] for row in device._db.fetchall("SELECT hash FROM team_log ORDER BY seq")]
          kept = "local" if "refusal" in case["then"] else "served"
          assert held == [tl.record_hash(r) for r in case[kept]]
 -        # The rotation is not in the queue: the push signs it (add_identity_team_record).
 +        # The rotation is not in the queue: the change signs it (identity_record).
          assert [kind for kind, _ in device.pending_team_changes()] == [k for k in again if k != "member.keys"]
++        # The core is asked with the keys the rule gives, as the page and the phone ask it.
++        assert asked[-1] == case["expect"]["held_keys"]
      finally:
          device._db.close()
+ 
 diff --git a/tests/test_r13_phone_key_store.py b/tests/test_r13_phone_key_store.py
-index bc290c5..0292a88 100644
+index bc290c5..35d3084 100644
 --- a/tests/test_r13_phone_key_store.py
 +++ b/tests/test_r13_phone_key_store.py
 @@ -20,6 +20,7 @@ from sezam.crypto.aead import encrypt_dek_wrap
@@ -17150,25 +17187,28 @@ index bc290c5..0292a88 100644
  from tests.test_cross_client_password_change import _phone
  from tests.test_integration_client_server import NEW_PASSWORD, PASSWORD, _client
  from tests.test_integration_client_server import server  # noqa: F401  (fixture)
-@@ -183,14 +184,15 @@ def test_the_phone_takes_over_a_password_changed_elsewhere_with_its_kept_keys(
-     root_row = next(o for o in db._storage["vault_objects"] if o["id"] == root_key)
-     payload = encrypt_dek_wrap(raw_key, bob.dek_mgr._kek, ulid_to_bytes(bob.dek_mgr.kek_dek_id),
-                                ulid_to_bytes(root_key), version=root_row["version"])
--    signed = client._make_sync_object(root_key, "dek", payload, version=root_row["version"])
-+    # As a key of his own: his password change seals it again with the rest.
-+    signed = _client(bob, url)._make_sync_object(root_key, "dek", payload, version=root_row["version"])
+@@ -187,16 +188,18 @@ def test_the_phone_takes_over_a_password_changed_elsewhere_with_its_kept_keys(
      root_row.update(payload=payload, payload_hash=signed["payload_hash"],
-+                    owner_id=bob_id, signature_user_id=bob_id,
                      client_signature=bytes.fromhex(signed["signature"]))
  
++    rows = db._storage["vault_objects"]
++
      def changed():
          _confirm_founder(admin, bob)
 -        proof = bob.change_password(PASSWORD, NEW_PASSWORD)
 -        proof[:] = b"\x00" * len(proof)
++        rows.remove(root_row)  # the phone's alone: no key row of his own, his desktop never held it
 +        change_keys(bob, PASSWORD, NEW_PASSWORD)
          bob.unlock(NEW_PASSWORD)
          _client(bob, url).push()
++        rows.append(root_row)
          bob.lock()
+ 
+     def lost():
+-        rows = db._storage["vault_objects"]
+         gone = [o for o in rows if o["object_type"] == "envelope" and o["target_user_id"] == bob_id]
+         assert [o["parent_ref"] for o in gone] == [key]
+         for row in gone:
 diff --git a/tests/test_r13_phone_sign_in_waits_for_a_rotation.py b/tests/test_r13_phone_sign_in_waits_for_a_rotation.py
 index c910066..1beb208 100644
 --- a/tests/test_r13_phone_sign_in_waits_for_a_rotation.py
@@ -17251,10 +17291,10 @@ index 952c63c..6cbb81d 100644
      assert not _client(vault, url).push()["conflicts"]
      return anchor
 diff --git a/tests/test_r13_push_answer_is_no_rollback.py b/tests/test_r13_push_answer_is_no_rollback.py
-index 1940149..1b941df 100644
+index 1940149..6ffa1eb 100644
 --- a/tests/test_r13_push_answer_is_no_rollback.py
 +++ b/tests/test_r13_push_answer_is_no_rollback.py
-@@ -31,6 +31,7 @@ import pytest
+@@ -31,9 +31,12 @@ import pytest
  from sezam import cli
  from sezam.vault import pending_states
  from sezam.vault.sync_client import COMMIT_ANCHOR_META, SERVER_ROLLBACK_META, SyncClient
@@ -17262,33 +17302,91 @@ index 1940149..1b941df 100644
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
      PASSWORD,
      _client,
-@@ -270,18 +271,18 @@ def test_a_server_that_went_back_behind_the_last_pull_is_a_rollback_whatever_it_
++    _logged_member,
++    _share_with_logged_member,
+     _vault,
+     server,
+ )
+@@ -42,7 +45,8 @@ from tests.test_rollback_commit_token_sm7 import _add, _names, _restore, _two_de
+ 
+ def _seq_far_ahead(reply):
+     for accepted in reply["accepted"]:
+-        accepted["commit_seq"] += 1000
++        if accepted["commit_seq"] is not None:  # None: nothing to write there any more
++            accepted["commit_seq"] += 1000
+ 
+ 
+ def _seq_of_the_commit_before(reply):
+@@ -63,14 +67,15 @@ LIES = {"seq far ahead": _seq_far_ahead, "seq of the commit before": _seq_of_the
+         "another token": _other_token, "seq and token": _both}
+ 
+ 
+-def _wrong_push_answers(monkeypatch, lie, count=1):
++def _wrong_push_answers(monkeypatch, lie, count=1, carrying="objects"):
+     """The next ``count`` answers to POST /api/sync are changed by ``lie``."""
+     real = SyncClient._request
+     left = [count]
+ 
+-    def request(self, method, path, *args, **kwargs):
+-        reply = real(self, method, path, *args, **kwargs)
+-        if left[0] and method == "POST" and path == "/api/sync" and (reply or {}).get("accepted"):
++    def request(self, method, path, body=None, *args, **kwargs):
++        carries = carrying in (body or {})
++        reply = real(self, method, path, body, *args, **kwargs)
++        if left[0] and carries and method == "POST" and path == "/api/sync" and (reply or {}).get("accepted"):
+             left[0] -= 1
+             reply = copy.deepcopy(reply)
+             lie(reply)
+@@ -270,22 +275,42 @@ def test_a_server_that_went_back_behind_the_last_pull_is_a_rollback_whatever_it_
          vault.lock()
  
  
 -def test_a_wrong_answer_to_a_push_with_a_key_change_still_asks_for_the_full_resync(server, tmp_path, monkeypatch):  # noqa: F811
 -    """No pull list shows that the server kept a key change (or team log
 -    records): such a push is not vouched for by what a list serves."""
-+def test_a_wrong_answer_to_a_key_change_moves_no_checkpoint(server, tmp_path, monkeypatch):  # noqa: F811
-+    """The change is learnt by the pull after it (key_change.py), never from
-+    the numbers in the answer: a wrong one asks for nothing."""
++def test_a_wrong_answer_to_a_push_with_log_records_still_asks_for_the_full_resync(server, tmp_path, monkeypatch):  # noqa: F811
++    """No pull list shows that the server kept team log records: a push that
++    carried some (an access) is not vouched for by the objects a list serves."""
      url, _db = server
-     laptop, phone, client, _phone_client = _synced(url, tmp_path)
+-    laptop, phone, client, _phone_client = _synced(url, tmp_path)
++    laptop, phone, _client_before, _phone_client = _synced(url, tmp_path)
++    member_id = _logged_member(url, tmp_path, laptop)
++    folder = laptop.create_node("Shared")
++    _share_with_logged_member(url, laptop, member_id, folder)
++    client = _client(laptop, url)
++    client.push()
      client.pull()
 -    _wrong_push_answers(monkeypatch, _seq_far_ahead)
 -    client.prepare_key_change()
 -    laptop.change_password(PASSWORD, PASSWORD + "-2")
 -    assert client.push()["accepted"]
--
--    assert sees_rollback(client)
++    left = _wrong_push_answers(monkeypatch, _seq_far_ahead, carrying="team_log")
++    _share_with_logged_member(url, laptop, member_id, folder, "write")
++    assert left == [0]
+ 
+     assert sees_rollback(client)
+     laptop.lock()
+     phone.lock()
+ 
+ 
++def test_a_wrong_answer_to_a_key_change_moves_no_checkpoint(server, tmp_path, monkeypatch):  # noqa: F811
++    """The change is learnt by the pull after it (key_change.py), never from
++    the numbers in the answer: a wrong one asks for nothing."""
++    url, _db = server
++    laptop, phone, client, _phone_client = _synced(url, tmp_path)
++    client.pull()
 +    left = _wrong_push_answers(monkeypatch, _seq_far_ahead)
 +    change_keys(laptop, PASSWORD, PASSWORD + "-2")
 +    assert left == [0]
 +    assert not sees_rollback(_client(laptop, url))
 +    laptop.lock()
 +    laptop.unlock(PASSWORD + "-2")
-     laptop.lock()
-     phone.lock()
++    laptop.lock()
++    phone.lock()
++
++
+ # ── what the state machine relies on (server_makes_up_a_member, _waits_for_full_resync) ──
+ 
  
 diff --git a/tests/test_r13_rekey_net_page.py b/tests/test_r13_rekey_net_page.py
 index a4daa63..20c8610 100644
@@ -17504,7 +17602,7 @@ index 871d5fe..08e0c6b 100644
      assert signed_in["error"] is None and signed_in["view"]["unlocked"], signed_in["error"]
      # The rotation drew a new KEK: what the browser held unsent under the old
 diff --git a/tests/test_r13_stale_team_change_while_rotation_waits.py b/tests/test_r13_stale_team_change_while_rotation_waits.py
-index 264a2c5..c947f9a 100644
+index 264a2c5..ea6c2e4 100644
 --- a/tests/test_r13_stale_team_change_while_rotation_waits.py
 +++ b/tests/test_r13_stale_team_change_while_rotation_waits.py
 @@ -1,19 +1,14 @@
@@ -17537,41 +17635,61 @@ index 264a2c5..c947f9a 100644
  """
  
  from __future__ import annotations
-@@ -26,6 +21,7 @@ from sezam import cli, teamlog
+@@ -23,9 +18,12 @@ import urllib.error
+ import pytest
+ 
+ from sezam import cli, teamlog
++from sezam.crypto.keys import generate_keypair
  from sezam.vault import pending_states, revocation
- from sezam.vault.team_migration import add_member
+-from sezam.vault.team_migration import add_member
  from sezam.vault.crud import Vault
++from sezam.vault.team_log_state import keep_identity_continuation
++from sezam.vault.team_migration import add_member
 +from tests.key_changes import change_keys
  from tests.test_integration_client_server import PARAMS, PASSWORD, _client, _vault, server  # noqa: F401
  
  
-@@ -53,7 +49,7 @@ def _server_log(db) -> teamlog.TeamState:
+@@ -53,8 +51,8 @@ def _server_log(db) -> teamlog.TeamState:
      return teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in rows])
  
  
 -def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_waits(server, tmp_path):  # noqa: F811
-+def test_a_change_the_log_can_never_take_does_not_stop_the_own_keys_change(server, tmp_path):  # noqa: F811
-     url, db = server
+-    url, db = server
++def _queued_and_outdated(url, db, tmp_path):
++    """Two devices of the admin; the second queued a member the first added and removed since."""
      confirm = lambda _fingerprint: True  # noqa: E731
      laptop = _vault(tmp_path / "laptop", "admin")
-@@ -69,15 +65,9 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
-     cli._server_connect_flow(url, other, PASSWORD)
-     admin = other.db.get_meta("user_id")
+     team = laptop.create_node("Team")
+@@ -67,17 +65,8 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
  
+     other = _vault(tmp_path / "other", "admin")
+     cli._server_connect_flow(url, other, PASSWORD)
+-    admin = other.db.get_meta("user_id")
+-
 -    # 'sezam rotate-identity' on the second device; its push does not reach the server.
-     phone = _client(other, url)
+-    phone = _client(other, url)
 -    phone.prepare_key_change()
-+    phone.pull()
-     old_key = other.keypair.signing_pk.hex()
+-    old_key = other.keypair.signing_pk.hex()
 -    proof = other.change_password(PASSWORD, PASSWORD, rotate_identity=True)
 -    proof[:] = b"\x00" * len(proof)
--    phone = _client(other, url)
+     phone = _client(other, url)
 -    assert phone.has_pending_key_change() and other.keypair.signing_pk.hex() != old_key
 -    assert phone.team_state().members[admin].signing_pk == old_key  # the log names the old key until it lands
++    phone.pull()
  
      # 'sezam team-log add-member' there: the record is built, the request is lost.
      real = phone._request
-@@ -101,7 +91,10 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
+@@ -98,10 +87,20 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
+     add_member(laptop, desk, second, confirm)
+     revocation.revoke_member(laptop, desk, second)
+     assert not _server_log(db).members[second].active
++    return laptop, other, phone, second
++
++
++def test_a_change_the_log_can_never_take_does_not_stop_the_own_keys_change(server, tmp_path):  # noqa: F811
++    url, db = server
++    laptop, other, phone, second = _queued_and_outdated(url, db, tmp_path)
++    admin, old_key = other.db.get_meta("user_id"), other.keypair.signing_pk.hex()
  
      note = other.create_entry(other.create_node("Private"), "written while the queue waited",
                                [{"key": "password", "value": "s3cret", "sensitive": True}])
@@ -17583,7 +17701,7 @@ index 264a2c5..c947f9a 100644
      result = revocation.push_with_queued_revocations(other, phone)
      assert not [c for c in result.get("conflicts") or [] if c.get("error")], result
  
-@@ -110,10 +103,9 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
+@@ -110,10 +109,9 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
      assert "removed_meanwhile" in aside[0]["reason"], aside
      assert not phone.pending_team_changes()
      assert any(s.key == "team_changes_set_aside" for s in pending_states.pending_states(other))
@@ -17596,6 +17714,27 @@ index 264a2c5..c947f9a 100644
      assert not state.members[second].active  # the stale member.add did not go out
      assert any(obj["id"] == note and not obj.get("is_deleted") for obj in db._storage["vault_objects"])
      # The way out the pending state names: the change the log can never take is dropped.
+@@ -122,3 +120,20 @@ def test_a_change_the_log_can_never_take_is_set_aside_while_the_own_rotation_wai
+     assert not phone.set_aside_team_changes() and not phone.pending_team_changes()
+     for vault in (laptop, other):
+         vault.lock()
++
++
++def test_nor_the_queue_while_the_log_names_the_key_before(server, tmp_path):  # noqa: F811
++    """A device that took the account's new keys over before the log named them
++    keeps the old ones (IDENTITY_CONTINUATION_META) and builds with them: its
++    queue is judged with them too, not left for the builder to refuse."""
++    url, db = server
++    laptop, other, phone, _second = _queued_and_outdated(url, db, tmp_path)
++    old, phone._keypair = phone._keypair, generate_keypair()
++    keep_identity_continuation(other.db, phone._dek_mgr._kek, other.db.get_meta("user_id"), bytes(old.serialize_private()))
++
++    phone.flush_team_log()  # raised "The queued team changes were refused again and again"
++
++    assert [item["change"][0] for item in phone.set_aside_team_changes()] == ["member.add"]
++    assert not phone.pending_team_changes()
++    for vault in (laptop, other):
++        vault.lock()
 diff --git a/tests/test_r13_token_from_before_the_account.py b/tests/test_r13_token_from_before_the_account.py
 index 05e6190..408b612 100644
 --- a/tests/test_r13_token_from_before_the_account.py
