@@ -39,10 +39,10 @@ async def _all(db) -> dict:
     return found
 
 
-async def _restore(config, path=None) -> list[str]:
+async def _restore(config, path=None, **options) -> list[str]:
     said = []
     chosen = restore.choose(config.backup_dir, (path or backup.newest(config.backup_dir).path).name, input)
-    await restore.restore(config, chosen, said.append)
+    await restore.restore(config, chosen, said.append, **options)
     team_log.forget_cache()
     return said
 

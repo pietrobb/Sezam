@@ -14,7 +14,7 @@ import weakref
 import aiomysql
 import pymysql
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, Awaitable, Callable, Optional, TypeVar
+from typing import AsyncGenerator, Awaitable, Callable, Collection, Optional, TypeVar
 
 from .config import ServerConfig
 from .models.schemas import normalize_username
@@ -588,6 +588,7 @@ SCHEMA_LOCK_NAME = "sezam_schema_migration"
 SHAPE_ERRORS = frozenset({1046, 1054, 1146})
 MAINTENANCE_LOCK_NAME = "sezam_periodic_maintenance"
 RESTORE_LOCK_NAME = "sezam_restore"
+FILE_WAIT_S = 10  # for a disk that hangs, at the start
 # Tables of a restore on their way in and out (app/restore.py).
 NEW, OLD = "restoring__", "replaced__"
 
@@ -603,6 +604,7 @@ class Database:
         # Why this worker serves nothing any more, until it is started again.
         self.refusal: Optional[NotWhole] = None
         self.last_backup = None  # the last good one the background task saw (app/backup.py)
+        self.keeper = None  # that task, once it runs
         # Connections over which the database was found whole.
         self._seen_whole: weakref.WeakSet[aiomysql.Connection] = weakref.WeakSet()
 
@@ -650,13 +652,30 @@ class Database:
             self.refuse(exc)
             raise
 
-    async def prepare(self, conn, cur, backed_up: bool = False) -> None:
-        """Under SCHEMA_LOCK_NAME. ``backed_up``: it was just read from a backup."""
+    async def prepare(self, conn, cur, backed_up: bool = False, keep: Collection[str] = ()) -> list[str]:
+        """Under SCHEMA_LOCK_NAME. ``backed_up``: it was just read from a backup.
+        Returns who got back a newer password than the one in it; the accounts
+        ``keep`` keep that one."""
         await self._bring_up_to_date(conn, cur, backed_up)
         moved = await self._look(conn)
         if moved is not None:
             await whole.move_end(cur, *moved)
         await trim_stored_usernames(cur)
+        return await self._newer_logins(conn, keep)
+
+    async def _newer_logins(self, conn, keep: Collection[str]) -> list[str]:
+        """Somebody may have put the database back, with the command or without
+        it (an image of the disk). The server also starts when the file cannot
+        be read, or its disk hangs: then the background task does this later."""
+        from . import team_changes
+
+        try:
+            lines = await asyncio.wait_for(
+                asyncio.to_thread(team_changes.entries, self._config.backup_dir), FILE_WAIT_S)
+            return await team_changes.put_back(conn, [line for line in lines if line[1].get("account") not in keep])
+        except (OSError, pymysql.err.MySQLError) as exc:
+            logger.error("Whether %s knows a newer password could not be seen yet: %s", team_changes.FILE, exc)
+            return []
 
     async def _bring_up_to_date(self, conn, cur, backed_up: bool) -> None:
         tables, _ = await all_tables(cur)

@@ -81,8 +81,41 @@ používateľ nespraví tento postup:
    vypíše full resync toho zariadenia. Príkaz prejde aj vtedy, keď iné
    zariadenie priečinok medzitým prekľúčovalo a člen má obálku na nižšej úrovni.
    Ak grant ostal v tímovom denníku niektorého zariadenia, kľúč príde sám (R13
-   lost grant, D, nižšie). Zmeny kľúčov (heslo,
-   rotácia, odobratie člena), ktoré server stratil, sa urobia znova.
+   lost grant, D, nižšie). Zmeny kľúčov (rotácia
+   identity, odobratie člena), ktoré server stratil, sa urobia znova.
+
+**Heslo zmenené po zálohe platí ďalej**, staré ostane mŕtve: server ho vezme zo
+súboru `team-changes.log` vedľa záloh. Ten je preto rovnako citlivý ako záloha.
+Hranice:
+
+- Bez toho súboru (iný stroj, len samotná záloha) platia heslá zo zálohy. Kto
+  heslo menil pre únik, nech ho zmení znova.
+- Zmenu identity (`sezam rotate-identity`) súbor nevráti, obnova ju len
+  vymenuje. Platí posledné heslo spred nej.
+- Podiely obnovy organizácie, ktoré platili pri zálohe, po vrátení novšieho
+  hesla admina neplatia, ako po každej zmene hesla: admin ich vytlačí znova
+  (`sezam org-recovery-setup --replace`). Keď nevie ani heslo, pomôže ďalší
+  bod: so starším heslom platia aj staré podiely.
+- Nové heslo, ktoré nikto nevie alebo zvolil niekto cudzí: obnoviť tú istú
+  zálohu znova s `--old-password MENO`. Heslo zo zálohy dostane len menovaný,
+  ostatným ostane novšie. Po cudzom treba aj nové kľúče (`sezam rotate-identity`).
+- Záloha z času, keď platilo opustené heslo (aj `-before-restore`), ho účtu s
+  vlastnými kľúčmi vráti a jeho novšie heslo neprijme. Pomôže obnoviť najnovšiu
+  zálohu, alebo tú pôvodnú s `--old-password MENO`.
+- Súbor sa nesmie presunúť, zmazať ani nahradiť starším: ďalšia obnova by
+  oživila uniknuté heslá všetkým. Kto doň smie písať, vie účtu vrátiť staršie
+  heslo alebo ho vymknúť aj za behu servera, bez obnovy.
+- Súbor drží zapečatené kľúče pod starými heslami natrvalo, aj keď ich databáza
+  po 30 dňoch alebo na žiadosť vlastníka zmaže. Kto má súbor a staré heslo,
+  otvorí nimi kľúče identity.
+- Keď server spadne skôr, než riadok zapíše (zlomok sekundy, pri plnom alebo
+  zaseknutom disku dlhšie), a databáza sa vráti, platí heslo zo zálohy.
+- Keď server už bežal s obrazom disku starším než súbor, posledné je heslo z
+  obrazu. Účtu bez vlastných kľúčov (len číta zdieľané priečinky) ho nechá aj
+  obnova novšej zálohy. Pomôže `--old-password MENO`, alebo heslo zmeniť znova.
+
+Testy: `tests/test_s2_login_records.py`, `tests/test_s2_login_records_mariadb.py`,
+mutanty LR1 až LR39.
 
 Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
 neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu

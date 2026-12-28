@@ -2554,7 +2554,7 @@ Vek poslednej zálohy v hodinách ukáže `GET /health` (`backup_age_hours`) a `
 
 | Čo | Prečo |
 |----|-------|
-| adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza a zoznam zmien tímu. Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
+| adresár `backups` (stačí najnovšia záloha a `team-changes.log`) | celá databáza, zoznam zmien tímu a heslá zmenené po zálohe (zapečatené). Čítať ich smie len root a server, kopírujte cez `sudo`. Adresár leží pri zdrojovom kóde: kto zmaže ten priečinok, zmaže aj zálohy |
 | `.env`, na iné miesto než zálohy | heslá databázy a `SEZAM_HMAC_SECRET`. S novou hodnotou server beží tiež, len zabudne dôveryhodné siete vlastníkov a limity podľa adries a zmenia sa falošné salty neznámych mien |
 
 `jwt_key.bin` (volume `sezam-api-data`) v zálohe nie je a k zálohám ho nedávajte: s databázou stačí na podpísanie platných prihlásení. Bez neho si server vyrobí nový a každý sa raz prihlási znova.
@@ -2586,7 +2586,19 @@ gunzip -c DUMP.sql.gz | docker exec -i sezam-db sh -c 'mariadb -uroot -p"$MARIAD
 docker start sezam-api
 ```
 
-**`team-changes.log`** vedľa záloh (`server/app/team_changes.py`): jeden riadok na každý záznam tímového denníka a na každú zmenu hesla alebo kľúčov, napr. `2026-12-27 10:12 UTC karol (9f3a…) removed, by adam (…)`. Len sa dopisuje, aj po návrate databázy, takže po obnove vie, čo záloha nevie. Za vetou je v JSON sám podpísaný záznam: kto súbor prepíše, vie vymyslieť vetu, ale nie záznam, vie len odobrať posledné. Čokoľvek, čo súbor číta, sa preto riadi záznamami; meno účtu a otlačok jeho prihlasovacieho záznamu nepodpisuje nikto a sú len informácia.
+**`team-changes.log`** vedľa záloh (`server/app/team_changes.py`): jeden riadok na každý záznam tímového denníka a na každú zmenu hesla alebo kľúčov, napr. `2026-12-27 10:12 UTC karol (9f3a…) removed, by adam (…)`. Len sa dopisuje, aj po návrate databázy, takže po obnove vie, čo záloha nevie. Za vetou je v JSON sám podpísaný záznam: kto súbor prepíše, vie vymyslieť vetu, ale nie záznam, vie len odobrať posledné. Pri účte je za vetou celý prihlasovací záznam: zapečatený keypair, soli, overovač hesla a všetky vlastné zapečatené kľúče účtu (súkromné priečinky, u admina aj zdieľané). Zapisuje sa ešte pred odpoveďou na zmenu hesla. Na disk čaká najviac 2 sekundy: plný ani zaseknutý disk zmenu hesla nezastaví, riadok sa dopíše pri ďalšom pohľade (do 15 s, po chybe do 10 min).
+
+**Súbor je odteraz rovnako citlivý ako záloha** (`0600`, dá sa na ňom hádať heslo) a drží aj staré prihlasovacie záznamy, dlhšie než zálohy. Kto doň smie písať, vie účtu vrátiť staršie heslo alebo ho vymknúť, aj za behu servera a bez obnovy. Jeden adresár záloh patrí jednému serveru. **Súbor nepresúvajte, nemažte ani nevracajte starší:** bez neho server založí nový, len s dnešnými heslami, a obnova staršej zálohy oživí uniknuté heslá všetkým.
+
+**Heslo zmenené po zálohe platí aj po obnove.** Databáza sa vrátila, či príkazom, alebo výmenou disku bez neho: server vezme zo súboru novší prihlasovací záznam a zapíše ho naraz so všetkými kľúčmi (pri obnove, pri každom štarte a keď si to všimne za behu). Uniknuté staré heslo ostane mŕtve a nové otvorí trezor aj na novom zariadení. Čo je novšie, hovorí poradie riadkov, nie hodiny ani číslo epochy. Berie sa len celok: tá istá identita účtu, kontrolný súčet riadka a ku každému vlastnému kľúču v databáze novší podpísaný. Inak sa nemení nič, platí heslo zo zálohy a obnova účet vymenuje (napr. zmena identity; tú vyrieši krok 4). Zariadenia si kľúče stiahnu ako každú inú zmenu; relácia starého hesla skončí.
+
+Keď nové heslo nikto nevie, alebo ho zvolil niekto cudzí, obnovte tú istú zálohu znova a pridajte meno (aj viackrát):
+
+```bash
+docker compose run --rm sezam-api python -m server.app.backup restore --old-password MENO
+```
+
+Heslo zo zálohy dostane len ten, koho menujete; ostatným ostane novšie. Zapíše sa do súboru ako jeho posledné, platí teda aj po ďalšom štarte a po obnove tej istej zálohy (iná záloha: `docs/ZNAME_OBMEDZENIA.md`). Ak ho pozná aj niekto iný, zmeňte ho. Keď nové heslo zvolil niekto cudzí, mal trezor otvorený: majiteľ nech po prihlásení vytvorí aj nové kľúče (`sezam rotate-identity`). Meno, ktoré v zálohe nemá heslo, príkaz odmietne a databázu nezmení. Kým príkaz nenapíše `The password of the backup opens the vault again of: MENO`, môže platiť ešte novšie heslo: keď sa preruší alebo na disku nie je miesto, spustite ho znova.
 
 Po obnove zariadenia:
 

@@ -18,6 +18,7 @@ import json
 import pathlib
 import re
 import tempfile
+import time
 from types import SimpleNamespace
 
 import aiomysql
@@ -220,7 +221,10 @@ class _Cursor(_Opening, MockCursor):
         elif "information_schema.STATISTICS" in sql:
             self._results = list(maria.indexes)
         elif "SELECT GET_LOCK(" in sql:
-            self._results = [(int(maria.locks.setdefault(args[0], self.conn) is self.conn),)]
+            until = time.monotonic() + min(args[1] if len(args) > 1 else 0, 0.5)  # nobody waits a minute here
+            while maria.locks.setdefault(args[0], self.conn) is not self.conn and time.monotonic() < until:
+                await asyncio.sleep(0.01)
+            self._results = [(int(maria.locks[args[0]] is self.conn),)]
             if not self._results[0][0]:
                 await asyncio.sleep(0)  # waited for, in vain
         elif "RELEASE_LOCK(" in sql:
@@ -257,6 +261,9 @@ class _Cursor(_Opening, MockCursor):
             table = sql.split("`")[1]
             names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]
             self._results = [tuple(row.get(name) for name in names) for row in self._storage[table]]
+        elif sql.startswith("SELECT id, username FROM restoring__users"):
+            self._results = [(u["id"], u["username"]) for u in self._storage["restoring__users"]
+                             if u["encrypted_keypair"] is not None or "encrypted_keypair IS NOT NULL" not in sql]
         elif sql.startswith("INSERT INTO `"):
             table = sql.split("`")[1]
             names = [c["COLUMN_NAME"] for c in maria.columns if c["TABLE_NAME"] == table]

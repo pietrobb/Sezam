@@ -46,8 +46,8 @@ def _keypair() -> bytes:
     return bytes((1, 1, 7)) + os.urandom(194)
 
 
-async def _rotation(client, sk, keypair: bytes, proof: bytes) -> dict:
-    challenge = (await client.post("/api/auth/challenge", json={"username": "admin"})).json()["challenge"]
+async def _rotation(client, sk, keypair: bytes, proof: bytes, username: str = "admin") -> dict:
+    challenge = (await client.post("/api/auth/challenge", json={"username": username})).json()["challenge"]
     return {
         "encrypted_keypair": keypair.hex(),
         "argon2_salt": "ab" * 16,
