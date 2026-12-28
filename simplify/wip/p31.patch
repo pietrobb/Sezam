@@ -7352,23 +7352,10 @@ index 400a73b..d70445a 100644
                  version=row["version"],
              )
 diff --git a/src/sezam/vault/sync_common.py b/src/sezam/vault/sync_common.py
-index 39c64e7..e2facb0 100644
+index 39c64e7..5d3e251 100644
 --- a/src/sezam/vault/sync_common.py
 +++ b/src/sezam/vault/sync_common.py
-@@ -175,11 +175,10 @@ STALE_KEY_EPOCH = "stale_key_epoch"
- KEY_CHANGE_MISSES_DEKS = "key_change_misses_deks"
- WRONG_CURRENT_PASSWORD = "wrong_current_password"
- KEY_CHANGE_NEEDS_PROOF = "key_change_needs_proof"
--IDENTITY_ROTATION_NEEDS_NEW_KEYS = "identity_rotation_needs_new_keys"
- ATOMIC_BATCH_CONFLICT = "atomic_batch_conflict"
- IDENTITY_KEY_ROTATED = "identity_key_rotated"
- IDENTITY_KEY_RETIRED = "identity_key_retired"
--KEY_ROTATION_REQUIRED = "key_rotation_required"
-+IDENTITY_ROTATION_NEEDS_NEW_KEYS = "identity_rotation_needs_new_keys"
- TOKEN_INVALID = "token_invalid"
- TOKEN_REVOKED = "token_revoked"
- TEAM_LOG_HEAD_MOVED = "team_log_head_moved"
-@@ -501,13 +500,6 @@ class TofuKeyChangeError(RuntimeError):
+@@ -501,13 +501,6 @@ class TofuKeyChangeError(RuntimeError):
          self.signing_key_ring = signing_key_ring or (signing_pk,)
  
  
@@ -7382,7 +7369,7 @@ index 39c64e7..e2facb0 100644
  class KeyEpochStale(RuntimeError):
      """The account's key material was rotated on another device.
  
-@@ -534,10 +526,6 @@ class _AuditLostByRestore(RuntimeError):
+@@ -534,10 +527,6 @@ class _AuditLostByRestore(RuntimeError):
      """A push that cannot wait for a full resync met a server restored from a backup."""
  
  
