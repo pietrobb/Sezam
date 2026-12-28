@@ -63,7 +63,7 @@ index 0c50a36..58e12f5 100644
      if: github.event_name != 'schedule'
 diff --git a/docs/SIMPLIFICATION.md b/docs/SIMPLIFICATION.md
 new file mode 100644
-index 0000000..428265d
+index 0000000..899f004
 --- /dev/null
 +++ b/docs/SIMPLIFICATION.md
 @@ -0,0 +1,25 @@
@@ -85,13 +85,13 @@ index 0000000..428265d
 +| Entries on the list "not yet" (stories and kinds of cuts) | 70 | 70 | 0 |
 +| Excuses in the judge of the random model ("because it waits") | about 20 | about 20 | 0 |
 +| Mutants whose subject the simplification takes away | 886 of 1,751 | 886 | 0 |
-+| Program lines | 129,033 | 129,033 | about 3,000 fewer by step 4 |
++| Program lines | 125,844 | 125,844 | about 3,000 fewer by step 4 |
 +| Test lines | 189,642 | 189,642 | falls with step 5 |
 +| Document lines (`docs/*.md`) | 10,955 | 10,980 | under 6,000 |
 +
-+Program lines: desktop 58,312, server 13,502, page 16,294, phone 27,328, core 13,597. Test lines: Python 167,411 without `tests/model/`, phone 22,231.
++Program lines: desktop 58,312, server 13,502, page 16,294, phone 27,328, core 10,408. Test lines: Python 167,411 without `tests/model/`, phone 22,231.
 +
-+How they are counted: `git ls-files 'src/*.py' | xargs cat | wc -l`, and the same with `server/*.py`, `web/static/js/*.js` without `vendor/`, `mobile/lib/*.dart`, `core/*.rs`, `tests/*.py`, `mobile/*test*.dart`. The first three rows are the counters `stored_side_notes`, `stored_operations` and `waiting_states` of `scripts/metrics_ratchet.py`, which package 3.1 adds. The rows of stories come from `python tests/model/replay.py tell`.
++How they are counted: `git ls-files 'src/*.py' | xargs cat | wc -l`, and the same with `server/*.py`, `web/static/js/*.js` without `vendor/`, `mobile/lib/*.dart`, `core/src/*.rs`, `tests/*.py`, `mobile/*test*.dart`. The first three rows are the counters `stored_side_notes`, `stored_operations` and `waiting_states` of `scripts/metrics_ratchet.py`, which package 3.1 adds. The rows of stories come from `python tests/model/replay.py tell`.
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
 index 7b3e7cc..522fd44 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md

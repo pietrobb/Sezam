@@ -694,7 +694,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..aa782f5 100644
+index 7af09d3..dfdb972 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,13 @@ class Mutant:
@@ -992,7 +992,7 @@ index 7af09d3..aa782f5 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13128,289 @@ MUTANTS += (
+@@ -13229,6 +13128,297 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -1278,6 +1278,14 @@ index 7af09d3..aa782f5 100644
 +        '                raise\n',
 +        ("tests/test_review10_readmit.py::test_a_member_who_lost_the_rotated_device_is_readmitted",),
 +        "a member whose keys the log retired cannot make new ones: no way back for him",
++    ),
++    Mutant(
++        "KC43", "open", "src/sezam/vault/sync_resync.py",
++        '            and server_versions[obj["id"]] >= own_wraps.get(obj["id"], (b"", 0))[1]\n',
++        '',
++        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
++         "[SecondAdminMachine-r13-d26-sa-reseed-behind-the-log]",),
++        "a server that sends an old copy of a key after a password change takes the wrap that opens",
 +    ),
  )
  
@@ -8747,7 +8755,7 @@ index 4b183ea..6322d49 100644
          self, dek_id: bytes, dek: bytearray, folder_id: Optional[str]
      ) -> tuple[bytes, bytearray]:
 diff --git a/src/sezam/vault/sync_resync.py b/src/sezam/vault/sync_resync.py
-index 73220dc..733073f 100644
+index 73220dc..4fe4187 100644
 --- a/src/sezam/vault/sync_resync.py
 +++ b/src/sezam/vault/sync_resync.py
 @@ -34,16 +34,9 @@ class ResyncMixin:
@@ -8791,7 +8799,22 @@ index 73220dc..733073f 100644
              return {}
          return {
              row["id"]: (bytes(row["encrypted_dek"]), row["version"])
-@@ -546,8 +536,12 @@ class ResyncMixin:
+@@ -522,12 +512,14 @@ class ResyncMixin:
+         # the admin sent again as theirs, stays theirs (foreign). Kept as ours
+         # it counted as sent, no push could carry it, and a password change
+         # waited for it for good. It opens as any replaced key (key_store).
++        # Not a copy older than the one here: that is the server gone back.
+         from .. import teamlog
+ 
+         team = self.team_state()
+         taken_over = {
+             obj["id"] for obj in objects
+             if team is not None and obj["id"] in server_versions and obj["id"] in team.dek_index
++            and server_versions[obj["id"]] >= own_wraps.get(obj["id"], (b"", 0))[1]
+             and self._signer_id(obj) != self._user_id
+             and teamlog.key_generation(team, team.dek_index[obj["id"]][0], obj["id"])[0] == "old"
+         }
+@@ -546,8 +538,12 @@ class ResyncMixin:
                  (wrap, version, dek_id),
              )
              foreign.discard(dek_id)
@@ -8806,7 +8829,7 @@ index 73220dc..733073f 100644
              else:
                  logger.warning(
                      "Full resync: the server's wrap of DEK %s at version %d does not "
-@@ -632,6 +626,10 @@ class ResyncMixin:
+@@ -632,6 +628,10 @@ class ResyncMixin:
          the current password). Bringing a server back after data loss is the
          manual procedure (docs/TECHNICKA_DOKUMENTACIA.md, SERVER_LOST_DATA_STEPS).
          """
@@ -8817,7 +8840,7 @@ index 73220dc..733073f 100644
          self._require_current_kek()
          blocker = log_put_back.full_resync_refusal(self)  # puts back the lost log first
          if blocker:
-@@ -712,10 +710,6 @@ class ResyncMixin:
+@@ -712,10 +712,6 @@ class ResyncMixin:
          }
          objects = verified
          gc_floor = resp.get("gc_floor_seq")
@@ -8828,7 +8851,7 @@ index 73220dc..733073f 100644
          key_resend.take_over_archived_keys(
              self._db, self._dek_mgr, set(ids_by_type["dek"]) | set(ids_by_type["dek_archive"]))
          # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
-@@ -765,17 +759,14 @@ class ResyncMixin:
+@@ -765,17 +761,14 @@ class ResyncMixin:
          held_on = {row["id"]: row["key"] for row in self._db.fetchall(
              "SELECT id, dek_id AS key FROM nodes UNION ALL SELECT e.id, COALESCE(e.dek_id, n.dek_id) "
              "FROM entries e JOIN nodes n ON n.id = e.node_id")}
@@ -8851,7 +8874,7 @@ index 73220dc..733073f 100644
              set(ids_by_type["dek"]) | set(log_named), set(ids_by_type["dek_archive"]))
          log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
              set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
-@@ -978,25 +969,9 @@ class ResyncMixin:
+@@ -978,25 +971,9 @@ class ResyncMixin:
                              obj_id, server_copy.get("version", 1), server_copy["payload_hash"],
                              parent=server_copy.get("parent_ref") or "",
                          )
@@ -8878,7 +8901,7 @@ index 73220dc..733073f 100644
              served_roots = [
                  obj["id"]
                  for obj in objects
-@@ -1043,13 +1018,6 @@ class ResyncMixin:
+@@ -1043,13 +1020,6 @@ class ResyncMixin:
                  # top-level folder 'Root' on every device of the account.
                  drop_unsent_root(self._db, self._dek_mgr, own_root["id"], own_root["dek_id"], ids_by_type["dek"])
              self._reattach_orphans()
