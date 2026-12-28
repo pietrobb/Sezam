@@ -543,10 +543,10 @@ index 7b3e7cc..8b24ac5 100644
  ---
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..cee6003 100644
+index b356dac..bbde116 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
-@@ -35,6 +35,26 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
+@@ -35,6 +35,32 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
  Web a mobil nezdieľajú ani nerotujú identitu (`CLIENT_LACKS`). Tieto kroky
  robí v scenári desktop toho istého účtu. Člen „bob“ je v scenároch desktop.
  
@@ -569,11 +569,17 @@ index b356dac..cee6003 100644
 +  číta. S heslom to vyrieši `sezam team-log init`.
 +- Zmena, ktorú začala a nedokončila staršia verzia, stojí sync, kým ju tá istá
 +  staršia verzia nedokončí (`sezam push`). Trezor sa otvorí a číta.
++- Server obnovený zo zálohy spred zmeny vlastných kľúčov člena (nie admina),
++  ktorú ešte nevidelo žiadne zariadenie admina: denník tímu o nej vie len to
++  jedno zariadenie a vrátiť ho nesmie. Trezor na ňom otvorí a číta heslom ako
++  doteraz, ale nesynchronizuje sa (`The server's team log went back`), rovnako
++  ako pred krokom 3.1. Člen sa pripojí na novom trezore heslom, ktoré má teraz
++  server. Doriešiť to má krok 4.
 +
  ## Obnova servera po strate dát
  
  Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
-@@ -110,13 +130,14 @@ Známe pády hĺbkového testu v tejto oblasti:
+@@ -110,13 +136,14 @@ Známe pády hĺbkového testu v tejto oblasti:
  
  Notebook B zmenil kľúče účtu (`sezam rotate-identity`), server prišiel o
  databázu a naplnil ho notebook A, ktorý o zmene nevedel. Full resync B vráti
@@ -594,7 +600,7 @@ index b356dac..cee6003 100644
  
  - Člen: `sezam allow-key-reset` od admina, `sezam rotate-identity`, `sezam
    team-log readmit`.
-@@ -137,7 +158,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
+@@ -137,7 +164,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
  `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
  
  Nový telefón (R13 i19): prvé prihlásenie sa v tom čase odmietne tou istou
@@ -603,7 +609,7 @@ index b356dac..cee6003 100644
  stratené) to isté prihlásenie prejde, aj na telefóne, ktorý to už skúšal.
  Telefón, ktorý trezor už má, sa odomkne, píše ďalej a pri synchronizácii povie
  to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
-@@ -3748,8 +3769,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
+@@ -3748,8 +3775,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
  vpustená“ a ďalší re-key by jej dal nový kľúč). Desktop vypíše príkaz
  `sezam grant-access`, ktorým jej admin kľúč dá, ak ju v tíme chce. Kto bol naozaj
  znova vpustený, má obálku z toho prístupu, aj keď ju ďalšie stratené re-key
@@ -16487,36 +16493,48 @@ index 3990c32..f096ff2 100644
  
      assert copy.exists(), "a password change deleted a copy it could not seal again"
 diff --git a/tests/test_r12_seed120504_ai_off_after_a_reseed.py b/tests/test_r12_seed120504_ai_off_after_a_reseed.py
-index 2754ab2..0244141 100644
+index 2754ab2..893d6d2 100644
 --- a/tests/test_r12_seed120504_ai_off_after_a_reseed.py
 +++ b/tests/test_r12_seed120504_ai_off_after_a_reseed.py
-@@ -15,7 +15,7 @@ from __future__ import annotations
+@@ -15,20 +15,34 @@ from __future__ import annotations
  import pytest
  
  from sezam.mcp import remote_policy
--from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, server_error
-+from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, KeyEpochStale, server_error
- from tests.test_integration_client_server import server  # noqa: F401  (fixture)
++from sezam.vault.sync_client import KeyEpochStale, SyncClient
+ from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, server_error
+-from tests.test_integration_client_server import server  # noqa: F401  (fixture)
++from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
  from tests.test_review9_retired_key_after_restore import _steal_then_restore
  from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
-@@ -31,8 +31,14 @@ def test_the_rotated_device_anchors_its_off_before_the_rotation_is_sent_again(te
-     assert anchor._held(client, home.anchor) == 7
  
  
--def test_the_retired_key_alone_anchors_nothing(team, server, tmp_path):  # noqa: F811
--    _, _, thief, _, _, _ = _steal_then_restore(team, server, tmp_path, "admin")
-+@pytest.mark.parametrize("who", ["admin", "member"])
-+def test_the_retired_key_alone_anchors_nothing(team, server, tmp_path, who):  # noqa: F811
-+    """The member's own row still has it, only the log retired it; the admin's
-+    device put its new keys back in the row at once (ROOT_CAUSE_PLAN step 3.1)."""
-+    _, _, thief, _, _, _ = _steal_then_restore(team, server, tmp_path, who)
-     with pytest.raises(RuntimeError) as refused:
-         remote_policy.ServerAnchor(thief, {}).anchor_off(7)
--    assert server_error(refused.value, 403, IDENTITY_KEY_RETIRED), refused.value
-+    if who == "admin":
-+        assert isinstance(refused.value, KeyEpochStale), refused.value
-+    else:
-+        assert server_error(refused.value, 403, IDENTITY_KEY_RETIRED), refused.value
+ def test_the_rotated_device_anchors_its_off_before_the_rotation_is_sent_again(team, server, tmp_path):  # noqa: F811
+     _, admin, _, _, _ = team
+-    _steal_then_restore(team, server, tmp_path, "admin")
+-    anchor = remote_policy.ServerAnchor(admin, {})
++    url, _ = server
++    _, _, before, _, _, _ = _steal_then_restore(team, server, tmp_path, "admin")  # a copy with the keys before
++    uid = admin.db.get_meta("user_id")
++    # The session in which the rotation goes out again (_send_lost_rotation_again).
++    sender = SyncClient(admin.db, url, before.keypair, uid)
++    sender._linked_to = admin.keypair
++    anchor = remote_policy.ServerAnchor(admin, {"token": sender.authenticate(), "url": sender._server_url})
+     assert anchor.anchor_off(7) is True
++    # A command of its own asks for the password first, as every sync does.
++    with pytest.raises(KeyEpochStale):
++        remote_policy.ServerAnchor(admin, {}).anchor_off(8)
++    client = SyncClient(admin.db, url, admin.keypair, uid)
++    client.set_dek_manager(admin.dek_mgr)
++    client.adopt_rotated_key_material(admin, PASSWORD)
++    anchor = remote_policy.ServerAnchor(admin, {})
++    assert anchor.anchor_off(8) is True
+     home = remote_policy.ai_access.anchor_home(admin)
+     client = remote_policy._anchor_client(admin, home, {})
+-    assert anchor._held(client, home.anchor) == 7
++    assert anchor._held(client, home.anchor) == 8
+ 
+ 
+ def test_the_retired_key_alone_anchors_nothing(team, server, tmp_path):  # noqa: F811
 diff --git a/tests/test_r12_seed120504_invite_sends_the_rotation_first.py b/tests/test_r12_seed120504_invite_after_a_rotation.py
 similarity index 70%
 rename from tests/test_r12_seed120504_invite_sends_the_rotation_first.py
