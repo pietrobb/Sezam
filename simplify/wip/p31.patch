@@ -2758,7 +2758,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..2b954e4 100644
+index 7af09d3..aa6f073 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,21 @@ class Mutant:
@@ -3375,6 +3375,35 @@ index 7af09d3..2b954e4 100644
 +        "SPEC G4: a key that does not open is not named, and the server refuses every change",
 +    ),
 +    Mutant(
++        "KC81", "revert", "src/sezam/vault/sync_apply.py",
++        '                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])\n',
++        "",
++        (KCKEEP + "test_a_key_the_server_still_opens_goes_with_the_change",),
++        "the server's copy of an own key, which opens, does not take the place of the one here, which does not: "
++        "after a password change nothing opens the folder",
++    ),
++    Mutant(
++        "KC82", "revert", KC,
++        "                raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)\n",
++        '                raise CryptoError("not here")\n',
++        (KCKEEP + "test_a_key_only_this_device_keeps_open_goes_with_the_change",),
++        "a folder this device still shows is lost with the password change",
++    ),
++    Mutant(
++        "KC83", "revert", "src/sezam/vault/sync_own_keys.py",
++        "if any(level == recipient[2] and opens(blob, recipient_pk) for level, blob in envelopes):",
++        "if any(opens(blob, recipient_pk) for level, blob in envelopes):",
++        (KCKEEP + "test_a_right_raised_while_the_member_changed_his_keys_reaches_him",),
++        "SPEC G3: an envelope of a lower right counts, and the member has none he can use",
++    ),
++    Mutant(
++        "KC84", "open", KC,
++        "        if refused is not None and has is False:\n",
++        "        if refused is not None and not has:\n",
++        (KCR + "test_a_reset_taken_and_the_network_gone",),
++        "a refused second try says that nothing was changed, though nobody could say what became of the first",
++    ),
++    Mutant(
 +        "KC18", "open", KC,
 +        '        if dek_id in foreign and teamlog.may_hold_key(team, me, dek_id):\n            seal(',
 +        '        if False:\n            seal(',
@@ -3715,35 +3744,6 @@ index 7af09d3..2b954e4 100644
 +        (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
 +        "a folder made offline goes out after the change with its key under the password before: nobody opens it",
 +    ),
-+    Mutant(
-+        "KC81", "revert", "src/sezam/vault/sync_apply.py",
-+        '                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])\n',
-+        "",
-+        (KCKEEP + "test_a_key_the_server_still_opens_goes_with_the_change",),
-+        "the server's copy of an own key, which opens, does not take the place of the one here, which does not: "
-+        "after a password change nothing opens the folder",
-+    ),
-+    Mutant(
-+        "KC82", "revert", KC,
-+        "                raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)\n",
-+        '                raise CryptoError("not here")\n',
-+        (KCKEEP + "test_a_key_only_this_device_keeps_open_goes_with_the_change",),
-+        "a folder this device still shows is lost with the password change",
-+    ),
-+    Mutant(
-+        "KC83", "revert", "src/sezam/vault/sync_own_keys.py",
-+        "if any(level == recipient[2] and opens(blob, recipient_pk) for level, blob in envelopes):",
-+        "if any(opens(blob, recipient_pk) for level, blob in envelopes):",
-+        (KCKEEP + "test_a_right_raised_while_the_member_changed_his_keys_reaches_him",),
-+        "SPEC G3: an envelope of a lower right counts, and the member has none he can use",
-+    ),
-+    Mutant(
-+        "KC84", "open", KC,
-+        "        if refused is not None and has is False:\n",
-+        "        if refused is not None and not has:\n",
-+        (KCR + "test_a_reset_taken_and_the_network_gone",),
-+        "a refused second try says that nothing was changed, though nobody could say what became of the first",
-+    ),
 +    # The phone's half.
 +    Mutant(
 +        "KC62", "open", KCDS,
@@ -3971,7 +3971,7 @@ index a59e583..77c091e 100644
      configured: bool
      threshold: Optional[int] = None
 diff --git a/server/app/routers/recovery.py b/server/app/routers/recovery.py
-index 9a93327..ee9f45a 100644
+index 9a93327..f189e4b 100644
 --- a/server/app/routers/recovery.py
 +++ b/server/app/routers/recovery.py
 @@ -53,37 +53,9 @@ async def store_recovery_blob(
@@ -4121,9 +4121,9 @@ index 9a93327..ee9f45a 100644
 +    ``with_new_password``: the same request replaces the account's password,
 +    which proves itself (sync._authorize_key_material_change); the wrap of the
 +    current recovery key then needs no proof of its own. The login record the
-+    server has already, sent again, replaces nothing. A NEW key always
-+    does, before its record is in the log: named there first, it would vouch
-+    for the change of the password itself.
++    server has already, sent again, replaces nothing. A NEW key always does,
++    before its record is in the log: named there first, it would vouch for the
++    change of the password itself (a record without a blob does not come here).
 +    """
 +    if not is_admin:
 +        raise HTTPException(
