@@ -791,7 +791,7 @@ index 5370009..587cf34 100644
      "OrgRecoveryKeypairResponse.encrypted_keypair": Field(UNREAD, "not read by the desktop"),
      "OrgRecoveryKeypairResponse.argon2_salt": Field(UNREAD, "not read by the desktop"),
 diff --git a/src/sezam/authority.py b/src/sezam/authority.py
-index d69fd6f..99fb328 100644
+index d69fd6f..ee04334 100644
 --- a/src/sezam/authority.py
 +++ b/src/sezam/authority.py
 @@ -65,8 +65,8 @@ VAULT: dict[str, Op] = {
@@ -805,15 +805,17 @@ index d69fd6f..99fb328 100644
      "create_entry": pushed("a new entry", "tests/test_e2e_scenarios.py"),
      "create_node": pushed("a new folder", "tests/test_e2e_scenarios.py"),
      "create_personal_folder": pushed("a personal folder with a key of its own (no admin envelope)",
-@@ -86,7 +86,6 @@ VAULT: dict[str, Op] = {
+@@ -84,9 +84,6 @@ VAULT: dict[str, Op] = {
+         "an access envelope with the folder key, and the log's access.set", LOG_ADMIN, (PUSH, APPEND),
+         tests=("tests/test_grant_folder_access.py", "tests/test_review9_desktop_tree_authority.py"),
      ),
-     "held_kdf": read("tests/test_lost_rotation_sent_again_sm23b.py",
-                      note="a copy of the unlocked KEK, for re-sending a lost rotation with its own salt"),
+-    "held_kdf": read("tests/test_lost_rotation_sent_again_sm23b.py",
+-                     note="a copy of the unlocked KEK, for re-sending a lost rotation with its own salt"),
 -    "key_change_unpushed": read("tests/test_inv7_unlock_never_blocked.py"),
      "list_entries": read("tests/test_gui_e2e_flow.py"),
      "list_nodes": read("tests/test_gui_e2e_flow.py"),
      "lock": local("forgets the unlocked keys", "tests/test_e2e_scenarios.py"),
-@@ -94,10 +93,16 @@ VAULT: dict[str, Op] = {
+@@ -94,10 +91,16 @@ VAULT: dict[str, Op] = {
      "move_node": pushed("moves a folder (re-sealed to the target's key)", "tests/test_review9_move_node_reseal.py"),
      "opens_key": read("tests/test_r13_d15_sa_web_lost_rekey.py"),
      "org_recovery": Op(
@@ -833,7 +835,7 @@ index d69fd6f..99fb328 100644
      "org_recovery_configured": read("tests/test_org_recovery_resetup_review_n4.py"),
      "password_form": read("tests/test_password_nfc_review_m8.py"),
      "read_entry": read("tests/test_e2e_scenarios.py"),
-@@ -116,7 +121,7 @@ VAULT: dict[str, Op] = {
+@@ -116,7 +119,7 @@ VAULT: dict[str, Op] = {
                                       part_of=("sezam.vault.team_migration:hand_over_admin",)),
      "settle_handover_envelopes": local("drops or marks sent the envelopes of a handover that failed or landed",
                                         part_of=("sezam.vault.team_migration:hand_over_admin",)),
@@ -842,7 +844,7 @@ index d69fd6f..99fb328 100644
                                  "tests/test_org_recovery_resetup_review_n4.py"),
      "unlock": local("opens the vault with the master password", "tests/test_e2e_scenarios.py"),
      "unlock_with_kek": local("opens the vault with a KEK (broker session)", "tests/test_ai_s1b_control.py"),
-@@ -129,11 +134,7 @@ VAULT: dict[str, Op] = {
+@@ -129,11 +132,7 @@ VAULT: dict[str, Op] = {
  
  # ── SyncClient (sezam.vault.sync_client.SyncClient and its mixins) ───────────
  SYNC: dict[str, Op] = {
@@ -854,7 +856,7 @@ index d69fd6f..99fb328 100644
      "adopt_logged_org_recovery": local("a local KEK wrap of a recovery the log names (set up elsewhere)",
                                         part_of=("SyncClient.push",)),
      "adopt_rotated_key_material": Op("this device's key material: a password change made on another device",
-@@ -143,7 +144,7 @@ SYNC: dict[str, Op] = {
+@@ -143,7 +142,7 @@ SYNC: dict[str, Op] = {
                            ("POST /api/users/{user_id}/allow-key-reset",), ("/allow-key-reset",),
                            ("tests/test_key_material_needs_password.py",)),
      "anchor_org_recovery": Op("queues the log's org.recovery naming this vault's recovery key", LOG_ADMIN, (APPEND,),
@@ -863,7 +865,7 @@ index d69fd6f..99fb328 100644
      "append_team_log": Op("team log records, sent now (queued if that fails)", LOG_ADMIN, (APPEND,),
                            tests=("tests/test_team_log_desktop_pull.py",)),
      "approve_user": Op("activates a pending account", SERVER_ADMIN, ("PATCH /api/users/{user_id}/approve",),
-@@ -154,6 +155,9 @@ SYNC: dict[str, Op] = {
+@@ -154,6 +153,9 @@ SYNC: dict[str, Op] = {
                               "about to be withdrawn or lose their sender", part_of=("SyncClient.push",)),
      "carry_keys_of_removed": local("carry_held_keys for envelopes from members a stored log removes",
                                     part_of=("SyncClient.pull", "SyncClient.push")),
@@ -873,7 +875,7 @@ index d69fd6f..99fb328 100644
      "close_rekey_if_landed": local("closes a pending re-key the server already took", part_of=("SyncClient.push",)),
      "confirm_tofu_key_change": local("a member's changed pinned key, after its fingerprint was verified",
                                       "tests/test_sync_conformance.py"),
-@@ -169,11 +173,7 @@ SYNC: dict[str, Op] = {
+@@ -169,11 +171,7 @@ SYNC: dict[str, Op] = {
                                              "tests/test_review10_team_queue.py"),
      "drop_retired_key_holds": local("forgets held-back copies a retired key signed (never applied); unsent work stays",
                                      "tests/test_r11_p1_5_drop_retired_holds.py"),
@@ -885,7 +887,7 @@ index d69fd6f..99fb328 100644
      "flush_team_log": Op("sends queued team records", LOG_ADMIN, (APPEND, RESTORE), ("/api/team-log",),
                           ("tests/test_review13_team_queue_race.py",)),
      "send_handover": Op("the member.role records and the next admin's envelopes, one atomic request", LOG_ADMIN,
-@@ -188,7 +188,6 @@ SYNC: dict[str, Op] = {
+@@ -188,7 +186,6 @@ SYNC: dict[str, Op] = {
      "full_resync_blocker": read("tests/test_sync_state_machine.py"),
      "get_ai_policy": read("tests/test_ai_s1e_server_mariadb.py", calls=("/api/ai-policy",)),
      "get_pull_conflicts": read("tests/test_sync_state_machine.py"),
@@ -893,7 +895,7 @@ index d69fd6f..99fb328 100644
      "list_shares": read("tests/test_crypto.py", calls=("/api/shares",)),
      "list_users": read("tests/test_crypto.py", calls=("/api/users",)),
      "pending_team_changes": read("tests/test_review10_team_queue.py"),
-@@ -202,7 +201,7 @@ SYNC: dict[str, Op] = {
+@@ -202,7 +199,7 @@ SYNC: dict[str, Op] = {
      "pull": Op("applies the server's objects and team log, each checked against the log and signatures",
                 OWNER, (LOCAL,), ("/api/sync", "/api/team-log"), ("tests/test_sync_state_machine.py",),
                 note="the server's data is checked, not trusted (INV-3)"),
@@ -902,7 +904,7 @@ index d69fd6f..99fb328 100644
                 ("/api/sync",), ("tests/test_sync_state_machine.py",)),
      "put_ai_policy": Op("this account's signed AI kill switch", ACCOUNT, ("PUT /api/ai-policy",),
                          ("/api/ai-policy",), ("tests/test_ai_s1e_server_mariadb.py",)),
-@@ -213,14 +212,9 @@ SYNC: dict[str, Op] = {
+@@ -213,14 +210,9 @@ SYNC: dict[str, Op] = {
      "rekey_batch_on_server": read("tests/test_r15_rekey_held_many_deks.py", calls=("/api/objects/held",)),
      "require_trusted_team_log": read("tests/test_inv7_personal_push_while_refused.py"),
      "resolve_conflict": local("settles a pull conflict (keep local or server)", "tests/test_sync_state_machine.py"),
@@ -917,7 +919,7 @@ index d69fd6f..99fb328 100644
      "revoke_share": Op("deletes a share link", "its creator, or " + SERVER_ADMIN, ("DELETE /api/share/{share_id}",),
                         ("/api/share/",), ("tests/test_crypto.py",)),
      "revoke_user": Op("revokes an account on the server", SERVER_ADMIN, ("DELETE /api/users/{user_id}",),
-@@ -230,9 +224,6 @@ SYNC: dict[str, Op] = {
+@@ -230,9 +222,6 @@ SYNC: dict[str, Op] = {
                                              part_of=("SyncClient.queue_team_grant",)),
      "set_aside_team_changes": local("sets queued team changes aside", "tests/test_review10_team_queue.py"),
      "set_dek_manager": local("the key manager the checkpoint is encrypted with", "tests/test_crypto.py"),
@@ -927,7 +929,7 @@ index d69fd6f..99fb328 100644
      "team_log_records": read("tests/test_team_log_desktop.py", note="signs records onto the local head; stores nothing"),
      "team_log_refusal": read("tests/test_inv7_unlock_never_blocked.py"),
      "team_log_trusted": read("tests/test_team_log_desktop.py"),
-@@ -300,17 +291,15 @@ FUNCTIONS: dict[str, Op] = {
+@@ -300,17 +289,15 @@ FUNCTIONS: dict[str, Op] = {
      "oplock:patience": read(part_of=("sezam.mcp.control:pull_brake",),
                              note="how long the operation lock waits after the AI brake (R11-P0-5)"),
      "org_recovery_server:register_while_password_known": Op(
@@ -947,7 +949,7 @@ index d69fd6f..99fb328 100644
      "pending_states:key_reset_way_out": read("tests/test_review10_single_admin.py"),
      "pending_states:mark_bootstrap_upload_pending": local("notes an unfinished key upload", "tests/test_pending_states_blocks.py"),
      "pending_states:pending_states": read("tests/test_sync_state_machine.py"),
-@@ -422,8 +411,8 @@ CLI: dict[str, Op] = {
+@@ -422,8 +409,8 @@ CLI: dict[str, Op] = {
      "create-personal": cli("a personal folder", ACCOUNT, "Vault.create_personal_folder", decided_by=(PUSH,)),
      "generate": cli("", NOBODY),
      "change-password": cli("the master password and the account's key material", ACCOUNT,
@@ -958,7 +960,7 @@ index d69fd6f..99fb328 100644
      "export-key": cli("", NOBODY, note="writes the wrapped key to a file the user names"),
      "import-key": cli("a vault from an exported key", OWNER, "ai_access:seal_new_vault", "outbox:queue_write"),
      "org-recovery-setup": cli("the organisation's recovery", LOG_ADMIN, "org_recovery_server:setup_and_register"),
-@@ -441,9 +430,6 @@ CLI: dict[str, Op] = {
+@@ -441,9 +428,6 @@ CLI: dict[str, Op] = {
                              "snapshots:install_staged"),
      "restore": cli("replaces the vault with a backup file", OWNER, "snapshots:stage_file", "snapshots:install_staged"),
      "import": cli("entries from another password manager", MEMBER, "Vault.create_entry", decided_by=(PUSH,)),
@@ -1724,7 +1726,7 @@ index 26dfedf..f82d6d3 100644
  
  class ServerAnchor:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b138327..8331b54 100644
+index b138327..b0b7171 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -10,9 +10,9 @@ import json
@@ -1996,7 +1998,23 @@ index b138327..8331b54 100644
              AuditLog(self._db).reattribute_unpushed(
                  old_user_id, server_user_id, keypair.to_nacl_signing_key()
              )
-@@ -2395,9 +2236,9 @@ class Vault:
+@@ -2379,15 +2220,6 @@ class Vault:
+             keep_identity_continuation(self._db, self.dek_mgr._kek, server_user_id, bytes(log_named))
+         self.rebind_server_identity(server_user_id, server_keypair)
+ 
+-    def held_kdf(self) -> tuple[bytes, Argon2Params, bytearray]:
+-        """Salt, Argon2 params and a copy of the KEK this vault unlocks with."""
+-        self._require_unlocked()
+-        return (
+-            bytes.fromhex(self._db.get_meta("argon2_salt")),
+-            Argon2Params.from_dict(self._db.get_meta_json("argon2_params")),
+-            bytearray(self.dek_mgr._kek),
+-        )
+-
+     @oplock.held
+     def adopt_account_kek(
+         self,
+@@ -2395,9 +2227,9 @@ class Vault:
          salt: bytes,
          params: Argon2Params,
          key_epoch: int | None = None,
@@ -2007,7 +2025,7 @@ index b138327..8331b54 100644
      ) -> None:
          """Switch this device to the account KEK after Path B recovery.
  
-@@ -2407,16 +2248,16 @@ class Vault:
+@@ -2407,16 +2239,16 @@ class Vault:
          account KEK and future unlocks derive it from the account salt.
  
          ``key_epoch`` is the server's epoch of that key material: the device
@@ -2028,7 +2046,7 @@ index b138327..8331b54 100644
          """
          self._require_unlocked()
          # Review 7c10379: an outdated KEK equal to the account's took the
-@@ -2430,7 +2271,7 @@ class Vault:
+@@ -2430,7 +2262,7 @@ class Vault:
              if key_epoch is not None or before_commit is not None:
                  with self._db.transaction(immediate=True):
                      if key_epoch is not None:
@@ -2037,7 +2055,7 @@ index b138327..8331b54 100644
                      if before_commit is not None:
                          before_commit()
              return
-@@ -2453,7 +2294,7 @@ class Vault:
+@@ -2453,7 +2285,7 @@ class Vault:
              if left_history is not None:
                  self._db.set_meta(PRE_ANCHOR_HISTORY_META, left_history.hex())
              if key_epoch is not None:
@@ -2046,7 +2064,7 @@ index b138327..8331b54 100644
              # With a server epoch the server already holds this rotation and
              # its DEK versions; rival local versions would conflict with them.
              self.dek_mgr.rewrap_all_deks(new_kek, bump_version=key_epoch is None)
-@@ -2479,7 +2320,9 @@ class Vault:
+@@ -2479,7 +2311,9 @@ class Vault:
                  self._db.set_meta("org_recovery_stale", "0")
              elif self._db.get_meta("org_recovery_pk"):
                  self._db.set_meta("org_recovery_stale", "1")
@@ -2057,7 +2075,7 @@ index b138327..8331b54 100644
              if before_commit is not None:
                  before_commit()
              self._db.commit()
-@@ -2491,14 +2334,14 @@ class Vault:
+@@ -2491,14 +2325,14 @@ class Vault:
              raise
          self._reseal_unsent_copies(old_kek)
          old_kek[:] = b"\x00" * len(old_kek)
@@ -2074,7 +2092,7 @@ index b138327..8331b54 100644
  
      def _reseal_unsent_copies(self, old_kek: bytearray) -> None:
          """The copies of the work a full resync set aside open with the
-@@ -2547,11 +2390,6 @@ class Vault:
+@@ -2547,11 +2381,6 @@ class Vault:
          except Exception as exc:
              logger.warning("The snapshot of the old password was not removed: %s", exc)
  
@@ -2086,7 +2104,7 @@ index b138327..8331b54 100644
      def _org_recovery_wrap(self, kek: bytes | bytearray) -> Optional[bytes]:
          """``kek`` sealed to the configured org recovery key, or None."""
          recovery_pk_hex = self._db.get_meta("org_recovery_pk")
-@@ -2565,59 +2403,14 @@ class Vault:
+@@ -2565,59 +2394,14 @@ class Vault:
              return None
          return SealedBox(recovery_pk).encrypt(bytes(kek))
  
@@ -2148,7 +2166,7 @@ index b138327..8331b54 100644
  
      def current_auth_proof(self, password: str) -> bytearray:
          """Auth proof of this vault's password (raises ValueError if wrong).
-@@ -2653,417 +2446,150 @@ class Vault:
+@@ -2653,417 +2437,150 @@ class Vault:
  
      @oplock.held
      def change_password(
@@ -2560,17 +2578,10 @@ index b138327..8331b54 100644
 -        # Review 7c10379: the shares of a process with an outdated KEK
 -        # restored a key the vault no longer has.
 -        self._dek_mgr._wrapping_kek_id()
-+        new = self.new_org_recovery(threshold, shares)
-+        self.keep_org_recovery(new)
-+        return new.shares
- 
+-
 -        from nacl.public import SealedBox
 -        from nacl.utils import random as random_bytes
-+    def org_recovery(self, shares: list[tuple[int, bytes]], new_password: str) -> None:
-+        """Set a new password with enough printed shares, on a locked vault
-+        (org_recovery_server.reset_with_shares): on the server first, if any."""
-+        from .org_recovery_server import reset_with_shares
- 
+-
 -        from ..crypto.shamir import split_secret
 -
 -        # R16-L4: the shares carry a secret each key is derived from (version 2).
@@ -2625,10 +2636,16 @@ index b138327..8331b54 100644
 -            "org_recovery_setup",
 -            json.dumps({"threshold": threshold, "shares": shares}).encode(),
 -        )
-+        reset_with_shares(self, shares, new_password)
++        new = self.new_org_recovery(threshold, shares)
++        self.keep_org_recovery(new)
++        return new.shares
  
 -        return shamir_shares
--
++    def org_recovery(self, shares: list[tuple[int, bytes]], new_password: str) -> None:
++        """Set a new password with enough printed shares, on a locked vault
++        (org_recovery_server.reset_with_shares): on the server first, if any."""
++        from .org_recovery_server import reset_with_shares
+ 
 -    @oplock.held
 -    def org_recovery(
 -        self,
@@ -2636,7 +2653,8 @@ index b138327..8331b54 100644
 -        new_password: str,
 -    ) -> None:
 -        """Perform organizational recovery from Shamir shares.
--
++        reset_with_shares(self, shares, new_password)
+ 
 -        Reconstructs the recovery key from shares, unwraps the KEK,
 -        derives a new KEK from the new password, and re-wraps all DEKs.
 +    def note_org_recovery(self) -> None:
@@ -2671,7 +2689,7 @@ index b138327..8331b54 100644
          recovery_pk_hex = self._db.get_meta("org_recovery_pk")
          wrapped_kek_hex = self._db.get_meta("org_recovery_wrapped_kek")
          if not recovery_pk_hex and not wrapped_kek_hex:
-@@ -3076,187 +2602,60 @@ class Vault:
+@@ -3076,187 +2593,60 @@ class Vault:
              recovery_pk = PublicKey(bytes.fromhex(recovery_pk_hex))
          except (ValueError, TypeError) as exc:
              raise ValueError("Invalid organizational recovery public key.") from exc
@@ -2891,7 +2909,7 @@ index b138327..8331b54 100644
  
      # ── Granting a member access to a folder (spec 2.4, tech docs 5.1) ──
  
-@@ -3333,8 +2732,8 @@ class Vault:
+@@ -3333,8 +2723,8 @@ class Vault:
              opened[:] = b"\x00" * len(opened)
              return True
  
@@ -2902,7 +2920,7 @@ index b138327..8331b54 100644
          held = [
              (env, sealed_for_member(env)) for env in self._db.fetchall(
                  "SELECT id, access_level, encrypted_dek FROM access_envelopes "
-@@ -3525,12 +2924,6 @@ class Vault:
+@@ -3525,12 +2915,6 @@ class Vault:
          if rows:
              raise RekeyBlockedByConflicts([r["object_id"] for r in rows])
  
@@ -3054,10 +3072,10 @@ index af1bfd4..e047cc2 100644
          ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
 diff --git a/src/sezam/vault/key_change.py b/src/sezam/vault/key_change.py
 new file mode 100644
-index 0000000..b5deae8
+index 0000000..7f830af
 --- /dev/null
 +++ b/src/sezam/vault/key_change.py
-@@ -0,0 +1,572 @@
+@@ -0,0 +1,574 @@
 +"""A change of the password, of the KDF or of the own keys: on the server, or nothing.
 +
 +SPEC sections 2 and 3 (docs/ROOT_CAUSE_PLAN.md step 3.1). The change is built
@@ -3109,6 +3127,7 @@ index 0000000..b5deae8
 +    FULL_RESYNC_HINT,
 +    KEY_CHANGE_MISSES_DEKS,
 +    KEY_VOUCHERS_INCOMPLETE,
++    REVOKED_ENVELOPE,
 +    STALE_KEY_EPOCH,
 +    STALE_OWN_WRAPS_META,
 +    TEAM_LOG_HEAD_MOVED,
@@ -3319,11 +3338,12 @@ index 0000000..b5deae8
 +
 +
 +def _accounts_not_there(exc: ServerError, body: dict) -> set[str]:
-+    """Whom an envelope of the request names and the server has no account for:
-+    a member from after the backup it was restored from. The change waits for
-+    none of them; their envelopes go after their 'sezam server rejoin'."""
++    """Whom an envelope of the request names and the server lets hold none: a
++    member from after the backup it was restored from (his go after his 'sezam
++    server rejoin'), or one it has as removed. The change waits for nobody."""
 +    refused = exc.detail.get("conflicts") if isinstance(exc.detail, dict) else None
-+    ids = {c.get("id") for c in refused or () if c.get("error") == "unknown target user"}
++    ids = {c.get("id") for c in refused or ()
++           if c.get("error") == "unknown target user" or c.get("code") == REVOKED_ENVELOPE}
 +    return {o["target_user_id"] for o in body["objects"] if o["object_type"] == "envelope" and o["id"] in ids}
 +
 +
@@ -3564,7 +3584,7 @@ index 0000000..b5deae8
 +    - everybody seals to himself, from his own device, what the log lets him
 +      open by an envelope (SPEC Q8), so he waits for no admin.
 +    The log says who and at which level, not this device's rows. Nothing for
-+    the ``absent`` accounts, which the server does not have. Second: the
++    the ``absent`` accounts (_accounts_not_there). Second: the
 +    folders shared with this account whose key does not open here.
 +    """
 +    db, dek_mgr, me = vault.db, vault.dek_mgr, client._user_id
@@ -3787,7 +3807,7 @@ index 711d769..72670e4 100644
      from .team_log_state import rekey_waiting_for_log_key
  
 diff --git a/src/sezam/vault/org_recovery_server.py b/src/sezam/vault/org_recovery_server.py
-index ebc3230..65a6123 100644
+index ebc3230..3aeede5 100644
 --- a/src/sezam/vault/org_recovery_server.py
 +++ b/src/sezam/vault/org_recovery_server.py
 @@ -1,35 +1,46 @@
@@ -3998,7 +4018,7 @@ index ebc3230..65a6123 100644
  
  
  def _client(vault: "Vault") -> SyncClient:
-@@ -219,67 +121,252 @@ def _client(vault: "Vault") -> SyncClient:
+@@ -219,67 +121,263 @@ def _client(vault: "Vault") -> SyncClient:
      return client
  
  
@@ -4193,6 +4213,18 @@ index ebc3230..65a6123 100644
 +    """The recovery key's proof over a fresh challenge (review e4cd15a #1), and
 +    whether the server's recovery is this one: its blob then gets the new wrap.
 +    Without it the server asks for another admin's 'sezam allow-key-reset'."""
++    status = _status(client)
++    if not status.get("configured") and client.team_state() is None:
++        # Lost by the server, and no log names it. The admin of an organisation
++        # without a log is alone, so nobody could allow the reset: he starts the
++        # log as before a first invitation, and the push names the key there.
++        try:
++            client._found_team_log_alone()
++            client.push()
++        except ServerError:
++            raise
++        except RuntimeError as exc:  # an older organisation, with other accounts
++            logger.warning("The team log was not started for the reset: %s", exc)
 +    try:
 +        challenge = key_change.answered(client, "POST", "/api/org-recovery/challenge", {})["challenge"]
 +    except ServerError as exc:
@@ -4200,7 +4232,6 @@ index ebc3230..65a6123 100644
 +        return {}, False
 +    # Review 12: the bare challenge only passed until 2027-05-01.
 +    signature = signing_key.sign(auth_challenge_message(challenge)).signature.hex()
-+    status = _status(client)
 +    state = client.team_state()
 +    # A restored server may have lost it, or hold the one before; the log still names it.
 +    known = {status.get("recovery_signing_pk"),
@@ -4299,7 +4330,7 @@ index ebc3230..65a6123 100644
      if issue == "other_admin":
          recovery_pk = vault.db.get_meta("org_recovery_pk")
          if vault.db.get_meta(OTHER_ADMIN_NOTED_META) == recovery_pk:
-@@ -289,141 +376,24 @@ def register_while_password_known(vault: "Vault", password: str) -> Optional[str
+@@ -289,141 +387,24 @@ def register_while_password_known(vault: "Vault", password: str) -> Optional[str
      return None
  
  
@@ -5238,12 +5269,14 @@ index 21ad187..aa32504 100644
          self, obj_id: str, dek_id: Optional[str],
          payload: bytes, is_deleted: int, obj: dict,
 diff --git a/src/sezam/vault/sync_client.py b/src/sezam/vault/sync_client.py
-index fd4f68a..9a20ed5 100644
+index fd4f68a..2a412e2 100644
 --- a/src/sezam/vault/sync_client.py
 +++ b/src/sezam/vault/sync_client.py
-@@ -21,18 +21,13 @@ from nacl.signing import VerifyKey
+@@ -20,19 +20,15 @@ import urllib.error
+ from nacl.signing import VerifyKey
  from nacl.exceptions import BadSignatureError
  
++from ..crypto.aead import merge_pre_anchor
  from ..crypto.envelope_crypto import create_envelope
 -from ..crypto.kdf import Argon2Params
 +from ..crypto.kdf import Argon2Params, derive_kek_and_proof, password_forms
@@ -5262,7 +5295,7 @@ index fd4f68a..9a20ed5 100644
  
  if TYPE_CHECKING:
      from .crud import Vault
-@@ -45,10 +40,10 @@ from .sync_common import (
+@@ -45,10 +41,10 @@ from .sync_common import (
      compute_state_hash,
      CONFIRMED_MEMBER_KEYS_META,
      confirm_member_keys,
@@ -5275,18 +5308,18 @@ index fd4f68a..9a20ed5 100644
      key_ring,
      key_rotation_message,
      KeyEpochStale,
-@@ -84,8 +79,8 @@ from .sync_state import SyncStateMixin
+@@ -84,8 +80,8 @@ from .sync_state import SyncStateMixin
  from .. import key_vouchers, teamlog
  from .sync_vouchers import VoucherMixin
  from .sync_writers import WritersMixin
 -from .team_log_local import TeamLogMixin, settle_lost_rotation_keys
 -from .team_log_state import TeamLogMismatch
 +from .team_log_local import TeamLogMixin
-+from .team_log_state import TeamLogMismatch, record_account_anchor
++from .team_log_state import TeamLogMismatch, anchor_pin, record_account_anchor
  
  # Re-exported: callers import these from sync_client.
  __all__ = [
-@@ -132,14 +127,16 @@ class SyncClient(
+@@ -132,14 +128,16 @@ class SyncClient(
          self._voucher_keys: dict[str, bytes] = {}
          self._held_index: dict[tuple[str, int], frozenset] = {}
          self._reset_vouchers()  # the per-pull voucher state (sync_vouchers)
@@ -5306,7 +5339,7 @@ index fd4f68a..9a20ed5 100644
  
      @property
      def token(self) -> Optional[str]:
-@@ -163,73 +160,41 @@ class SyncClient(
+@@ -163,73 +161,41 @@ class SyncClient(
          if self._dek_mgr is not None:
              self._dek_mgr._wrapping_kek_id()
          self._db.require_generation()
@@ -5409,7 +5442,7 @@ index fd4f68a..9a20ed5 100644
          # Review e4cd15a (low): the server's name migration may have moved
          # this account off the stored name; the answer carries the current one.
          # The name is unsigned (INV-3, review e443cbc #428): it is kept only
-@@ -254,43 +219,12 @@ class SyncClient(
+@@ -254,43 +220,12 @@ class SyncClient(
          self._token = resp["token"]
          return True
  
@@ -5459,7 +5492,7 @@ index fd4f68a..9a20ed5 100644
  
      def _report_legacy_kdf_params(self) -> None:
          """Hand the server the KDF params of an account kept without them.
-@@ -361,14 +295,10 @@ class SyncClient(
+@@ -361,14 +296,10 @@ class SyncClient(
          try:
              response = self._request("POST", "/api/users/invite", auth=True)
          except ServerError as exc:
@@ -5477,7 +5510,7 @@ index fd4f68a..9a20ed5 100644
              response = self._request("POST", "/api/users/invite", auth=True)
          return {**response, "genesis_hash": state.genesis_hash}
  
-@@ -645,9 +575,7 @@ class SyncClient(
+@@ -645,9 +576,7 @@ class SyncClient(
              if username == candidate and candidate != stored:
                  self._db.set_meta("username", candidate)
              self._db.set_meta(ROTATED_USERNAME_META, "")
@@ -5488,7 +5521,7 @@ index fd4f68a..9a20ed5 100644
          try:
              if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
                  raise RuntimeError("Server changed the account salt during recovery")
-@@ -656,92 +584,134 @@ class SyncClient(
+@@ -656,92 +585,144 @@ class SyncClient(
                  raise RuntimeError("Server holds no account keypair")
              self._carry_own_anchor(vault, server_keypair, kek)
              key_epoch = int(resp.get("key_epoch") or 0)
@@ -5614,9 +5647,15 @@ index fd4f68a..9a20ed5 100644
 +                raise
 +            if not self._resync_confirmed:
 +                raise key_change.ServerWentBack() from exc
++
++            def still_ahead() -> None:
++                # Cut from here on, the next sign-in with the keys held here is
++                # refused; it comes back to this function (KeyEpochStale).
++                pending_states.set_last_pushed_key_epoch(self._db, key_epoch + 1)
++                self._db.set_meta(SERVER_KEY_MATERIAL_META, "")
++
 +            # What it wrote opens with the server's password, which this vault takes now.
-+            vault.adopt_account_kek(
-+                kek, salt, params, key_epoch=max(key_epoch, int(self._db.get_meta("key_epoch") or "0")))
++            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch, before_commit=still_ahead)
 +            sender.full_resync(confirmed=True)
 +            send()
 +        self._keypair = vault.keypair
@@ -5634,7 +5673,7 @@ index fd4f68a..9a20ed5 100644
 +
 +        ``way_back``: the snapshot from before a change this device made
 +        itself (key_change.py); it stays until the new password opened the
-+        vault. The keys then bring the anchor the change published.
++        vault.
 +        """
 +        held = vault.keypair
 +        same_keys = (account_keypair.signing_pk, account_keypair.encryption_pk) == (held.signing_pk, held.encryption_pk)
@@ -5643,13 +5682,17 @@ index fd4f68a..9a20ed5 100644
 +        carried = {} if same_keys else self.rotation_carried_keys()
 +        waiting = [] if same_keys else key_change.waiting_sealed_again(self, vault, account_keypair)
 +        anchors = held.confirmed_genesis, held.pre_anchor
-+        if same_keys and way_back is not None:
-+            held.confirmed_genesis, held.pre_anchor = account_keypair.confirmed_genesis, account_keypair.pre_anchor
++        # The bundle opened with the password, so its anchor is the account's own.
++        published = (same_keys and account_keypair.confirmed_genesis is not None
++                     and not anchor_pin(self._db, account_keypair.confirmed_genesis)["conflict"])
++        if published:
++            held.confirmed_genesis = account_keypair.confirmed_genesis
++            held.pre_anchor = merge_pre_anchor(account_keypair.pre_anchor, vault._known_pre_anchor())
 +
 +        def bind() -> None:  # Review c02cc47 R17-N5: one transaction with the takeover
 +            self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(bundle).hexdigest())
 +            if same_keys:
-+                if way_back is not None:
++                if published:
 +                    record_account_anchor(self._db, held)
 +                return
 +            vault.bind_taken_over_identity(self._db.get_meta("user_id"), account_keypair, log_named)
@@ -5701,7 +5744,7 @@ index fd4f68a..9a20ed5 100644
          self._token = None
          # Cached push objects hold DEK wraps under the superseded KEK at the
          # same version (the re-wrap keeps versions); resending one would put
-@@ -757,7 +727,16 @@ class SyncClient(
+@@ -757,7 +738,16 @@ class SyncClient(
                  logger.warning("Member keys not pinned: %s", exc)
              finally:
                  former_sk[:] = b"\x00" * len(former_sk)
@@ -5719,7 +5762,7 @@ index fd4f68a..9a20ed5 100644
  
      def prepare_key_change(self) -> None:
          """Log in and pull before a password, KDF or identity change.
-@@ -770,144 +749,40 @@ class SyncClient(
+@@ -770,144 +760,40 @@ class SyncClient(
          local change when the device cannot log in or pull.
          """
          self.authenticate()
@@ -5881,7 +5924,7 @@ index fd4f68a..9a20ed5 100644
      def _signer_id(self, obj: dict) -> str:
          """The account whose key ``_verify_object_signature`` checks.
  
-@@ -1015,29 +890,6 @@ class SyncClient(
+@@ -1015,29 +901,6 @@ class SyncClient(
  
      _key_ring_from_response = staticmethod(key_ring)
  
@@ -5911,7 +5954,7 @@ index fd4f68a..9a20ed5 100644
      def _get_signing_pks(self, user_id: str) -> tuple[bytes, ...]:
          cached = self._signing_key_rings.get(user_id)
          if cached is not None:
-@@ -1056,20 +908,12 @@ class SyncClient(
+@@ -1056,20 +919,12 @@ class SyncClient(
                      signing_pk != self._keypair.signing_pk
                      or encryption_pk != self._keypair.encryption_pk
                  ):
@@ -5987,10 +6030,10 @@ index 400a73b..d70445a 100644
                  version=row["version"],
              )
 diff --git a/src/sezam/vault/sync_common.py b/src/sezam/vault/sync_common.py
-index 39c64e7..437244a 100644
+index 39c64e7..5ddea08 100644
 --- a/src/sezam/vault/sync_common.py
 +++ b/src/sezam/vault/sync_common.py
-@@ -175,7 +175,6 @@ STALE_KEY_EPOCH = "stale_key_epoch"
+@@ -175,11 +175,11 @@ STALE_KEY_EPOCH = "stale_key_epoch"
  KEY_CHANGE_MISSES_DEKS = "key_change_misses_deks"
  WRONG_CURRENT_PASSWORD = "wrong_current_password"
  KEY_CHANGE_NEEDS_PROOF = "key_change_needs_proof"
@@ -5998,7 +6041,12 @@ index 39c64e7..437244a 100644
  ATOMIC_BATCH_CONFLICT = "atomic_batch_conflict"
  IDENTITY_KEY_ROTATED = "identity_key_rotated"
  IDENTITY_KEY_RETIRED = "identity_key_retired"
-@@ -501,13 +500,6 @@ class TofuKeyChangeError(RuntimeError):
+ KEY_ROTATION_REQUIRED = "key_rotation_required"
++IDENTITY_ROTATION_NEEDS_NEW_KEYS = "identity_rotation_needs_new_keys"
+ TOKEN_INVALID = "token_invalid"
+ TOKEN_REVOKED = "token_revoked"
+ TEAM_LOG_HEAD_MOVED = "team_log_head_moved"
+@@ -501,13 +501,6 @@ class TofuKeyChangeError(RuntimeError):
          self.signing_key_ring = signing_key_ring or (signing_pk,)
  
  
@@ -6012,7 +6060,7 @@ index 39c64e7..437244a 100644
  class KeyEpochStale(RuntimeError):
      """The account's key material was rotated on another device.
  
-@@ -534,10 +526,6 @@ class _AuditLostByRestore(RuntimeError):
+@@ -534,10 +527,6 @@ class _AuditLostByRestore(RuntimeError):
      """A push that cannot wait for a full resync met a server restored from a backup."""
  
  
@@ -8189,30 +8237,129 @@ index 065813d..f6760c7 100644
      finally:
          recovered.lock()
 diff --git a/tests/test_account_anchor_bundle.py b/tests/test_account_anchor_bundle.py
-index 7597cd4..40f3f4d 100644
+index 7597cd4..fd720b6 100644
 --- a/tests/test_account_anchor_bundle.py
 +++ b/tests/test_account_anchor_bundle.py
 @@ -13,6 +13,7 @@ import pytest
  from nacl.exceptions import CryptoError
  
  from sezam.crypto import aead
-+from tests.key_changes import change_keys
++from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
  from tests.node_support import node_cmd, requires_node
  from tests.test_integration_client_server import server  # noqa: F401
  from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
-@@ -552,8 +553,7 @@ def test_desktop_anchor_survives_key_changes_and_restart(tmp_path, mode):
+@@ -534,44 +535,69 @@ def test_web_recovery_publishes_browser_pin_into_legacy_bundle(team, server, tmp
+         fresh.lock()
+ 
+ 
+-@pytest.mark.parametrize("mode", ["password", "identity", "recovery"])
+-def test_desktop_anchor_survives_key_changes_and_restart(tmp_path, mode):
+-    from sezam.crypto.keys import KeyPair
+-    from sezam.vault import pending_states
+-    from sezam.vault.key_rotation import open_old_keypair
++KEPT = ("encrypted_keypair", "argon2_salt", "argon2_params", "key_epoch", "kek_dek_id",
++        "pre_anchor_history", "team_log_confirmed_genesis_hash")
++
++
++def _connected(url, path):
++    """The owner's first device on the server, before the team log."""
++    from sezam import cli
+     from tests.test_integration_client_server import PASSWORD, _vault
+ 
+-    vault = _vault(tmp_path / "changes", "owner")
++    vault = _vault(path, "owner")
++    item = vault.create_entry(vault.db.get_meta("root_node_id"), "private", [{"key": "password", "value": "keep-me"}])
++    cli._server_connect_flow(url, vault, PASSWORD)
++    return vault, item
++
++
++def _found_the_log(vault, url) -> str:
++    """The log's genesis, trusted by its founder; no bundle names it yet."""
++    from tests.test_integration_client_server import _client
++
++    client = _client(vault, url)
++    client.create_invitation()
++    assert vault.keypair.confirmed_genesis is None
++    return client.team_state().genesis_hash
++
++
++def _kept(vault) -> dict:
++    return {key: vault.db.get_meta(key) for key in KEPT}
++
++
++@pytest.mark.parametrize("mode", ["password", "identity", "recovery"])
++def test_desktop_anchor_survives_key_changes_and_restart(server, tmp_path, mode):  # noqa: F811
++    from sezam.vault.org_recovery_server import reset_with_shares
++    from tests.test_integration_client_server import PASSWORD
++
++    url, db = server
++    vault, item = _connected(url, tmp_path / "changes")
+     try:
+-        keys = KeyPair.from_private_only(aead.encode_account_keypair(vault.keypair.serialize_private(), GENESIS))
+-        item = vault.create_entry(vault.db.get_meta("root_node_id"), "private", [{"key": "password", "value": "keep-me"}])
+-        vault.rebind_server_identity(vault.db.get_meta("user_id"), keys)
+-        new_password = PASSWORD + "-new"
++        genesis = _found_the_log(vault, url)
++        first, second = PASSWORD + "-anchored", PASSWORD + "-new"
++        change_keys(vault, PASSWORD, first)  # the publication
++        assert vault.keypair.confirmed_genesis == genesis
++        held = vault.keypair.signing_pk
+         if mode == "recovery":
+-            shares = vault.setup_org_recovery(threshold=2, shares=3)
++            shares = print_shares(vault, first)
              vault.lock()
-             vault.org_recovery(shares[:2], new_password)
+-            vault.org_recovery(shares[:2], new_password)
++            reset_with_shares(vault, shares[:2], second)
          else:
 -            proof = vault.change_password(PASSWORD, new_password, rotate_identity=mode == "identity")
 -            proof[:] = bytes(len(proof))
-+            change_keys(vault, PASSWORD, new_password, rotate_identity=mode == "identity")
-         assert vault.keypair.confirmed_genesis == GENESIS
-         if mode == "identity":
-             old = open_old_keypair(pending_states.key_change_journal(vault.db), vault.current_kek, vault.db.get_meta("user_id"))
-@@ -588,8 +588,7 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+-        assert vault.keypair.confirmed_genesis == GENESIS
+-        if mode == "identity":
+-            old = open_old_keypair(pending_states.key_change_journal(vault.db), vault.current_kek, vault.db.get_meta("user_id"))
+-            previous = KeyPair.from_private_only(old)
+-            assert previous.confirmed_genesis == GENESIS
+-            assert previous.signing_pk != vault.keypair.signing_pk
+-            previous.zeroize()
+-            old[:] = bytes(len(old))
++            change_keys(vault, first, second, rotate_identity=mode == "identity")
++        assert vault.keypair.confirmed_genesis == genesis
++        assert (vault.keypair.signing_pk != held) == (mode == "identity")
++        user = db._storage["users"][0]
++        assert aead.decrypt_account_keypair(
++            bytes(user["encrypted_keypair"]), vault.current_kek, user["id"].encode())[1] == genesis
+         vault.lock()
+-        vault.unlock(new_password)
+-        assert vault.keypair.confirmed_genesis == GENESIS
++        vault.unlock(second)
++        assert vault.keypair.confirmed_genesis == genesis
+         assert vault.get_field_value(item, "password") == "keep-me"
+     finally:
+         vault.lock()
+ 
+ 
+ @pytest.mark.parametrize("path", ["password", "identity", "recovery", "later-change"])
+-def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
++def test_desktop_never_returns_to_a_pre_anchor_password(server, tmp_path, path):  # noqa: F811
+     """Capability run 269: the anchored bundle records the password state it left.
+ 
+     Publishing moved P0 -> P1; the server may keep the P0 bundle without the
+@@ -579,22 +605,22 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+     """
+     from sezam.crypto.kdf import Argon2Params, derive_kek
+     from sezam.vault.crud import PRE_ANCHOR_PASSWORD_REFUSED
+-    from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
+-    from tests.test_integration_client_server import PASSWORD, _vault
++    from sezam.vault.org_recovery_server import reset_with_shares
++    from tests.test_integration_client_server import PASSWORD
+ 
+-    vault = _vault(tmp_path / "pre-anchor", "owner")
++    url, _db = server
++    vault, _item = _connected(url, tmp_path / "pre-anchor")
+     try:
+         s0 = bytes.fromhex(vault.db.get_meta("argon2_salt"))
          p0_params = Argon2Params.from_dict(vault.db.get_meta_json("argon2_params"))
-         vault.db.set_meta(CONFIRMED_GENESIS_META, GENESIS)
+-        vault.db.set_meta(CONFIRMED_GENESIS_META, GENESIS)
++        expected = _found_the_log(vault, url)
          p1 = PASSWORD + "-anchored"
 -        proof = vault.change_password(PASSWORD, p1)  # the publication
 -        proof[:] = bytes(len(proof))
@@ -8220,7 +8367,13 @@ index 7597cd4..40f3f4d 100644
          keys, genesis, states = aead.decrypt_account_bundle(
              bytes.fromhex(vault.db.get_meta("encrypted_keypair")), vault.current_kek,
              vault.db.get_meta("user_id").encode())
-@@ -605,10 +604,8 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+         keys[:] = bytes(len(keys))
+-        assert genesis == GENESIS
++        assert genesis == expected
+         kek0 = derive_kek(PASSWORD, s0, p0_params)
+         assert aead.parse_pre_anchor(states) == [
+             (s0, p0_params.time_cost, p0_params.memory_cost, p0_params.parallelism, aead.pre_anchor_check(kek0))]
+@@ -605,77 +631,74 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
          current = p1
          if path == "later-change":
              current = PASSWORD + "-third"
@@ -8229,22 +8382,60 @@ index 7597cd4..40f3f4d 100644
 -            proof = vault.change_password(current, current, Argon2Params(time_cost=1, memory_cost=8192, parallelism=1))
 -            proof[:] = bytes(len(proof))  # keeping the password (a KDF upgrade) is no return
 +            change_keys(vault, p1, current)
-+            change_keys(vault, current, current, Argon2Params(time_cost=1, memory_cost=8192, parallelism=1))
++            change_keys(vault, current, current, new_params=Argon2Params(time_cost=4, memory_cost=65536, parallelism=4))
              vault.lock()
              vault.unlock(current)
              assert vault.keypair.pre_anchor == states
-@@ -620,7 +617,7 @@ def test_desktop_never_returns_to_a_pre_anchor_password(tmp_path, path):
+-        before = [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")]
++        shares = print_shares(vault, current) if path == "recovery" else []
++        before = _kept(vault)
+         with pytest.raises(ValueError, match="before the team anchor"):
+             if path == "recovery":
+-                shares = vault.setup_org_recovery(threshold=2, shares=3)
+-                before = [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")]
                  vault.lock()
-                 vault.org_recovery(shares[:2], PASSWORD)
+-                vault.org_recovery(shares[:2], PASSWORD)
++                reset_with_shares(vault, shares[:2], PASSWORD)
              else:
 -                vault.change_password(current, PASSWORD, rotate_identity=path == "identity")
 +                change_keys(vault, current, PASSWORD, rotate_identity=path == "identity")
          assert str(PRE_ANCHOR_PASSWORD_REFUSED).startswith("This password opened")
          if not vault.is_unlocked:
              vault.unlock(current)
-@@ -650,14 +647,12 @@ def test_desktop_never_returns_to_an_older_pre_anchor_password(tmp_path, path):
+-        assert [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")] == before
+-        assert vault.keypair.pre_anchor == states and vault.keypair.confirmed_genesis == GENESIS
++        assert _kept(vault) == before
++        assert vault.keypair.pre_anchor == states and vault.keypair.confirmed_genesis == genesis
+     finally:
+         vault.lock()
+ 
+ 
+ @pytest.mark.parametrize("path", ["password", "recovery"])
+-def test_desktop_never_returns_to_an_older_pre_anchor_password(tmp_path, path):
++def test_desktop_never_returns_to_an_older_pre_anchor_password(server, tmp_path, path):  # noqa: F811
+     """Capability run 273: A -> B before the anchor, publish B -> C, then C -> A.
+ 
+     The server may keep the A bundle as well as the B one; both lack the anchor.
+     """
+     from sezam.crypto.kdf import Argon2Params, derive_kek
+-    from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
+-    from tests.test_integration_client_server import PASSWORD, _vault
++    from sezam.vault.org_recovery_server import reset_with_shares
++    from tests.test_integration_client_server import PASSWORD
+ 
+-    vault = _vault(tmp_path / "older", "owner")
++    url, _db = server
++    vault, _item = _connected(url, tmp_path / "older")
+     try:
+         s_a = bytes.fromhex(vault.db.get_meta("argon2_salt"))
+         params = Argon2Params.from_dict(vault.db.get_meta_json("argon2_params"))
+         b, c = PASSWORD + "-b", PASSWORD + "-c"
+         if path == "recovery":
+-            shares = vault.setup_org_recovery(threshold=2, shares=3)
++            shares = print_shares(vault, PASSWORD)
              vault.lock()
-             vault.org_recovery(shares[:2], b)  # A -> B, still without the anchor
+-            vault.org_recovery(shares[:2], b)  # A -> B, still without the anchor
++            reset_with_shares(vault, shares[:2], b)  # A -> B, still without the anchor
          else:
 -            proof = vault.change_password(PASSWORD, b)
 -            proof[:] = bytes(len(proof))
@@ -8252,42 +8443,100 @@ index 7597cd4..40f3f4d 100644
          assert vault.keypair.confirmed_genesis is None
          vault.lock()
          vault.unlock(b)  # the recorded A state survives a restart
-         vault.db.set_meta(CONFIRMED_GENESIS_META, GENESIS)
+-        vault.db.set_meta(CONFIRMED_GENESIS_META, GENESIS)
 -        proof = vault.change_password(b, c)  # the publication
 -        proof[:] = bytes(len(proof))
++        genesis = _found_the_log(vault, url)
 +        change_keys(vault, b, c)  # the publication
          kek_a = derive_kek(PASSWORD, s_a, params)
          assert aead.pre_anchor_check(kek_a) in [e[4] for e in aead.parse_pre_anchor(vault.keypair.pre_anchor)]
          kek_a[:] = bytes(len(kek_a))
-@@ -671,7 +666,7 @@ def test_desktop_never_returns_to_an_older_pre_anchor_password(tmp_path, path):
+         assert len(aead.parse_pre_anchor(vault.keypair.pre_anchor)) == 2  # A and B travel in the bundle
++        shares = print_shares(vault, c, replace=True) if path == "recovery" else []
+         vault.lock()
+         vault.unlock(c)
+-        before = [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")]
++        before = _kept(vault)
+         for target in (PASSWORD, b):
+             with pytest.raises(ValueError, match="before the team anchor"):
+                 if path == "recovery":
                      vault.lock()
-                     vault.org_recovery(shares[:2], target)
+-                    vault.org_recovery(shares[:2], target)
++                    reset_with_shares(vault, shares[:2], target)
                  else:
 -                    vault.change_password(c, target)
 +                    change_keys(vault, c, target)
              if not vault.is_unlocked:
                  vault.unlock(c)
-             assert [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")] == before
-@@ -739,9 +734,7 @@ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path,
+-            assert [tuple(r) for r in vault.db.fetchall("SELECT * FROM vault_meta ORDER BY key")] == before
+-        assert vault.keypair.confirmed_genesis == GENESIS
++            assert _kept(vault) == before
++        assert vault.keypair.confirmed_genesis == genesis
+     finally:
+         vault.lock()
+ 
+@@ -722,11 +745,28 @@ def test_desktop_conflicting_anchor_rebind_is_atomic(tmp_path, pin):
+         vault.lock()
+ 
+ 
++def _answers_lost(monkeypatch, *, once: bool) -> None:
++    """The server takes a change of the keys, its answer does not arrive; not
++    ``once``: nor does any answer after it."""
++    from sezam.vault.sync_client import SyncClient
++
++    real, lost = SyncClient._request, []
++
++    def request(self, method, path, data=None, *args, **kwargs):
++        if lost and not once:
++            raise OSError("network down")
++        result = real(self, method, path, data, *args, **kwargs)
++        if path == "/api/sync" and (data or {}).get("key_rotation") and not lost:
++            lost.append(True)
++            raise OSError("response lost")
++        return result
++    monkeypatch.setattr(SyncClient, "_request", request)
++
++
+ @pytest.mark.parametrize("mode", ["password", "identity", "response-lost"])
+ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path, monkeypatch, mode):  # noqa: F811
+     from sezam import cli
+     from sezam.crypto.keys import KeyPair
+-    from sezam.vault import pending_states
+     from tests.test_integration_client_server import PASSWORD, _client, _vault
+     from tests.test_team_log_desktop_changes import _ops
+ 
+@@ -739,27 +779,11 @@ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path,
      item = admin.create_entry(_ops(admin), "after-anchor", [{"key": "password", "value": "still-readable"}])
      client = _client(admin, url)
      client.push()
 -    client.prepare_key_change()
 -    proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=mode != "password")
 -    proof[:] = bytes(len(proof))
-+    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=mode != "password")
-     client = _client(admin, url)
+-    client = _client(admin, url)
      if mode == "response-lost":
-         real = client._request
-@@ -759,7 +752,6 @@ def test_desktop_anchor_survives_atomic_server_rotation(team, server, tmp_path,
-         admin.unlock(PASSWORD)
-         client = _client(admin, url)
+-        real = client._request
+-        def lose(method, path, data=None, *args, **kwargs):
+-            result = real(method, path, data, *args, **kwargs)
+-            if method == "POST" and path == "/api/sync":
+-                raise RuntimeError("Network error: response lost")
+-            return result
+-        with monkeypatch.context() as m:
+-            m.setattr(client, "_request", lose)
+-            with pytest.raises(RuntimeError, match="response lost"):
+-                client.push()
+-        assert pending_states.key_change_journal(admin.db)
+-        admin.lock()
+-        admin.unlock(PASSWORD)
+-        client = _client(admin, url)
++        _answers_lost(monkeypatch, once=True)
++    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=mode != "password")
++    client = _client(admin, url)
      client.push()
 -    assert not pending_states.key_change_journal(admin.db)
      user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
      _, actual = aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek, user["id"].encode())
      assert actual == genesis
-@@ -817,8 +809,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+@@ -817,8 +841,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
          # An ordinary password change of a trusting device publishes it too.
          owner_client = _client(owner, url)
          owner_client.prepare_key_change()
@@ -8297,7 +8546,38 @@ index 7597cd4..40f3f4d 100644
          _client(owner, url).push()
      else:
          monkeypatch.setattr(cli, "_open_vault", lambda: owner)
-@@ -897,7 +888,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+@@ -830,20 +853,18 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+         monkeypatch.setattr(cli, "_clear_failed_attempts", lambda: None)
+         monkeypatch.setattr(cli, "_clear_session", lambda: None)
+         if case == "response-lost":
+-            from sezam.vault.sync_client import SyncClient
+-            real = SyncClient._request
+-            def lose(self, method, path, data=None, *args, **kwargs):
+-                result = real(self, method, path, data, *args, **kwargs)
+-                if method == "POST" and path == "/api/sync":
+-                    raise RuntimeError("Network error: response lost")
+-                return result
++            from sezam.vault.sync_client import KeyEpochStale, SyncClient
+             with monkeypatch.context() as m:
+-                m.setattr(SyncClient, "_request", lose)
++                _answers_lost(m, once=False)
+                 out = CliRunner().invoke(cli.main, ["team-log", "publish-anchor"])
+-            assert out.exit_code == 0, out.output
+-            assert "response lost" in out.output
+-            owner.unlock(new_password)
+-            _client(owner, url).push()  # the retry of the kept journal
++            assert out.exit_code == 1 and "Not confirmed" in out.output, out.output
++            owner.unlock(PASSWORD)  # until the next sync shows that the server took it
++            late = SyncClient(owner.db, url, owner.keypair, owner.db.get_meta("user_id"))
++            late.set_dek_manager(owner.dek_mgr)
++            with pytest.raises(KeyEpochStale):
++                late.pull()
++            late.adopt_rotated_key_material(owner, new_password)
++            _client(owner, url).pull()
+         else:
+             out = CliRunner().invoke(cli.main, ["team-log", "publish-anchor"])
+             if case in ("untrusted", "same-password"):
+@@ -897,7 +918,7 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
              assert fresh.keypair.pre_anchor == owner.keypair.pre_anchor != b""
              for device in (owner, fresh):
                  with pytest.raises(ValueError, match="before the team anchor"):
@@ -8306,17 +8586,44 @@ index 7597cd4..40f3f4d 100644
          if unpublished:
              assert not _client(fresh, url).team_log_trusted()
              assert fresh.db.fetchone("SELECT id FROM entries WHERE id = ?", (item,)) is None
-@@ -957,8 +948,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+@@ -912,7 +933,9 @@ def test_desktop_publishes_trusted_anchor_for_new_devices(team, server, tmp_path
+ 
+ 
+ @pytest.mark.parametrize("case", ["publish", "lost", "adopted"])
+-def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, server, tmp_path, case):  # noqa: F811
++def test_phone_founder_confirmation_publishes_anchor_with_new_password(  # noqa: F811
++    team, server, tmp_path, monkeypatch, case,
++):
+     """Review 1141a20 H2: the founder a phone confirmed reaches the account's next devices.
+ 
+     Capability run 264: only with a NEW password (the same one, a wrong
+@@ -927,6 +950,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+     from sezam.crypto.envelope_crypto import compute_fingerprint
+     from sezam.vault.crud import Vault
+     from sezam.vault.revocation import grant_member
++    from sezam.vault.sync_client import SyncClient
+     from tests.test_cross_client_password_change import _phone
+     from tests.test_integration_client_server import PARAMS, PASSWORD, _client
+     from tests.test_team_log_desktop_changes import _ops
+@@ -956,11 +980,13 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+         assert {k: row()[k] for k in key_fields} == {k: baseline[0][k] for k in key_fields}
  
      def changed_elsewhere():
-         # Capability run 273: 'adopted' - bob's desktop leaves A before any anchor.
+-        # Capability run 273: 'adopted' - bob's desktop leaves A before any anchor.
 -        proof = bob.change_password(PASSWORD, between_password)
 -        proof[:] = bytes(len(proof))
-+        change_keys(bob, PASSWORD, between_password)
++        # Capability run 273: 'adopted' - bob leaves A before any anchor, with a
++        # program that asks for no founder first (this one does, as the page does not).
++        with monkeypatch.context() as m:
++            m.setattr(SyncClient, "require_trusted_team_log", lambda self: None)
++            change_keys(bob, PASSWORD, between_password)
          assert bob.keypair.confirmed_genesis is None
-         assert _client(bob, url).push()["conflicts"] == []
+-        assert _client(bob, url).push()["conflicts"] == []
++        assert server_has_the_keys_of(db, bob)
          baseline[0] = copy.deepcopy(row())
-@@ -982,7 +972,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
+ 
+     out = _phone(url, tmp_path, {
+@@ -982,7 +1008,7 @@ def test_phone_founder_confirmation_publishes_anchor_with_new_password(team, ser
          assert fresh.get_field_value(item, "password") == "actual-shared-secret"
          # Capability run 269: the phone recorded the password state it left.
          with pytest.raises(ValueError, match="before the team anchor"):
@@ -8325,7 +8632,7 @@ index 7597cd4..40f3f4d 100644
      finally:
          fresh.lock()
  
-@@ -1136,7 +1126,7 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+@@ -1136,7 +1162,7 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
          assert fresh.get_field_value(item, "password") == "actual-shared-secret"
          if login_password != PASSWORD:  # capability run 269: the browser recorded the state it left
              with pytest.raises(ValueError, match="before the team anchor"):
@@ -8334,9 +8641,35 @@ index 7597cd4..40f3f4d 100644
      finally:
          fresh.lock()
      tab = WebTab(url, tmp_path / "fresh-web.log")
-@@ -1165,12 +1155,11 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
+@@ -1148,8 +1174,10 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+         tab.kill()
+ 
+ 
+-def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeypatch):  # noqa: F811
+-    from sezam.vault import pending_states
++def test_desktop_failed_anchor_publication_changes_nothing_here(team, server, monkeypatch):  # noqa: F811
++    """The disk is full when the change the server took is stored here: this
++    device stays as it was, and the next sync takes the change over."""
++    from sezam.vault.sync_client import KeyEpochStale, SyncClient
+     from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
+     from tests.test_integration_client_server import PASSWORD, _client
+ 
+@@ -1158,23 +1186,29 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
+     _found_with_bob(client, bob)
+     genesis = client.team_state().genesis_hash
+     encrypted = admin.db.get_meta("encrypted_keypair")
+-    _client(admin, url).prepare_key_change()
++    write = admin.db.set_meta
+ 
+-    def fail(*_a, **_k):
+-        raise OSError("disk full")
++    def fail(key, value):
++        if key == "encrypted_keypair":
++            raise OSError("disk full")
++        return write(key, value)
      with monkeypatch.context() as m:
-         m.setattr(pending_states, "set_key_change_journal", fail)
+-        m.setattr(pending_states, "set_key_change_journal", fail)
++        m.setattr(admin.db, "set_meta", fail)
          with pytest.raises(OSError, match="disk full"):
 -            admin.change_password(PASSWORD, PASSWORD)
 +            change_keys(admin, PASSWORD, PASSWORD)
@@ -8345,10 +8678,19 @@ index 7597cd4..40f3f4d 100644
      assert admin.db.get_meta("encrypted_keypair") == encrypted
 -    proof = admin.change_password(PASSWORD, PASSWORD)  # honest retry
 -    proof[:] = bytes(len(proof))
-+    change_keys(admin, PASSWORD, PASSWORD)  # honest retry
++    late = SyncClient(admin.db, url, admin.keypair, admin.db.get_meta("user_id"))
++    late.set_dek_manager(admin.dek_mgr)
++    with pytest.raises(KeyEpochStale):
++        late.pull()
++    late.adopt_rotated_key_material(admin, PASSWORD)
      _client(admin, url).push()
      user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
      assert aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek,
+                                         user["id"].encode())[1] == genesis
++    assert admin.keypair.confirmed_genesis == genesis
+ 
+ 
+ def test_desktop_existing_bundle_cannot_downgrade_to_legacy(tmp_path):
 diff --git a/tests/test_adopt_rotation_key_ring_sm11.py b/tests/test_adopt_rotation_key_ring_sm11.py
 index 5fc024d..50489b9 100644
 --- a/tests/test_adopt_rotation_key_ring_sm11.py
@@ -8528,47 +8870,198 @@ index 1456c34..906e3ff 100644
              _client(laptop, url).push()
              node = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
 diff --git a/tests/test_crypto.py b/tests/test_crypto.py
-index 2a8d1d4..f57d84c 100644
+index 2a8d1d4..7d00954 100644
 --- a/tests/test_crypto.py
 +++ b/tests/test_crypto.py
-@@ -37,6 +37,7 @@ from sezam.crypto.keys import (
+@@ -13,7 +13,6 @@ import struct
+ import pytest
+ from nacl.exceptions import CryptoError
+ 
+-from sezam.vault import pending_states
+ from sezam.crypto.aead import (
+     ALG_XCHACHA20POLY1305,
+     SCHEMA_VERSION,
+@@ -37,7 +36,9 @@ from sezam.crypto.keys import (
  )
  from sezam.crypto.padding import pad, unpad
  from sezam.models import bytes_to_ulid, new_ulid, ulid_to_bytes
 +from tests.key_changes import change_keys
  from tests.node_support import node_cmd
++from tests.test_integration_client_server import server  # noqa: F401
  from sezam.vault import outbox
  
-@@ -2887,7 +2888,7 @@ class TestPasswordChangeRecovery:
-             Argon2Params(time_cost=1, memory_cost=8192, parallelism=1),
-         )
+ 
+@@ -1953,6 +1954,12 @@ class TestExplicitFullResync:
+             def get_meta(self, key):
+                 return "5" if key == "last_known_commit_seq" else None
+ 
++            def get_meta_json(self, key):
++                return None
++
++            def fetchone(self, query, params=()):
++                return None
++
+         paths = []
+ 
+         def request(method, path, **kwargs):
+@@ -2861,96 +2868,41 @@ class TestPasswordChangeRecovery:
+ 
+         return Path(__file__).resolve().parents[1]
+ 
+-    def test_cli_wires_server_upload_around_local_rotation(self):
+-        src = (self._repo_root() / "src" / "sezam" / "cli.py").read_text(
+-            encoding="utf-8"
+-        )
+-        body = src.split('@main.command("change-password")', 1)[1].split(
+-            "# ── Key export/import", 1
+-        )[0]
+-        # Logs in and pulls first (stateful test SM15).
+-        authenticate = body.index("client.prepare_key_change()")
+-        rotate = body.index("auth_proof = vault.change_password")
+-        sync = body.index("client.push()")
+-        assert authenticate < rotate < sync
+-        # Review 2052248 #1: no separate keypair upload; the push carries the
+-        # key material so the server applies it with the epoch atomically.
+-        assert "upload_keypair" not in body
+-
+-    def test_password_change_pushes_every_dek_as_one_key_epoch(self, tmp_path):
+-        from sezam.vault.crud import Vault
++    def test_password_change_sends_every_dek_as_one_key_epoch(self, server, tmp_path, monkeypatch):  # noqa: F811
++        """One request carries the new key material (review 2052248 #1) and every
++        own key the server holds. Review d615826 (E8): a folder key it never held
++        rides with its folder in the next push."""
++        from sezam import cli
+         from sezam.vault.sync_client import SyncClient
++        from tests.test_integration_client_server import PASSWORD, _client, _vault
+ 
+-        vault = Vault.create(
+-            str(tmp_path / "epoch_sync"),
+-            "old-password",
+-            Argon2Params(time_cost=1, memory_cost=8192, parallelism=1),
+-        )
++        url, _db = server
++        vault = _vault(tmp_path / "epoch_sync", "owner")
++        cli._server_connect_flow(url, vault, PASSWORD)
++        held = {row["id"] for row in vault.db.fetchall("SELECT id FROM deks")}
          vault.create_node("extra-folder")
 -        proof = vault.change_password("old-password", "new-password")
-+        change_keys(vault, "old-password", "new-password")
-         try:
-             requests = []
-             client = SyncClient(
-@@ -2929,7 +2930,6 @@ class TestPasswordChangeRecovery:
-             assert sent_rotation["encrypted_keypair"] == vault.db.get_meta("encrypted_keypair")
-             assert sent_rotation["argon2_salt"] == vault.db.get_meta("argon2_salt")
-             assert client.token == "rotated-token"
+-        try:
+-            requests = []
+-            client = SyncClient(
+-                vault.db,
+-                "https://sync.invalid",
+-                vault.keypair,
+-                vault.db.get_meta("user_id"),
+-            )
+-            client.token = "test-token"
+-            client.set_dek_manager(vault.dek_mgr)
+-            sent_rotation = {}
+-
+-            def fake_request(method, path, body=None, auth=False, extra_headers=None):
+-                requests.append((method, path, body, auth))
+-                if method == "GET":
+-                    # Own key ring lookup while validating local audit records.
+-                    raise RuntimeError("offline")
+-                if path == "/api/auth/challenge":
+-                    return {"challenge": "00" * 40}
+-                sent_rotation.update(body.get("key_rotation") or {})
+-                return {
+-                    "accepted": [
+-                        {"id": obj["id"], "commit_seq": index + 1}
+-                        for index, obj in enumerate(body["objects"])
+-                    ],
+-                    "conflicts": [],
+-                    "token": "rotated-token",
+-                }
++        requests, real = [], SyncClient._request
+ 
+-            client._request = fake_request
+-            client.push()
++        def request(self, method, path, body=None, *args, **kwargs):
++            answer = real(self, method, path, body, *args, **kwargs)
++            if method == "POST" and path == "/api/sync":
++                requests.append((body, answer))
++            return answer
+ 
+-            method, path, body, auth = next(r for r in requests if r[1] == "/api/sync")
+-            assert (method, path, auth) == ("POST", "/api/sync", True)
+-            assert body["atomic_batch"] is True
+-            assert body["key_epoch"] == 1
+-            # Review 2052248 #1: the epoch push carries the new key material.
+-            assert sent_rotation["auth_proof"] == bytes(proof).hex()
+-            assert sent_rotation["encrypted_keypair"] == vault.db.get_meta("encrypted_keypair")
+-            assert sent_rotation["argon2_salt"] == vault.db.get_meta("argon2_salt")
+-            assert client.token == "rotated-token"
 -            assert (pending_states.key_change_journal(vault.db) or None) is None
-             pushed_deks = {
-                 obj["id"] for obj in body["objects"] if obj["object_type"] == "dek"
-             }
+-            pushed_deks = {
+-                obj["id"] for obj in body["objects"] if obj["object_type"] == "dek"
+-            }
+-            local_deks = {
+-                row["id"] for row in vault.db.fetchall("SELECT id FROM deks")
+-            }
+-            # Review d615826 (E8): a folder key the server never held rides
+-            # with its folder in the push after the atomic change.
+-            unsynced_folder_deks = {
+-                row["id"] for row in vault.db.fetchall("SELECT id FROM deks WHERE node_id IS NOT NULL")
+-            }
+-            assert unsynced_folder_deks
+-            assert pushed_deks == local_deks - unsynced_folder_deks
+-            all_pushed = {
+-                obj["id"] for _m, p, b, _a in requests if p == "/api/sync"
+-                for obj in b["objects"] if obj["object_type"] == "dek"
+-            }
+-            assert all_pushed == local_deks
+-            assert vault.db.get_meta("last_pushed_key_epoch") == "1"
++        monkeypatch.setattr(SyncClient, "_request", request)
++        change_keys(vault, PASSWORD, "a-new-password-epoch-1!")
++        try:
++            [(body, _answer)] = [(b, a) for b, a in requests if b.get("key_rotation")]
++            assert body["atomic_batch"] is True and body["key_epoch"] == 1
++            assert body["key_rotation"]["argon2_salt"] == vault.db.get_meta("argon2_salt")
++            assert {"encrypted_keypair", "auth_proof", "current_auth_proof"} <= set(body["key_rotation"])
++            assert {o["id"] for o in body["objects"]} == held
++            assert {o["object_type"] for o in body["objects"]} == {"dek"}
++            assert _client(vault, url).push()["conflicts"] == []
++            assert {o["id"] for b, _a in requests for o in b["objects"] if o["object_type"] == "dek"} == {
++                row["id"] for row in vault.db.fetchall("SELECT id FROM deks")}
++            assert vault.db.get_meta("last_pushed_key_epoch") == vault.db.get_meta("key_epoch") == "1"
+         finally:
+-            proof[:] = b"\x00" * len(proof)
+             vault.lock()
+ 
+     def test_pull_rejects_newer_server_key_epoch_before_local_mutation(self):
+@@ -2963,6 +2915,9 @@ class TestPasswordChangeRecovery:
+             def get_meta(self, key):
+                 return {"key_epoch": "0", "last_known_commit_seq": "0"}.get(key)
+ 
++            def get_meta_json(self, key):
++                return None
++
+         client = SyncClient(MetaDB(), "https://sync.invalid", generate_keypair(), new_ulid())
+         client.token = "test-token"
+         client._request = lambda *args, **kwargs: {
 diff --git a/tests/test_e2e_scenarios.py b/tests/test_e2e_scenarios.py
-index 63c9f57..83f4ad3 100644
+index 63c9f57..3ec3469 100644
 --- a/tests/test_e2e_scenarios.py
 +++ b/tests/test_e2e_scenarios.py
-@@ -39,6 +39,7 @@ from sezam.password import estimate_strength, generate_passphrase, generate_pass
+@@ -17,6 +17,7 @@ import time
+ import pytest
+ from nacl.exceptions import CryptoError
+ 
++from sezam import cli
+ from sezam.crypto.aead import (
+     BlobKind,
+     HEADER_SIZE,
+@@ -39,6 +40,8 @@ from sezam.password import estimate_strength, generate_passphrase, generate_pass
  from sezam.totp import generate_totp, time_remaining
  from sezam.vault.audit import AuditLog
  from sezam.vault.crud import Vault, VaultLocked
 +from tests.key_changes import change_keys
++from tests.test_integration_client_server import PARAMS, server  # noqa: F401
  
  # ---------------------------------------------------------------------------
  # Shared constants — use extremely fast Argon2 params for testing speed
-@@ -336,7 +337,7 @@ class TestScenario3_ChangePassword:
+@@ -336,7 +339,7 @@ class TestScenario3_ChangePassword:
          ])
          original_fp = v.keypair.fingerprint
  
@@ -8577,7 +9070,7 @@ index 63c9f57..83f4ad3 100644
          v.lock()
  
          # Old password MUST fail
-@@ -374,7 +375,7 @@ class TestScenario3_ChangePassword:
+@@ -374,7 +377,7 @@ class TestScenario3_ChangePassword:
          ]
  
          with pytest.raises(ValueError, match="Wrong master password"):
@@ -8586,7 +9079,7 @@ index 63c9f57..83f4ad3 100644
  
          assert v.db.get_meta("argon2_salt") == salt_before
          assert v.dek_mgr.kek_dek_id == kek_id_before
-@@ -421,7 +422,7 @@ class TestScenario3_ChangePassword:
+@@ -421,7 +424,7 @@ class TestScenario3_ChangePassword:
  
          monkeypatch.setattr(aead, "encrypt_keypair_wrap", fail_keypair_wrap)
          with pytest.raises(RuntimeError, match="injected post-rewrap failure"):
@@ -8595,7 +9088,24 @@ index 63c9f57..83f4ad3 100644
  
          assert v.db.get_meta("argon2_salt") == salt_before
          assert v.dek_mgr.kek_dek_id == kek_id_before
-@@ -1334,7 +1335,7 @@ class TestKeyEpoch:
+@@ -1325,22 +1328,26 @@ class TestVaultTree:
+ 
+ 
+ class TestKeyEpoch:
+-    """Verify key_epoch increments on password change."""
+-
+-    def test_key_epoch_increments(self, vault_dir):
+-        v = Vault.create(str(vault_dir), PASSWORD_A, FAST_PARAMS)
++    """The epoch counts the changes the server took; every own key gets a new version."""
++
++    @pytest.mark.parametrize("connected", [True, False])
++    def test_key_epoch_increments(self, server, vault_dir, connected):  # noqa: F811
++        v = Vault.create(str(vault_dir), PASSWORD_A, PARAMS if connected else FAST_PARAMS)
++        if connected:
++            v.db.set_meta("username", "owner")
++            cli._server_connect_flow(server[0], v, PASSWORD_A)
+         epoch_before = int(v.db.get_meta("key_epoch"))
+         versions_before = {
              row["id"]: row["version"]
              for row in v.db.fetchall("SELECT id, version FROM deks")
          }
@@ -8604,6 +9114,13 @@ index 63c9f57..83f4ad3 100644
          epoch_after = int(v.db.get_meta("key_epoch"))
          versions_after = {
              row["id"]: row["version"]
+             for row in v.db.fetchall("SELECT id, version FROM deks")
+         }
+-        assert epoch_after == epoch_before + 1
++        assert epoch_after == epoch_before + (1 if connected else 0)
+         assert versions_after == {
+             dek_id: version + 1 for dek_id, version in versions_before.items()
+         }
 diff --git a/tests/test_existing_control_char_password.py b/tests/test_existing_control_char_password.py
 index df0dadc..871c9e4 100644
 --- a/tests/test_existing_control_char_password.py
@@ -11318,6 +11835,20 @@ index 39345ca..dff9e0a 100644
          user = _user(db, admin_id)
          assert not user.get("recovery_attempts")
          assert not user.get("key_reset_until")
+diff --git a/tests/test_lost_rotation_sent_again_sm23b.py b/tests/test_lost_rotation_sent_again_sm23b.py
+index 06b62a1..ef6e026 100644
+--- a/tests/test_lost_rotation_sent_again_sm23b.py
++++ b/tests/test_lost_rotation_sent_again_sm23b.py
+@@ -52,9 +52,6 @@ def test_a_lost_rotation_goes_out_again_under_the_kek_the_other_device_holds(
+     desktop_client = _taken_over(desktop, url)
+     lost_salt = desktop.db.get_meta("argon2_salt")
+     assert lost_salt == laptop.db.get_meta("argon2_salt")
+-    salt, _params, kek = laptop.held_kdf()  # what the rotation is sent again with
+-    assert salt.hex() == lost_salt and bytes(kek) == bytes(laptop.dek_mgr._kek)
+-    kek[:] = b"\x00" * len(kek)
+ 
+     db._storage.clear()
+     db._storage.update(copy.deepcopy(backup))
 diff --git a/tests/test_member_key_after_identity_takeover_sm83.py b/tests/test_member_key_after_identity_takeover_sm83.py
 index e4afaae..5375f25 100644
 --- a/tests/test_member_key_after_identity_takeover_sm83.py
@@ -12814,26 +13345,76 @@ index 3c580f5..c48c045 100644
      ("bootstrap_upload", lambda db: ps.mark_bootstrap_upload_pending(db, True)),
  ])
 diff --git a/tests/test_pending_states_status.py b/tests/test_pending_states_status.py
-index 3f0e114..fbd897e 100644
+index 3f0e114..e23f5a0 100644
 --- a/tests/test_pending_states_status.py
 +++ b/tests/test_pending_states_status.py
-@@ -20,6 +20,7 @@ from click.testing import CliRunner
- from sezam import cli
- from sezam.vault import oplock, pending_states
- from sezam.vault.org_recovery_server import setup_and_register
-+from tests.key_changes import change_keys
- from tests.test_ai_r1_snapshots import _cli_env
- from tests.test_integration_client_server import (  # noqa: F401  (fixture)
-     PASSWORD,
-@@ -81,7 +82,7 @@ def _build(url, db, tmp_path, combo) -> str:
+@@ -1,9 +1,9 @@
+ """Review 526419e SYS: every pending state is listed and has a way out.
+ 
+ Each review round found another state a vault kept waiting for the server -
+-a password change, a member re-key, the revocation queue, edits held by a
+-re-key, conflicts, a recovery key the server lacks - and some had no visible
+-or no usable way out. 'sezam status' lists them all with the command that
++a member re-key, the revocation queue, edits held by a re-key, conflicts - and
++some had no visible or no usable way out (a change of the password or of the
++printed shares waits no more: step 3.1). 'sezam status' lists them all with the command that
+ drops each one without a forgotten secret. Every combination that can arise
+ is built here; taking the listed ways out leaves nothing waiting and a clean
+ push.
+@@ -30,20 +30,13 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
+     server,
+ )
+ 
+-NEW = "a-new-password-1!"
+-STATES = ("conflicts", "key_change", "org_recovery_registration", "rekey", "queued_revocations")
++STATES = ("conflicts", "rekey", "queued_revocations")
+ SUMMARIES = {
+-    "key_change": "password or key change has not reached the server",
+     "rekey": "re-key after removing member",
+     "queued_revocations": "removed member(s) wait",
+     "conflicts": "conflict(s) with the server's copies",
+-    "org_recovery_registration": "has not registered this vault's org recovery",
+ }
+-# A password change and a member re-key never wait together (review 526419e V4).
+-COMBOS = [
+-    combo for n in range(1, len(STATES) + 1) for combo in itertools.combinations(STATES, n)
+-    if not {"key_change", "rekey"} <= set(combo)
+-]
++COMBOS = [combo for n in range(1, len(STATES) + 1) for combo in itertools.combinations(STATES, n)]
+ 
+ 
+ def _member_on(url, tmp_path, vault, folder: str, name: str) -> str:
+@@ -80,11 +73,6 @@ def _build(url, db, tmp_path, combo) -> str:
+         client.push()
          client.pull()
          assert laptop.db.fetchall("SELECT object_id FROM sync_conflicts")
-     if "key_change" in combo:
+-    if "key_change" in combo:
 -        laptop.change_password(PASSWORD, NEW)
-+        change_keys(laptop, PASSWORD, NEW)
-         password = NEW
-     if "org_recovery_registration" in combo:
-         laptop.setup_org_recovery(threshold=2, shares=3, replace=True)  # never sent to the server
+-        password = NEW
+-    if "org_recovery_registration" in combo:
+-        laptop.setup_org_recovery(threshold=2, shares=3, replace=True)  # never sent to the server
+     if "rekey" in combo:
+         assert laptop.rekey_after_revocation(first) == 1
+     if "queued_revocations" in combo:
+@@ -107,9 +95,6 @@ def _waiting(password) -> list[str]:
+ 
+ def _drop(state: str, password: str) -> str:
+     """Take the 'drop' way out of ``state``; returns the vault password after."""
+-    if state == "key_change":
+-        _run(["abandon-pending-change", "--yes"], password, f"{PASSWORD}\n")
+-        return PASSWORD
+     if state == "rekey":
+         _run(["abandon-rekey", "--yes"], password)
+     elif state == "queued_revocations":
+@@ -121,8 +106,6 @@ def _drop(state: str, password: str) -> str:
+                 cli.main, ["conflicts", "resolve", object_id, "--keep", "server"],
+                 input=f"{password}\n",
+             )
+-    elif state == "org_recovery_registration":
+-        _run(["org-recovery-setup", "-t", "2", "-n", "3", "--replace"], password)
+     return password
+ 
+ 
 diff --git a/tests/test_projected_state_s3.py b/tests/test_projected_state_s3.py
 index a6206b4..10fef18 100644
 --- a/tests/test_projected_state_s3.py
@@ -13187,6 +13768,21 @@ index 91a3cbe..9fe6067 100644
      _wait_is_told(story)
      with pytest.raises(AccountLostOnServer, match="sezam server rejoin"):
          _client(mia, team.url).pull()
+diff --git a/tests/test_r13_i19_held_delete_the_server_collected.py b/tests/test_r13_i19_held_delete_the_server_collected.py
+index 586a585..335880a 100644
+--- a/tests/test_r13_i19_held_delete_the_server_collected.py
++++ b/tests/test_r13_i19_held_delete_the_server_collected.py
+@@ -56,9 +56,7 @@ def _member_behind_the_key_change(machine, shared: bool):
+         machine._member_sync(user_id)
+         assert member.vault.db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (top,))
+     machine.delete_folder(_Scripted(device="A", folder=top))
+-    machine.rotate_identity(_Scripted(device="B"), None)
+-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+-    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
++    sm.reseed_behind_a_key_change(machine)
+     if shared:
+         machine._member_sync(user_id)
+     deleted = {i for i, o in _held(member.vault).items() if o["is_deleted"]}
 diff --git a/tests/test_r13_i21_queued_removal.py b/tests/test_r13_i21_queued_removal.py
 index e817ebc..f30a195 100644
 --- a/tests/test_r13_i21_queued_removal.py
@@ -13244,23 +13840,44 @@ index e817ebc..f30a195 100644
      revocation.revoke_member(team.laptop, _client(team.laptop, team.url), team.ids["dave"])
      client = SyncClient(team.second.db, team.url, team.second.keypair, team.laptop.db.get_meta("user_id"))
 diff --git a/tests/test_r13_i22_envelope_of_a_replaced_key.py b/tests/test_r13_i22_envelope_of_a_replaced_key.py
-index 0644635..a0a328d 100644
+index 0644635..a34f207 100644
 --- a/tests/test_r13_i22_envelope_of_a_replaced_key.py
 +++ b/tests/test_r13_i22_envelope_of_a_replaced_key.py
-@@ -135,11 +135,11 @@ def test_an_identity_rotation_made_in_between_goes_out(lost):
-     """It was refused whole on every push, and with it all this desktop had."""
+@@ -132,19 +132,27 @@ def test_the_envelopes_of_the_lost_key_do_not_wait_for_ever(lost):
+ 
+ 
+ def test_an_identity_rotation_made_in_between_goes_out(lost):
+-    """It was refused whole on every push, and with it all this desktop had."""
++    """It was refused whole on every push, and with it all this desktop had.
++    Now it follows a push, so the server has K2 before the laptop needs a K3."""
      team = lost
      client = _rotate(team.second, _client(team.second, team.url), team.url)
-+    _take_the_rotation_over(team.laptop, team.url)
-     _the_laptop_makes_the_next_key(team)
+-    _the_laptop_makes_the_next_key(team)
      client.pull()
-     assert client.push()["conflicts"] == []
+-    assert client.push()["conflicts"] == []
 -    assert not client.has_pending_key_change() and not pending_states.rekey_batch(team.second.db)
 -    _take_the_rotation_over(team.laptop, team.url).pull()
-+    assert not pending_states.rekey_batch(team.second.db)
-     for name in ("dave", "carol"):
+-    for name in ("dave", "carol"):
++    assert client.push()["conflicts"] == [] and not pending_states.rekey_batch(team.second.db)
++    assert not _queued_envelopes(team.second, team.k2)
++    _take_the_rotation_over(team.laptop, team.url)
++    names = ("dave", "carol")
++    for name in names:
          member = _client(team.vaults[name], team.url)
          for change in member.pull().get("key_changes") or []:
+             member.confirm_tofu_key_change(change, change.new_fingerprint)
+-    _well(team, "dave", "carol")
++    later = team.second.create_entry(team.folder, "later", _pw("later"))
++    for _ in range(2):
++        for vault in (team.second, team.laptop, *(team.vaults[name] for name in names)):
++            _pushes_cleanly(team, vault)
++    assert _keys(team) == [team.k1, team.k2]
++    new = [_new_laptop(team, f"new-{name}", name) for name in names] + [_new_laptop(team)]
++    for vault in (team.second, team.laptop, *(team.vaults[name] for name in names), *new):
++        assert [_reads(vault, item) for item in (team.x, team.b1, later)] == ["v1", "of the second", "later"]
+ 
+ 
+ def _grant_offline(team, monkeypatch, name, level="write") -> None:
 diff --git a/tests/test_r13_phone_key_store.py b/tests/test_r13_phone_key_store.py
 index bc290c5..0292a88 100644
 --- a/tests/test_r13_phone_key_store.py
@@ -13292,6 +13909,22 @@ index bc290c5..0292a88 100644
          bob.unlock(NEW_PASSWORD)
          _client(bob, url).push()
          bob.lock()
+diff --git a/tests/test_r13_phone_sign_in_waits_for_a_rotation.py b/tests/test_r13_phone_sign_in_waits_for_a_rotation.py
+index c910066..ddf56d4 100644
+--- a/tests/test_r13_phone_sign_in_waits_for_a_rotation.py
++++ b/tests/test_r13_phone_sign_in_waits_for_a_rotation.py
+@@ -52,10 +52,7 @@ def machine(loopback_server, monkeypatch):  # noqa: F811
+     run.teardown()
+ 
+ 
+-def _begin_the_wait(machine) -> None:
+-    machine.rotate_identity(_Scripted(device="B"), None)
+-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+-    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
++_begin_the_wait = sm.reseed_behind_a_key_change
+ 
+ 
+ def _refused(phone: PhoneDevice, password: str) -> str:
 diff --git a/tests/test_r13_phone_sign_in_waits_for_the_log.py b/tests/test_r13_phone_sign_in_waits_for_the_log.py
 index 952c63c..6cbb81d 100644
 --- a/tests/test_r13_phone_sign_in_waits_for_the_log.py
@@ -13389,18 +14022,20 @@ index f8e46de..02d03eb 100644
      for name in ("dave", "carol"):
          assert rejoin_server(team.vaults[name], team.url, PASSWORD)["conflicts"] == []
 diff --git a/tests/test_r13_rotation_meets_a_key_the_log_lost.py b/tests/test_r13_rotation_meets_a_key_the_log_lost.py
-index 1506662..afc23c5 100644
+index 1506662..a77e8ae 100644
 --- a/tests/test_r13_rotation_meets_a_key_the_log_lost.py
 +++ b/tests/test_r13_rotation_meets_a_key_the_log_lost.py
-@@ -26,6 +26,7 @@ from sezam.crypto.envelope_crypto import create_envelope
+@@ -25,7 +25,9 @@ from sezam import cli
+ from sezam.crypto.envelope_crypto import create_envelope
  from sezam.models import new_ulid
  from sezam.vault import oplock, pending_states, revocation
++from sezam.vault.key_change import NotChanged
  from sezam.vault.sync_client import KeyEpochStale, SyncClient
 +from tests.key_changes import change_keys
  from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
  from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
  from tests.test_team_log_desktop import _forget_server_cache
-@@ -69,8 +70,7 @@ def _the_phone_cannot_make_the_re_key_again(monkeypatch) -> None:
+@@ -69,8 +71,7 @@ def _the_phone_cannot_make_the_re_key_again(monkeypatch) -> None:
  
  
  def _rotate(vault, client, url) -> SyncClient:
@@ -13410,7 +14045,7 @@ index 1506662..afc23c5 100644
      return _client(vault, url)
  
  
-@@ -104,7 +104,6 @@ def _envelopes(db, user_id: str) -> list[tuple[str, int, bool]]:
+@@ -104,7 +105,6 @@ def _envelopes(db, user_id: str) -> list[tuple[str, int, bool]]:
  
  
  def _settled(vault, client) -> None:
@@ -13418,6 +14053,71 @@ index 1506662..afc23c5 100644
      assert not (pending_states.rekey_batch(vault.db) or None)
      assert client.dirty_object_count() == 0
  
+@@ -205,17 +205,14 @@ def test_a_rotation_keeps_out_an_envelope_on_a_rekey_the_put_back_log_lacks(
+     assert phone.db.fetchone("SELECT node_id FROM deks WHERE id = ?", (key,))["node_id"] == folder
+     assert phone.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"] == first
+ 
++    # The entry the lost re-key sealed again was not applied here (its key is
++    # not in the log), so the rotation cannot vouch for it: the way out it
++    # names, which works.
++    with pytest.raises(NotChanged, match="does not hold that object as the server does.*full-resync"):
++        _rotate(phone, phone_client, url)
++    phone_client.full_resync(confirmed=True)
+     phone_client = _rotate(phone, phone_client, url)
+-    try:
+-        phone_client.push()  # refused for good before: 409 team_log_envelope
+-    except RuntimeError as exc:
+-        # The entry the lost re-key sealed again was not applied here (its
+-        # key is not in the log), so the rotation cannot vouch for it: the
+-        # way out it names, which works.
+-        assert "key_vouchers_incomplete" in str(exc) and "full-resync" in str(exc), exc
+-        phone_client.full_resync(confirmed=True)
+-        phone_client = _client(phone, url)
+-        phone_client.push()
++    phone_client.push()  # refused for good before: 409 team_log_envelope
+     _settled(phone, phone_client)
+     assert on_the_rekey[0] in _envelopes(db, bob_id), "the envelope stays as the server holds it"
+ 
+@@ -246,8 +243,7 @@ def test_this_accounts_own_envelope_on_such_a_key_stays_out_too(server, tmp_path
+     phone_client.pull()
+     assert key not in _log_keys(db)
+ 
+-    phone_client = _rotate(phone, phone_client, url)
+-    # As the rotation seals a key this account holds by an envelope to itself.
++    # As a change of the keys seals a key this account holds by an envelope to itself.
+     me, own = phone.db.get_meta("user_id"), new_ulid()
+     with oplock.exclusive(phone.db.path):  # INV-6
+         phone.db.execute(
+@@ -257,12 +253,9 @@ def test_this_accounts_own_envelope_on_such_a_key_stays_out_too(server, tmp_path
+                 phone.dek_mgr.unlock_dek(key), phone.keypair.to_nacl_private_key().encode(),
+                 bytes(phone.keypair.encryption_pk))),
+         )
+-        batch = pending_states.rekey_batch(phone.db)
+-        pending_states.set_rekey_batch(phone.db, {**batch, "object_ids": [*batch["object_ids"], own]})
+-
++    phone_client = _rotate(phone, phone_client, url)
+     phone_client.push()  # refused for good before: 409 team_log_envelope
+     _settled(phone, phone_client)
+-    assert not phone.db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (own,))
+     assert not [o for o in db._storage["vault_objects"] if o["id"] == own]
+     for vault in (laptop, phone, bob, carol):
+         vault.lock()
+diff --git a/tests/test_r13_sign_in_waits_for_a_rotation.py b/tests/test_r13_sign_in_waits_for_a_rotation.py
+index 871d5fe..1ad3bb5 100644
+--- a/tests/test_r13_sign_in_waits_for_a_rotation.py
++++ b/tests/test_r13_sign_in_waits_for_a_rotation.py
+@@ -46,10 +46,7 @@ def machine(loopback_server, monkeypatch):  # noqa: F811
+     run.teardown()
+ 
+ 
+-def _begin_the_wait(machine) -> None:
+-    machine.rotate_identity(_Scripted(device="B"), None)
+-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+-    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
++_begin_the_wait = sm.reseed_behind_a_key_change
+ 
+ 
+ def _sign_in(tab: WebTab) -> dict:
 diff --git a/tests/test_r13_stale_team_change_while_rotation_waits.py b/tests/test_r13_stale_team_change_while_rotation_waits.py
 index 264a2c5..c947f9a 100644
 --- a/tests/test_r13_stale_team_change_while_rotation_waits.py
@@ -13533,6 +14233,195 @@ index 05e6190..408b612 100644
      vault.unlock(new)
      _client(vault, url).push()  # the key change bumps the token epoch
  
+diff --git a/tests/test_r13_waiting_rotation_over_a_restored_server.py b/tests/test_r13_waiting_rotation_over_a_restored_server.py
+index ad4fa4a..508baae 100644
+--- a/tests/test_r13_waiting_rotation_over_a_restored_server.py
++++ b/tests/test_r13_waiting_rotation_over_a_restored_server.py
+@@ -1,15 +1,12 @@
+ """R13 i14 (TeamLogMachine): "took DEK v2 (was v3) that its KEK no longer opens".
+ 
+-A rotated the account's identity and B learnt it (every key wrapped at v2);
+-the server was restored to a backup from before (v1). B makes the rotation
+-again (v3, unsent), is told that the server went back, and its full resync
+-re-wraps the server's v1 as v2. The keys open on B with the account password
+-and the next push sends them. The oracle counted from the version the server
+-had acknowledged before the restore; it now counts from the one the restored
+-server holds, in exactly this case (_wraps_follow_the_restored_server).
++A rotated the account's identity and B learnt it (every key wrapped at v2); the
++server was restored to a backup from before (v1). Since step 3.1 B's next sync
++asks for the password and puts the change back at once, so nothing waits and
++no full resync wraps a key at a version below the one B held.
+ 
+ Here, against the real server and the page: the way out to its end, and what
+-the oracle still reports.
++the oracle still reports about a key whose wrap goes back.
+ """
+ 
+ from __future__ import annotations
+@@ -21,6 +18,7 @@ import pytest
+ import tests.test_sync_state_machine as sm
+ from sezam.crypto.aead import encrypt_dek_wrap
+ from sezam.models import ulid_to_bytes
++from tests.key_changes import server_has_the_keys_of
+ from tests.node_support import requires_node
+ from tests.test_sync_state_machine import PASSWORD, TeamLogMachine, _Scripted, loopback_server  # noqa: F401
+ from tests.web_tab import WebTab
+@@ -52,17 +50,18 @@ def _served(machine, keys) -> dict[str, int]:
+ 
+ 
+ def _lost_rotation(machine, rotations: int = 1) -> dict[str, tuple[int, bool]]:
+-    """B waits with the rotation the restored server lost: made again, unsent."""
++    """The server lost the rotation B had learnt; B's next pull put it back."""
+     machine.server_backup()
+     for _ in range(rotations):
+         machine.rotate_identity(_Scripted(device="A"), None)
+     machine._pull("B")
+     machine.server_restore()
+     machine._pull("B")  # takes the server's keys over with the password: the rotation goes out again
++    # The version the server has now comes with the pull after the full resync.
+     held = _held(machine, "B")
+-    assert machine.devices["B"].client.has_pending_key_change(), machine._trace()
+-    assert set(held.values()) == {(rotations + 2, True)}, machine._trace()
+-    assert set(_served(machine, held).values()) == {1}, machine._trace()
++    assert set(held.values()) == {(rotations + 1, True)}, machine._trace()
++    assert _served(machine, held) == dict.fromkeys(held, rotations + 2), machine._trace()
++    assert server_has_the_keys_of(machine.db, machine.devices["B"].vault), machine._trace()
+     return held
+ 
+ 
+@@ -71,19 +70,10 @@ def _full_resync(machine, trigger: str = "gone", old_wraps: bool = True) -> None
+ 
+ 
+ @requires_node
+-@pytest.mark.parametrize(("rotations", "trigger", "old_wraps"), [(1, "gone", True), (2, "check_token", False)])
+-def test_the_waiting_rotation_goes_out_and_every_device_opens_every_key(machine, rotations, trigger, old_wraps):
++@pytest.mark.parametrize("rotations", [1, 2])
++def test_the_lost_rotation_goes_out_again_and_every_device_opens_every_key(machine, rotations):
+     before = _lost_rotation(machine, rotations)
+     names = {state[1] for state in machine._observe("B").values() if state[0]}
+-    _full_resync(machine, trigger, old_wraps)
+-    # Nothing is lost: every key opens on B, at the version after the server's.
+-    assert _held(machine, "B") == {key: (2, True) for key in before}, machine._trace()
+-    assert set(machine.wraps_restore_took["B"]) == set(before), machine._trace()
+-
+-    machine._push("B")  # the way out the user is told of
+-    assert not machine.devices["B"].client.has_pending_key_change(), machine._trace()
+-    assert _served(machine, before) == dict.fromkeys(before, 2), machine._trace()
+-    # A held wraps of the rotation the server lost, at that version or above.
+     machine._settle(lambda _obj: "server")
+     served = _served(machine, before)
+     for device in ("A", "B"):
+@@ -118,51 +108,29 @@ def _wrap_after_the_resync(machine, monkeypatch, version: int, kek: bytes | None
+     monkeypatch.setattr(machine, "_full_resync", broken)
+ 
+ 
+-def test_a_wrap_not_above_the_restored_servers_is_reported(machine, monkeypatch):
+-    _lost_rotation(machine)
+-    _wrap_after_the_resync(machine, monkeypatch, 1)
+-    with pytest.raises(AssertionError, match=rf"v1 \(was v2\) {LOWER}"):
+-        _full_resync(machine)
+-
+-
+ def test_a_wrap_its_key_does_not_open_is_reported_on_a_restored_server_too(machine, monkeypatch):
+-    _lost_rotation(machine)
+-    _wrap_after_the_resync(machine, monkeypatch, 2, kek=b"\7" * 32)
+-    with pytest.raises(AssertionError, match=rf"v2 \(was v2\) {NOT_OPEN}"):
+-        _full_resync(machine)
+-
+-
+-def test_a_lower_wrap_without_a_full_resync_is_reported(machine, monkeypatch):
+-    """Something kept the full resync from starting: the user confirmed none."""
+-    _lost_rotation(machine)
+-    _wrap_after_the_resync(machine, monkeypatch, 2, done=None)
+-    with pytest.raises(AssertionError, match=rf"v2 \(was v3\) {LOWER}"):
++    held = _lost_rotation(machine)
++    (version, _opens), = set(held.values())
++    _wrap_after_the_resync(machine, monkeypatch, version + 1, kek=b"\7" * 32)
++    with pytest.raises(AssertionError, match=rf"v{version + 1} \(was v{version}\) {NOT_OPEN}"):
+         _full_resync(machine)
+ 
+ 
+-@pytest.mark.parametrize("waits", [True, False])
+-def test_a_lower_wrap_on_a_server_that_only_lies_is_reported(machine, monkeypatch, waits):
++def test_a_lower_wrap_on_a_server_that_only_lies_is_reported(machine, monkeypatch):
+     """The old failure, with no restore: the server holds v2 and serves the v1
+-    it kept. Neither a waiting change nor the made-up notice excuses it."""
++    it kept. The made-up notice does not excuse it."""
+     machine._pull("B")  # v1 goes over the wire
+     machine.change_password(_Scripted(device="A"), None)
+     machine._pull("B")
+-    if waits:
+-        machine.change_password(_Scripted(device="B"), "before")
+     held = _held(machine, "B")
+-    assert set(held.values()) == {(3 if waits else 2, True)} and set(_served(machine, held).values()) == {2}, (
+-        machine._trace())
+-    acked = machine.devices["B"].vault.db.get_meta_json("pushed_dek_versions")
+-    assert machine._own_wraps_the_restore_took(held, acked) == {}
+-    _wrap_after_the_resync(machine, monkeypatch, 2 if waits else 1, runs=False)
++    assert set(held.values()) == {(2, True)} == {(v, True) for v in _served(machine, held).values()}, machine._trace()
++    _wrap_after_the_resync(machine, monkeypatch, 1, runs=False)
+     with pytest.raises(AssertionError, match=LOWER):
+         _full_resync(machine, "check_token")
+-    assert not machine.wraps_restore_took
+ 
+ 
+-def test_a_lower_wrap_without_a_waiting_change_is_reported(machine, monkeypatch):
+-    """A restored server, but nothing of the device's own waits to be sent:
+-    its newer wraps stay and go back to the server (review 7c10379 H1)."""
++def test_a_lower_wrap_on_a_restored_server_is_reported(machine, monkeypatch):
++    """This device's newer wraps stay and go back to the server (review 7c10379 H1)."""
+     machine._pull("B")
+     machine.server_backup()
+     for _ in range(2):
+@@ -171,40 +139,17 @@ def test_a_lower_wrap_without_a_waiting_change_is_reported(machine, monkeypatch)
+     machine.rotate_identity(_Scripted(device="B"), None)  # not started: its sync sees the server went back
+     held = _held(machine, "B")
+     assert set(held.values()) == {(3, True)} and set(_served(machine, held).values()) == {1}, machine._trace()
+-    assert not machine.devices["B"].client.has_pending_key_change(), machine._trace()
+     _wrap_after_the_resync(machine, monkeypatch, 2, runs=False)
+     with pytest.raises(AssertionError, match=rf"v2 \(was v3\) {LOWER}"):
+         _full_resync(machine)
+ 
+ 
+-def test_a_full_resync_the_user_was_not_told_about_is_reported(machine, monkeypatch):
+-    _lost_rotation(machine)
+-    monkeypatch.setattr(sm.SyncClient, "pull", lambda _self: {"rollback_warning": "run a full resync"})
+-    with pytest.raises(AssertionError, match="DEK versions untold: run a full resync"):
+-        _full_resync(machine)
+-
+-
+-def test_a_wrap_on_the_server_the_device_does_not_open_fails_the_settle(machine, monkeypatch):
+-    held = _lost_rotation(machine)
+-    storage = machine.db._storage["vault_objects"]
+-    before = copy.deepcopy([o for o in storage if o["id"] in held])
+-    _full_resync(machine)
+-    real = machine._check_served_blobs_have_served_keys
+-
+-    def server_goes_back_unseen():
+-        real()
+-        for old in before:
+-            next(o for o in machine.db._storage["vault_objects"] if o["id"] == old["id"]).update(old)
+-
+-    monkeypatch.setattr(machine, "_check_served_blobs_have_served_keys", server_goes_back_unseen)
+-    with pytest.raises(AssertionError, match="B: the server's DEK .* v1 does not open after the settle"):
+-        machine._settle(lambda _obj: "server")
+-
+-
+-def test_a_change_that_still_waits_fails_the_settle(machine):
+-    _lost_rotation(machine)
+-    _full_resync(machine)
+-    with pytest.raises(AssertionError, match="B: its key change still waits after the settle"):
+-        machine._check_the_wraps_the_restore_took()
++def test_a_wrap_on_the_server_no_device_opens_fails_the_run(machine):
++    held = _held(machine, "B")
++    before = copy.deepcopy([o for o in machine.db._storage["vault_objects"] if o["id"] in held])
++    machine.change_password(_Scripted(device="B"), None)
+     machine._settle(lambda _obj: "server")
+-    assert not machine.wraps_restore_took
++    for old in before:  # the server goes back, unseen by anybody
++        next(o for o in machine.db._storage["vault_objects"] if o["id"] == old["id"]).update(old)
++    with pytest.raises(AssertionError, match="a new device sees a different vault"):
++        machine._check_new_device_matches()
 diff --git a/tests/test_r13_web_key_store.py b/tests/test_r13_web_key_store.py
 index e69162c..a025f92 100644
 --- a/tests/test_r13_web_key_store.py
@@ -13861,10 +14750,84 @@ index 9cb76ea..f932f3a 100644
      phone_client.pull()
      assert "pw" in str(phone.read_entry(entry))
 diff --git a/tests/test_r18_deep_reseed_pending_rotation.py b/tests/test_r18_deep_reseed_pending_rotation.py
-index e0bea8f..c7cf15a 100644
+index e0bea8f..7073aa1 100644
 --- a/tests/test_r18_deep_reseed_pending_rotation.py
 +++ b/tests/test_r18_deep_reseed_pending_rotation.py
-@@ -69,7 +69,6 @@ def test_a_reseed_puts_the_log_back_with_the_pending_rotation(team, server):  #
+@@ -1,24 +1,15 @@
+ """R18 #513 (manual stateful-deep run 46488037634, TeamLogMachine "mismatch"):
+-a reseed while this device's identity rotation has not reached the server.
++a reseed by a device that changed the account's own keys.
+ 
+-The admin rotated its identity key; the push failed before the server took it,
+-so the admin's log copy still names the old keys. The server then lost its
+-database and the admin reseeded it. Two things stopped it for good:
++The change of the keys waited on the admin's device when the server lost its
++database, and the reseed by it stopped for good: nothing linked the keys the
++log named to the ones the device registered, and a tombstone of an envelope
++for a member who had not rejoined was refused ('unknown target user').
+ 
+-1. The reseed registers the keys the device holds now (the new ones) and
+-   dropped the rotation's journal with its old keys before its push, so
+-   nothing linked the log's keys to the new ones: the server refused the log
+-   back ("gives <admin> keys the account does not sign in with"), and every
+-   later push of the admin stopped with TeamLogMismatch (confirmed genesis).
+-2. The rotation's atomic batch went out on the empty server with tombstones
+-   of envelopes it never held; one for a member who had not rejoined yet was
+-   refused ('unknown target user'), and the reseed raised "Atomic re-key
+-   batch was refused and this device cannot rebase it".
+-
+-Invariant (INV-7, INV-2 on the server; R18-M7): the reseeding device that
+-holds the log puts it back with its own pending rotation (member.keys from the
+-old keys to the ones it signs in with), and an envelope for a member who has
+-not rejoined waits for that rejoin instead of stopping the reseed.
++Since step 3.1 no change of the keys waits, so the log names the held keys.
++What stays (INV-7, INV-2 on the server; R18-M7): the reseeding device puts the
++log back with that change in it, and an envelope for a member who has not
++rejoined waits for that rejoin instead of stopping the reseed.
+ """
+ 
+ from __future__ import annotations
+@@ -28,7 +19,6 @@ from sezam.vault.reseed import rejoin_server, reseed_server
+ from tests.test_ai_r3_reseed import _wipe
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+ from tests.test_review9_team_identity import _rotate
+-from tests.test_sync_state_machine import _fail_once, _injected
+ from tests.test_team_log_desktop import (  # noqa: F401
+     _confirm_founder,
+     _forget_server_cache,
+@@ -37,7 +27,7 @@ from tests.test_team_log_desktop import (  # noqa: F401
+ )
+ 
+ 
+-def test_a_reseed_puts_the_log_back_with_the_pending_rotation(team, server):  # noqa: F811
++def test_a_reseed_puts_the_log_back_with_the_change_of_the_keys(team, server):  # noqa: F811
+     url, db = server
+     _, admin, client, bob, bob_client = team
+     _found_with_bob(client, bob)
+@@ -47,20 +37,9 @@ def test_a_reseed_puts_the_log_back_with_the_pending_rotation(team, server):  #
+     ops = next(n["id"] for n in admin.list_nodes() if n["name"] == "Ops")
+     revocation.grant_member(admin, client, bob_id, ops, "read", confirm_fingerprint=lambda _fp: True)
+     uid = admin.db.get_meta("user_id")
+-    old_pk = next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"]
+-
+-    rotated = _rotate(admin, client, url)
+-    undo = _fail_once(rotated, "POST", "/api/sync", "before")
+-    try:
+-        rotated.push()
+-    except Exception as exc:  # noqa: BLE001
+-        assert _injected(exc), exc
+-    finally:
+-        undo()
++    _rotate(admin, client, url)
+     new_pk = bytes(admin.keypair.signing_pk).hex()
+-    assert next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"] == old_pk
+-    batch = pending_states.rekey_batch(admin.db)
+-    assert any(t["user_id"] == bob_id for t in batch["envelope_tombstones"]), batch
++    assert bytes(next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"]).hex() == new_pk
+ 
+     _wipe(db)
+     _forget_server_cache()
+@@ -69,7 +48,6 @@ def test_a_reseed_puts_the_log_back_with_the_pending_rotation(team, server):  #
      again = _client(admin, url)
      again.push()
      again.pull()
@@ -13885,32 +14848,99 @@ index ca1b0ec..63ed21f 100644
      states = {s.key: s for s in pending_states.pending_states(bob)}
      assert "work_in_unopened_deleted_folder" in states, states
 diff --git a/tests/test_r18_l8_rotation_after_sibling_write.py b/tests/test_r18_l8_rotation_after_sibling_write.py
-index 147b078..23f8dd1 100644
+index 147b078..8349598 100644
 --- a/tests/test_r18_l8_rotation_after_sibling_write.py
 +++ b/tests/test_r18_l8_rotation_after_sibling_write.py
-@@ -12,6 +12,7 @@ happened to pull. As for a key change missing folder keys made elsewhere
+@@ -1,54 +1,58 @@
+-"""Review f474fc4 (R18) L8, replay case 6: an identity rotation queued on one
+-device while another device of the account wrote a new version of an object
+-the old key signs (TeamLogMachine: C's org_recovery_setup audit record went
+-out again at version 2).
++"""Review f474fc4 (R18) L8, replay case 6: an identity rotation on one device
++while another device of the account writes a new version of an object the old
++key signs (TeamLogMachine: C's org_recovery_setup audit record went out again
++at version 2).
+ 
+ The rotation vouches only for a version this device holds (R17-N1): the
+ phone held version 1, so its lists left version 2 out and the server refused
+-the push with a raw 409 key_vouchers_incomplete on every push, until the user
+-happened to pull. As for a key change missing folder keys made elsewhere
+-(SM40), the push pulls the new version and sends the rotation once more.
++it with a raw 409 key_vouchers_incomplete on every push. The change pulls
++before it is built, and once more when the server says that it moved on.
+ """
  
  from __future__ import annotations
  
-+from tests.key_changes import change_keys
++import pytest
++
++from sezam.vault import key_change
++from tests.key_changes import change_keys, server_has_the_keys_of
  from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
  from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
- from tests.test_sync_state_machine import _fail_once, _injected
-@@ -30,7 +31,7 @@ def test_a_queued_rotation_lands_after_a_sibling_wrote_a_new_version(server, tmp
-     # The phone rotates its identity; the push does not go through.
-     phone_client = _client(phone, url)
-     phone_client.prepare_key_change()
+-from tests.test_sync_state_machine import _fail_once, _injected
+ 
+ 
+-def test_a_queued_rotation_lands_after_a_sibling_wrote_a_new_version(server, tmp_path):  # noqa: F811
+-    url, _db = server
++@pytest.mark.parametrize("when", ["before the change", "while it is sent"])
++def test_a_rotation_lands_after_a_sibling_wrote_a_new_version(server, tmp_path, monkeypatch, when):  # noqa: F811
++    url, db = server
+     laptop, phone = _two_devices(url, tmp_path)
+     laptop_client = _client(laptop, url)
+     folder = _folder(laptop)
+-    entry = laptop.create_entry(folder, "vpn", [{"key": "password", "value": "v1", "sensitive": True}])
+-    entry_id = entry if isinstance(entry, str) else entry["id"]
++    entry_id = laptop.create_entry(folder, "vpn", [{"key": "password", "value": "v1", "sensitive": True}])
+     laptop_client.push()
+     _client(phone, url).pull()
+-
+-    # The phone rotates its identity; the push does not go through.
+-    phone_client = _client(phone, url)
+-    phone_client.prepare_key_change()
 -    phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+-    phone_client = _client(phone, url)
+-    undo = _fail_once(phone_client, "POST", "/api/sync", "before")
+-    try:
+-        phone_client.push()
+-    except Exception as exc:  # noqa: BLE001
+-        assert _injected(exc), exc
+-    finally:
+-        undo()
+-
+-    # The laptop, still on the old key, writes version 2 of the entry.
+-    laptop.update_entry(entry_id, fields=[{"key": "password", "value": "v2", "sensitive": True}])
+-    laptop_client.push()
+-
+-    # The phone pushes without pulling first.
+-    _client(phone, url).push()
++    held = phone.keypair.signing_pk
++
++    def sibling_writes():
++        """The laptop, still on the old key, writes version 2 of the entry."""
++        laptop.update_entry(entry_id, fields=[{"key": "password", "value": "v2", "sensitive": True}])
++        assert laptop_client.push()["conflicts"] == []
++
++    sent = []
++    if when == "before the change":
++        sibling_writes()
++    real = key_change._deliver
++
++    def deliver(client, new, body):
++        sent.append(body)
++        if when == "while it is sent" and len(sent) == 1:
++            sibling_writes()
++        return real(client, new, body)
++
++    monkeypatch.setattr(key_change, "_deliver", deliver)
 +    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
-     phone_client = _client(phone, url)
-     undo = _fail_once(phone_client, "POST", "/api/sync", "before")
-     try:
-@@ -48,7 +49,6 @@ def test_a_queued_rotation_lands_after_a_sibling_wrote_a_new_version(server, tmp
-     _client(phone, url).push()
++    assert len(sent) == (1 if when == "before the change" else 2)
++    assert phone.keypair.signing_pk != held and server_has_the_keys_of(db, phone)
      phone_client = _client(phone, url)
      phone_client.pull()
 -    assert not phone_client.has_pending_key_change()
      assert phone_client.dirty_object_count() == 0
++    assert phone.get_field_value(entry_id, "password") == "v2"
      laptop.lock()
      phone.lock()
 diff --git a/tests/test_r18_m4_offline_key_change.py b/tests/test_r18_m4_offline_key_change.py
@@ -14139,7 +15169,7 @@ index 2a85e13..3fefae5 100644
          admin.unlock(NEW_PASSWORD)
          assert admin.get_field_value(gone, "password") == "gone-pw"
 diff --git a/tests/test_review10_phone.py b/tests/test_review10_phone.py
-index 4a7432d..97cb68f 100644
+index 4a7432d..3991123 100644
 --- a/tests/test_review10_phone.py
 +++ b/tests/test_review10_phone.py
 @@ -1,6 +1,7 @@
@@ -14150,15 +15180,31 @@ index 4a7432d..97cb68f 100644
  from tests.test_integration_client_server import server  # noqa: F401
  from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
  
-@@ -101,7 +102,7 @@ def test_phone_with_the_anchor_takes_over_a_change_made_without_it(team, server,
-             m.setattr(crud, "publishable_anchor", lambda *_a, **_k: None)
+@@ -52,7 +53,7 @@ def test_phone_with_the_anchor_takes_over_a_change_made_without_it(team, server,
+     from click.testing import CliRunner
+     from sezam import cli
+     from sezam.crypto import aead
+-    from sezam.vault import crud
++    from sezam.vault import key_change
+     from tests.test_cross_client_password_change import _phone
+     from tests.test_integration_client_server import PASSWORD, _client
+     from tests.test_team_log_desktop_changes import _ops
+@@ -98,13 +99,12 @@ def test_phone_with_the_anchor_takes_over_a_change_made_without_it(team, server,
+         held = admin.keypair.confirmed_genesis
+         assert held is not None
+         with monkeypatch.context() as m:
+-            m.setattr(crud, "publishable_anchor", lambda *_a, **_k: None)
++            m.setattr(key_change, "publishable_anchor", lambda *_a, **_k: None)
              admin.keypair.confirmed_genesis = None
              try:
 -                proof = admin.change_password(new_password, third_password)
 +                change_keys(admin, new_password, third_password)
              finally:
                  admin.keypair.confirmed_genesis = held
-             proof[:] = bytes(len(proof))
+-            proof[:] = bytes(len(proof))
+         assert _client(admin, url).push()["conflicts"] == []
+         user = next(u for u in db._storage["users"] if u["id"] == admin.db.get_meta("user_id"))
+         assert aead.decrypt_account_keypair(bytes(user["encrypted_keypair"]), admin.current_kek,
 diff --git a/tests/test_review10_single_admin.py b/tests/test_review10_single_admin.py
 index 56cc1ac..a64f371 100644
 --- a/tests/test_review10_single_admin.py
@@ -14263,17 +15309,143 @@ index 4468d8f..bb6ee1f 100644
      with pytest.raises(KeyEpochStale):
          phone_client.pull()
 diff --git a/tests/test_review11_lone_admin_without_log.py b/tests/test_review11_lone_admin_without_log.py
-index f8bb333..9c03e08 100644
+index f8bb333..d2eef46 100644
 --- a/tests/test_review11_lone_admin_without_log.py
 +++ b/tests/test_review11_lone_admin_without_log.py
-@@ -65,7 +65,6 @@ def test_the_lone_admin_without_a_log_is_sent_where_the_reset_works(team, tmp_pa
-         # Following it works: the log names the recovery key, the reset goes through.
-         found_team_log(recovered, client, lambda user_id, fingerprint: True)
-         assert client.push()["conflicts"] == []
+@@ -1,11 +1,13 @@
+ """Review 4acfdde R11 (medium): the only admin of an organisation without a
+-team log, whose password change the server refuses (no old password: a
+-Shamir recovery after the server lost the recovery registration).
++team log, whose password change the server refuses (no old password: a reset
++with the printed shares after the server lost the recovery registration).
+ 
+ 'sezam status' and the refused push sent that admin to another admin's
+-'sezam allow-key-reset' - there is no other admin. The way out named now is
+-the one that works: found the team log, whose first push names the vault's
+-org recovery key, and the server takes the reset signed by it.
++'sezam allow-key-reset' - there is no other admin. An admin alone on the server
++now starts the team log inside the reset: it names the vault's recovery key,
++and the server takes the reset signed by it. An organisation an older server
++made (other accounts, no log) is told who is needed; the shares and the
++password of before go on opening the vault.
+ """
+ 
+ from __future__ import annotations
+@@ -14,58 +16,80 @@ import copy
+ 
+ import pytest
+ 
+-from sezam.vault import pending_states
++from sezam import cli, teamlog
+ from sezam.vault.crud import Vault
++from sezam.vault.key_change import NotChanged
++from sezam.vault.org_recovery_server import registration_issue, reset_with_shares
+ from sezam.vault.pending_states import key_reset_way_out
+ from sezam.vault.team_migration import found_team_log
+ from tests.test_grant_folder_access import team  # noqa: F401  (fixture)
+-from tests.test_integration_client_server import PASSWORD, _client
++from tests.key_changes import print_shares
++from tests.test_integration_client_server import PASSWORD, _client, _vault
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_lone_admin_org_recovery import _recover
+ from tests.test_rollback_commit_token_sm7 import _restore
+ from tests.legacy_org import before_s6  # noqa: F401  (fixture)
+ 
+-# ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log.
+-pytestmark = pytest.mark.usefixtures("before_s6")
++
++@pytest.fixture
++def team(before_s6, team):  # noqa: F811
++    """ROOT_CAUSE_PLAN S6: an organisation an older server made without a team log."""
++    return team
+ 
+ RECOVERED = "recovered-r11-lone!"
+ 
+ 
+-def _recovered_after_restore(team, tmp_path):  # noqa: F811
+-    url, db, admin, admin_client, bob_id, folders = team
++def _the_server_lost_the_registration(db, admin):
+     backup = copy.deepcopy(db._storage)
+-    shares = admin.setup_org_recovery(threshold=2, shares=3)
+-    admin_client.store_org_recovery(
+-        pending_states.org_recovery_registration(admin.db), admin.current_auth_proof(PASSWORD)
+-    )
++    shares = print_shares(admin, PASSWORD)
+     admin.lock()
+     _restore(db, backup)  # from before the registration
+     assert not db._storage.get("org_recovery_blobs")
++    return shares
++
++
++def test_an_admin_alone_on_the_server_resets_without_a_log(server, tmp_path):  # noqa: F811
++    url, db = server
++    admin = _vault(tmp_path / "admin", "admin")
++    folder = admin.create_node("Servers")
++    admin.create_entry(folder, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++    cli._server_connect_flow(url, admin, PASSWORD)
++    shares = _the_server_lost_the_registration(db, admin)
+     recovered = Vault(tmp_path / "admin")
+-    recovered.org_recovery(shares[:2], RECOVERED)
++    reset_with_shares(recovered, shares[:2], RECOVERED, take_server_state=True)
+     recovered.lock()
+     recovered.unlock(RECOVERED)
+-    return recovered
++    try:
++        client = _client(recovered, url)
++        assert client.push()["conflicts"] == []
++        assert teamlog.recovery_key(client.team_state(), client._user_id) == recovered.db.get_meta("org_recovery_signing_pk")
++        assert _recover(recovered, url, RECOVERED)["user_id"] == client._user_id
++        assert registration_issue(recovered) is None  # the shares work there again
++    finally:
++        recovered.lock()
+ 
+ 
+-def test_the_lone_admin_without_a_log_is_sent_where_the_reset_works(team, tmp_path):  # noqa: F811
++def test_an_older_organisation_without_a_log_changes_nothing_and_says_who_is_needed(team, tmp_path):  # noqa: F811
+     url, db, admin, admin_client, bob_id, folders = team
+     admin_id = admin.db.get_meta("user_id")
+-    recovered = _recovered_after_restore(team, tmp_path)
++    shares = _the_server_lost_the_registration(db, admin)
++    recovered = Vault(tmp_path / "admin")
++    with pytest.raises(NotChanged, match="does not know the recovery key") as refused:
++        reset_with_shares(recovered, shares[:2], RECOVERED, take_server_state=True)
++    assert "only admin" in str(refused.value) and "Nothing was changed" in str(refused.value)
++    assert db._storage.get("team_log") in (None, [])
++    recovered.unlock(PASSWORD)
++    recovered.lock()
++
++    # The shares open the vault here; once its admin started the log, they work there.
++    secret = recovered.open_with_shares(shares[:2])
++    secret[:] = bytes(len(secret))
++    client = _client(recovered, url)
++    found_team_log(recovered, client, lambda user_id, fingerprint: True)
++    assert client.push()["conflicts"] == []
++    recovered.lock()
++    reset_with_shares(recovered, shares[:2], RECOVERED)
+     try:
+-        client = _client(recovered, url)
+-        with pytest.raises(RuntimeError, match="403|401"):
+-            client.push()
+-        assert client.has_pending_key_change()
+-        way_out = key_reset_way_out(recovered.db, admin_id)
+-        assert "only admin" in way_out and "team-log init" in way_out, way_out
+-        waiting = {s.key: s for s in pending_states.pending_states(recovered)}
+-        assert "team-log init" in str(waiting["key_change"]), waiting
+-
+-        # Following it works: the log names the recovery key, the reset goes through.
+-        found_team_log(recovered, client, lambda user_id, fingerprint: True)
+-        assert client.push()["conflicts"] == []
 -        assert not client.has_pending_key_change()
          assert _recover(recovered, url, RECOVERED)["user_id"] == admin_id
      finally:
          recovered.lock()
+@@ -74,5 +98,5 @@ def test_the_lone_admin_without_a_log_is_sent_where_the_reset_works(team, tmp_pa
+ def test_without_a_recovery_key_the_way_out_is_the_server_password(team):  # noqa: F811
+     url, db, admin, admin_client, bob_id, folders = team
+     way_out = key_reset_way_out(admin.db, admin.db.get_meta("user_id"))
+-    assert "only admin" in way_out and "abandon-pending-change" in way_out, way_out
++    assert "only admin" in way_out and "only the password the server has works" in way_out, way_out
+     assert "team-log init" not in way_out
 diff --git a/tests/test_review11_old_password_snapshots.py b/tests/test_review11_old_password_snapshots.py
 index 07af9ba..974f1b8 100644
 --- a/tests/test_review11_old_password_snapshots.py
@@ -14947,18 +16119,21 @@ index 49b8544..9c46c1c 100644
      undo = _fail_once(laptop_client, "POST", "/api/sync", "before")
      try:
 diff --git a/tests/test_review6_member_epoch_push.py b/tests/test_review6_member_epoch_push.py
-index ccc7c34..9e80d3e 100644
+index ccc7c34..0720466 100644
 --- a/tests/test_review6_member_epoch_push.py
 +++ b/tests/test_review6_member_epoch_push.py
-@@ -12,6 +12,7 @@ from __future__ import annotations
- from sezam.vault import pending_states
+@@ -9,9 +9,9 @@ never arrived. Only the keys the server holds are part of the change now.
+ 
+ from __future__ import annotations
+ 
+-from sezam.vault import pending_states
  from sezam.vault import revocation
  from sezam.vault.crud import Vault
-+from tests.key_changes import change_keys
++from tests.key_changes import change_keys, server_has_the_keys_of
  from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
  from tests.test_member_key_from_own_envelope_sm46 import _invite
  from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-@@ -36,7 +37,7 @@ def test_member_with_own_folder_finishes_the_epoch_push(server, tmp_path, monkey
+@@ -36,15 +36,13 @@ def test_member_with_own_folder_finishes_the_epoch_push(server, tmp_path, monkey
      bob.create_entry(mine, "bank", [{"key": "pin", "value": "1234", "sensitive": True}])
      _client(bob, url).push()
      try:
@@ -14967,9 +16142,10 @@ index ccc7c34..9e80d3e 100644
          _client(bob, url).push()
  
          epoch = next(s for s in db._storage["sync_state"] if s["user_id"] == bob_id)["key_epoch"]
-@@ -44,7 +45,6 @@ def test_member_with_own_folder_finishes_the_epoch_push(server, tmp_path, monkey
+-        account = next(u for u in db._storage["users"] if u["id"] == bob_id)
          assert epoch == 1
-         assert bytes(account["encrypted_keypair"]).hex() == bob.db.get_meta("encrypted_keypair")
+-        assert bytes(account["encrypted_keypair"]).hex() == bob.db.get_meta("encrypted_keypair")
++        assert server_has_the_keys_of(db, bob)
          assert bob.db.get_meta("last_pushed_key_epoch") == "1"
 -        assert (pending_states.key_change_journal(bob.db) or None) is None
      finally:
@@ -15173,6 +16349,17 @@ index a22740a..94986e5 100644
      fresh = Vault(path)
      fresh.unlock(NEW)
      for row in fresh.db.fetchall("SELECT id FROM deks"):
+diff --git a/tests/test_review6_sync_client_split.py b/tests/test_review6_sync_client_split.py
+index bf5bfad..406a199 100644
+--- a/tests/test_review6_sync_client_split.py
++++ b/tests/test_review6_sync_client_split.py
+@@ -45,5 +45,5 @@ def test_names_callers_import_still_come_from_sync_client():
+                  "pull_warnings", "key_rotation_message", "compute_state_hash",
+                  "unsent_envelope_count",
+                  "CONFIRMED_MEMBER_KEYS_META", "SERVER_ROLLBACK_META", "COMMIT_ANCHOR_META",
+-                 "RESEED_ARCHIVES_META", "_CHECKPOINT_META_KEY", "open_current_auth_proof"):
++                 "RESEED_ARCHIVES_META", "_CHECKPOINT_META_KEY"):
+         assert hasattr(sync_client, name), name
 diff --git a/tests/test_review6_vault_oplock.py b/tests/test_review6_vault_oplock.py
 index 14163df..8f9cc53 100644
 --- a/tests/test_review6_vault_oplock.py
@@ -15441,6 +16628,228 @@ index d351a6c..d00340d 100644
      laptop.unlock(NEW_PASSWORD)
      _client(laptop, url).push()
      backup = tmp_path / "admin.sezam-key"
+diff --git a/tests/test_review8_org_recovery_lost_answer_h9.py b/tests/test_review8_org_recovery_lost_answer_h9.py
+index d349d82..6873937 100644
+--- a/tests/test_review8_org_recovery_lost_answer_h9.py
++++ b/tests/test_review8_org_recovery_lost_answer_h9.py
+@@ -1,12 +1,9 @@
+-"""Review a159e97 H9: an org recovery replacement whose answer was lost.
+-
+-register_org_recovery raises OSError when the connection breaks (a reset, a
+-timeout). setup_and_register did not catch it: the error went out with the
+-new setup in the vault but the shares never shown; caught like a refusal it
+-would roll back, and a server that had taken the new key would then hold a
+-recovery whose shares were wiped. The outcome is unknown, so the new setup
+-stays and its registration waits; the server's public blob tells when it did
+-take the key. Setup, registration and rollback hold the vault's sync lock.
++"""Review a159e97 H9: a new set of recovery shares whose answer was lost.
++
++The setup is one request since step 3.1. Whatever broke on the way (a reset, a
++timeout, a proxy's 5xx, a broken body: capability review run 201), the device
++asks the server which recovery it has before it shows any share, and holds the
++vault's sync lock meanwhile. Shares are shown only once the server has them.
+ """
+ 
+ from __future__ import annotations
+@@ -18,17 +15,27 @@ import threading
+ import pytest
+ 
+ from sezam import cli
+-from sezam.vault import oplock, org_recovery_server, pending_states
++from sezam.vault import oplock, org_recovery_server
++from sezam.vault.key_change import NotChanged
+ from sezam.vault.sync_client import SyncClient
+ from sezam.vault.sync_common import ServerError
+ from tests.test_integration_client_server import PASSWORD, _vault, server  # noqa: F401
+ 
++ANSWERS = {
++    "reset": lambda: ConnectionResetError("connection reset by peer"),
++    "proxy_504": lambda: ServerError(504, "Gateway Timeout"),
++    "proxy_502": lambda: ServerError(502, "<html>Bad Gateway</html>"),
++    "garbled_200": lambda: json.JSONDecodeError("Expecting value", "<html>", 0),
++    "truncated_200": lambda: http.client.IncompleteRead(b"{\"ok\":"),
++}
++
+ 
+-def _connected(url, tmp_path):
++@pytest.fixture
++def laptop(server, tmp_path):  # noqa: F811
++    url, _db = server
+     laptop = _vault(tmp_path / "laptop", "admin")
+     cli._server_connect_flow(url, laptop, PASSWORD)
+-    first = org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3)
+-    assert first.registered
++    assert org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3).registered
+     return laptop
+ 
+ 
+@@ -36,22 +43,6 @@ def _server_blob(laptop) -> str:
+     return org_recovery_server._client(laptop)._request("GET", "/api/org-recovery/blob")["wrapped_kek"]
+ 
+ 
+-def _lose_answer(monkeypatch, *, after_send: bool, seen: list):
+-    real = SyncClient.store_org_recovery
+-
+-    def store(self, body, proof):
+-        busy = []
+-        probe = threading.Thread(target=lambda: busy.append(_other_process_waits(self._db.path)))
+-        probe.start()
+-        probe.join()
+-        seen.append(busy[0])
+-        if after_send:
+-            real(self, body, proof)
+-        raise ConnectionResetError("connection reset by peer")
+-
+-    monkeypatch.setattr(SyncClient, "store_org_recovery", store)
+-
+-
+ def _other_process_waits(path) -> bool:
+     try:
+         with oplock.exclusive(path, timeout=0.2):
+@@ -60,108 +51,50 @@ def _other_process_waits(path) -> bool:
+         return True
+ 
+ 
+-def test_the_server_took_the_key_but_the_answer_was_lost(server, tmp_path, monkeypatch):  # noqa: F811
+-    url, _db = server
+-    laptop = _connected(url, tmp_path)
+-    seen: list = []
+-    _lose_answer(monkeypatch, after_send=True, seen=seen)
+-
+-    setup = org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3, replace=True)
+-    assert setup.registered is True  # before: ConnectionResetError, shares never shown
+-    assert seen == [True]  # the sync lock was held during the registration
+-    assert any(any(share) for _i, share in setup.shares)
+-    assert pending_states.org_recovery_registration(laptop.db) is None
+-
+-    laptop.lock()
+-    laptop.org_recovery(setup.shares[:2], "after-lost-answer!")  # the new shares work
+-
+-
+-def test_the_answer_was_lost_before_the_server_got_it(server, tmp_path, monkeypatch):  # noqa: F811
+-    url, _db = server
+-    laptop = _connected(url, tmp_path)
+-    old_pk = laptop.db.get_meta("org_recovery_pk")
+-    old_blob = _server_blob(laptop)
+-    _lose_answer(monkeypatch, after_send=False, seen=[])
+-
+-    setup = org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3, replace=True)
+-    assert setup.registered is False and "answer was lost" in setup.error
+-    assert laptop.db.get_meta("org_recovery_pk") != old_pk  # not rolled back
+-    assert pending_states.org_recovery_registration(laptop.db) is not None
+-    assert _server_blob(laptop) == old_blob
+-
+-    monkeypatch.undo()
+-    notice = org_recovery_server.register_while_password_known(laptop, PASSWORD)
+-    assert notice == org_recovery_server.REGISTERED_NOTICE
+-    assert _server_blob(laptop) != old_blob
+-    laptop.lock()
+-    laptop.org_recovery(setup.shares[:2], "after-lost-answer!")
++def _answers(monkeypatch, error, *, taken: bool, times: int = 1) -> list[bool]:
++    """The setup's request is answered with ``error``, taken by the server or
++    not; each time: whether another process had to wait for the vault."""
++    real, seen = SyncClient._request, []
+ 
+-
+-def _commit_then(monkeypatch, error: Exception) -> None:
+-    real = SyncClient.store_org_recovery
+-
+-    def store(self, body, proof):
+-        real(self, body, proof)
++    def request(self, method, path, data=None, *args, **kwargs):
++        if path != "/api/sync" or not (data or {}).get("org_recovery") or len(seen) == times:
++            return real(self, method, path, data, *args, **kwargs)
++        busy: list[bool] = []
++        probe = threading.Thread(target=lambda: busy.append(_other_process_waits(self._db.path)))
++        probe.start()
++        probe.join()
++        seen.extend(busy)
++        if taken:
++            real(self, method, path, data, *args, **kwargs)
+         raise error
+ 
+-    monkeypatch.setattr(SyncClient, "store_org_recovery", store)
+-
+-
+-_UNCLEAR_ANSWERS = {
+-    "proxy_504": lambda: ServerError(504, "Gateway Timeout"),
+-    "proxy_502": lambda: ServerError(502, "<html>Bad Gateway</html>"),
+-    "garbled_200": lambda: json.JSONDecodeError("Expecting value", "<html>", 0),
+-    "truncated_200": lambda: http.client.IncompleteRead(b"{\"ok\":"),
+-}
+-
++    monkeypatch.setattr(SyncClient, "_request", request)
++    return seen
+ 
+-@pytest.mark.parametrize("answer", sorted(_UNCLEAR_ANSWERS))
+-def test_an_unclear_answer_after_the_server_took_the_key(server, tmp_path, monkeypatch, answer):  # noqa: F811
+-    """Capability review run 201: a proxy's 5xx or a broken body after the
+-    server stored the new key went down the refusal branch - new shares
+-    wiped, old setup restored, the server holding a key nobody can rebuild."""
+-    url, _db = server
+-    laptop = _connected(url, tmp_path)
+-    old_pk = laptop.db.get_meta("org_recovery_pk")
+-    _commit_then(monkeypatch, _UNCLEAR_ANSWERS[answer]())
+ 
++@pytest.mark.parametrize("taken", [True, False])
++@pytest.mark.parametrize("answer", sorted(ANSWERS))
++def test_an_unclear_answer_ends_in_shares_that_work(laptop, monkeypatch, answer, taken):
++    old_pk, old_blob = laptop.db.get_meta("org_recovery_pk"), _server_blob(laptop)
++    seen = _answers(monkeypatch, ANSWERS[answer](), taken=taken)
+     setup = org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3, replace=True)
+-    assert setup.registered is True  # before: OrgRecoveryNotReplaced, shares wiped
++    assert seen == [True]  # the sync lock was held during the registration
++    assert setup.registered is True and any(any(share) for _i, share in setup.shares)
+     assert laptop.db.get_meta("org_recovery_pk") != old_pk
+-    assert pending_states.org_recovery_registration(laptop.db) is None
++    assert _server_blob(laptop) == org_recovery_server.held_wrap(laptop)["wrapped_kek"] != old_blob
++    laptop.lock()
++    org_recovery_server.reset_with_shares(laptop, setup.shares[:2], "after-unclear-answer!")
+     laptop.lock()
+-    laptop.org_recovery(setup.shares[:2], "after-unclear-answer!")  # the new shares work
+-
+-
+-@pytest.mark.parametrize("answer", ["proxy_504", "garbled_200"])
+-def test_an_unclear_answer_before_the_server_got_it(server, tmp_path, monkeypatch, answer):  # noqa: F811
+-    url, _db = server
+-    laptop = _connected(url, tmp_path)
+-    old_pk = laptop.db.get_meta("org_recovery_pk")
+-    old_blob = _server_blob(laptop)
+-    error = _UNCLEAR_ANSWERS[answer]()
+-
+-    def store(self, body, proof):
+-        raise error
+-
+-    monkeypatch.setattr(SyncClient, "store_org_recovery", store)
+-    setup = org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3, replace=True)
+-    assert setup.registered is False and "answer was lost" in setup.error
+-    assert laptop.db.get_meta("org_recovery_pk") != old_pk  # kept, registration waits
+-    assert pending_states.org_recovery_registration(laptop.db) is not None
+-    assert _server_blob(laptop) == old_blob
+-
+-
+-def test_a_refusal_still_keeps_the_old_setup(server, tmp_path, monkeypatch):  # noqa: F811
+-    url, _db = server
+-    laptop = _connected(url, tmp_path)
+-    old_pk = laptop.db.get_meta("org_recovery_pk")
+ 
+-    def refuse(self, body, proof):
+-        raise RuntimeError("Server error 403: refused")
+ 
+-    monkeypatch.setattr(SyncClient, "store_org_recovery", refuse)
+-    with pytest.raises(org_recovery_server.OrgRecoveryNotReplaced):
++def test_a_refusal_keeps_the_old_setup(laptop, monkeypatch):
++    before = {row["key"]: row["value"] for row in laptop.db.fetchall(
++        "SELECT key, value FROM vault_meta WHERE key LIKE 'org_recovery%'")}
++    blob = _server_blob(laptop)
++    _answers(monkeypatch, ServerError(403, json.dumps({"detail": "refused"})), taken=False)
++    with pytest.raises(NotChanged, match="refused"):
+         org_recovery_server.setup_and_register(laptop, PASSWORD, 2, 3, replace=True)
+-    assert laptop.db.get_meta("org_recovery_pk") == old_pk
++    assert {row["key"]: row["value"] for row in laptop.db.fetchall(
++        "SELECT key, value FROM vault_meta WHERE key LIKE 'org_recovery%'")} == before
++    assert _server_blob(laptop) == blob
+     laptop.lock()
 diff --git a/tests/test_review8_phone_resync_after_restore_rotation.py b/tests/test_review8_phone_resync_after_restore_rotation.py
 index 3ff27ae..7c06187 100644
 --- a/tests/test_review8_phone_resync_after_restore_rotation.py
@@ -15508,10 +16917,20 @@ index 751aff0..30f73cb 100644
      resealed = {o["id"] for o in _bob_envelopes_live(db, bob_id)}
      assert resealed and not resealed & granted
 diff --git a/tests/test_review8_rotation_two_revoked_grants_h7.py b/tests/test_review8_rotation_two_revoked_grants_h7.py
-index ee7e289..b070d2d 100644
+index ee7e289..12fa30a 100644
 --- a/tests/test_review8_rotation_two_revoked_grants_h7.py
 +++ b/tests/test_review8_rotation_two_revoked_grants_h7.py
-@@ -11,6 +11,7 @@ from __future__ import annotations
+@@ -3,14 +3,15 @@
+ To keep a read-only member from holding the global lock, the server stops
+ checking an atomic batch at its first conflict. A rotation re-sealing the
+ grants of two members removed elsewhere (SM29) learned only of the first
+-refused envelope per push and gave up after one retry; it now goes on
+-leaving them out until the rotation lands.
++refused envelope per push and gave up after one retry; the change of the own
++keys (key_change.py) leaves each of them out and goes on until it is done.
+ """
+ 
+ from __future__ import annotations
  
  from sezam import cli
  from sezam.vault import revocation
@@ -15519,19 +16938,38 @@ index ee7e289..b070d2d 100644
  from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
  from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
  
-@@ -47,11 +48,9 @@ def test_rotation_leaves_out_the_grants_of_two_members_removed_elsewhere(
+@@ -46,22 +47,13 @@ def test_rotation_leaves_out_the_grants_of_two_members_removed_elsewhere(
+         if user["id"] in members:
              user["status"] = "revoked"
  
-     laptop_client.prepare_key_change()
+-    laptop_client.prepare_key_change()
 -    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
 -    proof[:] = b"\x00" * len(proof)
-+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
-     laptop_client = _client(laptop, url)
-     result = laptop_client.push()
+-    laptop_client = _client(laptop, url)
+-    result = laptop_client.push()
 -    assert not laptop_client.has_pending_key_change(), result
-     resealed = {
-         row["id"] for row in laptop.db.fetchall(
-             "SELECT id FROM access_envelopes WHERE user_id IN (?, ?)", tuple(members)
+-    resealed = {
+-        row["id"] for row in laptop.db.fetchall(
+-            "SELECT id FROM access_envelopes WHERE user_id IN (?, ?)", tuple(members)
+-        )
+-    }
+-    queued = {
+-        row["object_id"]
+-        for row in laptop.db.fetchall(
+-            "SELECT object_id FROM outbox WHERE kind = 'envelope' AND state = 'queued'"
+-        )
+-    }
+-    assert resealed and not resealed & queued
++    held = {o["id"] for o in db._storage["vault_objects"]
++            if o["object_type"] == "envelope" and o["target_user_id"] in members}
++    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
++    assert laptop.db.get_meta("key_epoch") == laptop.db.get_meta("last_pushed_key_epoch") == "1"
++    assert {o["id"] for o in db._storage["vault_objects"]
++            if o["object_type"] == "envelope" and o["target_user_id"] in members} <= held  # nothing new for them
++    _client(laptop, url).push()  # names at most once what the server refuses them
++    assert _client(laptop, url).push()["conflicts"] == []
++    assert not laptop.db.fetchall("SELECT object_id FROM outbox WHERE kind = 'envelope' AND state = 'queued'")
+     laptop.lock()
 diff --git a/tests/test_review8_sm_sibling_rekey_171717.py b/tests/test_review8_sm_sibling_rekey_171717.py
 index 6ad702b..3dfb83b 100644
 --- a/tests/test_review8_sm_sibling_rekey_171717.py
@@ -15774,18 +17212,40 @@ index 5602c21..447c9b1 100644
 -    assert _sealed_to_bob(admin, bob, ops) == before + 1
      _bob_reads(bob, url, item)
 diff --git a/tests/test_review9_team_identity.py b/tests/test_review9_team_identity.py
-index 10ce802..a7cd7f6 100644
+index 10ce802..c4bc232 100644
 --- a/tests/test_review9_team_identity.py
 +++ b/tests/test_review9_team_identity.py
-@@ -5,14 +5,13 @@ import pytest
+@@ -5,14 +5,35 @@ import pytest
  
  from sezam import teamlog
  from sezam.vault import pending_states
++from sezam.vault.key_change import NotChanged
++from sezam.vault.sync_client import KeyEpochStale, SyncClient
 +from tests.key_changes import change_keys
  from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
  from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
  
  
++def _answer_lost(monkeypatch) -> None:
++    """The server takes the change of the keys, its answer does not arrive."""
++    real, lost = SyncClient._request, []
++
++    def request(self, method, path, data=None, **kwargs):
++        result = real(self, method, path, data, **kwargs)
++        if path == "/api/sync" and (data or {}).get("key_rotation") and not lost:
++            lost.append(True)
++            raise OSError("rotation response lost")
++        return result
++
++    monkeypatch.setattr(SyncClient, "_request", request)
++
++
++def _signed_out(vault, url) -> SyncClient:
++    client = SyncClient(vault.db, url, vault.keypair, vault.db.get_meta("user_id"))
++    client.set_dek_manager(vault.dek_mgr)
++    return client
++
++
  def _rotate(vault, client, url):
 -    client.prepare_key_change()
 -    proof = vault.change_password(PASSWORD, PASSWORD, rotate_identity=True)
@@ -15794,7 +17254,7 @@ index 10ce802..a7cd7f6 100644
      return _client(vault, url)
  
  
-@@ -34,14 +33,12 @@ def test_rotation_updates_log_and_keeps_founder_trusted(team, server, who):  # n
+@@ -34,14 +55,12 @@ def test_rotation_updates_log_and_keeps_founder_trusted(team, server, who):  # n
          vault.update_entry(offline, name="still-trusted")
          assert vault.read_entry(offline)["name"] == "still-trusted"
      client.push()  # The fixture's legacy member root can be refused on the follow-up push.
@@ -15809,49 +17269,166 @@ index 10ce802..a7cd7f6 100644
      if who == "admin":
          assert client.team_log_trusted()
          client.append_team_log([("member.remove", {"user_id": bob.db.get_meta("user_id")})])
-@@ -173,8 +170,7 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
+@@ -173,27 +192,13 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
          unrelated = generate_keypair()
          admin.db.execute("UPDATE known_keys SET encryption_pk = ? WHERE user_id = ?", (unrelated.encryption_pk, uid))
          unrelated.zeroize()
 -    proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
 -    proof[:] = bytes(len(proof))
++    if failure == "response-lost":
++        _answer_lost(monkeypatch)
 +    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
      admin.lock()
      admin.unlock(PASSWORD)
      client = _client(admin, url)
-@@ -193,7 +189,6 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
-         admin.unlock(PASSWORD)
-         client = _client(admin, url)
+-    if failure == "response-lost":
+-        real = client._request
+-        def lose(method, path, data=None, **kwargs):
+-            result = real(method, path, data, **kwargs)
+-            if method == "POST" and path == "/api/sync":
+-                raise RuntimeError("rotation response lost")
+-            return result
+-        monkeypatch.setattr(client, "_request", lose)
+-        with pytest.raises(RuntimeError, match="response lost"):
+-            client.push()
+-        assert pending_states.key_change_journal(admin.db)
+-        admin.lock()
+-        admin.unlock(PASSWORD)
+-        client = _client(admin, url)
      client.push()
 -    assert not pending_states.key_change_journal(admin.db)
      bob_client.pull()  # No envelope or receipt existed on Bob before the rotation.
      assert bob.get_field_value(item, "password") == "current-sender"
      bob.lock()
-@@ -229,21 +224,18 @@ def test_log_reissue_failure_preserves_rotation_state(team, server, monkeypatch,
+@@ -201,49 +206,56 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
+     assert bob.get_field_value(item, "password") == "current-sender"
+ 
+ 
+-@pytest.mark.parametrize("fault", ["unconfirmed", "removed", "storage"])
+-def test_log_reissue_failure_preserves_rotation_state(team, server, monkeypatch, fault):  # noqa: F811
+-    from nacl.exceptions import CryptoError
++@pytest.mark.parametrize("fault", ["another log", "removed", "storage"])
++def test_a_failed_rotation_changes_nothing(team, server, monkeypatch, fault):  # noqa: F811
++    """A log this device does not trust, a member removed meanwhile, a fault of
++    the storage while the keys the server took are taken over: this device is
++    as it was; the first and the last leave a way to the new keys."""
+     from sezam.vault.revocation import grant_member
+     from tests.test_team_log_desktop_changes import _ops
+ 
+     _, admin, client, bob, _ = team
+     _found_with_bob(client, bob)
++    uid = bob.db.get_meta("user_id")
+     folder = _ops(admin)
+-    grant_member(admin, client, bob.db.get_meta("user_id"), folder, "read")
+-    client.prepare_key_change()
+-    if fault == "unconfirmed":
++    grant_member(admin, client, uid, folder, "read")
++    client.pull()
++    if fault == "another log":
+         admin.db.set_meta("team_log_confirmed_genesis_hash", "ab" * 32)
+     elif fault == "removed":
+-        client.append_team_log([("member.remove", {"user_id": bob.db.get_meta("user_id")})])
++        client.append_team_log([("member.remove", {"user_id": uid})])
+     else:
+         execute = admin.db.execute
++
+         def failed(sql, *args, **kwargs):
+-            if sql.startswith("INSERT INTO access_envelopes"):
+-                raise OSError("reissue storage fault")
++            if sql.startswith("UPDATE vault_meta") or sql.startswith("INSERT OR REPLACE INTO vault_meta"):
++                if args and "encrypted_keypair" in str(args[0]):
++                    raise OSError("storage fault")
+             return execute(sql, *args, **kwargs)
+         monkeypatch.setattr(admin.db, "execute", failed)
++
+     def snapshot():
+         return ([dict(r) for r in admin.db.fetchall("SELECT * FROM deks ORDER BY id")],
+                 [dict(r) for r in admin.db.fetchall("SELECT * FROM access_envelopes ORDER BY id")],
                  admin.db.get_meta("encrypted_keypair"), admin.db.get_meta("key_epoch"))
      before = snapshot()
-     with pytest.raises({"unconfirmed": CryptoError, "removed": RuntimeError, "storage": OSError}[fault]):
+-    with pytest.raises({"unconfirmed": CryptoError, "removed": RuntimeError, "storage": OSError}[fault]):
 -        admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
++    with pytest.raises({"another log": RuntimeError, "removed": RuntimeError, "storage": OSError}[fault]):
 +        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
      assert snapshot() == before
 -    assert not pending_states.key_change_journal(admin.db)
      assert not pending_states.rekey_batch(admin.db)
++    monkeypatch.undo()
++    if fault == "another log":
++        admin.db.execute("DELETE FROM vault_meta WHERE key = 'team_log_confirmed_genesis_hash'")
++        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
++    elif fault == "storage":  # the server has the new keys: the next sync takes them over
++        client = _signed_out(admin, server[0])
++        with pytest.raises(KeyEpochStale):
++            client.pull()
++        client.adopt_rotated_key_material(admin, PASSWORD)
      if fault != "removed":
-         if fault == "unconfirmed":
-             admin.db.execute("DELETE FROM vault_meta WHERE key = 'team_log_confirmed_genesis_hash'")
-         else:
-             monkeypatch.undo()
+-        if fault == "unconfirmed":
+-            admin.db.execute("DELETE FROM vault_meta WHERE key = 'team_log_confirmed_genesis_hash'")
+-        else:
+-            monkeypatch.undo()
 -        proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
 -        proof[:] = bytes(len(proof))
-+        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
          admin.lock()
          admin.unlock(PASSWORD)
-         _client(admin, server[0]).push()
+-        _client(admin, server[0]).push()
 -        assert not pending_states.key_change_journal(admin.db)
++        assert _client(admin, server[0]).push()["conflicts"] == []
  
  
  def test_founder_reads_shared_folder_during_offline_identity_rotation(team, server):  # noqa: F811
-@@ -350,7 +342,6 @@ def test_rotation_retries_without_losing_the_two_key_proof(team, server, monkeyp
+@@ -311,7 +323,7 @@ def test_next_rekey_cannot_be_opened_with_members_retired_key(team, server, tmp_
+         carol.lock()
+ 
+ 
+-@pytest.mark.parametrize("failure", ["head_moved", "response_lost", "restart_after_response_lost"])
++@pytest.mark.parametrize("failure", ["head_moved", "response_lost"])
+ def test_rotation_retries_without_losing_the_two_key_proof(team, server, monkeypatch, failure):  # noqa: F811
+     from sezam.models import new_ulid
+ 
+@@ -320,37 +332,25 @@ def test_rotation_retries_without_losing_the_two_key_proof(team, server, monkeyp
+     _found_with_bob(admin_client, bob)
+     _confirm_founder(admin, bob)
+     bob_client.pull()
+-    client = _rotate(bob, bob_client, url)
+     if failure == "head_moved":
+-        admin_client.append_team_log([("folder.key", {
+-            "folder": new_ulid(), "dek_id": new_ulid(), "prev_dek_id": None,
+-        })])
++        real, moved = SyncClient._request, []
++
++        def request(self, method, path, data=None, **kwargs):
++            if path == "/api/sync" and (data or {}).get("key_rotation") and not moved:
++                moved.append(True)
++                admin_client.append_team_log([("folder.key", {
++                    "folder": new_ulid(), "dek_id": new_ulid(), "prev_dek_id": None,
++                })])
++            return real(self, method, path, data, **kwargs)
++        monkeypatch.setattr(SyncClient, "_request", request)
+     else:
+-        real = client._request
+-        lost = False
+-
+-        def lose(method, path, data=None, *args, **kwargs):
+-            nonlocal lost
+-            result = real(method, path, data, *args, **kwargs)
+-            if method == "POST" and path == "/api/sync" and not lost:
+-                lost = True
+-                raise RuntimeError("Network error: rotation response lost")
+-            return result
+-
+-        monkeypatch.setattr(client, "_request", lose)
+-        with pytest.raises(RuntimeError, match="response lost"):
+-            client.push()
+-        assert pending_states.key_change_journal(bob.db)
+-        if failure == "restart_after_response_lost":
+-            bob.lock()
+-            bob.unlock(PASSWORD)
+-            client = _client(bob, url)
++        _answer_lost(monkeypatch)
++    client = _rotate(bob, bob_client, url)
+     client.push()
+     uid = bob.db.get_meta("user_id")
      assert client.team_state().members[uid].encryption_pk == bob.keypair.encryption_pk.hex()
      changes = [teamlog.parse_body(row["body"]) for row in db._storage["team_log"]]
      assert len([b for b in changes if b["type"] == "member.keys"]) == 1
@@ -15859,6 +17436,33 @@ index 10ce802..a7cd7f6 100644
  
  
  def test_founder_confirmed_after_first_rotation_stays_trusted_after_second(team, server):  # noqa: F811
+@@ -424,17 +424,17 @@ def test_server_refuses_rotation_with_member_keys_stripped(team, server, monkeyp
+     uid = bob.db.get_meta("user_id")
+     before = next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"]
+     before_records = list(db._storage["team_log"])
+-    client = _rotate(bob, bob_client, url)
+-    real = client._request
++    held = bob.keypair.signing_pk
++    real = SyncClient._request
+ 
+-    def strip(method, path, data=None, **kwargs):
+-        if method == "POST" and path == "/api/sync":
++    def strip(self, method, path, data=None, **kwargs):
++        if path == "/api/sync" and (data or {}).get("key_rotation"):
+             data = {k: v for k, v in data.items() if k != "team_log"}
+-        return real(method, path, data, **kwargs)
++        return real(self, method, path, data, **kwargs)
+ 
+-    monkeypatch.setattr(client, "_request", strip)
+-    with pytest.raises(RuntimeError, match="team_log_refused"):
+-        client.push()
++    monkeypatch.setattr(SyncClient, "_request", strip)
++    with pytest.raises(NotChanged, match="matching member.keys"):
++        change_keys(bob, PASSWORD, PASSWORD, rotate_identity=True)
+     assert next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"] == before
+     assert db._storage["team_log"] == before_records
+-    assert pending_states.key_change_journal(bob.db)
++    assert bob.keypair.signing_pk == held
 diff --git a/tests/test_review9_team_log_restore.py b/tests/test_review9_team_log_restore.py
 index cc6ba7e..5b3237b 100644
 --- a/tests/test_review9_team_log_restore.py
@@ -15872,7 +17476,7 @@ index cc6ba7e..5b3237b 100644
      assert bytes(vault.keypair.signing_pk).hex() == new_pk  # never back to the retired keypair
      assert rotated.team_state().members[uid].signing_pk == new_pk
 diff --git a/tests/test_review_data_loss.py b/tests/test_review_data_loss.py
-index fc35932..83b3d34 100644
+index fc35932..5221634 100644
 --- a/tests/test_review_data_loss.py
 +++ b/tests/test_review_data_loss.py
 @@ -15,6 +15,7 @@ from sezam.models import new_ulid
@@ -15888,7 +17492,7 @@ index fc35932..83b3d34 100644
      stronger = Argon2Params(time_cost=2, memory_cost=8192, parallelism=1)
      with pytest.raises(ValueError, match="Wrong master password"):
 -        vault.change_password("typo" + PASSWORD, "typo" + PASSWORD, stronger)
-+        change_keys(vault, "typo" + PASSWORD, "typo" + PASSWORD, stronger)
++        change_keys(vault, "typo" + PASSWORD, "typo" + PASSWORD, new_params=stronger)
      assert vault.db.get_meta("argon2_salt") == salt_before
      assert vault.db.get_meta("key_epoch") == epoch_before
  
@@ -15944,34 +17548,114 @@ index 7d85f08..ed39654 100644
      laptop_client.push()
      assert laptop.db.get_meta("key_epoch") == phone.db.get_meta("key_epoch")
 diff --git a/tests/test_rotation_envelope_under_retired_key_sm20.py b/tests/test_rotation_envelope_under_retired_key_sm20.py
-index dde9518..26ece09 100644
+index dde9518..b19e8df 100644
 --- a/tests/test_rotation_envelope_under_retired_key_sm20.py
 +++ b/tests/test_rotation_envelope_under_retired_key_sm20.py
-@@ -18,6 +18,7 @@ member the re-key withdrew gets nothing, one it kept gets the current key.
+@@ -1,31 +1,26 @@
+-"""Stateful test finding R16-Z SM20 (gate 16, SecondAdminMachine): an unsent
+-identity rotation carries a grant under a key a re-key has since replaced.
+-
+-Device B of the admin account rotated its identity, but the push did not go
+-through: the rotation, with the account's grants re-sealed under the new
+-identity, stayed queued as one atomic unit. Device A then removed the member
+-and its re-key replaced the folder's key. B pulled the re-key, yet the unit
+-still held the member's envelope under the retired key. The server takes no
+-live envelope under a key that names no folder ('envelope references unknown
+-DEK') and refused the whole rotation on every push.
+-
+-Invariant (INV-7, docs/SYNC_SINGLE_SOURCE.md point 1): nothing waits forever
+-for a push the server can never take. As for a grant outside a rotation
+-(SM19c), a rotation's envelope under a retired folder key leaves the unit; a
+-member the re-key withdrew gets nothing, one it kept gets the current key.
++"""Stateful test finding R16-Z SM20 (gate 16, SecondAdminMachine): new own keys
++carried a grant under a folder key a re-key had since replaced.
++
++Device A of the admin account removed the member, and its re-key replaced the
++folder's key, while device B's new own keys were on their way with the member's
++envelope under the old key. The server takes no live envelope under a key that
++names no folder, so the change waited on every push. Now nothing waits: B
++pulls, builds the change again from what the server has and sends that; the
++removed member gets nothing.
+ """
+ 
  from __future__ import annotations
  
  from sezam.vault import pending_states, revocation
-+from tests.key_changes import change_keys
++from sezam.vault.sync_client import SyncClient
++from tests.key_changes import change_keys, server_has_the_keys_of
  from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
  from tests.test_revoke_member_review8 import _bob_envelopes_live
  from tests.test_revoke_unseen_grant_sm23 import invite_bob
-@@ -39,7 +40,7 @@ def test_an_unsent_rotation_drops_a_grant_a_later_rekey_replaced(server, tmp_pat
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+-from tests.test_sync_state_machine import _fail_once, _injected
  
-     # The phone rotates its identity; the push does not go through.
-     phone_client.prepare_key_change()
+ 
+-def test_an_unsent_rotation_drops_a_grant_a_later_rekey_replaced(server, tmp_path, monkeypatch):  # noqa: F811
++def test_new_keys_overtaken_by_a_rekey_are_built_again(server, tmp_path, monkeypatch):  # noqa: F811
+     url, db = server
+     laptop, phone = _two_devices(url, tmp_path)
+     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
+@@ -37,41 +32,27 @@ def test_an_unsent_rotation_drops_a_grant_a_later_rekey_replaced(server, tmp_pat
+     phone_client.pull()
+     retired = phone.db.fetchone("SELECT id FROM deks WHERE node_id = ? AND scope = 'folder'", (folder,))["id"]
+ 
+-    # The phone rotates its identity; the push does not go through.
+-    phone_client.prepare_key_change()
 -    phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+-    phone_client = _client(phone, url)
+-    undo = _fail_once(phone_client, "POST", "/api/sync", "before")
+-    try:
+-        phone_client.push()
+-    except Exception as exc:  # noqa: BLE001
+-        assert _injected(exc), exc
+-    finally:
+-        undo()
+-    batch = pending_states.rekey_batch(phone.db)
+-    assert batch.get("identity_rotation")
+-    assert phone.db.fetchone(
+-        f"SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ? "
+-        f"AND id IN ({','.join('?' * len(batch['object_ids']))})",
+-        (retired, bob_id, *batch["object_ids"]),
+-    ), "the rotation re-sealed Bob's grant"
++    # Between the phone's build of the change and its request the laptop removes Bob.
++    sent, real = [], SyncClient._request
++
++    def request(self, method, path, body=None, *args, **kwargs):
++        if path == "/api/sync" and (body or {}).get("key_rotation"):
++            sent.append({o["parent_ref"] for o in body["objects"]
++                         if o["object_type"] == "envelope" and o.get("target_user_id") == bob_id})
++            if len(sent) == 1:
++                revocation.revoke_member(laptop, laptop_client, bob_id)
++                assert not (pending_states.rekey_batch(laptop.db) or None)
++        return real(self, method, path, body, *args, **kwargs)
++
++    monkeypatch.setattr(SyncClient, "_request", request)
 +    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
++    assert len(sent) == 2 and retired in sent[0] and not sent[1]
++    assert server_has_the_keys_of(db, phone)
++    assert not _bob_envelopes_live(db, bob_id)
+ 
+-    # The laptop removes Bob: its re-key replaces the folder's key.
+-    revocation.revoke_member(laptop, laptop_client, bob_id)
+-    assert not (pending_states.rekey_batch(laptop.db) or None)
+-    # The phone pulls the re-key; its rotation re-wraps the retired key, now
+-    # without its folder, in the same unit as Bob's envelope under it. Like
+-    # the CLI, every command builds its own client (no push cache carries over).
+-    _client(phone, url).pull()
      phone_client = _client(phone, url)
-     undo = _fail_once(phone_client, "POST", "/api/sync", "before")
-     try:
-@@ -69,7 +70,6 @@ def test_an_unsent_rotation_drops_a_grant_a_later_rekey_replaced(server, tmp_pat
-     for _ in range(2):
-         phone_client.push()
-         phone_client.pull()
+-    assert phone.db.fetchone("SELECT node_id FROM deks WHERE id = ?", (retired,))["node_id"] is None
+-
+-    for _ in range(2):
+-        phone_client.push()
+-        phone_client.pull()
 -    assert not phone_client.has_pending_key_change()
-     assert not (pending_states.rekey_batch(phone.db) or None)
+-    assert not (pending_states.rekey_batch(phone.db) or None)
++    assert phone_client.push()["conflicts"] == []
      assert phone_client.dirty_object_count() == 0
-     assert not _bob_envelopes_live(db, bob_id)
+-    assert not _bob_envelopes_live(db, bob_id)
++    assert {e["name"] for e in phone.list_entries(folder)} == {"vpn"}
+     laptop.lock()
+     phone.lock()
 diff --git a/tests/test_rotation_lost_by_restore_sm14.py b/tests/test_rotation_lost_by_restore_sm14.py
 index cffd263..426b0ba 100644
 --- a/tests/test_rotation_lost_by_restore_sm14.py
@@ -16011,10 +17695,36 @@ index cffd263..426b0ba 100644
  
      assert sees_rollback(phone_client)
 diff --git a/tests/test_rotation_medium_270.py b/tests/test_rotation_medium_270.py
-index c667872..bdce73a 100644
+index c667872..72f5fc2 100644
 --- a/tests/test_rotation_medium_270.py
 +++ b/tests/test_rotation_medium_270.py
-@@ -88,7 +88,6 @@ def test_lost_response_of_own_rotation_is_recognised(team, monkeypatch):  # noqa
+@@ -43,8 +43,8 @@ def test_grant_after_the_members_rotation_seals_for_the_new_key(
+         assert result.exit_code == 0, result.output
+     finally:
+         Vault.lock(bob)
+-    # The old envelope is sealed for a key Bob no longer has.
+-    assert _readable_passwords(_web_login(url, "bob", PASSWORD, {})) == {}
++    # Bob's device sealed the folder for his new keys itself (SPEC Q8).
++    assert _readable_passwords(_web_login(url, "bob", PASSWORD, {})) == {"vpn": "ops-pw"}
+ 
+     # The admin confirms Bob's new key and grants the folder again.
+     client = _client(admin, url)
+@@ -74,12 +74,12 @@ def test_lost_response_of_own_rotation_is_recognised(team, monkeypatch):  # noqa
+     def lost_reply(self, method, path, body=None, **kwargs):
+         resp = real_request(self, method, path, body, **kwargs)
+         if path == "/api/sync" and method == "POST" and body and body.get("key_rotation"):
+-            raise RuntimeError("Network error: connection reset")
++            raise OSError("connection reset")
+         return resp
+ 
+     monkeypatch.setattr(SyncClient, "_request", lost_reply)
+     result = _rotate(admin, monkeypatch)
+-    assert "server was not updated" in result.output, result.output
++    assert result.exit_code == 0, result.output
+     monkeypatch.setattr(SyncClient, "_request", real_request)
+     # The server took the rotation; only its answer was lost.
+     assert _hex(_user(db, admin_id)["signing_pk"]) == admin.keypair.signing_pk.hex()
+@@ -88,14 +88,13 @@ def test_lost_response_of_own_rotation_is_recognised(team, monkeypatch):  # noqa
      # and the device reported keys changed by another device (KeyEpochStale).
      later = _client(admin, url)
      assert later.push()["conflicts"] == []
@@ -16022,33 +17732,114 @@ index c667872..bdce73a 100644
      assert (pending_states.rekey_batch(admin.db) or None) in (None, {})
      assert _client(admin, url).pull() is not None
      member = _web_login(url, "bob", PASSWORD, {})
+     assert _readable_passwords(member) == {"vpn": "ops-pw"}
+ 
+ 
+-def test_lost_offline_rotation_sends_no_envelope_under_its_key(
++def test_a_rotation_offline_changes_nothing_and_the_other_devices_one_is_taken_over(
+     team, monkeypatch, tmp_path  # noqa: F811
+ ):
+     url, db, admin, admin_client, bob_id, folders = team
+@@ -106,14 +105,13 @@ def test_lost_offline_rotation_sends_no_envelope_under_its_key(
+     other = Vault(tmp_path / "admin2")
+     other.unlock(PASSWORD)
+     try:
+-        # The second device rotates offline; the first one rotates online.
+-        real_push = SyncClient.push
+-        monkeypatch.setattr(SyncClient, "push", lambda self: (_ for _ in ()).throw(
+-            RuntimeError("Network error: connection refused")
+-        ))
+-        assert "server was not updated" in _rotate(other, monkeypatch).output
+-        lost_key = other.keypair.encryption_pk
+-        monkeypatch.setattr(SyncClient, "push", real_push)
++        # The second device is offline; the first one rotates online.
++        before = other.keypair.encryption_pk
++        with monkeypatch.context() as m:
++            m.setattr(SyncClient, "_request", lambda *a, **k: (_ for _ in ()).throw(OSError("connection refused")))
++            result = _rotate(other, monkeypatch)
++        assert result.exit_code == 1 and "You are offline. Nothing was changed" in result.output, result.output
++        assert other.keypair.encryption_pk == before
+         assert _rotate(admin, monkeypatch).exit_code == 0
+         winner = admin.keypair
+ 
+@@ -135,10 +133,8 @@ def test_lost_offline_rotation_sends_no_envelope_under_its_key(
+     finally:
+         Vault.lock(other)
+ 
+-    # Nothing sealed with the lost rotation's key reached the server.
+     [envelope] = _envelopes(db, bob_id)
+     bob_pk = _client(admin, url).verified_encryption_pk(bob_id)
+     open_envelope(bytes(envelope["payload"]), winner.to_nacl_private_key().encode(), bob_pk)
+-    assert lost_key != winner.encryption_pk
+     member = _web_login(url, "bob", PASSWORD, {})
+     assert _readable_passwords(member) == {"vpn": "ops-pw"}
 diff --git a/tests/test_rotation_reply_lost_sm36.py b/tests/test_rotation_reply_lost_sm36.py
-index 278ab88..9f2ed1f 100644
+index 278ab88..654f9a1 100644
 --- a/tests/test_rotation_reply_lost_sm36.py
 +++ b/tests/test_rotation_reply_lost_sm36.py
-@@ -13,6 +13,7 @@ from __future__ import annotations
+@@ -5,19 +5,19 @@ re-seals Bob's envelope as a new one and goes out as one atomic batch; the
+ server took it, but the reply never came. The next pull brought the re-sealed
+ envelope back, so it counted as held by the server and was no longer
+ collected, while the pending batch still required it: 'Atomic re-key batch is
+-missing 1 local object(s)' on every sync. An envelope the server holds is not
+-missing from the batch.
++missing 1 local object(s)' on every sync. Now the device asks the server which
++keys it has and is done: Bob's envelopes went out once.
+ """
  
- from sezam.vault import pending_states
+ from __future__ import annotations
+ 
+-from sezam.vault import pending_states
  from sezam.vault import revocation
-+from tests.key_changes import change_keys
++from sezam.vault.sync_client import SyncClient
++from tests.key_changes import change_keys, server_has_the_keys_of
  from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
  from tests.test_revoke_member_review8 import _bob_envelopes_live
  from tests.test_revoke_unseen_grant_sm23 import invite_bob
-@@ -34,8 +35,7 @@ def test_rotation_whose_reply_was_lost_closes_after_a_pull(
+ from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
+-from tests.test_sync_state_machine import _fail_once
+ 
+ 
+ def test_rotation_whose_reply_was_lost_closes_after_a_pull(
+@@ -33,25 +33,25 @@ def test_rotation_whose_reply_was_lost_closes_after_a_pull(
+     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
      before = {o["id"] for o in _bob_envelopes_live(db, bob_id)}
  
-     laptop_client.prepare_key_change()
+-    laptop_client.prepare_key_change()
 -    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
 -    proof[:] = b"\x00" * len(proof)
-+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
-     laptop_client = _client(laptop, url)
-     undo = _fail_once(laptop_client, "POST", "/api/sync", "after")
-     try:
-@@ -51,7 +51,6 @@ def test_rotation_whose_reply_was_lost_closes_after_a_pull(
+-    laptop_client = _client(laptop, url)
+-    undo = _fail_once(laptop_client, "POST", "/api/sync", "after")
+-    try:
+-        laptop_client.push()
+-    except RuntimeError:
+-        pass
+-    finally:
+-        undo()
+-    assert (pending_states.rekey_batch(laptop.db) or None)
++    real, lost = SyncClient._request, []
++
++    def request(self, method, path, body=None, *args, **kwargs):
++        answer = real(self, method, path, body, *args, **kwargs)
++        if path == "/api/sync" and (body or {}).get("key_rotation"):
++            lost.append(path)
++            raise OSError("connection reset")
++        return answer
++
++    with monkeypatch.context() as m:
++        m.setattr(SyncClient, "_request", request)
++        change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
++    assert len(lost) == 1 and server_has_the_keys_of(db, laptop)
+     resealed = {o["id"] for o in _bob_envelopes_live(db, bob_id)}
+-    assert resealed and not resealed & before  # the rotation is on the server
++    assert resealed and not resealed & before  # the new keys are on the server
+ 
++    laptop_client = _client(laptop, url)
      laptop_client.pull()
-     laptop_client.push()
-     assert not (pending_states.rekey_batch(laptop.db) or None)
+-    laptop_client.push()
+-    assert not (pending_states.rekey_batch(laptop.db) or None)
 -    assert not laptop_client.has_pending_key_change()
++    assert laptop_client.push()["conflicts"] == []
      assert {o["id"] for o in _bob_envelopes_live(db, bob_id)} == resealed
      laptop.lock()
      phone.lock()
@@ -16065,9 +17856,18 @@ index e9a4566..69d2db9 100644
      assert server_state.members[uid].signing_pk == new_pk
      assert db._storage["team_log"], "the log was not put back"
 diff --git a/tests/test_rotation_reseals_revoked_grant_sm29.py b/tests/test_rotation_reseals_revoked_grant_sm29.py
-index 4ce6cfc..8fb07be 100644
+index 4ce6cfc..7abfbc2 100644
 --- a/tests/test_rotation_reseals_revoked_grant_sm29.py
 +++ b/tests/test_rotation_reseals_revoked_grant_sm29.py
+@@ -8,7 +8,7 @@ revoked user, and with it the whole atomic rotation, on every sync. The
+ refused envelope now stays local and the rotation goes out without it.
+ 
+ Since S6 the laptop holds the phone's member.remove in its log: the rotation
+-is refused until the folder is re-keyed ("sync first"), and the laptop's own
++is refused until the folder is re-keyed ("run 'sezam push' first"), and the laptop's own
+ push re-keys it, so no envelope for Bob is re-sealed. The phone's batch is
+ superseded and settles after it takes the rotated keys over.
+ """
 @@ -20,6 +20,7 @@ import pytest
  from sezam.vault import pending_states
  from sezam.vault import revocation
@@ -16076,21 +17876,25 @@ index 4ce6cfc..8fb07be 100644
  from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
  from tests.test_revoke_member_review8 import _bob_envelopes_live, _status
  from tests.test_revoke_unseen_grant_sm23 import invite_bob
-@@ -52,15 +53,13 @@ def test_rotation_goes_out_without_the_envelope_of_a_removed_member(
+@@ -50,17 +51,13 @@ def test_rotation_goes_out_without_the_envelope_of_a_removed_member(
+     assert _status(db, bob_id) == "revoked"
+     assert (pending_states.rekey_batch(phone.db) or None)
  
-     laptop_client.prepare_key_change()
-     with pytest.raises(RuntimeError, match="sync first"):
+-    laptop_client.prepare_key_change()
+-    with pytest.raises(RuntimeError, match="sync first"):
 -        laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
++    with pytest.raises(RuntimeError, match="run 'sezam push' first"):
 +        change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
      assert revocation.push_with_queued_revocations(laptop, laptop_client)["rekeyed"] == {bob_id: 1}
      assert not _bob_envelopes_live(db, bob_id)
-     laptop_client.prepare_key_change()
+-    laptop_client.prepare_key_change()
 -    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
 -    proof[:] = b"\x00" * len(proof)
 +    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
      laptop_client = _client(laptop, url)
-     result = laptop_client.push()
+-    result = laptop_client.push()
 -    assert not laptop_client.has_pending_key_change(), result
++    assert laptop_client.push()["conflicts"] == []
  
      # The phone takes the rotated keys over, as after any change made elsewhere.
      with pytest.raises(KeyEpochStale):
@@ -16429,7 +18233,7 @@ index dcbfe15..e1578e3 100644
              raise AssertionError(f"unknown step {step}")
  
 diff --git a/tests/test_sync_s3_outbox.py b/tests/test_sync_s3_outbox.py
-index 8811086..1777e82 100644
+index 8811086..dc0e284 100644
 --- a/tests/test_sync_s3_outbox.py
 +++ b/tests/test_sync_s3_outbox.py
 @@ -12,6 +12,7 @@ from __future__ import annotations
@@ -16440,17 +18244,31 @@ index 8811086..1777e82 100644
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
      PASSWORD,
      _client,
-@@ -117,7 +118,7 @@ def test_a_key_change_waits_as_an_outbox_row_until_its_push(server, tmp_path):
+@@ -111,19 +112,15 @@ def test_a_pulled_server_copy_drops_nothing_it_did_not_replace(server, tmp_path)
+     laptop.lock()
+ 
+ 
+-def test_a_key_change_waits_as_an_outbox_row_until_its_push(server, tmp_path):  # noqa: F811
++def test_a_key_change_waits_in_no_outbox_row(server, tmp_path):  # noqa: F811
+     url, _db = server
+     laptop = _vault(tmp_path / "laptop", "admin")
      cli._server_connect_flow(url, laptop, PASSWORD)
      _client(laptop, url).push()
  
 -    laptop.change_password(PASSWORD, "another-password!")
+-    assert outbox.has(laptop.db, outbox.KEY_CHANGE)
+-    assert pending_states.key_change_pending(laptop.db)
+-    assert laptop.db.get_meta("pending_key_rotation") is None
+-    _client(laptop, url).push()
+-    assert not outbox.has(laptop.db, outbox.KEY_CHANGE)
 +    change_keys(laptop, PASSWORD, "another-password!")
-     assert outbox.has(laptop.db, outbox.KEY_CHANGE)
-     assert pending_states.key_change_pending(laptop.db)
-     assert laptop.db.get_meta("pending_key_rotation") is None
+     assert laptop.db.fetchall("SELECT kind FROM outbox") == []
++    assert laptop.db.get_meta("last_pushed_key_epoch") == laptop.db.get_meta("key_epoch") == "1"
+     laptop.lock()
+ 
+ 
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
-index 9913246..c91dd9f 100644
+index 9913246..1ebff3d 100644
 --- a/tests/test_sync_state_machine.py
 +++ b/tests/test_sync_state_machine.py
 @@ -46,6 +46,7 @@ import tempfile
@@ -17189,7 +19007,47 @@ index 9913246..c91dd9f 100644
          assert not machine._org_recovery_usable(), machine._trace()
          machine._settle(lambda _obj: "server")
      finally:
-@@ -9282,16 +9211,16 @@ def test_cli_team_log_add_member_on_a_device_behind_a_key_change(loopback_server
+@@ -9189,6 +9118,27 @@ def test_sync_state_machine_reseed_by_a_device_behind_a_rotation(loopback_server
+         machine.teardown()
+ 
+ 
++def reseed_behind_a_key_change(machine) -> None:
++    """B changed the account's keys, the database is lost and A, which never saw
++    the change, rebuilds the server. B puts the log back, which names its keys;
++    then the network drops before they go out again. Until B's next sync the
++    account's other devices, pages and phones are refused as retired."""
++    from sezam.vault.sync_client import SyncClient
++
++    machine.rotate_identity(_Scripted(device="B"), None)
++    real = SyncClient._request
++
++    def cut(self, method, path, data=None, *args, **kwargs):
++        if (data or {}).get("key_rotation"):
++            raise OSError("network down")
++        return real(self, method, path, data, *args, **kwargs)
++
++    with pytest.MonkeyPatch.context() as patch:
++        patch.setattr(SyncClient, "_request", cut)
++        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
++    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
++
++
+ def test_a_member_pull_holds_back_only_what_a_retired_key_signed(loopback_server, monkeypatch):
+     """#513 capability run 792: in the test above, until B sends its rotation
+     again, A's objects on the reseeded server carry a key the log retired.
+@@ -9203,10 +9153,7 @@ def test_a_member_pull_holds_back_only_what_a_retired_key_signed(loopback_server
+     machine = TeamLogMachine()
+     try:
+         machine.connect_another_device()
+-        machine.rotate_identity(_Scripted(device="B"), None)
+-        machine._push("B")
+-        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+-        assert machine._rotation_the_log_waits_for() == "B", machine._trace()
++        reseed_behind_a_key_change(machine)
+         members = [u for u, m in machine.members.items() if m.vault is not None]
+         assert members, machine._trace()
+         held_somewhere = False
+@@ -9282,16 +9229,16 @@ def test_cli_team_log_add_member_on_a_device_behind_a_key_change(loopback_server
          machine.teardown()
  
  
@@ -17281,7 +19139,7 @@ index 5bbc696..5817a02 100644
      # grant is sealed again, still under the key the re-key replaced.
      phone_client.adopt_rotated_key_material(phone, NEW_PASSWORD)
 diff --git a/tests/test_vault.py b/tests/test_vault.py
-index bd6e0cc..374e45c 100644
+index bd6e0cc..c190783 100644
 --- a/tests/test_vault.py
 +++ b/tests/test_vault.py
 @@ -11,6 +11,7 @@ import pytest
@@ -17292,15 +19150,22 @@ index bd6e0cc..374e45c 100644
  
  
  # Fast Argon2id params for testing
-@@ -271,7 +272,7 @@ class TestChangePassword:
+@@ -271,12 +272,10 @@ class TestChangePassword:
          entry_id = v.create_entry(
              node_id, "Login", [{"key": "password", "value": "my_secret"}]
          )
 -        auth_proof = v.change_password(TEST_PASSWORD, "new_password_456!")
 +        change_keys(v, TEST_PASSWORD, "new_password_456!")
          new_salt = bytes.fromhex(v.db.get_meta("argon2_salt"))
-         _, expected_proof = derive_kek_and_proof(
-             "new_password_456!", new_salt, FAST_PARAMS
+-        _, expected_proof = derive_kek_and_proof(
+-            "new_password_456!", new_salt, FAST_PARAMS
+-        )
+-        assert auth_proof == expected_proof
++        kek, _proof = derive_kek_and_proof("new_password_456!", new_salt, FAST_PARAMS)
++        assert kek == v.current_kek
+         v.lock()
+ 
+         # Verify old password no longer works
 diff --git a/tests/test_vault_generation.py b/tests/test_vault_generation.py
 index f9cddb2..eaebc26 100644
 --- a/tests/test_vault_generation.py
