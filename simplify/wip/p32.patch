@@ -11906,19 +11906,23 @@ index 9bf8e7a..1f0f53f 100644
      return any(
          client._db.fetchone("SELECT 1 FROM nodes WHERE dek_id = ?", (new,)) is None
 diff --git a/src/sezam/vault/rekey_log_wait.py b/src/sezam/vault/rekey_log_wait.py
-index 7e6ba84..efeb65f 100644
+index 7e6ba84..fb74b15 100644
 --- a/src/sezam/vault/rekey_log_wait.py
 +++ b/src/sezam/vault/rekey_log_wait.py
-@@ -92,7 +92,7 @@ def push_outside_waiting_rekey(client: "SyncClient") -> dict:
+@@ -92,17 +92,17 @@ def push_outside_waiting_rekey(client: "SyncClient") -> dict:
      db = client._db
      batch = pending_states.rekey_batch(db)
      resp: dict = {"accepted": [], "conflicts": []}
 -    if client.has_pending_key_change() or batch.get("identity_rotation") or not batch.get("dek_map"):
 +    if not batch.get("dek_map"):
          return resp
-     held = held_back_ids(db, batch, client._user_id) | set(getattr(client, "_reseal_waits", None) or ())
-     objects = [obj for obj in client._collect_dirty_objects() if obj["id"] not in held]
-@@ -102,7 +102,7 @@ def push_outside_waiting_rekey(client: "SyncClient") -> dict:
+-    held = held_back_ids(db, batch, client._user_id) | set(getattr(client, "_reseal_waits", None) or ())
+-    objects = [obj for obj in client._collect_dirty_objects() if obj["id"] not in held]
++    held = held_back_ids(db, batch, client._user_id)
++    objects = [obj for obj in client._to_send(client._reseal_waits) if obj["id"] not in held]
+     too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
+     resp["conflicts"] = [
+         {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in sorted(too_large)
      ]
      key_epoch = int(db.get_meta("key_epoch") or "0")
      for chunk in split_for_push([obj for obj in objects if obj["id"] not in too_large]):
@@ -12099,7 +12103,7 @@ index 3e613e2..552c7bb 100644
          if client is None:
              raise RuntimeError(
 diff --git a/src/sezam/vault/sync_apply.py b/src/sezam/vault/sync_apply.py
-index 21ad187..5d301a1 100644
+index 21ad187..ee4adac 100644
 --- a/src/sezam/vault/sync_apply.py
 +++ b/src/sezam/vault/sync_apply.py
 @@ -18,9 +18,6 @@ from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed
@@ -12112,7 +12116,16 @@ index 21ad187..5d301a1 100644
  
  from .sync_common import (
      DETACHED_DEKS_META,
-@@ -69,26 +66,35 @@ class ApplyMixin:
+@@ -61,6 +58,8 @@ class ApplyMixin:
+                 (obj_id,),
+             )
+             if local_row and local_row["queued"]:
++                if self._question_stands(obj):
++                    return
+                 found = self._base(obj_id)
+                 # The shared core decides (docs/SYNC_SINGLE_SOURCE.md 4b,
+                 # sezam-sync-core pull::decide). The cases it was built from:
+@@ -69,28 +68,38 @@ class ApplyMixin:
                  # left queued, a re-key sent it at a version the server holds)
                  # and the deep run on ed9a3f1 (this device's own earlier push
                  # whose reply was lost becomes the base).
@@ -12153,8 +12166,7 @@ index 21ad187..5d301a1 100644
 +                    unsent={**mine, "base": None if found is None else {
 +                        "version": found[0], "hash": found[1] or "",
 +                        **queued_base.place(self._db, obj_id, found)}},
-+                    # (The row's number goes out as it is until the sender gives it, package 3.2 B2.)
-+                    pulled={**theirs, "own_earlier_push": sent_by_me and version <= mine["version"]},
++                    pulled={**theirs, "own_earlier_push": sent_by_me},
                  )
 +                in_batch = decision == "sent" and obj_id in (
 +                    pending_states.rekey_batch(self._db).get("object_ids") or [])
@@ -12163,9 +12175,14 @@ index 21ad187..5d301a1 100644
 +                        obj, local_row, typed=found is None or found[1] != held_hash)):
 +                    gives_way, decision = False, "conflict"
                  if decision in ("sent", "adopt_as_base"):
-                     self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
+-                    self._set_base(obj_id, version, payload_hash, parent=parent_ref or "")
++                    # An open question about an earlier copy goes with it.
++                    self._db.execute("DELETE FROM sync_conflicts WHERE object_id = ?", (obj_id,))
++                    self._set_base(obj_id, version, payload_hash, own=sent_by_me, parent=parent_ref or "")
                      # Review 8 B1: a drop goes back to the copy the change now builds on.
-@@ -99,14 +105,13 @@ class ApplyMixin:
+                     queued_base.follow(self._db, obj_id, object_type, version, payload, parent_ref,
+                                        is_deleted, payload_hash)
+@@ -99,14 +108,13 @@ class ApplyMixin:
                  # row also rides in this device's unsent re-key batch - its
                  # folder carries the new key. Dropped, the batch was short of
                  # it on every push. It stays queued at its new base.
@@ -12183,12 +12200,39 @@ index 21ad187..5d301a1 100644
                  if decision == "conflict" and not gives_way:
                      self._record_pull_conflict(obj, payload, local_row["version"])
                  if not gives_way:
-@@ -452,22 +457,8 @@ class ApplyMixin:
+@@ -130,6 +138,26 @@ class ApplyMixin:
+         else:
+             raise ValueError(f"Unknown pulled object type {object_type!r} for id {obj_id}")
+ 
++    def _question_stands(self, obj: dict) -> bool:
++        """An open question is about the newest copy seen: an older one changes
++        nothing in it. Another copy of the same number neither: the server
++        showed two versions, and the pull reports that."""
++        asked = self._db.fetchone(
++            "SELECT server_version AS version, server_payload_hash AS hash, COALESCE(server_parent_ref, '') AS parent, "
++            "server_is_deleted AS is_deleted FROM sync_conflicts WHERE object_id = ?", (obj["id"],))
++        if asked is None or obj["version"] > asked["version"]:
++            return False
++        theirs = (obj["version"], obj.get("payload_hash"), obj.get("parent_ref") or "", int(bool(obj.get("is_deleted"))))
++        if theirs == tuple(asked):
++            return False
++        if obj["version"] == asked["version"]:
++            logger.warning("EQUIVOCATION DETECTED on %s at version %d, which a question is open about",
++                           obj["id"], obj["version"])
++            self._equivocations.append({
++                "id": obj["id"], "type": obj["object_type"], "version": obj["version"],
++                "local_hash": str(asked["hash"])[:16], "server_hash": str(theirs[1])[:16]})
++        return True
++
+     def _keeps_held_copy(
+         self, kind: str, obj_id: str, existing, local_hash: str, version: int,
+         payload_hash: Optional[str],
+@@ -452,22 +480,8 @@ class ApplyMixin:
              and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
              and self._dek_mgr.can_unwrap(obj_id, payload, version)
          )
 -        change_rewrap = None
--        if (
+         if (
 -            existing is not None
 -            and existing["version"] == version
 -            and not superseded_local_wrap
@@ -12201,13 +12245,13 @@ index 21ad187..5d301a1 100644
 -            # (an org recovery pulls nothing first). The change was refused on
 -            # every push; the server's copy joins it at the next version.
 -            change_rewrap = self._rewrap_under_pending_change(obj_id, payload, version)
-         if (
+-        if (
 -            existing and not superseded_local_wrap and change_rewrap is None
 +            existing and not superseded_local_wrap
              and self._keeps_held_copy(
                  "dek", obj_id, {"version": existing["version"], "is_deleted": 0, "queued": 0},
                  hashlib.sha256(bytes(existing["encrypted_dek"])).hexdigest(), version, payload_hash,
-@@ -477,15 +468,6 @@ class ApplyMixin:
+@@ -477,15 +491,6 @@ class ApplyMixin:
              # stale server wrap (e.g. one under our pre-password-change KEK).
              return
  
@@ -12223,7 +12267,7 @@ index 21ad187..5d301a1 100644
          foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
          # owner_id is unsigned server metadata; a server could use it to hide
          # our own DEKs. Ours is exactly what our KEK can unwrap.
-@@ -546,27 +528,13 @@ class ApplyMixin:
+@@ -546,27 +551,13 @@ class ApplyMixin:
                  self._new_unbound_dek_ids.add(obj_id)
  
          pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
@@ -12253,7 +12297,7 @@ index 21ad187..5d301a1 100644
          self, obj_id: str, dek_id: Optional[str],
          payload: bytes, is_deleted: int, obj: dict,
 diff --git a/src/sezam/vault/sync_client.py b/src/sezam/vault/sync_client.py
-index fd4f68a..a621360 100644
+index fd4f68a..d4b392b 100644
 --- a/src/sezam/vault/sync_client.py
 +++ b/src/sezam/vault/sync_client.py
 @@ -20,19 +20,15 @@ import urllib.error
@@ -12292,7 +12336,12 @@ index fd4f68a..a621360 100644
      key_ring,
      key_rotation_message,
      KeyEpochStale,
-@@ -84,8 +80,8 @@ from .sync_state import SyncStateMixin
+@@ -80,12 +76,13 @@ from .sync_pull import PullMixin
+ from .sync_push import PushMixin
+ from .sync_rekey import RekeyMixin
+ from .sync_resync import ResyncMixin
++from .sync_send import SendMixin
+ from .sync_state import SyncStateMixin
  from .. import key_vouchers, teamlog
  from .sync_vouchers import VoucherMixin
  from .sync_writers import WritersMixin
@@ -12303,7 +12352,24 @@ index fd4f68a..a621360 100644
  
  # Re-exported: callers import these from sync_client.
  __all__ = [
-@@ -132,14 +128,14 @@ class SyncClient(
+@@ -107,7 +104,7 @@ __all__ = [
+ 
+ 
+ class SyncClient(
+-    PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, OrphansMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
++    SendMixin, PushMixin, CollectMixin, RekeyMixin, OwnKeysMixin, PullMixin, OrphansMixin, ApplyMixin, ResyncMixin, SyncStateMixin, WritersMixin,
+     TeamLogMixin, VoucherMixin, OrgRecoveryMixin, HeldEditsMixin,
+ ):
+     """Handles sync operations with the Sezam server."""
+@@ -120,6 +117,7 @@ class SyncClient(
+         self._token: Optional[str] = None
+         self._push_cache: dict[str, dict] = {}  # id -> serialized sync object
+         self._dek_mgr: Optional[DEKManager] = None
++        self._waits: dict[str, str] = {}  # the unsent items the last push left here, and why (sync_send)
+         self._equivocations: list[dict] = []
+         self._served_older: list[dict] = []  # copies older than held, no write queued
+         # The server's tombstone GC floor as of the pull being applied.
+@@ -132,14 +130,14 @@ class SyncClient(
          self._voucher_keys: dict[str, bytes] = {}
          self._held_index: dict[tuple[str, int], frozenset] = {}
          self._reset_vouchers()  # the per-pull voucher state (sync_vouchers)
@@ -12321,7 +12387,7 @@ index fd4f68a..a621360 100644
  
      @property
      def token(self) -> Optional[str]:
-@@ -163,73 +159,42 @@ class SyncClient(
+@@ -163,73 +161,42 @@ class SyncClient(
          if self._dek_mgr is not None:
              self._dek_mgr._wrapping_kek_id()
          self._db.require_generation()
@@ -12425,7 +12491,7 @@ index fd4f68a..a621360 100644
          # Review e4cd15a (low): the server's name migration may have moved
          # this account off the stored name; the answer carries the current one.
          # The name is unsigned (INV-3, review e443cbc #428): it is kept only
-@@ -254,43 +219,12 @@ class SyncClient(
+@@ -254,43 +221,12 @@ class SyncClient(
          self._token = resp["token"]
          return True
  
@@ -12475,7 +12541,7 @@ index fd4f68a..a621360 100644
  
      def _report_legacy_kdf_params(self) -> None:
          """Hand the server the KDF params of an account kept without them.
-@@ -361,14 +295,10 @@ class SyncClient(
+@@ -361,14 +297,10 @@ class SyncClient(
          try:
              response = self._request("POST", "/api/users/invite", auth=True)
          except ServerError as exc:
@@ -12493,7 +12559,7 @@ index fd4f68a..a621360 100644
              response = self._request("POST", "/api/users/invite", auth=True)
          return {**response, "genesis_hash": state.genesis_hash}
  
-@@ -597,7 +527,9 @@ class SyncClient(
+@@ -597,7 +529,9 @@ class SyncClient(
          server_keypair.confirmed_genesis = anchor
  
      @oplock.held
@@ -12504,7 +12570,7 @@ index fd4f68a..a621360 100644
          """Take over a password change made on another device (review 2052248 #1).
  
          The server's DEKs are wrapped under the KEK of the current account
-@@ -645,9 +577,7 @@ class SyncClient(
+@@ -645,9 +579,7 @@ class SyncClient(
              if username == candidate and candidate != stored:
                  self._db.set_meta("username", candidate)
              self._db.set_meta(ROTATED_USERNAME_META, "")
@@ -12515,7 +12581,7 @@ index fd4f68a..a621360 100644
          try:
              if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
                  raise RuntimeError("Server changed the account salt during recovery")
-@@ -656,92 +586,159 @@ class SyncClient(
+@@ -656,92 +588,159 @@ class SyncClient(
                  raise RuntimeError("Server holds no account keypair")
              self._carry_own_anchor(vault, server_keypair, kek)
              key_epoch = int(resp.get("key_epoch") or 0)
@@ -12753,7 +12819,7 @@ index fd4f68a..a621360 100644
          self._token = None
          # Cached push objects hold DEK wraps under the superseded KEK at the
          # same version (the re-wrap keeps versions); resending one would put
-@@ -757,7 +754,16 @@ class SyncClient(
+@@ -757,7 +756,16 @@ class SyncClient(
                  logger.warning("Member keys not pinned: %s", exc)
              finally:
                  former_sk[:] = b"\x00" * len(former_sk)
@@ -12771,7 +12837,7 @@ index fd4f68a..a621360 100644
  
      def prepare_key_change(self) -> None:
          """Log in and pull before a password, KDF or identity change.
-@@ -770,144 +776,40 @@ class SyncClient(
+@@ -770,144 +778,40 @@ class SyncClient(
          local change when the device cannot log in or pull.
          """
          self.authenticate()
@@ -12933,7 +12999,7 @@ index fd4f68a..a621360 100644
      def _signer_id(self, obj: dict) -> str:
          """The account whose key ``_verify_object_signature`` checks.
  
-@@ -1015,29 +917,6 @@ class SyncClient(
+@@ -1015,29 +919,6 @@ class SyncClient(
  
      _key_ring_from_response = staticmethod(key_ring)
  
@@ -12963,7 +13029,7 @@ index fd4f68a..a621360 100644
      def _get_signing_pks(self, user_id: str) -> tuple[bytes, ...]:
          cached = self._signing_key_rings.get(user_id)
          if cached is not None:
-@@ -1056,20 +935,14 @@ class SyncClient(
+@@ -1056,20 +937,14 @@ class SyncClient(
                      signing_pk != self._keypair.signing_pk
                      or encryption_pk != self._keypair.encryption_pk
                  ):
@@ -12993,10 +13059,102 @@ index fd4f68a..a621360 100644
                  return ring
              except KeyEpochStale:
 diff --git a/src/sezam/vault/sync_collect.py b/src/sezam/vault/sync_collect.py
-index 400a73b..d70445a 100644
+index 400a73b..fc0fea3 100644
 --- a/src/sezam/vault/sync_collect.py
 +++ b/src/sezam/vault/sync_collect.py
-@@ -105,10 +105,6 @@ class CollectMixin:
+@@ -6,12 +6,14 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
+ 
+ from __future__ import annotations
+ 
++from typing import Optional
++
+ from ..crypto.aead import BlobKind, encrypt, parse_envelope
+ from ..models import EntryData, bytes_to_ulid, ulid_to_bytes
+ from . import outbox, pending_states
+ from .lost_log_key import forget_superseded_own_keys
+ from .personal_root import dek_parent_ref, personal_root_ids
+-from .schema import row_payload
++from .schema import row_payload, row_payload_hash
+ from .sealed import open_sealed
+ from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
+ from .sync_limits import payload_too_large
+@@ -39,23 +41,29 @@ class CollectMixin:
+             blob_kind=BlobKind.ENTRY_DATA,
+         )
+ 
++    def _cached(self, row) -> Optional[dict]:
++        """The object made for this very row before. The number alone does not
++        say so: a row can come to the same number twice with other content."""
++        cached = self._push_cache.get(row["id"])
++        if cached is None or (cached["version"], cached["is_deleted"], cached["parent_ref"]) != (
++                row["version"], row["is_deleted"], row["parent"]):
++            return None
++        same = cached["payload_hash"] == row_payload_hash(row["encrypted_meta"], row["encrypted_data"])
++        return cached if same or row["is_deleted"] else None
++
+     def _collect_dirty_objects(self) -> list[dict]:
+         """Collect the vault objects with a queued write (outbox order) for push."""
+         objects = []
+ 
+         rows = self._db.fetchall(
+-            "SELECT n.id, n.parent_id, n.encrypted_meta, n.dek_id, n.version, n.is_deleted "
++            "SELECT n.id, n.parent_id AS parent, n.encrypted_meta, NULL AS encrypted_data, n.version, n.is_deleted "
+             "FROM nodes n JOIN outbox o ON o.kind = 'write' AND o.object_id = n.id "
+             "ORDER BY o.seq"
+         )
+         for row in rows:
+             obj_id = row["id"]
+-            cached = self._push_cache.get(obj_id)
+-            if (
+-                cached is not None
+-                and cached["version"] == row["version"]
+-                and cached["is_deleted"] == row["is_deleted"]
+-            ):
++            cached = self._cached(row)
++            if cached is not None:
+                 objects.append(cached)
+                 continue
+             payload = row["encrypted_meta"]
+@@ -63,7 +71,7 @@ class CollectMixin:
+                 id=obj_id,
+                 object_type="node",
+                 payload=payload,
+-                parent_ref=row["parent_id"],
++                parent_ref=row["parent"],
+                 version=row["version"],
+                 is_deleted=row["is_deleted"],
+             )
+@@ -75,18 +83,14 @@ class CollectMixin:
+ 
+         # Entries (length-prefixed binary format)
+         rows = self._db.fetchall(
+-            "SELECT e.id, e.node_id, e.encrypted_meta, e.encrypted_data, e.version, e.is_deleted "
++            "SELECT e.id, e.node_id AS parent, e.encrypted_meta, e.encrypted_data, e.version, e.is_deleted "
+             "FROM entries e JOIN outbox o ON o.kind = 'write' AND o.object_id = e.id "
+             "ORDER BY o.seq"
+         )
+         for row in rows:
+             obj_id = row["id"]
+-            cached = self._push_cache.get(obj_id)
+-            if (
+-                cached is not None
+-                and cached["version"] == row["version"]
+-                and cached["is_deleted"] == row["is_deleted"]
+-            ):
++            cached = self._cached(row)
++            if cached is not None:
+                 objects.append(cached)
+                 continue
+             meta_bytes = bytes(row["encrypted_meta"])
+@@ -98,17 +102,13 @@ class CollectMixin:
+                 id=obj_id,
+                 object_type="entry",
+                 payload=payload,
+-                parent_ref=row["node_id"],
++                parent_ref=row["parent"],
+                 version=row["version"],
+                 is_deleted=row["is_deleted"],
+             )
              self._push_cache[obj_id] = obj
              objects.append(obj)
  
@@ -13007,7 +13165,7 @@ index 400a73b..d70445a 100644
          # R13 d12-sa1 (review): not a key made here as interim admin that
          # the server refused and the team log has moved past.
          superseded = forget_superseded_own_keys(self)
-@@ -120,7 +116,6 @@ class CollectMixin:
+@@ -120,7 +120,6 @@ class CollectMixin:
              f"{outbox.queued('n')} AS node_dirty "
              "FROM deks d LEFT JOIN nodes n ON d.node_id = n.id"
          )
@@ -13015,7 +13173,7 @@ index 400a73b..d70445a 100644
          foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
          detached = self._db.get_meta_json(DETACHED_DEKS_META) or {}
          personal_tops = None
-@@ -128,11 +123,7 @@ class CollectMixin:
+@@ -128,11 +127,7 @@ class CollectMixin:
              obj_id = row["id"]
              if obj_id in foreign_dek_ids or obj_id in superseded:
                  continue
@@ -13028,7 +13186,7 @@ index 400a73b..d70445a 100644
                  continue
              cached = self._push_cache.get(obj_id)
              if cached is not None and cached["version"] == row["version"]:
-@@ -148,9 +139,8 @@ class CollectMixin:
+@@ -148,9 +143,8 @@ class CollectMixin:
                  object_type="dek",
                  payload=row["encrypted_dek"],
                  # Stateful test SM64: a DEK detached from its GC-collected
@@ -13741,7 +13899,7 @@ index 9fc77ab..4d434dc 100644
          withheld = queued_for_removal(self._db)
          own_sk = self._keypair.to_nacl_private_key().encode()
 diff --git a/src/sezam/vault/sync_pull.py b/src/sezam/vault/sync_pull.py
-index 22a773b..1ccc6f1 100644
+index 22a773b..991a377 100644
 --- a/src/sezam/vault/sync_pull.py
 +++ b/src/sezam/vault/sync_pull.py
 @@ -29,7 +29,6 @@ from .sync_common import (
@@ -13804,7 +13962,34 @@ index 22a773b..1ccc6f1 100644
              self._seal_again_what_the_log_keys_do_not_open()
  
          result: dict = {
-@@ -1184,34 +1173,6 @@ class PullMixin:
+@@ -634,9 +623,9 @@ class PullMixin:
+     def resolve_conflict(self, object_id: str, keep: str) -> Optional[str]:
+         """Settle a pull conflict by keeping the local or the server copy.
+ 
+-        ``"local"`` re-seals the local copy one version above the server's,
+-        so the next push supersedes the server copy instead of conflicting
+-        on every sync. ``"server"`` replaces the local copy with the verified
++        ``"local"`` builds the local copy on the server's and seals nothing
++        (also while the folder's new key is not here): the next push gives it
++        a number above the server's. ``"server"`` replaces the local copy with the verified
+         server copy kept in the conflict shadow. Below a copy the pulls
+         refused (web-p7 review 7 B2) it drops the change and returns the
+         file the vault was saved to first.
+@@ -682,10 +671,9 @@ class PullMixin:
+                 self._detach_orphan_deks()
+                 self._reattach_orphans()
+             else:
+-                self._rebase_local(
+-                    object_id, object_type, server_version, shadow["server_payload_hash"],
+-                    server_parent=shadow["server_parent_ref"] or "",
+-                )
++                outbox.queue_write(self._db, object_id)
++                self._set_base(object_id, server_version, shadow["server_payload_hash"],
++                               parent=shadow["server_parent_ref"] or "")
+                 queued_base.follow(  # review 8 B1: a drop goes back to the copy kept over
+                     self._db, object_id, object_type, server_version, payload,
+                     shadow["server_parent_ref"], shadow["server_is_deleted"], shadow["server_payload_hash"])
+@@ -1184,34 +1172,6 @@ class PullMixin:
              scope = "folder" if named else "audit"
          self._db.execute("UPDATE deks SET scope = ? WHERE id = ?", (scope, dek_id))
  
@@ -13840,10 +14025,28 @@ index 22a773b..1ccc6f1 100644
          """Make the account's root this vault's root on a newly joined device.
  
 diff --git a/src/sezam/vault/sync_push.py b/src/sezam/vault/sync_push.py
-index ff23d86..3155d23 100644
+index ff23d86..52701d9 100644
 --- a/src/sezam/vault/sync_push.py
 +++ b/src/sezam/vault/sync_push.py
-@@ -46,9 +46,7 @@ from .sync_common import (
+@@ -12,8 +12,7 @@ from typing import Optional
+ from .. import key_vouchers
+ from ..models import new_ulid, ulid_to_bytes
+ from .. import teamlog
+-from .bring_home import bring_home
+-from . import key_resend, oplock, outbox, pending_states, sync_reask
++from . import key_resend, outbox, pending_states, sync_reask
+ from .audit import AuditLog
+ from .move_back import _NO_PARENT, move_back_refused, signed_server_parent
+ from .personal_root import in_personal_tree, personal_root_ids, personal_roots_refused, take_root_made_meanwhile
+@@ -35,7 +34,6 @@ from .sync_limits import (
+     require_fits_atomic_unit,
+     split_for_push,
+ )
+-from .team_folders_home import bring_removed_members_folders_home
+ from .team_log_local import TeamLogMismatch, local_team_state, projected_team_state, rekey_changes
+ 
+ from .sync_common import (
+@@ -46,9 +44,7 @@ from .sync_common import (
      _batch_conflicts,
      FULL_RESYNC_HINT,
      DEK_REFUSALS,
@@ -13853,7 +14056,7 @@ index ff23d86..3155d23 100644
      KeyEpochStale,
      logger,
      _payload_len,
-@@ -58,20 +56,15 @@ from .sync_common import (
+@@ -58,20 +54,15 @@ from .sync_common import (
      COLLECTED_OBJECT,
      FOLDER_KEY_MOVED,
      HISTORY_CHANGED,
@@ -13874,7 +14077,32 @@ index ff23d86..3155d23 100644
      SERVER_ROLLBACK_META,
      NO_SERVER_COPY_HASH,
      RESEND_LOST_META,
-@@ -171,13 +164,13 @@ class PushMixin:
+@@ -84,11 +75,8 @@ _MAX_REVOKED_ENVELOPE_RETRIES = 100
+ class PushMixin:
+     """SyncClient methods: push: collect, sign and send local changes (spec 8.2)."""
+ 
+-    @oplock.held
+-    def push(self) -> dict:
+-        """Push dirty objects to server.
+-
+-        Returns: {accepted: [{id, commit_seq}], conflicts: [{id, error}]}
++    def _push_round(self) -> dict:
++        """Everything that may go, once (sync_send.push makes the rounds).
+ 
+         A member re-key the server refused because another device changed
+         one of its objects meanwhile is pulled, carried over those changes
+@@ -129,10 +117,6 @@ class PushMixin:
+         refused = self._push_team_grants()
+         if refused:
+             resp = {**resp, "conflicts": list(resp.get("conflicts") or []) + refused}
+-        came = bring_home(self)
+-        if came and resp.get("reseal_waits"):
+-            resp["reseal_waits"] = {i: why for i, why in resp["reseal_waits"].items() if i not in came}
+-        bring_removed_members_folders_home(self)
+         return resp
+ 
+     def _envelope_object(self, row) -> dict:
+@@ -171,13 +155,13 @@ class PushMixin:
                  resp = self._push()
              finally:
                  self._push_unchecked = False
@@ -13890,7 +14118,7 @@ index ff23d86..3155d23 100644
          message = (
              f"Sync rollback detected: the server no longer holds commit_seq "
              f"{lost_seq} as this device saw it (restored from a backup). "
-@@ -247,10 +240,7 @@ class PushMixin:
+@@ -247,10 +231,7 @@ class PushMixin:
          # device's key change too. The resend goes out unchecked, at the epoch
          # the server no longer has, and was refused on every push; the device
          # takes over the server's key material first, as every pull does (SM12).
@@ -13902,7 +14130,7 @@ index ff23d86..3155d23 100644
          # Stateful test SM87: the DEKs it lost go out again too. A re-key the
          # restored server lost left items sealed with its new DEK; this push
          # sent them again without it, and no other device could open them.
-@@ -282,27 +272,6 @@ class PushMixin:
+@@ -282,27 +263,6 @@ class PushMixin:
              del self._push_cache[obj_id]
  
      def _push(self) -> dict:
@@ -13930,7 +14158,7 @@ index ff23d86..3155d23 100644
          self._rebased_on_own_write = False
          try:
              # Without the refused envelopes. Review a159e97 H7: the server stops
-@@ -351,11 +320,6 @@ class PushMixin:
+@@ -351,13 +311,6 @@ class PushMixin:
                      result = self._push_once()
              except _RekeyBatchConflict as exc:
                  return self._rekey_batch_conflict(exc)
@@ -13939,10 +14167,12 @@ index ff23d86..3155d23 100644
 -        if getattr(self, "_org_recovery_superseded", False):
 -            self._org_recovery_superseded = False
 -            result = {**result, "org_recovery_superseded": True}
-         if getattr(self, "_reseal_waits", None):
-             result = {**result, "reseal_waits": dict(self._reseal_waits)}
+-        if getattr(self, "_reseal_waits", None):
+-            result = {**result, "reseal_waits": dict(self._reseal_waits)}
          return result
-@@ -383,19 +347,8 @@ class PushMixin:
+ 
+     def _push_once(self) -> dict:
+@@ -383,19 +336,8 @@ class PushMixin:
              self.close_rekey_if_landed()
          # Team changes first (docs/DESIGN_TEAM_LOG.md §5): an access the
          # objects below rely on is in the log before they land.
@@ -13962,7 +14192,7 @@ index ff23d86..3155d23 100644
          self.continue_identity_in_log()
          self.fold_unlogged_folder_keys()
          put_back_lost_own_rekeys(self)  # R13 d15-sa: the records a lost log took
-@@ -404,15 +357,8 @@ class PushMixin:
+@@ -404,15 +346,8 @@ class PushMixin:
          # a member removed meanwhile gets nothing the batch holds (R17-N8).
          self._withdraw_batch_envelopes_of_removed(self.team_state())
          self._reseal_team_rekey(self.team_state())
@@ -13978,11 +14208,16 @@ index ff23d86..3155d23 100644
          waits = self._reseal_under_successors()
          # Stateful test SM34: a change made after the last pull to an item below
          # a folder deleted elsewhere was refused ('parent folder is deleted');
-@@ -424,10 +370,8 @@ class PushMixin:
-         # Review 9 E3: an item waiting for its folder's new key stays here;
-         # the rest goes out (it went under the key a removed member reads).
-         objects = [obj for obj in objects if obj["id"] not in waits]
+@@ -420,14 +355,9 @@ class PushMixin:
+         # such folders, so the push now does it too before collecting.
+         with self._db.transaction():
+             self._revive_folders_of_unsent()
+-        objects = self._collect_dirty_objects()
+-        # Review 9 E3: an item waiting for its folder's new key stays here;
+-        # the rest goes out (it went under the key a removed member reads).
+-        objects = [obj for obj in objects if obj["id"] not in waits]
 -        atomic_batch = bool(pending_rekey) or password_rewrap_pending
++        objects = self._to_send(waits)
 +        atomic_batch = bool(pending_rekey)
          required_ids = unit_ids(self._db, pending_rekey)
 -        if password_rewrap_pending:
@@ -13990,7 +14225,7 @@ index ff23d86..3155d23 100644
          missing_ids = required_ids - {obj["id"] for obj in objects}
          if missing_ids:
              # Stateful test SM36: the batch landed, its reply was lost, and a
-@@ -471,7 +415,7 @@ class PushMixin:
+@@ -471,7 +401,7 @@ class PushMixin:
          # a normal push afterwards. A member's unpushable top-level root
          # (review 2052248) or any unrelated conflicting edit would otherwise
          # sink the atomic batch on every sync.
@@ -13999,7 +14234,7 @@ index ff23d86..3155d23 100644
              never_taken(obj) for obj in objects if obj["id"] in required_ids
          ) and items_go_alone(self._db):
              # Review d150605 S1: a re-key batch with an object the server never
-@@ -482,8 +426,6 @@ class PushMixin:
+@@ -482,8 +412,6 @@ class PushMixin:
          # never came when that push failed: the server held a record whose
          # parents it did not have and every full resync refused the audit DAG.
          # Unsent audit records are append-only and go with a member re-key.
@@ -14008,7 +14243,7 @@ index ff23d86..3155d23 100644
          # Stateful test SM73: a folder of the re-key deleted elsewhere is taken
          # back for the unsent item in it, and so is its parent deleted there
          # too. Left for the normal push after the unit, that parent was gone on
-@@ -501,8 +443,7 @@ class PushMixin:
+@@ -501,8 +429,7 @@ class PushMixin:
  
          def in_unit(obj: dict) -> bool:
              return obj["id"] in required_ids or obj["id"] in revived or (
@@ -14018,7 +14253,7 @@ index ff23d86..3155d23 100644
              )
  
          deferred = atomic_batch and any(not in_unit(obj) for obj in objects)
-@@ -520,17 +461,14 @@ class PushMixin:
+@@ -520,17 +447,14 @@ class PushMixin:
              # limits it goes staged (review d150605 #3).
              if any(payload_too_large(_payload_len(obj)) for obj in objects):
                  raise SyncUnitTooLarge(
@@ -14039,7 +14274,7 @@ index ff23d86..3155d23 100644
          else:
              # Review 526419e #1: the server takes at most 1000 objects / 16 MiB
              # per request and 1 MiB per object. One push of everything was
-@@ -550,7 +488,7 @@ class PushMixin:
+@@ -550,7 +474,7 @@ class PushMixin:
                  for obj in too_large
              ]}
              for chunk in split_for_push(objects):
@@ -14048,7 +14283,16 @@ index ff23d86..3155d23 100644
                  resp = {
                      **part,
                      "accepted": resp["accepted"] + list(part.get("accepted", [])),
-@@ -569,10 +507,10 @@ class PushMixin:
+@@ -558,7 +482,7 @@ class PushMixin:
+                 }
+ 
+         if deferred:
+-            rest = self.push()
++            rest = self._push_round()
+             resp = {
+                 **resp,
+                 "accepted": list(resp.get("accepted", [])) + list(rest.get("accepted", [])),
+@@ -569,10 +493,10 @@ class PushMixin:
      def _push_personal_while_refused(self, refusal: Exception) -> dict:
          """INV-7: a refused team log holds back only the team's changes. The
          personal tree's go out; the rest stays queued and the refusal names its
@@ -14061,7 +14305,16 @@ index ff23d86..3155d23 100644
              raise refusal
          if not self._token:
              self.authenticate()
-@@ -596,7 +534,7 @@ class PushMixin:
+@@ -588,7 +512,7 @@ class PushMixin:
+                 return bool(key_nodes.get(obj["id"])) and in_personal_tree(self._db, key_nodes[obj["id"]], roots)
+             return False
+ 
+-        collected = self._collect_dirty_objects()
++        collected = self._to_send({})
+         objects = [obj for obj in collected if personal(obj)]
+         too_large = {obj["id"] for obj in objects if payload_too_large(_payload_len(obj))}
+         resp = {"accepted": [], "conflicts": [
+@@ -596,7 +520,7 @@ class PushMixin:
          ]}
          key_epoch = int(self._db.get_meta("key_epoch") or "0")
          for chunk in split_for_push([obj for obj in objects if obj["id"] not in too_large]):
@@ -14070,7 +14323,7 @@ index ff23d86..3155d23 100644
              resp = {**part, "accepted": resp["accepted"] + list(part.get("accepted", [])),
                      "conflicts": resp["conflicts"] + list(part.get("conflicts", []))}
          waiting = len(collected) - len(objects)
-@@ -627,7 +565,7 @@ class PushMixin:
+@@ -627,7 +551,7 @@ class PushMixin:
                  # is collected again with the envelopes of the new head.
                  raise _RekeyRecipientsMoved()
              sends.append(1)
@@ -14079,7 +14332,7 @@ index ff23d86..3155d23 100644
                  body["team_log"] = records
              else:
                  body.pop("team_log", None)
-@@ -652,7 +590,6 @@ class PushMixin:
+@@ -652,7 +576,6 @@ class PushMixin:
          atomic_batch: bool,
          key_epoch: int,
          pending_rekey: dict,
@@ -14087,7 +14340,7 @@ index ff23d86..3155d23 100644
          required_ids: set,
          team_changes: tuple = (),
      ) -> dict:
-@@ -661,40 +598,20 @@ class PushMixin:
+@@ -661,40 +584,20 @@ class PushMixin:
              obj["id"]: obj["version"] for obj in objects if obj["object_type"] == "dek"
          }
          self._stamp_base_versions(objects)
@@ -14131,7 +14384,7 @@ index ff23d86..3155d23 100644
          # A re-key of a folder in the team log lands with its folder.key
          # records in this same request, or not at all.
          if pending_rekey:
-@@ -704,15 +621,12 @@ class PushMixin:
+@@ -704,15 +607,12 @@ class PushMixin:
          else:
              team_extra = [list(change) for change in team_changes]
          try:
@@ -14149,7 +14402,7 @@ index ff23d86..3155d23 100644
                  # Stateful test (review e443cbc R15, #429): another device of
                  # this account re-keyed the folder after this batch was made
                  # (it finished the revocation this device's push had not sent).
-@@ -732,62 +646,6 @@ class PushMixin:
+@@ -732,62 +632,6 @@ class PushMixin:
                  return self._after_history_changed(exc, anchor_seq)
              if server_error(exc, 409, STALE_KEY_EPOCH):
                  raise KeyEpochStale() from exc
@@ -14212,7 +14465,7 @@ index ff23d86..3155d23 100644
              if server_error(exc, 409, ATOMIC_BATCH_CONFLICT):
                  refused = _batch_conflicts(exc)
                  if any(c.get("code") == TEAM_LOG_REQUIRED for c in refused):
-@@ -806,27 +664,11 @@ class PushMixin:
+@@ -806,27 +650,11 @@ class PushMixin:
                      # lost the log; refused as a member's DEKs it raised raw.
                      raise AdminWaitsForTeamLog(f"{exc}. {ADMIN_WAITS_FOR_LOG}") from exc
                  envelope_ids = {obj["id"] for obj in objects if obj["object_type"] == "envelope"}
@@ -14241,7 +14494,7 @@ index ff23d86..3155d23 100644
                      # a grant for a member another device removed meanwhile. The
                      # server refuses that envelope, and with it the whole unit on
                      # every sync. Like a refused envelope outside a unit (review
-@@ -845,43 +687,11 @@ class PushMixin:
+@@ -845,43 +673,11 @@ class PushMixin:
                      raise _RevokedEnvelopesRefused(str(exc)) from exc
                  if leave_out_absent_accounts(self._db, pending_rekey, refused):
                      raise _RevokedEnvelopesRefused(str(exc)) from exc
@@ -14286,7 +14539,7 @@ index ff23d86..3155d23 100644
                      c.get("id") in items
                      and (c.get("code") == COLLECTED_OBJECT or back[c["id"]] is not _NO_PARENT)
                      for c in refused
-@@ -914,7 +724,7 @@ class PushMixin:
+@@ -914,7 +710,7 @@ class PushMixin:
                              self._db, {**pending_rekey, "rekeyed_versions": rekeyed}
                          )
                      raise _RekeyRebasedOnCollected() from exc
@@ -14295,7 +14548,7 @@ index ff23d86..3155d23 100644
                      c.get("code") == PARENT_DELETED and c.get("id") in items
                      and below_deleted_folder(self._db, items[c["id"]])
                      for c in refused
-@@ -934,17 +744,10 @@ class PushMixin:
+@@ -934,17 +730,10 @@ class PushMixin:
                          trashed,
                      )
                      raise _RekeyRebasedOnCollected() from exc
@@ -14315,7 +14568,44 @@ index ff23d86..3155d23 100644
          accepted_ids = {acc["id"] for acc in resp.get("accepted", [])}
          if atomic_batch and (
              resp.get("conflicts") or not required_ids.issubset(accepted_ids)
-@@ -1115,16 +918,6 @@ class PushMixin:
+@@ -957,13 +746,18 @@ class PushMixin:
+         # was marked pushed too and never reached the server.
+         sent = {obj["id"]: obj for obj in objects}
+         accepted_seqs = {acc["id"]: acc.get("commit_seq") for acc in resp.get("accepted", [])}
++        in_batch = set(pending_rekey.get("object_ids") or [])
+         self._db.begin()
+         try:
+             if pending_rekey:  # before the withdrawals below land
+                 self.carry_held_keys(pending_rekey.get("envelope_tombstones") or [])
+             for obj_id in accepted_ids:
+                 obj = sent.get(obj_id)
+-                if obj is None:
++                if obj is None or not (obj["object_type"] not in ("node", "entry") or obj_id in in_batch or (
++                        obj.get("base_version"), obj.get("base_payload_hash")) == (obj["version"], obj["payload_hash"])):
++                    # Package 3.2: only a pull ends what was typed. What stands at
++                    # its base carries nothing typed, and the server may never
++                    # serve it again; a re-key's rows end with it, as ever.
+                     continue
+                 self._hold_signed(obj, self._user_id, bytes(self._keypair.signing_pk))
+                 if obj["object_type"] in ("node", "entry"):
+@@ -1020,16 +814,6 @@ class PushMixin:
+                             "AND t.is_deleted = 1)",
+                             (obj["id"], obj["id"], obj["version"]),
+                         )
+-                elif obj and obj["object_type"] in ("node", "entry") and self._own_sent_version(
+-                    obj["id"], conflict.get("server_version"), conflict.get("server_payload_hash")
+-                ):
+-                    # The server holds what this device sent earlier (that
+-                    # reply never arrived): build on it, and send again.
+-                    self._set_base(
+-                        obj["id"], conflict["server_version"], conflict["server_payload_hash"],
+-                        own=True,
+-                    )
+-                    self._rebased_on_own_write = True
+                 elif (
+                     obj and obj["object_type"] in ("node", "entry")
+                     and conflict.get("code") == COLLECTED_OBJECT
+@@ -1115,16 +899,6 @@ class PushMixin:
                      archive_id for archive_id in reseed_archives
                      if archive_id not in accepted_ids
                  ])
@@ -14332,7 +14622,7 @@ index ff23d86..3155d23 100644
              self._db.commit()
          except BaseException:
              self._db.rollback()
-@@ -1132,10 +925,25 @@ class PushMixin:
+@@ -1132,10 +906,25 @@ class PushMixin:
  
          for obj_id in accepted_ids:
              self._push_cache.pop(obj_id, None)
@@ -14360,7 +14650,7 @@ index ff23d86..3155d23 100644
      def _envelopes_for_unknown_accounts(self, sent: dict, resp: dict, accepted_ids) -> dict:
          """``resp`` without the envelopes refused as 'unknown target user'.
  
-@@ -1205,16 +1013,17 @@ class PushMixin:
+@@ -1205,16 +994,17 @@ class PushMixin:
          access_level: Optional[str] = None,
          version: int = 1,
          is_deleted: int = 0,
@@ -14661,8 +14951,179 @@ index 73220dc..4fe4187 100644
              self._hold_verified()
              key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what the server's copy opens
              state_hash = self._compute_state_hash()
+diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
+new file mode 100644
+index 0000000..b3a6721
+--- /dev/null
++++ b/src/sezam/vault/sync_send.py
+@@ -0,0 +1,165 @@
++"""What goes out, and when it has arrived (package 3.2; part of SyncClient, sync_client.py).
++
++Only a pull ends or moves an unsent edit. The server's "accepted" changes
++nothing in it: "the server took it, no pull yet", "the answer was lost" and
++"the request was lost" are one state, and in all three the row is sent again.
++The same bytes get "already there"; what was typed since is refused because of
++its base, the pull brings this account's own copy and the next round sends the
++rest. So ``push`` works in rounds, and each round ends with a pull.
++"""
++
++from __future__ import annotations
++
++from . import oplock, outbox, pending_states
++from .bring_home import bring_home
++from .schema import row_payload_hash
++from .sync_common import logger
++from .team_folders_home import bring_removed_members_folders_home
++
++MAX_ROUNDS = 3
++# What a pull tells once; everything else it tells again while it is so.
++_TOLD_ONCE = ("equivocations", "served_older", "replaced_at_rejoin", "tofu_warnings", "removed_unauthorized")
++
++_UNSENT = (
++    "SELECT t.id, t.{parent} AS parent, t.version, t.is_deleted, t.base_version, t.base_hash, t.base_parent, "
++    "t.encrypted_meta, {data} AS encrypted_data, "
++    "(SELECT MAX(s.version) FROM object_sent_version s WHERE s.object_id = t.id) AS sent, "
++    "EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.object_id = t.id) AS asked "
++    "FROM {table} t JOIN outbox o ON o.kind = 'write' AND o.object_id = t.id"
++)
++
++
++def unsent_rows(db) -> dict[str, dict]:
++    """The folders and items with a queued write, as they lie here."""
++    return {
++        row["id"]: {**dict(row), "type": kind}
++        for kind, table, parent, data in (("node", "nodes", "parent_id", "NULL"),
++                                          ("entry", "entries", "node_id", "t.encrypted_data"))
++        for row in db.fetchall(_UNSENT.format(table=table, parent=parent, data=data))
++    }
++
++
++def _form(row: dict) -> tuple:
++    """What a request says of an unsent row: sent again as this, it gets the same answer."""
++    return (row["id"], row["version"], row_payload_hash(row["encrypted_meta"], row["encrypted_data"]),
++            row["parent"], row["is_deleted"], row["base_version"], row["base_hash"])
++
++
++class SendMixin:
++    """SyncClient methods: the rounds of a push, and which unsent edits go."""
++
++    @oplock.held
++    def push(self) -> dict:
++        """Push dirty objects to server.
++
++        Returns: {accepted: [{id, commit_seq}], conflicts: [{id, error}]}
++
++        ``accepted``: what the server took. An edit stays unsent here until a
++        pull brings it; one that waited or was refused goes again when that
++        pull made it possible. An edit with an open question (keep mine or
++        theirs) never goes and is named in ``conflicts``. ``pulled``: what the
++        pulls had to ask or to warn about. ``not_confirmed``: the last pull
++        failed; what went out stays marked unsent until the next one.
++        """
++        self._tried: set[tuple] = set()
++        resp = self._push_round()
++        for more in range(MAX_ROUNDS - 1, -1, -1):
++            if not self._closing_pull(resp) or not more:
++                break
++            resp = self._joined(resp, self._push_round())
++        self._name_what_stays(resp)
++        came = bring_home(self)
++        if came and resp.get("reseal_waits"):
++            resp["reseal_waits"] = {i: why for i, why in resp["reseal_waits"].items() if i not in came}
++        bring_removed_members_folders_home(self)
++        return resp
++
++    def _closing_pull(self, resp: dict) -> bool:
++        """The pull that ends a round; whether an edit can go now that could not
++        before. None when nothing was sent and nothing waits, while a re-seed or
++        rejoin is unfinished (it pulls itself), and once the server went back.
++        That it fails is no failure of the push."""
++        waited = unsent_rows(self._db)
++        if resp.get("rollback_warning") or pending_states.reseed_state(self._db) or not (
++                waited or resp.get("accepted") or resp.get("conflicts")):
++            return False
++        resp.pop("not_confirmed", None)
++        try:
++            pulled = self.pull()
++        except Exception as exc:  # noqa: BLE001 - what was sent is sent, whatever the pull met
++            logger.warning("Sent, but not confirmed yet: %s", exc)
++            resp["not_confirmed"] = str(exc) or repr(exc)
++            return False
++        before = resp.get("pulled") or {}
++        resp["pulled"] = {**pulled, **{
++            key: list(before.get(key) or []) + list(pulled.get(key) or [])
++            for key in _TOLD_ONCE if before.get(key) or pulled.get(key)}}
++        if pulled.get("rollback_warning"):
++            resp["rollback_warning"] = pulled["rollback_warning"]
++            return False
++        return any(
++            row["id"] in waited and not row["asked"] and _form(row) not in self._tried
++            and (pulled.get("pulled") or row["id"] not in self._waits)
++            for row in unsent_rows(self._db).values())
++
++    @staticmethod
++    def _joined(before: dict, now: dict) -> dict:
++        """One result of two rounds: what the later one says of an object counts."""
++        said = {o.get("id") for o in (now.get("accepted") or []) + (now.get("conflicts") or [])}
++        return {**({"pulled": before["pulled"]} if "pulled" in before else {}), **now, **{
++            key: [o for o in before.get(key) or [] if o.get("id") not in said] + list(now.get(key) or [])
++            for key in ("accepted", "conflicts")}}
++
++    def _name_what_stays(self, resp: dict) -> None:
++        """``conflicts`` and ``reseal_waits`` as the last pull left them: an edit
++        with an open question is named, one the pull settled no more."""
++        unsent = unsent_rows(self._db)
++        asked = [{"id": r["object_id"], "error": "conflict", "server_version": r["server_version"],
++                  "server_payload_hash": r["server_payload_hash"]}
++                 for r in self._db.fetchall(
++                     "SELECT object_id, server_version, server_payload_hash FROM sync_conflicts ORDER BY object_id")
++                 if r["object_id"] in unsent]
++        settled = {r["id"] for r in self._db.fetchall("SELECT id FROM nodes UNION ALL SELECT id FROM entries")}
++        settled -= unsent.keys()
++        settled |= {c["id"] for c in asked}
++        resp["conflicts"] = [c for c in resp.get("conflicts") or [] if c.get("id") not in settled] + asked
++        resp.pop("reseal_waits", None)
++        waits = {i: why for i, why in self._waits.items() if i in unsent and not unsent[i]["asked"]}
++        if waits:
++            resp["reseal_waits"] = waits
++        if resp.get("accepted") or resp["conflicts"] or waits:
++            resp.pop("message", None)
++
++    def _to_send(self, waits: dict) -> list[dict]:
++        """The objects this round sends: not the items that wait (``waits``: id
++        -> why; review 9 E3: they went under the key a removed member reads),
++        nor an edit with an open question. What a waiting re-key names goes
++        with it as ever."""
++        batch = set(pending_states.rekey_batch(self._db).get("object_ids") or [])
++        self._waits, asked = dict(waits), set()
++        with self._db.transaction():
++            for row in unsent_rows(self._db).values():
++                if row["id"] in batch or row["id"] in self._waits:
++                    continue
++                if row["asked"]:
++                    asked.add(row["id"])
++                    continue
++                try:
++                    self._number(row)
++                except RuntimeError as exc:  # it does not open now
++                    self._waits[row["id"]] = str(exc)
++            self._tried |= {_form(row) for row in unsent_rows(self._db).values()
++                            if row["id"] not in self._waits and row["id"] not in asked}
++        return [obj for obj in self._collect_dirty_objects() if obj["id"] not in self._waits and obj["id"] not in asked]
++
++    def _number(self, row: dict) -> None:
++        """An edit goes out as it lies when its number is above its base and
++        above everything else sent under one; else it is sealed again above
++        both (a question answered with "mine" leaves that to this). What stands
++        at its base carries nothing typed and goes as it is."""
++        base, sent = row["base_version"] or 0, row["sent"] or 0
++        held = row_payload_hash(row["encrypted_meta"], row["encrypted_data"])
++        if row["version"] > max(base, sent) or (row["version"], held) == (base, row["base_hash"]) or (
++                row["version"] == sent > base and self._own_sent_version(row["id"], sent, held)):
++            return
++        self._rebase_local(row["id"], row["type"], base, row["base_hash"], server_parent=row["base_parent"])
 diff --git a/src/sezam/vault/sync_state.py b/src/sezam/vault/sync_state.py
-index c051f17..44038ea 100644
+index c051f17..f9dbf2b 100644
 --- a/src/sezam/vault/sync_state.py
 +++ b/src/sezam/vault/sync_state.py
 @@ -35,18 +35,16 @@ class SyncStateMixin:
@@ -14697,6 +15158,27 @@ index c051f17..44038ea 100644
          """
          accepted = {acc.get("id"): acc.get("commit_seq") for acc in resp.get("accepted") or []}
          seq = max((s for s in accepted.values() if isinstance(s, int)), default=0)
+@@ -508,8 +506,7 @@ class SyncStateMixin:
+     def _stamp_base_versions(self, objects: list[dict]) -> None:
+         """Send folders and entries as changes of the server copy they were
+         made on (stateful test SM1), and remember what was sent."""
+-        self._db.begin()
+-        try:
++        with self._db.transaction():
+             self._work_on_left_rows_takes_their_base()
+             for obj in objects:
+                 if obj["object_type"] not in ("node", "entry"):
+@@ -532,10 +529,6 @@ class SyncStateMixin:
+                     "VALUES (?, ?, ?)",
+                     (obj["id"], obj["version"], obj["payload_hash"]),
+                 )
+-            self._db.commit()
+-        except BaseException:
+-            self._db.rollback()
+-            raise
+ 
+     def _record_server_seq(self, object_id: str, commit_seq, modified_at=None) -> None:
+         if isinstance(commit_seq, int) and commit_seq > 0:
 diff --git a/src/sezam/vault/sync_vouchers.py b/src/sezam/vault/sync_vouchers.py
 index d371782..acf30ab 100644
 --- a/src/sezam/vault/sync_vouchers.py
@@ -26994,6 +27476,89 @@ index 0000000..963c389
 +    assert _entry_value(fresh, "Servers", "db01", "password") == "s3cret"
 +    fresh.lock()
 +    vault.lock()
+diff --git a/tests/test_only_a_pull_ends_an_unsent_edit.py b/tests/test_only_a_pull_ends_an_unsent_edit.py
+new file mode 100644
+index 0000000..dc3083d
+--- /dev/null
++++ b/tests/test_only_a_pull_ends_an_unsent_edit.py
+@@ -0,0 +1,77 @@
++"""Only a pull ends or moves an unsent edit (package 3.2, part B1).
++
++"The server took it, no pull yet", "the answer was lost" and "the request was
++lost" are one state: the edit stays marked unsent and is sent again. Before,
++"accepted" ended it on the word of one unsigned answer, and a colleague's
++change that came with the next pull took the place of what was typed here.
++"""
++
++from __future__ import annotations
++
++import pytest
++
++from sezam.vault import outbox, sync_send
++from sezam.vault.sync_client import SyncClient
++from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
++from tests.test_lost_update_base_version_sm1 import _set, _two_devices
++
++
++@pytest.fixture
++def two(server, tmp_path):  # noqa: F811
++    """(url, laptop, phone, entry): two desktops of one account, in step."""
++    url, _db = server
++    laptop, phone, entry = _two_devices(url, tmp_path)
++    yield url, laptop, phone, entry
++    laptop.lock()
++    phone.lock()
++
++
++def _unsent(vault):
++    return outbox.queued_ids(vault.db, "entries") | outbox.queued_ids(vault.db, "nodes")
++
++
++def _value(vault, entry):
++    return vault.get_field_value(entry, "password")
++
++
++def _asked(client):
++    return [c["id"] for c in client.get_pull_conflicts()]
++
++
++def _no_pull(client, monkeypatch):
++    """The server answers a push and then no pull."""
++    real = client._request
++
++    def request(method, path, *args, **kwargs):
++        if method == "GET" and path.startswith("/api/sync?"):
++            raise RuntimeError("no connection")
++        return real(method, path, *args, **kwargs)
++
++    monkeypatch.setattr(client, "_request", request)
++    return lambda: monkeypatch.setattr(client, "_request", real)
++
++
++def _held(url, vault, entry):
++    """The item as the server has it."""
++    return next(o for o in _client(vault, url)._fetch_pull_pages(0, full_resync=True)["objects"] if o["id"] == entry)
++
++
++def test_what_a_colleague_writes_on_top_before_my_pull_is_a_question(two, monkeypatch):
++    url, laptop, phone, entry = two
++    _set(laptop, entry, "typed here")
++    client = _client(laptop, url)
++    back = _no_pull(client, monkeypatch)
++    try:
++        assert [a["id"] for a in client.push()["accepted"] if a["id"] == entry] == [entry]
++    except RuntimeError:  # a program that ends the push with the failed pull
++        pass
++    back()
++
++    colleague = _client(phone, url)
++    colleague.pull()
++    _set(phone, entry, "typed on top")
++    assert colleague.push()["conflicts"] == []
++
++    client.pull()
++    assert _asked(client) == [entry]
++    assert _value(laptop, entry) == "typed here"
 diff --git a/tests/test_org_recovery_after_landed_rotation_sm43.py b/tests/test_org_recovery_after_landed_rotation_sm43.py
 index 0596196..e8459be 100644
 --- a/tests/test_org_recovery_after_landed_rotation_sm43.py

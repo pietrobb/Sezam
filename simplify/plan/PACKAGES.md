@@ -42,11 +42,9 @@
 
 **3.2e "No place" and "Recovered". Small to middle. After 3.2, before 3.3a.** Part E of the same design, with its own review: the list "Unsent changes", keep in "Recovered" or discard, an item deleted and cleared away does not come back by itself. *Come / go:* about 140 / 75.
 
-**3.3a Removal is one block. Large. After 3.2.** *Parts:* server, desktop, page. *New (~500):* the check, on `/api/sync` only (no folder left without a new key; every row there or named), block from the rows last pulled. *Deleted:* the queue of removals, the page's journal. *First test:* a removal with an open conflict, an unsent edit and a row that does not open succeeds and names the row. *Green:* `test_team_log_server`, `test_team_log_web_rekey`.
+**3.1b Three small lockouts of today's program. Small. Right after 3.1.** (a) One own key that opens nowhere on this device keeps the whole vault shut (review A of 3.1, note 8). (b) One member whose public key cannot be sealed to stops the admin's sync (`V/sync_own_keys.py:281`, found by the design of 3.3): skip and name him; the server refuses such keys at registration and in the log. (c) New own keys while a folder key waits to be confirmed: that folder is skipped without a word (review A, note 1, patch 7d630bf).
 
-**3.3b Lower, take away, new folder key. Middle. After 3.3a.** *Parts:* desktop, server. *Deleted:* the stored batch and its repairs (3.3a and b together up to 2,200). `V/rekey_abandon.py` can go only when `meet_server` and its two constants have moved. *First test:* "take away" with the reply lost: the pull shows it done, or nothing has changed. *Green:* the leak checks of the state machine.
-
-**3.4 Share, first sign-in, handover without a queue. Middle. After 3.3b.** *Parts:* desktop, small server check. *New (~250):* handover with visible right [Q7], also in the desktop window; the new admin is asked to print shares. *Deleted:* ~230 (readmit, grant queue). *First test:* share with the reply cut off: no right shown before the pull, exactly one envelope after it. *Green:* `test_review10_single_admin`. Two handover tests change what they expect (section 6).
+**3.3a, 3.3b, 3.3c, 3.4 Every team change is one block.** The design is `plan/p33.design.md` (28 Dec, accepted by the coordinator; it replaces the estimates that stood here and in step3.md). *Order:* 3.3a (core and server check, the module `V/team_change.py`, removal), 3.3b (lower, take away, new folder key; everything that reads a stored re-key goes), 3.4 (share, admit, found, hand over). **3.3c (the page)** beside 3.3b or 3.4. *Come / go:* about 1,330 / 5,200 without tests. *First tests, unchanged tests, demands on 4.4, 4.5, 4.6 and 4.7:* sections 10 and 13 of the design. *One point waits for the user* (section 14, 1): a removal that cannot take the new folder keys along goes alone, and the folder can be read but not edited until it has its key.
 
 ### Step 4
 **4.1 Numbers are times; delete marks stay. Middle. After 3.4.** *Parts:* core, server, three programs. *New (~250):* a row sealed again keeps its number; delete marks are sealed at their own number. *Deleted:* ~125. *First test:* "Finance" gets a new key, every row keeps its number, nobody reports a lying server; the same number with another text is still reported. *Green:* all tests on a lying server.
@@ -82,7 +80,7 @@
 - 4.4 with 4.2b, then with 4.3 (server and core, programs); both touch `sync.py`, `schemas.py`, core `gate.rs`.
 - 4.8 with 5.2.
 
-Never together: 3.3a, 3.3b, 3.4 (same desktop files); 4.6a with anything. After each core change `web/static/js/vendor/sezam-sync-core.js` and `docs/CORE_CALLS.json` are built again, never merged by hand. `docs/METRICS_RATCHET.json`, `docs/AUTHORITY_MAP.md`, `src/sezam/authority.py` and `scripts/mutants.py` conflict in nearly every package.
+Never together: 3.3a, 3.3b, 3.4 (same desktop files; 3.3c is JavaScript only and may go beside 3.3b or 3.4); 4.6a with anything. After each core change `web/static/js/vendor/sezam-sync-core.js` and `docs/CORE_CALLS.json` are built again, never merged by hand. `docs/METRICS_RATCHET.json`, `docs/AUTHORITY_MAP.md`, `src/sezam/authority.py` and `scripts/mutants.py` conflict in nearly every package.
 
 ## 5. Corrections to SPEC.md
 
