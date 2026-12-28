@@ -38,7 +38,9 @@
 
 **3.1 Password, own keys, printed shares: on the server or not at all. Large. Being built** (`wp/p31`; page and phone still unchanged). *Parts:* desktop, server, core rule [Q8], page; phone only a check. *Deleted:* 561, and `rotated.rs` (96) when desktop and page no longer call it. *First test:* the reply is cut off: the old password still opens the device, and the next contact asks for the new one. *Green:* `test_key_material_needs_password`, `test_review6_org_recovery_rewrap`, `phone_publish_anchor_test.dart`. *Open:* point 8 above.
 
-**3.2 Edits are sealed when sent. Large. After 3.1.** *Parts:* desktop, page, phone; three people can work once the stored form is fixed. *New (~800):* device-only key, "made from" copy; **reads the old unsent form**. *Deleted:* 199. *First test:* Bob edits offline, Carol is removed, his edit goes out once under the new key. Second: an unsent edit written by b896ea5 goes out too. *Green:* `test_web_queued_write_after_rekey_sm19`, `phone_unsent_rekey_test.dart`.
+**3.2 Edits are sealed when sent. Large. After 3.1.** The design is `plan/p32.design.md` (28 Dec; it replaces the estimate that stood here: no device-only key, nothing new is stored, no conversion). *Parts and order:* 0 core and A desktop readers and C1 phone keys at once; B1 only a pull ends "unsent"; B2 the sender decides; then C2 phone and D page side by side. *Come / go:* about 710 / 595 without tests. *First tests:* the table in section 11 of the design. *Green:* its section 10. The replay's `not_yet.json` must get shorter by the "unsent edit" stories.
+
+**3.2e "No place" and "Recovered". Small to middle. After 3.2, before 3.3a.** Part E of the same design, with its own review: the list "Unsent changes", keep in "Recovered" or discard, an item deleted and cleared away does not come back by itself. *Come / go:* about 140 / 75.
 
 **3.3a Removal is one block. Large. After 3.2.** *Parts:* server, desktop, page. *New (~500):* the check, on `/api/sync` only (no folder left without a new key; every row there or named), block from the rows last pulled. *Deleted:* the queue of removals, the page's journal. *First test:* a removal with an open conflict, an unsent edit and a row that does not open succeeds and names the row. *Green:* `test_team_log_server`, `test_team_log_web_rekey`.
 
@@ -121,3 +123,9 @@ Never together: 3.3a, 3.3b, 3.4 (same desktop files); 4.6a with anything. After 
 ## 7. Not checked
 
 Callers of the phone functions to be deleted; screens; the content of most tests named here (the files exist); speed and memory; whether page and phone can hold a second whole copy of the vault; whether a phone app updates itself before the server. Of 3.1 I read the commit list, the size of the change and `pending_states.py` only.
+
+## Notes from the reviews of 3.1 (28 Dec) for later packages
+
+- **4.5 / 4.6a, a decision:** an admin who never printed shares can lose his account to a thief of his signing key: the thief writes a recovery key of his own into the log without its blob, then signs a new password with it (old, the same on b896ea5; probe `test_p31r2_planted.py`). "No recovery key without its blob" breaks an honest rescue (`test_a_reset_after_the_server_went_back[alone-before the setup]`). A start puts the recovery record in anew: close it there.
+- **4.3 / 4.6a, a test:** a server that pretends to have gone back must not get a thief's writes taken as Bob's (`test_p31r2_launder.py`).
+- **4.1b, a note:** the page does not compare what the shares open with the log; an old wrap with its old bundle signs in to the old state. Numbers (G6) end it.

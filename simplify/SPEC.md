@@ -56,7 +56,7 @@
 | Stored | Reason |
 |---|---|
 | Rows as the last pull gave them (today not on the page **[Q12]**) | offline reading; base of every request |
-| Unsent edits, sealed for this device only, each with the version and content it was made from | sealed with the folder's key only when sent |
+| Unsent edits, sealed with the key they were typed under (this device keeps every key it ever opened, so no later key can strand them), each with the version and content it was made from | they get the folder's current key only when sent |
 | Log up to its end | rights; names; noticing a loss |
 | Own key pairs including all old ones, own folder keys, every key once opened | never deleted |
 | Login record | offline unlock; giving it back |
