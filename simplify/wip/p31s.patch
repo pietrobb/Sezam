@@ -1,0 +1,795 @@
+diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
+index b0b7171..26257c7 100644
+--- a/src/sezam/vault/crud.py
++++ b/src/sezam/vault/crud.py
+@@ -314,9 +314,10 @@ class RekeyBlockedByConflicts(RuntimeError):
+         self.object_ids = object_ids
+ 
+ 
+-def _sealed_folder_name(node_id: str) -> str:
+-    """A shared folder whose name is sealed under a key this account lacks (R18-L7)."""
+-    return f"(shared folder {node_id[-8:]})"
++def _sealed_folder_name(node_id: str, shared: bool = True) -> str:
++    """A shared folder whose name is sealed under a key this account lacks
++    (R18-L7), or an own one below a folder that does not open (SPEC G4)."""
++    return f"({'shared ' if shared else ''}folder {node_id[-8:]})"
+ 
+ 
+ class Vault:
+@@ -754,7 +755,11 @@ class Vault:
+         self._user_id = user_id
+         self._dek_mgr = DEKManager(self._db, kek, lambda: (self._user_id, self._keypair))
+         self._dek_mgr.classify_legacy_foreign_deks(store=settle)
+-        self._dek_mgr.unlock_all_deks()
++        try:
++            self._dek_mgr.unlock_all_deks()
++        except BaseException:
++            self.lock()
++            raise
+         self._audit = AuditLog(self._db)
+         self._unlocked = True
+         if not settle:
+@@ -863,12 +868,7 @@ class Vault:
+         audit_dek_id = None
+         if detail_plaintext and self._dek_mgr:
+             try:
+-                row = self._db.fetchone(
+-                    "SELECT id FROM deks WHERE scope = 'audit' LIMIT 1"
+-                )
+-                if row:
+-                    audit_dek_id = row["id"]
+-                    audit_dek = self._dek_mgr.unlock_dek(audit_dek_id)
++                audit_dek_id, audit_dek = self._dek_mgr.get_audit_dek()
+             except Exception:
+                 if strict:
+                     raise
+@@ -1079,6 +1079,8 @@ class Vault:
+ 
+         The root's folders include this account's personal roots (TL7): they
+         are top-level, but shown, found by path and tree-listed as the root's.
++        One whose name is under a key that opens nowhere here is listed
++        without it (SPEC G4): what is in it may open.
+         """
+         self._require_unlocked()
+ 
+@@ -1103,7 +1105,7 @@ class Vault:
+                     tuple(extra),
+                 )
+ 
+-        results = []
++        results, unopened = [], self.dek_mgr.unopened()
+         for row in rows:
+             try:
+                 meta_dek_id, meta_dek = self._node_meta_dek(row)
+@@ -1118,9 +1120,9 @@ class Vault:
+                     "parent_id": row["parent_id"],
+                 })
+             except Exception:
+-                if row["id"] in shared_tops:
++                if row["id"] in shared_tops or self._key_of(row["parent_id"]) in unopened:
+                     results.append({
+-                        "id": row["id"], "name": _sealed_folder_name(row["id"]), "tier": None,
++                        "id": row["id"], "name": _sealed_folder_name(row["id"], row["id"] in shared_tops), "tier": None,
+                         "ai_read_secret": None, "parent_id": row["parent_id"],
+                     })
+                 continue  # Skip nodes we can't decrypt
+@@ -1933,11 +1935,11 @@ class Vault:
+             (node_id,),
+         )
+ 
+-        dek_id_str, dek = self.dek_mgr.get_dek_for_node(node_id)
+         results = []
+         for row in rows:
+             try:
+-                entry_dek = dek if row["dek_id"] is None else self.dek_mgr.unlock_dek(row["dek_id"])
++                # Each by its own key: in a folder that does not open, one with a key of its own still does.
++                _, entry_dek = self.dek_mgr.get_dek_for_entry(row["id"])
+                 meta = EntryMeta.from_json(
+                     decrypt(
+                         row["encrypted_meta"],
+@@ -3069,9 +3071,7 @@ class Vault:
+         # A key sealed here, or an own key whose copy is stale (a server kept
+         # it from before a password change), stays in: it must not pass as
+         # re-keyed.
+-        foreign = set(self._db.get_meta_json("foreign_dek_ids") or []) - set(
+-            self._db.get_meta_json(STALE_OWN_WRAPS_META) or []
+-        )
++        foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
+         rows = [r for r in rows if r["sealed_here"] or r["dek_id"] not in foreign]
+         # Stateful test SM24a: a key the member knew through a grant of this
+         # account withdrawn without a re-key, that a folder here still uses.
+@@ -3568,9 +3568,10 @@ class Vault:
+         lines = []
+         children = self.list_nodes(node_id)
+         entries = self.list_entries(node_id)
++        closed = self.unopened_folders()
+ 
+         all_items = (
+-            [(c["name"], c["id"], True) for c in children]
++            [(c["name"] + " (does not open)" * (c["id"] in closed), c["id"], True) for c in children]
+             + [(e["name"], e["id"], False) for e in entries]
+         )
+ 
+@@ -3668,7 +3669,21 @@ class Vault:
+             "SELECT id, parent_id FROM nodes WHERE is_deleted = 0 AND parent_id IS NOT NULL AND parent_id != ?",
+             (root_id,),
+         )
+-        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])]
++        own = self.dek_mgr.unopened()  # below an own folder that does not open: listed there
++        return [r["id"] for r in rows if self._opens_node(r["id"]) and not self._opens_node(r["parent_id"])
++                and self._key_of(r["parent_id"]) not in own]
++
++    def _key_of(self, node_id: Optional[str]) -> Optional[str]:
++        row = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
++        return row["dek_id"] if row is not None else None
++
++    def unopened_folders(self) -> set[str]:
++        """The folders of this account whose key opens nowhere on this device
++        (SPEC G4): shown as such, and what lies under another key goes on working."""
++        self._require_unlocked()
++        unopened = self.dek_mgr.unopened()
++        return {row["id"] for row in self._db.fetchall("SELECT id, dek_id FROM nodes WHERE is_deleted = 0")
++                if row["dek_id"] in unopened}
+ 
+     def _build_node_path(self, node_id: str) -> str:
+         """Build full path for a node (e.g. 'servers/hetzner')."""
+@@ -3700,10 +3715,13 @@ class Vault:
+                     )
+                     parts.append(meta.name)
+                 except Exception:
+-                    if self._opens_node(current) and not self._opens_node(parent_id):
++                    if self._key_of(parent_id) in self.dek_mgr.unopened():
++                        parts.append(_sealed_folder_name(current, shared=False))
++                    elif self._opens_node(current) and not self._opens_node(parent_id):
+                         parts.append(_sealed_folder_name(current))  # R18-L7: a shared top
+                         break
+-                    parts.append("?")
++                    else:
++                        parts.append("?")
+ 
+             current = parent_id
+ 
+diff --git a/src/sezam/vault/dek.py b/src/sezam/vault/dek.py
+index e047cc2..b98fb72 100644
+--- a/src/sezam/vault/dek.py
++++ b/src/sezam/vault/dek.py
+@@ -85,6 +85,31 @@ class TeamKeyRefused(CryptoError, RuntimeError):
+     """A stored key no longer has authority in the trusted team log."""
+ 
+ 
++class KeyDoesNotOpen(CryptoError, RuntimeError):
++    """SPEC G4: an own key whose row, and whatever else this device has of it,
++    opens with nothing. It is named and stops nothing (``unopened``)."""
++
++    def __init__(self) -> None:
++        super().__init__(
++            "This folder does not open on this device: its key does not open with your password. "
++            "Nothing was deleted and everything else works. It opens again as soon as 'sezam pull' brings a "
++            "copy of the key that opens: from the server, from another device of yours (change the password "
++            "there), or, for a team folder, from the admin (he shares it with you again).")
++
++
++class NoKeyOpens(RuntimeError):
++    """The private keys open, so the password is right, and nothing else does:
++    a vault in which nothing can be read is not called open. No ValueError,
++    which every program takes for a wrong password."""
++
++    def __init__(self) -> None:
++        super().__init__(
++            "The password is right, but none of the keys in this vault opens: the file is damaged. Nothing "
++            "in it was changed. Take back a saved copy ('sezam snapshot list', 'sezam restore'), or, if it has a "
++            "server, sign in to that again with this password in a new folder ('sezam init --path FOLDER "
++            "--server ADDRESS').")
++
++
+ class KeyUnavailable(KeyError):
+     """Plan WP6 (d11-saq1): nothing on this device opens ``key`` - no row of
+     it, no envelope or archive that opens it, nothing kept in key_store - and
+@@ -347,11 +372,13 @@ class DEKManager:
+                 dek_archive_id=ulid_to_bytes(dek_id),
+                 version=version,
+             )
+-        except CryptoError as exc:
++        except (CryptoError, ValueError) as exc:  # ValueError: the row is no wrapped key at all
+             # Stateful test SM79: a DEK made by the process that changed the
+             # password is under the new KEK; this one failed with a bare
+             # "Decryption failed" instead of saying to unlock again.
+             self._wrapping_kek_id()
++            if dek_id not in self._foreign():
++                exc = KeyDoesNotOpen()
+             if team is None or self._identity is None:
+                 return self._kept(dek_id, team, exc)
+             try:
+@@ -359,8 +386,10 @@ class DEKManager:
+             except CryptoError:
+                 try:
+                     raw_dek = self._open_through_archive(dek_id, team)
+-                except (KeyError, CryptoError) as missing:
++                except KeyError as missing:
+                     return self._kept(dek_id, team, missing)
++                except CryptoError as missing:
++                    return self._kept(dek_id, team, exc if isinstance(exc, KeyDoesNotOpen) else missing)
+                 self._opened[dek_id] = "archive"
+                 return raw_dek
+             self._box_keys.add(dek_id)
+@@ -576,9 +605,29 @@ class DEKManager:
+             raw[i] = 0
+         return True
+ 
++    def reseal_own(self, dek_id: str, above: int) -> bool:
++        """The row of an own key again under this KEK, a version ``above``
++        that of a copy that does not open, from whatever opens the key here:
++        the next push replaces that copy. False when nothing opens it."""
++        try:
++            raw = self.unlock_dek(dek_id)
++        except (CryptoError, KeyError):
++            return False
++        wrap = encrypt_dek_wrap(
++            dek_to_wrap=raw, wrapping_key=self._kek, wrapping_key_id=ulid_to_bytes(self._wrapping_kek_id()),
++            dek_archive_id=ulid_to_bytes(dek_id), version=above + 1)
++        self._db.execute("UPDATE deks SET encrypted_dek = ?, version = ? WHERE id = ?", (wrap, above + 1, dek_id))
++        return True
++
+     def classify_legacy_foreign_deks(self, store: bool = True) -> None:
+         """Upgrade old sync databases that predate explicit foreign-DEK metadata.
+         ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
++        # An own key that did not open was noted as another account's once,
++        # with a second note that it is this account's: now it is only that.
++        own = self._db.get_meta_json("stale_own_dek_wraps")
++        if own and store:
++            self._db.set_meta_json("foreign_dek_ids", sorted(self._foreign() - set(own)))
++            self._db.execute("DELETE FROM vault_meta WHERE key = 'stale_own_dek_wraps'")
+         if self._db.get_meta("foreign_dek_ids") is not None:
+             return
+ 
+@@ -594,21 +643,37 @@ class DEKManager:
+         else:
+             self._unstored_foreign_dek_ids = foreign_dek_ids
+ 
+-    def unlock_all_deks(self) -> None:
+-        """Unlock every locally owned DEK; foreign personal wraps stay opaque."""
+-        from .team_log_local import team_key_ids
+-
++    def _foreign(self) -> set[str]:
++        """The rows that are other accounts' keys: this KEK never opens them."""
+         stored = self._db.get_meta_json("foreign_dek_ids")
+-        foreign_dek_ids = set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
+-        team_keys = team_key_ids(self._db)
+-        rows = self._db.fetchall("SELECT id FROM deks")
+-        for row in rows:
+-            if row["id"] not in foreign_dek_ids:
++        return set(stored if stored is not None else getattr(self, "_unstored_foreign_dek_ids", ()))
++
++    def unopened(self) -> set[str]:
++        """This account's own keys that nothing on this device opens (SPEC G4)."""
++        found, foreign = set(), self._foreign()
++        for row in self._db.fetchall("SELECT id FROM deks"):
++            if row["id"] not in foreign:
+                 try:
+                     self.unlock_dek(row["id"])
+-                except CryptoError:
+-                    if row["id"] not in team_keys:
+-                        raise  # A refused team key must not lock personal data.
++                except KeyDoesNotOpen:
++                    found.add(row["id"])
++                except (CryptoError, KeyError):
++                    pass  # the team log does not let it open here (now)
++        return found
++
++    def unlock_all_deks(self) -> None:
++        """Open what opens. One key that does not is no reason to keep the
++        rest shut; NoKeyOpens when nothing at all can be read with any."""
++        def opens(dek_id: str) -> bool:
++            try:
++                self.unlock_dek(dek_id)
++            except (CryptoError, KeyError, ValueError):
++                return False
++            return True
++
++        rows = self._db.fetchall("SELECT id FROM deks WHERE scope != 'audit'")
++        if self.unopened() and not any(opens(row["id"]) for row in rows):
++            raise NoKeyOpens()
+ 
+     def get_dek_for_node(self, node_id: str) -> tuple[str, bytearray]:
+         """Get the DEK for a given node. Returns (dek_id, raw_dek)."""
+@@ -643,13 +708,18 @@ class DEKManager:
+         return row["id"], self.unlock_dek(row["id"])
+ 
+     def get_audit_dek(self) -> tuple[str, bytearray]:
+-        """Get the audit DEK (scope='audit')."""
+-        row = self._db.fetchone(
+-            "SELECT id FROM deks WHERE scope = 'audit'"
+-        )
+-        if row is None:
++        """An audit DEK (scope='audit') that opens; a new one when none does:
++        nothing could be synced or written down with it any more, and what it
++        sealed stays as it is (SPEC G4)."""
++        rows = self._db.fetchall("SELECT id FROM deks WHERE scope = 'audit'")
++        if not rows:
+             raise KeyError("Audit DEK not found")
+-        return row["id"], self.unlock_dek(row["id"])
++        for row in rows:
++            try:
++                return row["id"], self.unlock_dek(row["id"])
++            except KeyDoesNotOpen:
++                continue
++        return self.create_dek("audit")
+ 
+     def rekey_folder(
+         self, old_dek_id: str, node_id: str, removed_user_id: Optional[str] = None
+@@ -773,8 +843,9 @@ class DEKManager:
+         self._wrapping_kek_id()  # a stale process would keep only its cached DEKs
+         new_kek_dek_id = new_ulid()
+         # Ownership is what the current KEK opens, not the foreign list: a
+-        # stale list entry would leave our DEK under the old KEK for good.
+-        foreign_dek_ids = set()
++        # stale list entry would leave our DEK under the old KEK for good. An
++        # own row that does not open stays own, and as it is (``unopened``).
++        foreign_dek_ids, was_foreign = set(), self._foreign()
+         rows = self._db.fetchall("SELECT id, version, encrypted_dek FROM deks")
+         for row in rows:
+             dek_id = row["id"]
+@@ -783,7 +854,7 @@ class DEKManager:
+                 raw_dek = decrypt_dek_wrap(row["encrypted_dek"], self._kek,
+                                            ulid_to_bytes(dek_id), row["version"] or 1)
+             except (CryptoError, ValueError):
+-                foreign_dek_ids.add(dek_id)
++                foreign_dek_ids |= {dek_id} & was_foreign
+                 continue
+             try:
+                 new_encrypted = encrypt_dek_wrap(
+diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
+new file mode 100644
+index 0000000..a840a2e
+--- /dev/null
++++ b/tests/test_dead_own_key_shuts_nothing.py
+@@ -0,0 +1,449 @@
++"""One own key that opens nowhere on this device keeps nothing else shut.
++
++SPEC G4: such a key is named and stops nothing. The right password is the one
++that opens the private keys; it opens the vault whatever one folder's key does,
++and a wrong one is refused as wrong. The row of the dead key is never written
++over by a copy that does not open either, nor deleted: its key comes back from
++the server, from another device of the account or from the admin.
++"""
++
++from __future__ import annotations
++
++import os
++import sys
++
++import pytest
++from click.testing import CliRunner
++
++from sezam import cli
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from sezam.vault import oplock
++from sezam.vault.crud import Vault
++from sezam.vault.pending_states import pending_states
++from sezam.vault.revocation import grant_member, push_with_queued_revocations
++from tests.test_integration_client_server import (  # noqa: F401
++    PASSWORD, _client, _logged_member, _vault, server,
++)
++from tests.test_key_change_cut_everywhere import NEW, _change, _learns, _syncs, _wrap_instead, pair  # noqa: F401
++from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
++
++SECRETS = {"gone": "treasure", "shelf": "r4ck", "db01": "s3cret", "bank": "pin", "only-me": "deep", "top": "floor"}
++# Which key does not open, and what goes with it: what lies under it.
++LOCKED = {
++    "folder": {"gone"},
++    "root": {"top"},
++    "personal": {"bank"},
++    "tier2": {"only-me"},
++    "audit": set(),
++}
++WAYS = ["another password", "damaged", "no key at all"]
++
++
++def _field(value: str) -> list[dict]:
++    return [{"key": "password", "value": value, "sensitive": True}]
++
++
++def _filled(path) -> Vault:
++    vault = _vault(path, "admin")
++    lab = vault.create_node("Old lab")
++    vault.create_entry(lab, "gone", _field("treasure"))
++    vault.create_entry(vault.create_node("Rack", lab), "shelf", _field("r4ck"))
++    servers = vault.create_node("Servers")
++    vault.create_entry(servers, "db01", _field("s3cret"))
++    vault.create_entry(servers, "only-me", _field("deep"), tier=2)
++    vault.create_entry(vault.create_personal_folder("Mine"), "bank", _field("pin"))
++    vault.create_entry(vault.db.get_meta("root_node_id"), "top", _field("floor"))
++    return vault
++
++
++def _folder(vault, name: str) -> str:
++    return next(n["id"] for n in vault.list_nodes() if n["name"] == name)
++
++
++def _key(vault, which: str) -> str:
++    """The id of the key ``which`` of LOCKED."""
++    if which == "folder":
++        return vault.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (_folder(vault, "Old lab"),))["dek_id"]
++    return vault.db.fetchone("SELECT id FROM deks WHERE scope = ?", (which,))["id"]
++
++
++def _row(vault, key: str) -> tuple[bytes, int]:
++    row = vault.db.fetchone("SELECT encrypted_dek, version FROM deks WHERE id = ?", (key,))
++    return bytes(row["encrypted_dek"]), row["version"]
++
++
++def _dead_wrap(held: bytes, key: str, version: int, way: str) -> bytes:
++    if way == "damaged":
++        return held[:-1] + bytes([held[-1] ^ 1])
++    if way == "no key at all":
++        return b"\1" * 72
++    return encrypt_dek_wrap(
++        dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
++        dek_archive_id=ulid_to_bytes(key), version=version)
++
++
++def _never_kept(vault, *keys: str) -> None:
++    """As a device that never opened ``keys``: no copy of them in key_store."""
++    kept = vault.db.fetchone("SELECT sql FROM sqlite_master WHERE name = 'key_store_no_delete'")["sql"]
++    vault.db.execute("DROP TRIGGER key_store_no_delete")
++    for key in keys:
++        vault.db.execute("DELETE FROM key_store WHERE id = ?", (key,))
++    vault.db.execute(kept)
++
++
++def _kill(vault, *keys: str, way: str = "another password") -> None:
++    """Nothing on this device opens ``keys`` any more; the vault is locked after."""
++    with oplock.exclusive(vault.db.path):
++        for key in keys:
++            held, version = _row(vault, key)
++            vault.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?",
++                             (_dead_wrap(held, key, version, way), key))
++        _never_kept(vault, *keys)
++    vault.lock()
++
++
++def _all_read(vault) -> set[str]:
++    """Titles read with their right values, wherever a person finds them."""
++    found, seen = set(), []
++
++    def walk(folder):
++        for entry in vault.list_entries(folder):
++            seen.append(entry["name"])
++            assert vault.get_field_value(entry["id"], "password") == SECRETS[entry["name"]]
++            found.add(entry["name"])
++        for child in vault.list_nodes(folder):
++            walk(child["id"])
++
++    walk(vault.db.get_meta("root_node_id"))
++    assert len(seen) == len(found)  # nothing shows twice
++    return found
++
++
++def _wrong_password_is_wrong(path) -> None:
++    with pytest.raises(ValueError, match="^Wrong master password$"):
++        Vault(path).unlock("not-this-one!")
++
++
++# ── The vault opens, with the right password only ──
++
++
++@pytest.mark.parametrize("way", WAYS)
++@pytest.mark.parametrize("which", LOCKED)
++def test_the_right_password_opens_everything_else(tmp_path, which, way):
++    vault = _filled(tmp_path / "v")
++    key = _key(vault, which)
++    _kill(vault, key, way=way)
++    _wrong_password_is_wrong(tmp_path / "v")
++
++    vault.unlock(PASSWORD)
++    before = _row(vault, key)
++    assert _all_read(vault) == set(SECRETS) - LOCKED[which]
++    # It is named, with the folder a person knows it by, and it is typed into the rest.
++    state = next(s for s in pending_states(vault) if s.key == "stale_own_wraps")
++    assert "not open" in state.summary
++    if which == "folder":
++        assert "Old lab" in state.summary
++        with pytest.raises(RuntimeError, match="does not open"):
++            vault.create_entry(_folder(vault, "Old lab"), "new", _field("x"))
++    if which != "root":
++        vault.create_entry(vault.create_node("After"), "typed", _field("later"))
++        assert _reads(vault, "typed") == "later"
++    vault.update_entry(next(e["id"] for e in vault.list_entries(_folder_of(vault, "db01"))
++                            if e["name"] == "db01"), fields=_field("s3cret"))
++    # The same with a new password: the dead key stays as it was, and stays named.
++    vault.change_password(PASSWORD, NEW)
++    vault.lock()
++    _wrong_password_is_wrong(tmp_path / "v")
++    with pytest.raises(ValueError):
++        Vault(tmp_path / "v").unlock(PASSWORD)
++    vault.unlock(NEW)
++    assert _row(vault, key) == before
++    assert {"db01", "shelf"} <= {t for t in SECRETS if _anywhere(vault, t)}
++    assert any(s.key == "stale_own_wraps" for s in pending_states(vault))
++    vault.lock()
++
++
++def _folder_of(vault, title: str) -> str:
++    """The folder ``title`` lies in, by its row (its name may not open)."""
++    for row in vault.db.fetchall("SELECT id FROM nodes WHERE is_deleted = 0"):
++        if any(e["name"] == title for e in vault.list_entries(row["id"])):
++            return row["id"]
++    raise AssertionError(title)
++
++
++def _anywhere(vault, title: str) -> bool:
++    try:
++        return bool(_folder_of(vault, title))
++    except AssertionError:
++        return False
++
++
++@pytest.mark.parametrize("way", WAYS)
++def test_a_vault_whose_keys_are_all_damaged_does_not_count_as_opened(tmp_path, way):
++    """The password is right (the private keys open with it), so it is not
++    called wrong; and nothing can be read, so the vault stays locked and says so."""
++    vault = _filled(tmp_path / "v")
++    shares = vault.setup_org_recovery(2, 3)
++    kek = bytes(vault.dek_mgr._kek)
++    _kill(vault, *[r["id"] for r in vault.db.fetchall("SELECT id FROM deks WHERE scope != 'audit'")], way=way)
++
++    _wrong_password_is_wrong(tmp_path / "v")
++    for opens in (lambda v: v.unlock(PASSWORD), lambda v: v.unlock_with_kek(kek),
++                  lambda v: v.open_with_shares(shares[:2])):
++        again = Vault(tmp_path / "v")
++        with pytest.raises(RuntimeError, match="password is right") as refused:
++            opens(again)
++        assert not isinstance(refused.value, ValueError)
++        assert not again.is_unlocked
++
++
++# ── Every way to open ──
++
++
++def test_a_session_the_shares_and_the_programs_open_it(tmp_path, monkeypatch):
++    path = tmp_path / "v"
++    vault = _filled(path)
++    shares = vault.setup_org_recovery(2, 3)
++    kek = bytes(vault.dek_mgr._kek)
++    _kill(vault, _key(vault, "folder"))
++    rest = set(SECRETS) - {"gone"}
++
++    vault.unlock_with_kek(kek)
++    assert _all_read(vault) == rest
++    vault.lock()
++    vault.open_with_shares(shares[:2])
++    assert _all_read(vault) == rest
++    vault.lock()
++
++    def sezam(*args, password=PASSWORD):
++        monkeypatch.setenv("SEZAM_VAULT", str(path))
++        monkeypatch.setattr(cli, "_load_session", lambda: None)
++        monkeypatch.setattr(cli, "_get_password", lambda *_a, **_k: password)
++        monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
++        return CliRunner().invoke(cli.main, list(args))
++
++    listed = sezam("list")
++    assert listed.exit_code == 0, listed.output
++    assert "Old lab" in listed.output and "does not open" in listed.output
++    assert "db01" in listed.output and "shelf" in listed.output
++    assert "s3cret" in sezam("get", "Servers/db01", "--field", "password").output
++    told = sezam("status")
++    assert told.exit_code == 0 and "Old lab" in told.output, told.output
++    into = sezam("set", "Old lab/new", "--field", "password", "--value", "x")
++    assert into.exit_code == 1 and "does not open" in into.output and isinstance(into.exception, SystemExit)
++    wrong = sezam("list", password="not-this-one!")
++    assert wrong.exit_code == 1 and "Wrong master password" in wrong.output
++
++    vault.org_recovery(shares[:2], NEW)
++    vault.lock()
++    vault.unlock(NEW)
++    assert _all_read(vault) == rest
++    vault.lock()
++
++
++def test_all_damaged_is_no_wrong_attempt_in_the_terminal(tmp_path, monkeypatch):
++    path = tmp_path / "v"
++    vault = _filled(path)
++    _kill(vault, *[r["id"] for r in vault.db.fetchall("SELECT id FROM deks")])
++    counted = []
++    monkeypatch.setenv("SEZAM_VAULT", str(path))
++    monkeypatch.setattr(cli, "_load_session", lambda: None)
++    monkeypatch.setattr(cli, "_get_password", lambda *_a, **_k: PASSWORD)
++    monkeypatch.setattr(cli, "_record_failed_attempt", lambda: counted.append(1))
++    told = CliRunner().invoke(cli.main, ["list"])
++    assert told.exit_code == 1 and isinstance(told.exception, SystemExit)
++    assert "password is right" in told.output and "Wrong" not in told.output
++    assert counted == []
++
++
++@pytest.mark.parametrize("which", ["folder", "root"])
++def test_ai_access_sees_the_rest_and_nothing_it_may_not(tmp_path, which):
++    """A folder's own rule may hide it from an AI program: one that cannot be
++    read hides what is below it."""
++    from sezam.mcp.approval import ApprovalManager
++    from sezam.mcp.audit_view import entry_paths
++    from sezam.mcp.broker import MCPBroker
++
++    vault = _filled(tmp_path / "v")
++    _kill(vault, _key(vault, which))
++    vault.unlock(PASSWORD)
++    broker = MCPBroker(vault, ApprovalManager())
++    paths = {path for path, _entry, _tier in broker._visible_entries()}
++    listed = broker.vault_list()
++    assert paths == ({"Servers/db01", "Mine/bank", "top"} if which == "folder" else set())
++    assert {n["name"] for n in listed["nodes"]} == ({"Old lab", "Servers", "Mine"} if which == "folder" else set())
++    assert broker.vault_list("Old lab")["entries"] == []
++    assert broker.vault_search("db01")["results"] == (
++        [{"name": "db01", "path": "Servers/db01"}] if which == "folder" else [])
++    assert len(entry_paths(vault)) == len(SECRETS) - 1
++    vault.lock()
++
++
++def test_the_window_shows_the_folder_that_does_not_open(tmp_path, monkeypatch):
++    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
++    from sezam.gui import main_window
++    from sezam.gui.unlock_dialog import UnlockWorker
++
++    QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
++    path = tmp_path / "v"
++    vault = _filled(path)
++    lab = _folder(vault, "Old lab")
++    _kill(vault, _key(vault, "folder"))
++    got = []
++    worker = UnlockWorker(path, PASSWORD)
++    worker.finished.connect(got.append)
++    worker.run()
++    assert isinstance(got[0], Vault), got[0]
++    window = main_window.MainWindow(path)
++    window._vault = got[0]
++    try:
++        assert window._rebuild_tree() == len(SECRETS) - 1
++        shown = [window._tree.topLevelItem(i).text(0) for i in range(window._tree.topLevelItemCount())]
++        assert any("Old lab" in text and "does not open" in text for text in shown), shown
++        window._detail.show_folder(lab, got[0])
++        words = " ".join(label.text() for label in window._detail.findChildren(QtWidgets.QLabel))
++        assert "does not open" in words and "Empty folder" not in words
++    finally:
++        got[0].lock()
++        window._vault = None
++        window.deleteLater()
++
++
++def test_a_saved_copy_opens_with_the_new_password_too(tmp_path):
++    """The copies a full resync saved are sealed again with the vault."""
++    from sezam.vault.snapshots import unsent_copy_path
++
++    vault = _filled(tmp_path / "v")
++    _kill(vault, _key(vault, "folder"))
++    vault.unlock(PASSWORD)
++    saved = unsent_copy_path(vault.db)
++    vault.db.backup(saved)
++    vault.change_password(PASSWORD, NEW)
++    vault.lock()
++    (tmp_path / "back").mkdir()
++    saved.rename(tmp_path / "back" / "sezam.db")
++    copy = Vault(tmp_path / "back")
++    copy.unlock(NEW)
++    assert _all_read(copy) == set(SECRETS) - {"gone"}
++    assert any("Old lab" in s.summary for s in pending_states(copy))
++    copy.lock()
++
++
++# ── The key comes back ──
++
++
++def _lab(laptop, url) -> str:
++    """A folder of the account's own with something in it, on the server too."""
++    folder = laptop.create_node("Old lab")
++    laptop.create_entry(folder, "gone", _field("treasure"))
++    _syncs(laptop, url)
++    return laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
++
++
++@pytest.mark.parametrize("way", WAYS)
++def test_the_next_sync_takes_the_servers_copy(pair, way):  # noqa: F811
++    url, _db, laptop, _desktop = pair
++    key = _lab(laptop, url)
++    _kill(laptop, key, way=way)
++    laptop.unlock(PASSWORD)
++    assert _reads(laptop, "gone") is None
++    _syncs(laptop, url)
++    assert _reads(laptop, "gone") == "treasure"
++    assert not any(s.key == "stale_own_wraps" for s in pending_states(laptop))
++
++
++@pytest.mark.parametrize("which", ["folder", "audit", "root"])
++def test_dead_on_the_server_too_another_device_of_the_account_brings_it(pair, tmp_path, which):  # noqa: F811
++    """Everything else goes on being synced; the dead row stays as it is and
++    is never sent; the other device's next change of the password carries the
++    key (SPEC G5), and this one takes it with that change."""
++    url, db, laptop, desktop = pair
++    key = _lab(laptop, url)
++    _syncs(desktop, url)
++    if which != "folder":
++        key = laptop.dek_mgr.get_audit_dek()[0] if which == "audit" else _key(laptop, "root")
++    dead = _dead_wrap(*_row(laptop, key)[:1], key, _row(laptop, key)[1], "another password")
++    _wrap_instead(db, laptop, url, key, dead)
++    _never_kept(laptop, key)
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++
++    servers = _folder_of(laptop, "db01")
++    laptop.create_entry(servers, "meanwhile", _field("kept"))
++    for _ in range(2):
++        _syncs(laptop, url)
++        assert _row(laptop, key)[0] == dead
++    assert bytes(next(o for o in db._storage["vault_objects"] if o["id"] == key)["payload"]) == dead
++    _client(laptop, url).full_resync(confirmed=True)
++    assert _row(laptop, key)[0] == dead
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++    assert laptop.get_field_value(next(e["id"] for e in laptop.list_entries(servers) if e["name"] == "meanwhile"),
++                                  "password") == "kept"
++    _syncs(desktop, url)
++    assert _reads(desktop, "gone") == "treasure" and _reads(desktop, "meanwhile") == "kept"
++
++    _change(desktop, url, "password")
++    _learns(laptop, url, NEW)
++
++    assert _reads(laptop, "gone") == "treasure"
++    assert not any(s.key == "stale_own_wraps" for s in pending_states(laptop))
++    assert _new_device_reads(url, tmp_path / "after", "admin", NEW, "gone") == "treasure"
++
++
++def test_a_copy_that_does_not_open_replaces_no_key_that_does(pair, tmp_path):  # noqa: F811
++    """The server serves a newer own copy no password opens: the device that
++    still has the key keeps it, and sends it again, so that every other opens it."""
++    url, db, laptop, desktop = pair
++    key = _lab(laptop, url)
++    _syncs(desktop, url)
++    row = next(o for o in db._storage["vault_objects"] if o["id"] == key)
++    dead = _dead_wrap(b"", key, row["version"] + 1, "another password")
++    client = _client(laptop, url)
++    sent = client._make_sync_object(
++        id=key, object_type="dek", payload=dead, parent_ref=row["parent_ref"], version=row["version"] + 1)
++    answer = client._request("POST", "/api/sync", {"objects": [sent]}, auth=True)
++    assert not answer.get("conflicts"), answer
++    held = _row(desktop, key)
++    _never_kept(desktop, key)
++    desktop.lock()
++    desktop.unlock(PASSWORD)
++
++    _syncs(desktop, url)
++    assert _row(desktop, key) != held and _reads(desktop, "gone") == "treasure"
++    desktop.lock()
++    desktop.unlock(PASSWORD)
++    assert _reads(desktop, "gone") == "treasure"
++    assert _new_device_reads(url, tmp_path / "after", "admin", PASSWORD, "gone") == "treasure"
++    assert _change(desktop, url, "password").unopened == []
++
++
++def test_the_admin_brings_the_key_of_a_team_folder(server, tmp_path):  # noqa: F811
++    """A member made the key while he was the admin: his own row, dead now.
++    The admin shares the folder with him and it opens."""
++    from sezam.vault.team_migration import hand_over_admin
++
++    url, _db = server
++    alice = _vault(tmp_path / "alice", "admin")
++    ops = alice.create_node("Ops")
++    alice.create_entry(ops, "vpn", _field("ops-pw"))
++    cli._server_connect_flow(url, alice, PASSWORD)
++    bob_id, bob = _logged_member(url, tmp_path, alice, "bob", keep=True)
++    hand_over_admin(alice, _client(alice, url), bob_id, lambda _fp: True)
++    _in_step(bob, url)
++    push_with_queued_revocations(bob, _client(bob, url))
++    _in_step(alice, url)
++    keys = [r["id"] for r in alice.db.fetchall("SELECT d.id FROM deks d JOIN nodes n ON n.id = d.node_id "
++                                               "WHERE n.id = ?", (ops,))]
++    alice.db.execute("DELETE FROM access_envelopes")
++    _kill(alice, *keys)
++    alice.unlock(PASSWORD)
++
++    grant_member(bob, _client(bob, url), alice.db.get_meta("user_id"), ops, "read",
++                 confirm_fingerprint=lambda _fp: True)
++    _in_step(bob, url)
++    _in_step(alice, url)
++    assert _reads(alice, "vpn") == "ops-pw"
++    for vault in (alice, bob):
++        vault.lock()

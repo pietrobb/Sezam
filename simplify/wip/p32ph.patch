@@ -3818,6 +3818,31 @@ index b12c175..7113f2a 100644
      expect(
        [
          for (final r in await db.getDirtyObjects())
+diff --git a/mobile/test/inv7_fault_injection_phone_test.dart b/mobile/test/inv7_fault_injection_phone_test.dart
+index 690c2a6..a76ec37 100644
+--- a/mobile/test/inv7_fault_injection_phone_test.dart
++++ b/mobile/test/inv7_fault_injection_phone_test.dart
+@@ -80,7 +80,8 @@ void main() {
+                 net.refusePath = path;
+               }
+             };
+-            await vault.createEntry(parentRef: personal.id, name: 'entry-${n++}', fields: const []);
++            final typed = await vault.createEntry(parentRef: personal.id, name: 'entry-${n++}', fields: const []);
++            net.pushed.clear();
+             await net.settle();
+             try {
+               await sync.sync();
+@@ -97,7 +98,9 @@ void main() {
+             expect(await readConfirmedTeamGenesis(uid), confirmed, reason: label);
+             if (faulted != null && faulted != '/api/sync') {
+               // INV-7: only the push's own request can hold the personal change.
+-              expect(await sync.getDirtyObjectCount(), 0, reason: '$label: the personal change went out');
++              // (Package 3.2: a fault in the pull after it leaves it marked
++              // unsent, though the server has it: only a pull ends it.)
++              expect(net.pushed.join(), contains(typed.id), reason: '$label: the personal change went out');
+             }
+             // The next clean sync sends whatever waited and follows the log again.
+             await sync.sync();
 diff --git a/mobile/test/inv7_unlock_never_blocked_test.dart b/mobile/test/inv7_unlock_never_blocked_test.dart
 index eb25258..57e341e 100644
 --- a/mobile/test/inv7_unlock_never_blocked_test.dart
@@ -9683,7 +9708,7 @@ index 0000000..efa8ffe
 +        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..99258ab
+index 0000000..10584f2
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
 @@ -0,0 +1,391 @@
@@ -10070,11 +10095,11 @@ index 0000000..99258ab
 +            assert p.view["asked_about"] == asked and p.shows(y) == "mine", answer
 +            assert bool(answer["equivocations"]) == (shown is other), answer
 +        # A push of something else, whose first pull sees it: the push says so.
++        p.edits(z, "mine")
++        p.removes("carol")
 +        [counter] = p.db._storage["commit_counter"]
 +        p.row(y).update({**other, "commit_seq": counter["next_seq"]})
 +        counter["next_seq"] += 1
-+        p.edits(z, "mine")
-+        p.removes("carol")
 +        answer = p.tries("push")
 +        assert [o["id"] for request in answer["pushed"] for o in request] == [z]
 +        assert answer["equivocations"] and p.view["asked_about"] == asked, answer
