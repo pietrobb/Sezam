@@ -1,6 +1,6 @@
 # The model of the simplified rules: results (third version)
 
-28 December 2026. The program `model.py` (see README.md) is RULES.md written as one function per message. It tries **every order of events** in small worlds. Sezam itself is not run here. The first model followed the first specification; the second the revised one, with the attackers' stories. This third one adds what its last check asked for: the keys of private folders, two different backups, a server clock that was wrong, and an exact count of who has to ask to be admitted.
+28 December 2026. The program `model.py` (see README.md) is RULES.md written as one function per message. It tries **every order of events** in small worlds. Sezam itself is not run here: whether the program follows the rules is asked by `replay.py`. The first model followed the first specification; the second the revised one, with the attackers' stories. This third one adds what its last check asked for: the keys of private folders, two different backups, a server clock that was wrong, and an exact count of who has to ask to be admitted.
 
 Words: a **start** is the record by which the admin, after the server lost data, says what the team is now. The **information file** lies beside the backups and holds the signed team records and the newest login records. A **login record** holds a person's keys, sealed with his password.
 
@@ -52,7 +52,7 @@ Each was found by the program; the number of steps is that of the shortest story
 
 One gap stays open, and only with four misfortunes together: Boris made a private folder; the only device that had its key is lost; the server goes back to a backup from before the folder, and the information file is lost or goes back with it; he changes his password; then a *later* backup, with the folder, comes back. The folder is on the server and opens for nobody. As long as the information file stays, it cannot happen (world "new folder, two backups, one lost", searched to the end). Sealing the folder keys for the person's own key instead of his password would probably make it rarer still, but changes a sealed format; I tried it only in a sketch and do not propose it.
 
-What stays of a wrong clock, who opens the list only when the real time has passed that number finds the older text ticked again (the model does not try this: its clock is always far ahead); "OK" then replaces the newer text, which stays only among the older versions of the item. And an older password with a number from the wrong hour comes back when the person types the password the server has.
+What stays of a wrong clock: who opens the list only when the real time has passed that number finds the older text ticked again (the model does not try this: its clock is always far ahead); "OK" then replaces the newer text, which stays only among the older versions of the item. And an older password with a number from the wrong hour comes back when the person types the password the server has.
 
 ### The second version: six stories nobody had reported
 
@@ -123,7 +123,7 @@ Three prove little. The two marked *only* are about comfort. And without a *star
 
 ## 7. What the model cannot prove
 
-- That a **program** follows the rules. It shows only that the rules fit together.
+- That a **program** follows the rules. It shows only that the rules fit together; replay.py tells its stories to the program.
 - The **keys of private folders** are now in the model: each private item lies in a folder of its own, and its key is in the login record and nowhere else. Not in it: an item moved between two private folders, two new folders at the same time, a lying server together with a new private folder.
 - A **wrong clock** is in the model once: far ahead for a while, then right. Not in it: a clock that is behind, one that is wrong twice, or one that goes back slowly.
 - Anything about a **longer story** than these worlds allow: more than three people, two shared folders, two backups, three losses. In the worlds searched to a depth, a mistake that needs more steps would not be seen.

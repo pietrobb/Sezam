@@ -78,8 +78,10 @@ jobs:
       - run: test "${{ needs.rules.result }}" = success
 
   # tests/model/README.md: the rules Sezam is being changed to. Do they fit
-  # together? The worlds of the model that end in seconds, 38 of 109, in about
-  # a minute.
+  # together (the worlds of the model that end in seconds: 38 of 109), and does
+  # the program follow them (every story of the model on the real desktop and
+  # the real server, with each request and each reply lost)? Together about
+  # 6 minutes, beside the halves.
   rules:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -90,6 +92,16 @@ jobs:
         with:
           python-version: "3.11"
       - run: python tests/model/search.py small
+      # Review 10 section 5: packages come from uv.lock with their hashes;
+      # only this repository's own two are built here, without dependencies.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.9.24"
+      - run: uv export --locked --group build --no-emit-project --no-emit-package sezam-sync-core --extra dev -o requirements-ci.txt
+      - run: python -m pip install --require-hashes -r requirements-ci.txt
+      - run: python -m pip install --no-deps --no-build-isolation ./core/py
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: python -m pytest -q tests/model/replay.py
 
   # The whole model: every world as far as MODEL.md searched it, every planted
   # mistake and every other rule. About three hours of computing, so it runs at

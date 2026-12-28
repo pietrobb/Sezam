@@ -1,6 +1,6 @@
 # Sezam: the simplified rules
 
-28 December 2026. What Sezam is being changed to, step by step. The model (`model.py`, results in MODEL.md) follows this text rule by rule. **[Q..]** marks a point that was decided separately (section 9); all of them are approved as recommended.
+28 December 2026. What Sezam is being changed to, step by step; `not_yet.json` says what the program does not do yet. The model (`model.py`, results in MODEL.md) follows this text rule by rule. **[Q..]** marks a point that was decided separately (section 9); all of them are approved as recommended.
 
 ## 0. Words and the eight ground rules
 

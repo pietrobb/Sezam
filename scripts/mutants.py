@@ -88,6 +88,8 @@ HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
 TWR = "tests/test_r13_passed_rotations_rule.py"
 CDT = "tests/test_r13_i25_member_holds_a_collected_delete.py"
 EK = "tests/test_r13_i22_envelope_of_a_replaced_key.py::"
+STORY = "tests/model/replay.py::test_the_program_follows_the_rules"
+PLANTED = "tests/model/replay.py::test_a_planted_mistake_turns_the_replay_red"
 MBT = "tests/test_r13_i18_member_the_backup_does_not_know.py"
 WRT = "tests/test_r13_i21_queued_removal.py"
 GLT = "tests/test_r13_i23_grant_changed_before_it_went_out.py"
@@ -13506,6 +13508,206 @@ MUTANTS += (
         'grant_waits=False)',
         (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
         "a grant reported as going with the next push is dropped",
+    ),
+    # tests/model/README.md: a story of the model told to the real desktop and
+    # server notices what a review of one module would not (package 5.1).
+    Mutant(
+        "MR1", "branch", "src/sezam/vault/sync_apply.py",
+        '''"own_earlier_push": self._own_sent_version(
+                            obj_id, version, payload_hash),''',
+        '"own_earlier_push": False,',
+        (STORY + "[edit again before the answer to the first one is there]",),
+        "an own earlier edit whose reply was lost becomes a conflict",
+    ),
+    Mutant(
+        "MR2", "open", "src/sezam/vault/sync_apply.py",
+        'gives_way = decision == "conflict" and server_holds_this_reseal(self, obj, payload)',
+        'gives_way = decision == "conflict"',
+        (STORY + "[edit at the same time, keep mine]",),
+        "lost text: a pull puts a colleague's text over an unsent edit and asks nobody",
+    ),
+    Mutant(
+        "MR3", "branch", "src/sezam/vault/sync_pull.py",
+        '''if keep == "server":
+                table =''',
+        '''if keep:
+                table =''',
+        (STORY + "[edit at the same time, keep mine]",),
+        "lost text: 'keep mine' keeps theirs",
+    ),
+    Mutant(
+        "MR4", "open", "src/sezam/vault/dek.py",
+        "raw_dek = generate_dek()",
+        '''held = self._db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (node_id,))
+        raw_dek = bytearray(self.unlock_dek(held["dek_id"])) if held else generate_dek()''',
+        (STORY + "[remove somebody who has an unsent edit]",),
+        "leak: the new folder key of a removal is the old one under a new name",
+    ),
+    Mutant(
+        "MR5", "open", "src/sezam/vault/revocation.py",
+        '''# stateful test SM46
+    try:
+        return vault.rekey_after_revocation(user_id)''',
+        '''# stateful test SM46
+    try:
+        return 0''',
+        (STORY + "[remove somebody who has an unsent edit]",),
+        "leak: a removal makes no new folder key, the removed member opens what is there",
+    ),
+    Mutant(
+        "MR6", "branch", "server/app/routers/sync.py",
+        "cur, user_id, old_key_epoch, now_ms, new_keypair, bytes.fromhex(rotation.argon2_salt),",
+        "cur, user_id, old_key_epoch, now_ms, bytes(row[0]), bytes.fromhex(rotation.argon2_salt),",
+        (STORY + "[new password]",),
+        "the server takes a new password and keeps the old login record: nobody signs in again",
+    ),
+    Mutant(
+        "MR7", "branch", "server/app/routers/sync.py",
+        "payload_bytes, obj.version, commit_seq, obj.is_deleted,",
+        "payload_bytes, obj.version, commit_seq, 0,",
+        (STORY + "[delete]",),
+        "the server takes a deletion and goes on showing the item",
+    ),
+    # What the first review of the replay planted and it did not notice.
+    Mutant(
+        "MR8", "open", "src/sezam/vault/dek.py",
+        """dek_to_wrap=old_raw_dek,
+            wrapping_key=new_raw_dek,
+            wrapping_key_id=ulid_to_bytes(new_dek_id),""",
+        """dek_to_wrap=new_raw_dek,
+            wrapping_key=old_raw_dek,
+            wrapping_key_id=ulid_to_bytes(old_dek_id),""",
+        (STORY + "[remove somebody who has an unsent edit]",),
+        "leak: the archive holds the new folder key sealed under the old one, which the removed member has",
+    ),
+    Mutant(
+        "MR9", "open", "src/sezam/vault/revocation.py",
+        """        raise _rekey_not_sent(vault, user_id, exc) from exc
+    return rekey_count""",
+        """        if pending_states.rekey_batch(vault.db):
+            pending_states.clear_rekey_batch(vault.db)
+            pending_states.set_revocation_queue(vault.db, [])
+            vault.db.execute("DELETE FROM outbox")
+        raise _rekey_not_sent(vault, user_id, exc) from exc
+    return rekey_count""",
+        (STORY + "[remove somebody who has an unsent edit]",),
+        "leak for ever: the new folder key of a removal gets no answer, and the device forgets to send it",
+    ),
+    Mutant(
+        "MR10", "branch", "src/sezam/vault/sync_push.py",
+        """        finally:
+            if "key_rotation" in body:
+""",
+        """        except OSError:
+            if "key_rotation" in body:
+                self._db.set_meta("argon2_salt", "00" * 32)
+            raise
+        finally:
+            if "key_rotation" in body:
+""",
+        (STORY + "[new password]",),
+        "a new password whose reply is lost leaves a wrong salt: no password opens the device any more",
+    ),
+    Mutant(
+        "MR11", "open", "src/sezam/vault/revocation.py",
+        """        raise _rekey_not_sent(vault, user_id, exc) from exc
+    return rekey_count""",
+        """        vault.db.execute("UPDATE entries SET is_deleted = 1 WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')")
+        raise _rekey_not_sent(vault, user_id, exc) from exc
+    return rekey_count""",
+        (STORY + "[remove somebody while an edit of one's own waits]",),
+        "lost text: an interrupted removal deletes the items that wait to be sent",
+    ),
+    Mutant(
+        "MR12", "open", "src/sezam/vault/revocation.py",
+        """    result = dict(client.push())
+    refused = finish_queued_into(vault, client, rekeyed, blocked, too_large) or refused
+""",
+        """    try:
+        result = dict(client.push())
+    except RuntimeError as exc:
+        if "removed from the team" in str(exc):
+            vault.db.execute("UPDATE entries SET is_deleted = 1 WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')")
+        raise
+    refused = finish_queued_into(vault, client, rekeyed, blocked, too_large) or refused
+""",
+        (STORY + "[remove somebody who has an unsent edit]",),
+        "lost text: the server refuses a removed member's push, and his program throws away what he typed",
+    ),
+    Mutant(
+        "MR13", "open", "src/sezam/vault/sync_push.py",
+        """                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2""",
+        """                    sync_reask.note_conflict(self._db, obj["id"], conflict)  # R13 x2
+                    outbox.drop_write(self._db, obj["id"])
+                    self._db.execute("UPDATE entries SET version = 0 WHERE id = ?", (obj["id"],))""",
+        (STORY + "[edit at the same time, sent before looking, keep mine]",),
+        "lost text: an edit the server refuses leaves the outbox, and the next pull puts theirs over it",
+    ),
+    # The replay made blind again where it was: it has to notice that itself.
+    Mutant(
+        "MR14", "open", "tests/model/replay.py",
+        'f"for good: {name}, {where(last)}"',
+        'last.what',
+        (STORY + "[invite, join, admit]",),
+        "what a cut leaves behind for good counts as something that waits for the next synchronisation",
+    ),
+    Mutant(
+        "MR15", "open", "tests/model/program.py",
+        'if r["object_type"] in ("dek", "dek_archive")]',
+        'if r["object_type"] in ("dek",)]',
+        (PLANTED + "[LEAK: the old folder key opens the new one on the server]",),
+        "nobody tries the keys in the archive on the server",
+    ),
+    Mutant(
+        "MR16", "open", "tests/model/telling.py",
+        "if found is None and (label[0] in NO_DEVICE or not self.program.can(*label)):",
+        "if found is None:",
+        (PLANTED + "[LOST: a removed person's program throws away what the server refuses]",),
+        "a step the rules do not offer is left out in silence",
+    ),
+    Mutant(
+        "MR17", "open", "tests/model/telling.py",
+        "went_on = self._goes_on(number, states, d)",
+        "went_on = states",
+        (PLANTED + "[LOST: nobody can type while a removal waits to be sent]",),
+        "after a cut the replay synchronises before the person types on, which nobody told him to do",
+    ),
+    # What the second review planted: each was excused by an entry of the list
+    # for another story, or never asked.
+    Mutant(
+        "MR18", "open", "src/sezam/vault/sync_push.py",
+        """        finally:
+            if "key_rotation" in body:
+""",
+        """        except OSError:
+            if (landed_journal or {}).get("identity"):
+                self._advance_commit_anchor(2 ** 40, "no answer")
+            raise
+        finally:
+            if "key_rotation" in body:
+""",
+        (STORY + "[new keys]",),
+        "new keys whose reply is lost: the device says for ever that the server lost data and synchronises no more",
+    ),
+    Mutant(
+        "MR19", "open", "src/sezam/vault/revocation.py",
+        """        lost = finish_lost_key_rekeys(vault, client)  # else the queue's""",
+        """        for typed, version in (pending_states.rekey_batch(vault.db).get("rekeyed_versions") or {}).items():
+            vault.db.execute("UPDATE entries SET is_deleted = 1 WHERE id = ? AND version != ?", (typed, version))
+        lost = finish_lost_key_rekeys(vault, client)  # else the queue's""",
+        (STORY + "[tiny; mistake=sealed when typed; the harm]",),
+        "lost text: what the admin types while an interrupted removal waits goes away when the removal goes out",
+    ),
+    Mutant(
+        "MR20", "open", "src/sezam/vault/sync_apply.py",
+        """                    outbox.drop_write(self._db, obj_id)
+                # R13 d12-sa1 (plan WP3)""",
+        """                    outbox.drop_write(self._db, obj_id)
+                    if not teamlog.is_admin(self.team_state(), self._user_id):
+                        self._advance_commit_anchor(2 ** 40, "own")
+                # R13 d12-sa1 (plan WP3)""",
+        (STORY + "[edit again before the answer to the first one is there]",),
+        "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
     ),
 )
 

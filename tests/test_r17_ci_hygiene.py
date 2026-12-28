@@ -149,11 +149,13 @@ def test_the_check_main_requires_is_green_only_when_both_halves_are():
     )
 
 
-def test_the_rules_run_on_every_push_and_the_whole_model_at_night():
-    """Only these jobs run the model; without them nobody would notice."""
+def test_the_rules_and_the_replay_run_on_every_push_and_the_whole_model_at_night():
+    """tests/model/replay.py is not named test_*, so that the halves do not
+    grow: only this job runs it, and without the job nobody would notice."""
     job = _job("rules")
     assert "if: github.event_name != 'schedule'\n" in job and "continue-on-error" not in job
-    assert "      - run: python tests/model/search.py small" in job
+    assert "      - run: python tests/model/search.py small\n" in job
+    assert job.rstrip().endswith("- run: python -m pytest -q tests/model/replay.py")
     whole = _job("rules-whole")
     assert "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n" in whole
     assert "continue-on-error" not in whole and "      - run: python tests/model/search.py all" in whole

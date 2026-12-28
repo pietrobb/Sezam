@@ -3,6 +3,36 @@
 A small program that knows the rules of `RULES.md` and tries **every order of events** in small worlds. It uses only the
 Python standard library and touches nothing of Sezam. Results: `MODEL.md`; a whole search needs about three hours.
 
+**Does Sezam follow the rules?** `replay.py` tells the shortest story of every mistake, and the stories of an ordinary day, to the
+real desktop and the real server, step by step, and compares what everybody sees and who can open what. What the program cannot
+do yet is in `not_yet.json`, each with the package of the simplification that brings it. After a package:
+
+    python tests/model/replay.py tell "forgotten password"   # these stories, in words, with the first difference
+    python tests/model/replay.py write                       # takes off the list what passes now; then lower LISTED.
+                                                             # It writes nothing while something new or something earlier differs
+    python -m pytest -q tests/model/replay.py                # what the CI job "rules" runs, about five minutes
+
+A step of the program that gets a new way of working changes in `program.py` (one function per step), never the picture. What
+differs and is not on the list is a defect to repair, not to add. A story is listed with the exact step and thing, and is told
+only as far as that. A cut is listed by the kind of step and of thing, because a story that goes further after a package brings
+new cuts of the same kind. After a cut something may differ until the device has synchronised once more; then the story goes on
+to its end; if the person types next in the story, he does it before that. What still differs after the synchronisation, or later in
+the story, is listed as `for good`, each with its story and step, because "the device says something else" would excuse every
+lock-out. What others do between the cut and that synchronisation is not told.
+
+A step the rules do not offer, a removed person who sends his edit for example, is asked of the program all the same, and nothing
+may change by it. It is left out only if the program has no such step either; `tell` says which ones. Two stories consist of
+nothing else ("no operator code", "the tree decides"): they pass and tell nothing yet.
+
+What a telling compares after each step, of the device that acted and of the server, and at the end of all devices: the state
+the device shows; for each item its text, whether it is unsent, whether the device asks which version to keep; which password
+opens the device and the account; what waits; each row as the server has it, opened with every key each person ever got, also with
+those he only gets from another key on the server; who is in the team with which rights. What it does not show: whether a new
+device could open the items with what the server has, names of folders, two requests at the same moment, a damaged journal, the
+windows, the page and the phone, a lying server, a real MariaDB. Those have tests of their own.
+
+## The model by itself (in this directory)
+
     python run.py list                                   # all worlds
     python run.py "removal"                              # one world, to the end
     python run.py "removal" limit=200000                 # stop at so many states
@@ -20,7 +50,10 @@ Python standard library and touches nothing of Sezam. Results: `MODEL.md`; a who
 | `run.py` | the search, the properties, stories in plain sentences |
 | `worlds.py` | the worlds: devices, items, which events and how many of each |
 | `search.py` | `small`: the worlds that end in seconds (the CI job "rules"); `all`: every world and every mistake (every night) |
-| `stories.py` | the shortest story of every other rule and every mistake, as steps a program can follow |
+| `stories.py`, `stories.json` | the shortest story of every other rule and every mistake, as steps a program can follow |
+| `daily.json` | stories of an ordinary day, without a loss |
+| `program.py`, `telling.py`, `replay.py` | the real program moved through the same steps; one story told to both; all stories, as tests |
+| `not_yet.json` | what the program does not do yet |
 | `summary.py`, `coverage.py` | table and shortest stories of many runs; which pairs and triples of failures were searched to the end |
 
 The text of 27 December broke in four places (MODEL.md, section 3); RULES.md has the better sentences. The switches `folder_keys`,
