@@ -13651,7 +13651,7 @@ index 065813d..f6760c7 100644
      finally:
          recovered.lock()
 diff --git a/tests/test_account_anchor_bundle.py b/tests/test_account_anchor_bundle.py
-index 7597cd4..95d0d27 100644
+index 7597cd4..88d74e5 100644
 --- a/tests/test_account_anchor_bundle.py
 +++ b/tests/test_account_anchor_bundle.py
 @@ -13,6 +13,7 @@ import pytest
@@ -14109,7 +14109,7 @@ index 7597cd4..95d0d27 100644
      finally:
          fresh.lock()
      tab = WebTab(url, tmp_path / "fresh-web.log")
-@@ -1148,8 +1171,10 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
+@@ -1148,8 +1171,11 @@ def test_web_founder_confirmation_publishes_anchor_for_new_devices(team, server,
          tab.kill()
  
  
@@ -14118,11 +14118,12 @@ index 7597cd4..95d0d27 100644
 +def test_desktop_failed_anchor_publication_changes_nothing_here(team, server, monkeypatch):  # noqa: F811
 +    """The disk is full when the change the server took is stored here: this
 +    device stays as it was, and the next sync takes the change over."""
++    from sezam.vault.key_change import NotConfirmed
 +    from sezam.vault.sync_client import KeyEpochStale, SyncClient
      from sezam.vault.team_log_local import CONFIRMED_GENESIS_META
      from tests.test_integration_client_server import PASSWORD, _client
  
-@@ -1158,23 +1183,29 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
+@@ -1158,23 +1184,29 @@ def test_desktop_failed_anchor_publication_changes_nothing(team, server, monkeyp
      _found_with_bob(client, bob)
      genesis = client.team_state().genesis_hash
      encrypted = admin.db.get_meta("encrypted_keypair")
@@ -14137,9 +14138,10 @@ index 7597cd4..95d0d27 100644
 +        return write(key, value)
      with monkeypatch.context() as m:
 -        m.setattr(pending_states, "set_key_change_journal", fail)
-+        m.setattr(admin.db, "set_meta", fail)
-         with pytest.raises(OSError, match="disk full"):
+-        with pytest.raises(OSError, match="disk full"):
 -            admin.change_password(PASSWORD, PASSWORD)
++        m.setattr(admin.db, "set_meta", fail)
++        with pytest.raises(NotConfirmed, match="The server has the change.*disk full"):
 +            change_keys(admin, PASSWORD, PASSWORD)
      assert admin.keypair.confirmed_genesis is None
      assert admin.db.get_meta(CONFIRMED_GENESIS_META) is None
@@ -26684,7 +26686,7 @@ index 3c65915..f189a67 100644
      assert db._storage["team_log"][-1]["seq"] == other_client.team_state().head_seq
      thief = Vault(tmp_path / "stolen")
 diff --git a/tests/test_review9_team_identity.py b/tests/test_review9_team_identity.py
-index 10ce802..c4bc232 100644
+index 10ce802..1ef824f 100644
 --- a/tests/test_review9_team_identity.py
 +++ b/tests/test_review9_team_identity.py
 @@ -5,14 +5,35 @@ import pytest
@@ -26820,7 +26822,7 @@ index 10ce802..c4bc232 100644
      before = snapshot()
 -    with pytest.raises({"unconfirmed": CryptoError, "removed": RuntimeError, "storage": OSError}[fault]):
 -        admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-+    with pytest.raises({"another log": RuntimeError, "removed": RuntimeError, "storage": OSError}[fault]):
++    with pytest.raises(RuntimeError, match="The server has the change.*storage fault" if fault == "storage" else None):
 +        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
      assert snapshot() == before
 -    assert not pending_states.key_change_journal(admin.db)

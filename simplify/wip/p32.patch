@@ -442,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..9dd3e73 100644
+index 50008bb..07edef3 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -679,7 +679,7 @@ index 50008bb..9dd3e73 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,953 @@ MUTANTS += (
+@@ -14094,10 +14094,954 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -877,7 +877,8 @@ index 50008bb..9dd3e73 100644
 +    ),
 +    Mutant(
 +        "OT2", "open", "src/sezam/vault/own_text.py",
-+        '    if (row["version"], row_payload_hash(row["meta"], row["data"])) == base and (made_from is None or same_place):\n',
++        '    if (row["version"], row_payload_hash(row["meta"], row["data"])) == base and (\n'
++        "            made_from is None or same_place or _hung_here(db, row, made_from)):\n",
 +        "    if False:\n",
 +        ("tests/test_own_unsent_text_opens.py::test_what_was_not_typed_here_stays_shut[new_key_not_here]",),
 +        "an unchanged item that is queued to carry something counts as typed and opens with a kept key",
@@ -6939,6 +6940,140 @@ index 39cb42e..7ca1c86 100644
      c.syncs()
      if own == "delete":
          assert _server_object(c.db, c.y)["is_deleted"]
+diff --git a/tests/test_r13_i13_folder_in_a_removed_members_tree.py b/tests/test_r13_i13_folder_in_a_removed_members_tree.py
+index aac830b..d5fe83c 100644
+--- a/tests/test_r13_i13_folder_in_a_removed_members_tree.py
++++ b/tests/test_r13_i13_folder_in_a_removed_members_tree.py
+@@ -22,7 +22,7 @@ import pytest
+ 
+ from sezam import cli, teamlog
+ from sezam.models import NodeMeta
+-from sezam.vault import outbox, rekey_net, revocation, sync_push, team_folders_home
++from sezam.vault import outbox, rekey_net, revocation, sync_send, team_folders_home
+ from sezam.vault.misplaced import OTHER_KEY_WRITES_META
+ from sezam.vault.reseed import ReseedError, rejoin_server
+ from sezam.vault.sealed import MAX_OBJECT_VERSION
+@@ -117,7 +117,7 @@ def story(server, tmp_path, monkeypatch):  # noqa: F811
+ def _as_before(story):
+     """What Dave's desktop did on 4f5cd84: it removes the founder, Deep stays."""
+     with story.monkeypatch.context() as patch:
+-        patch.setattr(sync_push, "bring_removed_members_folders_home", lambda client: [])
++        patch.setattr(sync_send, "bring_removed_members_folders_home", lambda client: [])
+         story.dave_leads(removed=True)
+     assert story.place() == (story.work, 1, story.founder_id)
+ 
+@@ -299,7 +299,7 @@ def test_the_page_was_first(story):
+     """A desktop that synced before the page brought it home follows."""
+     _as_before(story)
+     with story.monkeypatch.context() as patch:
+-        patch.setattr(sync_push, "bring_removed_members_folders_home", lambda client: [])
++        patch.setattr(sync_send, "bring_removed_members_folders_home", lambda client: [])
+         second = story.new_desktop("second", "dave")
+     page = story.page("p", "dave")
+     assert story.place() == (story.own_root(story.dave), 2, story.dave_id)
+@@ -311,7 +311,7 @@ def test_the_page_was_first(story):
+ def test_the_second_of_two_desktops_is_refused_and_follows(story):
+     _as_before(story)
+     with story.monkeypatch.context() as patch:
+-        patch.setattr(sync_push, "bring_removed_members_folders_home", lambda client: [])
++        patch.setattr(sync_send, "bring_removed_members_folders_home", lambda client: [])
+         second = story.new_desktop("second", "dave")
+     story.client(story.dave).pull()
+     first, late = story.client(story.dave), story.client(second)
+diff --git a/tests/test_r13_r2_home.py b/tests/test_r13_r2_home.py
+index 0450e9b..918ce45 100644
+--- a/tests/test_r13_r2_home.py
++++ b/tests/test_r13_r2_home.py
+@@ -19,7 +19,7 @@ import pytest
+ 
+ from sezam.crypto.aead import BlobKind, encrypt
+ from sezam.models import new_ulid, ulid_to_bytes
+-from sezam.vault import bring_home, misplaced, outbox, revocation, sync_push
++from sezam.vault import bring_home, misplaced, outbox, revocation, sync_send
+ from sezam.vault.sync_common import ServerError
+ from sezam.vault.sync_limits import payload_too_large
+ from sezam.vault.sync_writers import CYCLE_REFUSED_WRITES_META
+@@ -31,7 +31,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (server: fixtu
+     server,
+ )
+ from tests.test_r13_r2_launder import _forge_folder, _new_desktop, _page, _signed_by_a_new_device, _team
+-from tests.test_r13_r2_launder_review1 import _pw, _removed, _sealed, _serve
++from tests.test_r13_r2_launder_review1 import _push_and_no_pull, _pw, _removed, _sealed, _serve
+ from tests.test_r13_r2_launder_review2 import _header
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of, _reads
+ from tests.test_rekey_rebase_review8 import _server_object
+@@ -98,7 +98,7 @@ def test_a_desktop_that_stops_after_the_re_key_brings_them_home_later(  # noqa:
+     monkeypatch.setattr(client, "_send_push", lambda objects, atomic, *args: (
+         sent.extend(obj["id"] for obj in objects if atomic), send(objects, atomic, *args))[1])
+     with monkeypatch.context() as patch:
+-        patch.setattr(sync_push, "bring_home", lambda _client: set())  # the process ends here
++        patch.setattr(sync_send, "bring_home", lambda _client: set())  # the process ends here
+         revocation.revoke_member(vault, client, t[f"{removed}_id"])
+     assert sent and not outside & set(sent)
+     assert _header(db, y) == old
+@@ -203,7 +203,7 @@ def test_refused_copies_keep_no_other_one_waiting(server, tmp_path, monkeypatch,
+     _serve(db, t, items[4], "alice", deep, 10, _sealed(t, items[4], old, 10, NAME, FIELDS))
+     vault, client = _new_desktop(url, tmp_path)
+     with monkeypatch.context() as patch:
+-        patch.setattr(sync_push, "bring_home", lambda _client: set())
++        patch.setattr(sync_send, "bring_home", lambda _client: set())
+         revocation.revoke_member(vault, client, t["carol_id"])
+     monkeypatch.setattr(bring_home, "MAX_HOME", 2)
+     monkeypatch.setattr(bring_home, "MAX_REFUSED", 2)
+@@ -378,7 +378,7 @@ def test_no_older_copy_goes_above_an_edit_after_a_crash(  # noqa: F811
+         tab.kill()
+     else:
+         with monkeypatch.context() as patch:
+-            patch.setattr(sync_push, "bring_home", lambda _client: set())
++            patch.setattr(sync_send, "bring_home", lambda _client: set())
+             revocation.revoke_member(second, second_client, t["carol_id"])
+     for _ in range(2):
+         client.pull()
+@@ -509,7 +509,7 @@ def test_what_came_after_the_copy_noted_goes_home_when_it_is_an_edit(  # noqa: F
+     else:
+         client.pull()
+         with monkeypatch.context() as patch:
+-            patch.setattr(sync_push, "bring_home", lambda _client: set())
++            patch.setattr(sync_send, "bring_home", lambda _client: set())
+             revocation.revoke_member(vault, client, removed)
+     assert _header(db, y) == old
+     payload = _sealed(t, y, old, 12, NAME, json.dumps({"fields": _pw("new")}).encode())
+@@ -545,7 +545,7 @@ def test_an_item_its_writer_took_into_her_own_tree_stops_no_removal(server, tmp_
+     alice.update_entry(y, fields=_pw("new"))
+     hers_client.push()
+     second.move_node(hers, t["ops"])
+-    second_client.push()
++    _push_and_no_pull(second_client)  # else her edit goes along to Ops with it (package 3.2)
+     client.pull()
+     hers_client.pull()
+     alice.move_entry(y, root)
+@@ -662,7 +662,7 @@ def test_another_old_copy_than_the_one_judged_comes_home_nowhere(  # noqa: F811
+     if not tab:
+         vault, client = _new_desktop(url, tmp_path)
+         with monkeypatch.context() as patch:
+-            patch.setattr(sync_push, "bring_home", lambda _client: set())
++            patch.setattr(sync_send, "bring_home", lambda _client: set())
+             revocation.revoke_member(vault, client, t[removed])
+     else:
+         assert tab.do("revoke", user_id=t[removed], fail={
+@@ -717,7 +717,7 @@ def test_only_an_admin_with_a_trusted_log_brings_home(server, tmp_path, monkeypa
+     theirs = _client(t["bob"], url)
+     theirs.pull()
+     with monkeypatch.context() as patch:
+-        patch.setattr(sync_push, "bring_home", lambda _client: set())
++        patch.setattr(sync_send, "bring_home", lambda _client: set())
+         revocation.revoke_member(vault, client, t["carol_id"])
+     client = theirs if who == "member" else client
+     client.pull()
+@@ -787,7 +787,7 @@ def test_what_the_desktop_takes_for_a_copy_elsewhere(server, tmp_path, monkeypat
+     _signed_by_a_new_device(db, t, url, tmp_path, hers)
+     [z] = _in_ops(db, t, url)
+     client.pull()
+-    monkeypatch.setattr(sync_push, "bring_home", lambda _client: set())
++    monkeypatch.setattr(sync_send, "bring_home", lambda _client: set())
+     revocation.revoke_member(vault, client, t["carol_id"])
+ 
+     def strays():
 diff --git a/tests/test_r13_r2_launder.py b/tests/test_r13_r2_launder.py
 index 37e259a..9ddcfcd 100644
 --- a/tests/test_r13_r2_launder.py
@@ -7137,6 +7272,28 @@ index dee7d60..018069d 100644
      client.pull()
      assert y in lap.db.get_meta_json(misplaced.OTHER_KEY_WRITES_META)
      if edited == "after_it":
+diff --git a/tests/test_r13_restore_meets_edit_vs_move.py b/tests/test_r13_restore_meets_edit_vs_move.py
+index 596d21f..a595d80 100644
+--- a/tests/test_r13_restore_meets_edit_vs_move.py
++++ b/tests/test_r13_restore_meets_edit_vs_move.py
+@@ -12,7 +12,7 @@ import json
+ 
+ import pytest
+ 
+-from sezam.vault import revocation, sync_push
++from sezam.vault import revocation, sync_send
+ from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
+ from tests.test_r13_edit_vs_move import NAME, case  # noqa: F401  (fixture)
+ from tests.test_r13_r2_launder import _new_desktop, _page
+@@ -41,7 +41,7 @@ def test_an_older_copy_stays_below_an_edit_that_is_to_come_home(case, monkeypatc
+         c.alice_edits()
+         c.moves("second")
+         with monkeypatch.context() as cut:
+-            cut.setattr(sync_push, "bring_home", lambda _client: set())
++            cut.setattr(sync_send, "bring_home", lambda _client: set())
+             revocation.revoke_member(c.second, c.second_client, c.t["alice_id"])
+         edit = _server_object(c.db, c.y)
+         assert edit["signature_user_id"] == c.t["alice_id"]
 diff --git a/tests/test_r13_web_rebase_over_rekey_rules.py b/tests/test_r13_web_rebase_over_rekey_rules.py
 index 20f8961..feec9cd 100644
 --- a/tests/test_r13_web_rebase_over_rekey_rules.py
