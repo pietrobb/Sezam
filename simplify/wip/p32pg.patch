@@ -3812,6 +3812,20 @@ index 907c204..9be2a67 100644
      assert result["err"] == "TEAM_E: vault.team_log_refused", result  # t() is the key here
 -    assert result["pulls"] >= 2, result  # the re-pull, then the closing pull
 +    assert result["pulls"] >= 1, result  # the pull that ends the round
+diff --git a/tests/test_r17_r9s_equivocation.py b/tests/test_r17_r9s_equivocation.py
+index c3c5ee6..bf22958 100644
+--- a/tests/test_r17_r9s_equivocation.py
++++ b/tests/test_r17_r9s_equivocation.py
+@@ -40,4 +40,8 @@ def test_the_web_decides_and_warns_alike():
+     assert got == ["equivocation", "same", "keep_held", "apply", WANT]
+     pull = _function("pullAndBuildTreeLocked")
+     told = pull.index("alert(warning)")
+-    assert pull.index("webEquivocationWarning(equivocated)") < told < pull.index("reconcileWebDirtyState(")
++    # Package 3.2: the second version of a copy an open question names is told
++    # too (reconcileWebDirtyState finds it, and changes nothing by itself);
++    # the user is told before anything of the pull is kept.
++    assert pull.index("equivocated.push(...reconciledDirtyState.twoVersions)") < pull.index(
++        "webEquivocationWarning(equivocated)") < told < pull.index("await saveWebDirtyState(")
 diff --git a/tests/test_review13_web_queue.py b/tests/test_review13_web_queue.py
 index c52df9b..6877647 100644
 --- a/tests/test_review13_web_queue.py

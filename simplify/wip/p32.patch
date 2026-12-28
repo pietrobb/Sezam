@@ -264,6 +264,30 @@ index 0000000..c2c26fe
 +        assert_eq!(out, json!({"ok": c["expect"]}), "{}", c["name"]);
 +    }
 +}
+diff --git a/docs/SIMPLIFICATION.md b/docs/SIMPLIFICATION.md
+index f2f5f20..f4f41a2 100644
+--- a/docs/SIMPLIFICATION.md
++++ b/docs/SIMPLIFICATION.md
+@@ -6,14 +6,14 @@ Each package fills in what it changed and leaves the rest. A number that got wor
+ 
+ | | Before (3e68a17) | Now | Goal |
+ |---|---|---|---|
+-| Names under which the desktop keeps side notes | 110 | 110 | 1 |
+-| Kinds of stored operations and tables | 34 | 34 | falls |
+-| Waiting states of the desktop | 26 | 26 | 4 |
++| Names under which the desktop keeps side notes | 110 | 106 | 1 |
++| Kinds of stored operations and tables | 34 | 32 | falls |
++| Waiting states of the desktop | 26 | 24 | 4 |
+ | Exceptions in "download again" | not counted | not counted | none besides RULES.md, section 11 |
+ | Clicks after a loss, for each other device | not limited | not limited | 1, checked by the replay |
+ | Stories the program passes, of the model's | 10 of 54, 2 of them without a step to tell | the same | all |
+-| Stories the program passes, of an ordinary day | 20 of 31 | 20 of 31 | all |
+-| Entries on the list "not yet" (stories and kinds of cuts) | 71 | 71 | 0 |
++| Stories the program passes, of an ordinary day | 20 of 31 | 22 of 31 | all |
++| Entries on the list "not yet" (stories and kinds of cuts) | 71 | 62 | 0 |
+ | Excuses in the judge of the random model ("because it waits") | about 20 | about 20 | 0 |
+ | Mutants whose subject the simplification takes away | 886 of 1,751 | 886 | 0 |
+ | Program lines | 125,844 | 125,844 | about 3,000 fewer by step 4 |
 diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
 index b14fb21..a069bc2 100644
 --- a/docs/SYNC_SINGLE_SOURCE.md
@@ -442,7 +466,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..056a15b 100644
+index 50008bb..cdba410 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -679,7 +703,7 @@ index 50008bb..056a15b 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,943 @@ MUTANTS += (
+@@ -14094,10 +14094,944 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1193,8 +1217,7 @@ index 50008bb..056a15b 100644
 +        '    queued_base.follow(db, object_id, obj["object_type"], obj["version"], base64.b64decode(obj["payload"]),\n'
 +        '                       obj.get("parent_ref"), obj.get("is_deleted"), obj["payload_hash"])\n',
 +        "",
-+        ("tests/test_r13_r2_launder.py",
-+         "tests/test_r13_r2_launder_review1.py"),
++        ("tests/test_r13_edit_vs_move.py::test_an_unsent_delete_gives_the_removed_member_nothing_new",),
 +        "the change goes above a refused copy, and what it was made on is lost: a delete then carries what was typed",
 +    ),
 +    Mutant(
@@ -1260,7 +1283,7 @@ index 50008bb..056a15b 100644
 +        "NQ8", "open", "src/sezam/vault/second_pass.py",
 +        '        return not {old, new} & set(db.get_meta_json("foreign_dek_ids") or [])\n',
 +        "        return True\n",
-+        ("tests/test_a_needless_question_goes.py",),
++        (NQT + "test_between_private_keys_only_my_own_are_one_place",),
 +        "another account's private key counts as my own",
 +    ),
 +    Mutant(
@@ -1454,9 +1477,7 @@ index 50008bb..056a15b 100644
 +        "                continue\n"
 +        "            if apart:",
 +        "            if apart:",
-+        ("tests/test_r13_edit_vs_move.py",
-+         "tests/test_r13_r2_launder.py",
-+         "tests/test_r13_r2_launder_review1.py"),
++        (SGT + "test_a_pulled_move_seals_nothing_that_was_typed",),
 +        "a pulled move seals the item typed here with the new folder's key",
 +    ),
 +    Mutant(
@@ -1465,9 +1486,7 @@ index 50008bb..056a15b 100644
 +        "                continue\n"
 +        "            if apart:",
 +        "            if apart:",
-+        ("tests/test_r13_edit_vs_move.py",
-+         "tests/test_r13_r2_launder.py",
-+         "tests/test_r13_r2_launder_review1.py"),
++        (SGT + "test_a_pulled_move_seals_nothing_that_was_typed",),
 +        "a pulled move seals the folder named here with the new folder's key",
 +    ),
 +    Mutant(
@@ -1479,14 +1498,6 @@ index 50008bb..056a15b 100644
 +         "tests/test_r13_r2_launder_review1.py",
 +         "tests/test_r13_r2_launder_review2.py"),
 +        "what goes home takes the text typed in it to other readers",
-+    ),
-+    Mutant(
-+        "SG23", "open", "src/sezam/vault/own_text.py",
-+        'and (row["is_deleted"] or typed(dek_mgr, row["id"])[0])}',
-+        'and typed(dek_mgr, row["id"])[0]}',
-+        ("tests/test_reseed_sends_every_named_key.py",
-+         "tests/test_reseal_ownership_rules.py"),
-+        "a delete is sealed again under another key though it goes with the copy the server has",
 +    ),
 +    Mutant(
 +        "SG24", "open", "src/sezam/vault/sync_send.py",
@@ -1513,12 +1524,25 @@ index 50008bb..056a15b 100644
 +    ),
 +    Mutant(
 +        "DC1", "revert", "src/sezam/vault/sync_collect.py",
-+        "        carried = carried_by_delete(self._db, row)\n"
-+        "        if carried is None or",
-+        "        carried = None\n"
-+        "        if carried is None or",
++        "        carried = carried_by_delete(self._db, row)\n",
++        "        carried = None\n",
 +        (DCT + "test_the_request_has_the_text_the_server_has_and_the_trash_what_was_typed",),
 +        "a delete carries the text I typed and deleted without sending",
++    ),
++    Mutant(
++        "DC14", "revert", "src/sezam/vault/sync_collect.py",
++        'carried is None or not typed(self._dek_mgr, row["id"])[0] or not',
++        "carried is None or not",
++        ("tests/test_r13_i22_envelope_of_a_replaced_key.py",
++         "tests/test_reseed_sends_every_named_key.py"),
++        "a delete sent again after the server lost it stays on a key nobody else has",
++    ),
++    Mutant(
++        "DC15", "branch", "src/sezam/vault/sync_collect.py",
++        'carried is None or not typed(self._dek_mgr, row["id"])[0] or not',
++        'carried is None or carried["is_deleted"] or not',
++        (DCT + "test_taken_out_of_the_trash_typed_in_and_deleted_again_it_carries_the_delete_the_server_has",),
++        "a delete carries what was typed after the item came back from the trash",
 +    ),
 +    Mutant(
 +        "DC2", "revert", "src/sezam/vault/sync_collect.py",
@@ -1529,8 +1553,9 @@ index 50008bb..056a15b 100644
 +    ),
 +    Mutant(
 +        "DC3", "revert", "src/sezam/vault/sync_collect.py",
-+        'if carried is None or not payload_too_large(len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (\n',
-+        "if carried is None or (\n",
++        '        if carried is None or not typed(self._dek_mgr, row["id"])[0] or not payload_too_large(\n'
++        '                len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (\n',
++        '        if carried is None or not typed(self._dek_mgr, row["id"])[0] or (\n',
 +        ("tests/test_delete_too_large_n5.py",
 +         "tests/test_a_delete_carries_the_servers_text.py"),
 +        "a delete of a too large item a re-key names is refused for its size",
@@ -3391,7 +3416,7 @@ index a621360..1a35a57 100644
          self._served_older: list[dict] = []  # copies older than held, no write queued
          # The server's tombstone GC floor as of the pull being applied.
 diff --git a/src/sezam/vault/sync_collect.py b/src/sezam/vault/sync_collect.py
-index d70445a..2754892 100644
+index d70445a..5076941 100644
 --- a/src/sezam/vault/sync_collect.py
 +++ b/src/sezam/vault/sync_collect.py
 @@ -6,13 +6,14 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
@@ -3413,7 +3438,7 @@ index d70445a..2754892 100644
  from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
  from .sync_limits import payload_too_large
  
-@@ -20,90 +21,52 @@ from .sync_limits import payload_too_large
+@@ -20,90 +21,51 @@ from .sync_limits import payload_too_large
  class CollectMixin:
      """SyncClient methods: collect the vault objects a push sends."""
  
@@ -3445,9 +3470,8 @@ index d70445a..2754892 100644
 +        for a restore on this device. A re-key's rows go as it sealed them, and so
 +        does a delete only sent again, after the server lost it."""
 +        carried = carried_by_delete(self._db, row)
-+        if carried is not None and carried["is_deleted"] and not typed(self._dek_mgr, row["id"])[0]:
-+            carried = None
-+        if carried is None or not payload_too_large(len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (
++        if carried is None or not typed(self._dek_mgr, row["id"])[0] or not payload_too_large(
++                len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (
 +                row["id"] in (pending_states.rekey_batch(self._db).get("object_ids") or [])):
 +            return {key: row[key] for key in ("encrypted_meta", "encrypted_data", "parent")}
 +        return {"encrypted_meta": carried["meta"], "encrypted_data": carried["data"], "parent": carried["parent"]}
@@ -4917,10 +4941,10 @@ index 0000000..4a2bd46
 +    assert (_value(t.admin, item), _value(t.admin, new)) == ("typed", "typed new")
 diff --git a/tests/test_a_delete_carries_the_servers_text.py b/tests/test_a_delete_carries_the_servers_text.py
 new file mode 100644
-index 0000000..7e2f8d5
+index 0000000..2981b07
 --- /dev/null
 +++ b/tests/test_a_delete_carries_the_servers_text.py
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,223 @@
 +"""The request for a delete carries the text and the folder of the copy it was
 +made on, never what was typed since (package 3.2, part B2;
 +vault/sync_collect.py ``_carries``).
@@ -5025,6 +5049,22 @@ index 0000000..7e2f8d5
 +    assert (now["parent_ref"], _payload(now), bool(now["is_deleted"])) == (t.mine, _payload(before), True)
 +    t.bobs.pull()
 +    assert "own" not in {e["name"] for n in t.bob.list_nodes() for e in t.bob.list_entries(n["id"])}
++
++
++def test_taken_out_of_the_trash_typed_in_and_deleted_again_it_carries_the_delete_the_server_has(team, requests):  # noqa: F811
++    t = team
++    t.admin.delete_entry(t.own)
++    assert t.client.push()["conflicts"] == []
++    before = _held(t.admin, t.url, t.own)
++    trash.restore_entry(t.admin, t.own)
++    t.admin.update_entry(t.own, fields=_typed("typed, then deleted again"))
++    t.admin.delete_entry(t.own)
++    requests.clear()
++    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
++    [delete] = _sent(requests, t.own)
++    assert delete["is_deleted"] and _payload(delete) == _payload(before)
++    trash.restore_entry(t.admin, t.own)
++    assert _value(t.admin, t.own) == "typed, then deleted again"
 +
 +
 +def test_a_delete_waits_for_no_key(team, requests):  # noqa: F811
@@ -6043,10 +6083,10 @@ index 0000000..c5e4151
 +               for warning, line in push_report(laptop, result) if warning)
 diff --git a/tests/test_only_the_sender_gives_the_key.py b/tests/test_only_the_sender_gives_the_key.py
 new file mode 100644
-index 0000000..f76224d
+index 0000000..4a71b08
 --- /dev/null
 +++ b/tests/test_only_the_sender_gives_the_key.py
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,357 @@
 +"""The sender alone gives an unsent edit its number, its key and its place
 +(package 3.2, part B2; vault/sync_send.py, vault/sync_collect.py).
 +
@@ -6261,6 +6301,25 @@ index 0000000..f76224d
 +
 +    put({}, encrypt_dek_wrap(bytes(32), bytes(32), named, named), [*foreign, key_id])
 +    return lambda: put(kept, None, foreign)
++
++
++def test_a_pulled_move_seals_nothing_that_was_typed(team, requests):
++    """My other desktop takes Sub out of Ops into Mine; typed here meanwhile: an item in Sub, a name of a folder in it."""
++    t = team
++    deep, inside = t.admin.create_node("Deep", parent_id=t.sub), t.admin.create_entry(t.sub, "inside", _typed("v1"))
++    assert t.client.push()["conflicts"] == []
++    t.second_client.pull()
++    t.admin.rename_node(deep, "Deep, typed")
++    t.admin.update_entry(inside, fields=_typed("typed"))
++    here = _row(t.admin, deep, "nodes"), _row(t.admin, inside)
++    t.second.move_node(t.sub, t.mine)
++    assert t.second_client._push()["conflicts"] == []
++    t.client.pull()
++    assert t.admin.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (t.sub,))["parent_id"] == t.mine
++    for before, now in zip(here, (_row(t.admin, deep, "nodes"), _row(t.admin, inside))):
++        assert [now[k] for k in ("version", "encrypted_meta")] == [before[k] for k in ("version", "encrypted_meta")]
++    assert {c["id"] for c in t.client.get_pull_conflicts()} == {deep, inside}  # both are under the key of Mine there
++    assert (t.admin.read_node(deep)["name"], _value(t.admin, inside)) == ("Deep, typed", "typed")
 +
 +
 +@pytest.mark.parametrize("here", ["key_missing", "folder_still_on_the_old_key", "text_does_not_open"])

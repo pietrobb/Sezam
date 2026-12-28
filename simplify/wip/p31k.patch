@@ -2758,7 +2758,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index c178dd9..0d4ff93 100644
+index c178dd9..311bd85 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,21 @@ class Mutant:
@@ -3348,7 +3348,7 @@ index c178dd9..0d4ff93 100644
          (STORY + "[new keys]",),
          "new keys whose reply is lost: the device says for ever that the server lost data and synchronises no more",
      ),
-@@ -13709,6 +13504,657 @@ MUTANTS += (
+@@ -13709,6 +13504,671 @@ MUTANTS += (
          (STORY + "[edit again before the answer to the first one is there]",),
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
@@ -4002,6 +4002,20 @@ index c178dd9..0d4ff93 100644
 +        (KCD + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
 +        "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
 +        "password and nothing was changed here",
++    ),
++    Mutant(
++        "LK7", "revert", "src/sezam/cli.py",
++        "        sp.unlink(missing_ok=True)\n",
++        "        sp.unlink()\n",
++        ("tests/test_ai_p4_mcp_serve_lock.py",),
++        "'sezam lock' fails when a running mcp-serve deletes the overwritten marker first",
++    ),
++    Mutant(
++        "LK8", "revert", "src/sezam/cli.py",
++        "        content = sp.read_bytes()  # an overwritten marker is not text\n",
++        "        content = sp.read_text(encoding=\"utf-8\").encode()\n",
++        ("tests/test_ai_p4_mcp_serve_lock.py",),
++        "a session marker overwritten by a lock stops the next command with an error",
 +    ),
  )
  
@@ -5113,10 +5127,33 @@ index d69fd6f..365d74c 100644
                           "pending_states:set_revocation_queue"),
      "discard-unopened": cli("drops unsent changes it cannot open", OWNER,
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
-index 5a9bf36..eb318fa 100644
+index 5a9bf36..9716df2 100644
 --- a/src/sezam/cli.py
 +++ b/src/sezam/cli.py
-@@ -1256,9 +1256,47 @@ def generate(length: int, symbols: bool, no_symbols: bool, passphrase: bool, wor
+@@ -252,10 +252,10 @@ def _load_session_record() -> Optional[tuple[bytearray, float]]:
+     if not sp.exists():
+         return None
+     try:
+-        content = sp.read_text()
++        content = sp.read_bytes()  # an overwritten marker is not text
+     except OSError:
+         return None
+-    if content != _SESSION_MARKER:
++    if content != _SESSION_MARKER.encode("ascii"):
+         _clear_session()
+         return None
+     try:
+@@ -291,7 +291,8 @@ def _clear_session() -> None:
+             sp.write_bytes(os.urandom(size))
+         except OSError:
+             logger.debug("Session marker overwrite failed", exc_info=True)
+-        sp.unlink()
++        # A running server that saw the overwritten marker has deleted it already.
++        sp.unlink(missing_ok=True)
+     try:
+         import keyring
+         keyring.delete_password("sezam", "session")
+@@ -1256,9 +1257,47 @@ def generate(length: int, symbols: bool, no_symbols: bool, passphrase: bool, wor
      click.echo(f"Strength: {strength['label']} ({strength['entropy_bits']} bits)", err=True)
  
  
@@ -5165,7 +5202,7 @@ index 5a9bf36..eb318fa 100644
      vault = _open_vault()
      _check_rate_limit()
      old_password = _get_password("Current master password: ")
-@@ -1278,71 +1316,38 @@ def change_password():
+@@ -1278,71 +1317,38 @@ def change_password():
      strength = estimate_strength(new_password)
      click.echo(f"New password strength: {strength['label']} ({strength['entropy_bits']} bits)")
  
@@ -5258,7 +5295,7 @@ index 5a9bf36..eb318fa 100644
      """
      vault = _open_vault()
      _check_rate_limit()
-@@ -1356,56 +1361,14 @@ def rotate_identity():
+@@ -1356,56 +1362,14 @@ def rotate_identity():
          sys.exit(1)
      _clear_failed_attempts()
      # R16-L7: read before the unlock it was 'Database not open' (traceback).
@@ -5320,7 +5357,7 @@ index 5a9bf36..eb318fa 100644
  
  
  # ── Key export/import (.sezam-key) ──
-@@ -1604,16 +1567,14 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
+@@ -1604,16 +1568,14 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
              sys.exit(1)
          replace = True
  
@@ -5342,7 +5379,7 @@ index 5a9bf36..eb318fa 100644
          try:
              setup = setup_and_register(
                  vault, password, threshold, shares,
-@@ -1635,14 +1596,15 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
+@@ -1635,14 +1597,15 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
                  vault, password, threshold, shares,
                  replace=True, replace_other_admin=bool(exc.other_admin),
              )
@@ -5365,7 +5402,7 @@ index 5a9bf36..eb318fa 100644
      shamir_shares = setup.shares
  
      click.echo()
-@@ -1668,33 +1630,12 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
+@@ -1668,33 +1631,12 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
      if setup.registered:
          click.echo("The server knows this recovery: after 'sezam org-recovery' it "
                     "accepts the new password without the old one.")
@@ -5400,7 +5437,7 @@ index 5a9bf36..eb318fa 100644
  @main.command("org-recovery")
  @click.option("--share", "-s", "share_inputs", multiple=True, hidden=True)
  def org_recovery(share_inputs: tuple):
-@@ -1747,46 +1688,50 @@ def org_recovery(share_inputs: tuple):
+@@ -1747,46 +1689,50 @@ def org_recovery(share_inputs: tuple):
  
      vault = Vault(vault_path)
  
@@ -5482,7 +5519,7 @@ index 5a9bf36..eb318fa 100644
  # ── Grant a member access to a folder ──
  
  
-@@ -2780,8 +2725,9 @@ def _ensure_folder_path(vault: Vault, folder_path: str) -> str:
+@@ -2780,8 +2726,9 @@ def _ensure_folder_path(vault: Vault, folder_path: str) -> str:
  # ── Push / Pull ──
  
  
@@ -5494,7 +5531,7 @@ index 5a9bf36..eb318fa 100644
      click.echo(
          "The account password or identity key was changed on another device; "
          "this vault still uses the old one.",
-@@ -2790,7 +2736,7 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
+@@ -2790,7 +2737,7 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
      _check_rate_limit()
      password = _get_password("Current account password: ")
      try:
@@ -5503,7 +5540,7 @@ index 5a9bf36..eb318fa 100644
      except RuntimeError:
          _record_failed_attempt()
          raise
-@@ -2803,104 +2749,6 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
+@@ -2803,104 +2750,6 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
      )
  
  
@@ -5608,7 +5645,7 @@ index 5a9bf36..eb318fa 100644
  @main.command("abandon-rekey")
  @click.option("--yes", is_flag=True, help="Do not ask for confirmation")
  @click.option(
-@@ -3106,32 +2954,6 @@ def push(server: Optional[str]):
+@@ -3106,32 +2955,6 @@ def push(server: Optional[str]):
          _check_org_recovery_registration(vault)
      except RuntimeError as e:
          click.echo(f"Push failed: {e}", err=True)
@@ -5641,7 +5678,7 @@ index 5a9bf36..eb318fa 100644
          vault.lock()
          sys.exit(1)
      vault.lock()
-@@ -3146,25 +2968,21 @@ def _check_org_recovery_registration(vault: Vault) -> None:
+@@ -3146,25 +2969,21 @@ def _check_org_recovery_registration(vault: Vault) -> None:
      while the password can still be asked for."""
      from .vault.org_recovery_server import (
          STALE_NOTE,
@@ -5673,7 +5710,7 @@ index 5a9bf36..eb318fa 100644
          if not sys.stdin.isatty():
              click.echo(
                  "Warning: this vault's org recovery is not registered on the server yet; "
-@@ -3388,10 +3206,14 @@ def pull(
+@@ -3388,10 +3207,14 @@ def pull(
          if full_resync:
              from .vault.log_put_back import full_resync_refusal
  
@@ -5690,7 +5727,7 @@ index 5a9bf36..eb318fa 100644
              click.echo(FULL_RESYNC_WARNING)
              if dirty_count:
                  click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
-@@ -3409,13 +3231,11 @@ def pull(
+@@ -3409,13 +3232,11 @@ def pull(
                  sys.exit(1)
  
          adopted = False
@@ -5706,7 +5743,7 @@ index 5a9bf36..eb318fa 100644
                  else:
                      result = client.pull()
                      if result.get("key_changes"):
-@@ -3426,7 +3246,7 @@ def pull(
+@@ -3426,7 +3247,7 @@ def pull(
              except KeyEpochStale:
                  if adopted:
                      raise
@@ -14182,6 +14219,45 @@ index 5fc024d..50489b9 100644
      assert not _client(laptop, url).push()["conflicts"]
  
      phone.create_node("after")  # an audit record signed with the old key
+diff --git a/tests/test_ai_p4_mcp_serve_lock.py b/tests/test_ai_p4_mcp_serve_lock.py
+index 7d64ccc..70b3367 100644
+--- a/tests/test_ai_p4_mcp_serve_lock.py
++++ b/tests/test_ai_p4_mcp_serve_lock.py
+@@ -95,6 +95,34 @@ def test_sezam_lock_locks_running_server_and_closes_ssh_sessions(served):
+     assert served.server.handle_tool_call("vault_list", {})["code"] == "vault_locked"
+ 
+ 
++def test_lock_ends_the_session_also_when_a_server_was_quicker(served, monkeypatch):
++    """The lock writes over the session marker and then deletes it. A server
++    that looks in between finds a marker it does not know and deletes it first."""
++    write = Path.write_bytes
++
++    def and_a_server_looks(path, data):
++        write(path, data)
++        if path.name == ".session":
++            monkeypatch.setattr(Path, "write_bytes", write)
++            write(path, b"\xff" * len(data))  # as the random bytes nearly always are: not text
++            assert cli._load_session_record() is None
++
++    monkeypatch.setattr(Path, "write_bytes", and_a_server_looks)
++    result = CliRunner().invoke(cli.main, ["lock"])
++    assert result.exit_code == 0, result.exception
++    assert "Vault locked." in result.output
++    assert not cli._session_path().exists()
++
++
++def test_a_marker_a_killed_lock_left_overwritten_is_no_session(served):
++    cli._session_path().write_bytes(b"\xff" * 14)
++    result = CliRunner().invoke(cli.main, ["status"], input=PASSWORD + "\n")
++    assert result.exit_code == 0, (result.exception, result.output)
++    assert not cli._session_path().exists()
++    assert CliRunner().invoke(cli.main, ["unlock"], input=PASSWORD + "\n").exit_code == 0
++    assert cli._load_session_record() is not None
++
++
+ def test_idle_server_locks_after_idle_limit(served):
+     served.watch(idle_limit=0.3)
+ 
 diff --git a/tests/test_ai_r1_snapshots.py b/tests/test_ai_r1_snapshots.py
 index 0d140bf..a5ddfad 100644
 --- a/tests/test_ai_r1_snapshots.py
