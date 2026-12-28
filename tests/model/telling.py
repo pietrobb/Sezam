@@ -122,6 +122,7 @@ class Telling:
                 P.FOLDERS[self.world.areas[a]]: m[1][a] for a in areas}
             login = db.acc[p].status == 1 and db.acc[p].login
             out[f"{P.NAMES[p]} signs in with"] = self._password(login.pw) if login else P.NOTHING
+            out[f"the own keys of {P.NAMES[p]}"] = _which_keys(login and len(login.keys))
             out[f"{P.NAMES[p]} asks to be admitted"] = bool(db.asks[p])
         return out
 
@@ -191,6 +192,8 @@ class Telling:
             if self.lose and self.lose[0] == number:
                 first, self.lose = self.lose[1:] == (1, "request"), None
                 self._program(label, new, self.lost)
+                if self.line.pulled:                        # it asked at once whether the server has it, and knows more now
+                    s, sent, *after = [self._contact(M.type_password(x, d) or x, d) for x in (s, sent, *after)]
                 was, s, difference = self._compare(number, sentence, [s, sent, *after] if first else [*after, s, sent], label, False)
                 again = None if difference or any(was is x for x in after) else self._offered(s, label)
                 return self._step(number, s, *again[:2]) if again else (M.tidy(s), difference)
@@ -260,7 +263,7 @@ class Telling:
 
     def _program(self, label, new, lose=None) -> None:
         kind, *args = label
-        self.line.sent, self.line.lose, self.program.said = 0, lose, ""
+        self.line.sent, self.line.lose, self.line.pulled, self.program.said = 0, lose, False, ""
         d = args[0] if args else None
         if kind in ("edit", "delete"):
             self.program.text = self.texts[new.devs[d].unsent[args[1]][0]]
@@ -277,6 +280,10 @@ class Telling:
             if (difference := self._which(number, sentence, [s], d)[1]):
                 return difference
         return None
+
+
+def _which_keys(number: int) -> str:
+    return f"number {number}" if number else P.NOTHING
 
 
 def alike(one: Difference | None, other: Difference | None) -> bool:

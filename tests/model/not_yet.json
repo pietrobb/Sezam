@@ -1,26 +1,5 @@
 [
  {
-  "package": "3.1",
-  "kind": "later",
-  "why": "A new password, new keys and printed shares are changed on the device first and sent afterwards. When the line breaks, the device already opens with the new password, or a journal waits, until the next push. If an older backup is put back after such a cut, the device asks for the password of keys the server never confirmed.",
-  "stories": {},
-  "cuts": {
-   "new keys": [
-    "for good: keys; mistake=old own key deleted, step 4: Anna's laptop says",
-    "the device waits for"
-   ],
-   "password": [
-    "the device has not sent the item",
-    "the device opens with",
-    "the device waits for"
-   ],
-   "use shares": [
-    "a person signs in with",
-    "the device waits for"
-   ]
-  }
- },
- {
   "package": "3.2",
   "kind": "later",
   "why": "An edit is sealed when it is typed. After a new folder key an edit that waited elsewhere no longer fits, and its owner is asked for the version to keep although nobody else edited.",

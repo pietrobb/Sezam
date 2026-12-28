@@ -7029,29 +7029,36 @@ MUTANTS += (
     ),
     Mutant(
         "LR7", "open", S2C,
-        'if key is None or not checked[id(key)].verified.get(signer):\n            return None\n',
-        'if key is None:\n            continue\n        if not checked[id(key)].verified.get(signer):\n            return None\n',
+        'if key is None:\n            return None\n        if (key.version, key.payload_hash)',
+        'if key is None:\n            continue\n        if (key.version, key.payload_hash)',
         (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_without_a_key]",),
         'a private folder stays under the old password and nobody opens it again',
     ),
     Mutant(
         "LR8", "open", S2C,
-        'if key is None or not checked[id(key)].verified.get(signer):',
-        'if key is None:',
+        'if key.version <= mine["version"] or not checked[id(key)].verified.get(signer):',
+        'if key.version <= mine["version"]:',
         (f"{LR}::test_a_login_that_does_not_fit_changes_nothing_and_is_named[_a_key_somebody_wrote]",),
         'a key nobody signed gets into the database',
     ),
     Mutant(
         "LR9", "open", S2C,
-        'elif (key.version, key.payload_hash) != (mine["version"], mine["payload_hash"]):\n            return None\n',
-        'elif False:\n            return None\n',
+        'if key.version <= mine["version"] or not checked[id(key)].verified.get(signer):\n            return None\n',
+        'if key.version <= mine["version"]:\n            continue\n        if not checked[id(key)].verified.get(signer):\n            return None\n',
         (f"{LR}::test_a_key_as_new_as_the_newer_one_is_not_given_up",),
         'a key that stays under another password than the keypair',
     ),
     Mutant(
+        "LR9b", "revert", S2C,
+        '        if (key.version, key.payload_hash) == (mine["version"], mine["payload_hash"]):',
+        '        if (key.version, key.payload_hash) == (mine["version"], mine["payload_hash"]) and checked[id(key)].verified.get(signer):',
+        (f"{LR}::test_a_key_no_password_opens_brings_the_leaked_one_not_back[True]",),
+        'one damaged key, and a restore brings the leaked password back',
+    ),
+    Mutant(
         "LR10", "branch", S2C,
-        'elif (key.version, key.payload_hash) != (mine["version"], mine["payload_hash"]):\n',
-        'else:\n',
+        'if (key.version, key.payload_hash) == (mine["version"], mine["payload_hash"]):\n',
+        'if False:\n',
         (f"{LR}::test_a_key_the_password_change_left_as_it_was_is_no_obstacle",),
         'one key nobody can open, and the leaked password is back',
     ),
@@ -13388,19 +13395,15 @@ MUTANTS += (
         "leak for ever: the new folder key of a removal gets no answer, and the device forgets to send it",
     ),
     Mutant(
-        "MR10", "branch", "src/sezam/vault/sync_push.py",
-        """        finally:
-            if "key_rotation" in body:
-""",
-        """        except OSError:
-            if "key_rotation" in body:
-                self._db.set_meta("argon2_salt", "00" * 32)
-            raise
-        finally:
-            if "key_rotation" in body:
-""",
+        "MR10", "branch", KC,
+        """        except ConnectionError:
+            lost = True
+        except (ServerError, KeyEpochStale) as exc:""",
+        """        except ConnectionError:
+            return
+        except (ServerError, KeyEpochStale) as exc:""",
         (STORY + "[new password]",),
-        "a new password whose reply is lost leaves a wrong salt: no password opens the device any more",
+        "a new password whose request is lost counts as done: the device opens with one password, the server knows another",
     ),
     Mutant(
         "MR11", "open", "src/sezam/vault/revocation.py",
@@ -13469,17 +13472,15 @@ MUTANTS += (
     # What the second review planted: each was excused by an entry of the list
     # for another story, or never asked.
     Mutant(
-        "MR18", "open", "src/sezam/vault/sync_push.py",
-        """        finally:
-            if "key_rotation" in body:
-""",
-        """        except OSError:
-            if (landed_journal or {}).get("identity"):
-                self._advance_commit_anchor(2 ** 40, "no answer")
-            raise
-        finally:
-            if "key_rotation" in body:
-""",
+        "MR18", "open", KC,
+        """        except ConnectionError:
+            lost = True
+        except (ServerError, KeyEpochStale) as exc:""",
+        """        except ConnectionError:
+            lost = True
+            if new.bundle is not None:
+                client._advance_commit_anchor(2 ** 40, "00" * 16)
+        except (ServerError, KeyEpochStale) as exc:""",
         (STORY + "[new keys]",),
         "new keys whose reply is lost: the device says for ever that the server lost data and synchronises no more",
     ),
@@ -13502,6 +13503,13 @@ MUTANTS += (
                 # R13 d12-sa1 (plan WP3)""",
         (STORY + "[edit again before the answer to the first one is there]",),
         "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
+    ),
+    Mutant(
+        "MR21", "open", KC,
+        "keypair=generate_keypair() if rotate_identity else None,",
+        "keypair=None,",
+        (STORY + "[new keys]",),
+        "leak: 'new keys' answers that it is done and leaves the old ones, which somebody else may have",
     ),
     # ── Step 3.1: a change of the password, the keys or the shares is on the
     # server, or did not happen (docs/ROOT_CAUSE_PLAN.md) ──

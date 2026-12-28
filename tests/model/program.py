@@ -97,15 +97,17 @@ def quick_passwords():
 
 class Line:
     """Every request of the desktop goes through here. It counts those that can change something, and loses one of them or its
-    reply, as a line does that breaks at this moment."""
+    reply, as a line does that breaks at this moment. `pulled`: after that the program asked by itself what the server has."""
 
     def __init__(self):
-        self.open, self.sent, self.lose = urllib.request.urlopen, 0, None
+        self.open, self.sent, self.lose, self.pulled = urllib.request.urlopen, 0, None, False
 
     def __call__(self, request, *args, **kwargs):
         path = request.full_url.split("/", 3)[3]
         if request.get_method() not in CHANGES or path.startswith("api/auth/"):
-            return self.open(request, *args, **kwargs)
+            reply = self.open(request, *args, **kwargs)
+            self.pulled |= path.startswith("api/sync") and bool(self.lose) and self.sent >= self.lose[0]
+            return reply
         self.sent += 1
         number, what = self.lose or (0, "")
         if number == self.sent and what == "request":
@@ -182,6 +184,7 @@ class Program:
         self.keys, self.secrets = {p: set() for p in range(3)}, {p: [] for p in range(3)}
         self.images, self.invitations, self.words, self.senders = [], {}, {}, set()
         self.text = self.new_password = ""      # what the person types in this step
+        self.own_keys, self.had = {}, {}        # of each person: key on the server -> its number; the number seen last
 
     # ------------------------------------------------------------ the first state
 
@@ -416,16 +419,14 @@ class Program:
         self._change_keys(d, self.passwords[self.person(d)], True)
 
     def _change_keys(self, d: int, new: str, rotate_identity: bool) -> None:
-        """'sezam change-password' and 'sezam rotate-identity' (cli.py): package 3.1 makes one call of these three."""
+        """'sezam change-password' and 'sezam rotate-identity' (cli.py)."""
         vault, p = self.vaults[d], self.person(d)
 
         def work(client):
-            client.prepare_key_change()
-            vault.change_password(self.passwords[p], new, rotate_identity=rotate_identity)
-            self.client(vault).push()
+            client.change_password(vault, self.passwords[p], new, rotate_identity=rotate_identity)
+            self.passwords[p] = new     # refused or lost: he goes on with the old one, as he is told
 
         self._ask(d, work)
-        self.passwords[p] = new
 
     def type_password(self, d: int) -> None:
         self._ask(d, lambda client: client.adopt_rotated_key_material(self.vaults[d], self.passwords[self.person(d)]))
@@ -434,11 +435,19 @@ class Program:
         """Nothing happens on the device; only the printed shares open it now."""
 
     def use_shares(self, d: int) -> None:
+        """'sezam org-recovery': refused or lost, the shares still open the device, and the old password is the one it has."""
         vault, p = self.vaults[d], self.person(d)
         vault.lock()
-        self._locally(lambda: vault.org_recovery(self.shares[:2], self.new_password))
-        self.passwords[p] = self.new_password
-        self._ask(d, lambda client: client.push())
+
+        def work():
+            try:
+                org_recovery_server.reset_with_shares(vault, self.shares[:2], self.new_password)
+                self.passwords[p] = self.new_password
+            except REFUSALS:
+                vault.open_with_shares(self.shares[:2])
+                raise
+
+        self._locally(work)
 
     def lose_device(self, d: int) -> None:
         self.vaults[d], self.shown[d] = None, NEW
@@ -577,8 +586,15 @@ class Program:
                 "no" if not member or not member.active else "admin" if member.role == "admin" else
                 {FOLDERS[self.world.areas[a]]: LEVELS[team.access.get(f, {}).get(self.users[p])] for a, f in self.folders.items()})
             out[f"{NAMES[p]} signs in with"] = self._signs_in_with(p, user)
+            out[f"the own keys of {NAMES[p]}"] = self._which_keys(p, user) if out[f"{NAMES[p]} signs in with"] != NOTHING else NOTHING
             out[f"{NAMES[p]} asks to be admitted"] = bool(user and user.get("encrypted_keypair")) and user["status"] == "pending"
         return out
+
+    def _which_keys(self, p: int, user: dict) -> str:
+        """Keys nobody has seen yet are the ones after those the server had before; an older database brings older ones back."""
+        key, known = bytes(user["encryption_pk"]), self.own_keys.setdefault(p, {})
+        self.had[p] = known.setdefault(key, self.had.get(p, 0) + 1)
+        return f"number {self.had[p]}"
 
     def _signs_in_with(self, p: int, user: dict | None) -> str:
         if user is None or not user.get("encrypted_keypair") or user["status"] != "active":
