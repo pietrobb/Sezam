@@ -136,7 +136,7 @@ index cb11bc3..68cdbd4 100644
  Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_key_change_keeps_the_last_copy.py` (posledná kópia vlastného kľúča), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index 1d1d412..05032b5 100644
+index 1d1d412..3d89700 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
 @@ -4254,3 +4254,53 @@ Testy: `tests/test_r13_r2_launder.py`, `tests/test_r13_r2_launder_review1.py`,
@@ -192,7 +192,7 @@ index 1d1d412..05032b5 100644
 +
 +Testy: `tests/test_dead_own_key_shuts_nothing.py`,
 +`tests/test_page_dead_own_key.py`, `tests/test_phone_dead_own_key.py`, mutanty
-+DK01 až DK46.
++DK01 až DK47.
 diff --git a/mobile/lib/screens/vault_screen.dart b/mobile/lib/screens/vault_screen.dart
 index d54218c..6c51af0 100644
 --- a/mobile/lib/screens/vault_screen.dart
@@ -553,7 +553,7 @@ index 0ec51f2..dda3476 100644
      if (refusePath != null &&
          request.url.path == refusePath &&
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 24c88bd..99cd341 100644
+index 24c88bd..13cc47a 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -65,6 +65,10 @@ KCD = "tests/test_phone_password_change.py::"
@@ -747,7 +747,7 @@ index 24c88bd..99cd341 100644
          ("tests/test_review11_lone_admin_without_log.py",),
          "the admin of an organisation without a log is told that only the password works, not that the log is missing",
      ),
-@@ -14163,6 +14189,519 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
+@@ -14163,6 +14189,526 @@ PR = ("O2", "R13", "R14", "W1", "T1", "P1", "P2", "RB1", "RB2", "FK1", "KR3")
  PUSH = ("O12w", "N1", "N1d", "N1w", "N7b", "RB1", "D1")
  
  
@@ -1082,15 +1082,15 @@ index 24c88bd..99cd341 100644
 +    ),
 +    Mutant(
 +        "DK44", "open", "web/static/js/app.js",
-+        '        if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return existing.dekId;\n',
++        '        if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return existing.dekId;\n',
 +        '',
 +        ("tests/test_page_dead_own_key.py::test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open[folder]",),
 +        'the page changes and deletes no item that opens in a folder that does not',
 +    ),
 +    Mutant(
 +        "DK45", "open", "web/static/js/app.js",
-+        'if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return',
-+        'if (state.deks?.[existing?.dekId]) return',
++        'if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return',
++        'if (Number(existing?.tier) === 2 && state.deks?.[existing.dekId]) return',
 +        ("tests/test_review_web.py::test_write_dek_follows_header_then_folder_then_root",),
 +        'an item moved into a folder that does not open takes its old key along',
 +    ),
@@ -1100,6 +1100,13 @@ index 24c88bd..99cd341 100644
 +        "",
 +        (DOKD + "test_an_item_with_a_key_of_its_own_is_typed_in_a_folder_that_does_not_open[folder]",),
 +        "the phone changes no item that opens in a folder that does not",
++    ),
++    Mutant(
++        "DK47", "open", "web/static/js/app.js",
++        "if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return",
++        "if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return",
++        ("tests/test_r13_web_rebase_trials_throw_page_faults.py::test_the_write_key_is_none_only_when_the_page_cannot_tell_it",),
++        "a waiting change is sealed again though nothing says which key its folder has",
 +    ),
 +    Mutant(
 +        "UK01", "open", "src/sezam/teamlog.py",
@@ -4512,7 +4519,7 @@ index 8fecbbd..3f912f1 100644
  
  def test_pull_keeps_the_signer_of_an_unreadable_node():
 diff --git a/tests/test_review_web.py b/tests/test_review_web.py
-index 33b92b4..82b0b7e 100644
+index 33b92b4..129efbf 100644
 --- a/tests/test_review_web.py
 +++ b/tests/test_review_web.py
 @@ -99,6 +99,10 @@ HELPERS = [
@@ -4555,8 +4562,8 @@ index 33b92b4..82b0b7e 100644
 -      newInPlainFolderWithoutHeldDek: resolveWriteDekId('PLAIN'),
 +      newInPlainFolder: resolveWriteDekId('PLAIN'),
 +      newInFolderWhoseKeyDoesNotOpen: refused('DARK'),
-+      movedThere: refused('DARK', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000' }),
-+      itsOwnKeyThere: refused('DARK', { parent_ref: 'DARK', dekId: 'OLDDEK' }),
++      movedThere: refused('DARK', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000', tier: 2 }),
++      itsOwnKeyThere: refused('DARK', { parent_ref: 'DARK', dekId: 'OLDDEK', tier: 2 }),
        editKeepsHeaderDek: resolveWriteDekId('TEAM', { parent_ref: 'TEAM', dekId: 'OLDDEK' }),
        moveUsesDestination: resolveWriteDekId('PLAIN', { parent_ref: 'TEAM', dekId: '00SHAREDDEK000000000000000' }),
        personalWins: resolveWriteDekId('ME', { parent_ref: 'ME', dekId: 'ROOTDEK' }),
@@ -4646,7 +4653,7 @@ index 4dcf3d1..bd3320b 100644
  .tree-children { padding-left: 1.2rem; }
  
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index a20ded0..58be7b1 100644
+index a20ded0..c71d79b 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -1264,7 +1264,7 @@ function setupEventListeners() {
@@ -4872,7 +4879,7 @@ index a20ded0..58be7b1 100644
  }
  
  /** The folders the window offers for `existing` (none: a new object), and the one it opens with. */
-@@ -12855,11 +12925,17 @@ function trashedNode(nodeId, objects = state.syncObjects) {
+@@ -12855,11 +12925,16 @@ function trashedNode(nodeId, objects = state.syncObjects) {
      return null;
  }
  
@@ -4883,15 +4890,14 @@ index a20ded0..58be7b1 100644
          throw state.teamLogRefusal;
      }
 +    if (webClosedFolders().has(parentRef)) {
-+        // What is in there under another key, that opens, keeps it, as on the
-+        // desktop (in a team folder assertTeamLogAllowsWrite has the last word).
-+        if (existing?.parent_ref === parentRef && state.deks?.[existing.dekId]) return existing.dekId;
++        // An item in there with a key of its own that opens keeps it, as on the desktop.
++        if (existing?.parent_ref === parentRef && Number(existing.tier) === 2 && state.deks?.[existing.dekId]) return existing.dekId;
 +        throw Object.assign(new Error(t('tree.why_closed')), { folderKeyUnknown: true });
 +    }
      const visited = new Set();
      let nodeId = parentRef;
  
-@@ -12875,12 +12951,12 @@ function resolveInheritedPersonalDekId(parentRef) {
+@@ -12875,12 +12950,12 @@ function resolveInheritedPersonalDekId(parentRef) {
          if (node._undecryptable) {
              // Review 2052248 #8: a team member cannot read the admin's folders
              // above a shared one. Another user's folder is never OUR personal
@@ -4908,7 +4914,7 @@ index a20ded0..58be7b1 100644
              nodeId = node.parent_ref;
              continue;
          }
-@@ -13137,7 +13213,7 @@ function nearestFolderDekId(folderId) {
+@@ -13137,7 +13212,7 @@ function nearestFolderDekId(folderId) {
   * H3: sealed under the new folder's key, its tier 2 took that key out).
   */
  function resolveWriteDekId(parentRef, existing = null) {
@@ -4917,7 +4923,7 @@ index a20ded0..58be7b1 100644
      if (personalDekId) return personalDekId;
      const team = state.teamLog?.team || null;
      const teamFolder = team ? webTeamFolderAbove(state.syncObjects, team, parentRef) : null;
-@@ -13460,7 +13536,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
+@@ -13460,7 +13535,7 @@ async function saveModalObject(mode, entryId, name, parentRef, openedOn = null)
  
          // Every descendant of a personal root inherits its private DEK;
          // otherwise the key comes from the ciphertext header / folder DEK.

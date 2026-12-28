@@ -4062,7 +4062,7 @@ index 4fe4187..0bc9e73 100644
                      ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..be602c6
+index 0000000..ffd9fbc
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
 @@ -0,0 +1,332 @@
@@ -4282,7 +4282,7 @@ index 0000000..be602c6
 +                else:
 +                    self._made_ready(row, mine, key)
 +            rows = unsent_rows(db)
-+            loose = keys.in_batch | {i for i, row in rows.items() if only is not None and not only(row)}
++            loose = keys.in_batch - waits.keys() | {i for i, row in rows.items() if only is not None and not only(row)}
 +            going = {i: (row["version"], self._carried_hash(row)) for i, row in rows.items()
 +                     if i in loose or i not in self._waits and not row["asked"]}
 +            self._tried |= {_form(rows[i]) for i in going}
@@ -7272,7 +7272,7 @@ index aac830b..d5fe83c 100644
      story.client(story.dave).pull()
      first, late = story.client(story.dave), story.client(second)
 diff --git a/tests/test_r13_push_answer_is_no_rollback.py b/tests/test_r13_push_answer_is_no_rollback.py
-index 6ffa1eb..5b86d9d 100644
+index 6ffa1eb..e23fa9f 100644
 --- a/tests/test_r13_push_answer_is_no_rollback.py
 +++ b/tests/test_r13_push_answer_is_no_rollback.py
 @@ -121,7 +121,7 @@ def test_one_wrong_push_answer_then_an_honest_pull_is_no_rollback(server, tmp_pa
@@ -7283,6 +7283,37 @@ index 6ffa1eb..5b86d9d 100644
 +    assert client._push()["accepted"]  # without the pull that ends a push: that one settles it by itself (package 3.2)
      assert left == [0]
      assert _anchor(laptop)["seq"] != _server_anchor(db)["seq"] or _anchor(laptop)["token"] != _server_anchor(db)["token"]
+ 
+@@ -198,7 +198,7 @@ def test_a_server_that_lost_the_push_is_a_rollback(server, tmp_path):  # noqa: F
+     client.pull()
+     backup = copy.deepcopy(db._storage)
+     _add(laptop, "lost")
+-    assert client.push()["accepted"]
++    assert client._push()["accepted"]  # the pull that ends a push did not get through
+ 
+     _restore(db, backup)
+     for name in ("q1", "q2", "q3"):
+@@ -221,10 +221,10 @@ def test_a_server_that_lost_one_of_two_pushes_is_a_rollback(server, tmp_path):
+     laptop, phone, client, phone_client = _synced(url, tmp_path)
+     client.pull()
+     _add(laptop, "kept")
+-    assert client.push()["accepted"]
++    assert client._push()["accepted"]  # the pull that ends a push did not get through
+     backup = copy.deepcopy(db._storage)
+     _add(laptop, "lost")
+-    assert client.push()["accepted"]
++    assert client._push()["accepted"]
+ 
+     _restore(db, backup)
+     for name in ("q1", "q2", "q3"):
+@@ -251,7 +251,7 @@ def test_a_server_that_went_back_behind_the_last_pull_is_a_rollback_whatever_it_
+     client.pull()  # the laptop's anchor: a commit the backup does not hold
+     _add(laptop, "sent")
+     head = db._storage["commit_counter"][0]["next_seq"] - 1
+-    assert client.push()["accepted"]
++    assert client._push()["accepted"]  # the pull that ends a push did not get through
+     rows = [copy.deepcopy(o) for o in db._storage["vault_objects"] if o["commit_seq"] > head]
+     assert rows
  
 diff --git a/tests/test_r13_r2_home.py b/tests/test_r13_r2_home.py
 index 0450e9b..918ce45 100644
@@ -7576,6 +7607,30 @@ index dee7d60..018069d 100644
      client.pull()
      assert y in lap.db.get_meta_json(misplaced.OTHER_KEY_WRITES_META)
      if edited == "after_it":
+diff --git a/tests/test_r13_restore_item_under_lost_key.py b/tests/test_r13_restore_item_under_lost_key.py
+index 40c2ab5..93bf8e3 100644
+--- a/tests/test_r13_restore_item_under_lost_key.py
++++ b/tests/test_r13_restore_item_under_lost_key.py
+@@ -121,8 +121,9 @@ def test_a_key_the_log_lists_for_another_folder_still_stops_the_re_key(story, mo
+     assert revocation.finish_lost_key_rekeys(team.laptop, client)
+ 
+ 
+-def test_an_item_that_does_not_open_stays_on_the_key_it_names(story):  # noqa: F811
+-    """A key this device holds is no key it waits for: the item keeps it by name."""
++def test_an_item_that_does_not_open_stays_on_the_key_it_names(story, monkeypatch):  # noqa: F811
++    """A key this device holds is no key it waits for: the item keeps it by name.
++    (Without the pull that ends a push, which writes the name again.)"""
+     team = story.team
+     backup = copy.deepcopy(team.db._storage)
+     story.admin.remove("carol")
+@@ -133,6 +134,7 @@ def test_an_item_that_does_not_open_stays_on_the_key_it_names(story):  # noqa: F
+     client.full_resync(confirmed=True)
+     first_key = _state(team.db).folders[team.folder][0][0]
+     team.laptop.db.execute("UPDATE entries SET encrypted_data = ? WHERE id = ?", (b"corrupt", team.x))
++    monkeypatch.setattr(client, "_closing_pull", lambda _resp: False)
+     assert revocation.finish_lost_key_rekeys(team.laptop, client)
+     row = team.laptop.db.fetchone("SELECT dek_id FROM entries WHERE id = ?", (team.x,))
+     assert row["dek_id"] == first_key != _key(team)
 diff --git a/tests/test_r13_restore_meets_edit_vs_move.py b/tests/test_r13_restore_meets_edit_vs_move.py
 index 596d21f..a595d80 100644
 --- a/tests/test_r13_restore_meets_edit_vs_move.py
@@ -7801,7 +7856,7 @@ index 15ab738..2ad7ebe 100644
      assert "Renamed" in _names(phone, parent)
      laptop.lock()
 diff --git a/tests/test_rekey_rebase_waits_for_missing_key.py b/tests/test_rekey_rebase_waits_for_missing_key.py
-index 0fc1510..9213969 100644
+index 0fc1510..a559a14 100644
 --- a/tests/test_rekey_rebase_waits_for_missing_key.py
 +++ b/tests/test_rekey_rebase_waits_for_missing_key.py
 @@ -47,9 +47,9 @@ import pytest
@@ -7816,19 +7871,22 @@ index 0fc1510..9213969 100644
  from sezam.vault.team_log_local import local_team_state
  from tests import test_sync_state_machine as sm
  from tests.test_integration_client_server import PARAMS, PASSWORD
-@@ -317,6 +317,11 @@ def test_an_unsent_change_under_a_key_held_elsewhere_waits(machine, monkeypatch)
+@@ -317,6 +317,14 @@ def test_an_unsent_change_under_a_key_held_elsewhere_waits(machine, monkeypatch)
      assert "other device that holds it" in states[0].summary, states
      told = [int(n) for s in states for n in re.findall(r"^(\d+) unsent change\(s\) wait", s.summary)]
      assert sum(told) == len(reseal_waits), (told, states)
-+    # Named by a waiting re-key they are not the sender's: the seal after a pull names them.
++    # Named by a waiting re-key they are not the sender's: the seal after a pull names them,
++    # and what it names does not go out under the old key (the re-key waits with it).
 +    with oplock.exclusive(b.vault.db.path):
 +        set_rekey_batch(b.vault.db, {"object_ids": sorted(waiting)})
-+        assert waiting <= set(b.client._reseal_under_successors())
++        named = b.client._reseal_under_successors()
++        sent = {obj["id"] for obj in b.client._to_send(named)}
 +        clear_rekey_batch(b.vault.db)
++    assert waiting <= named.keys() and not waiting & sent
      # Without a copy B reads nothing under m6's keys either; the settle (the
      # state machine checks every view on every step) runs with its store.
      monkeypatch.setattr(key_store, "open_held", real)
-@@ -336,7 +341,9 @@ def test_a_delete_sealed_with_the_former_admins_key_opens_everywhere(machine):
+@@ -336,7 +344,9 @@ def test_a_delete_sealed_with_the_former_admins_key_opens_everywhere(machine):
          if row["parent_id"] in made_by_m6
      )
      machine.delete_folder(_Scripted(device="B", folder=below))
@@ -7856,6 +7914,18 @@ index 8e6d957..2b346b3 100644
      assert admin.read_entry(big)["fields"][0]["key"] == "note"
  
  
+diff --git a/tests/test_removed_member_cannot_write_with_kept_key.py b/tests/test_removed_member_cannot_write_with_kept_key.py
+index 06a2fdb..c02c9f1 100644
+--- a/tests/test_removed_member_cannot_write_with_kept_key.py
++++ b/tests/test_removed_member_cannot_write_with_kept_key.py
+@@ -61,6 +61,7 @@ def test_a_removed_member_keeps_the_key_it_opened_and_cannot_write_with_it(serve
+     member.unlock(PASSWORD)
+     mine = _client(member, url)
+     mine.pull()
++    assert _kept(member, old_key)  # by the pull itself: nothing was opened or typed yet
+     assert [e["name"] for e in member.list_entries(team)] == ["Mail"]
+ 
+     # Written while still holding the folder; sent after the removal.
 diff --git a/tests/test_reseal_after_archive_pruned.py b/tests/test_reseal_after_archive_pruned.py
 index 4d6a82f..3944ca7 100644
 --- a/tests/test_reseal_after_archive_pruned.py
