@@ -2926,7 +2926,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..50008bb 100644
+index 7af09d3..c055dfd 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,20 @@ class Mutant:
@@ -3821,10 +3821,10 @@ index 7af09d3..50008bb 100644
 +            pass
 +        except (ServerError, KeyEpochStale) as exc:""",
 +        """        except ConnectionError:
-+            client._db.set_meta("argon2_salt", "00" * 32)
++            return
 +        except (ServerError, KeyEpochStale) as exc:""",
 +        (STORY + "[new password]",),
-+        "a new password whose request is lost leaves a wrong salt: no password opens the device any more",
++        "a new password whose request is lost counts as done: the device opens with one password, the server knows another",
 +    ),
 +    Mutant(
 +        "MR11", "open", "src/sezam/vault/revocation.py",
@@ -3899,7 +3899,7 @@ index 7af09d3..50008bb 100644
 +        except (ServerError, KeyEpochStale) as exc:""",
 +        """        except ConnectionError:
 +            if new.bundle is not None:
-+                client._advance_commit_anchor(2 ** 40, "no answer")
++                client._advance_commit_anchor(2 ** 40, "00" * 16)
 +        except (ServerError, KeyEpochStale) as exc:""",
 +        (STORY + "[new keys]",),
 +        "new keys whose reply is lost: the device says for ever that the server lost data and synchronises no more",
