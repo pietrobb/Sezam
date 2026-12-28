@@ -163,7 +163,7 @@ index 1d1d412..7656de3 100644
  ## Opravené: re-key, ktorý po sebe nechal mŕtvy desktop, dokončí stránka (R13, I12)
  
 diff --git a/mobile/lib/screens/entry_detail_screen.dart b/mobile/lib/screens/entry_detail_screen.dart
-index a257f6a..57667e3 100644
+index a257f6a..9ba6b1b 100644
 --- a/mobile/lib/screens/entry_detail_screen.dart
 +++ b/mobile/lib/screens/entry_detail_screen.dart
 @@ -10,6 +10,7 @@ import '../services/sync_limits.dart';
@@ -199,7 +199,7 @@ index a257f6a..57667e3 100644
 -                try {
 -                  await _sync.push();
 -                } catch (_) {}
-+                if (mounted) await pushAndTell(context, _sync);
++                await pushAndTell(mounted ? context : null, _sync);
  
                  if (mounted) {
                    Navigator.pop(ctx);
@@ -210,12 +210,12 @@ index a257f6a..57667e3 100644
 -                try {
 -                  await _sync.push();
 -                } catch (_) {}
-+                if (mounted) await pushAndTell(context, _sync);
++                await pushAndTell(mounted ? context : null, _sync);
                }
                if (mounted) {
                  Navigator.pop(ctx);
 diff --git a/mobile/lib/screens/vault_screen.dart b/mobile/lib/screens/vault_screen.dart
-index d54218c..fe07630 100644
+index d54218c..d601467 100644
 --- a/mobile/lib/screens/vault_screen.dart
 +++ b/mobile/lib/screens/vault_screen.dart
 @@ -7,6 +7,7 @@ import '../theme/sezam_theme.dart';
@@ -248,7 +248,7 @@ index d54218c..fe07630 100644
 -        // Stays dirty on top of the server version; the next sync pushes it.
 -      }
 -    }
-+    if (!useServer && mounted) await pushAndTell(context, _sync);
++    if (!useServer) await pushAndTell(mounted ? context : null, _sync);
      if (!mounted) return;
      setState(() {});
      final dropped = _vault.lastDropExport;
@@ -4035,7 +4035,7 @@ index f283550..84eee04 100644
    /// Create the root node (top-level folder that contains all other folders).
 diff --git a/mobile/lib/widgets/push_told.dart b/mobile/lib/widgets/push_told.dart
 new file mode 100644
-index 0000000..becc759
+index 0000000..d3eb7fc
 --- /dev/null
 +++ b/mobile/lib/widgets/push_told.dart
 @@ -0,0 +1,36 @@
@@ -4063,13 +4063,13 @@ index 0000000..becc759
 +}
 +
 +/// Sends what was just saved. Without the server it stays unsent on this
-+/// phone, and the next sync sends it.
-+Future<void> pushAndTell(BuildContext context, SyncService sync) async {
-+  final messenger = ScaffoldMessenger.of(context);
++/// phone, and the next sync sends it. [context]: null once the screen is gone.
++Future<void> pushAndTell(BuildContext? context, SyncService sync) async {
++  final messenger = context == null ? null : ScaffoldMessenger.of(context);
 +  try {
 +    final text = pushedText((await sync.push()).pulled);
 +    if (text != null) {
-+      messenger.showSnackBar(
++      messenger?.showSnackBar(
 +        SnackBar(content: Text(text), duration: const Duration(seconds: 8)),
 +      );
 +    }
@@ -6842,7 +6842,7 @@ index 7a85839..cd34e76 100644
  
    test('a delta pull never takes a held copy back', () {
 diff --git a/mobile/test/review2_mobile_test.dart b/mobile/test/review2_mobile_test.dart
-index fc4375b..144731b 100644
+index fc4375b..7080111 100644
 --- a/mobile/test/review2_mobile_test.dart
 +++ b/mobile/test/review2_mobile_test.dart
 @@ -177,7 +177,9 @@ void main() {
@@ -6887,6 +6887,29 @@ index fc4375b..144731b 100644
        expect(vault, contains('_db.takeServerConflictCopy(objectId)'));
  
        final screen = _body(
+@@ -293,7 +288,10 @@ void main() {
+         screen,
+         contains('_vault.keepLocalChange(conflict.id, conflict.serverVersion)'),
+       );
+-      expect(screen, contains('await _sync.push();'));
++      expect(
++        screen,
++        contains('if (!useServer) await pushAndTell(mounted ? context : null'),
++      );
+     });
+   });
+ 
+@@ -332,7 +330,9 @@ void main() {
+       final screen = File(
+         'lib/screens/entry_detail_screen.dart',
+       ).readAsStringSync().replaceAll('\r\n', '\n');
+-      expect(screen, contains('final baseVersion = _entry!.version;'));
++      expect(screen, contains('final opened = _entry!;'));
++      expect(screen, contains('final baseVersion = opened.version;'));
++      expect(screen, contains('openedOn: opened,'));
+       expect(screen, contains('expectedVersion: baseVersion,'));
+       expect(screen, contains('on StaleEntryEditException'));
+       final update = _body(
 diff --git a/mobile/test/support/push_only_phone.dart b/mobile/test/support/push_only_phone.dart
 new file mode 100644
 index 0000000..e963616
@@ -7296,7 +7319,7 @@ index 5a4cf99..a8a361f 100644
    });
  }
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..a439a6b 100644
+index de6b2e4..3dadb6a 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -64,6 +64,7 @@ UKT = "tests/test_unknown_fields_are_kept.py::"
@@ -7994,7 +8017,7 @@ index de6b2e4..a439a6b 100644
 +    Mutant(
 +        "US21", "branch", "mobile/lib/services/sync_service.dart",
 +        "        if (await _db.getObject(id) == null) '$id: $why',\n",
-+        "",
++        "        if (id == why) '$id: $why',\n",
 +        ("tests/test_r13_phone_edit_of_a_collected_item.py::test_a_rebuild_that_fails_stops_no_sync",),
 +        "a refusal the server answers for an item that is not here is not shown",
 +    ),

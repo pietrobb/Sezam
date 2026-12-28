@@ -4488,6 +4488,38 @@ index 2107ef0..103b334 100644
          db.executemany(
              "UPDATE nodes SET encrypted_meta = ?, version = ?, is_deleted = 0 "
              "WHERE id = ?",
+diff --git a/tests/model/not_yet.json b/tests/model/not_yet.json
+index f4c0082..0af4c92 100644
+--- a/tests/model/not_yet.json
++++ b/tests/model/not_yet.json
+@@ -1,14 +1,4 @@
+ [
+- {
+-  "package": "3.2",
+-  "kind": "later",
+-  "why": "An edit is sealed when it is typed. After a new folder key an edit that waited elsewhere no longer fits, and its owner is asked for the version to keep although nobody else edited.",
+-  "stories": {
+-   "remove somebody while an edit waits elsewhere": "step 3: Boris's laptop asks which version of the shared item",
+-   "remove somebody, with a second device of the admin that has an unsent edit": "step 3: Anna's desktop asks which version of the shared item"
+-  },
+-  "cuts": {}
+- },
+  {
+   "package": "3.3a",
+   "kind": "later",
+diff --git a/tests/model/replay.py b/tests/model/replay.py
+index b9124ad..ada6db7 100644
+--- a/tests/model/replay.py
++++ b/tests/model/replay.py
+@@ -41,7 +41,7 @@ from tests.model.telling import WORLDS, Difference, Telling, alike  # noqa: E402
+ HERE = Path(__file__).resolve().parent
+ STORIES = {s["name"]: s for f in ("stories.json", "daily.json") for s in json.loads((HERE / f).read_text(encoding="utf-8"))}
+ NOT_YET = HERE / "not_yet.json"
+-LISTED = 64                  # stories and kinds of cuts on the list "not yet": never raise it
++LISTED = 62                  # stories and kinds of cuts on the list "not yet": never raise it
+ 
+ 
+ def groups() -> list[dict]:
 diff --git a/tests/model/telling.py b/tests/model/telling.py
 index 3239fd8..74c63d9 100644
 --- a/tests/model/telling.py
