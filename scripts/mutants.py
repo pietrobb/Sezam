@@ -13670,6 +13670,20 @@ MUTANTS += (
         "'Nothing was changed' although the server has the new password: the user throws it away",
     ),
     Mutant(
+        "KC98", "revert", KCO,
+        '        holds = _server_holds(client, blob["wrapped_kek"]) if lost else False\n',
+        '        holds = _server_holds(client, blob["wrapped_kek"]) if refused is None else False\n',
+        (KCR + "test_a_setup_taken_is_never_said_to_have_changed_nothing",),
+        "lockout: the new shares are on the server, the user hears that nothing was changed and keeps the void ones",
+    ),
+    Mutant(
+        "KC99", "open", KCO,
+        "        if refused is None or holds is None:\n",
+        "        if refused is None:\n",
+        (KCR + "test_a_setup_taken_is_never_said_to_have_changed_nothing",),
+        "a refused second try says that nothing was changed, though nobody could say what became of the first",
+    ),
+    Mutant(
         "KC18", "open", KC,
         '        if dek_id in foreign and teamlog.may_hold_key(team, me, dek_id):\n            seal(',
         '        if False:\n            seal(',
@@ -13755,8 +13769,8 @@ MUTANTS += (
     ),
     Mutant(
         "KC30", "open", KCO,
-        '            if _server_holds(client, blob["wrapped_kek"]):\n                return\n',
-        '            return\n',
+        "        if holds:\n            return\n",
+        "        if lost:\n            return\n",
         (KCR + "test_a_setup_the_server_did_not_take_keeps_the_shares_printed_before",),
         "shares the server never got are printed as working",
     ),

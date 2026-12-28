@@ -169,24 +169,33 @@ def setup_and_register(
 
 def _register(client: SyncClient, blob: dict) -> None:
     """The blob and its log records in one request. NotChanged: the server
-    refused it; NotConfirmed: no answer says whether it took it."""
+    refused it; NotConfirmed: no answer says whether it took it. After a lost
+    answer a refusal says nothing by itself (key_change._deliver): the log
+    moved on because the server has these records already."""
+    lost = False
     for attempt in range(key_change.TRIES):
         body = {
             "objects": [], "atomic_batch": True, "org_recovery": blob,
             "key_epoch": int(client._db.get_meta("key_epoch") or "0"),
             "team_log": _records(client, blob),
         }
+        refused = None
         try:
             key_change.answered(client, "POST", "/api/sync", body, auth=True)
             return
         except ConnectionError:
-            if _server_holds(client, blob["wrapped_kek"]):
-                return
+            lost = True
         except ServerError as exc:
-            if exc.code != TEAM_LOG_HEAD_MOVED or attempt == key_change.TRIES - 1:
-                raise NotChanged(key_change.reason(exc)) from exc
-            with key_change.online():
-                client.pull()
+            refused = exc
+        holds = _server_holds(client, blob["wrapped_kek"]) if lost else False
+        if holds:
+            return
+        if refused is None or holds is None:
+            continue
+        if refused.code != TEAM_LOG_HEAD_MOVED or attempt == key_change.TRIES - 1:
+            raise NotChanged(key_change.reason(refused)) from refused
+        with key_change.online():
+            client.pull()
     raise NotConfirmed(
         "Not confirmed, checking: the server's answer did not arrive. These shares are not shown, "
         "because it is not known whether they work. Set the shares up again when the server answers; "
@@ -207,11 +216,14 @@ def _wrap(blob: dict) -> dict:
     return {key: blob[key] for key in ("wrapped_kek", "threshold", "total_shares", "key_epoch")}
 
 
-def _server_holds(client: SyncClient, wrapped_kek: str) -> bool:
+def _server_holds(client: SyncClient, wrapped_kek: str) -> Optional[bool]:
+    """Whether the server has this blob; None: it did not say."""
     try:
         blob = key_change.answered(client, "GET", "/api/org-recovery/blob") or {}
-    except (ConnectionError, ServerError):
-        return False
+    except ConnectionError:
+        return None
+    except ServerError as exc:
+        return False if exc.status == 404 else None  # 404: no shares there
     return str(blob.get("wrapped_kek") or "").lower() == wrapped_kek.lower()
 
 

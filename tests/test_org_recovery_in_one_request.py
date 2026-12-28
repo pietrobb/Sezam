@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import sys
+from urllib.error import URLError
 
 import pytest
 from click.testing import CliRunner
@@ -18,6 +19,7 @@ from sezam import cli, teamlog
 from sezam.vault import org_recovery_server
 from sezam.vault.crud import Vault
 from sezam.vault.key_change import NotChanged, NotConfirmed, Offline, ServerWentBack
+from sezam.vault.sync_client import SyncClient
 from sezam.vault.sync_common import ServerError
 from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import _cli_env
@@ -137,6 +139,40 @@ def test_a_setup_taken_and_the_network_gone_says_do_not_rely_on_the_old_ones(fou
     with pytest.raises(ValueError, match="incorrect"):
         Vault(tmp_path / "laptop").org_recovery(first, NEW)
     _reset(tmp_path / "laptop", again, NEW)
+
+
+@pytest.mark.parametrize(("lost", "works"), [({1, 2, 4}, "new"), ({1, 2, 4, 5, 6}, "not said")])
+def test_a_setup_taken_is_never_said_to_have_changed_nothing(founded, tmp_path, monkeypatch, lost, works):  # noqa: F811
+    """The answer lost, and the one to the question whether the server has these
+    shares. It refuses the second try, because its log has their record already,
+    and the pull is lost too (``lost`` counts from the first try). Who hears that
+    nothing was changed keeps the old shares, and they open nothing any more."""
+    url, _db, laptop, _desktop = founded
+    first = _setup(laptop)
+    real, asked = SyncClient._request, []
+
+    def bad_line(client, method, path, body=None, *args, **kw):
+        if asked or (body or {}).get("org_recovery"):
+            asked.append(path)
+        if len(asked) == 1 or len(asked) not in lost:
+            answer = real(client, method, path, body, *args, **kw)
+        if len(asked) in lost:
+            raise URLError("connection reset")
+        return answer
+
+    with monkeypatch.context() as network:
+        network.setattr(SyncClient, "_request", bad_line)
+        try:
+            shares = _setup(laptop, replace=True)
+        except NotConfirmed:  # "do not rely on the ones printed before"
+            shares = None
+    _syncs(laptop, url)
+    if works == "new" or shares:
+        laptop.lock()
+        with pytest.raises(ValueError, match="incorrect"):
+            Vault(tmp_path / "laptop").org_recovery(first, NEW)
+        _reset(tmp_path / "laptop", shares, NEW)
+        _new_device(url, tmp_path, NEW, PASSWORD)
 
 
 # ── The reset with the shares ──
