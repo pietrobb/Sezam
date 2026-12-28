@@ -60,18 +60,20 @@ def _sealed(password: str, key: str) -> bytes:
     return f"{key} sealed with {password}".encode()
 
 
-async def _set_password(server, password: str, left: tuple = (), who: str = ADMIN) -> None:
+async def _set_password(server, password: str, left: tuple = (), who: str = ADMIN, named: tuple = ()) -> None:
     """A password change as a device of ``who`` sends it: the keypair and every
-    own key, sealed again; ``left``: those it cannot open go as they are."""
+    own key, sealed again. Those it cannot open: an older program sends them as
+    they are (``left``), step 3.1 only names them (``named``)."""
     epoch = next((s["key_epoch"] for s in server.maria.storage["sync_state"] if s["user_id"] == who), 0)
     sk, before = server.team.sk[who], server.passwords.get(who)
     resp = await server.client.post("/api/sync", json={
         "objects": [_obj(sk, key["id"], "dek", bytes(key["payload"]) if key["id"] in left else
                          _sealed(password, key["id"]), parent=key["parent_ref"],
-                         version=key["version"] + (key["id"] not in left)) for key in _keys(server.maria, who)],
+                         version=key["version"] + (key["id"] not in left))
+                    for key in _keys(server.maria, who) if key["id"] not in named],
         "atomic_batch": True, "key_epoch": epoch + 1,
         "key_rotation": {**await _rotation(server.client, sk, _keypair(password), _proof(password),
-                                           _user(server.maria, who)["username"]),
+                                           _user(server.maria, who)["username"]), "unopened_deks": list(named),
                          **({"current_auth_proof": _proof(before).hex()} if before else {})},
     }, headers=_auth(server.team.token[who]))
     assert resp.status_code == 200, resp.text
@@ -318,6 +320,25 @@ async def test_a_key_the_password_change_left_as_it_was_is_no_obstacle(server):
     await _put_the_image_back(server)
     assert {bytes(key["payload"]) for key in _keys(server.maria)} == {_sealed(NEW, K1), _sealed(OLD, PRIVATE)}
     assert _user(server.maria)["encrypted_keypair"] == _keypair(NEW)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", (False, True))
+async def test_a_key_no_password_opens_brings_the_leaked_one_not_back(server, damaged):
+    """Step 3.1: a password change names such a key and leaves it. A damaged row
+    is one: nobody's signature is on it any more. It is the same row in the
+    older database, so it stays what it is there too."""
+    if damaged:
+        for storage in (server.maria.storage, server.image):
+            row = next(o for o in storage["vault_objects"] if o["id"] == PRIVATE)
+            row["payload"] = bytes(row["payload"][:-1]) + b"?"
+    before = next(dict(key) for key in _keys(server.maria) if key["id"] == PRIVATE)
+    await _set_password(server, NEW, named=(PRIVATE,))
+    await _put_the_image_back(server)
+    assert _user(server.maria)["encrypted_keypair"] == _keypair(NEW)
+    keys = {key["id"]: key for key in _keys(server.maria)}
+    assert keys.pop(PRIVATE) == before
+    assert {bytes(key["payload"]) for key in keys.values()} == {_sealed(NEW, key) for key in keys} != set()
 
 
 @pytest.mark.asyncio

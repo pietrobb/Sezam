@@ -240,12 +240,13 @@ async def _keys_for(cur, now: dict, new: Login) -> Optional[list]:
     checked, theirs, found = _check_objects(new.keys, (signer,)), {key.id: key for key in new.keys}, []
     for mine in await _own_keys(cur, now["account"]):
         key = theirs.get(mine["id"])
-        if key is None or not checked[id(key)].verified.get(signer):
+        if key is None:
             return None
-        if key.version > mine["version"]:
-            found.append((mine["version"], key, checked[id(key)]))
-        elif (key.version, key.payload_hash) != (mine["version"], mine["payload_hash"]):
+        if (key.version, key.payload_hash) == (mine["version"], mine["payload_hash"]):
+            continue  # no password opened it, so the change left it: a damaged one has no signature either
+        if key.version <= mine["version"] or not checked[id(key)].verified.get(signer):
             return None
+        found.append((mine["version"], key, checked[id(key)]))
     return found
 
 
