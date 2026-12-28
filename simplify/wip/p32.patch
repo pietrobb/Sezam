@@ -5013,10 +5013,10 @@ index 0000000..4a2bd46
 +    assert (_value(t.admin, item), _value(t.admin, new)) == ("typed", "typed new")
 diff --git a/tests/test_a_delete_carries_the_servers_text.py b/tests/test_a_delete_carries_the_servers_text.py
 new file mode 100644
-index 0000000..578fddb
+index 0000000..2dc1cca
 --- /dev/null
 +++ b/tests/test_a_delete_carries_the_servers_text.py
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,308 @@
 +"""The request for a delete carries the text and the folder of the copy it was
 +made on, never what was typed since (package 3.2, part B2;
 +vault/sync_collect.py ``_carries``).
@@ -5144,12 +5144,12 @@ index 0000000..578fddb
 +    assert _value(t.admin, t.own) == "typed, then deleted again"
 +
 +
-+def _deleted_by(t, db, item, signer, signer_id):
++def _deleted_by(t, db, item, signer, signer_id, number):
 +    """The server has a delete of ``item`` with the text it had, signed by somebody who may only read there."""
 +    row, counter = _server_object(db, item), db._storage["commit_counter"][0]
 +    signature = signer.keypair.to_nacl_signing_key().sign(key_vouchers.signed_message(
-+        item, "entry", row["parent_ref"], None, 1, row["version"] + 1, row["payload_hash"])).signature
-+    row.update(version=row["version"] + 1, is_deleted=1, commit_seq=counter["next_seq"], signature_user_id=signer_id,
++        item, "entry", row["parent_ref"], None, 1, number, row["payload_hash"])).signature
++    row.update(version=number, is_deleted=1, commit_seq=counter["next_seq"], signature_user_id=signer_id,
 +               client_signature=signature if isinstance(row["client_signature"], (bytes, bytearray)) else signature.hex())
 +    counter["next_seq"] += 1
 +
@@ -5164,7 +5164,7 @@ index 0000000..578fddb
 +    t = team
 +    before = _held(t.admin, t.url, t.x)
 +    if carols == "delete":
-+        _deleted_by(t, server[1], t.x, t.carol, t.carol_id)
++        _deleted_by(t, server[1], t.x, t.carol, t.carol_id, 3)  # the number mine gets below
 +    else:
 +        key_id, key = t.key(t.admin, t.ops)
 +        _forge(server[1], t.carol, t.carol_id, dict(_server_object(server[1], t.x)), key, key, key_id, t.ops)
@@ -5176,12 +5176,40 @@ index 0000000..578fddb
 +    requests.clear()
 +    assert t.client.push()["conflicts"] == [] and _unsent(t.admin) == set()
 +    now = _held(t.admin, t.url, t.x)
-+    assert (now["version"], bool(now["is_deleted"]), now["signature_user_id"]) == (3, True, t.admin.db.get_meta("user_id"))
++    assert (now["version"], bool(now["is_deleted"]), now["signature_user_id"]) == (
++        4 if carols == "delete" else 3, True, t.admin.db.get_meta("user_id"))
 +    assert {_payload(delete) for delete in _sent(requests, t.x)} == {_payload(before)}
 +    t.bobs.pull()
 +    assert "x" not in _live(t.bob, t.ops)
 +    trash.restore_entry(t.admin, t.x)
 +    assert _value(t.admin, t.x) == "typed, then deleted"
++
++
++def test_no_number_goes_out_twice_with_another_text(team, requests, monkeypatch):  # noqa: F811
++    """Bob's delete was sent and nobody knows whether it arrived. Then Ops gets
++    a new key: his delete is made on that copy now, and carries it."""
++    from sezam.vault import revocation
++
++    t, request = team, team.bobs._request
++    t.bob.update_entry(t.x, fields=_typed("typed, then deleted"))
++    t.bob.delete_entry(t.x)
++
++    def lost(method, path, *args, **kwargs):
++        if (method, path) == ("POST", "/api/sync"):
++            raise RuntimeError("no connection")
++        return request(method, path, *args, **kwargs)
++
++    with monkeypatch.context() as m:
++        m.setattr(t.bobs, "_request", lost)
++        with pytest.raises(RuntimeError, match="no connection"):
++            t.bobs.push()
++    revocation.revoke_member(t.admin, t.client, t.carol_id)
++    before = _held(t.admin, t.url, t.x)
++    t.bobs.pull()
++    assert t.bobs.push()["conflicts"] == [] and _unsent(t.bob) == set()
++    first, *_, last = _sent(requests, t.x)
++    assert _payload(last) == _payload(before) != _payload(first)
++    assert (first["version"], last["version"]) == (3, 4)
 +
 +
 +def test_a_delete_waits_for_no_key(team, requests):  # noqa: F811
@@ -5749,19 +5777,22 @@ index 0000000..1e42075
 +    laptop.lock()
 +    phone.lock()
 diff --git a/tests/test_dek_push_retry.py b/tests/test_dek_push_retry.py
-index b0f0bc5..983dd6b 100644
+index b0f0bc5..16d25db 100644
 --- a/tests/test_dek_push_retry.py
 +++ b/tests/test_dek_push_retry.py
-@@ -44,7 +44,13 @@ def _scopes(vault) -> dict[str, str]:
+@@ -44,7 +44,16 @@ def _scopes(vault) -> dict[str, str]:
  
  
  def _server(accept=lambda obj: True, conflicts=()):
-+    """Takes what ``accept`` says and serves it to the pull that ends the push."""
-+    held = {}
++    """Takes what ``accept`` says and serves it to the pull that ends the push
++    (outside a team log nothing asks for a list before the first request)."""
++    held, posted = {}, []
 +
      def request(method, path, body=None, auth=False, extra_headers=None):
 +        if method == "GET":
++            assert posted or not path.startswith("/api/sync?"), "asked for the list before the first push"
 +            return {"objects": list(held.values()), "max_commit_seq": 1} if path.startswith("/api/sync?") else {}
++        posted.append(path)
 +        held.update({o["id"]: {**o, "commit_seq": 1} for o in body["objects"] if accept(o)})
          return {
              "accepted": [
@@ -6917,6 +6948,32 @@ index 0000000..a21eaa0
 +    assert b"typed x" in mine.text[BlobKind.ENTRY_META] and b"typed value" in mine.text[BlobKind.ENTRY_DATA]
 +    typed.forget_kept(typed.old_key)
 +    assert _own_text(typed.vault, typed.x) is None
+diff --git a/tests/test_r11_rollback_one_reply.py b/tests/test_r11_rollback_one_reply.py
+index 9311e04..9e1bf9e 100644
+--- a/tests/test_r11_rollback_one_reply.py
++++ b/tests/test_r11_rollback_one_reply.py
+@@ -92,7 +92,7 @@ def test_a_consistent_reply_clears_the_flag_and_the_push_goes_out(server, tmp_pa
+     assert "b" in _names(phone)
+ 
+ 
+-def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
++def test_a_server_that_went_back_gets_no_push(server, tmp_path, monkeypatch):  # noqa: F811
+     url, db = server
+     laptop, phone = _two_devices(url, tmp_path)
+     backup = copy.deepcopy(db._storage)
+@@ -109,9 +109,12 @@ def test_a_server_that_went_back_gets_no_push(server, tmp_path):  # noqa: F811
+     assert client.pull().get("rollback_warning")
+     assert laptop.db.get_meta(SERVER_ROLLBACK_META) is not None
+     _add(laptop, "x")
++    sent, send = [], SyncClient._send_push
++    monkeypatch.setattr(SyncClient, "_send_push", lambda *args: sent.append(1) or send(*args))
+     pushed = client.push()
+ 
+     assert pushed.get("rollback_warning") and not pushed["accepted"], pushed
++    assert not sent  # nor does it only rely on the server's refusal
+     phone_client.pull()
+     assert "x" not in _names(phone)
+ 
 diff --git a/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py b/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
 index ad94837..c988232 100644
 --- a/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
@@ -7744,10 +7801,34 @@ index 15ab738..2ad7ebe 100644
      assert "Renamed" in _names(phone, parent)
      laptop.lock()
 diff --git a/tests/test_rekey_rebase_waits_for_missing_key.py b/tests/test_rekey_rebase_waits_for_missing_key.py
-index 0fc1510..f824812 100644
+index 0fc1510..9213969 100644
 --- a/tests/test_rekey_rebase_waits_for_missing_key.py
 +++ b/tests/test_rekey_rebase_waits_for_missing_key.py
-@@ -336,7 +336,9 @@ def test_a_delete_sealed_with_the_former_admins_key_opens_everywhere(machine):
+@@ -47,9 +47,9 @@ import pytest
+ from sezam import teamlog
+ from sezam.crypto.aead import parse_envelope
+ from sezam.models import bytes_to_ulid
+-from sezam.vault import key_store
++from sezam.vault import key_store, oplock
+ from sezam.vault.crud import Vault
+-from sezam.vault.pending_states import rekey_batch
++from sezam.vault.pending_states import clear_rekey_batch, rekey_batch, set_rekey_batch
+ from sezam.vault.team_log_local import local_team_state
+ from tests import test_sync_state_machine as sm
+ from tests.test_integration_client_server import PARAMS, PASSWORD
+@@ -317,6 +317,11 @@ def test_an_unsent_change_under_a_key_held_elsewhere_waits(machine, monkeypatch)
+     assert "other device that holds it" in states[0].summary, states
+     told = [int(n) for s in states for n in re.findall(r"^(\d+) unsent change\(s\) wait", s.summary)]
+     assert sum(told) == len(reseal_waits), (told, states)
++    # Named by a waiting re-key they are not the sender's: the seal after a pull names them.
++    with oplock.exclusive(b.vault.db.path):
++        set_rekey_batch(b.vault.db, {"object_ids": sorted(waiting)})
++        assert waiting <= set(b.client._reseal_under_successors())
++        clear_rekey_batch(b.vault.db)
+     # Without a copy B reads nothing under m6's keys either; the settle (the
+     # state machine checks every view on every step) runs with its store.
+     monkeypatch.setattr(key_store, "open_held", real)
+@@ -336,7 +341,9 @@ def test_a_delete_sealed_with_the_former_admins_key_opens_everywhere(machine):
          if row["parent_id"] in made_by_m6
      )
      machine.delete_folder(_Scripted(device="B", folder=below))
@@ -7828,31 +7909,69 @@ index 4d6a82f..3944ca7 100644
          vault.lock()
  
 diff --git a/tests/test_reseal_ownership_rules.py b/tests/test_reseal_ownership_rules.py
-index db13511..aad0330 100644
+index db13511..243dd99 100644
 --- a/tests/test_reseal_ownership_rules.py
 +++ b/tests/test_reseal_ownership_rules.py
-@@ -221,18 +221,23 @@ def test_nothing_is_sealed_into_another_accounts_folder_that_is_not_this_devices
+@@ -18,7 +18,8 @@ object at once (version conflicts, the d9 family). One test per rule:
+ 4. nothing is sealed into another account's folder that is not this
+    device's own write;
+ 5. a tombstone is sealed again only while it is this device's own unsent
+-   delete, and only when the folder's current key is held here; a delete
++   delete that a waiting re-key names (package 3.2: any other goes out with
++   the copy the server has), and only when the folder's current key is held here; a delete
+    the server holds stays on its key, whoever holds it, and nothing waits
+    for it (R18-H3).
+ 
+@@ -42,8 +43,8 @@ import pytest
+ from sezam import cli, teamlog
+ from sezam.crypto.aead import parse_envelope
+ from sezam.models import bytes_to_ulid
+-from sezam.vault import revocation
+-from sezam.vault.pending_states import pending_states
++from sezam.vault import oplock, revocation
++from sezam.vault.pending_states import pending_states, set_rekey_batch
+ from sezam.vault.dek import DEKManager
+ from sezam.vault.rekey_net import stay_lines
+ from sezam.vault.sync_client import SyncClient
+@@ -221,18 +222,40 @@ def test_nothing_is_sealed_into_another_accounts_folder_that_is_not_this_devices
      assert _served_key(db, second_item) == old_side
  
  
 -def test_an_unsent_delete_goes_out_on_the_current_key(scene):
 -    """Its writer seals it again before the push: sent on the replaced key, a
 -    removed member would read the deleted item's last content."""
+-    db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
++def _named_by_a_waiting_rekey(vault, *object_ids):
++    """What a waiting re-key names goes out with it, sealed again as ever (until package 3.3)."""
++    with oplock.exclusive(vault.db.path):
++        set_rekey_batch(vault.db, {"object_ids": list(object_ids)})
++
++
++def test_an_unsent_delete_a_waiting_rekey_names_goes_on_the_current_key(scene):
++    """Sent on the replaced key, a removed member would read the deleted item's last content."""
++    _db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
+     late = items["late"]
+     assert _queued(bob, late) and _header(bob, "entries", late) == old_side
++    _named_by_a_waiting_rekey(bob, late)
+     bob_client.pull()
+     assert _row(bob, "entries", late)["is_deleted"]
+     assert _header(bob, "entries", late) == new_side
++
++
 +def test_an_unsent_delete_goes_out_with_the_copy_the_server_has(scene):
 +    """Package 3.2: nothing seals it again. Its request carries the copy the
 +    server has, so a removed member finds nothing in it he did not have, and
 +    the row here stays under the key it was deleted under."""
-     db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
-     late = items["late"]
-     assert _queued(bob, late) and _header(bob, "entries", late) == old_side
++    db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
++    late = items["late"]
++    assert _queued(bob, late) and _header(bob, "entries", late) == old_side
 +
 +    def served():
 +        return next(o for o in db._storage["vault_objects"] if o["id"] == late)
 +
 +    there = bytes(served()["payload"])
-     bob_client.pull()
-     assert _row(bob, "entries", late)["is_deleted"]
--    assert _header(bob, "entries", late) == new_side
++    bob_client.pull()
++    assert _row(bob, "entries", late)["is_deleted"]
 +    assert _header(bob, "entries", late) == old_side
      assert late in _accepted(bob_client)
 -    served = next(o for o in db._storage["vault_objects"] if o["id"] == late)
@@ -7861,6 +7980,22 @@ index db13511..aad0330 100644
  
  
  def test_a_delete_the_server_holds_stays_on_its_key_for_its_writer_and_the_owner(scene):
+@@ -260,6 +283,7 @@ def test_a_tombstone_this_device_cannot_open_stays_and_holds_nothing_back(scene)
+     blob[-1] ^= 0xFF  # the tag: the header still names the key
+     with bob.db.transaction():
+         bob.db.execute("UPDATE entries SET encrypted_meta = ? WHERE id = ?", (bytes(blob), late))
++    _named_by_a_waiting_rekey(bob, late)
+     bob_client.pull()
+     assert _header(bob, "entries", late) == old_side
+     assert _header(bob, "entries", items["bob_item"]) == new_side
+@@ -276,6 +300,7 @@ def test_a_tombstone_waits_for_nothing_when_the_current_key_is_not_held(scene, m
+         return {pair: FolderKeyNotHeld("not held here") for pair in wanted}
+ 
+     monkeypatch.setattr(SyncClient, "_successor_targets", not_held)
++    _named_by_a_waiting_rekey(bob, items["late"])
+     bob_client.pull()
+     waits = bob_client._reseal_waits
+     assert items["late"] not in waits and _header(bob, "entries", items["late"]) == old_side
 diff --git a/tests/test_reseed_sends_every_named_key.py b/tests/test_reseed_sends_every_named_key.py
 index 3fefae5..cdaff67 100644
 --- a/tests/test_reseed_sends_every_named_key.py
