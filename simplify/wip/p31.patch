@@ -322,7 +322,7 @@ index fa7eb90..a85ed9d 100644
  ### Čo ak stratím telefón/notebook?
  
 diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
-index 314c2ad..a7abffe 100644
+index 314c2ad..b14fb21 100644
 --- a/docs/SYNC_SINGLE_SOURCE.md
 +++ b/docs/SYNC_SINGLE_SOURCE.md
 @@ -75,7 +75,7 @@ Each row: where, what is duplicated, which point removes it.
@@ -334,9 +334,12 @@ index 314c2ad..a7abffe 100644
  
  ### Point 4 — three implementations
  
-@@ -254,15 +254,12 @@ the old record ids held) so they are finished from the server's state without
+@@ -252,17 +252,14 @@ even older version queued as single writes). A queue set aside by a password
+ change elsewhere names its waiting removals in public (`revocations`, the ids
+ the old record ids held) so they are finished from the server's state without
  the old password; `has_changes` says whether there is more for it. A password
- change is refused while a re-key waits, as while writes wait. The phone's
+-change is refused while a re-key waits, as while writes wait. The phone's
++change is refused while a re-key waits; waiting writes go along (step 3.1). The phone's
  rejoin stage is an outbox row (`kind = 'rejoin'`, body = stage; DB v10 moves
 -`settings.pending_server_rejoin` over). Two records stay outside on purpose,
 -neither a second copy of anything: the web's `pending_kek_rotation:` is the
@@ -357,7 +360,7 @@ index 314c2ad..a7abffe 100644
  ### 4. One core
  
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 7b3e7cc..0fafd30 100644
+index 7b3e7cc..4fef83e 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -584,17 +584,9 @@ starých) a vezme ich do relácie (`adoptWebKeysFromStore`). Bez odložených zm
@@ -648,7 +651,7 @@ index 7b3e7cc..0fafd30 100644
 +
 +Stránka (`changeWebPasswordLocked`, tlačidlo „Heslo“ v hlavičke) a telefón (`AuthService.changePassword`, Nastavenia → „Zmeniť heslo účtu“) robia to isté tou istou požiadavkou. „Potvrdiť zakladateľa“ na nich je tá istá zmena s kotvou tímu v novom zväzku kľúčov. Kde sa líšia:
 +
-+- stránka prebalí svoje záznamy v IndexedDB (ponechané kľúče, front neodoslaných zmien, to, čo potvrdila) v jednej transakcii až po odpovedi servera (`takeOverWebPassword`); ak sa to nepodarí, relácia skončí a nové heslo prihlási ako po zmene inde;
++- stránka prebalí svoje záznamy v IndexedDB (ponechané kľúče, front neodoslaných zmien, to, čo potvrdila) v jednej transakcii až po odpovedi servera (`takeOverWebPassword`); ak sa to nepodarí, relácia skončí a nové heslo prihlási ako po zmene inde. Neodoslané zmeny ani konflikty zmenu nezastavia, čakajúce odobratie člena áno (do kroku 3.3);
 +- telefón pred zmenou synchronizuje a zmenu po odpovedi prevezme tou istou cestou ako zmenu z iného zariadenia (`adoptPasswordChangedElsewhere`: riadky v jednej transakcii SQLite aj so stavom, z ktorého odomknutie dokončí Keychain). Neodoslané zmeny zmenu hesla nezastavia, ostanú vo fronte a otvorí ich nové heslo. Kľúče drží v kópii: zámok telefónu počas zmeny vynuluje tie v pamäti trezora;
 +- nastavenie dielov na webe pošle zabalený kľúč aj záznam `org.recovery` v jednej požiadavke (`registerWebRecoveryLocked`), obnova dielmi nové heslo aj nový obal.
 +
@@ -680,10 +683,10 @@ index 7b3e7cc..0fafd30 100644
  ```
  1. 3 z 5 dôveryhodných osôb sa fyzicky stretnú
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..2b7f9c1 100644
+index b356dac..5bd12e1 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
-@@ -35,6 +35,40 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
+@@ -35,6 +35,42 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
  Web a mobil nezdieľajú ani nerotujú identitu (`CLIENT_LACKS`). Tieto kroky
  robí v scenári desktop toho istého účtu. Člen „bob“ je v scenároch desktop.
  
@@ -710,6 +713,8 @@ index b356dac..2b7f9c1 100644
 +  staršej stránky zahodí prvé prihlásenie heslom, ktoré má server, a prihlásenie
 +  heslom, ktoré sa naň nedostalo, povie, že platí to spred zmeny. Ak bola tá
 +  zmena obnovou dielmi a server ju prijal, diely treba nastaviť znova.
++- Kým odobratie člena čaká na odoslanie, desktop aj stránka zmenu hesla odmietnu
++  (do kroku 3.3).
 +- Keď na zmenu hesla nepríde vôbec žiadna odpoveď, zariadenie to povie
 +  („Nepotvrdené, overuje sa“) a ostane pri doterajšom hesle; ďalšia
 +  synchronizácia si vypýta nové, ak ho server prijal. Dovtedy otvára toto
@@ -724,7 +729,7 @@ index b356dac..2b7f9c1 100644
  ## Obnova servera po strate dát
  
  Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
-@@ -110,13 +144,14 @@ Známe pády hĺbkového testu v tejto oblasti:
+@@ -110,13 +146,14 @@ Známe pády hĺbkového testu v tejto oblasti:
  
  Notebook B zmenil kľúče účtu (`sezam rotate-identity`), server prišiel o
  databázu a naplnil ho notebook A, ktorý o zmene nevedel. Full resync B vráti
@@ -745,7 +750,7 @@ index b356dac..2b7f9c1 100644
  
  - Člen: `sezam allow-key-reset` od admina, `sezam rotate-identity`, `sezam
    team-log readmit`.
-@@ -137,7 +172,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
+@@ -137,7 +174,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
  `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
  
  Nový telefón (R13 i19): prvé prihlásenie sa v tom čase odmietne tou istou
@@ -754,7 +759,7 @@ index b356dac..2b7f9c1 100644
  stratené) to isté prihlásenie prejde, aj na telefóne, ktorý to už skúšal.
  Telefón, ktorý trezor už má, sa odomkne, píše ďalej a pri synchronizácii povie
  to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
-@@ -1624,8 +1659,8 @@ Teraz:
+@@ -1624,8 +1661,8 @@ Teraz:
  
  Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
  `tests/test_r13_web_refused_write_named.py`,
@@ -765,7 +770,7 @@ index b356dac..2b7f9c1 100644
  a `SecondAdminMachine-r13-sadk2-…` v `tests/property_programs.json`.
  Program sadk2 bol od základu ebed27d v `tests/known_open_programs.json`
  (strict xfail, review B3-1 WP8, B3) pre falošný poplach orákula, nie pre chybu
-@@ -1683,33 +1718,10 @@ Ostáva:
+@@ -1683,33 +1720,10 @@ Ostáva:
    odpoveď je „nesprávne heslo“ a otázka sa vracia pri každom prihlásení, kým
    ju používateľ nezruší (vtedy sa zmažú). Odvodenie skúša každý zapamätaný
    stav po jednom (Argon2), na pomalom zariadení to môže trvať sekundy.
@@ -803,7 +808,7 @@ index b356dac..2b7f9c1 100644
  - Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
    do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
    zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je
-@@ -3748,8 +3760,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
+@@ -3748,8 +3762,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
  vpustená“ a ďalší re-key by jej dal nový kľúč). Desktop vypíše príkaz
  `sezam grant-access`, ktorým jej admin kľúč dá, ak ju v tíme chce. Kto bol naozaj
  znova vpustený, má obálku z toho prístupu, aj keď ju ďalšie stratené re-key
@@ -818,7 +823,7 @@ index b356dac..2b7f9c1 100644
  
  Testy `tests/test_r13_rekey_net.py`, `tests/test_r13_rekey_net_page.py`,
 diff --git a/mobile/lib/screens/settings_screen.dart b/mobile/lib/screens/settings_screen.dart
-index 08df37a..648a54f 100644
+index 08df37a..e81739f 100644
 --- a/mobile/lib/screens/settings_screen.dart
 +++ b/mobile/lib/screens/settings_screen.dart
 @@ -14,7 +14,7 @@ import '../services/document_service.dart';
@@ -835,7 +840,7 @@ index 08df37a..648a54f 100644
              context: context,
              barrierDismissible: false,
 -            builder: (_) => const TeamAnchorPublishDialog(),
-+            builder: (_) => const PasswordChangeDialog(anchor: true),
++            builder: (_) => const PasswordChangeDialog(publishTrust: true),
            ),
          ),
          if (_fingerprint != null)
@@ -2048,7 +2053,7 @@ index 02acea7..f283550 100644
      final team = log?.team;
 diff --git a/mobile/lib/widgets/password_change_dialog.dart b/mobile/lib/widgets/password_change_dialog.dart
 new file mode 100644
-index 0000000..df7df9f
+index 0000000..fd7e51c
 --- /dev/null
 +++ b/mobile/lib/widgets/password_change_dialog.dart
 @@ -0,0 +1,143 @@
@@ -2056,13 +2061,13 @@ index 0000000..df7df9f
 +
 +import '../services/auth_service.dart';
 +
-+/// The person changes the account's password. [anchor]: right after the team
++/// The person changes the account's password. [publishTrust]: right after the team
 +/// founder was confirmed here (review 1141a20 H2), so the account's new
 +/// devices trust him too.
 +class PasswordChangeDialog extends StatefulWidget {
-+  const PasswordChangeDialog({super.key, this.anchor = false});
++  const PasswordChangeDialog({super.key, this.publishTrust = false});
 +
-+  final bool anchor;
++  final bool publishTrust;
 +
 +  @override
 +  State<PasswordChangeDialog> createState() => _PasswordChangeDialogState();
@@ -2107,7 +2112,7 @@ index 0000000..df7df9f
 +    try {
 +      final auth = AuthService();
 +      final result =
-+          await (widget.anchor ? auth.publishTeamAnchor : auth.changePassword)(
++          await (widget.publishTrust ? auth.publishTeamAnchor : auth.changePassword)(
 +            currentPassword: _current.text,
 +            newPassword: _new.text,
 +          );
@@ -2137,7 +2142,7 @@ index 0000000..df7df9f
 +    canPop: !_saving,
 +    child: AlertDialog(
 +      title: Text(
-+        widget.anchor ? 'Dôvera tímu pre nové zariadenia' : 'Zmeniť heslo účtu',
++        widget.publishTrust ? 'Dôvera tímu pre nové zariadenia' : 'Zmeniť heslo účtu',
 +      ),
 +      content: SingleChildScrollView(
 +        child: _done != null
@@ -2147,7 +2152,7 @@ index 0000000..df7df9f
 +                crossAxisAlignment: CrossAxisAlignment.start,
 +                children: [
 +                  Text(
-+                    widget.anchor
++                    widget.publishTrust
 +                        ? 'Nové zariadenia tohto účtu budú dôverovať '
 +                              'zakladateľovi, ktorého ste potvrdili na tomto '
 +                              'telefóne. Uloží sa to len spolu so zmenou na nové '
@@ -2188,7 +2193,7 @@ index 0000000..df7df9f
 +              ElevatedButton(
 +                onPressed: _saving ? null : _change,
 +                child: Text(
-+                  widget.anchor ? 'Zmeniť heslo a zverejniť' : 'Zmeniť heslo',
++                  widget.publishTrust ? 'Zmeniť heslo a zverejniť' : 'Zmeniť heslo',
 +                ),
 +              ),
 +            ],
@@ -2753,7 +2758,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..ac27b89 100644
+index 7af09d3..609c0a0 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,20 @@ class Mutant:
@@ -3242,7 +3247,7 @@ index 7af09d3..ac27b89 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13022,575 @@ MUTANTS += (
+@@ -13229,6 +13022,591 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -3678,6 +3683,22 @@ index 7af09d3..ac27b89 100644
 +        'kept = obj.parent_ref\n',
 +        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
 +        "a member's own key names any folder, in any push",
++    ),
++    Mutant(
++        "KC79", "open", KCJ,
++        "    if ((state.outboxOps || []).length) throw new Error(t('team.publish_unsent'));\n",
++        "    if ((state.outboxOps || []).length || Object.keys(state.outbox || {}).length) {\n"
++        "        throw new Error(t('team.publish_unsent'));\n"
++        "    }\n",
++        (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
++        "an edit that waits, or a conflict nobody decided yet, refuses every password change on the page",
++    ),
++    Mutant(
++        "KC80", "revert", KCJ,
++        "            state.outboxLoaded = false;  // read again, as sealed above\n",
++        "",
++        (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
++        "a folder made offline goes out after the change with its key under the password before: nobody opens it",
 +    ),
 +    # The phone's half.
 +    Mutant(
@@ -18882,10 +18903,10 @@ index 9e5fd30..7cba9e6 100644
      finally:
 diff --git a/tests/test_page_password_change.py b/tests/test_page_password_change.py
 new file mode 100644
-index 0000000..5106cc6
+index 0000000..3b2d44a
 --- /dev/null
 +++ b/tests/test_page_password_change.py
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,400 @@
 +"""The page changes the password: on the server, or it did not happen.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3; the page's half of
@@ -19205,6 +19226,38 @@ index 0000000..5106cc6
 +        "error.key_epoch_changed", "error.session_ended"), result
 +    account.idb = tab.close()
 +    account.only("desktop-was-first-pw", NEW, confirm=True, old_password=PASSWORD)
++
++
++@pytest.mark.parametrize("next_session", [False, True])
++def test_what_this_browser_could_not_send_does_not_stop_the_change(account, next_session):
++    """A folder made offline with an entry in it, and an edit another device
++    overtook (a conflict): all three stay here and open under the new password."""
++    tab = account.tab()
++    entry = next(e["id"] for e in tab.do("refresh")["view"]["entries"] if e["name"] == "db01")
++    down = {**CHANGE, "mode": "before", "always": True}
++    tab.do("save_object", mode="entry", id=entry, name="db01", fail=down, fields=[{"key": "password", "value": "mine"}])
++    client = _client(account.desktop, account.url)
++    account.desktop.update_entry(entry, "db01", [{"key": "password", "value": "theirs", "sensitive": True}])
++    assert client.push()["conflicts"] == []
++    assert tab.do("retry")["view"]["dirty"] == [entry]
++    tab.do("save_object", mode="folder", name="Offline", parent="ROOT", fail=down)
++    folder = next(n["id"] for n in tab.do("refresh")["view"]["nodes"] if n["name"] == "Offline")
++    tab.do("save_object", mode="entry", name="inside", parent=folder, fail=down,
++           fields=[{"key": "password", "value": "written offline"}])
++    # And nothing answers after the change, so no pull puts the queue right.
++    result = tab.do("change_password", password=PASSWORD, new_password=NEW,
++                    fail={**CHANGE, "mode": "patch", "patch": {}, "then": DEAD})
++    assert result["error"] is None and account.epoch() == 1, result
++    assert len(result["view"]["dirty"]) == 4 and account.server_takes(NEW), result["view"]
++    if next_session:
++        account.idb = tab.close()
++        tab = account.tab(NEW)
++    held = tab.do("view")["view"]
++    assert len(held["dirty"]) == 4 and held["set_aside"] == [], held
++    tab.do("retry")
++    assert tab.do("view")["view"]["dirty"] == [entry]  # the conflict is the person's to decide
++    assert opened(account.tab(NEW, fresh=True).do("view")) == {
++        **SECRETS, "db01": "theirs", "inside": "written offline"}
 +
 +
 +@pytest.mark.parametrize("new_browser", [False, True])
@@ -23419,6 +23472,23 @@ index 9f2e12f..2d08642 100644
 +                   for line in machine.log), machine._trace()
      finally:
          machine.teardown()
+ 
+diff --git a/tests/test_review10_web_stale_tab.py b/tests/test_review10_web_stale_tab.py
+index dafcc63..9330663 100644
+--- a/tests/test_review10_web_stale_tab.py
++++ b/tests/test_review10_web_stale_tab.py
+@@ -100,8 +100,10 @@ def test_a_tab_with_the_old_kek_locks_when_another_caches_a_new_keypair():
+     """
+     result = _run(FUNCTIONS, f"(async () => {{ {script} }})()")
+     assert result == {"current": None, "otherAccount": None, "stale": "sync.stale_tab"}
+-    save = _function("saveToIndexedDB")
+-    assert "new BroadcastChannel('sezam-keypair')" in save and "postMessage({ userId: data.user_id })" in save
++    tell = _function("announceWebKeypair")
++    assert "new BroadcastChannel('sezam-keypair')" in tell and "postMessage({ userId })" in tell
++    assert "announceWebKeypair(data.user_id)" in _function("saveToIndexedDB")
++    assert "announceWebKeypair(state.userId)" in _function("takeOverWebPassword")  # a new password here
+     assert "onWebKeypairChanged(event.data, _sodium)" in APP
+ 
  
 diff --git a/tests/test_review11_lone_admin_without_log.py b/tests/test_review11_lone_admin_without_log.py
 index f8bb333..3f2ada5 100644
@@ -28583,7 +28653,7 @@ index ae1139b..32988ae 100644
      error, view, alerts: alerts.slice(alertsAt), calls: calls.slice(callsAt),
      confirms: confirms.slice(confirmsAt), shares,
 diff --git a/web/static/js/app.js b/web/static/js/app.js
-index f716ed6..934e679 100644
+index f716ed6..a20ded0 100644
 --- a/web/static/js/app.js
 +++ b/web/static/js/app.js
 @@ -1238,6 +1238,9 @@ function setupEventListeners() {
@@ -28790,7 +28860,7 @@ index f716ed6..934e679 100644
  }
  
  /** The KEK ids of webKeyStoreOtherRecords. */
-@@ -8139,150 +8075,373 @@ async function adoptWebKeysFromStore(_sodium) {
+@@ -8139,150 +8075,372 @@ async function adoptWebKeysFromStore(_sodium) {
          state.deks, state.supersededDeks, _sodium);
  }
  
@@ -28967,10 +29037,7 @@ index f716ed6..934e679 100644
 +
 +/** Does the server have the login record made with `salt` (only this change can have made it)? */
 +async function webServerHasSalt(salt) {
-     try {
--        resp = await postAtomicSyncBatch(journal.deks, {
--            key_epoch: keyEpoch,
--            key_rotation: keyRotation,
++    try {
 +        const meta = await apiFetch(`/api/meta?username=${encodeURIComponent(state.username)}`);
 +        return String(meta.argon2_salt || '').toLowerCase() === salt;
 +    } catch (err) {
@@ -29001,7 +29068,10 @@ index f716ed6..934e679 100644
 +async function rewrappedDek(obj, version, oldKek, newKek, _sodium) {
 +    if (!kekOpensKey(obj, oldKek, _sodium)) return null;
 +    const raw = unwrapDEK(base64ToBytes(obj.payload), oldKek, obj.id, Number(obj.version), _sodium);
-+    try {
+     try {
+-        resp = await postAtomicSyncBatch(journal.deks, {
+-            key_epoch: keyEpoch,
+-            key_rotation: keyRotation,
 +        return await buildSignedSyncObject(_sodium, { ...obj, version }, wrapDEK(raw, obj.id, version, newKek, _sodium));
 +    } finally {
 +        _sodium.memzero(raw);
@@ -29219,10 +29289,9 @@ index f716ed6..934e679 100644
 + */
 +async function changeWebPasswordLocked(password, newPassword, session, _sodium) {
 +    if (session !== state.sessionSerial || !state.kek) throw new Error(t('team.stale'));
-+    if (Object.keys(state.outbox || {}).length || Object.keys(state.syncConflicts || {}).length ||
-+            (state.outboxOps || []).length) {
-+        throw new Error(t('team.publish_unsent'));
-+    }
++    // Unsent edits and conflicts go along; a waiting re-key is sealed for the
++    // members under the keys it was built from.
++    if ((state.outboxOps || []).length) throw new Error(t('team.publish_unsent'));
 +    const proof = await currentPasswordProof(password);
 +    if (!proof) throw new Error(t('team.publish_wrong_password'));
 +    if (await currentPasswordProof(newPassword)) throw new Error(t('team.publish_same_password'));
@@ -29239,9 +29308,7 @@ index f716ed6..934e679 100644
          }
 +    } catch (err) {
 +        console.warn('The password is changed; the pull after it failed:', err.message || err);
-     }
--    await clearKekRotationJournal(journal.username, journal, 'key_store_from');
--    return stored; // the org recovery blob now stored, for the team log
++    }
 +    if (notes.length) alert(notes.join('\n\n'));
 +}
 +
@@ -29279,7 +29346,9 @@ index f716ed6..934e679 100644
 +        error.classList.remove('hidden');
 +    } finally {
 +        button.disabled = false;
-+    }
+     }
+-    await clearKekRotationJournal(journal.username, journal, 'key_store_from');
+-    return stored; // the org recovery blob now stored, for the team log
 +}
 +
 +/**
@@ -29296,7 +29365,7 @@ index f716ed6..934e679 100644
  }
  
  // Hex auth proof of `password` when it is the password of this session's KEK
-@@ -8348,144 +8507,6 @@ async function fetchOrgRecoveryBlob(secret, _sodium) {
+@@ -8348,144 +8506,6 @@ async function fetchOrgRecoveryBlob(secret, _sodium) {
      return { recoveryKeys, blobResp };
  }
  
@@ -29441,7 +29510,7 @@ index f716ed6..934e679 100644
  // ── TOFU Key Cache (spec 2.4) ──
  
  /**
-@@ -8778,8 +8799,8 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
+@@ -8778,8 +8798,8 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = WEB_FETCH_TIMEOUT_MS
      try {
          return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
      } catch (err) {
@@ -29452,7 +29521,7 @@ index f716ed6..934e679 100644
      }
  }
  
-@@ -8799,8 +8820,9 @@ async function apiFetch(path, options = {}) {
+@@ -8799,8 +8819,9 @@ async function apiFetch(path, options = {}) {
          body: options.body ? JSON.stringify(options.body) : undefined,
      });
  
@@ -29464,7 +29533,7 @@ index f716ed6..934e679 100644
          const refreshed = await refreshJWT();
          if (refreshed === 'unavailable') {
              // Keep the session: the next request tries the refresh again.
-@@ -9051,7 +9073,7 @@ function splitForPush(objects) {
+@@ -9051,7 +9072,7 @@ function splitForPush(objects) {
  
  // One all-or-nothing push (review d150605 #3): the parts over one request go
  // to /api/sync/stage first and the last request applies all of it at once.
@@ -29473,7 +29542,7 @@ index f716ed6..934e679 100644
      assertSyncUnitFits(objects);
      const chunks = splitForPush(objects);
      const body = { ...fields, objects: chunks[chunks.length - 1] || [], atomic_batch: true };
-@@ -9060,14 +9082,14 @@ async function postAtomicSyncBatch(objects, fields) {
+@@ -9060,14 +9081,14 @@ async function postAtomicSyncBatch(objects, fields) {
          let staged = 0;
          for (const chunk of chunks.slice(0, -1)) {
              await apiFetch('/api/sync/stage', {
@@ -29490,7 +29559,7 @@ index f716ed6..934e679 100644
  }
  
  function pushEncryptedVaultObject(vaultObj) {
-@@ -10554,7 +10576,7 @@ function syncPositionAfter(lastSeq, pulled) {
+@@ -10554,7 +10575,7 @@ function syncPositionAfter(lastSeq, pulled) {
  
  // The raw sync object this browser keeps of a verified pulled object.
  // owner_id (the server's ACL owner) tells our KEK-wrapped DEKs from
@@ -29499,7 +29568,7 @@ index f716ed6..934e679 100644
  function syncObjectRecord(obj) {
      return {
          id: obj.id,
-@@ -10875,87 +10897,12 @@ async function handleForgetTeamPin(event) {
+@@ -10875,87 +10896,12 @@ async function handleForgetTeamPin(event) {
  // Review 1141a20 H2: the pin this browser holds independently (invitation
  // #g=, founder confirmation) goes into the encrypted account bundle, so the
  // account's next browser, phone or desktop trusts the same log without the
@@ -29590,7 +29659,7 @@ index f716ed6..934e679 100644
  }
  
  async function openTeamTrustModal() {
-@@ -12108,43 +12055,43 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium, unnamed = false) {
+@@ -12108,43 +12054,43 @@ function webTeamRekeyPlan(team, revokedUserId, _sodium, unnamed = false) {
   * Review 8595ec1 #4: the team log names this admin's org recovery key, so a
   * server restored from before the registration still takes its reset proof,
   * and (capability run 316) carries the KEK wrap the shares open, so it still
@@ -29667,7 +29736,7 @@ index f716ed6..934e679 100644
  }
  
  function teamLogRefusedError(reason) {
-@@ -14132,6 +14079,7 @@ async function handleShamirGenerate() {
+@@ -14132,6 +14078,7 @@ async function handleShamirGenerate() {
          }
          // A new setup voids every share of the current one: say so first.
          let replaceOtherAdmin = false;
@@ -29675,7 +29744,7 @@ index f716ed6..934e679 100644
          // Review c02cc47 R17-R9s: who set it up is told to a session only.
          const current = await apiFetch('/api/org-recovery/status');
          if (current && current.configured) {
-@@ -14147,18 +14095,10 @@ async function handleShamirGenerate() {
+@@ -14147,18 +14094,10 @@ async function handleShamirGenerate() {
          const recoveryKey = _sodium.randombytes_buf(32);
          const recoveryKeys = await orgRecoveryKeys(recoveryKey, 2, _sodium);
  
@@ -29696,7 +29765,7 @@ index f716ed6..934e679 100644
          // 3. Derive a proof keypair and split the recovery key into shares.
          const recoverySigningKeypair = recoveryKeys.signing;
          const recoverySigningPk = recoverySigningKeypair.publicKey;
-@@ -14168,28 +14108,31 @@ async function handleShamirGenerate() {
+@@ -14168,28 +14107,31 @@ async function handleShamirGenerate() {
          _sodium.memzero(recoverySigningKeypair.privateKey);
          _sodium.memzero(recoveryKey);
  
@@ -29736,7 +29805,7 @@ index f716ed6..934e679 100644
          errorEl.classList.remove('hidden');
      }
  }
-@@ -14330,74 +14273,6 @@ function closeOrgRecoveryModal() {
+@@ -14330,74 +14272,6 @@ function closeOrgRecoveryModal() {
      if (modal) modal.remove();
  }
  
@@ -29811,7 +29880,7 @@ index f716ed6..934e679 100644
  async function handleOrgRecovery(threshold, totalShares) {
      const errorEl = document.getElementById('org-recovery-error');
      const spinnerEl = document.getElementById('org-recovery-spinner');
-@@ -14460,7 +14335,7 @@ async function handleOrgRecovery(threshold, totalShares) {
+@@ -14460,7 +14334,7 @@ async function handleOrgRecovery(threshold, totalShares) {
      spinnerEl.classList.remove('hidden');
      document.getElementById('org-recovery-submit-btn').disabled = true;
  
@@ -29820,7 +29889,7 @@ index f716ed6..934e679 100644
      try {
          const _sodium = await ensureSodium();
  
-@@ -14521,13 +14396,6 @@ async function handleOrgRecovery(threshold, totalShares) {
+@@ -14521,13 +14395,6 @@ async function handleOrgRecovery(threshold, totalShares) {
          const { keypairBytes, confirmedGenesis, preAnchor } = decryptLoginKeypair(
              encryptedData, recoveredKek, keypairResp.user_id, _sodium
          );
@@ -29834,7 +29903,7 @@ index f716ed6..934e679 100644
  
          // Parse keypair: signing_sk(64) + encryption_sk(32)
          const signingSk = keypairBytes.slice(0, 64);
-@@ -14557,142 +14425,45 @@ async function handleOrgRecovery(threshold, totalShares) {
+@@ -14557,142 +14424,45 @@ async function handleOrgRecovery(threshold, totalShares) {
          state.isAdmin = authResp.is_admin;
          state.keypair = { signingSk, signingPk, encryptionSk, confirmedGenesis, preAnchor };
          state.kek = recoveredKek;
@@ -30004,7 +30073,7 @@ index f716ed6..934e679 100644
  
          spinnerEl.classList.add('hidden');
          closeOrgRecoveryModal();
-@@ -14700,17 +14471,9 @@ async function handleOrgRecovery(threshold, totalShares) {
+@@ -14700,17 +14470,9 @@ async function handleOrgRecovery(threshold, totalShares) {
          // Start normal session
          startJwtRefreshTimer();
          await pullAndBuildTree();
@@ -30023,7 +30092,7 @@ index f716ed6..934e679 100644
  
      } catch (err) {
          spinnerEl.classList.add('hidden');
-@@ -14720,10 +14483,16 @@ async function handleOrgRecovery(threshold, totalShares) {
+@@ -14720,10 +14482,16 @@ async function handleOrgRecovery(threshold, totalShares) {
              endSessionForKeyEpochChange();
              return;
          }
@@ -30043,7 +30112,7 @@ index f716ed6..934e679 100644
      }
  }
 diff --git a/web/static/js/i18n.js b/web/static/js/i18n.js
-index 4cfeea9..56c29eb 100644
+index 4cfeea9..bd3e89b 100644
 --- a/web/static/js/i18n.js
 +++ b/web/static/js/i18n.js
 @@ -19,13 +19,12 @@
@@ -30059,7 +30128,7 @@ index 4cfeea9..56c29eb 100644
              'team.publish_untrusted': 'Tímový denník nie je v tomto prehliadači potvrdený. Nič nebolo zverejnené.',
 -            'team.publish_unsent': 'Najprv odošlite alebo vyriešte neodoslané zmeny. Nič nebolo zverejnené.',
 -            'team.publish_wrong_password': 'Nesprávne heslo účtu. Nič nebolo zverejnené.',
-+            'team.publish_unsent': 'Najprv odošlite alebo vyriešte neodoslané zmeny. Nič sa nezmenilo.',
++            'team.publish_unsent': 'Najprv dokončite odobratie člena, ktoré čaká na odoslanie. Nič sa nezmenilo.',
 +            'team.publish_wrong_password': 'Nesprávne heslo účtu. Nič sa nezmenilo.',
              'team.forget_password': 'Heslo účtu',
              'team.forget_wrong_password': 'Nesprávne heslo účtu. Nič nebolo zabudnuté ani zahodené.',
@@ -30123,7 +30192,7 @@ index 4cfeea9..56c29eb 100644
              'team.publish_untrusted': 'The team log is not confirmed in this browser. Nothing was published.',
 -            'team.publish_unsent': 'Send or resolve the unsent changes first. Nothing was published.',
 -            'team.publish_wrong_password': 'Wrong account password. Nothing was published.',
-+            'team.publish_unsent': 'Send or resolve the unsent changes first. Nothing was changed.',
++            'team.publish_unsent': 'First finish the removal of a member that waits to be sent. Nothing was changed.',
 +            'team.publish_wrong_password': 'Wrong account password. Nothing was changed.',
              'team.forget_password': 'Account password',
              'team.forget_wrong_password': 'Wrong account password. Nothing was forgotten or dropped.',
