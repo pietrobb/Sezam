@@ -1,5 +1,5 @@
 diff --git a/docs/AUTHORITY_MAP.md b/docs/AUTHORITY_MAP.md
-index 8b0faeb..dba9794 100644
+index 8b0faeb..3d57a6c 100644
 --- a/docs/AUTHORITY_MAP.md
 +++ b/docs/AUTHORITY_MAP.md
 @@ -183,6 +183,7 @@ Local changes; the push sends them and the server decides there.
@@ -26,6 +26,15 @@ index 8b0faeb..dba9794 100644
  | `withdraw_unsent_grant` | drops an envelope the server refused (never shared) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.revocation:grant_member` |
  
  ## SyncClient (`sezam.vault.sync_client.SyncClient`)
+@@ -352,6 +355,8 @@ Keyed `module:function` under `sezam.vault`.
+ | `revocation:grant_member` | a member's access to a folder: envelope and access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py |
+ | `revocation:push_report` | — | — | — | test_r17_r9c_gui_finish_rekeys.py |
+ | `revocation:push_with_queued_revocations` | local changes; for the log admin also the queued removals' and a hand-over's re-keys | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review13_handover_rekey.py<br>test_r17_n4_admin_push_while_refused.py |
++| `revocation:rekeys_elsewhere_lines` | — | — | — | test_dead_own_key_shuts_nothing.py |
++| `revocation:rekeys_this_device_cannot_make` | — | — | — | test_dead_own_key_shuts_nothing.py |
+ | `revocation:revoke_member` | removes a member: member.remove, revocation on the server, re-keys | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log`<br>`DELETE /api/users/{user_id}`<br>`POST /api/sync` | test_grant_under_rekeyed_key_sm62.py |
+ | `snapshots:discard_staged` | drops a staged restore | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_snapshots.py |
+ | `snapshots:drop_restored_unsent_copy` | deletes a full resync's copy once restored | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.cli:restore_backup` |
 diff --git a/docs/METRICS_RATCHET.json b/docs/METRICS_RATCHET.json
 index 1d8e55d..cfbd8ec 100644
 --- a/docs/METRICS_RATCHET.json
@@ -1333,7 +1342,7 @@ index 2e482c7..b151150 100644
          row = await _user_row(cur, data["user_id"])
          if not history and (row is None or row[0] != "active" or not row[1] or not _keys_match(row, data)):
 diff --git a/src/sezam/authority.py b/src/sezam/authority.py
-index 365d74c..8b17670 100644
+index 365d74c..17c0a4d 100644
 --- a/src/sezam/authority.py
 +++ b/src/sezam/authority.py
 @@ -77,6 +77,7 @@ VAULT: dict[str, Op] = {
@@ -1360,6 +1369,15 @@ index 365d74c..8b17670 100644
      "withdraw_unsent_grant": local("drops an envelope the server refused (never shared)",
                                     part_of=("sezam.vault.revocation:grant_member",)),
  }
+@@ -332,6 +335,8 @@ FUNCTIONS: dict[str, Op] = {
+     "revocation:push_with_queued_revocations": pushed(
+         "local changes; for the log admin also the queued removals' and a hand-over's re-keys",
+         "tests/test_review13_handover_rekey.py", "tests/test_r17_n4_admin_push_while_refused.py"),
++    "revocation:rekeys_elsewhere_lines": read("tests/test_dead_own_key_shuts_nothing.py"),
++    "revocation:rekeys_this_device_cannot_make": read("tests/test_dead_own_key_shuts_nothing.py"),
+     "revocation:revoke_member": Op("removes a member: member.remove, revocation on the server, re-keys", LOG_ADMIN,
+                                    (APPEND, "DELETE /api/users/{user_id}", PUSH),
+                                    tests=("tests/test_grant_under_rekeyed_key_sm62.py",)),
 diff --git a/src/sezam/cli.py b/src/sezam/cli.py
 index eb318fa..b8737c9 100644
 --- a/src/sezam/cli.py
@@ -1909,7 +1927,7 @@ index b0b7171..6ae0037 100644
              current = parent_id
  
 diff --git a/src/sezam/vault/dek.py b/src/sezam/vault/dek.py
-index e047cc2..e523579 100644
+index e047cc2..1259ba6 100644
 --- a/src/sezam/vault/dek.py
 +++ b/src/sezam/vault/dek.py
 @@ -85,6 +85,31 @@ class TeamKeyRefused(CryptoError, RuntimeError):
@@ -2017,7 +2035,7 @@ index e047cc2..e523579 100644
 +            self.unlock_dek(dek_id)
 +        except KeyDoesNotOpen:
 +            return True
-+        except (CryptoError, KeyError):
++        except (CryptoError, KeyError, ValueError):
 +            pass
 +        return False
 +
@@ -3193,10 +3211,10 @@ index 5923089..4b8c4ea 100644
              db.close()
 diff --git a/tests/test_dead_own_key_shuts_nothing.py b/tests/test_dead_own_key_shuts_nothing.py
 new file mode 100644
-index 0000000..0990480
+index 0000000..c27c045
 --- /dev/null
 +++ b/tests/test_dead_own_key_shuts_nothing.py
-@@ -0,0 +1,632 @@
+@@ -0,0 +1,629 @@
 +"""One own key that opens nowhere on this device keeps nothing else shut.
 +
 +SPEC G4: such a key is named and stops nothing. The right password is the one
@@ -3225,7 +3243,9 @@ index 0000000..0990480
 +from tests.test_integration_client_server import (  # noqa: F401
 +    PASSWORD, _client, _logged_member, _vault, server,
 +)
-+from tests.test_key_change_cut_everywhere import NEW, _change, _learns, _syncs, _wrap_instead, pair  # noqa: F401
++from tests.test_key_change_cut_everywhere import (  # noqa: F401
++    NEW, _change, _learns, _never_kept, _syncs, _wrap_instead, pair,
++)
 +from tests.test_key_change_keeps_the_last_copy import _in_step, _new_device_reads, _reads
 +
 +SECRETS = {"gone": "treasure", "shelf": "r4ck", "db01": "s3cret", "bank": "pin", "only-me": "deep", "top": "floor"}
@@ -3282,15 +3302,6 @@ index 0000000..0990480
 +    return encrypt_dek_wrap(
 +        dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
 +        dek_archive_id=ulid_to_bytes(key), version=version)
-+
-+
-+def _never_kept(vault, *keys: str) -> None:
-+    """As a device that never opened ``keys``: no copy of them in key_store."""
-+    kept = vault.db.fetchone("SELECT sql FROM sqlite_master WHERE name = 'key_store_no_delete'")["sql"]
-+    vault.db.execute("DROP TRIGGER key_store_no_delete")
-+    for key in keys:
-+        vault.db.execute("DELETE FROM key_store WHERE id = ?", (key,))
-+    vault.db.execute(kept)
 +
 +
 +def _kill(vault, *keys: str, way: str = "another password") -> None:
@@ -3781,7 +3792,9 @@ index 0000000..0990480
 +def test_a_member_is_removed_beside_a_team_folder_that_does_not_open(server, tmp_path):  # noqa: F811
 +    """The folder that opens gets its next key at once, the push ends well and
 +    says which one waits; the other device gives that one its next key."""
-+    from sezam.vault.revocation import push_report, revoke_member
++    from sezam.vault.revocation import (
++        push_report, rekeys_elsewhere_lines, rekeys_this_device_cannot_make, revoke_member,
++    )
 +
 +    url, laptop, other, bob_id, bob, folders, dead = _team_with_a_dead_key(server, tmp_path, "Ops")
 +    assert revoke_member(laptop, _client(laptop, url), bob_id) == 1
@@ -3789,6 +3802,8 @@ index 0000000..0990480
 +    said = push_with_queued_revocations(laptop, _client(laptop, url))
 +    assert list(said["rekeys_not_here"]) == [folders["Ops"]] and not said["conflicts"]
 +    assert any(folders["Ops"] in line and "another device" in line for _warning, line in push_report(laptop, said))
++    [line] = rekeys_elsewhere_lines(rekeys_this_device_cannot_make(laptop))  # what 'sezam revoke-user' and the window say
++    assert folders["Ops"] in line
 +    assert "Ops" in next(s for s in pending_states(laptop) if s.key == "stale_own_wraps").summary
 +
 +    _in_step(other, url)
@@ -3842,7 +3857,7 @@ index b0f0bc5..3ca3e23 100644
 +    vault.dek_mgr.reseal_own(root, held)  # one version up, as a change of the password seals it
      assert _dek_ids(client) == {root}
 diff --git a/tests/test_key_change_cut_everywhere.py b/tests/test_key_change_cut_everywhere.py
-index d977c28..fe9f1c7 100644
+index d977c28..74f921c 100644
 --- a/tests/test_key_change_cut_everywhere.py
 +++ b/tests/test_key_change_cut_everywhere.py
 @@ -27,7 +27,6 @@ from sezam.vault import oplock
@@ -3853,11 +3868,29 @@ index d977c28..fe9f1c7 100644
  from tests.key_changes import server_has_the_keys_of
  from tests.node_support import node_cmd
  from tests.test_integration_client_server import (  # noqa: F401  (fixture)
-@@ -619,7 +618,7 @@ def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path
+@@ -610,6 +609,15 @@ def _wrap_instead(db, vault: Vault, url: str, key: str, wrap: bytes) -> None:
+     row.update(payload=wrap, payload_hash=sent["payload_hash"], client_signature=bytes.fromhex(sent["signature"]))
+ 
+ 
++def _never_kept(vault, *keys: str) -> None:
++    """As a device that never opened ``keys``: no copy of them in key_store."""
++    kept = vault.db.fetchone("SELECT sql FROM sqlite_master WHERE name = 'key_store_no_delete'")["sql"]
++    vault.db.execute("DROP TRIGGER key_store_no_delete")
++    for key in keys:
++        vault.db.execute("DELETE FROM key_store WHERE id = ?", (key,))
++    vault.db.execute(kept)
++
++
+ def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path):
+     """It stays sealed as it was; everything else moves to the new password.
+     One the server's copy still opens is taken along: test_key_change_keeps_the_last_copy.py."""
+@@ -619,7 +627,9 @@ def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path
      _syncs(laptop, url)
      key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (lost,))["dek_id"]
      _wrap_instead(db, laptop, url, key, b"\1" * 72)
 -    for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):  # as the pull of such a wrap leaves it
++    with oplock.exclusive(laptop.db.path):
++        _never_kept(laptop, key)  # the note below put the copy this device keeps out of use, and is gone
 +    for meta in ("foreign_dek_ids", "stale_own_dek_wraps"):  # as the pull of such a wrap left it before 3.1b
          laptop.db.set_meta_json(meta, [key])
      laptop.lock()

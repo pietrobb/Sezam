@@ -442,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..db8b596 100644
+index 50008bb..2cd1fd0 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -1078,8 +1078,8 @@ index 50008bb..db8b596 100644
 +    Mutant(
 +        "PE8", "revert", "src/sezam/vault/sync_send.py",
 +        '        resp["pulled"] = {**pulled, **{\n'
-+        "            key: list(before.get(key) or []) + list(pulled.get(key) or [])\n"
-+        "            for key in _TOLD_ONCE if before.get(key) or pulled.get(key)}}\n",
++        "            key: before[key] + pulled[key] if pulled.get(key) else before[key]  # a list, or how many\n"
++        "            for key in _TOLD_ONCE if before.get(key)}}\n",
 +        '        resp["pulled"] = pulled\n',
 +        (OPT + "test_what_the_closing_pulls_had_to_say_is_passed_on",),
 +        "what the pull of the first round warned about is told to nobody",
@@ -4005,7 +4005,7 @@ index 4fe4187..0bc9e73 100644
                      ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..14e2fa4
+index 0000000..2b9a74d
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
 @@ -0,0 +1,322 @@
@@ -4122,8 +4122,8 @@ index 0000000..14e2fa4
 +            return False
 +        before = resp.get("pulled") or {}
 +        resp["pulled"] = {**pulled, **{
-+            key: list(before.get(key) or []) + list(pulled.get(key) or [])
-+            for key in _TOLD_ONCE if before.get(key) or pulled.get(key)}}
++            key: before[key] + pulled[key] if pulled.get(key) else before[key]  # a list, or how many
++            for key in _TOLD_ONCE if before.get(key)}}
 +        if pulled.get("rollback_warning"):
 +            resp["rollback_warning"] = pulled["rollback_warning"]
 +            return False
@@ -6755,6 +6755,47 @@ index c787e15..9d34f66 100644
      desk = _client(laptop, url)
      desk.pull()
      assert laptop.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (t["sub"],))[0] == t["fin"]
+diff --git a/tests/test_r13_desktop_drop_guards_review9.py b/tests/test_r13_desktop_drop_guards_review9.py
+index 61602ba..634d06d 100644
+--- a/tests/test_r13_desktop_drop_guards_review9.py
++++ b/tests/test_r13_desktop_drop_guards_review9.py
+@@ -18,7 +18,7 @@ her, under Fin's key, and the admin reads it.
+ B2 (review 9 AM7): drop_refused.put_back_for_resync puts a change back to
+ queued_base.verified_copy (the conflict shadow the pull holds first), not
+ to the copy held at queue time (copy_of). Here an honest conflict is left
+-open (shadow 'admin-v2'), then S2 is forged and her push refused. Without
++open (shadow 'admin-v2'), then S2 is forged; her edit waits for the answer. Without
+ it the full resync put x2 back to v1 'a1' while the server held the
+ admin's honest v2, below the forged S2, so no later pull brought it: no
+ queue, no conflict, falsely synced and stale for good (review 8 B1's
+@@ -125,10 +125,14 @@ def test_an_open_honest_conflict_then_the_forgery_drops_to_the_shadow(server, tm
+     assert [c["id"] for c in desk.get_pull_conflicts()] == [x2]  # left open: the shadow is 'admin-v2'
+     _forge_all(db, t, s2, x2, only_s2)
+     desk.pull()
++    # An edit with an open question does not go out (package 3.2); it is named.
+     assert [(c["id"], c.get("error")) for c in desk.push()["conflicts"] if c.get("error") != "admin only"] == [
+-        (x2, "write_acl denied")]
++        (x2, "conflict")]
+     desk.pull()
+-    _drop(desk, tmp_path, x2, way)
++    if way == "server":  # nothing of hers was refused: the ordinary answer to the honest question, no file
++        assert desk.resolve_conflict(x2, "server") is None
++    else:
++        _drop(desk, tmp_path, x2, way)
+     _ends_on_the_honest_copy(desk, db, t, url, s2, x2, lambda t: t["ops"], () if only_s2 else ("admin-v2",))
+     assert alice.db.fetchone("SELECT version FROM entries WHERE id = ?", (x2,))[0] == honest
+ 
+@@ -160,8 +164,9 @@ def test_an_older_sezams_queue_with_an_open_conflict_drops_to_the_shadow(server,
+     assert queued_base.copy_of(alice.db, x2) is None
+     _forge_all(db, t, s2, x2, only_s2)
+     desk.pull()
++    # An edit with an open question does not go out (package 3.2); it is named.
+     assert [(c["id"], c.get("error")) for c in desk.push()["conflicts"] if c.get("error") != "admin only"] == [
+-        (x2, "write_acl denied")]
++        (x2, "conflict")]
+     desk.pull()
+     _drop(desk, tmp_path, x2, "resync")
+     _ends_on_the_honest_copy(desk, db, t, url, s2, x2, lambda t: t["ops"], () if only_s2 else ("admin-v2",))
 diff --git a/tests/test_r13_edit_vs_move.py b/tests/test_r13_edit_vs_move.py
 index 39cb42e..7ca1c86 100644
 --- a/tests/test_r13_edit_vs_move.py
