@@ -142,8 +142,21 @@ def test_the_check_main_requires_is_green_only_when_both_halves_are():
     passed there, so this one always runs and says so when a half did not."""
     job = _job("python")
     assert "if: always() && github.event_name != 'schedule'\n" in job
-    assert "needs: python-half\n" in job
-    assert job.rstrip().endswith('- run: test "${{ needs.python-half.result }}" = success')
+    assert "needs: [python-half, rules]\n" in job
+    assert job.rstrip().endswith(
+        '- run: test "${{ needs.python-half.result }}" = success\n'
+        '      - run: test "${{ needs.rules.result }}" = success'
+    )
+
+
+def test_the_rules_run_on_every_push_and_the_whole_model_at_night():
+    """Only these jobs run the model; without them nobody would notice."""
+    job = _job("rules")
+    assert "if: github.event_name != 'schedule'\n" in job and "continue-on-error" not in job
+    assert "      - run: python tests/model/search.py small" in job
+    whole = _job("rules-whole")
+    assert "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n" in whole
+    assert "continue-on-error" not in whole and "      - run: python tests/model/search.py all" in whole
 
 
 def _image(text: str) -> str:

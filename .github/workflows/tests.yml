@@ -66,14 +66,44 @@ jobs:
           python scripts/commit_discipline.py range "$BASE" "$HEAD" --verify-red
 
   # The branch rule of main asks for a check named "python": green only when
-  # both halves are, red when one failed, was cancelled or did not run.
+  # both halves and the rules are, red when one failed, was cancelled or did
+  # not run.
   python:
     if: always() && github.event_name != 'schedule'
-    needs: python-half
+    needs: [python-half, rules]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - run: test "${{ needs.python-half.result }}" = success
+      - run: test "${{ needs.rules.result }}" = success
+
+  # tests/model/README.md: the rules Sezam is being changed to. Do they fit
+  # together? The worlds of the model that end in seconds, 38 of 109, in about
+  # a minute.
+  rules:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - run: python tests/model/search.py small
+
+  # The whole model: every world as far as MODEL.md searched it, every planted
+  # mistake and every other rule. About three hours of computing, so it runs at
+  # night and by hand; only the standard library.
+  rules-whole:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - run: python tests/model/search.py all
 
   python-half:
     if: github.event_name != 'schedule'
