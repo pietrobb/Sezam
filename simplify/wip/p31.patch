@@ -226,6 +226,21 @@ index 5ee12db..db63e90 100644
      }
    ]
  }
+diff --git a/docs/DESIGN_TEAM_LOG.md b/docs/DESIGN_TEAM_LOG.md
+index 8833396..cd3472c 100644
+--- a/docs/DESIGN_TEAM_LOG.md
++++ b/docs/DESIGN_TEAM_LOG.md
+@@ -746,8 +746,8 @@ spravovať všetci klienti (desktop GUI, web pečatí len z denníka, ktorý sá
+ ukáže `lone_admin_without_recovery`, kým denník nemenuje kľúč obnovy jediného admina, a radu
+ `allow-key-reset` (nemožnú — iný admin nie je) v organizácii s denníkom nedá. Kľúč Shamir obnovy admina
+ menuje záznam `org.recovery`: desktop ho pridá pri `org-recovery-setup` (aj nahradí starší) a pri pushi,
+-ak denník pre admina nemenuje žiadny; web pri nastavení obnovy (`anchorWebOrgRecovery`; keď ho denník
+-neprijme, povie to adminovi, nie len konzole). Server po obnove
++ak denník pre admina nemenuje žiadny; web pri nastavení obnovy, v tej istej požiadavke
++ako zabalený kľúč (`registerWebRecoveryLocked`): neprijatý záznam odmietne aj nastavenie. Server po obnove
+ zo zálohy staršej ako registrácia berie dôkaz obnovy (`/org-recovery/challenge`, `key_change_needs_proof`)
+ aj pre kľúč, ktorý menuje denník, a blob podpísaný týmto kľúčom uloží aj bez hesla. Platí však vždy len
+ jedna obnova, najnovšia (review 4acfdde R11 #2, `_current_recovery`): uložený blob má poradie hlavy
 diff --git a/docs/EMERGENCY_KIT.md b/docs/EMERGENCY_KIT.md
 index 619aab3..a2f62ec 100644
 --- a/docs/EMERGENCY_KIT.md
@@ -291,11 +306,82 @@ index b56905a..1d8e55d 100644
      "exceptions": []
    }
  }
+diff --git a/docs/PRIRUCKA_POUZIVATELA.md b/docs/PRIRUCKA_POUZIVATELA.md
+index fa7eb90..a85ed9d 100644
+--- a/docs/PRIRUCKA_POUZIVATELA.md
++++ b/docs/PRIRUCKA_POUZIVATELA.md
+@@ -215,7 +215,9 @@ Ak máte firemný vault: Existuje núdzový mechanizmus, ale vyžaduje, aby sa s
+ 
+ ### Môžem zmeniť heslo?
+ 
+-Áno. V nastaveniach zvoľte „Zmena hesla". Budete potrebovať staré heslo a zadáte nové. Všetky dáta zostanú dostupné — len sa prešifrujú novým heslom.
++Áno, na ktoromkoľvek zariadení: v počítači v nastaveniach „Zmena hesla", na webe tlačidlom **Heslo** hore vedľa odhlásenia, v telefóne v Nastaveniach **Zmeniť heslo účtu**. Zadáte staré heslo a nové. Treba byť pripojený k serveru. Všetky dáta zostanú dostupné.
++
++Nové heslo platí všade, až keď ho má server. Ak sa zmena nepodarí, nič sa nestalo a platí staré. Na ostatných zariadeniach sa potom prihlásite novým heslom. Ak máte vytlačené diely obnovy, Sezam vám povie, že ich treba vytlačiť znova.
+ 
+ ### Čo ak stratím telefón/notebook?
+ 
+diff --git a/docs/SYNC_SINGLE_SOURCE.md b/docs/SYNC_SINGLE_SOURCE.md
+index 314c2ad..a7abffe 100644
+--- a/docs/SYNC_SINGLE_SOURCE.md
++++ b/docs/SYNC_SINGLE_SOURCE.md
+@@ -75,7 +75,7 @@ Each row: where, what is duplicated, which point removes it.
+ | 3.5 | `src/sezam/vault/crud.py` re-seal on identity rotation (patched in `ab815d0`) | Re-seals from the current `deks`/`access_envelopes`, not from the state after the queued revocation. | 3 |
+ | 3.6 | `mobile/lib/services/database_service.dart:216` `vault_objects.is_dirty`; `sync_service.dart:248,274,2136,2146`; `vault_service.dart` (14 uses); `key_rotation.dart`; `unsent_changes.dart` | Same flag model; key rotations are dirty rows too. | 3 |
+ | 3.7 | `web/static/js/app.js` `state.dirtyObjects` + `state.syncConflicts` (`saveWebDirtyState` 4909), `state.sentWrites` (`loadWebSentWrites` 5010) | Dirty map in IndexedDB, sent writes in another. | 3 |
+-| 3.8 | Web and phone equivalents of 3.4 (added after capability run 359): `web/static/js/app.js` `pending_rekey:<uid>:<revoked>` re-key journals (`listPendingWebRekeyIds`, `retryAllWebDirtyObjects` sent them before `state.outbox` and removed re-key objects queued in both), `pending_kek_rotation:<username>` (`saveKekRotationJournal`); phone `settings.pending_server_rejoin` (`auth_service.dart` `rejoinServer`), secure-storage `sezam_pending_keypair_migration` | Operations waiting for the server outside the outbox, their order against it written into code. | 3 |
++| 3.8 | Web and phone equivalents of 3.4 (added after capability run 359): `web/static/js/app.js` `pending_rekey:<uid>:<revoked>` re-key journals (`listPendingWebRekeyIds`, `retryAllWebDirtyObjects` sent them before `state.outbox` and removed re-key objects queued in both), `pending_kek_rotation:<username>` (gone since step 3.1); phone `settings.pending_server_rejoin` (`auth_service.dart` `rejoinServer`), secure-storage `sezam_pending_keypair_migration` | Operations waiting for the server outside the outbox, their order against it written into code. | 3 |
+ 
+ ### Point 4 — three implementations
+ 
+@@ -254,15 +254,12 @@ the old record ids held) so they are finished from the server's state without
+ the old password; `has_changes` says whether there is more for it. A password
+ change is refused while a re-key waits, as while writes wait. The phone's
+ rejoin stage is an outbox row (`kind = 'rejoin'`, body = stage; DB v10 moves
+-`settings.pending_server_rejoin` over). Two records stay outside on purpose,
+-neither a second copy of anything: the web's `pending_kek_rotation:` is the
+-account's key change itself — the outbox is sealed under the KEK that change
+-replaces, so the journal (ciphertext under the new KEK) is resumed at login
+-before the outbox can be opened (a password change in a session starts only
+-with an empty outbox; an outbox org recovery leaves under the old KEK is set
+-aside as above); the phone's `sezam_pending_keypair_migration` sends nothing (it
+-finishes a local secure-storage move). Measure: pending operations outside the
+-outbox — desktop 3.4, web and phone 3.8 — are 0 apart from these two.
++`settings.pending_server_rejoin` over). The web's `pending_kek_rotation:` is
++gone: a key change is one request, stored only after the server took it
++(docs/ROOT_CAUSE_PLAN.md step 3.1). One record stays outside on purpose, no
++second copy of anything: the phone's `sezam_pending_keypair_migration` sends
++nothing (it finishes a local secure-storage move). Measure: pending operations
++outside the outbox — desktop 3.4, web and phone 3.8 — are 0 apart from it.
+ 
+ ### 4. One core
+ 
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 7b3e7cc..8b24ac5 100644
+index 7b3e7cc..0fafd30 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
-@@ -1130,13 +1130,10 @@ d) Atomic batch:
+@@ -584,17 +584,9 @@ starých) a vezme ich do relácie (`adoptWebKeysFromStore`). Bez odložených zm
+ prihlásenie pred pullom raz opýta na predchádzajúce heslo (`offerWebKeysOfOldKek`, dialóg
+ hesla): KEK odvodí so stavmi hesla, ktoré si prehliadač pamätá (`kdf_states:<účet>`),
+ a záznamy toho KEK prebalí; zrušený dialóg ich zmaže (`forgetWebKeysOfOldKek`), nesprávne
+-heslo ich nechá na ďalšie prihlásenie. Vlastná zmena hesla stránky (`handleOrgRecovery`,
+-`publishWebTeamAnchorLocked`) prebalí záznamy pod nový KEK v transakcii, ktorá ukladá
+-žurnál (`journalWebKeyStore`, `saveKekRotationJournal`; žurnál nesie `key_store_from`,
+-`key_store_to` a zoznamy id `key_store_copied` (originály, ktoré prebalil)
+-a `key_store_put` (kópie, ktoré zapísal)); po prijatí serverom (aj v `resumeKekRotation`
+-a `settleUnfinishedKekRotation`) `clearKekRotationJournal` zmaže len originály zo
+-`key_store_copied`, po odmietnutí (409, stará epocha) len kópie z `key_store_put`
+-(review 2 WP8, B1: kľúč uložený pod starým KEK až po zápise žurnálu, keď jeho POST
+-zlyhal a relácia pokračovala, ostane na otázku na staré heslo). Záznamy pod novým KEK
+-žurnálu, ktorý ešte čaká, ani originály, ktoré prebalil, sa neponúkajú ani nemažú
+-(`webKeyStoreOtherRecords`). Pečatenie sa nemení: tímový
++heslo ich nechá na ďalšie prihlásenie. Vlastná zmena hesla stránky ich prebalí v tej
++istej transakcii, v ktorej prevezme zmenu, ktorú už má server (`takeOverWebPassword`,
++`webKeysSealedAgain`; 10.2). Pečatenie sa nemení: tímový
+ priečinok pečatí aktuálny kľúč z denníka. Zápis, ktorý server odmietol pre denník,
+ nesie pomenovaný stav (`webRefusalState`, `state.webPendingWrites`) a jeho šifrový text
+ (okrem `waits_for_team_log` a `refused_by_server`) sa proti tej istej hlave denníka znova
+@@ -1130,13 +1122,10 @@ d) Atomic batch:
       Priečinky sa vrátia na starý DEK (aj s obálkami, ktoré re-key zmazal), a
       ak člen ešte niečo otvorí, zaradí sa do `queued_revocations` — najbližší
       `sezam push` ho re-keyuje znova z aktuálneho stavu.
@@ -313,7 +399,7 @@ index 7b3e7cc..8b24ac5 100644
     - Front sa nezasekne na prvom (review 526419e S4): člen, ktorého priečinky
       majú otvorený konflikt, ostane vo fronte a ďalší členovia sa re-keyujú
       (`QueuedRekeysBlocked` nesie hotových aj čakajúcich). Desktop GUI má v
-@@ -1151,14 +1148,10 @@ d) Atomic batch:
+@@ -1151,14 +1140,10 @@ d) Atomic batch:
  |---|---|---|---|
  | kľúč účtu v kópii spred zmeny hesla (review 7c10379 R7-G) — pull stojí | `stale_own_dek_wraps` | `sezam pull --full-resync` (prevezme aktuálne kópie servera) | — |
  | server sa vrátil (obnova zo zálohy; review 7c10379 Y6) — pull aj push stoja | `server_rollback_head` | postup v `docs/ZNAME_OBMEDZENIA.md` (RC1 pravidlo b: vyhrá stav servera, neodoslané do súboru) | — |
@@ -329,7 +415,7 @@ index 7b3e7cc..8b24ac5 100644
  | nedokončený reseed servera | `pending_server_reseed` | `sezam server reseed URL` | — |
  | admin účet bez kľúčov po bootstrape | `pending_bootstrap_keypair_upload` | `sezam connect URL` | — |
  
-@@ -1166,18 +1159,17 @@ Kľúče `vault_meta` týchto stavov číta a zapisuje len `pending_states.py` (
+@@ -1166,18 +1151,17 @@ Kľúče `vault_meta` týchto stavov číta a zapisuje len `pending_states.py` (
  
  | Operácia | Odmietne ju (v poradí) |
  |---|---|
@@ -353,7 +439,7 @@ index 7b3e7cc..8b24ac5 100644
  
  **Response:**
  ```json
-@@ -1381,7 +1373,6 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1381,7 +1365,6 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Oživenie po GC nie je equivocation (stavový test SM8).** GC zabudne zmazanie, a tak zariadenie, ktoré malo neodoslanú úpravu, objekt pošle znova vo verzii, ktorá sa môže rovnať verzii zozbieraného tombstonu (alebo byť nižšia). Server by ju proti tombstonu odmietol; keď ju posiela, tombstone už nemá. Desktop preto živú kópiu cez vlastný odoslaný tombstone, ktorého `object_server_seq` je najviac `gc_floor_seq` z pullu, prevezme ako oživenie. Predtým ju hlásil ako equivocation a záznam ostal zmazaný len u toho, kto ho zmazal.
  
@@ -361,7 +447,7 @@ index 7b3e7cc..8b24ac5 100644
  
  **Relácia ukončená zmenou kľúčov inde (stavový test SM10).** Zmena hesla alebo rotácia identity posunie `token_epoch`, takže otvorené relácie ostatných zariadení účtu skončia. Ich ďalšia požiadavka predtým skončila holým `401 Token revoked` pri každom opakovaní. Klient sa teraz pri 401 „Token revoked“ / „expired token“ raz znova prihlási a požiadavku zopakuje (server ju odmietol skôr, než niečo urobil). Nové prihlásenie alebo kontrola epochy potom povie, čo sa zmenilo (`KeyEpochStale` → prevziať zmenu aktuálnym heslom). Ak opätovné prihlásenie zlyhá, ďalšia požiadavka s autorizáciou sa najprv prihlási, nejde bez tokenu.
  
-@@ -1393,7 +1384,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1393,7 +1376,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Rotácia identity, ktorú obnovený server stratil (stavový test SM14).** Server obnovený zo zálohy spred prijatej rotácie pozná len kľúč spred nej. Každé prihlásenie zariadenia potom skončilo holým 401 a zariadeniu s ešte platnou reláciou full resync odmietol záznamy servera („invalid signature“), lebo ich overoval len novým lokálnym kľúčom. Teraz 401 pri prihlásení zariadenia, ktoré už poslalo zmenu kľúčov, a aktuálny kľúč účtu na serveri, ktorý nie je lokálny ani ním autorizovaný čakajúcou rotáciou, vyvolajú `KeyEpochStale`: cesta von je `adopt_rotated_key_material` s heslom, ktoré má server (cez `/auth/recover`, bez prihlásenia). Full resync potom znova podpíše neodoslané vlastné audit záznamy (aj tie, ktoré server stratil) kľúčom, ktorý server pozná.
  
@@ -370,7 +456,7 @@ index 7b3e7cc..8b24ac5 100644
  
  **Rovnaký audit záznam s iným podpisom (stavový test SM16).** Keď obnovený server stratil rotáciu identity, zariadenie, ktoré vzalo starý kľúč späť, znova podpísalo záznamy, ktoré server stratil, a poslalo ich. Iné zariadenie držalo kópiu podpísanú strateným kľúčom a jeho full resync sa na nej zastavil („Conflicting append-only audit record“) natrvalo. Pull teraz prevezme záznam, ktorý sa líši len podpisom, ak ten podpis overí kľúč účtu; obsah append-only záznamu sa nemení.
  
-@@ -1401,7 +1392,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1401,7 +1384,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Hranica archivovaného kľúča zo stratenej rotácie (stavový test SM18).** Hranica (`archived_key_bounds`, review 688edcb V4) sa pripína na najnižší `retired_seq`. Zariadenie si ju pripne pri vlastnej rotácii; keď ju obnovený server stratil, starý kľúč bol znova kľúčom účtu a objekty ním podpísané po obnove boli pri každom full resync odmietnuté ako falošné. Full resync po zistenom rollbacku (`server_rollback_head`) teraz pripnuté hranice vlastného účtu zahodí a naučí sa ich znova zo servera. Útočník so serverom tým nič nezíska: po rollbacku zariadenie aj tak preberá kľúčový materiál účtu zo servera s heslom (SM14). Od cieľa #443 sa hranice nepripínajú vôbec: vyradený kľúč platí len pre verzie zo zoznamov key vouchers (sekcia 10.2, krok 3).
  
@@ -379,7 +465,7 @@ index 7b3e7cc..8b24ac5 100644
  
  **Zmena kľúčov nad serverom, ktorý sa vrátil (stavový test SM19).** `prepare_key_change` (SM15) pred zmenou hesla, upgradom KDF alebo rotáciou identity stiahne zmeny zo servera. Keď pull zistil rollback (server obnovený zo zálohy), len varoval a zmena sa postavila na verziách kľúčov priečinkov, ktoré server stratil: server ju pri každom pushi odmietol s 409 `Atomic batch conflict` a full resync, ktorý by pomohol, je pri čakajúcej zmene zakázaný. Teraz sa zmena pri zistenom rollbacku (varovanie pullu alebo `server_rollback_head`) nezačne a chyba pomenuje `sezam pull --full-resync`; po ňom zmena prejde.
  
-@@ -1423,14 +1414,12 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1423,13 +1406,11 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Položky odoslané pred stiahnutím re-key (stavový test SM28).** Notebook vytvoril záznam a priečinok v priečinku zdieľanom s Bobom, kým telefón Boba odobral a priečinok preklúčoval. Notebook poslal skôr, než stiahol: server ich prijal ako nové objekty zapečatené DEK, ktorý Bob má, a SM26 (len neodoslané) ich už nevidel. Po každom pull sa vlastný zápis tohto zariadenia (`object_sent_version` = aktuálna verzia), ktorý server drží pod vyradeným DEK priečinka, zapečatí znova o verziu vyššie a odošle ako zmena (`_reseal_under_successors`; robí to len zariadenie, ktoré ho zapísalo – smie tam zapisovať).
  
@@ -388,14 +474,14 @@ index 7b3e7cc..8b24ac5 100644
  
  **Cudzia zmena hesla na epoche, ktorú obnova servera stratila (stavový test SM30).** Notebook zmenil heslo a server ho prijal ako key epoch 2 (alebo telefón takú zmenu prevzal); potom sa server obnovil zo zálohy spred nej a iné zariadenie zmenilo heslo znova – server ho prijal tiež ako epochu 2. Epochy zariadenia sa so serverom zhodovali (SM12 videl len server pod nimi), takže pokračovalo s kľúčovým materiálom, ktorý server už nemá, a DEK zabalené odvtedy nevedelo otvoriť. Zariadenie si teraz pamätá SHA-256 serverového `encrypted_keypair` pre epochu, ktorú drží (`server_key_material_hash`: čo poslal jeho push zmeny, alebo čo prevzal cez `adopt_rotated_key_material`), a keď server pri tej istej epoche hlási iný `key_material_hash`, vyhodí `KeyEpochStale` – prevzatie s aktuálnym heslom účtu.
  
- **To isté na webe (stavový test SM80).** Stránka prihlásená po rotácii identity (epocha N+1) porovnávala len epochu: server obnovený zo zálohy spred rotácie a org recovery na desktope ho vrátili na N+1 s iným kľúčovým materiálom, takže relácia pokračovala a „Použiť verziu servera“ padlo na „invalid Ed25519 signature“. `pullAndBuildTree` si teraz pamätá `key_material_hash` z prvého pullu relácie (`state.keyMaterialHash`; po vlastnej rotácii hash nového wrapu) a pri inom hashi na tej istej epoche reláciu ukončí s `error.key_epoch_changed` (prihlásiť sa znova). Platí aj pre úplný pull uprostred relácie (Použiť verziu servera, prijatá obnova servera), ktorý začína so `syncObjects = null`. Test: `tests/test_review6_web_same_epoch_new_keys_sm80.py`. Zápis (R13 d13-tle1): každý POST `/api/sync`, ktorý nesie `key_epoch` relácie (uloženie a Retry v `pushEncryptedVaultObjectLocked`, re-key dávka odobratia člena v `pushWebRekeyBatch`), pri 409 `stale_key_epoch` reláciu ukončí rovnako (`endSessionIfKeyEpochStale`: `error.key_epoch_changed`); front a žurnál re-key ostanú v IndexedDB. Predtým stránka ukázala surový text servera a každé Retry poslalo ten istý zápis do toho istého 409. Vlastná zmena hesla stránky (`applyKekRotationJournal`) si 409 `stale_key_epoch` rieši sama (žurnál zahodí kópie a hlási `KeyEpochChangedError`). Test: `tests/test_r13_web_stale_key_epoch.py`.
- 
--**Re-key stiahnutý počas čakajúcej zmeny hesla (stavový test SM31).** Notebook zdieľal priečinok s Bobom; telefón Boba odobral (nepreklúčoval nič, SM23) a zmenil heslo, ale push zlyhal. Notebook potom priečinok preklúčoval. Jeho nový DEK je zabalený pod KEK, ktorý server ešte má a ktorý telefón už nahradil: priečinok bol na telefóne nečitateľný a jeho zmenu (musí niesť každý aktívny DEK) server odmietal pri každom pushi. Žurnál čakajúcej zmeny teraz drží aj starý KEK (`old_kek`, zapečatený novým ako ostatné položky žurnálu – kto má nový KEK, má už aj všetky DEK). Stiahnutý DEK, ktorý nový KEK neotvorí a starý áno, sa prebalí pod nový KEK o verziu vyššie (`DEKManager.rewrap_from`) a ide so zmenou; `pushed_dek_versions` drží verziu servera. Žurnál zaniká so zmenou (prijatá alebo zahodená).
+-**To isté na webe (stavový test SM80).** Stránka prihlásená po rotácii identity (epocha N+1) porovnávala len epochu: server obnovený zo zálohy spred rotácie a org recovery na desktope ho vrátili na N+1 s iným kľúčovým materiálom, takže relácia pokračovala a „Použiť verziu servera“ padlo na „invalid Ed25519 signature“. `pullAndBuildTree` si teraz pamätá `key_material_hash` z prvého pullu relácie (`state.keyMaterialHash`; po vlastnej rotácii hash nového wrapu) a pri inom hashi na tej istej epoche reláciu ukončí s `error.key_epoch_changed` (prihlásiť sa znova). Platí aj pre úplný pull uprostred relácie (Použiť verziu servera, prijatá obnova servera), ktorý začína so `syncObjects = null`. Test: `tests/test_review6_web_same_epoch_new_keys_sm80.py`. Zápis (R13 d13-tle1): každý POST `/api/sync`, ktorý nesie `key_epoch` relácie (uloženie a Retry v `pushEncryptedVaultObjectLocked`, re-key dávka odobratia člena v `pushWebRekeyBatch`), pri 409 `stale_key_epoch` reláciu ukončí rovnako (`endSessionIfKeyEpochStale`: `error.key_epoch_changed`); front a žurnál re-key ostanú v IndexedDB. Predtým stránka ukázala surový text servera a každé Retry poslalo ten istý zápis do toho istého 409. Vlastná zmena hesla stránky (`applyKekRotationJournal`) si 409 `stale_key_epoch` rieši sama (žurnál zahodí kópie a hlási `KeyEpochChangedError`). Test: `tests/test_r13_web_stale_key_epoch.py`.
 -
+-**Re-key stiahnutý počas čakajúcej zmeny hesla (stavový test SM31).** Notebook zdieľal priečinok s Bobom; telefón Boba odobral (nepreklúčoval nič, SM23) a zmenil heslo, ale push zlyhal. Notebook potom priečinok preklúčoval. Jeho nový DEK je zabalený pod KEK, ktorý server ešte má a ktorý telefón už nahradil: priečinok bol na telefóne nečitateľný a jeho zmenu (musí niesť každý aktívny DEK) server odmietal pri každom pushi. Žurnál čakajúcej zmeny teraz drží aj starý KEK (`old_kek`, zapečatený novým ako ostatné položky žurnálu – kto má nový KEK, má už aj všetky DEK). Stiahnutý DEK, ktorý nový KEK neotvorí a starý áno, sa prebalí pod nový KEK o verziu vyššie (`DEKManager.rewrap_from`) a ide so zmenou; `pushed_dek_versions` drží verziu servera. Žurnál zaniká so zmenou (prijatá alebo zahodená).
++**To isté na webe (stavový test SM80).** Stránka prihlásená po rotácii identity (epocha N+1) porovnávala len epochu: server obnovený zo zálohy spred rotácie a org recovery na desktope ho vrátili na N+1 s iným kľúčovým materiálom, takže relácia pokračovala a „Použiť verziu servera“ padlo na „invalid Ed25519 signature“. `pullAndBuildTree` si teraz pamätá `key_material_hash` z prvého pullu relácie (`state.keyMaterialHash`; po vlastnej rotácii hash nového wrapu) a pri inom hashi na tej istej epoche reláciu ukončí s `error.key_epoch_changed` (prihlásiť sa znova). Platí aj pre úplný pull uprostred relácie (Použiť verziu servera, prijatá obnova servera), ktorý začína so `syncObjects = null`. Test: `tests/test_review6_web_same_epoch_new_keys_sm80.py`. Zápis (R13 d13-tle1): každý POST `/api/sync`, ktorý nesie `key_epoch` relácie (uloženie a Retry v `pushEncryptedVaultObjectLocked`, re-key dávka odobratia člena v `pushWebRekeyBatch`), pri 409 `stale_key_epoch` reláciu ukončí rovnako (`endSessionIfKeyEpochStale`: `error.key_epoch_changed`); front a žurnál re-key ostanú v IndexedDB. Predtým stránka ukázala surový text servera a každé Retry poslalo ten istý zápis do toho istého 409. Pri vlastnej zmene hesla (`replaceWebPasswordLocked`) znamená 409 `stale_key_epoch`, že heslo medzitým zmenilo iné zariadenie: relácia skončí rovnako a nič sa nezmení. Test: `tests/test_r13_web_stale_key_epoch.py`.
+ 
  **Druhé zdieľanie prežilo odobratie člena (stavový test SM32).** Telefón aj notebook (ten istý admin účet) zdieľali priečinok s Bobom skôr, než videli zdieľanie toho druhého. Notebook Boba odobral a priečinok preklúčoval – stiahol pritom len obálku, ktorú držal. Obálka telefónu, teraz pre vyradený kľúč priečinka, ostala živá; telefón Bobov re-key zaradil (SM23), no k tomu kľúču nepatrí žiadny priečinok, takže nepreklúčoval nič a obálku nechal. `rekey_after_revocation` teraz pri DEK bez priečinka zmaže obálky odobratého člena a pošle ich tombstony v dávke (bez nového DEK).
  
- **Čo sa zapečatí znova a kto to robí, podľa denníka (R13 d12-sa1, plán WP3).** Kandidátov `_reseal_under_successors` predtým určovalo zrkadlo (riadky `deks` so `scope = 'folder'` bez priečinka) a cudziu položku zapečatilo znova len vtedy, keď archív re-key dokázal, že kľúč bol nahradený (`successor_of`). Plný resync po obnove servera zo zálohy oboje zahadzoval (vlastné archívy admin od R13 I11 necháva a pošle znova, `own_chains_lost`), takže kópie servera ostali pod vyradeným kľúčom a ostatné zariadenia ich nikdy neukázali. Teraz je kandidátom položka, ktorej hlavičkový kľúč potvrdený tímový denník menuje ako staršiu generáciu jej priečinka, alebo ktorý nahrádza neodoslaná re-key dávka tohto zariadenia (len živé položky; náhrobky si dávka určila sama). Cieľ určí jadro (`reseal_targets`) s denníkom. Kľúče, ktoré denník nemenuje (osobné, zložené, osobný koreň), majú pravidlo zrkadla a dôkaz archívom ako predtým (`src/sezam/vault/reseal_plan.py`). Kto pečatí znova, ostáva (review C13, `reseal_plan.may_reseal`): pisateľ svoje položky, vlastník priečinka (pri tímovom priečinku admin podľa denníka, nie člen, ktorého kľúč z času dočasného admina denník menuje ako aktuálny) živú položku ktoréhokoľvek pisateľa, nikdy nie cudzia položka pod priečinkom zmazaným inde (R15 #441), nikdy nie do priečinka iného účtu, ak to nie je vlastný zápis; náhrobok len vlastné neodoslané zmazanie tohto zariadenia a len keď tu drží aktuálny kľúč priečinka (inak ostane na svojom kľúči a nič naň nečaká; zmazanie, ktoré server drží, sa znova nepíše, lebo by v ustálení prebilo obnovenie priečinka inde). „Drží“ pri prevzatí kópií v plnom resyncu znamená, že zariadenie kľúč teraz otvorí (`unlock_dek`, vrátane `key_store`), nie riadok zrkadla. Keď dve zariadenia zapečatia tú istú živú kópiu servera znova (dva desktopy vlastníka, alebo pisateľ a vlastník), druhé jej ustúpi, ak je jeho zápis len to isté zapečatenie (rovnaký rodič, kľúč, a to aktuálny podľa denníka, a rovnaký otvorený obsah: `reseal_plan.server_holds_this_reseal`); úprava používateľa navrchu ostáva konfliktom. Testy `tests/test_reseal_after_archive_pruned.py`, `tests/test_reseal_ownership_rules.py`.
-@@ -1443,24 +1432,17 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1443,24 +1424,17 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Tombstone obálky, ktorú server nikdy nemal (stavový test SM35).** Notebook zdieľal nový priečinok s Bobom, no push zlyhal – na server neprišiel ani kľúč priečinka, ani Bobova obálka. Telefón Boba odobral. Re-key na notebooku poslal tombstone Bobovej obálky zapečatenej kľúčom, ktorý server nepozná, a server odmietol celú atomickú dávku („envelope references unknown DEK“) pri každom pushi. To isté nastalo pri opakovanej dávke so strateným potvrdením, keď starý kľúč medzitým stratil priečinok. Server teraz tombstone obálky, ktorej živú kópiu nemá a ktorej kľúč nepatrí žiadnemu priečinku, prijme – neberie ani nedáva žiadny prístup.
  
@@ -420,7 +506,7 @@ index 7b3e7cc..8b24ac5 100644
  **Úprava stratená obnovou servera, ktorú prepísala vyššia verzia (stavový test SM45).** Telefón upravil záznam a pushol; server sa potom obnovil zo zálohy. Notebook, ktorý úpravu nevidel, záznam na zálohe zmenil dvakrát (alebo zmenil a zmazal), takže jeho verzia bola vyššia než telefónova. Full resync telefónu ju bral ako nasledovníka vlastného zápisu a úpravu zahodil bez konfliktu (SM13 chytal len rovnakú verziu, SM17 len nižšiu). Po zistenom rollbacku sa potvrdený zápis zariadenia, nad ktorého základom server drží cudzí zápis inej verzie, ponechá a vráti ako konflikt.
  
  **Kľúč člena, ktorému zdieľal iný počítač toho istého admina (stavový test SM46).** Notebook zdieľal priečinok Bobovi a Carol; telefón obálky stiahol, ale žiadny záznam Carol nikdy neoveroval, takže jej kľúč pripnutý nemal. Odobratie Boba z telefónu (re-key pre Carol) aj rotácia identity telefónu (preklad jej obálky) zlyhávali natrvalo („Missing verified encryption key“). Pred re-key a v `prepare_key_change` klient (`pin_envelope_holder_keys`) stiahne kľúč takého člena zo servera a pripne ho len vtedy, keď ním otvorí vlastnú obálku účtu pre tohto člena (crypto_box je symetrický: tajný kľúč účtu + verejný kľúč člena). Kľúč, ktorý ju neotvorí (server podstrčil iný), sa odopne a re-key ostane čakať.
-@@ -1495,7 +1477,6 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1495,7 +1469,6 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Odpojený DEK pri opakovanom odoslaní zmeny hesla (stavový test SM64).** Notebook zmenil heslo; server zmenu prijal, odpoveď sa stratila. Server potom zozbieral tombstone zmazaného priečinka a full resync notebooku nechal DEK priečinka odpojený (`deks.node_id` NULL, priečinok si pamätá `detached_dek_folders`, SM59), hoci na serveri má DEK stále `parent_ref` priečinka. Pri opakovanom odoslaní zmeny sa DEK zostavil bez `parent_ref`, takže to nebol identický retry a server odmietal celú atomickú dávku pri každej synchronizácii (a nový re-wrap by väzbu na serveri zmazal). Odpojený DEK sa teraz posiela pod priečinkom, ktorý si pamätá.
  
@@ -428,7 +514,7 @@ index 7b3e7cc..8b24ac5 100644
  
  **Zmena hesla po obnove servera skryla obnovu (stavový test SM66).** Notebook premenoval priečinok a pushol to; jeho zmena hesla potom neodišla a server sa obnovil zo zálohy spred premenovania. Čakajúca zmena blokuje full resync, preto jej push ide bez kontroly rollbacku (SM39). Ten push však posunul kotvu commitov notebooku na históriu obnoveného servera, nasledujúci pull obnovu nevidel a premenovanie, ktoré server stratil, už nikdy neodišlo: neskoršie premenovanie z telefónu ho nahradilo bez konfliktu. Keď zmena dorazí, push teraz hlási rollback (`rollback_warning`, `server_rollback_head`) a full resync premenovanie pošle znova.
  
-@@ -1545,7 +1526,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
+@@ -1545,7 +1518,7 @@ Rodič, príznak zmazania, typ a cieľový používateľ sú podpísané polia:
  
  **Web: checkpoint prežije zmenu hesla inde (stavový test SM89).** Server sa obnovil zo zálohy a notebook potom na ňom zmenil heslo účtu. Checkpoint stránky bol zapečatený KEK-om: prvé prihlásenie novým heslom ho ako nečitateľný odložil a zahodil, plný pull nemal s čím porovnať a stav obnoveného servera prevzal bez otázky SM71 — položka, ktorú stránka uložila, zmizla bez slova. Kľúč odvodený z podpisového kľúča účtu nestačil: rotácia identity na inom zariadení ho zmení a checkpoint sa zahodil rovnako (SM90). Checkpoint je teraz zapečatený náhodným kľúčom tohto prehliadača (`syncCheckpointKey`, záznam `sync_checkpoint_key:<user>` v IndexedDB, AAD `sezam-sync-checkpoint-v2`), ktorý žiadna zmena kľúčov účtu nemení; chráni pred serverom, nie pred týmto prehliadačom (kto sem môže písať, checkpoint aj zmaže). Starý záznam (v1, KEK) sa ešte prečíta. `tests/test_web_restore_after_key_change_sm89.py` (zmena hesla aj rotácia identity) zlyhá na starom kóde.
  
@@ -437,7 +523,7 @@ index 7b3e7cc..8b24ac5 100644
  
  **`sezam abandon-rekey` po dávke, ktorá dorazila (stavový test SM78).** Pri zahodení re-key, ktorého odpoveď sa stratila, sa objekty dávky zapečatili späť pod starý DEK v tej verzii, ktorú dávka poslala. Server tú verziu už mal (pod novým DEK), takže každý push objekt odmietol ako konflikt, ktorý sa nedal vyriešiť, a sync sa nikdy neustálil. `abandon_pending_rekey` teraz kópiu, ktorú vyrobil re-key, zapečatí o verziu vyššie; prejde, či dávka na server dorazila, alebo nie.
  
-@@ -1635,22 +1616,19 @@ Server môže dvom klientom ukazovať rôzne svety (rôzne vault_objects). Bez z
+@@ -1635,22 +1608,19 @@ Server môže dvom klientom ukazovať rôzne svety (rôzne vault_objects). Bez z
  ### 10.1 Zmena master hesla
  
  ```
@@ -471,7 +557,7 @@ index 7b3e7cc..8b24ac5 100644
  **key_epoch:** Globálny counter zmien hesla/KEK. Klient s nižším key_epoch musí urobiť pull pred push-om (zastaraný KEK wrap).
  
  **Edge case — klient offline počas viacerých zmien hesla:**
-@@ -1658,21 +1636,23 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
+@@ -1658,21 +1628,23 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
  
  **Zmena hesla v inom procese na tom istom desktope (review d615826 H4):** GUI alebo `sezam mcp-serve` ostane odomknuté so starým KEK-om, kým `sezam change-password` v inom procese prebalí všetky DEK-y novým KEK-om. DEK, ktorý starý proces potom zabalil starým KEK-om (nový priečinok, nová verzia wrapu, prebalenie po prevzatí rotácie), už neotvorilo ani staré, ani nové heslo. `DEKManager` si preto pri odomknutí zapamätá `kek_dek_id` z `vault_meta` a pred každým KEK wrapom (`create_dek`, nová verzia wrapu, `rewrap_all_deks`) aj pred `change_password` ho porovná s uloženým: ak sa líšia, vyhodí `KeyChangedElsewhere` („heslo bolo zmenené v inom programe Sezam, zamknite a odomknite trezor novým heslom“) a nič nezapíše. Test `tests/test_review6_stale_kek_process.py`: dva `Vault` objekty nad tým istým súborom, druhý zmení heslo, prvý nesmie vytvoriť priečinok ani zmeniť heslo a trezor sa potom otvorí novým heslom so všetkými DEK-mi. Review 7c10379 doplnil tú istú kontrolu na ďalšie miesta, ktoré pracujú s KEK-om procesu: `setup_org_recovery` (Shamir podiely zapečatili starý KEK, takže obnova nimi vrátila kľúč, ktorý trezor už nemá), `rebind_server_identity` (pripojenie v GUI prebalilo keypair starým KEK-om s novým `kek_dek_id` a trezor potom neotvorilo ani jedno heslo) a `current_auth_proof` (registrácia org recovery po pripojení brala nové heslo za zlé). Test `tests/test_review7_stale_kek_recovery_rebind.py`. Tiež sync: pull takého procesu posudzoval vlastníctvo DEK-u jeho starým KEK-om, takže DEK, ktorý iné zariadenie účtu vytvorilo pod novým account KEK-om, natrvalo zaradil do `foreign_dek_ids` (každá ďalšia zmena kľúčov a re-key ho potom vynechali); full resync tak označil všetky DEK-y. `SyncClient.pull`, `push`, `full_resync` a `Vault.adopt_account_kek` (aj jeho skratka pri rovnakom KEK-u, ktorá menila len `key_epoch`) preto začínajú `_require_current_kek` a takému procesu vyhodia `KeyChangedElsewhere` skôr, než sa dotknú trezoru alebo siete. Test `tests/test_review7_stale_kek_pull.py`; state machine má pravidlo `second_process_pull` (odmietnutý pull nič nezmení, úspešný nenechá na zozname cudzích žiadny DEK, ktorý otvára KEK trezoru).
  
@@ -503,7 +589,7 @@ index 7b3e7cc..8b24ac5 100644
  2. POST /api/sync {atomic_batch, key_epoch+1, key_rotation: {..., identity}}
     --> challenge podpísaný NOVÝM kľúčom, authorization_signature overená
         aktuálnym (starým) kľúčom účtu, objekty dávky overené novým kľúčom
-@@ -1721,27 +1701,21 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
+@@ -1721,27 +1693,21 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
     desktop/mobil to berú ako KeyEpochStale a nový keypair prevezmú heslom cez
     /api/auth/recover. Web otvára keypair zo servera pri každom prihlásení a vlastný
     pripnutý kľúč po rotácii prepíše (dokazuje ho keypair, ktorý otvorilo heslo).
@@ -540,7 +626,13 @@ index 7b3e7cc..8b24ac5 100644
  
  **Kontrola registrácie, kým heslo poznáme (review 526419e V5, `vault/org_recovery_server.py`).** GUI odomknutie a `sezam push` (po úspešnom pushi) pri pripojenom trezore s `org_recovery_pk` zistia, či server recovery kľúč pozná: čakajúce telo pošlú s heslom z odomknutia (CLI sa na heslo opýta, bez terminálu len upozorní), a keď telo chýba a `/api/org-recovery/status` nemá blob tohto účtu (setup spred f7f43cc), upozornia, aby admin, kým heslo pozná, spustil `org-recovery-setup --replace`. Potvrdený kľúč si trezor pamätá v `vault_meta.org_recovery_server_ok` (= `org_recovery_pk`), ďalšie kontroly nejdú na server. `org-recovery-setup` (CLI aj GUI) registruje pred zobrazením shares: náhradu (`--replace`), ktorú server neprijme, vráti späť (staré shares platia) a skončí chybou; počas neodoslanej zmeny hesla náhradu odmietne vopred, lebo dôkaz nového hesla by server započítal ako zlý pokus. Prvý setup, ktorý server neprijal, zostane lokálne a registráciu ponúkne ďalší push/odomknutie. Testy: `tests/test_org_recovery_registration_check.py`.
  
-@@ -1758,9 +1732,16 @@ Opakované odoslanie už prijatej rotácie (stratená odpoveď) epochu neposúva
+@@ -1752,15 +1718,30 @@ Klient má starý KEK, server má encrypted_keypair wrappovaný novým KEK-om. R
+ 
+ **Org recovery na webe v organizácii s viacerými používateľmi (review d615826).** Server posiela každému všetky objekty, aj DEK objekty kolegov s ich `owner_id`. Web si z pullu ukladal záznam objektu bez `owner_id` a objekt bez vlastníka počíta `ownKekDekIdsToRewrap` za vlastný. DEK kolegu, ktorý admin svojím KEK neotvorí, preto zastavil obnovu (`recovery.unlock_all_deks_failed`), len čo mal na serveri trezor ďalší používateľ. Záznam teraz `owner_id` drží (`syncObjectRecord`). Test so skutočným app.js a serverom: `tests/test_review6_web_org_recovery_two_users.py`. Review 7c10379: `owner_id` je však slovo servera. Server, ktorý za vlastníka nášho DEK označil kolegu, ho z prebalenia vynechal a DEK ostal pod KEK, ktorý obnova nahradila; náš ako vlastník cudzieho DEK obnovu zastavil. Vlastný je teraz DEK, ktorý náš KEK otvoril, alebo ktorý sme podpísali (overený `signature_user_id`); záznam bez podpisovateľa aj vlastníka ostáva vlastný (`tests/test_review7_web_org_recovery_signer.py`).
+ 
+-**Odmietnutý journal zmeny hesla na webe sa zahodí (review e4cd15a, nízke).** Org recovery na webe si zmenu hesla drží v journale v IndexedDB (`pending_kek_rotation:<meno>`) a prerušenú dokončí pri ďalšom prihlásení novým heslom. Keď ju server odmietne s 409 (napr. „Key epoch advance must include every active DEK“: na inom zariadení medzitým pribudol dátový kľúč), journal sa už nikdy neprijme. Predtým sa posielal pri každom prihlásení donekonečna. Teraz sa pri 409 zahodí a prihlásenie skončí hláškou `recovery.rotation_refused` (prihlásiť sa aktuálnym heslom účtu alebo obnovu zopakovať). Prehratý súboj epoch („Stale key epoch“) ostáva `KeyEpochChangedError`.
+-
+ Opakované odoslanie už prijatej rotácie (stratená odpoveď) epochu neposúva a dôkaz nepotrebuje.
  
  Poradie (review e4cd15a #2): správny `current_auth_proof` → platný recovery dôkaz → povolenie admina → až potom sa zlý proof odmietne (403) a započíta. Zariadenie, ktorého žurnál dokazuje heslo, ktoré server už nemá, tak s povolením admina prejde bez ďalších započítaných pokusov.
  
@@ -553,17 +645,45 @@ index 7b3e7cc..8b24ac5 100644
 +- program spadol medzi odoslaním a prevzatím: toto zariadenie otvára staré heslo a ďalší sync si vypýta to, ktoré má server (`KeyEpochStale` → `adopt_rotated_key_material`), rovnako ako po zmene na inom zariadení.
 +
 +Vlastný kľúč, ktorý sa tu neotvorí, zmenu nezastaví: požiadavka ho menuje v `key_rotation.unopened_deks` a výsledok ho vypíše. Ak sa server medzitým pohol (iný DEK, denník), zariadenie stiahne nové a zmenu pripraví znova, najviac trikrát. Účet, ktorý server nemá (obnova zo zálohy) alebo má ako odobratý, sa z obálok vynechá. Vlastné kľúče, ktoré obnovený server stratil, pošle zariadenie po potvrdenom full resyncu znova (`_send_lost_rotation_again`).
++
++Stránka (`changeWebPasswordLocked`, tlačidlo „Heslo“ v hlavičke) a telefón (`AuthService.changePassword`, Nastavenia → „Zmeniť heslo účtu“) robia to isté tou istou požiadavkou. „Potvrdiť zakladateľa“ na nich je tá istá zmena s kotvou tímu v novom zväzku kľúčov. Kde sa líšia:
++
++- stránka prebalí svoje záznamy v IndexedDB (ponechané kľúče, front neodoslaných zmien, to, čo potvrdila) v jednej transakcii až po odpovedi servera (`takeOverWebPassword`); ak sa to nepodarí, relácia skončí a nové heslo prihlási ako po zmene inde;
++- telefón pred zmenou synchronizuje a zmenu po odpovedi prevezme tou istou cestou ako zmenu z iného zariadenia (`adoptPasswordChangedElsewhere`: riadky v jednej transakcii SQLite aj so stavom, z ktorého odomknutie dokončí Keychain). Neodoslané zmeny zmenu hesla nezastavia, ostanú vo fronte a otvorí ich nové heslo. Kľúče drží v kópii: zámok telefónu počas zmeny vynuluje tie v pamäti trezora;
++- nastavenie dielov na webe pošle zabalený kľúč aj záznam `org.recovery` v jednej požiadavke (`registerWebRecoveryLocked`), obnova dielmi nové heslo aj nový obal.
++
++Vlastný kľúč, ktorý neotvorí žiadne heslo, telefón nezamkne: odomkne sa bez neho aj bez siete a prihlásenie sa na predchádzajúce heslo pýta len vtedy, keď práve prevzalo kľúče zo servera. Predtým jeden taký kľúč telefón zavrel natrvalo.
++
++Bývalý admin mení heslo tiež: kľúče priečinkov, ktoré robil ako admin a server ich drží pri jeho účte, server v zmene kľúčov prijme, ak sa na nich nemení nič okrem obalu a podpisu (`_not_a_personal_dek(obj, kept)` v `routers/sync.py`). Predtým server odmietol celú zmenu.
  
 -**Úniková cesta zo zaseknutého žurnálu (review e4cd15a #2).** Žurnál, ktorý server nikdy neprijme (spred K1 bez `current_auth_proof`, proof hesla, ktoré server už nemá, alebo rotácia prehratá s iným zariadením — aj keď org recovery posunula lokálnu epochu o dve vpred), zahodí `sezam abandon-pending-change` (žurnál spred K1 radšej dokončí `sezam finish-pending-change`: `/auth/recover` overí heslo servera, jeho dôkaz sa zapečatí do žurnálu a push pošle nové heslo; review 4acfdde R11): s heslom, ktoré má server teraz, prevezme kľúčový materiál zo servera (Path B, ako pri zmene hesla inde) a žurnál zmaže; dáta a ostatné zmeny ostanú. Pred tým varuje a pýta sa (`--yes` to preskočí; review 526419e N6): zahodí nové heslo nastavené na tomto zariadení a pri rotácii identity kľúča aj ju, takže starý (možno uniknutý) kľúč na serveri ostáva platný a treba hneď znova `sezam rotate-identity`. `sezam push` to pri 403 na vlastnú zmenu hesla poradí spolu s `allow-key-reset`. Rival rotáciu pod lokálnou epochou (`last_pushed < server_epoch ≤ local_epoch`, iný `key_material_hash`) pull aj push hlásia ako `KeyEpochStale` (prevzatie heslom), nie trvalým 409 „must include every active DEK“.
-+Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`.
++Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
  
  ---
  
+@@ -2383,7 +2364,7 @@ Klient                                  Server
+ 11. Pull celý vault
+ ```
+ 
+-**Cross-client testy „heslo zmenené na A, prihlásenie na B“ (lockout review L8):** prevzatie hesla zmeneného inde sa overuje na skutočnom serveri pod uvicorn (`tests/test_integration_client_server.py`, in-memory úložisko), nie proti atrapám. Desktop → desktop pokrývajú testy v tom súbore. Web v `tests/test_cross_client_password_change.py`: celý `web/static/js/app.js` beží v node so skutočnými handlermi (`handleLogin`, `handleShamirGenerate`, `handleOrgRecovery`). Simulované je len okolie prehliadača: IndexedDB v pamäti, ktorá pretrvá medzi reláciami ako profil prehliadača, DOM z obyčajných objektov a Argon2 Worker (Argon2id z node s rovnakými parametrami). Desktop → web (X1): Prehliadač B sa prihlási pred zmenou hesla, takže má keypair a checkpoint pod starým KEK. Potom desktop A zmení heslo (zmení aj salt) a pridá záznam. Staré heslo na B je zlé heslo: server odmietne jeho proof, nevznikne relácia a nič sa nestiahne. Nové heslo prihlási, cache keypairu nahradí aktuálnym wrapom účtu a záznamy z A sa dešifrujú. Na kóde pred review (c8c7b12) test padne, lebo nové heslo zlyhá na checkpointe pod starým KEK (nález #4). Web → desktop (X2): web heslo mení len cez org recovery s novým heslom. Admin si na webe nastaví org recovery a v ďalšej relácii obnoví účet sharmi a novým heslom (epoch 1, nový salt). Desktop so starým heslom dostane pri sync `KeyEpochStale`. Prevzatie so starým heslom odmietne („Wrong current account password“), s novým heslom prevezme kľúčový materiál, dáta sú čitateľné a push prejde. Trezor sa potom otvorí len novým heslom. Nové zariadenie sa starým heslom nepripojí, s novým prečíta všetko a web vidí záznam z desktopu. Na c8c7b12 test padne, lebo web po nastavení org recovery nenájde blob na serveri (nález #3). Desktop/web → mobil (X3): skutočné `AuthService`/`SyncService`/`VaultService` z `mobile/lib` bežia pod `flutter test` (`mobile/test/cross_client_password_change_test.dart`) proti tomu istému serveru. Python test ich spustí s `SEZAM_X3_*` a zahrá A. Bez týchto premenných sa Dart test preskočí. Pod `flutter test` nie sú pluginy: libsodium sa načíta z balíka `sodium_libs` v pub cache (`CryptoService.initForTesting`), Argon2id počíta node (`crypto.argon2Sync`), SQLite ide cez `sqflite_common_ffi` (dev závislosť). Secure storage a path_provider sú kanály v pamäti. Mobil v aplikácii heslo účtu nemení. Zmenu urobenú inde len preberie: pri sync dostane `KeyEpochStaleException` a `adoptPasswordChangedElsewhere` s aktuálnym heslom, alebo pri ďalšom odomknutí heslom so zadaním predchádzajúceho hesla. Telefón B založí prázdny server ako admin, desktop A sa k účtu pripojí obnovou keypairu heslom (opačný smer pokrýva test pripojenia nového telefónu nižšie). Po zmene hesla na A (desktop `change_password`, alebo web org recovery) sa B offline stále otvorí starým heslom, sync skončí `KeyEpochStaleException`. Prevzatie so starým heslom server odmietne. Prevzatie s novým heslom pri výpadku siete pred reláciou nič nezmení a staré heslo stále otvorí všetky záznamy. Prevzatie s novým heslom potom prejde, záznamy z A sú čitateľné a záznam z B sa pushne a A ho vidí. Odvtedy B otvorí offline aj online len nové heslo a server zostane na epoch 1. Na c8c7b12 (s rovnakým testovacím vstupom v `CryptoService`) variant desktop padne: po prevzatí, ktoré zlyhalo na sieti, sa telefón starým heslom už neodomkne (nález #9). Variant web padne už na náleze #3.
++**Cross-client testy „heslo zmenené na A, prihlásenie na B“ (lockout review L8):** prevzatie hesla zmeneného inde sa overuje na skutočnom serveri pod uvicorn (`tests/test_integration_client_server.py`, in-memory úložisko), nie proti atrapám. Desktop → desktop pokrývajú testy v tom súbore. Web v `tests/test_cross_client_password_change.py`: celý `web/static/js/app.js` beží v node so skutočnými handlermi (`handleLogin`, `handleShamirGenerate`, `handleOrgRecovery`). Simulované je len okolie prehliadača: IndexedDB v pamäti, ktorá pretrvá medzi reláciami ako profil prehliadača, DOM z obyčajných objektov a Argon2 Worker (Argon2id z node s rovnakými parametrami). Desktop → web (X1): Prehliadač B sa prihlási pred zmenou hesla, takže má keypair a checkpoint pod starým KEK. Potom desktop A zmení heslo (zmení aj salt) a pridá záznam. Staré heslo na B je zlé heslo: server odmietne jeho proof, nevznikne relácia a nič sa nestiahne. Nové heslo prihlási, cache keypairu nahradí aktuálnym wrapom účtu a záznamy z A sa dešifrujú. Na kóde pred review (c8c7b12) test padne, lebo nové heslo zlyhá na checkpointe pod starým KEK (nález #4). Web → desktop (X2): heslo zmenené na webe cez org recovery (zmenu v nastaveniach pokrýva `tests/test_page_password_change.py`). Admin si na webe nastaví org recovery a v ďalšej relácii obnoví účet sharmi a novým heslom (epoch 1, nový salt). Desktop so starým heslom dostane pri sync `KeyEpochStale`. Prevzatie so starým heslom odmietne („Wrong current account password“), s novým heslom prevezme kľúčový materiál, dáta sú čitateľné a push prejde. Trezor sa potom otvorí len novým heslom. Nové zariadenie sa starým heslom nepripojí, s novým prečíta všetko a web vidí záznam z desktopu. Na c8c7b12 test padne, lebo web po nastavení org recovery nenájde blob na serveri (nález #3). Desktop/web → mobil (X3): skutočné `AuthService`/`SyncService`/`VaultService` z `mobile/lib` bežia pod `flutter test` (`mobile/test/cross_client_password_change_test.dart`) proti tomu istému serveru. Python test ich spustí s `SEZAM_X3_*` a zahrá A. Bez týchto premenných sa Dart test preskočí. Pod `flutter test` nie sú pluginy: libsodium sa načíta z balíka `sodium_libs` v pub cache (`CryptoService.initForTesting`), Argon2id počíta node (`crypto.argon2Sync`), SQLite ide cez `sqflite_common_ffi` (dev závislosť). Secure storage a path_provider sú kanály v pamäti. Zmenu urobenú inde mobil preberie: pri sync dostane `KeyEpochStaleException` a `adoptPasswordChangedElsewhere` s aktuálnym heslom, alebo pri ďalšom odomknutí heslom so zadaním predchádzajúceho hesla. Telefón B založí prázdny server ako admin, desktop A sa k účtu pripojí obnovou keypairu heslom (opačný smer pokrýva test pripojenia nového telefónu nižšie). Po zmene hesla na A (desktop `change_password`, alebo web org recovery) sa B offline stále otvorí starým heslom, sync skončí `KeyEpochStaleException`. Prevzatie so starým heslom server odmietne. Prevzatie s novým heslom pri výpadku siete pred reláciou nič nezmení a staré heslo stále otvorí všetky záznamy. Prevzatie s novým heslom potom prejde, záznamy z A sú čitateľné a záznam z B sa pushne a A ho vidí. Odvtedy B otvorí offline aj online len nové heslo a server zostane na epoch 1. Na c8c7b12 (s rovnakým testovacím vstupom v `CryptoService`) variant desktop padne: po prevzatí, ktoré zlyhalo na sieti, sa telefón starým heslom už neodomkne (nález #9). Variant web padne už na náleze #3.
+ 
+ **Nový telefón sa pripojí k existujúcemu účtu heslom:** `AuthService.connectToServer` na serveri, ktorý už má používateľov, overí heslo obnovou (Path B, `/api/auth/recover`) a otvorí keypair účtu. Ak telefón keypair účtu ešte nemá, prevezme ho (`_moveDeviceToAccount`), rovnako ako desktop pri `connect`: keypair, salt a KDF účtu nahradia vlastné, vlastný lokálny trezor sa odloží (`sezam_vault.db.before-join`), zariadenie sa prihlási a stiahne účet a jeho priečinky a záznamy sa zapíšu znova pod kľúčmi účtu (`VaultService.addCarriedItems`, bez duplikátov pri opakovaní). Odložený trezor sa zmaže až potom. Pri akejkoľvek chybe dovtedy sa vráti databáza aj secure storage a trezor sa znova otvorí, telefón zostane ako bol. Trezor, v ktorom je niečo potvrdené serverom (`commit_seq`), patrí inému účtu a nemení sa. Lokálny trezor sa pri existujúcom serveri nemusí otvárať zadaným heslom účtu, ak je už odomknutý; zamknutý sa otvorí zadaným heslom. „Lokálny trezor existuje“ znamená uložený keypair v secure storage (`hasLocalVault`), nie súbor databázy: ten aplikácia vytvorí prázdny pri štarte (`main.dart` preto zisťuje trezor cez `hasLocalVault`). `SyncService.unreadableOwnDeks` na zariadení bez `kek_dek_id` a bez objektov vráti prázdny zoznam (predtým `recoverFromServer` na prázdnom telefóne padol na „Local KEK id is missing“). Test `test_new_phone_joins_an_existing_account_by_password` v `tests/test_cross_client_password_change.py` (Dart časť `mobile/test/phone_joins_account_test.dart`, spoločný harness `mobile/test/support/real_server_phone.dart`): desktop A založí účet so záznamom, telefón B sa pripojí. Variant „empty“: telefón bez trezoru. Variant „local“: telefón s vlastným offline záznamom; výpadok siete po prihlásení nič nezmení, potom sa záznam presunie do účtu a A ho vidí. V oboch variantoch zlé heslo nič nepripojí, správne heslo pripojí bez druhého účtu na serveri a odvtedy telefón otvorí offline aj online len heslo účtu. Na starom kóde test padne v oboch variantoch na „Nespravne heslo“: prázdna databáza sa považovala za trezor a odomknutý vlastný trezor musel otvoriť aj heslo účtu. Pri zhodnom hesle by telefón dostal pokyn žiadať pozvánku, lebo sa prihlasoval vlastnými kľúčmi.
+ 
+@@ -2418,7 +2399,7 @@ Pri prevzatí rotácie identity presun prepodpíše neodoslané riadky novým k
+ 
+ **Opakované nastavenie (lockout review N4).** Nové nastavenie vytvorí nový recovery kľúč, takže všetky doteraz rozdané kusy prestanú platiť. Ak už je org recovery nastavené, `Vault.setup_org_recovery` bez `replace=True` vyhodí `OrgRecoveryExistsError` a nič nezmení. `sezam org-recovery-setup` zobrazí varovanie a pýta si potvrdenie (predvolene „nie“). Bez terminálu skončí s kódom 1, ak nedostane `--replace`. GUI v tom prípade zobrazí dialóg „Nahradiť Org Recovery“, kde je predvolené „Nie“. Web si potvrdenie pýtal už predtým (`recovery.replace_own` / `replace_stale` / `replace_other_admin`).
+ 
+-**Epocha blobu na serveri (review 688edcb #3b).** `POST /api/org-recovery/store` nesie `key_epoch`, teda epochu KEK, ktorý klient naozaj zabalil. Pri nastavení je to `state.keyEpoch` relácie, pri zmene hesla cez org recovery epocha z journalu (`journalRecoveryStore`; starší journal bez nej použije vlastný `key_epoch`). Server blob s inou epochou, než má účet, odmietne (409) a uloží epochu od klienta. Bez `key_epoch` vráti 400 s výzvou na aktualizáciu klienta. Predtým server zapísal svoju aktuálnu epochu. Relácia, ktorá ešte držala KEK spred zmeny hesla na inom zariadení, tak uložila blob so starým KEK a `/status` ho hlásil ako aktuálny, až kým obnova nezlyhala.
++**Epocha blobu na serveri (review 688edcb #3b).** `POST /api/org-recovery/store` nesie `key_epoch`, teda epochu KEK, ktorý klient naozaj zabalil. Pri nastavení je to `state.keyEpoch` relácie, pri zmene hesla cez org recovery nová epocha v tej istej požiadavke (`org_recovery`). Server blob s inou epochou, než má účet, odmietne (409) a uloží epochu od klienta. Bez `key_epoch` vráti 400 s výzvou na aktualizáciu klienta. Predtým server zapísal svoju aktuálnu epochu. Relácia, ktorá ešte držala KEK spred zmeny hesla na inom zariadení, tak uložila blob so starým KEK a `/status` ho hlásil ako aktuálny, až kým obnova nezlyhala.
+ 
+ ```
+ 1. 3 z 5 dôveryhodných osôb sa fyzicky stretnú
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..bbde116 100644
+index b356dac..2b7f9c1 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
-@@ -35,6 +35,32 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
+@@ -35,6 +35,40 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
  Web a mobil nezdieľajú ani nerotujú identitu (`CLIENT_LACKS`). Tieto kroky
  robí v scenári desktop toho istého účtu. Člen „bob“ je v scenároch desktop.
  
@@ -586,6 +706,14 @@ index b356dac..bbde116 100644
 +  číta. S heslom to vyrieši `sezam team-log init`.
 +- Zmena, ktorú začala a nedokončila staršia verzia, stojí sync, kým ju tá istá
 +  staršia verzia nedokončí (`sezam push`). Trezor sa otvorí a číta.
++  Stránka je vždy tá zo servera, starú verziu nemá: nedokončenú zmenu zo
++  staršej stránky zahodí prvé prihlásenie heslom, ktoré má server, a prihlásenie
++  heslom, ktoré sa naň nedostalo, povie, že platí to spred zmeny. Ak bola tá
++  zmena obnovou dielmi a server ju prijal, diely treba nastaviť znova.
++- Keď na zmenu hesla nepríde vôbec žiadna odpoveď, zariadenie to povie
++  („Nepotvrdené, overuje sa“) a ostane pri doterajšom hesle; ďalšia
++  synchronizácia si vypýta nové, ak ho server prijal. Dovtedy otvára toto
++  zariadenie staré heslo a nové zariadenia nové.
 +- Server obnovený zo zálohy spred zmeny vlastných kľúčov člena (nie admina),
 +  ktorú ešte nevidelo žiadne zariadenie admina: denník tímu o nej vie len to
 +  jedno zariadenie a vrátiť ho nesmie. Trezor na ňom otvorí a číta heslom ako
@@ -596,7 +724,7 @@ index b356dac..bbde116 100644
  ## Obnova servera po strate dát
  
  Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
-@@ -110,13 +136,14 @@ Známe pády hĺbkového testu v tejto oblasti:
+@@ -110,13 +144,14 @@ Známe pády hĺbkového testu v tejto oblasti:
  
  Notebook B zmenil kľúče účtu (`sezam rotate-identity`), server prišiel o
  databázu a naplnil ho notebook A, ktorý o zmene nevedel. Full resync B vráti
@@ -617,7 +745,7 @@ index b356dac..bbde116 100644
  
  - Člen: `sezam allow-key-reset` od admina, `sezam rotate-identity`, `sezam
    team-log readmit`.
-@@ -137,7 +164,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
+@@ -137,7 +172,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
  `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
  
  Nový telefón (R13 i19): prvé prihlásenie sa v tom čase odmietne tou istou
@@ -626,7 +754,56 @@ index b356dac..bbde116 100644
  stratené) to isté prihlásenie prejde, aj na telefóne, ktorý to už skúšal.
  Telefón, ktorý trezor už má, sa odomkne, píše ďalej a pri synchronizácii povie
  to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
-@@ -3748,8 +3775,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
+@@ -1624,8 +1659,8 @@ Teraz:
+ 
+ Testy `tests/test_r13_web_key_store.py`, `tests/test_r13_web_key_store_rules.py`,
+ `tests/test_r13_web_refused_write_named.py`,
+-`tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB13
+-(WB8b, WB8c), WB14 až WB30; program `SecondAdminMachine-r13-d11-saq3-…`
++`tests/test_r13_web_key_store_own_password_change.py`; mutanty KR5, WB1 až WB7,
++WB9 až WB13, WB20 až WB23, WB25 a WB30; program `SecondAdminMachine-r13-d11-saq3-…`
+ a `SecondAdminMachine-r13-sadk2-…` v `tests/property_programs.json`.
+ Program sadk2 bol od základu ebed27d v `tests/known_open_programs.json`
+ (strict xfail, review B3-1 WP8, B3) pre falošný poplach orákula, nie pre chybu
+@@ -1683,33 +1718,10 @@ Ostáva:
+   odpoveď je „nesprávne heslo“ a otázka sa vracia pri každom prihlásení, kým
+   ju používateľ nezruší (vtedy sa zmažú). Odvodenie skúša každý zapamätaný
+   stav po jednom (Argon2), na pomalom zariadení to môže trvať sekundy.
+-- Vlastná zmena hesla stránky (review 2 WP8, B1): čistenie žurnálu maže len
+-  záznamy, ktoré žurnál prebalil (originály) alebo zapísal (kópie). Kľúč,
+-  ktorý stránka uložila pod starým KEK až potom (POST zmeny zlyhal a relácia
+-  pokračovala), ostane a ďalšie prihlásenie s novým heslom sa naň opýta
+-  (`offerWebKeysOfOldKek`). Ak opakovanie žurnálu dostane 409, hoci zmenu už
+-  prijal skorší pokus so stratenou odpoveďou (kľúč sa medzitým zmenil inde),
+-  zmažú sa kópie; originály ostanú pod starým KEK a otázka na staré heslo ich
+-  zachráni, len kým si prehliadač pamätá jeho stav. Prebalenie číta cieľový
+-  záznam mimo transakcie, ktorá zapisuje: záznam, ktorý iná karta medzi nimi
+-  zapíše pod to isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke
+-  riziko; obe karty držia kľúč, ktorý otvorili).
+-- Žurnál, ktorý už žiadne prihlásenie nedokončí (review B3-1 WP8, B1): POST
+-  zmeny hesla stránky zlyhal pred serverom a heslo sa potom zmenilo inde.
+-  Prihlásenie, ktorého KEK nie je ani starý, ani nový KEK žurnálu, a soľ
+-  servera nie je soľ žurnálu, žurnál zahodí (`dropDeadKekRotationJournal`)
+-  a nič iné: originály, ktoré prebalil, aj jeho kópie sú potom záznamy pod
+-  iným KEK a otázka na staré heslo ich prebalí, alebo pri odmietnutí zmaže.
+-  Originály, ktoré čakajúci žurnál prebalil, sa skrývajú pred otázkou aj pred
+-  mazaním len v relácii pod jeho novým KEK (prípad `settleUnfinishedKekRotation`).
+-  Predtým ich čakajúci žurnál skrýval pod každým KEK: nikdy sa neponúkli,
+-  nezmazali ani nepoužili, staré heslo ich otváralo a kľúč, ktorý server
+-  stratil, ostal pri každom prihlásení nepoužiteľný (x1). Test
+-  `test_a_change_the_server_never_saw_hides_nothing_after_a_change_elsewhere`,
+-  mutanty WB26 až WB29. Ak bola zmena stránky prijatá (stratená odpoveď) a heslo
+-  sa potom zmenilo inde, otázka prijme staré heslo zmeny stránky aj heslo pred
+-  ňou (prebalí sa to, ktoré si prehliadač pamätá a ktoré používateľ zadá; zvyšok
+-  sa potom zmaže).
++- Vlastná zmena hesla stránky prebalí záznamy v transakcii, v ktorej ju prevezme.
++  Cieľový záznam číta mimo nej: záznam, ktorý iná karta medzi tým zapíše pod to
++  isté id, kontrola C7 nevidí a prebalenie ho prepíše (nízke riziko; obe karty
++  držia kľúč, ktorý otvorili).
+ - Bez potvrdeného denníka (napr. na ceste bez denníka) idú kľúče z úložiska
+   do množiny kľúčov, ktoré jadro (`folder_key`) pozná; pečatiaci kľúč nových
+   zápisov sa nevyberá cez jadro s denníkom (požiadavka (2) plánu WP8 nie je
+@@ -3748,8 +3760,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
  vpustená“ a ďalší re-key by jej dal nový kľúč). Desktop vypíše príkaz
  `sezam grant-access`, ktorým jej admin kľúč dá, ak ju v tíme chce. Kto bol naozaj
  znova vpustený, má obálku z toho prístupu, aj keď ju ďalšie stratené re-key
@@ -680,7 +857,7 @@ index 08df37a..648a54f 100644
            _switchTile(
              icon: Icons.fingerprint_rounded,
 diff --git a/mobile/lib/services/auth_service.dart b/mobile/lib/services/auth_service.dart
-index f934724..776aac1 100644
+index f934724..bed0abf 100644
 --- a/mobile/lib/services/auth_service.dart
 +++ b/mobile/lib/services/auth_service.dart
 @@ -27,7 +27,6 @@ import '../models/vault_models.dart';
@@ -952,7 +1129,7 @@ index f934724..776aac1 100644
        current = await _deriveExisting(
          currentPassword,
          hexToBytes(local.saltHex),
-@@ -3480,142 +3491,157 @@ class AuthService {
+@@ -3480,142 +3491,143 @@ class AuthService {
            'hand a new device the account keys without the team anchor',
          );
        }
@@ -1027,27 +1204,7 @@ index f934724..776aac1 100644
 -        kekDekId,
 -        userId,
 -        preAnchor,
-+      final genesis = anchor.genesis;
-+      final envelope = genesis == null
-+          ? _crypto.wrapKeypair(keys, newKek, kekDekId, userId)
-+          : _crypto.wrapAccountKeypair(
-+              keys,
-+              genesis,
-+              newKek,
-+              kekDekId,
-+              userId,
-+              anchor.preAnchor,
-+            );
-+      // What this phone would refuse to take over never goes out.
-+      _crypto.zeroize(
-+        await _openAnchoredAccountKeypair(
-+          envelope,
-+          newKek,
-+          userId,
-+          previousKek: kek,
-+          fromServer: true,
-+        ),
-       );
+-      );
 -      try {
 -        await _sync.advanceKeyEpoch(
 -          username: username,
@@ -1067,6 +1224,17 @@ index f934724..776aac1 100644
 -            'current_auth_proof': bytesToHex(
 -              Uint8List.sublistView(current, 32, 64),
 -            ),
++      final genesis = anchor.genesis;
++      final envelope = genesis == null
++          ? _crypto.wrapKeypair(keys, newKek, kekDekId, userId)
++          : _crypto.wrapAccountKeypair(
++              keys,
++              genesis,
++              newKek,
++              kekDekId,
++              userId,
++              anchor.preAnchor,
++            );
 +      unopened = await _sync.advanceKeyEpoch(
 +        username: username,
 +        userId: userId,
@@ -1161,6 +1329,7 @@ index f934724..776aac1 100644
 -      return served?.toLowerCase() == bytesToHex(salt);
 -    } catch (_) {
 -      return null;
+-    }
 +  /// What the bundle under a new password says of the team: the genesis this
 +  /// account's keys name or this phone confirmed, and the password states
 +  /// left before it had one (capability runs 269, 273), so no client moves
@@ -1183,27 +1352,23 @@ index f934724..776aac1 100644
 +      account.preAnchor,
 +      await _preAnchorHistory(),
 +    );
-+    final held = account.confirmedGenesis;
 +    // One this phone left (forgetTeamLogPin) is no anchor any more.
-+    if (held != null && await _changedAccountAnchor(userId, null, kek) != null) {
-+      if (await _crypto.passwordReopensPreAnchor(newPassword, known)) {
-+        return null;
-+      }
-+      return (genesis: held, preAnchor: known);
-     }
-+    final genesis = await readConfirmedTeamGenesis(userId);
++    final named = await _changedAccountAnchor(userId, null, kek);
++    final genesis = named ?? await readConfirmedTeamGenesis(userId);
 +    if (genesis == null) return (genesis: null, preAnchor: null);
 +    if (await _crypto.passwordReopensPreAnchor(newPassword, known)) return null;
 +    return (
 +      genesis: genesis,
-+      preAnchor: _crypto.addPreAnchor(
-+        known,
-+        hexToBytes(local.saltHex),
-+        local.kdf.timeCost,
-+        local.kdf.memoryCost,
-+        local.kdf.parallelism,
-+        kek,
-+      ),
++      preAnchor: named != null
++          ? known
++          : _crypto.addPreAnchor(
++              known,
++              hexToBytes(local.saltHex),
++              local.kdf.timeCost,
++              local.kdf.memoryCost,
++              local.kdf.parallelism,
++              kek,
++            ),
 +    );
    }
  
@@ -1217,7 +1382,7 @@ index f934724..776aac1 100644
    Future<void> _persistKeypairState({
      required String userObjectId,
      required String encryptedKeypairHex,
-@@ -3988,6 +4014,11 @@ class AuthResult {
+@@ -3988,6 +4000,11 @@ class AuthResult {
    /// a wrong password; the lock screen shows its own page for it.
    final bool schemaRefused;
  
@@ -1229,7 +1394,7 @@ index f934724..776aac1 100644
    const AuthResult._({
      required this.success,
      this.userId,
-@@ -3997,8 +4028,21 @@ class AuthResult {
+@@ -3997,8 +4014,21 @@ class AuthResult {
      this.usernameTaken = false,
      this.teamLog,
      this.schemaRefused = false,
@@ -1879,10 +2044,10 @@ index 02acea7..f283550 100644
      final team = log?.team;
 diff --git a/mobile/lib/widgets/password_change_dialog.dart b/mobile/lib/widgets/password_change_dialog.dart
 new file mode 100644
-index 0000000..1f13825
+index 0000000..df7df9f
 --- /dev/null
 +++ b/mobile/lib/widgets/password_change_dialog.dart
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,143 @@
 +import 'package:flutter/material.dart';
 +
 +import '../services/auth_service.dart';
@@ -1968,9 +2133,7 @@ index 0000000..1f13825
 +    canPop: !_saving,
 +    child: AlertDialog(
 +      title: Text(
-+        widget.anchor
-+            ? 'Dôvera tímu pre nové zariadenia'
-+            : 'Zmeniť heslo účtu',
++        widget.anchor ? 'Dôvera tímu pre nové zariadenia' : 'Zmeniť heslo účtu',
 +      ),
 +      content: SingleChildScrollView(
 +        child: _done != null
@@ -2157,10 +2320,20 @@ index 46aa1ac..90f33b4 100644
              signingSecretKey: rotated.sk,
            )
 diff --git a/mobile/test/key_rotation_test.dart b/mobile/test/key_rotation_test.dart
-index 6695cb2..1398cde 100644
+index 6695cb2..290744b 100644
 --- a/mobile/test/key_rotation_test.dart
 +++ b/mobile/test/key_rotation_test.dart
-@@ -73,11 +73,10 @@ Map<String, dynamic> _dek(
+@@ -9,7 +9,9 @@ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
++import 'package:sezam_mobile/services/auth_service.dart';
+ import 'package:sezam_mobile/services/key_rotation.dart';
++import 'package:sezam_mobile/widgets/password_change_dialog.dart';
+ 
+ class _FakeCrypto implements DekRekeyCrypto {
+   int signed = 0;
+@@ -73,11 +75,10 @@ Map<String, dynamic> _dek(
  
  List<Map<String, dynamic>> _plan(
    List<Map<String, dynamic>> rows, {
@@ -2173,7 +2346,7 @@ index 6695cb2..1398cde 100644
    newKek: _new,
    oldKek: oldKek,
    crypto: crypto ?? _FakeCrypto(),
-@@ -145,25 +144,64 @@ void main() {
+@@ -145,28 +146,83 @@ void main() {
        expect(changed.single['id'], 'LOCAL');
      });
  
@@ -2252,11 +2425,30 @@ index 6695cb2..1398cde 100644
      });
    });
  
++  test('what the person is told after a change of the password', () {
++    String told({int unopened = 0, bool shares = false}) => passwordChangedText(
++      AuthResult.passwordChanged(
++        userId: 'me',
++        unopenedKeys: unopened,
++        printShares: shares,
++      ),
++    );
++    expect(
++      told(),
++      'Heslo je zmenené. Na ostatných zariadeniach sa prihláste novým.',
++    );
++    expect(told(unopened: 2), contains('(2), ostali, ako boli'));
++    expect(told(shares: true), contains('vytlačte nové'));
++  });
++
+   group('service wiring', () {
+     const auth = 'lib/services/auth_service.dart';
+     const sync = 'lib/services/sync_service.dart';
 diff --git a/mobile/test/lockout_review_test.dart b/mobile/test/lockout_review_test.dart
-index ca748ce..4f0d10d 100644
+index ca748ce..ad68464 100644
 --- a/mobile/test/lockout_review_test.dart
 +++ b/mobile/test/lockout_review_test.dart
-@@ -61,13 +61,14 @@ void main() {
+@@ -61,13 +61,30 @@ void main() {
        expect(move.indexOf('_sync.rekeyLocalVault('), greaterThan(identity));
      });
  
@@ -2273,30 +2465,39 @@ index ca748ce..4f0d10d 100644
 +      expect(move, contains('oldKek: currentKek'));
        expect(move, contains('newKek: backupKek'));
 -      expect(move, contains('on LocalDekRekeyException'));
++    });
++
++    // Locked between the pull and the plan of the change, a phone without the
++    // copy would find no own key it can open, and name them all as left.
++    test('a password change runs on copies of the KEK and the keys', () {
++      final change = _body(
++        _auth,
++        'Future<AuthResult> changePassword({',
++        '/// What the bundle under a new password says',
++      );
++      final copy = change.indexOf('Uint8List.fromList(unlockedKek)');
++      expect(copy, greaterThan(0));
++      expect(change.indexOf('await '), greaterThan(copy)); // a lock wipes it
++      expect(change, contains('oldKek: kek,'));
++      expect(change, contains('signingSecretKey: signingKey,'));
++      expect('unlockedKek'.allMatches(change), hasLength(3));
      });
  
      test('biometrics and the unlocked vault follow the backup KEK', () {
 diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
-index 647b353..640787e 100644
+index 647b353..7d642cb 100644
 --- a/mobile/test/phone_device_test.dart
 +++ b/mobile/test/phone_device_test.dart
-@@ -18,6 +18,7 @@ import 'package:sezam_mobile/services/database_service.dart';
- import 'package:sezam_mobile/services/sync_service.dart';
- import 'package:sezam_mobile/services/unsent_changes.dart';
- import 'package:sezam_mobile/services/vault_service.dart';
-+import 'package:sezam_mobile/widgets/password_change_dialog.dart';
- 
- import 'support/real_server_phone.dart';
- 
-@@ -41,6 +42,7 @@ void main() {
+@@ -41,6 +41,8 @@ void main() {
          final resolved = <String>[];
          // web-p7 review 2 B1: what the last pull gave the conflict dialog.
          var pulledConflicts = <String>[];
-+        String? told; // what the password dialog says after the change
++        Map<String, Object>?
++        told; // what the password dialog tells after the change
  
          Future<Map<String, dynamic>> view() async {
            if (!unlocked) {
-@@ -161,6 +163,28 @@ void main() {
+@@ -161,6 +163,34 @@ void main() {
                }
                unlocked = r.success;
                return r.success ? null : 'unlock: ${r.error}';
@@ -2308,13 +2509,19 @@ index 647b353..640787e 100644
 +              return r.success ? null : 'unlock: ${r.error}';
 +            // Settings: Zmeniť heslo účtu (password_change_dialog.dart).
 +            case 'change_password':
-+              final r = await auth.changePassword(
++              // dynamic: this file also runs on the code before the change.
++              final dynamic r = await (auth as dynamic).changePassword(
 +                currentPassword: cmd['password'] as String,
 +                newPassword: cmd['new_password'] as String,
 +              );
 +              unlocked = vault.isUnlocked;
-+              if (r.success) told = passwordChangedText(r);
-+              return r.error;
++              if (r.success as bool) {
++                told = {
++                  'unopened': r.unopenedKeys as int,
++                  'print_shares': r.printShares as bool,
++                };
++              }
++              return r.error as String?;
 +            // The dialog a sync opens after a change made on another device.
 +            case 'adopt':
 +              final r = await auth.adoptPasswordChangedElsewhere(
@@ -2325,7 +2532,7 @@ index 647b353..640787e 100644
              case 'lock':
                await auth.lock();
                unlocked = false;
-@@ -295,8 +319,46 @@ void main() {
+@@ -295,8 +325,46 @@ void main() {
            String? error;
            resolved.clear();
            pulledConflicts = [];
@@ -2373,7 +2580,7 @@ index 647b353..640787e 100644
              await net.settle();
            } on Error catch (e, stack) {
              // A programming error is the phone's bug, not a refusal.
-@@ -304,11 +366,16 @@ void main() {
+@@ -304,11 +372,16 @@ void main() {
            } on Object catch (e) {
              error = 'refused: ${e.runtimeType}: $e';
            }
@@ -2525,10 +2732,10 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..7c3e568 100644
+index 7af09d3..97ad39d 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -50,6 +50,16 @@ class Mutant:
+@@ -50,6 +50,20 @@ class Mutant:
  
  
  SERVER = "server/app/team_log.py"
@@ -2542,10 +2749,14 @@ index 7af09d3..7c3e568 100644
 +KCP = "tests/test_page_password_change.py::"
 +KCPS = "tests/test_page_printed_shares.py::"
 +KCJ = "web/static/js/app.js"
++KCD = "tests/test_phone_password_change.py::"
++KCDS = "mobile/lib/services/sync_service.dart"
++KCDA = "mobile/lib/services/auth_service.dart"
++KCDK = "mobile/lib/services/key_rotation.dart"
  DATABASE = "server/app/database.py"
  WHOLE = "server/app/whole.py"
  S1W = "tests/test_s1_whole_database.py"
-@@ -271,9 +281,9 @@ MUTANTS = (
+@@ -271,9 +285,9 @@ MUTANTS = (
      # keep_opened at receipt), so the hold no longer changed any outcome.
      Mutant(
          "R16", "revert", "src/sezam/vault/sync_client.py",
@@ -2558,7 +2769,7 @@ index 7af09d3..7c3e568 100644
          "capability run 277 (#513): the takeover sends a rotation the server lost again, "
          "or the devices waiting for it wait for good",
      ),
-@@ -397,10 +407,10 @@ MUTANTS = (
+@@ -397,10 +411,10 @@ MUTANTS = (
      ),
      Mutant(
          "O7", "open", "src/sezam/vault/outbox.py",
@@ -2572,7 +2783,7 @@ index 7af09d3..7c3e568 100644
      ),
      # Similar faults: the same rule broken in another branch -----------------
      Mutant(
-@@ -1065,8 +1075,8 @@ MUTANTS = (
+@@ -1065,8 +1079,8 @@ MUTANTS = (
      ),
      Mutant(
          "N6b", "revert", "src/sezam/vault/crud.py",
@@ -2583,7 +2794,7 @@ index 7af09d3..7c3e568 100644
          ("tests/test_r12_n6_password_change_keeps_unsent_copy.py",),
          "R12-N6: the copy of the unsent work stays under the old password",
      ),
-@@ -1120,13 +1130,6 @@ MUTANTS = (
+@@ -1120,13 +1134,6 @@ MUTANTS = (
          ("tests/test_r11_phone_rollback_one_reply.py",),
          "R12 (phone): one 409 history_changed marks the server as gone back",
      ),
@@ -2597,7 +2808,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "N7h", "revert", "src/sezam/vault/revocation.py",
          "        if not pinned_before:\n",
-@@ -1219,9 +1222,9 @@ MUTANTS = (
+@@ -1219,9 +1226,9 @@ MUTANTS = (
          "R12 part 3: a bare challenge signature logs in again",
      ),
      Mutant(
@@ -2610,7 +2821,7 @@ index 7af09d3..7c3e568 100644
          ("tests/test_r12_bare_signature_login_gone.py",),
          "R12 part 3: the desktop signs the org recovery challenge bare",
      ),
-@@ -1270,10 +1273,8 @@ MUTANTS = (
+@@ -1270,10 +1277,8 @@ MUTANTS = (
      # while a sibling holds the rotation; it relies on the wait ending.
      Mutant(
          "TL2", "open", "src/sezam/vault/sync_client.py",
@@ -2623,7 +2834,7 @@ index 7af09d3..7c3e568 100644
          ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
          "a device whose key a sibling's rotation retired is not told to take the keys over",
      ),
-@@ -1360,7 +1361,7 @@ MUTANTS = (
+@@ -1360,7 +1365,7 @@ MUTANTS = (
      ),
      Mutant(
          "RG11", "revert", "src/sezam/vault/sync_resync.py",
@@ -2632,7 +2843,7 @@ index 7af09d3..7c3e568 100644
          "            pass\n",
          ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
          "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
-@@ -1525,27 +1526,19 @@ MUTANTS = (
+@@ -1525,27 +1530,19 @@ MUTANTS = (
      ),
      # R13 deep run d9 (sa93): an identity rotation after the server lost its team log.
      Mutant(
@@ -2665,7 +2876,7 @@ index 7af09d3..7c3e568 100644
      # R13 deep run 48915015061 (sa3).
      Mutant(
          "LS1", "revert", "src/sezam/vault/pending_states.py",
-@@ -1731,7 +1724,7 @@ MUTANTS = (
+@@ -1731,7 +1728,7 @@ MUTANTS = (
          "        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):\n",
          "        if sent is None or len(signed) != len(accepted) or not all(signed.values()):\n",
          ("tests/test_r13_push_answer_is_no_rollback.py",),
@@ -2674,7 +2885,7 @@ index 7af09d3..7c3e568 100644
      ),
      Mutant(
          "PA1d", "revert", "src/sezam/vault/sync_state.py",
-@@ -1921,13 +1914,6 @@ MUTANTS = (
+@@ -1921,13 +1918,6 @@ MUTANTS = (
          (WRT + "::test_nothing_is_pulled_without_need",),
          'R13 i21: every queued team change pulls first',
      ),
@@ -2688,7 +2899,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "QR6", "open", "tests/test_sync_state_machine.py",
          ' & self.removals_ordered\n',
-@@ -2493,13 +2479,6 @@ MUTANTS = (
+@@ -2493,13 +2483,6 @@ MUTANTS = (
          ("tests/test_rekey_rebase_waits_for_missing_key.py",),
          "WP6 review 1 MX3: after a server rollback the push also names a key's holder as the way out (RC1 rule b: the full resync is)",
      ),
@@ -2702,7 +2913,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "MK15", "open", "src/sezam/vault/key_wait.py",
          "    return may_open_held(db, key, team, db.get_meta(\"user_id\") or \"\")\n",
-@@ -2867,43 +2846,7 @@ MUTANTS = (
+@@ -2867,43 +2850,7 @@ MUTANTS = (
          (CDT + "::test_an_item_of_theirs_the_desktop_lost_is_not_brought_back_unseen",),
          "R13 i25: the way out brings back an item of the member's own the desktop had lost, unreported",
      ),
@@ -2747,7 +2958,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "WO6", "open", "tests/test_sync_state_machine.py",
          "            assert row[\"version\"] >= version and opens, (\n",
-@@ -2913,29 +2856,10 @@ MUTANTS = (
+@@ -2913,29 +2860,10 @@ MUTANTS = (
      ),
      Mutant(
          "WO7", "open", "tests/test_sync_state_machine.py",
@@ -2781,7 +2992,7 @@ index 7af09d3..7c3e568 100644
      ),
      # R13 i17: a new phone's sign-in while the server has lost the team log.
      Mutant(
-@@ -3228,30 +3152,6 @@ MUTANTS = (
+@@ -3228,30 +3156,6 @@ MUTANTS = (
          "Review 1 of WP8 (B1): a write the server held back for the team log it lost is remembered as a "
          "refused ciphertext; once a device puts the same log back, Retry never sends it again",
      ),
@@ -2812,7 +3023,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "WB9", "open", "web/static/js/app.js",
          "    const password = await askWebPassword(t('key_store.old_password'));\n",
-@@ -3290,54 +3190,7 @@ MUTANTS = (
+@@ -3290,54 +3194,7 @@ MUTANTS = (
          ("tests/test_r13_web_key_store_rules.py",),
          "Review 1 of WP8 (B4 B): of two kept records that would both open, the first opens (not fail closed)",
      ),
@@ -2868,7 +3079,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "WB20", "open", "web/static/js/app.js",
          "    // The user gave the password once: what an even older one sealed goes.\n    await forgetWebKeysOfOldKek(_sodium);\n",
-@@ -3370,14 +3223,6 @@ MUTANTS = (
+@@ -3370,14 +3227,6 @@ MUTANTS = (
          "Review 2 of WP8 (B2 C2): the pull's kept keys skip its refused team keys (a log that is not the "
          "confirmed one, or one that lets this account not hold the key)",
      ),
@@ -2883,7 +3094,7 @@ index 7af09d3..7c3e568 100644
      # R13 d13-tle1 (product part): a /api/sync POST refused for a stale key
      # epoch ends the session, named, as the pull's newer epoch does.
      Mutant(
-@@ -3413,39 +3258,6 @@ MUTANTS = (
+@@ -3413,39 +3262,6 @@ MUTANTS = (
          "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is never sent again "
          "against the same log, even once the folder went out (Retry stuck for good)",
      ),
@@ -2923,7 +3134,38 @@ index 7af09d3..7c3e568 100644
      # Review B3-1 of WP8 (B2): R3 for an item whose folder is on the server.
      Mutant(
          "WB30", "open", "web/static/js/app.js",
-@@ -11911,13 +11723,6 @@ MUTANTS += (
+@@ -4880,12 +4696,12 @@ MUTANTS = (
+     ),
+     Mutant(
+         "KP15", "revert", "mobile/lib/services/auth_service.dart",
+-        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||\n"
++        "              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) ||\n"
+         "          ((previousPassword != null ||\n"
+         "                  (continuityKek != null &&\n"
+         "                      !_bytesEqual(continuityKek, kek))) &&\n"
+         "              await _sync.keptKeysBehind(kek))) {\n",
+-        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) {\n",
++        "              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty)) {\n",
+         (PHONE_KEY_STORE_TAKEOVER + "[locked]",),
+         "D2: a locked takeover of a password changed elsewhere, on a phone without an own key row, leaves the "
+         "kept keys under the old KEK",
+@@ -4900,11 +4716,10 @@ MUTANTS = (
+     # Review 2 of the phone package (B1): every KEK move takes the store along.
+     Mutant(
+         "KP17", "revert", "mobile/lib/services/auth_service.dart",
+-        "    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty &&\n"
+-        "        _bytesEqual(currentKek, backupKek)) {\n"
+-        "      return _vault.kekMatchesServer;\n",
+-        "    if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
+-        "      return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n",
++        "      if (_bytesEqual(currentKek, backupKek)) return _vault.kekMatchesServer;\n",
++        "      if ((await _sync.unreadableOwnDeks(backupKek, localUserId)).isEmpty) {\n"
++        "        return _vault.kekMatchesServer && _bytesEqual(currentKek, backupKek);\n"
++        "      }\n",
+         (PHONE_KEY_STORE_KEK_MOVE + "[import]",),
+         "D2: a .sezam-key import with another KEK, on a phone without an own key row, leaves the kept keys "
+         "under the old KEK; the next keep quarantines the keys it holds (x1 once the envelope is lost)",
+@@ -11911,13 +11726,6 @@ MUTANTS += (
          "the command the log names raises a reader",
      ),
      # ── I7: a member only a log that lost their removal lets back in rotates ──
@@ -2937,7 +3179,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "I72", "branch", "src/sezam/vault/sync_own_keys.py",
          "                        else self._is_back_unasked(state, dek_id, user_id):",
-@@ -11926,9 +11731,9 @@ MUTANTS += (
+@@ -11926,9 +11734,9 @@ MUTANTS += (
          "L2: the same envelope from the check that seals again what no key of the log opens",
      ),
      Mutant(
@@ -2950,7 +3192,7 @@ index 7af09d3..7c3e568 100644
          ("tests/test_r13_rotated_and_back.py::test_nor_when_the_admin_rotates",),
          "L2: the same envelope from the admin's own rotation",
      ),
-@@ -11953,14 +11758,6 @@ MUTANTS += (
+@@ -11953,14 +11761,6 @@ MUTANTS += (
          ("tests/test_r13_rotated_and_back.py::test_a_member_let_in_again_before_the_loss_gets_the_key[re-keyed twice since-page]",),
          "lockout: the same on the page",
      ),
@@ -2965,7 +3207,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "GK25", "revert", GK_PY,
          "(key := teamlog.current_key(state, folder)) in here}\n",
-@@ -13144,13 +12941,6 @@ MUTANTS += (
+@@ -13144,13 +12944,6 @@ MUTANTS += (
          (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[the second]", EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "the envelope of a lost and replaced folder key waits for good, and with it a grant",
      ),
@@ -2979,7 +3221,7 @@ index 7af09d3..7c3e568 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13019,439 @@ MUTANTS += (
+@@ -13229,6 +13022,567 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -3415,6 +3657,134 @@ index 7af09d3..7c3e568 100644
 +        'kept = obj.parent_ref\n',
 +        (KCV + "test_a_former_admin_seals_the_folder_keys_he_made_again",),
 +        "a member's own key names any folder, in any push",
++    ),
++    # The phone's half.
++    Mutant(
++        "KC62", "open", KCDS,
++        "        await _sync(); // what the server has now, and what waits here goes out\n",
++        "",
++        (KCD + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
++        "a key made on another device refuses the phone's password change every time",
++    ),
++    Mutant(
++        "KC63", "open", KCDS,
++        "            ? await _servesSalt(username, keyRotation['argon2_salt'] as String)\n",
++        "            ? false\n",
++        (KCD + "test_an_answer_that_does_not_come_is_asked_for",),
++        "the phone does not ask what became of a try without an answer: the server has the new password, the phone "
++        "says that nothing was changed",
++    ),
++    Mutant(
++        "KC64", "open", KCDS,
++        "          if (last) throw const KeyChangeNotConfirmed();\n",
++        "          if (last) rethrow;\n",
++        (KCD + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
++        "the phone says that nothing was changed when it does not know",
++    ),
++    Mutant(
++        "KC65", "open", KCDS,
++        "      (e.statusCode == 401 ||\n"
++        "          const {\n"
++        "            'atomic_batch_conflict',\n",
++        "      (const {\n"
++        "            'atomic_batch_conflict',\n",
++        (KCD + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
++        "a token that ran out while the person typed refuses the phone's password change",
++    ),
++    Mutant(
++        "KC66", "open", KCDS,
++        "            'key_change_misses_deks',\n",
++        "",
++        (KCD + "test_what_moved_on_meanwhile_is_taken_into_the_change",),
++        "a key made on another device between the phone's pull and its request refuses the change",
++    ),
++    Mutant(
++        "KC67", "open", KCDS,
++        "          'unopened_deks': unopened,\n",
++        "",
++        (KCD + "test_a_key_no_password_opens_stops_nothing",),
++        "one own key that opens under no password refuses every password change on the phone, for good",
++    ),
++    Mutant(
++        "KC68", "revert", KCDA,
++        "    final kek = Uint8List.fromList(unlockedKek);\n"
++        "    final keys = Uint8List.fromList([...signingSk, ...encryptionSk]);\n",
++        "    final kek = unlockedKek;\n"
++        "    final keys = Uint8List.fromList([...signingSk, ...encryptionSk]);\n",
++        (KCD + "test_the_phones_rules_of_a_key_change",),
++        "a phone that locks itself during the change goes on with a wiped KEK: no own key opens, all are named as "
++        "left behind and stay under a password the server no longer takes",
++    ),
++    Mutant(
++        "KC69", "revert", KCDA,
++        "      if ((recoveredUserObjectId != null &&\n"
++        "              (await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty) ||\n",
++        "      if ((await _sync.unreadableOwnDeks(kek, userObjectId)).isNotEmpty ||\n",
++        (KCD + "test_a_key_no_password_opens_stops_nothing",),
++        "one own key that opens under no password keeps the phone shut offline: it asks for a previous password "
++        "that no one has",
++    ),
++    Mutant(
++        "KC70", "revert", "mobile/lib/services/vault_service.dart",
++        "        // and the rest opens. It kept the whole vault shut (SPEC G4).\n",
++        "        if (row['owner_id'] == _userId) rethrow;\n",
++        (KCD + "test_a_key_no_password_opens_stops_nothing",),
++        "one own key that opens under no password keeps the whole vault shut",
++    ),
++    Mutant(
++        "KC71", "open", KCDA,
++        "          recovery['configured'] == true && recovery['created_by'] == userId;\n",
++        "          false;\n",
++        (KCD + "test_an_account_with_printed_shares_is_told_to_print_them_again",),
++        "nobody hears that the printed shares belong to the password before",
++    ),
++    Mutant(
++        "KC72", "revert", KCDK,
++        "    final dek = _rawDek(row, oldKek, crypto, isEnvelope);\n"
++        "    if (dek == null) continue;\n"
++        "    try {\n"
++        "      final version = row['version'] as int? ?? 1;\n",
++        "    final dek = _rawDek(row, oldKek, crypto, isEnvelope)!;\n"
++        "    try {\n"
++        "      final version = row['version'] as int? ?? 1;\n",
++        (KCD + "test_the_phones_rules_of_a_key_change",),
++        "an own key that neither password opens keeps the phone on the password before, for good",
++    ),
++    Mutant(
++        "KC73", "open", KCDK,
++        "    if (!_isLiveDek(row) || row['queued'] == 1) continue;\n",
++        "    if (!_isLiveDek(row)) continue;\n",
++        (KCD + "test_the_phones_rules_of_a_key_change",),
++        "the change makes a key the server never had, at a version it refuses: no password change until it is sent",
++    ),
++    Mutant(
++        "KC74", "revert", KCDA,
++        "    final currentKek = Uint8List.fromList(unlocked);\n",
++        "    final currentKek = unlocked;\n",
++        (KCD + "test_the_phones_rules_of_a_key_change",),
++        "a lock during a .sezam-key import wipes the KEK the keys move from: none moves, the import then drops it",
++    ),
++    Mutant(
++        "KC75", "open", KCDA,
++        "    final genesis = named ?? await readConfirmedTeamGenesis(userId);\n",
++        "    const String? genesis = null;\n",
++        (KCD + "test_a_change_keeps_the_team_the_keys_name",),
++        "a new password drops what the account's keys say of the team: a new device trusts whatever the server shows",
++    ),
++    Mutant(
++        "KC76", "open", KCDA,
++        "    if (await _crypto.passwordReopensPreAnchor(newPassword, known)) return null;\n",
++        "",
++        (KCD + "test_a_change_keeps_the_team_the_keys_name",),
++        "the password from before the anchor again: the server can hand a new device the keys without it",
++    ),
++    Mutant(
++        "KC77", "open", KCDS,
++        "        if (unsure && (!refused || taken == null)) {\n",
++        "        if (unsure && !refused) {\n",
++        (KCD + "test_no_answer_at_all_is_said_and_the_next_sync_asks",),
++        "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
++        "password and nothing was changed here",
 +    ),
  )
  
@@ -4054,7 +4424,7 @@ index d338657..2e482c7 100644
          return "team log gives this account no access to the key"
      granted = state.access.get(key_folder, {}).get(target_id)
 diff --git a/server/app/unsigned_fields.py b/server/app/unsigned_fields.py
-index 5370009..4f5787c 100644
+index 5370009..709dc6d 100644
 --- a/server/app/unsigned_fields.py
 +++ b/server/app/unsigned_fields.py
 @@ -152,7 +152,7 @@ FIELDS: dict[str, Field] = {
@@ -4166,6 +4536,60 @@ index 5370009..4f5787c 100644
          "OrgRecoveryBlobResponse.stale": Field(HINT, "only ends the recovery (withholding)", ("handleOrgRecovery",)),
          "OrgRecoveryKeypairResponse.encrypted_keypair": _signed("decryptLoginKeypair"),
          "OrgRecoveryKeypairResponse.user_id": _signed("decryptLoginKeypair"),
+@@ -708,10 +707,8 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+         "PushResponse.accepted": Field(
+             HINT, "marks the sent version clean (markClean); a lie keeps it from the server, which could drop "
+             "it anyway (withholding), and the next pull brings the server's copy checked",
+-            ("_push", "markClean", "advanceKeyEpoch")),
+-        "PushResponse.conflicts": Field(
+-            HINT, "counted and shown; the write stays queued, a key-epoch advance with one is refused",
+-            ("_push", "advanceKeyEpoch")),
++            ("_push", "markClean")),
++        "PushResponse.conflicts": Field(HINT, "counted and shown; the write stays queued", ("_push",)),
+         "PushResponse.token": Field(HINT, _TOKEN, ("advanceKeyEpoch",)),
+         "PushObjectResult.id": Field(HINT, "names the sent write a result is about; see .accepted, .conflicts"),
+         "PushObjectResult.commit_seq": Field(
+@@ -720,10 +717,7 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             "lie only drops a write the server may drop anyway (withholding)",
+             ("markClean",)),
+         "PushObjectResult.server_payload_hash": Field(
+-            HINT, "equal to the sent hash counts a key-epoch advance's DEK as landed by an earlier attempt; a "
+-            "lie leaves a wrap the server did not keep, as dropping it would (withholding). With the code "
+-            "collected_object, the base as .server_version",
+-            ("advanceKeyEpoch", "_push")),
++            HINT, "with the code collected_object, the base as .server_version", ("_push",)),
+         "PushObjectResult.server_version": Field(
+             HINT, "with the code collected_object, the base of this phone's own queued change, for the server's "
+             "version check only; one the server never takes (outside [0, 2^31-2], a hash that is no SHA-256 "
+@@ -737,7 +731,9 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+             HINT, "refused outside the server policy's bounds, never guessed", ("accountKdfParams",)),
+         "MetaResponse.argon2_salt": Field(
+             HINT, "the salt the keypair wrap opens under (AEAD); this phone's own params while it is the "
+-            "local salt", ("_accountKdfFor",)),
++            "local salt. After a password change nobody answered: ours means that the server took it; a lie "
++            "only words the answer, the phone takes the change over from keys that open under the new password",
++            ("_accountKdfFor", "_servesSalt")),
+         "MetaResponse.version": Field(UNREAD, "the name is an object's version; the server's is not read"),
+         **_auth_fields("requireCanonicalUserObjectId", "signAuthChallenge", "_openAnchoredAccountKeypair"),
+         "VerifyResponse.user_id": Field(
+@@ -798,12 +794,12 @@ CLIENT_FIELDS: dict[str, dict[str, Field]] = {
+                               "the phone never calls /api/ai-anchor"),
+         # ── Org recovery ──
+         **{key: Field(
+-            HINT, "only refuses a password change of the account that set org recovery up (publishTeamAnchor); "
+-            "a lie the other way leaves the recovery wrapping the old KEK, which the server could make useless "
+-            "by dropping its blob anyway (withholding)", ("publishTeamAnchor",)) for key in (
+-            "OrgRecoveryStatusResponse.configured", "OrgRecoveryStatusResponse.created_by",
+-            "OrgRecoveryStatusResponse.stale")},
++            HINT, "after a password change only says whether to print the recovery shares again; a lie leaves "
++            "shares of the old KEK, which the server could make useless by dropping its blob anyway "
++            "(withholding)", ("changePassword",)) for key in (
++            "OrgRecoveryStatusResponse.configured", "OrgRecoveryStatusResponse.created_by")},
+         **{key: Field(UNREAD, "the names read are a signed team log record's") for key in (
++            "OrgRecoveryStatusResponse.stale",
+             "OrgRecoveryStatusResponse.threshold", "OrgRecoveryStatusResponse.total_shares")},
+         **_ANCHOR_NOTE,
+         **_not_called("/api/org-recovery/blob or /keypair (recovery is the desktop's and the web's)",
 diff --git a/src/sezam/authority.py b/src/sezam/authority.py
 index d69fd6f..365d74c 100644
 --- a/src/sezam/authority.py
@@ -19341,10 +19765,10 @@ index 3f0e114..e23f5a0 100644
  
 diff --git a/tests/test_phone_password_change.py b/tests/test_phone_password_change.py
 new file mode 100644
-index 0000000..ca30e66
+index 0000000..5636d14
 --- /dev/null
 +++ b/tests/test_phone_password_change.py
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,385 @@
 +"""The phone changes the password: on the server, or it did not happen.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3; the phone's half of
@@ -19358,18 +19782,22 @@ index 0000000..ca30e66
 +
 +from __future__ import annotations
 +
++import json
 +import os
 +
 +import pytest
 +
 +from sezam import cli
-+from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.crypto.aead import decrypt_account_keypair, encrypt_dek_wrap
++from sezam.crypto.kdf import Argon2Params, derive_kek_and_proof
 +from sezam.models import new_ulid, ulid_to_bytes
 +from tests.key_changes import change_keys
 +from tests.phone_device import PhoneDevice, flutter
++from tests.test_cross_client_password_change import _phone
 +from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 +    PASSWORD,
 +    _client,
++    _entry_value,
 +    _logged_member,
 +    _share_with_logged_member,
 +    _vault,
@@ -19381,7 +19809,7 @@ index 0000000..ca30e66
 +    flutter() is None and os.environ.get("SEZAM_REQUIRE_FLUTTER") != "1", reason="flutter is not installed")
 +CHANGE = "/api/sync"
 +OFFLINE = "You are offline. Nothing was changed; the current password stays."
-+DONE = "Heslo je zmenené. Na ostatných zariadeniach sa prihláste novým."
++DONE = {"unopened": 0, "print_shares": False}  # what the dialog tells
 +
 +
 +def shown(answer: dict) -> dict:
@@ -19597,7 +20025,7 @@ index 0000000..ca30e66
 +    with Phone(account) as phone:
 +        phone.only(PASSWORD, NEW)
 +        result = phone.change()
-+        assert result["error"] is None and "(1)" in result["told"], result
++        assert result["error"] is None and result["told"] == {**DONE, "unopened": 1}, result
 +        held = next(o for o in account.db._storage["vault_objects"] if o["id"] == dek_id)
 +        assert held["version"] == 1
 +        phone.only(NEW, PASSWORD)
@@ -19609,16 +20037,29 @@ index 0000000..ca30e66
 +
 +
 +def test_what_this_phone_could_not_send_does_not_stop_the_change(account):  # noqa: F811
-+    """An entry over the server's size limit waits here, with the key of the
-+    folder made for it: both open under the new password."""
++    """Work done offline goes out first; an edit another device overtook stays
++    here with its conflict. Both open under the new password."""
 +    with Phone(account) as phone:
-+        big = "x" * 1_100_000
-+        phone.do("create_entry", parent="ROOT", name="big", value=big)
-+        assert phone.do("sync")["error"] is not None
++        entry = next(e["id"] for e in phone.ok("view")["view"]["entries"] if e["name"] == "db01")
++        offline = {"fault": {"down": ["/api/"]}}
++        phone.do("create_personal", name="Made offline", **offline)
++        phone.do("edit_entry", id=entry, name="db01", value="mine", **offline)
++        client = _client(account.desktop, account.url)
++        account.desktop.update_entry(entry, "db01", [{"key": "password", "value": "theirs", "sensitive": True}])
++        assert client.push()["conflicts"] == []
 +        result = phone.change()
 +        assert result["error"] is None and len(result["view"]["dirty"]) == 1, result
 +        phone.ok("lock")
-+        assert shown(phone.ok("unlock_offline", password=NEW)) == {**SECRETS, "big": big}
++        held = phone.ok("unlock_offline", password=NEW)
++        assert shown(held) == {**SECRETS, "db01": "mine"}
++        assert "Made offline" in [n["name"] for n in held["view"]["nodes"]]
++        phone.ok("lock")
++        phone.ok("unlock", username="admin", password=NEW)
++        phone.do("sync", keep="mine")  # the conflict dialog: keep mine
++        assert phone.ok("sync")["view"]["dirty"] == []
++    client.adopt_rotated_key_material(account.desktop, NEW)
++    client.pull()
++    assert _entry_value(account.desktop, "Servers", "db01", "password") == "mine"
 +
 +
 +def test_an_account_with_printed_shares_is_told_to_print_them_again(account):  # noqa: F811
@@ -19628,7 +20069,7 @@ index 0000000..ca30e66
 +    assert setup["error"] is None, setup
 +    with Phone(account) as phone:
 +        result = phone.change()
-+        assert result["error"] is None and "Vytlačené diely obnovy" in result["told"], result
++        assert result["error"] is None and result["told"] == {**DONE, "print_shares": True}, result
 +        phone.only(NEW, PASSWORD)
 +
 +
@@ -19667,6 +20108,52 @@ index 0000000..ca30e66
 +        phone.close()
 +        for vault in (admin, member):
 +            vault.lock()
++
++
++@pytest.mark.parametrize("program", ["phone", "page"])
++def test_a_change_keeps_the_team_the_keys_name(account, program):  # noqa: F811
++    """The account's keys name the team's founding (published with the
++    desktop's change). A new password of any program keeps it, so a new device
++    trusts the same team; the password from before the anchor is refused."""
++    between = "Between-The-Two-2026!"
++    client, admin = _client(account.desktop, account.url), account.desktop
++    client.pull()
++    if client.team_state() is None:
++        client.found_team_log(new_ulid())
++    genesis = client.team_state().genesis_hash
++
++    def named(password):
++        row = account.row()
++        kek, _ = derive_kek_and_proof(password, bytes(row["argon2_salt"]),
++                                      Argon2Params.from_dict(json.loads(row["argon2_params"])))
++        return decrypt_account_keypair(bytes(row["encrypted_keypair"]), bytes(kek), account.user_id.encode())[1]
++
++    assert named(PASSWORD) is None
++    change_keys(admin, PASSWORD, between)
++    assert named(between) == genesis
++    if program == "phone":
++        device = PhoneDevice(account.url, account.tmp_path / "phone")
++        for action in ("connect", "sync"):
++            answer = device.do(action, username="admin", password=between)
++            assert answer["error"] is None, answer
++    else:
++        device = account.tab(between)
++    try:
++        back = device.do("change_password", password=between, new_password=PASSWORD)
++        assert (back["error"] or back.get("alerts")) and account.epoch() == 1, back
++        for epoch, (old, new) in enumerate([(between, NEW), (NEW, between)], start=2):
++            changed = device.do("change_password", password=old, new_password=new)
++            assert changed["error"] is None and account.epoch() == epoch, changed
++            assert named(new) == genesis
++    finally:
++        if program == "phone":
++            device.close()
++
++
++def test_the_phones_rules_of_a_key_change(tmp_path):
++    """(No server.) Which DEKs move and which stay as they are."""
++    for name in ("key_rotation", "lockout_review"):
++        _phone("http://127.0.0.1:9", tmp_path / name, {}, {}, f"test/{name}_test.dart")
 diff --git a/tests/test_projected_state_s3.py b/tests/test_projected_state_s3.py
 index a6206b4..10fef18 100644
 --- a/tests/test_projected_state_s3.py

@@ -175,7 +175,7 @@ index b356dac..b62b540 100644
  Keď server príde **len o časť databázy** (napr. riadky tabuľky `team_log`),
  neobsluhuje nikoho, kým prevádzkovateľ neobnoví celú zálohu
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..d2d4d9d 100644
+index 7af09d3..c178dd9 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -88,6 +88,8 @@ HDC = "tests/test_r13_i19_held_delete_the_server_collected.py"
@@ -483,7 +483,7 @@ index 7af09d3..d2d4d9d 100644
  # R13 lost grant (A): members removed while the server's log did not name them.
  RU = "tests/test_r13_removal_unnamed.py::"
  RUS = "tests/test_r13_removal_unnamed_server.py::"
-@@ -13229,6 +13509,162 @@ MUTANTS += (
+@@ -13229,6 +13509,206 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -624,8 +624,8 @@ index 7af09d3..d2d4d9d 100644
 +    # The replay made blind again where it was: it has to notice that itself.
 +    Mutant(
 +        "MR14", "open", "tests/model/replay.py",
-+        '[("for good: ", last)]',
-+        '[("", last)]',
++        'f"for good: {name}, {where(last)}"',
++        'last.what',
 +        (STORY + "[invite, join, admit]",),
 +        "what a cut leaves behind for good counts as something that waits for the next synchronisation",
 +    ),
@@ -642,6 +642,50 @@ index 7af09d3..d2d4d9d 100644
 +        "if found is None:",
 +        (PLANTED + "[LOST: a removed person's program throws away what the server refuses]",),
 +        "a step the rules do not offer is left out in silence",
++    ),
++    Mutant(
++        "MR17", "open", "tests/model/telling.py",
++        "went_on = self._goes_on(number, states, d)",
++        "went_on = states",
++        (PLANTED + "[LOST: nobody can type while a removal waits to be sent]",),
++        "after a cut the replay synchronises before the person types on, which nobody told him to do",
++    ),
++    # What the second review planted: each was excused by an entry of the list
++    # for another story, or never asked.
++    Mutant(
++        "MR18", "open", "src/sezam/vault/sync_push.py",
++        """        finally:
++            if "key_rotation" in body:
++""",
++        """        except OSError:
++            if (landed_journal or {}).get("identity"):
++                self._advance_commit_anchor(2 ** 40, "no answer")
++            raise
++        finally:
++            if "key_rotation" in body:
++""",
++        (STORY + "[new keys]",),
++        "new keys whose reply is lost: the device says for ever that the server lost data and synchronises no more",
++    ),
++    Mutant(
++        "MR19", "open", "src/sezam/vault/revocation.py",
++        """        lost = finish_lost_key_rekeys(vault, client)  # else the queue's""",
++        """        for typed, version in (pending_states.rekey_batch(vault.db).get("rekeyed_versions") or {}).items():
++            vault.db.execute("UPDATE entries SET is_deleted = 1 WHERE id = ? AND version != ?", (typed, version))
++        lost = finish_lost_key_rekeys(vault, client)  # else the queue's""",
++        (STORY + "[tiny; mistake=sealed when typed; the harm]",),
++        "lost text: what the admin types while an interrupted removal waits goes away when the removal goes out",
++    ),
++    Mutant(
++        "MR20", "open", "src/sezam/vault/sync_apply.py",
++        """                    outbox.drop_write(self._db, obj_id)
++                # R13 d12-sa1 (plan WP3)""",
++        """                    outbox.drop_write(self._db, obj_id)
++                    if not teamlog.is_admin(self.team_state(), self._user_id):
++                        self._advance_commit_anchor(2 ** 40, "own")
++                # R13 d12-sa1 (plan WP3)""",
++        (STORY + "[edit again before the answer to the first one is there]",),
++        "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
 +    ),
  )
  
@@ -1293,7 +1337,7 @@ index 232976f..e551081 100644
  def append(directory: Path, lines: list[str]) -> None:
 diff --git a/tests/model/MODEL.md b/tests/model/MODEL.md
 new file mode 100644
-index 0000000..6502719
+index 0000000..893d872
 --- /dev/null
 +++ b/tests/model/MODEL.md
 @@ -0,0 +1,138 @@
@@ -1351,7 +1395,7 @@ index 0000000..6502719
 +
 +One gap stays open, and only with four misfortunes together: Boris made a private folder; the only device that had its key is lost; the server goes back to a backup from before the folder, and the information file is lost or goes back with it; he changes his password; then a *later* backup, with the folder, comes back. The folder is on the server and opens for nobody. As long as the information file stays, it cannot happen (world "new folder, two backups, one lost", searched to the end). Sealing the folder keys for the person's own key instead of his password would probably make it rarer still, but changes a sealed format; I tried it only in a sketch and do not propose it.
 +
-+What stays of a wrong clock, who opens the list only when the real time has passed that number finds the older text ticked again (the model does not try this: its clock is always far ahead); "OK" then replaces the newer text, which stays only among the older versions of the item. And an older password with a number from the wrong hour comes back when the person types the password the server has.
++What stays of a wrong clock: who opens the list only when the real time has passed that number finds the older text ticked again (the model does not try this: its clock is always far ahead); "OK" then replaces the newer text, which stays only among the older versions of the item. And an older password with a number from the wrong hour comes back when the person types the password the server has.
 +
 +### The second version: six stories nobody had reported
 +
@@ -1437,10 +1481,10 @@ index 0000000..6502719
 +They are answered in RULES.md, section 9. The five of the first model: 1 is answered (yes, but from a foreign log only "who is admin" is believed), 2 is [Q11], 3 became [Q2], 4 is no longer needed because of [Q4], 5 is [Q16]. The four sentences of section 3 change nothing a person sees, except that a copy from a wrong hour is not ticked.
 diff --git a/tests/model/README.md b/tests/model/README.md
 new file mode 100644
-index 0000000..c29373d
+index 0000000..15cbde1
 --- /dev/null
 +++ b/tests/model/README.md
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,162 @@
 +# The model of the simplified rules
 +
 +A small program that knows the rules of `RULES.md` and tries **every order of events** in small worlds. It uses only the
@@ -1459,8 +1503,9 @@ index 0000000..c29373d
 +differs and is not on the list is a defect to repair, not to add. A story is listed with the exact step and thing, and is told
 +only as far as that. A cut is listed by the kind of step and of thing, because a story that goes further after a package brings
 +new cuts of the same kind. After a cut something may differ until the device has synchronised once more; then the story goes on
-+to its end. What still differs after that, or later in the story, is listed apart as `for good`. What others do between the cut
-+and that synchronisation is not told.
++to its end; if the person types next in the story, he does it before that. What still differs after the synchronisation, or later in
++the story, is listed as `for good`, each with its story and step, because "the device says something else" would excuse every
++lock-out. What others do between the cut and that synchronisation is not told.
 +
 +A step the rules do not offer, a removed person who sends his edit for example, is asked of the program all the same, and nothing
 +may change by it. It is left out only if the program has no such step either; `tell` says which ones. Two stories consist of
@@ -1469,9 +1514,9 @@ index 0000000..c29373d
 +What a telling compares after each step, of the device that acted and of the server, and at the end of all devices: the state
 +the device shows; for each item its text, whether it is unsent, whether the device asks which version to keep; which password
 +opens the device and the account; what waits; each row as the server has it, opened with every key each person ever got, also with
-+those he only gets from another key on the server; who is in the team with which rights. What it does not show: names of folders,
-+two requests at the same moment, a damaged journal, the windows, the page and the phone, a lying server, a real MariaDB. Those
-+have tests of their own.
++those he only gets from another key on the server; who is in the team with which rights. What it does not show: whether a new
++device could open the items with what the server has, names of folders, two requests at the same moment, a damaged journal, the
++windows, the page and the phone, a lying server, a real MariaDB. Those have tests of their own.
 +
 +## The model by itself (in this directory)
 +
@@ -4475,7 +4520,7 @@ index 0000000..cc6b40d
 +    raise Stuck("; ".join(f"{n}: {st}" for n, st in where) or "all in step, but not equal")
 diff --git a/tests/model/not_yet.json b/tests/model/not_yet.json
 new file mode 100644
-index 0000000..45cf760
+index 0000000..1642266
 --- /dev/null
 +++ b/tests/model/not_yet.json
 @@ -0,0 +1,209 @@
@@ -4487,7 +4532,7 @@ index 0000000..45cf760
 +  "stories": {},
 +  "cuts": {
 +   "new keys": [
-+    "for good: the device says",
++    "for good: keys; mistake=old own key deleted, step 4: Anna's laptop says",
 +    "the device waits for"
 +   ],
 +   "password": [
@@ -4595,7 +4640,7 @@ index 0000000..45cf760
 +  },
 +  "cuts": {
 +   "push": [
-+    "for good: the device says"
++    "for good: edits; unreadable=silent, step 5: Anna's laptop says"
 +   ]
 +  }
 + },
@@ -4674,7 +4719,7 @@ index 0000000..45cf760
 +  "stories": {},
 +  "cuts": {
 +   "join": [
-+    "for good: a person asks to be admitted"
++    "for good: invite, join, admit, step 2: Carol asks to be admitted"
 +   ]
 +  }
 + },
@@ -5366,10 +5411,10 @@ index 0000000..fb32c05
 +"private edits;numbers=one more;limit=100000" "former admin forges a right;start_rights=handed-in logs;limit=60000" "taken out, then shared;start_rows=server;limit=60000" "liar, forged row;writers=server;limit=60000" "a member seizes the role;ask_whom=the maker;limit=60000" "password;file_logins=not taken;limit=60000" "forgotten password;shares=on the server;limit=60000" "lower right;rights_shown=no;limit=60000" "private edits;pretick=own;limit=100000" "private edits;pretick=lacking;limit=100000" "items with a creator;keep_creator=no;limit=60000" "edits;list_rows=unsent only;limit=100000" "edits;unreadable=silent;limit=60000" "two losses, edits;old_copies=one;limit=100000" "edits;save=before download;limit=60000" "removal;download_older=yes;limit=60000" "edits;own_earlier=conflict;limit=60000" "lower right;team_change_on=server's rows;limit=100000" "lost device, admin;no_admin_left=stuck;limit=60000" "former admin starts;base=own only;limit=60000" "removal;loss_proof=any record;limit=100000" "any ticks;own_copy=by the new log;limit=60000" "new folder, admin;folder_keys=as the record has them;more_keys=same record;limit=60000" "new folder, two devices, one lost;folder_keys=as the record has them" "new folder, two losses;more_keys=same record" "new folder, two backups;more_keys=new number;limit=250000" "clock, edits;late_numbers=refused" "clock, two starts;late_numbers=refused" "clock, password;late_numbers=refused;limit=60000" "clock, private edits;late_ticks=like others"
 diff --git a/tests/model/replay.py b/tests/model/replay.py
 new file mode 100644
-index 0000000..1eb1e92
+index 0000000..c91b736
 --- /dev/null
 +++ b/tests/model/replay.py
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,285 @@
 +"""Does the program follow the rules? Every story of the model, told to the real desktop and the real server (telling.py).
 +
 +    python -m pytest -q tests/model/replay.py               # all; the CI job `rules` runs it
@@ -5382,9 +5427,9 @@ index 0000000..1eb1e92
 +
 +not_yet.json lists what the program cannot do yet, per package of the simplification that brings it: the stories, each with the
 +step and the thing at which the pictures first differ; and the cuts, by the kind of step in which the line broke and the thing
-+that differs then, until the device synchronises again or "for good". "later" means that the program works another way until that
-+package; "defect" that a person can meet it today. The list only becomes shorter: what is not on it is red, what is on it and
-+passes is red, and LISTED never goes up.
++that differs then, until the device synchronises again. What differs "for good" after a cut is listed with its story and step.
++"later" means that the program works another way until that package; "defect" that a person can meet it today. The list only
++becomes shorter: what is not on it is red, what is on it and passes is red, and LISTED never goes up.
 +"""
 +from __future__ import annotations
 +
@@ -5404,6 +5449,7 @@ index 0000000..1eb1e92
 +from sezam.crypto.aead import encrypt_dek_wrap  # noqa: E402
 +from sezam.models import ulid_to_bytes  # noqa: E402
 +from sezam.vault import pending_states, revocation  # noqa: E402
++from sezam.vault.crud import Vault  # noqa: E402
 +from sezam.vault.dek import DEKManager  # noqa: E402
 +from sezam.vault.sync_client import SyncClient  # noqa: E402
 +from tests.model import program as P  # noqa: E402
@@ -5465,8 +5511,10 @@ index 0000000..1eb1e92
 +    for step, k, what in lines:
 +        cut = Telling(server(), story, (step, k, what), first)
 +        last = cut.tell()
-+        found = [("", d) for d in cut.waited] + [("for good: ", last)] * bool(last and not alike(last, first))
-+        cuts += [(f"step {step}, {what} {k} lost", kind_of_cut(story, plain.labels[step], how_long + d.what), d) for how_long, d in found]
++        found = [(kind_of_cut(story, plain.labels[step], d.what), d) for d in cut.waited]
++        if last and not alike(last, first):         # listed one by one: "the device says" would excuse every lock-out
++            found.append(((plain.labels[step][0], f"for good: {name}, {where(last)}"), last))
++        cuts += [(f"step {step}, {what} {k} lost", kind, d) for kind, d in found]
 +    return Told(first, cuts, plain.left_out)
 +
 +
@@ -5540,7 +5588,25 @@ index 0000000..1eb1e92
 +        raise
 +
 +
++def _not_while_a_removal_waits(vault, entry, **what):
++    if pending_states.rekey_batch(vault.db):
++        raise RuntimeError("Wait until the removal has gone out.")
++    return UPDATE(vault, entry, **what)
++
++
++def _never_again(client, **how):
++    """An own edit whose reply was lost comes back with this pull; after that the device takes nothing any more."""
++    if client._db.get_meta("locked out"):
++        raise RuntimeError("locked out")
++    waited = client._db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write'")
++    result = PULL(client, **how)
++    if waited and not client._db.fetchone("SELECT 1 FROM outbox WHERE kind = 'write'"):
++        client._db.set_meta("locked out", "1")
++    return result
++
++
 +RESOLVE, REMOVE, REKEY, PUSH = SyncClient.resolve_conflict, P.Program.remove, DEKManager.rekey_folder, SyncClient.push
++UPDATE, PULL = Vault.update_entry, SyncClient.pull
 +PLANTED = {
 +    "an own earlier edit counts as a conflict": (
 +        SyncClient, "_own_sent_version", lambda *_: False,
@@ -5560,6 +5626,9 @@ index 0000000..1eb1e92
 +    "LOST: a removed person's program throws away what the server refuses": (
 +        SyncClient, "push", _thrown_away,
 +        "remove somebody who has an unsent edit", None, "Boris's laptop shows the shared item"),
++    "LOST: nobody can type while a removal waits to be sent": (
++        Vault, "update_entry", _not_while_a_removal_waits,
++        "tiny; mistake=sealed when typed; the harm", (2, 2, "request"), "the server has the shared item"),
 +    "LOST: \"keep mine\" keeps theirs": (
 +        SyncClient, "resolve_conflict", _theirs_instead,
 +        "edit at the same time, keep mine", None, "shows the shared item"),
@@ -5573,6 +5642,13 @@ index 0000000..1eb1e92
 +    monkeypatch.setattr(place, name, wrong)
 +    found = Telling(server(), STORIES[story], lose).tell()
 +    assert found and what in found.what, found
++
++
++def test_the_list_excuses_no_lock_out(monkeypatch):
++    """Listed by its kind, "the device says something else for good" of one story would excuse it in every other one."""
++    monkeypatch.setattr(SyncClient, "pull", _never_again)
++    found = {kind for _how, kind, _d in tell.__wrapped__("edit again before the answer to the first one is there").cuts}
++    assert any(kind == "push" and what.startswith("for good: ") for kind, what in found - cuts_listed()), found
 +
 +
 +# ---------------------------------------------------------------- by hand
@@ -6584,10 +6660,10 @@ index 0000000..f313dd1
 +        print(f"    {n}. {line}" if not line.startswith(("--", "   ")) else f"    {line}")
 diff --git a/tests/model/telling.py b/tests/model/telling.py
 new file mode 100644
-index 0000000..0c3c177
+index 0000000..c7dea10
 --- /dev/null
 +++ b/tests/model/telling.py
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,287 @@
 +"""One story told to the model and to the real program at the same time (program.py), and what differs between them.
 +
 +After each step both make a picture of the device that acted and of the server; at the end, when everybody has done what his
@@ -6598,8 +6674,9 @@ index 0000000..0c3c177
 +- the reply to the k-th request lost: the same, and the device goes on without having heard anything.
 +
 +Only requests that can change something count. The model is never asked what the program did, and the program never helped.
-+After a cut something may differ until the device synchronises once more: that is noted, and the story goes on. What differs then
-+too, differs for good. A step the rules do not offer (a removed person sends his edit) is asked of the program all the same.
++After a cut something may differ until the device synchronises once more: that is noted, and the story goes on. If the person types
++next in the story, he does it before that synchronisation. What differs then too, differs for good. A step the rules do not offer
++(a removed person sends his edit) is asked of the program all the same.
 +"""
 +from __future__ import annotations
 +
@@ -6651,6 +6728,7 @@ index 0000000..0c3c177
 +    def __init__(self, server: P.Server, story: dict, lose: tuple | None = None, plain: Difference | None = None):
 +        """``lose``: (step, k, "request" or "reply"). ``plain``: where the story ends without a cut; it goes no further with one."""
 +        self.plain, self.waited = plain, []         # what differed after the cut, and no more after one synchronisation
++        self.told_before = 0                        # the step that happened before that synchronisation
 +        self.server, self.story, self.lose, self.lost = server, story, lose, lose and lose[1:]
 +        world = WORLDS[story["world"]]
 +        self.world = world._replace(budget={**world.budget, **story.get("budget", {})})
@@ -6740,6 +6818,8 @@ index 0000000..0c3c177
 +        number = 0
 +        for label in self.story["steps"]:
 +            number += 1
++            if number == self.told_before:
++                continue
 +            found = self._offered(s, label)
 +            if found is None and (label[0] in NO_DEVICE or not self.program.can(*label)):
 +                self.left_out.append(number)                # it does not happen here, or the program does not offer it either
@@ -6799,14 +6879,29 @@ index 0000000..0c3c177
 +        s, difference = self._which(number, sentence, states, d, says)
 +        if not difference or not self.lost or d is None or alike(difference, self.plain):
 +            return s, s, difference
++        went_on = self._goes_on(number, states, d)
 +        self.program.push(d)
 +        self.program.contact(d)
 +        self.server.time_passes()
-+        typed = [label[0] in ("password", "use shares") and M.type_password(x, d) or x for x in states]
-+        done = [self._contact(self._send_all(x, d), d) for x in typed]
++        typed = [label[0] in ("password", "use shares") and M.type_password(x, d) or x for x in went_on]
++        done = [self._contact(self._send_all(self._contact(x, d), d), d) for x in typed]
 +        s, lasting = self._which(number, sentence, done, d)
 +        self.waited += [] if lasting else [difference]
 +        return next(was for was, x in zip(states, done) if x is s), s, lasting
++
++    def _goes_on(self, number, states, d):
++        """If the person types next in the story, he does it before he synchronises: nobody told him to wait."""
++        label = (self.story["steps"][number:] or [("", None)])[0]
++        found = [self._offered(x, label) for x in states] if label[0] in ("edit", "delete") and label[1] == d else [None]
++        if None in found:
++            return states
++        self.told_before = number + 1
++        new = [x[1] for x in found]
++        for x in new:                                       # the same text in each of these states
++            self._learn_texts(x)
++            self.texts[x.devs[d].unsent[label[2]][0]] = self.texts[new[0].devs[d].unsent[label[2]][0]]
++        self._program(_tuple(label), new[0])
++        return new
 +
 +    def _send_all(self, s, d: int):
 +        """What waits on this device goes out, and it pulls."""
