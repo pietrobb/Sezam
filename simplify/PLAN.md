@@ -7,7 +7,7 @@ Basis: scratchpad/rootcause/design-cut.md with the conditions of attack-failures
 ## The new promise (replaces D4 point 1 and the "x1" rule for cases that start with a server loss)
 1. No key or content reaches somebody who is not a member with the right to it, and no forged change is accepted (unchanged, also with a lying server).
 2. Nothing a user typed disappears without being listed and saved.
-3. After a loss on the server the team is synchronised again after ONE procedure by the admin and ONE confirmation on each other device. No device is left without that way out.
+3. After a loss on the server the team is synchronised again after ONE procedure by the admin and ONE confirmation on each other device. No device is left without that way out. (Made exact by the model, 28 Dec 2026: who joined or changed his keys after the backup, or was not ticked, asks once to be admitted.)
 4. With no loss on the server, a cut, crash or lost reply never locks out and never loses (unchanged).
 
 ## Rules

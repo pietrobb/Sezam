@@ -694,7 +694,7 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..2cbb471 100644
+index 7af09d3..5c3c1fd 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -50,6 +50,13 @@ class Mutant:
@@ -992,7 +992,7 @@ index 7af09d3..2cbb471 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13128,267 @@ MUTANTS += (
+@@ -13229,6 +13128,281 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -1256,6 +1256,20 @@ index 7af09d3..2cbb471 100644
 +        '            except ZeroDivisionError:\n                # The full resync itself asks',
 +        (KCL + "test_the_copy_the_command_names_holds_what_was_never_sent",),
 +        "'sezam pull --full-resync', the way every message names, fails where the server lost the account's keys",
++    ),
++    Mutant(
++        "KC40", "revert", KCS,
++        '        remember()\n        with key_change.online():\n',
++        '        with key_change.online():\n',
++        (KCL + "test_cut_at_every_request_one_password_opens_it",),
++        "after a cut the device takes the server's older keys for the newer ones, which its anchor refuses for good",
++    ),
++    Mutant(
++        "KC41", "revert", KCS,
++        '                remember()  # under the KEK the vault has now\n',
++        '',
++        (KCL + "test_cut_at_every_request_one_password_opens_it",),
++        "the same after a cut in the middle of the full resync",
 +    ),
  )
  
@@ -9008,7 +9022,7 @@ index 0e9be31..ede315c 100644
      batch = new_ulid()  # set aside together or not at all, as they were made
      lost, there = ([teamlog.parse_body(record["body"]) for record in log[fork:]] for log in (whole, records))
 diff --git a/src/sezam/vault/team_log_local.py b/src/sezam/vault/team_log_local.py
-index 007daa7..b6f3e90 100644
+index 007daa7..6574342 100644
 --- a/src/sezam/vault/team_log_local.py
 +++ b/src/sezam/vault/team_log_local.py
 @@ -23,7 +23,6 @@ from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log
@@ -9148,18 +9162,14 @@ index 007daa7..b6f3e90 100644
  
      def _continuation_old_keypair(self):
          dek_mgr = getattr(self, "_dek_mgr", None)
-@@ -269,12 +221,8 @@ class TeamLogMixin:
- 
-     def _identity_link(self, state: Optional[teamlog.TeamState]) -> Optional[dict]:
+@@ -271,10 +223,6 @@ class TeamLogMixin:
          """member.keys from the kept keys onto ``state``, or None (dropped once moot)."""
--        if self._db.get_meta(IDENTITY_CONTINUATION_META) is None:
--            return None
+         if self._db.get_meta(IDENTITY_CONTINUATION_META) is None:
+             return None
 -        if self._pending_identity() is not None:
 -            # R16-N12: the server takes the link only with the rotation to the
 -            # held keys; it goes in that push (add_identity_team_record).
 -            return None
-+        if self._db.get_meta(IDENTITY_CONTINUATION_META) is None or self._linked_to is not None:
-+            return None  # none kept, or the change this client sends carries the link
          old = self._continuation_old_keypair()
          if old is None:
              drop_identity_continuation(self._db)

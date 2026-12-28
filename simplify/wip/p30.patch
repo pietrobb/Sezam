@@ -1,5 +1,5 @@
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 7b3e7cc..9e8debe 100644
+index 7b3e7cc..522fd44 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -2554,7 +2554,7 @@ Vek poslednej zálohy v hodinách ukáže `GET /health` (`backup_age_hours`) a `
@@ -28,15 +28,15 @@ index 7b3e7cc..9e8debe 100644
 +docker compose run --rm sezam-api python -m server.app.backup restore --old-password MENO
 +```
 +
-+Heslo zo zálohy dostane len ten, koho menujete; ostatným ostane novšie. Zapíše sa do súboru ako jeho posledné, platí teda aj po ďalšom štarte a ďalšej obnove. Ak ho pozná aj niekto iný, zmeňte ho. Meno, ktoré v zálohe nemá heslo, príkaz odmietne a databázu nezmení. Kým príkaz nenapíše `The password of the backup opens the vault again of: MENO`, môže platiť ešte novšie heslo: keď sa preruší alebo na disku nie je miesto, spustite ho znova.
++Heslo zo zálohy dostane len ten, koho menujete; ostatným ostane novšie. Zapíše sa do súboru ako jeho posledné, platí teda aj po ďalšom štarte a po obnove tej istej zálohy (iná záloha: `docs/ZNAME_OBMEDZENIA.md`). Ak ho pozná aj niekto iný, zmeňte ho. Keď nové heslo zvolil niekto cudzí, mal trezor otvorený: majiteľ nech po prihlásení vytvorí aj nové kľúče (`sezam rotate-identity`). Meno, ktoré v zálohe nemá heslo, príkaz odmietne a databázu nezmení. Kým príkaz nenapíše `The password of the backup opens the vault again of: MENO`, môže platiť ešte novšie heslo: keď sa preruší alebo na disku nie je miesto, spustite ho znova.
  
  Po obnove zariadenia:
  
 diff --git a/docs/ZNAME_OBMEDZENIA.md b/docs/ZNAME_OBMEDZENIA.md
-index b356dac..4190051 100644
+index b356dac..b62b540 100644
 --- a/docs/ZNAME_OBMEDZENIA.md
 +++ b/docs/ZNAME_OBMEDZENIA.md
-@@ -81,8 +81,38 @@ používateľ nespraví tento postup:
+@@ -81,8 +81,41 @@ používateľ nespraví tento postup:
     vypíše full resync toho zariadenia. Príkaz prejde aj vtedy, keď iné
     zariadenie priečinok medzitým prekľúčovalo a člen má obálku na nižšej úrovni.
     Ak grant ostal v tímovom denníku niektorého zariadenia, kľúč príde sám (R13
@@ -59,7 +59,10 @@ index b356dac..4190051 100644
 +  bod: so starším heslom platia aj staré podiely.
 +- Nové heslo, ktoré nikto nevie alebo zvolil niekto cudzí: obnoviť tú istú
 +  zálohu znova s `--old-password MENO`. Heslo zo zálohy dostane len menovaný,
-+  ostatným ostane novšie.
++  ostatným ostane novšie. Po cudzom treba aj nové kľúče (`sezam rotate-identity`).
++- Záloha z času, keď platilo opustené heslo (aj `-before-restore`), ho účtu s
++  vlastnými kľúčmi vráti a jeho novšie heslo neprijme. Pomôže obnoviť najnovšiu
++  zálohu, alebo tú pôvodnú s `--old-password MENO`.
 +- Súbor sa nesmie presunúť, zmazať ani nahradiť starším: ďalšia obnova by
 +  oživila uniknuté heslá všetkým. Kto doň smie písať, vie účtu vrátiť staršie
 +  heslo alebo ho vymknúť aj za behu servera, bez obnovy.
@@ -520,7 +523,7 @@ index b63b50c..67de834 100644
      async def _bring_up_to_date(self, conn, cur, backed_up: bool) -> None:
          tables, _ = await all_tables(cur)
 diff --git a/server/app/restore.py b/server/app/restore.py
-index 6e40f0e..37cd6bd 100644
+index 6e40f0e..017a8c4 100644
 --- a/server/app/restore.py
 +++ b/server/app/restore.py
 @@ -7,8 +7,10 @@
@@ -545,16 +548,17 @@ index 6e40f0e..37cd6bd 100644
  
  import pymysql
  
-@@ -41,6 +43,8 @@ AFTERWARDS = """What to do now:
+@@ -41,6 +43,9 @@ AFTERWARDS = """What to do now:
  3. The admin repeats what the team changed since the backup. Whoever was removed since then is back in the
     team: remove them first.
  More: docs/ZNAME_OBMEDZENIA.md, "Obnova servera po strate dát"."""
 +ANOTHER_PASSWORD = """If nobody knows the newer password of one of them, or a stranger chose it: restore the same backup
-+again and add --old-password NAME. Then the one of the backup opens the vault of NAME; all others keep theirs."""
++again and add --old-password NAME. Then the one of the backup opens the vault of NAME; all others keep theirs.
++A stranger had the vault open: NAME then makes new keys as well (sezam rotate-identity)."""
  
  
  def choose(directory, wanted: str | None, answer_to: Callable[[str], str]) -> Backup:
-@@ -126,7 +130,18 @@ async def _swap(cur, away: str, into: str) -> None:
+@@ -126,7 +131,18 @@ async def _swap(cur, away: str, into: str) -> None:
          [f"`{name}` TO `{away}{name}`" for name in present] + [f"`{name}` TO `{name[len(into):]}`" for name in coming]))
  
  
@@ -574,7 +578,7 @@ index 6e40f0e..37cd6bd 100644
      check(b)
      directory = Path(config.backup_dir)
      db = Database(config)
-@@ -145,9 +160,15 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+@@ -145,9 +161,15 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
                          f"the present database cannot be read, so it cannot be kept ({exc}). Nothing was changed. "
                          "Give MariaDB an empty volume (docs/TECHNICKA_DOKUMENTACIA.md, 16.7) and run this again") from exc
                  say(f"The present database is kept as {kept.name}.")
@@ -590,7 +594,7 @@ index 6e40f0e..37cd6bd 100644
              # Step 4 of the plan: "waiting for a new start" is written into
              # restoring__server_instance here. The server then never sees this
              # database without it.
-@@ -158,7 +179,9 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+@@ -158,7 +180,9 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
                                        "Stop it ('docker compose stop sezam-api') and run this again")
              await _swap(cur, OLD, NEW)
              try:
@@ -601,7 +605,7 @@ index 6e40f0e..37cd6bd 100644
              except (NotWhole, *upgrade.FAILURES) as exc:
                  await _swap(cur, NEW, OLD)
                  await drop_leftovers(cur)
-@@ -166,7 +189,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+@@ -166,7 +190,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
              await drop_leftovers(cur)
              say(f"Restored: the database of {backup.when(b.made)}.")
  
@@ -610,7 +614,7 @@ index 6e40f0e..37cd6bd 100644
              try:
                  team_changes.append(
                      directory, [f"{backup.when(time.time())} the database was restored from {b.path.name}\n"])
-@@ -174,6 +197,15 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+@@ -174,6 +198,15 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
                  say(f"{team_changes.FILE} does not say so: {exc}")
      finally:
          conn.close()
@@ -626,7 +630,7 @@ index 6e40f0e..37cd6bd 100644
      if missing:
          say("\nThe team changed since that backup. The server does not know this any more:")
          for sentence in missing:
-@@ -181,7 +213,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
+@@ -181,7 +214,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] =
      say(f"\n{AFTERWARDS}\n\n{whole.REPLACED}")
  
  
@@ -635,7 +639,7 @@ index 6e40f0e..37cd6bd 100644
      def answer_to(question: str) -> str:
          if not sys.stdin.isatty():
              raise BackupError("name the backup and add --yes (nobody is there to be asked)")
-@@ -194,7 +226,7 @@ def command(config: ServerConfig, wanted: str | None, yes: bool) -> None:
+@@ -194,7 +227,7 @@ def command(config: ServerConfig, wanted: str | None, yes: bool) -> None:
          print("Nothing was changed.")
          return
      try:
