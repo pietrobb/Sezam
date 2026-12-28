@@ -4579,7 +4579,7 @@ index 33b92b4..82b0b7e 100644
          "moveUsesDestination": "ROOTDEK",
          "personalWins": "PERSONALDEK",
 diff --git a/tests/test_sync_state_machine.py b/tests/test_sync_state_machine.py
-index 80d98ce..112897e 100644
+index 80d98ce..851d4f0 100644
 --- a/tests/test_sync_state_machine.py
 +++ b/tests/test_sync_state_machine.py
 @@ -84,7 +84,7 @@ from sezam.vault.pending_states import pending_states, rekey_batch
@@ -4591,15 +4591,47 @@ index 80d98ce..112897e 100644
  from tests.test_integration_client_server import PARAMS, PASSWORD
  from tests.test_server_spec import MockDatabase
  from tests import property_seeds
-@@ -708,7 +708,7 @@ class SyncMachine(RuleBasedStateMachine):
+@@ -708,10 +708,10 @@ class SyncMachine(RuleBasedStateMachine):
          dev = self.devices.get(device)
          for obj, state in snap.items():
              if state[1].startswith("<unreadable") and dev is not None and \
 -                    dev.vault.db.get_meta_json(STALE_OWN_WRAPS_META):
 +                    dev.vault.dek_mgr.unopened():
                  # Holds a key of its own in an older copy (a lying full
-                 # resync): it says so and pulls stop until a full resync.
-                 self.resync_due.add(device)
+-                # resync): it says so and pulls stop until a full resync.
+-                self.resync_due.add(device)
++                # resync): it says so, and its next pull asks for the copy
++                # that opens (SPEC G4). The settle ends with everything read.
+                 continue
+             if state[1].startswith("<unreadable") and dev is not None and self._left_identity_behind_rollback(dev):
+                 # Manual stateful-deep 46855934415 (R19, SecondAdminMachine@49):
+@@ -6575,7 +6575,9 @@ def test_sync_state_machine_password_change_after_a_lying_full_resync(loopback_s
+     from before (A keeps its own, re-wrapped by the takeover, at the old
+     version). A's own password change then re-wraps them at the version B's
+     already has. Before the fix the push raised the server's raw 409 on every
+-    try: the pull it made first brings nothing past the checkpoint."""
++    try: the pull it made first brings nothing past the checkpoint. Then it
++    asked for a full resync; since SPEC G4 the resync itself puts A's copies
++    above those that do not open, and the change goes through."""
+     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
+     TeamLogMachine.server = loopback_server
+     machine = TeamLogMachine()
+@@ -6585,8 +6587,14 @@ def test_sync_state_machine_password_change_after_a_lying_full_resync(loopback_s
+         machine.server_lies_into_full_resync(_Scripted(device="A"), "check_token", True)
+         assert any("old DEK wraps" in line for line in machine.log), (
+             "the lie had no old wraps to send\n" + machine._trace())
++        before = machine.devices["A"].password
+         machine.change_password(_Scripted(device="A"), None)
+-        assert "A" in machine.resync_due, "A's password change named no full resync\n" + machine._trace()
++        assert "A" not in machine.resync_due, "A's password change waits for a full resync\n" + machine._trace()
++        assert machine.devices["A"].password != before, "A's password did not change\n" + machine._trace()
++        machine._settle(lambda _obj: "server")
++        for name in ("A", "B"):
++            assert not [state for state in snapshot(machine.devices[name].vault).values()
++                        if state[1].startswith("<unreadable")], machine._trace()
+     finally:
+         machine.teardown()
+ 
 diff --git a/web/static/css/app.css b/web/static/css/app.css
 index 4dcf3d1..bd3320b 100644
 --- a/web/static/css/app.css

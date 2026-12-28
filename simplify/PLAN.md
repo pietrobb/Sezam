@@ -1,5 +1,7 @@
 # Simplification plan (approved by the user, 27 Dec 2026: "Zjednoduš to takto")
 
+> **Clean start (the user, 28 December, evening).** Sezam is installed nowhere and nobody uses it. No vault, database, log, backup or program from before the first release has to be read, converted or answered. Everything in this text that exists only for them falls away; `plan/clean-start.md` says what, package by package. Not "old" in this sense: a backup or a device of last week made by the same program, a device offline for months, a program one release behind after the first release.
+
 What the user approved: after a data loss on the server the admin confirms the valid state; team changes only online and whole; the server backs itself up, also after each team change; every loss has one way out; a small model tries ALL orders of events before anything is deleted; an exception is never added without asking him. Teams stay the main use (2 to 100 people, one database, each sees only his folders). Encryption stays. Signed rights (team log), handover of the admin role and three clients stay.
 
 Basis: scratchpad/rootcause/design-cut.md with the conditions of attack-failures.md (section 5) and attack-security-and-cost.md (section 4). Read all three.

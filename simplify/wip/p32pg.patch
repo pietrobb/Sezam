@@ -209,7 +209,7 @@ index 1d1d412..1701188 100644
    serveri (zmazanie iným klientom) sa s obsahom základu neporovnáva: úprava
    vo fronte nad ním ostáva konfliktom.
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index de6b2e4..20fad21 100644
+index de6b2e4..9933399 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -126,7 +126,7 @@ APART_RULES = "tests/test_r13_web_refused_copies_rules.py"
@@ -572,27 +572,26 @@ index de6b2e4..20fad21 100644
          "N4 review 2 (notes): the server's copy is compared in the merged view the page edits (the data's "
          "fields only): a change of the phone's notes is rebased over",
      ),
-@@ -3495,8 +3470,8 @@ MUTANTS = (
+@@ -3495,8 +3470,7 @@ MUTANTS = (
          "WB57", "revert", "web/static/js/app.js",
          "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
          "    const team = null;\n",
 -        (f"{REBASE_RULES}::test_the_rebase_seals_under_the_key_the_team_log_names",
 -         f"{REBASE_RULES}::test_the_page_rebases_only_over_the_same_content"),
-+        (f"{REBASE_RULES}::test_both_keys_are_for_the_same_readers",
-+         f"{REBASE_RULES}::test_a_question_ends_only_over_the_same_content"),
++        (f"{REBASE_RULES}::test_a_change_goes_only_where_the_same_people_read",),
          "N4 review 2 B3 (M19): the rebase's key ignores the team log (archives only): with no archive the page "
          "proves, the change is sealed under the key the log replaced",
      ),
-@@ -3523,7 +3498,7 @@ MUTANTS = (
+@@ -3523,7 +3497,7 @@ MUTANTS = (
          "WB60", "open", "web/static/js/app.js",
          "    const team = pass.trusted ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
          "    const team = state.teamLog?.team ? syncCoreTeam(state.teamLog.team, state.userId, [dekId]) : null;\n",
 -        (f"{REBASE_RULES}::test_a_team_log_the_page_does_not_trust_steers_no_key",),
-+        (f"{REBASE_RULES}::test_both_keys_are_for_the_same_readers",),
++        (f"{REBASE_RULES}::test_a_change_goes_only_where_the_same_people_read",),
          "N4 review 3 B3 (A3): the rebase's and Keep's key follows a team log the core does not trust (a forged "
          "or unconfirmed genesis, a refused log): it can name the replaced key or a 'wait' over the proven successor",
      ),
-@@ -3533,30 +3508,30 @@ MUTANTS = (
+@@ -3533,30 +3507,30 @@ MUTANTS = (
          "",
          (f"{REBASE}::test_a_forged_newer_copy_by_a_read_only_member_stays_a_conflict",
           f"{REBASE}::test_a_forged_copy_by_the_removed_member_under_the_old_key_stays_a_conflict",
@@ -630,7 +629,7 @@ index de6b2e4..20fad21 100644
          "N4 review 4 B2 (A1): two signed copies of the newest version seen are no equivocation: the page saw the "
          "re-key's copy, then a real edit of the same version, and rebases over that edit when the re-key's is served again",
      ),
-@@ -3564,7 +3539,7 @@ MUTANTS = (
+@@ -3564,7 +3538,7 @@ MUTANTS = (
          "WB65", "open", "web/static/js/app.js",
          "    if (!seen?.copy || seen.split || Number(server.version) !== seen.version) return false;\n",
          "    if (!seen?.copy || Number(server.version) !== seen.version) return false;\n",
@@ -639,7 +638,7 @@ index de6b2e4..20fad21 100644
          "N4 review 4 B2 (A2): the rebase ignores an equivocation at the newest version seen and overwrites the real edit",
      ),
      Mutant(
-@@ -3578,8 +3553,10 @@ MUTANTS = (
+@@ -3578,8 +3552,10 @@ MUTANTS = (
      ),
      Mutant(
          "WB67", "branch", "web/static/js/app.js",
@@ -652,7 +651,7 @@ index de6b2e4..20fad21 100644
          (f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_desktop_re_key",
           f"{REBASE}::test_a_members_queued_edit_goes_out_over_the_admins_web_re_key"),
          "N4 review 5 B1: the rebase judges the writer without the team log (only this account's writes count): "
-@@ -3588,45 +3565,37 @@ MUTANTS = (
+@@ -3588,45 +3564,37 @@ MUTANTS = (
      # N4 review 6 B1: Keep's version and base never what the server cannot take.
      Mutant(
          "WB68", "revert", "web/static/js/app.js",
@@ -675,7 +674,7 @@ index de6b2e4..20fad21 100644
          "        const version = Number(copy?.version);\n"
          "        if (copy?.version == null || !Number.isSafeInteger(version)) continue;\n",
 -        (f"{REBASE_RULES}::test_keep_mine_never_goes_above_what_the_server_holds",),
-+        (f"{REBASE_RULES}::test_keep_mine_builds_on_no_copy_the_server_cannot_hold",),
++        (f"{REBASE_RULES}::test_a_question_is_about_the_newest_copy_of_another",),
          "N4 review 6 B1: a version the server cannot hold, named once by a refusal, stays the id's floor: Keep "
          "never builds on the server's honest version again",
      ),
@@ -713,7 +712,7 @@ index de6b2e4..20fad21 100644
          "N4 review 6 B1: Keep builds on a base by version only (the reply named no usable hash): the server "
          "refuses it (426) on every Retry",
      ),
-@@ -3640,109 +3609,58 @@ MUTANTS = (
+@@ -3640,109 +3608,58 @@ MUTANTS = (
      # N4 review 6 notes: the survivors C3, C4, C7 and C8 of its ad hoc mutants.
      Mutant(
          "WB74", "revert", "web/static/js/app.js",
@@ -851,7 +850,7 @@ index de6b2e4..20fad21 100644
      # int7-fix: the rebase's two trials take only their own outcomes as "no"
      # (swallowing_catch_js back to the ceiling of review 10).
      Mutant(
-@@ -3753,63 +3671,6 @@ MUTANTS = (
+@@ -3753,63 +3670,6 @@ MUTANTS = (
          "int7-fix: the trial decrypt (openWebCopyOrNull) takes a fault of the page for a copy that does not "
          "open (the conflict stays and nothing says why)",
      ),
@@ -915,7 +914,7 @@ index de6b2e4..20fad21 100644
      # int7-fix review 1 B1/B2/N2: the trial's rethrow stays the one class a
      # copy's data cannot cause, on both of its calls.
      Mutant(
-@@ -3841,17 +3702,9 @@ MUTANTS = (
+@@ -3841,17 +3701,9 @@ MUTANTS = (
          "        if (err instanceof ReferenceError) throw err;\n",
          "        if (err instanceof ReferenceError && whole) throw err;\n",
          (f"{TRIALS}::test_the_trial_decrypt_throws_a_fault_of_the_page",),
@@ -934,7 +933,7 @@ index de6b2e4..20fad21 100644
      # web-p7 (review 9 N1, P7): the copies the team log refuses stay apart from those the page took.
      Mutant(
          "WB86", "revert", "web/static/js/app.js",
-@@ -3904,15 +3757,15 @@ MUTANTS = (
+@@ -3904,15 +3756,15 @@ MUTANTS = (
      ),
      Mutant(
          "WB90", "revert", "web/static/js/app.js",
@@ -953,7 +952,7 @@ index de6b2e4..20fad21 100644
          "",
          (f"{APART}::test_an_edit_after_a_forged_move_stays_in_its_folder",),
          "web-p7 (P7): Keep does not put the refused folder back: the server judges the edit in its forged "
-@@ -3920,10 +3773,10 @@ MUTANTS = (
+@@ -3920,10 +3772,10 @@ MUTANTS = (
      ),
      Mutant(
          "WB92", "revert", "web/static/js/app.js",
@@ -968,7 +967,7 @@ index de6b2e4..20fad21 100644
      ),
      Mutant(
          "WB93", "open", "web/static/js/app.js",
-@@ -3952,8 +3805,8 @@ MUTANTS = (
+@@ -3952,8 +3804,8 @@ MUTANTS = (
      # web-p7 (web-rebase P5): a queued change the write rule refuses for good is a conflict.
      Mutant(
          "WB96", "revert", "web/static/js/app.js",
@@ -979,7 +978,7 @@ index de6b2e4..20fad21 100644
          (f"{APART}::test_a_queued_edit_below_a_folder_moved_elsewhere_gets_a_way_out",
           f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it"),
          "web-p5: a queued edit below a folder moved elsewhere (its re-seal held back) is refused with no "
-@@ -3961,8 +3814,10 @@ MUTANTS = (
+@@ -3961,8 +3813,10 @@ MUTANTS = (
      ),
      Mutant(
          "WB97", "open", "web/static/js/app.js",
@@ -992,7 +991,7 @@ index de6b2e4..20fad21 100644
          (f"{APART_RULES}::test_retry_names_a_refused_change_a_conflict_unless_a_re_key_ends_it",),
          "web-p5: a change that waits for another device's re-key is shown as a conflict ('Use the server's "
          "version' drops it before the re-key comes)",
-@@ -3991,92 +3846,30 @@ MUTANTS = (
+@@ -3991,92 +3845,30 @@ MUTANTS = (
      ),
      Mutant(
          "WB103", "revert", "web/static/js/app.js",
@@ -1094,7 +1093,7 @@ index de6b2e4..20fad21 100644
          (KEEP_RULES,),
          'web-p7 review 1 B5 (RX6): a kept change still shows the refusal the banner named',
      ),
-@@ -4124,9 +3917,9 @@ MUTANTS = (
+@@ -4124,9 +3916,9 @@ MUTANTS = (
      ),
      Mutant(
          "WB122", "open", "web/static/js/app.js",
@@ -1107,7 +1106,7 @@ index de6b2e4..20fad21 100644
          "web-p7 review 1 B5 (RX5): Keep builds on the page's copy even when the conflict names the server's version",
      ),
      Mutant(
-@@ -4215,9 +4008,9 @@ MUTANTS = (
+@@ -4215,9 +4007,9 @@ MUTANTS = (
          'web-p7 review 2 RZ4: a change stays named a conflict (or the listing fails) once its folder is no longer refused',
      ),
      Mutant(
@@ -1120,7 +1119,7 @@ index de6b2e4..20fad21 100644
          (f"{APART_R2_RULES}::test_retry_names_a_conflict_only_for_the_write_rule_after_its_pull",),
          "web-p7 review 2 N1: a gate's refusal (founder not confirmed, confirmed log not here, key not here) becomes a conflict whose Use the server's version drops the change",
      ),
-@@ -4236,11 +4029,12 @@ MUTANTS = (
+@@ -4236,11 +4028,12 @@ MUTANTS = (
          "web-p7 review 2 RY11: Keep overwrites a folder change queued here (an offline rename) with the copy taken: the user's change is lost",
      ),
      Mutant(
@@ -1137,7 +1136,7 @@ index de6b2e4..20fad21 100644
      ),
      Mutant(
          'WB128', 'open', 'web/static/js/app.js',
-@@ -4264,12 +4058,268 @@ MUTANTS = (
+@@ -4264,12 +4057,268 @@ MUTANTS = (
          'web-p7 review 2 RY5: a tombstone the log lets in later leaves the item shown',
      ),
      Mutant(
@@ -1285,9 +1284,8 @@ index de6b2e4..20fad21 100644
 +    ),
 +    Mutant(
 +        "PS4", "open", "web/static/js/app.js",
-+        "        ? webSignedRow(webOnBase({ ...gone, ...webCarriedByDelete(madeFrom) }, madeFrom), _sodium)\n",
-+        "        && !queued ? webSignedRow(webOnBase({ ...gone, ...webCarriedByDelete(madeFrom) }, "
-+        "madeFrom), _sodium)\n",
++        "    const { payload, payload_hash, parent_ref, write_policy } = copy;\n",
++        "    const { payload, payload_hash, parent_ref, write_policy } = state.outbox?.[copy.id] || copy;\n",
 +        ("tests/test_web_sender.py::test_a_delete_carries_the_servers_copy_and_nothing_typed",),
 +        "package 3.2: the delete of an item with an unsent edit carries what was typed",
 +    ),
@@ -1341,8 +1339,9 @@ index de6b2e4..20fad21 100644
 +        "            if (outbox[id] && outbox[id] === restored[id]) asked[id] = { ...one, local_object: "
 +        "outbox[id] };\n",
 +        "",
-+        ("tests/test_web_sender.py::test_after_a_password_change_an_open_question_is_still_open",),
-+        "package 3.2: a question set aside at a password change comes back without its question",
++        ("tests/test_web_sender.py::test_after_a_password_change_the_question_still_knows_what_mine_was_made_on",),
++        "package 3.2: a question set aside at a password change comes back without the copy mine was made on: it "
++        "never ends by itself",
 +    ),
 +    Mutant(
 +        "PS12", "revert", "web/static/js/app.js",
@@ -1381,7 +1380,7 @@ index de6b2e4..20fad21 100644
 +        "    for (const { id, kek } of texts) if (!kek && !state.deks?.[id] && !state.supersededDeks?.[id]) "
 +        "keysLeft.add(id);\n",
 +        "",
-+        ("tests/test_web_sender.py::test_the_safety_file_opens_in_another_browser",),
++        ("tests/test_web_sender.py::test_the_safety_file_asks_for_the_password_of_its_day",),
 +        "package 3.2: an import queues a text whose key no password given opens, and counts it as brought "
 +        "back",
 +    ),
@@ -1389,7 +1388,7 @@ index de6b2e4..20fad21 100644
 +        "PS17", "revert", "web/static/js/app.js",
 +        "    }) || unsentFileKeys(backup).some(key => !kekOpensKey(key, state.kek, _sodium));\n",
 +        "    });\n",
-+        ("tests/test_web_sender.py::test_the_safety_file_opens_in_another_browser",),
++        ("tests/test_web_sender.py::test_the_safety_file_asks_for_the_password_of_its_day",),
 +        "package 3.2: the import never asks for the password the file's keys are sealed under",
 +    ),
 +    Mutant(
@@ -1409,7 +1408,7 @@ index de6b2e4..20fad21 100644
      Mutant(
          'WB132', 'open', 'web/static/js/app.js',
          '            if (!err?.teamLogRefused && !err?.folderKeyFromFuture) throw err;\n',
-@@ -9156,13 +9206,6 @@ MUTANTS += (
+@@ -9156,13 +9205,6 @@ MUTANTS += (
          ('tests/test_r13_r2_launder.py::test_an_open_page_seals_its_item_for_other_readers_only_on_a_move',),
          "leak: an edit on the page seals an item of Fin for Ops's readers",
      ),
@@ -1423,7 +1422,7 @@ index de6b2e4..20fad21 100644
      Mutant(
          "RL26", "open", "src/sezam/vault/misplaced.py",
          '    return name is None or fields is None or name == fields\n',
-@@ -11020,8 +11063,8 @@ MUTANTS += (
+@@ -11020,8 +11062,8 @@ MUTANTS += (
      ),
      Mutant(
          "RN96", "revert", "web/static/js/app.js",
@@ -1434,7 +1433,7 @@ index de6b2e4..20fad21 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the old password does not bring back the items that wait',
      ),
-@@ -11055,15 +11098,15 @@ MUTANTS += (
+@@ -11055,15 +11097,15 @@ MUTANTS += (
      ),
      Mutant(
          "RN101", "revert", "web/static/js/app.js",
@@ -1454,7 +1453,7 @@ index de6b2e4..20fad21 100644
          ("tests/test_r13_rekey_net_page.py::test_items_in_a_journal_survive_a_password_changed_elsewhere[the removal's request-another device holds them]",),
          'what another device brought meanwhile comes back as a conflict on every item of the folder',
      ),
-@@ -11076,8 +11119,9 @@ MUTANTS += (
+@@ -11076,8 +11118,9 @@ MUTANTS += (
      ),
      Mutant(
          "RN104", "revert", "web/static/js/app.js",
@@ -1466,7 +1465,7 @@ index de6b2e4..20fad21 100644
          ('tests/test_r13_rekey_net_page.py::test_waiting_items_of_two_tabs_and_of_an_old_password_stay',),
          'data lost: the next save of the queue drops the items just brought back',
      ),
-@@ -12542,8 +12586,8 @@ MUTANTS += (
+@@ -12542,8 +12585,8 @@ MUTANTS += (
      ),
      Mutant(
          "TK8", "branch", 'web/static/js/app.js',
@@ -1477,23 +1476,19 @@ index de6b2e4..20fad21 100644
          (I12 + "test_what_was_typed_under_a_re_key_the_log_lost_arrives",),
          "lost work: what the page wrote under its re-key is refused for good once the log lost that and has another",
      ),
-@@ -14151,10 +14195,16 @@ MUTANTS += (
+@@ -14151,10 +14194,12 @@ MUTANTS += (
      ),
      Mutant(
          "UK8", "revert", KCJ,
 -        "        const entryData = storedPayload(entry);  // whole: another device can take it out of its trash\n",
 -        "        const entryData = { name: entry.name, tags: entry.tags || [], fields: entry.fields || [] };\n",
-+        "        ? webSignedRow(webOnBase({ ...gone, ...webCarriedByDelete(madeFrom) }, madeFrom), _sodium)\n"
-+        "        : { ...await sealVaultObject({\n"
-+        "            ...gone, payloadData: storedPayload(entry),",
-+        "        && false ? null\n"
-+        "        : { ...await sealVaultObject({\n"
-+        "            ...gone, payloadData: { name: entry.name, tags: entry.tags || [], fields: entry.fields "
-+        "|| [] },",
++        "    const { payload, payload_hash, parent_ref, write_policy } = copy;\n",
++        "    const { parent_ref, write_policy } = copy, payload = '';\n"
++        "    const payload_hash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';\n",
          (UKT + "test_the_page_keeps_what_its_form_does_not_show",),
 -        "an item deleted on the page comes back from another device's trash without its notes and AI settings",
-+        "an item deleted on the page comes back from another device's trash without its notes and AI "
-+        "settings (package 3.2: the delete carries the server's copy whole)",
++        "an item deleted on the page comes back from another device's trash without its content, its notes "
++        "and AI settings among it (package 3.2: the delete carries the server's copy whole)",
      ),
      # Package 3.2, part 0: what a pulled copy does to an unsent change (tests/vectors/decide_pulled.json).
      Mutant(
@@ -1899,6 +1894,29 @@ index 248cca1..2bd04cb 100644
        (async () => { await resealOwnWritesUnderSuccessors(); return pushed.sort(); })()
      """
      assert _run(SWEEP, script) == ["OWN_ORPHAN", "ROOT", "TEAM"]
+diff --git a/tests/test_r13_rekey_net_page.py b/tests/test_r13_rekey_net_page.py
+index 20c8610..c7dad36 100644
+--- a/tests/test_r13_rekey_net_page.py
++++ b/tests/test_r13_rekey_net_page.py
+@@ -251,6 +251,9 @@ def test_items_in_a_journal_survive_a_password_changed_elsewhere(server, tmp_pat
+         other = _vault(tmp_path / "other", "admin")
+         cli._server_connect_flow(url, other, PASSWORD)
+     _client(other, url).pull()
++    if held:  # a real change of an item that waits in the journal: newer, and nobody typed against it here
++        other.update_entry(t["x"], fields=_pw("written there"))
++        _client(other, url).push()
+     change_keys(other, PASSWORD, NEW)
+     other.unlock(NEW)
+     _client(other, url).push()
+@@ -273,7 +276,7 @@ def test_items_in_a_journal_survive_a_password_changed_elsewhere(server, tmp_pat
+     finally:
+         tab.kill()
+     assert cut and {e["name"]: e.get("password") for e in seen} == {
+-        "x": "v1", "z": "below", "ax": "ax", "az": "edit 2"}
++        "x": "written there" if held else "v1", "z": "below", "ax": "ax", "az": "edit 2"}
+ 
+ 
+ def _renames_and_saves(t, url, folder, item):
 diff --git a/tests/test_r13_web_canonical_content.py b/tests/test_r13_web_canonical_content.py
 index 2e92033..565f374 100644
 --- a/tests/test_r13_web_canonical_content.py
@@ -2132,7 +2150,7 @@ index 27c566d..a3e38ec 100644
          tab.kill()
      assert _server_entry_dek(db, x) == moved_key
 diff --git a/tests/test_r13_web_rebase_over_rekey_rules.py b/tests/test_r13_web_rebase_over_rekey_rules.py
-index feec9cd..ddfc5d9 100644
+index feec9cd..ac8139b 100644
 --- a/tests/test_r13_web_rebase_over_rekey_rules.py
 +++ b/tests/test_r13_web_rebase_over_rekey_rules.py
 @@ -1,32 +1,31 @@
@@ -2390,7 +2408,7 @@ index feec9cd..ddfc5d9 100644
                               conflict: Boolean(state.syncConflicts[E]), sealed: sealed.length };
    }
    // Review 1 B1: what a pull and a refused push leave as the newest copy seen.
-@@ -358,8 +297,34 @@ const page = code => vm.runInContext(code, context);
+@@ -358,8 +297,36 @@ const page = code => vm.runInContext(code, context);
        poisoned: [poisoned.version, poisoned.copy.payload_hash, poisoned.split],
      };
    }
@@ -2410,6 +2428,8 @@ index feec9cd..ddfc5d9 100644
 +    const refusedAt = version => { page('state').webPendingWrites = version ? { [E]: { version } } : {}; };
 +    refusedAt(6);  // the server named version 6 when it refused the change
 +    const named = about(v4).asked.seen.version;
++    refusedAt(2 ** 40);  // ... and one no server can hold: a lie, no version
++    const lied = about(v4).asked.seen.version;
 +    refusedAt(null);
 +    out.asks = {
 +      older: about(item(3, NEW, 'v1'), { [E]: first }).brief,
@@ -2419,7 +2439,7 @@ index feec9cd..ddfc5d9 100644
 +      sent_by_another: about(item(4, NEW, 'typed first', { signer: BOB }), {}, { [E]: [[4, `h4-${NEW}-typed first`]] }).brief,
 +      key_of_mine: Object.keys(about({ ...dek, payload_hash: 'wrapped again', signer: OWN }).r.outbox).length,
 +      key_of_another: Object.keys(about({ ...dek, payload_hash: 'other', signer: BOB }).r.outbox).length,
-+      named,
++      named, lied,
 +    };
 +  }
 +  // Keep my changes (the user's choice): the server's copy the question names
@@ -2427,7 +2447,7 @@ index feec9cd..ddfc5d9 100644
    context.retryAllWebDirtyObjects = async () => {};
    const keep = async (server, ids = [E], { seen = null, held = null, sent = [], deks = { [NEW]: keys[NEW] } } = {}) => {
      const state = page('state');
-@@ -373,7 +338,8 @@ const page = code => vm.runInContext(code, context);
+@@ -373,7 +340,8 @@ const page = code => vm.runInContext(code, context);
      sealed.length = 0;
      await context.keepWebConflictedChanges(ids);
      const queued = state.outbox[E];
@@ -2437,7 +2457,7 @@ index feec9cd..ddfc5d9 100644
               queued: [queued.version, queued.base_version ?? null, queued.base_payload_hash ?? null] };
    };
    const edited = item(3, NEW, 'desk-edit');
-@@ -381,14 +347,9 @@ const page = code => vm.runInContext(code, context);
+@@ -381,14 +349,9 @@ const page = code => vm.runInContext(code, context);
      edited: await keep(edited),
      named_only: await keep({ id: E, version: 3, payload_hash: edited.payload_hash }),
      refused: await keep({ id: E, version: null, payload_hash: null }),
@@ -2454,7 +2474,7 @@ index feec9cd..ddfc5d9 100644
      // Review 6 B1: a refusal's version is unsigned. Kept one above the top
      // version the server holds (2^31-1, its SyncObject bound), or on a version
      // it cannot hold, the change is refused (HTTP 422) on every Retry for
-@@ -399,45 +360,63 @@ const page = code => vm.runInContext(code, context);
+@@ -399,45 +362,72 @@ const page = code => vm.runInContext(code, context);
      // ... and a base by version only (the reply named no hash, or one that is
      // no SHA-256 hex): the server refuses it (426) on every Retry.
      lied_no_hash: await keep({ id: E, version: 3, payload_hash: null }),
@@ -2547,6 +2567,15 @@ index feec9cd..ddfc5d9 100644
 +    out.goes.private_text = await logged([OTHER], null);
 +    out.goes.private_text_in_a_shared_place = await logged([OTHER], F);
 +    out.goes.private_text_whose_key_became_a_folders = await logged([NEW], null);
++    // The log names the folder's newest key where no archive does; a log not
++    // confirmed names nothing, and the archives count alone.
++    successors = {};
++    out.goes.shared_no_archive = await logged([OLD, NEW], F);
++    successors = { [OLD]: NEW };
++    trusted = false;
++    context.webTeamFolderAbove = () => null;
++    out.goes.log_not_confirmed = await logged([OLD, LATER], F);
++    trusted = true;
 +    out.goes.no_key_named = await goes({ ...local, payload: '' });
 +    page('state').teamLog = null;
 +    trusted = false;
@@ -2554,7 +2583,7 @@ index feec9cd..ddfc5d9 100644
    }
    // Review 2 B1: a write of this account held under a replaced key is sealed
    // again under the folder's successor with every key of its data (the
-@@ -460,10 +439,10 @@ const page = code => vm.runInContext(code, context);
+@@ -460,10 +450,10 @@ const page = code => vm.runInContext(code, context);
      await context.resealUnderFolderSuccessor(
        { id: E, object_type: 'entry', version: 3, payload: b64(framed), parent_ref: F, is_deleted: 0 }, 4, {});
      const [again] = sealed;
@@ -2568,7 +2597,7 @@ index feec9cd..ddfc5d9 100644
      out.successor_reseal = { key: again.key, version: again.version, meta: opened(KIND.ENTRY_META),
                               data: opened(KIND.ENTRY_DATA) };
    }
-@@ -482,74 +461,46 @@ def _outcome() -> dict:
+@@ -482,74 +472,46 @@ def _outcome() -> dict:
      return json.loads(out.stdout)
  
  
@@ -2679,7 +2708,7 @@ index feec9cd..ddfc5d9 100644
      assert _outcome()["reconcile"] == {
          "held_base": 2,
          "held_other": "none",  # another copy held here is not what the change was made on
-@@ -559,35 +510,82 @@ def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
+@@ -559,35 +521,84 @@ def test_a_pull_keeps_only_the_changes_own_base_with_its_conflict():
      }
  
  
@@ -2695,7 +2724,8 @@ index feec9cd..ddfc5d9 100644
 +    assert asks["newer"] == [f"h5-{NEW}-v1", 2, 0], asks
 +    assert asks["sent_by_me"] == [None, 4, 0] and asks["sent_by_another"] == [f"h4-{NEW}-typed first", 2, 0], asks
 +    assert (asks["key_of_mine"], asks["key_of_another"]) == (0, 1), asks
-+    assert asks["named"] == 6, asks  # a refusal's higher number is seen too
++    # A refusal's higher number is seen too, but none that no server can hold.
++    assert (asks["named"], asks["lied"]) == (6, 4), asks
 +
 +
 +def test_keep_mine_builds_on_the_servers_copy_and_seals_nothing():
@@ -2753,6 +2783,7 @@ index feec9cd..ddfc5d9 100644
 +    goes = _outcome()["goes"]
 +    anew = {"version": 3, "key": NEW, "sealed": ["web-edit"], "base": MADE_ON}
 +    assert goes["shared"] == goes["private_text"] == anew, goes
++    assert goes["shared_no_archive"] == goes["log_not_confirmed"] == anew, goes
 +    for case in ("shared_text_in_a_private_place", "shared_text_in_another_shared_place",
 +                 "private_text_in_a_shared_place"):
 +        assert goes[case] == {"waits": "sync.pending.no_place"}, (case, goes[case])
@@ -2783,7 +2814,7 @@ index feec9cd..ddfc5d9 100644
      out = _outcome()
      assert out["reconcile"]["held_base_version_other_hash"] == "none"
      assert out["equivocated_base"] == {"count": 0, "conflict": True, "sealed": 0}
-@@ -606,28 +604,6 @@ def test_the_conflict_keeps_the_newest_copy_seen():
+@@ -606,28 +617,6 @@ def test_the_conflict_keeps_the_newest_copy_seen():
      assert seen["poisoned"] == [3, "h3-01JD00000000000000000000NW-v1", False]
  
  
@@ -2812,7 +2843,7 @@ index feec9cd..ddfc5d9 100644
  def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
      """Review 2 B1: the page's own write held under a replaced folder key is
      sealed again under the successor as it is - the phone's notes in its data
-@@ -642,40 +618,11 @@ def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
+@@ -642,40 +631,11 @@ def test_a_write_resealed_under_the_successor_keeps_every_key_of_its_data():
  def test_a_change_of_who_may_write_is_no_re_key():
      """Review 2 B2: an admin restricts the item to owner_only (a version of
      its own, the same plaintext); the owner's page had an edit queued while it
@@ -4157,6 +4188,23 @@ index 8b5b998..204fabd 100644
          assert "not confirmed" in (result["refusal"] or ""), result
          assert result["calls"] == []
  
+diff --git a/tests/test_unknown_fields_are_kept.py b/tests/test_unknown_fields_are_kept.py
+index 354919b..5b53fa5 100644
+--- a/tests/test_unknown_fields_are_kept.py
++++ b/tests/test_unknown_fields_are_kept.py
+@@ -152,6 +152,12 @@ def test_the_page_keeps_what_its_form_does_not_show(server, tmp_path):  # noqa:
+     assert laptop.read_entry(edited)["fields"][0]["value"] == "new"
+     _item_kept(laptop, edited, fields=[{**DATA["fields"][0], "value": "new"}, DATA["fields"][1]])
+     assert laptop.read_node(folder)["name"] == "Network" and laptop.read_node(folder)["ai_read_secret"] is False
++    other = _vault(tmp_path / "other", "admin")  # it never had the item: all it knows is what the delete carries
++    cli._server_connect_flow(url, other, PASSWORD)
++    _client(other, url).pull()
++    restore_entry(other, deleted)
++    _item_kept(other, deleted)
++    other.lock()
+     restore_entry(laptop, deleted)
+     _item_kept(laptop, deleted)
+     laptop.lock()
 diff --git a/tests/test_web_bar_in_the_window.py b/tests/test_web_bar_in_the_window.py
 new file mode 100644
 index 0000000..af0ff21
@@ -4846,10 +4894,10 @@ index a3c2727..4e90e12 100644
 +    assert result["err"] == "NEW: no key here\nOLD: no key here\nIN_NEW: NEW: no key here", result
 diff --git a/tests/test_web_sender.py b/tests/test_web_sender.py
 new file mode 100644
-index 0000000..b6c2759
+index 0000000..d9f5d91
 --- /dev/null
 +++ b/tests/test_web_sender.py
-@@ -0,0 +1,642 @@
+@@ -0,0 +1,649 @@
 +"""Package 3.2, the page: the sender alone gives an unsent change its number, key and signature.
 +
 +A change was sealed again whenever a pull saw a new folder key, a question was
@@ -5259,20 +5307,35 @@ index 0000000..b6c2759
 +    assert _server_object(it.db, item)["is_deleted"]
 +
 +
-+def test_the_safety_file_opens_in_another_browser(team):
-+    """Red on the parent: the file named no key, and what lay under a key only
-+    this browser held stayed shut everywhere else. A new browser that takes
-+    the file shows the text before it sends it, and sends it under the key of now."""
-+    it = team("alice")
++def _saved_under_a_key_of_its_own(it):
++    """vpn's unsent text in a saved file, under the key before a re-key."""
++    old = it.folder_key()
 +    _edit(it.tab, it.entry, "typed", fail=REQUEST_LOST)
-+    new_dek = it.remove_bob()
++    new = it.remove_bob()
 +    asked = it.tab.do("refresh")
 +    assert asked["view"]["dirty"] == [it.entry], asked["view"]
 +    (file,) = it.tab.do("export_unsent")["downloads"]
 +    body = json.loads(file)
 +    (row,) = [o for o in body["objects"] if o["id"] == it.entry]
-+    assert _key_of(row) in body["keys"], "the text lies under a key the file does not hold"
++    assert _key_of(row) == old and old in body["keys"], "the text lies under a key the file does not hold"
 +    it.tab.close()
++    return file, old, new
++
++
++def _no_longer_served(it, dek_id):
++    """The server has the key no more: whoever does not hold it gets it from nobody."""
++    rows = it.db._storage["vault_objects"]
++    rows[:] = [o for o in rows if o["object_type"] != "dek_archive" and (
++        dek_id not in (o["id"], o.get("parent_ref")) or o["object_type"] not in ("dek", "envelope"))]
++
++
++def test_the_safety_file_opens_in_another_browser(team):
++    """Red on the parent: the file named no key, and what lay under a key only
++    this browser held stayed shut everywhere else. A new browser that takes
++    the file shows the text before it sends it, and sends it under the key of now."""
++    it = team("alice")
++    file, old, new_dek = _saved_under_a_key_of_its_own(it)
++    _no_longer_served(it, old)
 +    it.tab = it.open()  # another browser: nothing of the old one
 +    taken = it.tab.do("import_unsent", text=file, fail=REQUEST_LOST)
 +    assert taken["error"] is None and taken["view"]["dirty"] == [it.entry], taken
@@ -5289,34 +5352,26 @@ index 0000000..b6c2759
 +    assert _server_entry_dek(it.db, it.entry) == new_dek and it.desk_value(it.entry) == "typed"
 +
 +
-+def _left_the_folder(it):
-+    """Alice typed while she was in the folder; she left it, and its key with
-+    it: only the browser she typed in has it, and the file it saves."""
-+    old = it.folder_key()
-+    _edit(it.tab, it.entry, "typed", fail=REQUEST_LOST)
-+    desk = _client(it.laptop, it.url)
-+    desk.pull()
-+    revocation.revoke_member(it.laptop, desk, it.alice_id)
-+    return old, None
-+
-+
-+def test_x(team):
-+    it = team("alice")
-+    old, _ = _left_the_folder(it)
-+    seen = it.tab.do("refresh")
-+    print("REFRESH", seen["error"], seen["view"])
-+    (file,) = it.tab.do("export_unsent")["downloads"]
-+    print("KEYS", old, json.loads(file)["keys"].keys(), len(json.loads(file)["objects"]))
-+    it.tab.close()
-+    it.tab = it.open()
-+    print("NEW", it.signed_in["view"])
-+    taken = it.tab.do("import_unsent", text=file, fail=REQUEST_LOST)
-+    print("TAKEN", taken["error"], taken["view"])
-+    view = it.reopen()
-+    print("REOPEN", view)
-+    moved = it.tab.do("save_object", mode="entry", id=it.entry, parent="ROOT", bodies=True)
-+    print("MOVED", moved["error"], moved["view"])
-+    assert 0
++def test_the_safety_file_asks_for_the_password_of_its_day(team):
++    """Its keys are sealed under the password of the day it was saved. Without
++    that one nothing is taken in, and the user reads why; with it the text is
++    there and goes out."""
++    it = team("admin")
++    file, old, new_dek = _saved_under_a_key_of_its_own(it)
++    change_keys(it.laptop, PASSWORD, NEW_PASSWORD)
++    it.laptop.unlock(NEW_PASSWORD)
++    _client(it.laptop, it.url).push()
++    _no_longer_served(it, old)
++    it.tab = it.open(password=NEW_PASSWORD)
++    left = it.tab.do("import_unsent", text=file, confirm=True, cancel_password=True)
++    assert 'sync.import_unsent_keys_left {"count":1}' in left["error"] and left["view"]["dirty"] == [], left
++    taken = it.tab.do("import_unsent", text=file, confirm=True, takeover_password=PASSWORD, fail=REQUEST_LOST)
++    assert taken["error"] is None and taken["view"]["dirty"] == [it.entry], taken
++    read = it.tab.do("refresh")
++    assert _shown(read["view"], it.entry) == "typed", read["view"]
++    sent = it.tab.do("keep_mine" if read["view"]["conflicts"] else "retry", confirm=True)
++    assert sent["error"] is None and sent["view"]["dirty"] == [], sent
++    assert _server_entry_dek(it.db, it.entry) == new_dek
 +
 +
 +def _new_password(it):

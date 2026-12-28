@@ -1,5 +1,7 @@
 # The one list of packages for steps 3 to 5
 
+> **Clean start (the user, 28 December, evening).** Sezam is installed nowhere and nobody uses it. No vault, database, log, backup or program from before the first release has to be read, converted or answered. Everything in this text that exists only for them falls away; `plan/clean-start.md` says what, package by package. Not "old" in this sense: a backup or a device of last week made by the same program, a device offline for months, a program one release behind after the first release.
+
 28 December 2026. It replaces the lists in step3.md, step4.md and step5.md; their details stay valid unless this text differs. Code read: `wp/s12` (b896ea5). `V/` = `src/sezam/vault/`, `S/` = `server/app/`, page = `web/static/js/app.js`, phone = `mobile/lib/services/`. I only read and counted; I ran no test. Sizes of new code are the plans' estimates. All of [Q1] to [Q18] count as approved (SPEC.md, header). If one were reopened it would change: Q1 4.2; Q2, Q3, Q6, Q18 4.3; Q4 3.0 and 4.6b; Q5, Q13 4.7; Q7 3.4; Q8 3.1; Q9 4.6b; Q10, Q14 4.4; Q11 4.6a; Q12 4.8; Q15 4.5; Q17 4.1b.
 
 ## 1. What was wrong in the three plans

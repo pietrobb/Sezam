@@ -1,5 +1,7 @@
 # Sezam: the simplified rules (specification, second version, corrected after check.md and, on 28 December 2026, after the third model and plan/PACKAGES.md section 5)
 
+> **Clean start (the user, 28 December, evening).** Sezam is installed nowhere and nobody uses it. No vault, database, log, backup or program from before the first release has to be read, converted or answered. Everything in this text that exists only for them falls away; `plan/clean-start.md` says what, package by package. Not "old" in this sense: a backup or a device of last week made by the same program, a device offline for months, a program one release behind after the first release.
+
 27 December 2026. Basis: PLAN.md (approved; it wins over this text). This version closes the 8 fatal points of the two attacks and the 18 places where the first model found the text wrong, unclear or silent; ANSWERS.md has one line for each. The model (`model/`, results in MODEL.md) follows this text rule by rule. Code read: `wp/int10-f`; no code of Sezam was changed or run. **[Q..]** marks a point that was put to the user (section 9). **On 27 December 2026 the user approved all of them as recommended** (7 grouped points; the smaller ones left to us).
 
 ## 0. Words and the eight ground rules
