@@ -1,8 +1,139 @@
 diff --git a/mobile/lib/services/database_service.dart b/mobile/lib/services/database_service.dart
-index 024df68..7b82398 100644
+index 024df68..e28c3a3 100644
 --- a/mobile/lib/services/database_service.dart
 +++ b/mobile/lib/services/database_service.dart
-@@ -410,6 +410,15 @@ class DatabaseService {
+@@ -32,7 +32,7 @@ bool isExportFileName(String name) =>
+     (name.endsWith('.json') &&
+         (name.startsWith('sezam_unsent_') || name.startsWith('sezam_dirty_')));
+ 
+-/// The accepted copy is now the server's: it becomes the row's base.
++/// The accepted row is now the server's: its own base.
+ Map<String, Object?> buildMarkCleanUpdate(
+   int? commitSeq, {
+   required int version,
+@@ -73,15 +73,99 @@ Future<void> _dropWrite(DatabaseExecutor db, String id) async {
+   await forgetQueuedBase(db, id); // web-p7 review 7 B1
+ }
+ 
+-/// The write of [id] leaves the outbox to be queued again at once (behind
+-/// others): the copy it was made on stays kept (queued_base.dart).
+ Future<void> _unqueue(DatabaseExecutor db, String id) => db.delete(
+   'outbox',
+   where: "kind = 'write' AND object_id = ?",
+   whereArgs: [id],
+ );
+ 
+-/// What [DatabaseService.rememberSent] kept on a write's outbox row.
++Future<List<Map<String, Object?>>> _write(DatabaseExecutor db, String id) =>
++    db.query(
++      'outbox',
++      columns: ['body'],
++      where: "kind = 'write' AND object_id = ?",
++      whereArgs: [id],
++    );
++
++Future<bool> _queued(DatabaseExecutor db, String id) async =>
++    (await _write(db, id)).isNotEmpty;
++
++/// The write of [id] goes behind the others (a new one is queued there); what
++/// was sent of it and the copy it was made on stay kept.
++Future<void> _queueBehind(DatabaseExecutor db, String id) async {
++  final body = (await _write(db, id)).firstOrNull?['body'];
++  await _unqueue(db, id);
++  await db.insert('outbox', {'kind': 'write', 'object_id': id, 'body': body});
++}
++
++Future<List<({int version, String hash})>> _sentVersions(
++  DatabaseExecutor db,
++  String id,
++) async =>
++    decodeSentVersions((await _write(db, id)).firstOrNull?['body'] as String?);
++
++/// The queued change of [row]'s id builds on [row] (the verified server copy)
++/// from now on: its base, the copy it was made on, and no open question, in
++/// the caller's transaction. Nothing typed changes.
++Future<void> _buildOn(DatabaseExecutor txn, Map<String, Object?> row) async {
++  await txn.update(
++    'vault_objects',
++    {
++      'base_version': row['version'],
++      'base_hash': row['payload_hash'],
++      'commit_seq': row['commit_seq'],
++    },
++    where: 'id = ?',
++    whereArgs: [row['id']],
++  );
++  await holdQueuedBase(txn, asServerCopy(row));
++  await _dropQuestion(txn, row['id']! as String);
++}
++
++Future<void> _dropQuestion(DatabaseExecutor txn, String id) =>
++    txn.delete('sync_conflicts', where: 'object_id = ?', whereArgs: [id]);
++
++/// What the server copy [object] does to the unsent change [local], made on
++/// [from] ([madeFrom]; null: not known): the shared core decides
++/// (core/src/pull.rs), as on the desktop and the page.
++String decidePulled(
++  Map<String, Object?> local,
++  Map<String, Object?>? from,
++  Map<String, Object?> object, {
++  bool ownEarlierPush = false,
++  bool saysMine = false,
++  bool saysBase = false,
++}) =>
++    syncCore('decide_pulled', {
++          'unsent': {
++            'version': local['version'],
++            'hash': local['payload_hash'] ?? '',
++            'parent_ref': local['parent_ref'],
++            'is_deleted': local['is_deleted'] == 1,
++            'base': local['base_version'] == null
++                ? null
++                : {
++                    'version': local['base_version'],
++                    'hash': local['base_hash'] ?? '',
++                    if (from != null) ...{
++                      'parent_ref': from['parent_ref'],
++                      'is_deleted': from['is_deleted'] == 1,
++                    },
++                  },
++          },
++          'pulled': {
++            'version': object['version'],
++            'hash': object['payload_hash'] ?? '',
++            'parent_ref': object['parent_ref'],
++            'is_deleted': object['is_deleted'] == 1,
++            'own_earlier_push': ownEarlierPush,
++            'says_mine': saysMine,
++            'says_base': saysBase,
++          },
++        })
++        as String;
++
++/// What [DatabaseService.readyToSend] kept on a write's outbox row.
+ List<({int version, String hash})> decodeSentVersions(String? body) {
+   if (body == null) return const [];
+   try {
+@@ -224,6 +308,18 @@ Map<String, Object?> decodeConflictServerRow(String json, Uint8List payload) {
+   });
+ }
+ 
++/// The verified server row an open question ([question], of sync_conflicts)
++/// holds aside; null for one asked before v6, which kept only its payload.
++Map<String, Object?>? questionCopy(Map<String, Object?>? question) {
++  final row = question?['server_row'];
++  return row is String
++      ? decodeConflictServerRow(
++          row,
++          Uint8List.fromList(question!['server_payload']! as List<int>),
++        )
++      : null;
++}
++
+ class DatabaseService {
+   static final DatabaseService _instance = DatabaseService._();
+   factory DatabaseService() => _instance;
+@@ -410,6 +506,15 @@ class DatabaseService {
      _db = null;
    }
  
@@ -18,7 +149,40 @@ index 024df68..7b82398 100644
    // ── CRUD for vault_objects ──
  
    /// Insert or replace a vault object. [queued]: a local change, its write
-@@ -496,6 +505,7 @@ class DatabaseService {
+@@ -431,7 +536,7 @@ class DatabaseService {
+     String? writePolicy,
+     String? accessLevel,
+     ({int version, String? hash})? rebaseOn,
+-    int? replacesVersion,
++    ({int version, String? hash})? replaces,
+     bool keyOnly = false,
+   }) async {
+     final db = await database;
+@@ -439,16 +544,19 @@ class DatabaseService {
+       // Review 18c300f R16-M1: a local edit replaces the version it was made
+       // on. A sync that stored another version meanwhile (the edit awaited in
+       // between) is not overwritten by an edit numbered like it.
+-      if (replacesVersion != null) {
++      // The number alone does not say so: a row can come to the same number
++      // twice.
++      if (replaces != null) {
+         final held = await txn.query(
+           'vault_objects',
+-          columns: ['version'],
++          columns: ['version', 'payload_hash'],
+           where: 'id = ?',
+           whereArgs: [id],
+         );
+         final current = held.isEmpty ? null : held.first['version'] as int?;
+-        if (current != replacesVersion) {
+-          throw StaleRowException(id, replacesVersion, current);
++        if (current != replaces.version ||
++            held.first['payload_hash'] != replaces.hash) {
++          throw StaleRowException(id, replaces.version, current);
+         }
+       }
+       // web-p7 review 7 B1: the copy a change is made on is kept until it
+@@ -496,6 +604,7 @@ class DatabaseService {
          'base_hash': base.hash,
        }, conflictAlgorithm: ConflictAlgorithm.replace);
        await (queued ? _queueWrite(txn, id) : _dropWrite(txn, id));
@@ -26,14 +190,586 @@ index 024df68..7b82398 100644
      });
    }
  
-@@ -732,6 +742,7 @@ class DatabaseService {
+@@ -531,76 +640,42 @@ class DatabaseService {
+     );
+   }
+ 
+-  /// Mark an object as clean (synced) — only the version that was sent.
+-  /// Review 526419e #2: an edit saved while the push was out was marked
+-  /// clean too and never reached the server.
+-  Future<void> markClean(
+-    String id,
+-    int? commitSeq, {
+-    required int version,
+-    required int isDeleted,
+-    required String? payloadHash,
+-    Transaction? transaction,
+-  }) async {
+-    Future<void> apply(DatabaseExecutor txn) async {
+-      final cleaned = await txn.update(
++  /// The server took [object]. That moves nothing typed here: only a pull
++  /// does. "Taken, not pulled yet", "the answer was lost" and "the request was
++  /// lost" are one state, and in all three the row is sent again. It ends a
++  /// key, and a row that stands at its base: nothing is typed in it, and the
++  /// server may never serve it again.
++  Future<void> endAccepted(Map<String, dynamic> object, int? commitSeq) async {
++    final db = await database;
++    await db.transaction((txn) async {
++      final ended = await txn.update(
+         'vault_objects',
+         buildMarkCleanUpdate(
+           commitSeq,
+-          version: version,
+-          payloadHash: payloadHash,
++          version: object['version'] as int,
++          payloadHash: object['payload_hash'] as String?,
+         ),
+         where:
+-            'id = ? AND version = ? AND is_deleted = ? AND payload_hash IS ?',
+-        whereArgs: [id, version, isDeleted, payloadHash],
++            'id = ? AND version = ? AND is_deleted = ? AND payload_hash IS ? '
++            "AND (object_type NOT IN ('node', 'entry') "
++            'OR (base_version = version AND base_hash = payload_hash))',
++        whereArgs: [
++          object['id'],
++          object['version'],
++          object['is_deleted'],
++          object['payload_hash'],
++        ],
+       );
+-      if (cleaned > 0) await _dropWrite(txn, id);
+-      if (cleaned == 0 && commitSeq != null) {
+-        // Review d150605 N2: edited while the push was out. What the server
+-        // now holds is this device's own copy: the edit is based on it, and
+-        // its pull is no conflict.
+-        await txn.update(
+-          'vault_objects',
+-          {
+-            'commit_seq': commitSeq,
+-            'base_version': version,
+-            'base_hash': payloadHash,
+-          },
+-          where: 'id = ? AND $queuedSql',
+-          whereArgs: [id],
+-        );
+-      }
+-      // Review d150605 N3: only what the accepted copy superseded goes. A
+-      // pull during the push can have held aside a later change from another
+-      // device; dropping its shadow hid that conflict.
+-      if (commitSeq != null) {
+-        await txn.delete(
+-          'sync_conflicts',
+-          where:
+-              'object_id = ? AND '
+-              '(server_commit_seq IS NULL OR server_commit_seq < ?)',
+-          whereArgs: [id, commitSeq],
+-        );
+-      } else if (cleaned > 0) {
+-        await txn.delete(
+-          'sync_conflicts',
+-          where: 'object_id = ?',
+-          whereArgs: [id],
+-        );
+-      }
+-    }
+-
+-    if (transaction != null) {
+-      await apply(transaction);
+-    } else {
+-      final db = await database;
+-      await db.transaction(apply);
+-    }
++      if (ended > 0) await _dropWrite(txn, object['id'] as String);
++    });
+   }
+ 
+-  /// Soft-delete an object (mark as deleted and dirty).
++  /// [id] deleted here, to be sent. [payload] and [parentRef]: the copy it was
++  /// made on, so nothing typed and not sent leaves with a delete.
+   Future<void> softDelete(
+     String id, {
++    required Uint8List payload,
++    required String? parentRef,
+     required int version,
+     required String payloadHash,
+     required Uint8List clientSignature,
+@@ -613,9 +688,12 @@ class DatabaseService {
+         'vault_objects',
+         {
+           'is_deleted': 1,
++          'payload': payload,
++          'parent_ref': parentRef,
+           'version': version,
+           'payload_hash': payloadHash,
+           'client_signature': clientSignature,
++          'signer_id': null, // signed here
+           'modified_at': DateTime.now().millisecondsSinceEpoch,
+         },
+         where: 'id = ? AND is_deleted = 0',
+@@ -685,22 +763,15 @@ class DatabaseService {
+     return dropped;
+   }
+ 
+-  /// The highest version this phone sent of [id] while it waited in the
+-  /// queue, if it knows one (the queued write's body, as decide_pulled reads).
++  /// What this phone sent of [id] while it waits in the queue
++  /// ([readyToSend]), as the pull reads it.
++  Future<List<({int version, String hash})>> sentVersions(String id) async =>
++      _sentVersions(await database, id);
++
++  /// The highest version among them, if any.
+   Future<int?> highestSentVersion(String id) async {
+-    final db = await database;
+-    final rows = await db.query(
+-      'outbox',
+-      columns: ['body'],
+-      where: "kind = 'write' AND object_id = ?",
+-      whereArgs: [id],
+-    );
+-    final sent = decodeSentVersions(
+-      rows.isEmpty ? null : rows.first['body'] as String?,
+-    );
+-    return sent.isEmpty
+-        ? null
+-        : sent.map((s) => s.version).reduce((a, b) => a > b ? a : b);
++    final sent = [for (final s in await sentVersions(id)) s.version];
++    return sent.isEmpty ? null : sent.reduce((a, b) => a > b ? a : b);
+   }
+ 
+   /// A folder deleted elsewhere back as [version] (a queued write on the
+@@ -725,13 +796,15 @@ class DatabaseService {
+           'version': version,
+           'payload_hash': payloadHash,
+           'client_signature': clientSignature,
++          'signer_id': null, // signed here
+           'modified_at': DateTime.now().millisecondsSinceEpoch,
+         },
+         where: 'id = ? AND is_deleted = 1',
+         whereArgs: [id],
        );
        if (revived == 0) return;
-       await _queueWrite(txn, id);
+-      await _queueWrite(txn, id);
++      await _queueBehind(txn, id);
 +      await keepKeyOfText?.call(txn, 'node', payload);
        final below = await txn.rawQuery(
          'SELECT o.object_id FROM outbox o JOIN vault_objects c '
          "ON o.kind = 'write' AND o.object_id = c.id "
+@@ -739,9 +812,7 @@ class DatabaseService {
+         [id],
+       );
+       for (final row in below) {
+-        final child = row['object_id'] as String;
+-        await _unqueue(txn, child);
+-        await _queueWrite(txn, child);
++        await _queueBehind(txn, row['object_id'] as String);
+       }
+     });
+   }
+@@ -803,19 +874,7 @@ class DatabaseService {
+   Future<void> requeueBehind(String id) async {
+     final db = await database;
+     await db.transaction((txn) async {
+-      final rows = await txn.query(
+-        'outbox',
+-        columns: ['body'],
+-        where: "kind = 'write' AND object_id = ?",
+-        whereArgs: [id],
+-      );
+-      if (rows.isEmpty) return;
+-      await _unqueue(txn, id);
+-      await txn.insert('outbox', {
+-        'kind': 'write',
+-        'object_id': id,
+-        'body': rows.first['body'],
+-      });
++      if (await _queued(txn, id)) await _queueBehind(txn, id);
+     });
+   }
+ 
+@@ -837,6 +896,7 @@ class DatabaseService {
+       for (final id in ids) {
+         await txn.delete('vault_objects', where: 'id = ?', whereArgs: [id]);
+         await _dropWrite(txn, id);
++        await _dropQuestion(txn, id);
+       }
+     });
+   }
+@@ -857,11 +917,7 @@ class DatabaseService {
+         conflictAlgorithm: ConflictAlgorithm.replace,
+       );
+       await _dropWrite(txn, id);
+-      await txn.delete(
+-        'sync_conflicts',
+-        where: 'object_id = ?',
+-        whereArgs: [id],
+-      );
++      await _dropQuestion(txn, id);
+       await dropBelowRefusedConflict(txn, id);
+       await forgetStateBeforeKeep(txn, id);
+     });
+@@ -933,26 +989,57 @@ class DatabaseService {
+         where: 'object_id = ?',
+         whereArgs: [objectId],
+       );
+-      final serverRow = rows.isEmpty ? null : rows.first['server_row'];
+-      if (serverRow is! String) return false;
++      final theirs = questionCopy(rows.firstOrNull);
++      if (theirs == null) return false;
+       await txn.insert(
+         'vault_objects',
+-        decodeConflictServerRow(
+-          serverRow,
+-          Uint8List.fromList(rows.first['server_payload']! as List<int>),
+-        ),
++        theirs,
+         conflictAlgorithm: ConflictAlgorithm.replace,
+       );
+       await _dropWrite(txn, objectId);
+-      await txn.delete(
++      await _dropQuestion(txn, objectId);
++      return true;
++    });
++  }
++
++  /// Resolve a conflict with this phone's change: it builds on the server copy
++  /// from now on. Nothing is opened or sealed, so it also works while the
++  /// folder's new key is not here; the sender gives it number and key. False
++  /// as in [takeServerConflictCopy].
++  Future<bool> buildOnServerConflictCopy(String objectId) async {
++    final db = await database;
++    return db.transaction((txn) async {
++      final rows = await txn.query(
+         'sync_conflicts',
+         where: 'object_id = ?',
+         whereArgs: [objectId],
+       );
++      final theirs = questionCopy(rows.firstOrNull);
++      if (theirs == null || !await _queued(txn, objectId)) return false;
++      await _buildOn(txn, theirs);
+       return true;
+     });
+   }
+ 
++  /// [objectId]'s change builds on [over], a copy the pulls refused or the
++  /// server collected: named, not here. The copy it was made on stays kept
++  /// for 'Use the server's version' ([dropChangeBelowRefused]).
++  Future<void> buildOnNamedCopy(
++    String objectId,
++    ({int version, String hash}) over,
++  ) async {
++    final db = await database;
++    await db.transaction((txn) async {
++      await txn.update(
++        'vault_objects',
++        {'base_version': over.version, 'base_hash': over.hash},
++        where: 'id = ? AND $queuedSql',
++        whereArgs: [objectId],
++      );
++      await _dropQuestion(txn, objectId);
++    });
++  }
++
+   Future<Map<String, dynamic>?> getKnownKey(String userId) async {
+     final db = await database;
+     final rows = await db.query(
+@@ -1006,12 +1093,15 @@ class DatabaseService {
+     }, conflictAlgorithm: ConflictAlgorithm.replace);
+   }
+ 
+-  /// Atomically apply a complete pull response and its authenticated checkpoint.
++  /// Atomically apply a complete pull response and its authenticated
++  /// checkpoint. Only here an unsent change ends or gets another base
++  /// ([decidePulled]). [userId]: this account, to know its own copies.
+   Future<List<Map<String, dynamic>>> applyPullAndCommitCheckpoint({
+     required List<Map<String, Object?>> objects,
+     required int seq,
+     required String checkpointKey,
+     required String encryptedCheckpoint,
++    String? userId,
+   }) async {
+     final db = await database;
+     return db.transaction((txn) async {
+@@ -1033,95 +1123,36 @@ class DatabaseService {
+           where: 'id = ?',
+           whereArgs: [id],
+         );
+-        Map<String, Object?> local = localRows.isEmpty
+-            ? const {}
+-            : localRows.first;
+-        final queued = local['queued'] == 1;
+-        if (queued &&
+-            local['base_version'] == null &&
+-            (object['object_type'] == 'node' ||
+-                object['object_type'] == 'entry') &&
+-            object['payload_hash'] != null &&
+-            object['version'] == (local['version']! as int) - 1) {
+-          // Review c78fd19: an edit an older version queued without its base
+-          // was refused as a new object on every push. It was made one
+-          // version above the copy it changed: the server's copy one below.
+-          local = {
+-            ...local,
+-            'base_version': object['version'],
+-            'base_hash': object['payload_hash'],
+-          };
+-          await txn.update(
+-            'vault_objects',
+-            {
+-              'base_version': object['version'],
+-              'base_hash': object['payload_hash'],
+-            },
+-            where: 'id = ?',
+-            whereArgs: [id],
++        final local = localRows.firstOrNull ?? const <String, Object?>{};
++        final mine = userId != null && object['signer_id'] == userId;
++        final String decision;
++        if (local['queued'] != 1) {
++          decision = 'apply';
++        } else if (object['object_type'] == 'dek' && mine) {
++          // A key carries nothing typed: the one this account signed is it.
++          decision = 'sent';
++        } else {
++          final sent = await _sentVersions(txn, id);
++          decision = decidePulled(
++            local,
++            await madeFrom(txn, local),
++            object,
++            ownEarlierPush:
++                mine &&
++                sent.any(
++                  (s) =>
++                      s.version == object['version'] &&
++                      s.hash == object['payload_hash'],
++                ),
+           );
+         }
+-        final sentRows = queued
+-            ? await txn.query(
+-                'outbox',
+-                columns: ['body'],
+-                where: "kind = 'write' AND object_id = ?",
+-                whereArgs: [id],
+-              )
+-            : const <Map<String, Object?>>[];
+-        final sent = decodeSentVersions(
+-          sentRows.isEmpty ? null : sentRows.first['body'] as String?,
+-        );
+-        // What the pulled copy does to an unsent write: the shared sync core
+-        // decides (core/src/pull.rs), as on the desktop and the web.
+-        final decision = !queued
+-            ? 'apply'
+-            : syncCore('decide_pulled', {
+-                'unsent': {
+-                  'version': local['version'],
+-                  'hash': local['payload_hash'] ?? '',
+-                  'parent_ref': local['parent_ref'],
+-                  'is_deleted': local['is_deleted'] == 1,
+-                  'base': local['base_version'] == null
+-                      ? null
+-                      : {
+-                          'version': local['base_version'],
+-                          'hash': local['base_hash'] ?? '',
+-                        },
+-                },
+-                'pulled': {
+-                  'version': object['version'],
+-                  'hash': object['payload_hash'] ?? '',
+-                  'parent_ref': object['parent_ref'],
+-                  'is_deleted': object['is_deleted'] == 1,
+-                  'own_earlier_push': sent.any(
+-                    (s) =>
+-                        s.version == object['version'] &&
+-                        s.hash == object['payload_hash'],
+-                  ),
+-                },
+-              });
+         if (decision == 'keep_unsent') {
+           continue; // The unsent edit builds on this copy.
+         }
+         if (decision == 'adopt_as_base') {
+-          // This phone's push whose reply was lost: the edit after it is a
+-          // change of that copy and goes out with it as its base.
+-          await txn.update(
+-            'vault_objects',
+-            {
+-              'base_version': object['version'],
+-              'base_hash': object['payload_hash'],
+-              'commit_seq': object['commit_seq'],
+-            },
+-            where: 'id = ?',
+-            whereArgs: [id],
+-          );
+-          await txn.delete(
+-            'sync_conflicts',
+-            where: 'object_id = ?',
+-            whereArgs: [id],
+-          );
++          // This phone's push, and typed on since: the edit is a change of
++          // that copy and goes out with it as its base.
++          await _buildOn(txn, object);
+           continue;
+         }
+         // R13 b3: a write that only changed the key gives way.
+@@ -1154,11 +1185,7 @@ class DatabaseService {
+           conflictAlgorithm: ConflictAlgorithm.replace,
+         );
+         await _dropWrite(txn, id);
+-        await txn.delete(
+-          'sync_conflicts',
+-          where: 'object_id = ?',
+-          whereArgs: [id],
+-        );
++        await _dropQuestion(txn, id);
+       }
+       await txn.insert('sync_state', {
+         'key': checkpointKey,
+@@ -1173,8 +1200,9 @@ class DatabaseService {
+   }
+ 
+   /// Atomically replace the complete local ciphertext snapshot after a verified
+-  /// explicit full resync. Dirty rows and conflict shadows are removed only in
+-  /// the same transaction that stores the new checkpoint and sequence. [kept]:
++  /// explicit full resync. Dirty rows and conflict shadows (of all but the
++  /// queued rows among [objects]) are removed only in the same transaction
++  /// that stores the new checkpoint and sequence. [kept]:
+   /// those of [objects] that stay as this phone held them.
+   /// R1 (review C11): the mirror only; the kept keys (key_store) stay, and
+   /// SyncService kept what the mirror opened before this runs.
+@@ -1186,11 +1214,23 @@ class DatabaseService {
+     required String encryptedCheckpoint,
+   }) async {
+     final db = await database;
++    final unsent = {
++      for (final object in objects)
++        if (object['queued'] == 1) object['id'],
++    };
+     await db.transaction((txn) async {
+       await txn.delete('vault_objects');
+-      await txn.delete('sync_conflicts');
+-      await txn.delete('outbox', where: "kind = 'write'");
+-      await forgetQueuedBases(txn); // web-p7 review 7 B1
++      // A change that stays keeps what belongs to it: its place in the queue,
++      // what was sent of it, the copy it was made on and its open question.
++      final ids = await txn.rawQuery(
++        "SELECT object_id FROM outbox WHERE kind = 'write' "
++        'UNION SELECT object_id FROM sync_conflicts',
++      );
++      for (final id in ids.map((row) => row['object_id']! as String)) {
++        if (unsent.contains(id)) continue;
++        await _dropWrite(txn, id);
++        await _dropQuestion(txn, id);
++      }
+       await noteKeptThroughResync(txn, kept);
+       for (final object in objects) {
+         final queued = object['queued'] == 1;
+@@ -1261,46 +1301,69 @@ class DatabaseService {
+ 
+   // ── Outbox operations ──
+ 
+-  /// Review c78fd19: remember on each queued folder or entry write what this
+-  /// phone sends of it (version, payload hash), as the desktop's
+-  /// object_sent_version. A pulled copy that is one of them is this phone's
+-  /// own push whose reply was lost, not another device's write: the edit
+-  /// after it was a conflict with itself. The record leaves with the write.
+-  Future<void> rememberSent(List<Map<String, dynamic>> objects) async {
++  /// The unsent folder or item [opened] (its row as it was read) goes out as
++  /// [form]: stored so, with what is sent of it (version, payload hash; as the
++  /// desktop's object_sent_version), in one transaction. A pulled copy that is
++  /// one of them is this phone's own push, not another device's write. The
++  /// record leaves with the write. False: the row is another one by now
++  /// (typed on meanwhile), and nothing is stored or sent.
++  Future<bool> readyToSend(
++    Map<String, dynamic> opened,
++    Map<String, dynamic> form,
++  ) async {
++    final id = opened['id'] as String;
++    final version = form['version'] as int;
++    final hash = form['payload_hash'] as String;
+     final db = await database;
+-    await db.transaction((txn) async {
+-      for (final object in objects) {
+-        if (object['object_type'] != 'node' &&
+-            object['object_type'] != 'entry') {
+-          continue;
+-        }
+-        final where = "kind = 'write' AND object_id = ?";
+-        final rows = await txn.query(
+-          'outbox',
+-          columns: ['body'],
+-          where: where,
+-          whereArgs: [object['id']],
+-        );
+-        if (rows.isEmpty) continue;
+-        final version = object['version'] as int;
+-        final hash = object['payload_hash'] as String;
+-        final sent = [
+-          for (final s in decodeSentVersions(rows.first['body'] as String?))
+-            if (!(s.version == version && s.hash == hash)) s,
+-          (version: version, hash: hash),
+-        ];
+-        await txn.update(
+-          'outbox',
+-          {
+-            'body': jsonEncode([
+-              for (final s in sent.skip(sent.length > 8 ? sent.length - 8 : 0))
+-                [s.version, s.hash],
+-            ]),
+-          },
+-          where: where,
+-          whereArgs: [object['id']],
+-        );
+-      }
++    return db.transaction((txn) async {
++      final keyOnly = await isKeyOnly(txn, opened);
++      final stored = await txn.update(
++        'vault_objects',
++        {
++          for (final column in const [
++            'payload',
++            'parent_ref',
++            'version',
++            'payload_hash',
++            'client_signature',
++          ])
++            column: form[column],
++          'signer_id': null, // signed here
++        },
++        where:
++            'id = ? AND version = ? AND payload_hash IS ? AND is_deleted = ? '
++            'AND $queuedSql',
++        whereArgs: [
++          id,
++          opened['version'],
++          opened['payload_hash'],
++          opened['is_deleted'],
++        ],
++      );
++      if (stored == 0) return false;
++      if (keyOnly) await noteKeyOnly(txn, id, version, hash);
++      final sent = [
++        for (final s in await _sentVersions(txn, id))
++          if (!(s.version == version && s.hash == hash)) s,
++        (version: version, hash: hash),
++      ];
++      await txn.update(
++        'outbox',
++        {
++          'body': jsonEncode([
++            for (final s in sent.skip(sent.length > 8 ? sent.length - 8 : 0))
++              [s.version, s.hash],
++          ]),
++        },
++        where: "kind = 'write' AND object_id = ?",
++        whereArgs: [id],
++      );
++      await keepKeyOfText?.call(
++        txn,
++        form['object_type'] as String,
++        form['payload'] as Uint8List,
++      );
++      return true;
+     });
+   }
+ 
 diff --git a/mobile/lib/services/key_store.dart b/mobile/lib/services/key_store.dart
 index c907284..8fab2b5 100644
 --- a/mobile/lib/services/key_store.dart
@@ -49,11 +785,582 @@ index c907284..8fab2b5 100644
  // * nothing deletes or replaces a row (the triggers below); a second key
  //   under a held id is a new row: quarantined when a held row matches the
  //   confirmed log, held but inert otherwise (review C7);
+diff --git a/mobile/lib/services/queued_base.dart b/mobile/lib/services/queued_base.dart
+index 534062f..3083ff9 100644
+--- a/mobile/lib/services/queued_base.dart
++++ b/mobile/lib/services/queued_base.dart
+@@ -40,13 +40,33 @@ Future<void> keepQueuedBase(DatabaseExecutor txn, String id) async {
+     whereArgs: [id],
+   );
+   if (rows.isEmpty) return;
+-  await txn.insert('settings', {
+-    'key': '$queuedBasePrefix$id',
+-    'value': jsonEncode({
+-      for (final MapEntry(:key, :value) in rows.first.entries)
+-        key: value is Uint8List ? base64Encode(value) : value,
+-    }),
+-  }, conflictAlgorithm: ConflictAlgorithm.replace);
++  await holdQueuedBase(txn, rows.first);
++}
++
++/// The queued change of [row]'s id builds on [row] now (a clean row: the
++/// verified server copy).
++Future<void> holdQueuedBase(DatabaseExecutor txn, Map<String, Object?> row) =>
++    txn.insert('settings', {
++      'key': '$queuedBasePrefix${row['id']}',
++      'value': jsonEncode({
++        for (final MapEntry(:key, :value) in row.entries)
++          key: value is Uint8List ? base64Encode(value) : value,
++      }),
++    }, conflictAlgorithm: ConflictAlgorithm.replace);
++
++/// The copy the queued change [row] was made on, or null: one of another
++/// version or hash than [row]'s base is not the one it builds on.
++Future<Map<String, Object?>?> madeFrom(
++  DatabaseExecutor db,
++  Map<String, Object?> row,
++) async {
++  if (row['base_hash'] == null) return null;
++  final held = await queuedBaseOf(db, row['id']! as String);
++  return held != null &&
++          held['version'] == row['base_version'] &&
++          held['payload_hash'] == row['base_hash']
++      ? held
++      : null;
+ }
+ 
+ /// The write of [id] left the outbox.
+@@ -86,13 +106,6 @@ Future<bool> isKeyOnly(DatabaseExecutor db, Map<String, Object?> row) async =>
+       ],
+     )).isNotEmpty;
+ 
+-/// Every queued write left the outbox (a full resync).
+-Future<void> forgetQueuedBases(DatabaseExecutor txn) => txn.delete(
+-  'settings',
+-  where: 'key LIKE ? OR key LIKE ?',
+-  whereArgs: ['$queuedBasePrefix%', '$keyOnlyPrefix%'],
+-);
+-
+ /// The row [id] was when its queued write was queued, while that write is
+ /// queued; else null.
+ Future<Map<String, Object?>?> queuedBaseOf(
 diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
-index fb9beb0..81b5170 100644
+index fb9beb0..f1cda55 100644
 --- a/mobile/lib/services/sync_service.dart
 +++ b/mobile/lib/services/sync_service.dart
-@@ -2072,7 +2072,6 @@ class SyncService {
+@@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+ import 'package:http/http.dart' as http;
+ import 'package:path/path.dart' as p;
+ import 'package:shared_preferences/shared_preferences.dart';
++import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+ 
+ import '../models/vault_models.dart';
+ import 'auth_service.dart';
+@@ -271,13 +272,17 @@ String computeStateHash(
+ /// web-p7 review 3 B2: the state hash fields of a vault_objects row as the
+ /// server confirmed it. A queued change of a row the server confirmed (it
+ /// keeps its commit_seq) counts as the copy it builds on: its base version
+-/// and hash (the hash as is), with the row's parent, type and target, live
+-/// (the phone moves nothing; a delete is made on a live copy). Counted with
+-/// its new payload, the state at an unchanged seq changed here, not on the
+-/// server: a pull at the same seq after an edit (after a push the server
+-/// refused, the forged move of P7 pulled before the edit) said STATE
+-/// MISMATCH on every Sync, and the conflict dialog was never reached.
+-Map<String, dynamic> confirmedStateObject(Map<String, Object?> row) {
++/// and hash (the hash as is), in the folder and with the delete mark of the
++/// copy it was made on ([from], [madeFrom]; not known: the row's own folder,
++/// live). Counted with its new payload, the state at an unchanged seq changed
++/// here, not on the server: a pull at the same seq after an edit (after a
++/// push the server refused, the forged move of P7 pulled before the edit)
++/// said STATE MISMATCH on every Sync, and the conflict dialog was never
++/// reached.
++Map<String, dynamic> confirmedStateObject(
++  Map<String, Object?> row, [
++  Map<String, Object?>? from,
++]) {
+   final base = row['base_version'];
+   final hash = row['base_hash'];
+   if (row['queued'] != 1 ||
+@@ -290,13 +295,22 @@ Map<String, dynamic> confirmedStateObject(Map<String, Object?> row) {
+     'id': row['id'] as String,
+     'version': base,
+     'state_payload_hash': hash,
+-    'parent_ref': row['parent_ref'],
+-    'is_deleted': 0,
++    'parent_ref': (from ?? row)['parent_ref'],
++    'is_deleted': from?['is_deleted'] ?? 0,
+     'object_type': row['object_type'],
+     'target_user_id': row['target_user_id'],
+   };
+ }
+ 
++/// [confirmedStateObject] of [row] with the copy it was made on.
++Future<Map<String, dynamic>> countedState(
++  DatabaseExecutor db,
++  Map<String, Object?> row,
++) async => confirmedStateObject(
++  row,
++  row['queued'] == 1 ? await madeFrom(db, row) : null,
++);
++
+ /// The state hash fields of a vault_objects row or a server copy.
+ Map<String, dynamic> stateObject(Map<String, Object?> row) => {
+   'id': row['id'] as String,
+@@ -1034,97 +1048,160 @@ class SyncService {
+ 
+   // ── Delta Push ──
+ 
+-  /// Push all dirty objects to the server.
++  /// Sends what waits here, in at most three rounds, each closed by a pull:
++  /// only a pull ends an unsent change or moves what it builds on, and what
++  /// can go after it goes at once. [PushResult] names what stays and why, and
++  /// passes on what the pulls brought or have to tell.
+   ///
+   /// POST /api/sync {objects: [...], atomic_batch: false}
+-  /// Server assigns commit_seq for each accepted object.
+   Future<PushResult> push() => _exclusive(_push);
+ 
+-  /// [again]: the changes built on a collected tombstone go out ([_push]).
+-  Future<PushResult> _push({bool again = false}) async {
++  Future<PushResult> _push() async {
+     _ensureAuthenticated();
++    final before = _untold;
++    PullResult? pulledNow() => identical(_untold, before) ? null : _told();
+     if (await _db.getSetting(serverRollbackSetting) != null) {
+       // R11-P0-4 (review 11 of de4a8891): a phone that saw the server go back
+       // pushed on as if nothing happened. The pull first: one that matches
+       // this phone's checkpoint clears the flag, else it throws.
+-      await _pull(fullResync: false);
++      _toTell(await _pull(fullResync: false));
+     }
+     if (await _vault.rootIsUnsent()) {
+       // R13 phone-check: another device may have made the account's root.
+-      _pulledForRoot = await _pull(fullResync: false);
++      _toTell(await _pull(fullResync: false));
+       await _vault.reloadData();
+       await _vault.settleRoot();
+     }
++    if ((await _db.getDirtyObjects()).isEmpty) {
++      return PushResult(
++        accepted: 0,
++        conflicts: 0,
++        errors: const [],
++        pulled: pulledNow(),
++      );
++    }
++    // The log first: it names the keys. While the pull that follows it fails,
++    // only the team's rows wait for it (INV-7).
++    Object? behind;
++    if (await _teamLogMovedOn()) {
++      try {
++        _toTell(await _pull(fullResync: false));
++        await _vault.reloadData();
++      } catch (e) {
++        behind = e;
++      }
++    }
++    var accepted = 0;
++    var said = const <String, String>{};
++    final tried = <String>{};
++    Object? notConfirmed;
++    for (var round = 1; round <= 3; round++) {
++      final sent = await _pushRound(behind);
++      accepted += sent.accepted;
++      said = sent.said;
++      if (sent.tried.isEmpty) break; // nothing was sent and nothing waits
++      tried.addAll(sent.tried);
++      final PullResult pulled;
++      try {
++        pulled = await _pull(fullResync: false);
++        _toTell(pulled);
++        await _vault.reloadData();
++      } catch (e) {
++        // What the server took it has; the next pull tells this phone.
++        notConfirmed = e;
++        break;
++      }
++      behind = null;
++      final open = await _openQuestions();
++      if (!(await _db.getDirtyObjects()).any(
++        (row) =>
++            !open.contains(row['id']) &&
++            (!tried.contains(_form(row)) ||
++                (pulled.newObjects > 0 && sent.waits.contains(row['id']))),
++      )) {
++        break;
++      }
++    }
++    final open = await _openQuestions();
++    final errors = [
++      for (final row in await _db.getDirtyObjects())
++        if (open.contains(row['id']))
++          "${row['id']}: changed on another device too; choose 'Keep my "
++              "changes' or 'Use server versions'"
++        else if (said[row['id']] case final why?)
++          "${row['id']}: $why",
++    ];
++    return PushResult(
++      accepted: accepted,
++      conflicts: errors.length,
++      errors: errors,
++      pulled: pulledNow(),
++      notConfirmed: notConfirmed,
++    );
++  }
++
++  /// Whether the server's team log is not the one this phone follows.
++  Future<bool> _teamLogMovedOn() async {
++    final team = _vault.teamLog?.team;
++    if (team == null) return false;
++    final response = await _http.get(
++      Uri.parse('$_serverUrl/api/team-log?since=${team.headSeq}'),
++      headers: _authHeaders(),
++    );
++    _checkResponse(response, 'team log');
++    final head = (jsonDecode(response.body) as Map<String, dynamic>)['head'];
++    return head is! Map ||
++        head['seq'] != team.headSeq ||
++        head['hash'] != team.headHash;
++  }
++
++  /// The changes with an open question: a server copy held aside.
++  Future<Set<Object?>> _openQuestions() async => {
++    for (final c in await _db.getSyncConflictShadows()) c['object_id'],
++  };
++
++  /// A queued row as it goes out: another one was not tried yet.
++  static String _form(Map<String, dynamic> row) => jsonEncode([
++    for (final column in const [
++      'id',
++      'version',
++      'payload_hash',
++      'parent_ref',
++      'is_deleted',
++      'base_version',
++      'base_hash',
++    ])
++      row[column],
++  ]);
++
++  /// One round of [_push]: what may go goes. [said]: why each row that stays
++  /// does ([waits]: those not sent at all); [tried]: every row it looked at.
++  Future<
++    ({
++      int accepted,
++      Map<String, String> said,
++      Set<Object?> waits,
++      Set<String> tried,
++    })
++  >
++  _pushRound(Object? behind) async {
+     // INV-7: a log refused at unlock holds back the team's rows only, each
+     // reported with the refusal (its cause and way out); the personal tree's go.
+-    final refused = _vault.userId == null ? null : _vault.teamLogRefusal;
+-    final sendable = refused == null
+-        ? null
+-        : await _vault.sendableWhileRefused();
+-    if (_vault.userId != null && refused == null) {
++    if (_vault.userId != null && _vault.teamLogRefusal == null) {
+       requireConfirmedGenesis(
+         await readConfirmedTeamGenesis(_vault.userId!),
+         _vault.teamLog?.team.genesisHash,
+       );
+     }
+-
+-    // R9-G: what waits here sealed with a folder key a re-key replaced goes
+-    // out with the folder's current key (the log refuses the old one).
+-    if (_vault.isUnlocked) await _vault.resealUnsentOnCurrentKeys();
+-    final dirtyRows = await _db.getDirtyObjects();
+-    if (dirtyRows.isEmpty) {
+-      return PushResult(accepted: 0, conflicts: 0, errors: []);
+-    }
+-
+-    final objects = <Map<String, dynamic>>[];
+-    // Review 526419e #1: an object over the server's 1 MiB stays local and
+-    // is reported; it used to sink every push of the vault.
+-    final errors = <String>[];
+-    // Review 8595ec1 (R10-F): a row the log does not let out yet stays
+-    // queued and is reported, as an oversized one; it used to throw for the
+-    // whole push, so none of the phone's other changes went out.
+-    final held = {
+-      for (final row in await _db.getAllObjects()) row['id'] as String: row,
++    final (going: going, stays: said) = await _vault.rowsToSend(
++      refusal: behind,
++    );
++    final waits = {...said.keys};
++    final tried = {
++      for (final row in await _db.getDirtyObjects())
++        if (waits.contains(row['id'])) _form(row),
++      for (final (_, form) in going) _form(form),
+     };
+-    for (final row in dirtyRows) {
+-      if (sendable != null && !sendable(row)) {
+-        errors.add("${row['id']}: $refused");
+-        continue;
+-      }
+-      try {
+-        if (sendable == null)
+-          await _vault.assertTrustedTeamWrites([row], heldRows: held);
+-      } on TeamLogRefused catch (e) {
+-        errors.add("${row['id']}: $e");
+-        continue;
+-      }
+-      final payload = row['payload'] as Uint8List;
+-      if (payload.length > maxObjectPayloadBytes) {
+-        errors.add("${row['id']}: exceeds the server's 1 MiB limit per object");
+-        continue;
+-      }
+-      final payloadBase64 = base64Encode(payload);
+-
+-      objects.add({
+-        'id': row['id'],
+-        'object_type': row['object_type'],
+-        'payload': payloadBase64,
+-        'parent_ref': row['parent_ref'],
+-        'target_user_id': row['target_user_id'],
+-        'version': row['version'],
+-        'is_deleted': row['is_deleted'] ?? 0,
+-        'payload_hash': row['payload_hash'] ?? '',
+-        'signature': row['client_signature'] != null
+-            ? bytesToHex(row['client_signature'] as Uint8List)
+-            : '',
+-        'write_policy': row['write_policy'] as String? ?? 'owner_only',
+-        // S1: the server copy this change builds on; none for a new object.
+-        if (row['base_version'] != null) ...{
+-          'base_version': row['base_version'],
+-          'base_payload_hash': row['base_hash'],
+-        },
+-      });
+-    }
+ 
+     final keyEpoch =
+         int.tryParse(await _db.getSetting('key_epoch') ?? '0') ?? 0;
+@@ -1139,12 +1216,19 @@ class SyncService {
+         ? checkpoint!['commit_token'] as String?
+         : null;
+     var acceptedCount = 0;
+-    var conflictCount = errors.length;
+-    var rebuilt = false;
+-    // Review 526419e #1: at most 1000 objects / 16 MiB per request; each
+-    // chunk is marked clean as soon as it landed.
+-    for (final chunk in splitForPush(objects)) {
+-      await _db.rememberSent(chunk);
++    final rows = {for (final row in going) row.$2['id'] as String: row};
++    // Review 526419e #1: at most 1000 objects / 16 MiB per request.
++    for (final part in splitForPush([
++      for (final (_, form) in going) _onTheWire(form),
++    ])) {
++      final ready = await _vault.readyToSend([
++        for (final obj in part) rows[obj['id']]!,
++      ]);
++      final chunk = [
++        for (final obj in part)
++          if (ready.contains(obj['id'])) obj,
++      ];
++      if (chunk.isEmpty) continue; // typed on meanwhile: the next round
+       final response = await _http.post(
+         Uri.parse('$_serverUrl/api/sync'),
+         headers: _authHeaders(),
+@@ -1166,7 +1250,7 @@ class SyncService {
+         // Review 12 of d70aba5: this one unsigned answer set the flag, which
+         // spares the pull's gate its second question. The pull decides now
+         // (R11-P0-4): a server that went back sets it and throws there.
+-        await _pull(fullResync: false);
++        _toTell(await _pull(fullResync: false));
+         throw const SyncException(
+           operation: 'push',
+           statusCode: 409,
+@@ -1180,8 +1264,6 @@ class SyncService {
+ 
+       final data = jsonDecode(response.body) as Map<String, dynamic>;
+       final accepted = data['accepted'] as List? ?? [];
+-
+-      // Mark accepted objects as clean (the version that was sent).
+       final sent = {for (final obj in chunk) obj['id'] as String: obj};
+       final db = await _db.database;
+       final conflicts = [
+@@ -1195,90 +1277,76 @@ class SyncService {
+               await isKeyOnly(db, sent[c['id']]!)))
+             c,
+       ];
+-      await db.transaction((txn) async {
+-        for (final acc in accepted) {
+-          final id = acc['id'] as String;
+-          final obj = sent[id];
+-          if (obj == null) continue;
+-          final seq = acc['commit_seq'] as int?;
+-          await _db.markClean(
+-            id,
+-            seq,
+-            version: obj['version'] as int,
+-            isDeleted: obj['is_deleted'] as int,
+-            payloadHash: obj['payload_hash'] as String?,
+-            transaction: txn,
+-          );
+-        }
+-      });
++      final needed = await _vault.keysOfUnsent();
++      for (final acc in accepted) {
++        final id = acc['id'];
++        if (sent[id] == null || needed.contains(id)) continue;
++        await _db.endAccepted(sent[id]!, acc['commit_seq'] as int?);
++      }
+       // web-p7 review 2 B1: a conflict below a folder the pulls refused is
+       // one the user resolves (getSyncConflicts names it).
+       await noteConflictsBelowRefused(db, [
+         for (final c in conflicts)
+           if (c is Map) Map<String, dynamic>.from(c),
+       ]);
+-      if (!again) {
+-        // R13 small-ends 2: an item deleted on another device whose tombstone
+-        // the server collected. No pull brings a copy to choose from, and the
+-        // change was refused on every sync. It goes on the collected copy, as
+-        // on the desktop: an edit brings the item back, and the user can
+-        // delete it. A conflict the app shows is left to the user's choice.
+-        final open = {
+-          for (final c in await _db.getSyncConflicts()) c['object_id'],
+-        };
+-        for (final c in conflicts) {
+-          final version = c['server_version'];
+-          final hash = c['server_payload_hash'];
+-          if (c['code'] != collectedObjectCode ||
+-              open.contains(c['id']) ||
+-              // Unsigned: a base the server never takes (422 for the whole
+-              // push) would hold back everything this phone has to send.
+-              version is! int ||
+-              version < 0 ||
+-              version >= 0x7fffffff ||
+-              hash is! String ||
+-              !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
+-            continue;
+-          }
+-          try {
+-            await _vault.keepOverCollected(c['id'] as String, (
+-              version: version,
+-              hash: hash,
+-            ));
+-            rebuilt = true;
+-          } catch (e) {
+-            // That one stays refused; the rest of the push and the pull go on.
+-            errors.add("${c['id']}: $e");
+-          }
++      acceptedCount += accepted.length;
++      for (final c in conflicts) {
++        said[c['id'] as String] = c['code'] == teamLogRequiredCode
++            ? teamLogRequiredAdvice
++            : '${c['error'] ?? 'conflict'}';
++      }
++      // R13 small-ends 2: an item deleted on another device whose tombstone
++      // the server collected. No pull brings a copy to choose from, and the
++      // change was refused on every sync. It goes on the collected copy (the
++      // next round), as on the desktop: an edit brings the item back, and the
++      // user can delete it. A conflict the app shows is left to the user.
++      final open = {
++        for (final c in await _db.getSyncConflicts()) c['object_id'],
++      };
++      for (final c in conflicts) {
++        final version = c['server_version'];
++        final hash = c['server_payload_hash'];
++        if (c['code'] != collectedObjectCode ||
++            open.contains(c['id']) ||
++            // Unsigned: a base the server never takes (422 for the whole
++            // push) would hold back everything this phone has to send.
++            version is! int ||
++            version < 0 ||
++            version >= 0x7fffffff ||
++            hash is! String ||
++            !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash)) {
++          continue;
+         }
++        await _vault.keepOverCollected(c['id'] as String, (
++          version: version,
++          hash: hash,
++        ));
+       }
+-      acceptedCount += accepted.length;
+-      conflictCount += conflicts.length;
+-      errors.addAll(
+-        conflicts.map(
+-          (c) => c['code'] == teamLogRequiredCode
+-              ? '${c['id']}: $teamLogRequiredAdvice'
+-              : '${c['id']}: ${c['error'] ?? 'conflict'}',
+-        ),
+-      );
+     }
+-
+-    if (rebuilt) {
+-      // What this push refused is refused again, and reported, by that one.
+-      final after = await _push(again: true);
+-      return PushResult(
+-        accepted: acceptedCount + after.accepted,
+-        conflicts: after.conflicts,
+-        errors: after.errors,
+-      );
+-    }
+-    return PushResult(
+-      accepted: acceptedCount,
+-      conflicts: conflictCount,
+-      errors: errors,
+-    );
++    return (accepted: acceptedCount, said: said, waits: waits, tried: tried);
+   }
+ 
++  /// [row] as POST /api/sync takes it.
++  static Map<String, dynamic> _onTheWire(Map<String, dynamic> row) => {
++    'id': row['id'],
++    'object_type': row['object_type'],
++    'payload': base64Encode(row['payload'] as Uint8List),
++    'parent_ref': row['parent_ref'],
++    'target_user_id': row['target_user_id'],
++    'version': row['version'],
++    'is_deleted': row['is_deleted'] ?? 0,
++    'payload_hash': row['payload_hash'] ?? '',
++    'signature': row['client_signature'] != null
++        ? bytesToHex(row['client_signature'] as Uint8List)
++        : '',
++    'write_policy': row['write_policy'] as String? ?? 'owner_only',
++    // S1: the server copy this change builds on; none for a new object.
++    if (row['base_version'] != null) ...{
++      'base_version': row['base_version'],
++      'base_payload_hash': row['base_hash'],
++    },
++  };
++
+   // ── Delta Pull ──
+ 
+   String _checkpointKey([String? userId]) {
+@@ -1632,12 +1700,13 @@ class SyncService {
+         );
+       }
+       if (checkpoint != null) {
+-        final kept = await statesBeforeKeep(await _db.database);
++        final db = await _db.database;
++        final kept = await statesBeforeKeep(db);
+         final stateHash = await _computeStateHash(
+           replacements: [
+             for (final row in changed)
+               if (isServerConfirmedRow(row))
+-                kept[row['id']] ?? confirmedStateObject(row),
++                kept[row['id']] ?? await countedState(db, row),
+           ],
+         );
+         checkpointKey = _checkpointKey(checkpointUserId);
+@@ -1795,11 +1864,12 @@ class SyncService {
+   }) async {
+     final objects = <String, Map<String, dynamic>>{};
+     if (!replaceAll) {
+-      final kept = await statesBeforeKeep(await _db.database);
++      final db = await _db.database;
++      final kept = await statesBeforeKeep(db);
+       for (final row in await _db.getAllObjects()) {
+         if (!isServerConfirmedRow(row)) continue;
+         objects[row['id'] as String] =
+-            kept[row['id']] ?? confirmedStateObject(row);
++            kept[row['id']] ?? await countedState(db, row);
+       }
+       for (final conflict in await _db.getSyncConflicts()) {
+         // web-p7 review 2 B1: a named conflict below a refused folder holds
+@@ -2072,7 +2142,6 @@ class SyncService {
      await _finishInterruptedResyncExports();
      final dirty = await _db.getDirtyObjects();
      final dirtyCount = dirty.length;
@@ -61,7 +1368,64 @@ index fb9beb0..81b5170 100644
      // R1 (review C11): what the mirror opens is kept before the server's
      // rows replace it.
      await _vault.keepAllOpenable();
-@@ -2197,9 +2196,6 @@ class SyncService {
+@@ -2170,36 +2239,43 @@ class SyncService {
+ 
+   /// Pull new objects from server since last known commit_seq.
+   Future<PullResult> pull() => _exclusive(() async {
+-    final result = await _pull(fullResync: false);
+-    final before = _pulledForRoot;
+-    _pulledForRoot = null;
+-    if (before == null) return result;
+-    return PullResult(
+-      newObjects: before.newObjects + result.newObjects,
+-      maxCommitSeq: result.maxCommitSeq,
+-      conflicts: {
+-        for (final c in [...before.conflicts, ...result.conflicts]) c.id: c,
+-      }.values.toList(),
+-      equivocations: {
+-        ...before.equivocations,
+-        ...result.equivocations,
+-      }.toList(),
+-      heldForRetiredKey: result.heldForRetiredKey,
+-      notServed: result.notServed,
+-    );
++    _toTell(await _pull(fullResync: false));
++    return _told()!;
+   });
+ 
+-  /// What the pull before a root went out ([_push]) has to tell the user; the
+-  /// pull after it reports it.
+-  PullResult? _pulledForRoot;
++  /// What the pulls brought or have to tell the user; the push, pull or sync
++  /// that ends next reports it, also when the one that made them failed.
++  PullResult? _untold;
++
++  void _toTell(PullResult now) {
++    final before = _untold;
++    _untold = before == null
++        ? now
++        : PullResult(
++            newObjects: before.newObjects + now.newObjects,
++            maxCommitSeq: now.maxCommitSeq,
++            conflicts: {
++              for (final c in [...before.conflicts, ...now.conflicts]) c.id: c,
++            }.values.toList(),
++            equivocations: {
++              ...before.equivocations,
++              ...now.equivocations,
++            }.toList(),
++            heldForRetiredKey: now.heldForRetiredKey,
++            notServed: now.notServed,
++          );
++  }
++
++  PullResult? _told() {
++    final result = _untold;
++    _untold = null;
++    return result;
++  }
+ 
+   Future<PullResult> _pull({required bool fullResync}) async {
      _ensureAuthenticated();
      // A full resync finished those before it wrote its own.
      if (!fullResync) await _finishInterruptedResyncExports();
@@ -71,8 +1435,160 @@ index fb9beb0..81b5170 100644
  
      final checkpoint = await _loadSyncCheckpoint();
      final storedSeq = await _db.getLastCommitSeq();
+@@ -2838,7 +2914,7 @@ class SyncService {
+       for (final row in await _db.getAllObjects()) {
+         if (heldIds.contains(row['id'])) {
+           heldBack.add(Map<String, dynamic>.from(row));
+-          stateReplacements.add(confirmedStateObject(row));
++          stateReplacements.add(await countedState(await _db.database, row));
+         }
+       }
+     }
+@@ -2903,7 +2979,7 @@ class SyncService {
+           final row = await _heldThroughResync(held[id]);
+           if (row == null) continue;
+           heldBack.add(Map<String, dynamic>.from(row));
+-          stateReplacements.add(confirmedStateObject(row));
++          stateReplacements.add(await countedState(await _db.database, row));
+         }
+       }
+     }
+@@ -2917,12 +2993,21 @@ class SyncService {
+       };
+       final floor = data['gc_floor_seq'];
+       final keptByResync = await keptThroughResync(await _db.database);
++      final questions = {
++        for (final c in await _db.getSyncConflictShadows()) c['object_id']: c,
++      };
++      // The server's newest copy held here: an unsent change is none, but the
++      // copy it has a question about is. That one gives way to a newer only.
++      Map<String, dynamic>? newest(String id) {
++        final row = held[id];
++        if (row?['queued'] == 1) return questionCopy(questions[id]);
++        return keptByResync(row) ? null : row;
++      }
++
+       final decisions = {
+         for (final item in verified)
+           (item['object'] as PullObject).id: heldDecision(
+-            keptByResync(held[(item['object'] as PullObject).id])
+-                ? null
+-                : held[(item['object'] as PullObject).id],
++            newest((item['object'] as PullObject).id),
+             objectType: (item['object'] as PullObject).objectType,
+             version: (item['object'] as PullObject).version,
+             hash: (item['object'] as PullObject).payloadHash,
+@@ -2935,6 +3020,14 @@ class SyncService {
+       final stale = {
+         for (final e in decisions.entries)
+           if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
++        // Older than what an unsent change builds on: nothing of it is taken,
++        // so nothing of it counts.
++        for (final item in verified)
++          if (held[(item['object'] as PullObject).id] case {
++            'queued': 1,
++            'base_version': final int base,
++          } when (item['object'] as PullObject).version < base)
++            (item['object'] as PullObject).id,
+       };
+       equivocations.addAll([
+         for (final e in decisions.entries)
+@@ -3076,9 +3169,9 @@ class SyncService {
+         seq: cursor,
+         checkpointKey: _checkpointKey(),
+         encryptedCheckpoint: encryptedCheckpoint,
++        userId: _vault.userId,
+       );
+     }
+-    final conflicts = conflictRows.map(PullConflict.fromMap).toList();
+     _vault.teamLog = teamLog;
+     // INV-7: the copy fetched again ends the refusal; the team keys open now.
+     if (_vault.teamLogRefusal != null && _vault.isUnlocked)
+@@ -3115,6 +3208,19 @@ class SyncService {
+       await _db.setSetting('key_epoch', serverKeyEpoch.toString());
+     }
+     final stillNotServed = await _noteNotServed(notServed, servedIds);
++    if (conflictRows.isNotEmpty && _vault.isUnlocked) {
++      // The keys this pull brought open both copies now: a question about
++      // nothing the user typed ends here (VaultService._settleQuestions).
++      await _vault.reloadData();
++      final open = {
++        for (final c in await _db.getSyncConflictShadows()) c['object_id'],
++      };
++      conflictRows = [
++        for (final c in conflictRows)
++          if (open.contains(c['id'])) c,
++      ];
++    }
++    final conflicts = conflictRows.map(PullConflict.fromMap).toList();
+     if (stillNotServed.isNotEmpty) {
+       debugPrint(notServedWarning(stillNotServed.length));
+     }
+@@ -3846,14 +3952,34 @@ class SyncService {
+       await pull();
+       pushResult = await push();
+     }
+-    final pullResult = await pull();
++    // The push closed with a pull, unless it had nothing to send or that pull
++    // failed: this one throws what is wrong then.
++    if (pushResult.pulled case final pulled?) _toTell(pulled);
++    if (pushResult.pulled == null || pushResult.notConfirmed != null) {
++      _toTell(await _pull(fullResync: false));
++    }
++    final pulled = _told()!;
+ 
+     // If we pulled new data, reload decrypted cache in vault_service
+-    if (pullResult.newObjects > 0 && _vault.isUnlocked) {
++    if (pulled.newObjects > 0 && _vault.isUnlocked) {
+       await _vault.reloadData();
+     }
+ 
+-    return SyncResult(push: pushResult, pull: pullResult);
++    return SyncResult(
++      push: pushResult,
++      pull: PullResult(
++        newObjects: pulled.newObjects,
++        maxCommitSeq: pulled.maxCommitSeq,
++        // Every question that is open, not only the new ones: a change with
++        // one is not sent until the user chose.
++        conflicts: [
++          for (final c in await _db.getSyncConflicts()) PullConflict.fromMap(c),
++        ],
++        equivocations: pulled.equivocations,
++        heldForRetiredKey: pulled.heldForRetiredKey,
++        notServed: pulled.notServed,
++      ),
++    );
+   }
+ 
+   // ── Helpers ──
+@@ -4080,12 +4206,24 @@ class SyncService {
+ class PushResult {
+   final int accepted;
+   final int conflicts;
++
++  /// What stays here, each with the reason.
+   final List<String> errors;
+ 
++  /// What the pulls of this push brought and have to tell; null without one
++  /// (nothing was sent and nothing waits, or [notConfirmed]).
++  final PullResult? pulled;
++
++  /// Why the pull that closes the push failed; the push itself did not. What
++  /// was sent stays marked unsent until a pull has brought it.
++  final Object? notConfirmed;
++
+   const PushResult({
+     required this.accepted,
+     required this.conflicts,
+     required this.errors,
++    this.pulled,
++    this.notConfirmed,
+   });
+ }
+ 
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..8483a06 100644
+index f283550..a9c2403 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -14,8 +14,9 @@ import 'dart:convert';
@@ -86,6 +1602,15 @@ index f283550..8483a06 100644
  
  import '../models/vault_models.dart';
  import 'below_refused.dart';
+@@ -26,7 +27,7 @@ import 'queued_base.dart';
+ import 'sync_checkpoint.dart';
+ import 'sync_core.dart';
+ import 'sync_limits.dart';
+-import 'sync_service.dart' show SyncService, confirmedStateObject;
++import 'sync_service.dart' show SyncService, countedState;
+ import 'team_log.dart';
+ import 'team_log_client.dart';
+ import 'unsent_changes.dart';
 @@ -281,9 +282,8 @@ String resolveWriteDekId({
  class _KeyLoad {
    final deks = <String, Uint8List>{};
@@ -108,7 +1633,15 @@ index f283550..8483a06 100644
  
    final _crypto = CryptoService();
    final _db = DatabaseService();
-@@ -523,19 +525,19 @@ class VaultService {
+@@ -441,6 +443,7 @@ class VaultService {
+       // Unwrap all DEKs from local DB
+       await _loadTeamLogOrRefusal();
+       await _loadDEKs();
++      await _settleQuestions();
+ 
+       // Decrypt all nodes and entries into memory
+       await _loadDecryptedData();
+@@ -523,19 +526,19 @@ class VaultService {
        _crypto.zeroize(key);
      }
      _deks.clear();
@@ -132,7 +1665,7 @@ index f283550..8483a06 100644
    /// into a load of its own: [_loadDEKs] takes it as the phone's keys,
    /// [keepAllOpenable] keeps it.
    Future<_KeyLoad> _openMirrorKeys(LocalTeamLog? log, bool refused) async {
-@@ -661,14 +663,13 @@ class VaultService {
+@@ -661,14 +664,13 @@ class VaultService {
      }
      if (team != null && trusted && !refused) {
        await _openThroughOwnArchive(team, kekOpened, contested, load);
@@ -150,7 +1683,7 @@ index f283550..8483a06 100644
  
    /// R1 (review C11): keys of [_deks] the key store gave this load (the
    /// mirror no longer opens them).
-@@ -678,37 +679,6 @@ class VaultService {
+@@ -678,37 +680,6 @@ class VaultService {
    @visibleForTesting
    Set<String> get keysFromKeyStore => Set.unmodifiable(_fromKeyStore);
  
@@ -188,7 +1721,7 @@ index f283550..8483a06 100644
    /// R19 #523 (capability run 823), as the desktop's _open_through_own_archive
    /// and the web's Step 1c: this account's re-key withdrew the envelope
    /// another admin's re-key had given it and left the old key in an archive
-@@ -886,55 +856,168 @@ class VaultService {
+@@ -886,55 +857,168 @@ class VaultService {
    });
  
    Future<int> _keep(_KeyLoad load, TeamState? team) async {
@@ -396,7 +1929,178 @@ index f283550..8483a06 100644
    /// Review f474fc4 R18-M2: an organisation an older server made has members
    /// and no team log. The phone keeps the folders other accounts shared with
    /// this one out of view (S6.4: their writes count only through the log),
-@@ -1755,7 +1838,7 @@ class VaultService {
+@@ -1019,49 +1103,30 @@ class VaultService {
+     );
+     noTeamLogNotice = _noTeamLogNotice(allObjects, unauthorized);
+ 
+-    // Decrypt nodes
++    // Decrypt nodes. A queued copy is this phone's own change, whoever made
++    // the object: a removal of its author hid it, and nothing could settle or
++    // drop it.
+     final nodeRows = await _db.getObjectsByType('node');
+     for (final row in nodeRows) {
+-      if (unauthorized.contains(row['id'])) continue;
++      if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;
+       try {
+-        final payload = row['payload'] as Uint8List;
+         final id = row['id'] as String;
+         final parentRef = row['parent_ref'] as String?;
+-        final version = row['version'] as int;
+-        final commitSeq = row['commit_seq'] as int?;
+-
+-        if (_crypto.isEncryptedEnvelope(payload)) {
+-          // Review 18c300f R16-H2: the personal mark is what the sealed meta
+-          // says; it counts on a folder this account signed (a teammate
+-          // holding a team key could seal one that says it), as the web's.
+-          final json = _crypto.decryptEnvelope(
+-            payload,
+-            id,
+-            version,
+-            _deks,
+-            expectedBlobKind: BlobKind.nodeMeta,
+-          );
+-          json['personal'] = json['personal'] == true && isOwnRow(row, _userId);
+-          _nodes[id] = VaultNode.fromJson(
+-            id,
+-            json,
+-            parentRef: parentRef,
+-            version: version,
+-            commitSeq: commitSeq,
+-            dekId: _crypto.envelopeDekId(payload),
+-          );
+-        } else {
+-          // Legacy plaintext
+-          final json = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>
+-            ..remove('personal');
+-          _nodes[id] = VaultNode.fromJson(
+-            id,
+-            json,
+-            parentRef: parentRef,
+-            version: version,
+-            commitSeq: commitSeq,
+-          );
+-        }
++        final dekId = _sealedUnder('node', row['payload'] as Uint8List);
++        final (json, _) = await _openedHere(row);
++        // Review 18c300f R16-H2: the personal mark is what the sealed meta
++        // says; it counts on a folder this account signed (a teammate
++        // holding a team key could seal one that says it), as the web's.
++        json['personal'] =
++            dekId != null && json['personal'] == true && isOwnRow(row, _userId);
++        _nodes[id] = VaultNode.fromJson(
++          id,
++          json,
++          parentRef: parentRef,
++          version: row['version'] as int,
++          commitSeq: row['commit_seq'] as int?,
++          dekId: dekId,
++        );
+ 
+         // Find root node (no parent). TL7: a personal root is top-level
+         // too but never the root.
+@@ -1083,72 +1148,22 @@ class VaultService {
+     // Decrypt entries
+     final entryRows = await _db.getObjectsByType('entry');
+     for (final row in entryRows) {
+-      // A queued copy is this phone's own change, whoever made the item: a
+-      // removal of its author hid it, and nothing could settle or drop it.
+       if (unauthorized.contains(row['id']) && row['queued'] != 1) continue;
+       try {
+-        final payload = row['payload'] as Uint8List;
+         final id = row['id'] as String;
+         final parentRef = row['parent_ref'] as String?;
+-        final version = row['version'] as int;
+-        final commitSeq = row['commit_seq'] as int?;
+-        final ownerId = row['owner_id'] as String?;
+-        final writePolicy = row['write_policy'] as String? ?? 'owner_only';
+-
+-        if (_crypto.isCanonicalEntryPayload(payload)) {
+-          // Canonical two-envelope framing: u32be(meta_len) || meta_env || data_env
+-          final json = _crypto.decryptEntryPayload(payload, id, version, _deks);
+-          _entries[id] = VaultEntry.fromJson(
+-            id,
+-            json,
+-            parentRef: parentRef,
+-            version: version,
+-            commitSeq: commitSeq,
+-            ownerId: ownerId,
+-            dekId: _crypto.entryPayloadDekId(payload),
+-            writePolicy: writePolicy,
+-            accessLevel: parentRef == null
+-                ? null
+-                : folderAccessLevels[parentRef],
+-          );
+-        } else if (_crypto.isEncryptedEnvelope(payload)) {
+-          // Legacy single-envelope entry (pre-C6 mobile format)
+-          final json = _crypto.decryptEnvelope(
+-            payload,
+-            id,
+-            version,
+-            _deks,
+-            expectedBlobKind: BlobKind.entryData,
+-          );
+-          _entries[id] = VaultEntry.fromJson(
+-            id,
+-            json,
+-            parentRef: parentRef,
+-            version: version,
+-            commitSeq: commitSeq,
+-            ownerId: ownerId,
+-            dekId: _crypto.envelopeDekId(payload),
+-            writePolicy: writePolicy,
+-            accessLevel: parentRef == null
+-                ? null
+-                : folderAccessLevels[parentRef],
+-          );
+-        } else {
+-          // Legacy plaintext
+-          final json = jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
+-          _entries[id] = VaultEntry.fromJson(
+-            id,
+-            json,
+-            parentRef: parentRef,
+-            version: version,
+-            commitSeq: commitSeq,
+-            ownerId: ownerId,
+-            writePolicy: writePolicy,
+-            accessLevel: parentRef == null
+-                ? null
+-                : folderAccessLevels[parentRef],
+-          );
+-        }
++        final (meta, data) = await _openedHere(row);
++        _entries[id] = VaultEntry.fromJson(
++          id,
++          {...meta, ...data},
++          parentRef: parentRef,
++          version: row['version'] as int,
++          commitSeq: row['commit_seq'] as int?,
++          ownerId: row['owner_id'] as String?,
++          dekId: _sealedUnder('entry', row['payload'] as Uint8List),
++          writePolicy: row['write_policy'] as String? ?? 'owner_only',
++          accessLevel: parentRef == null ? null : folderAccessLevels[parentRef],
++        );
+       } catch (e) {
+         // Skip entries that fail to decrypt
+       }
+@@ -1175,8 +1190,14 @@ class VaultService {
+             if (e.tier == 2) e.id,
+         },
+       );
+-      _nodes.removeWhere((id, _) => !shown.contains(id));
+-      _entries.removeWhere((id, _) => !shown.contains(id));
++      // What was typed here and is not sent stays in sight whatever the log.
++      final unsent = {
++        for (final row in allObjects)
++          if (row['queued'] == 1) row['id'],
++      };
++      bool hidden(String id) => !shown.contains(id) && !unsent.contains(id);
++      _nodes.removeWhere((id, _) => hidden(id));
++      _entries.removeWhere((id, _) => hidden(id));
+       if (!_nodes.containsKey(_rootNodeId)) _rootNodeId = null;
+     }
+ 
+@@ -1755,7 +1776,7 @@ class VaultService {
        ),
        queued: true,
      );
@@ -405,7 +2109,7 @@ index f283550..8483a06 100644
      _folderDekIds[folderId] = dekId;
    }
  
-@@ -1802,7 +1885,7 @@ class VaultService {
+@@ -1802,7 +1823,7 @@ class VaultService {
        queued: true,
      );
  
@@ -414,10 +2118,46 @@ index f283550..8483a06 100644
  
      // 2. Create the personal folder node, encrypted with the personal DEK
      final id = _generateId();
-@@ -1975,6 +2058,16 @@ class VaultService {
+@@ -1947,7 +1968,9 @@ class VaultService {
+     return _entries[entryId];
+   }
+ 
+-  /// Update an existing entry.
++  /// Update an existing entry. [openedOn]: the item the editor opened with
++  /// [expectedVersion]; one that says the same under another number (the
++  /// sender gave it one) is still that item.
+   Future<VaultEntry> updateEntry({
+     required String entryId,
+     String? name,
+@@ -1956,6 +1979,7 @@ class VaultService {
+     String? notes,
+     String? writePolicy,
+     int? expectedVersion,
++    VaultEntry? openedOn,
+     ({int version, String? hash})? rebaseOn,
+   }) => whileKekFixed(() async {
+     _ensureUnlocked();
+@@ -1965,7 +1989,9 @@ class VaultService {
+     if (!existing.canEdit(_userId, isAdmin)) {
+       throw StateError('Entry is read-only');
+     }
+-    ensureEditBase(existing, expectedVersion);
++    if (openedOn == null || !sameEntryContent(existing, openedOn)) {
++      ensureEditBase(existing, expectedVersion);
++    }
+ 
+     final updatedName = name ?? existing.name;
+     final updatedFields = fields ?? existing.fields;
+@@ -1975,23 +2001,33 @@ class VaultService {
      // [rebaseOn]: keep a conflicting local change on top of the server's.
      final newVersion = (rebaseOn?.version ?? existing.version) + 1;
  
+-    final dekId = _writeDekId(
+-      existing.parentRef,
+-      existingDekId: existing.dekId,
+-      existingParentRef: existing.parentRef,
+-    );
+-    final dek = _deks[dekId]!;
 +    final storedRow = await _db.getObject(entryId);
 +    // R16-M1: a sync awaited above stored another version: not replaced.
 +    if (rebaseOn == null && storedRow?['version'] != existing.version) {
@@ -427,13 +2167,6 @@ index f283550..8483a06 100644
 +        currentVersion: storedRow?['version'] as int? ?? existing.version,
 +      );
 +    }
-+
-     final dekId = _writeDekId(
-       existing.parentRef,
-       existingDekId: existing.dekId,
-@@ -1982,16 +2075,21 @@ class VaultService {
-     );
-     final dek = _deks[dekId]!;
  
 -    // Keep the desktop tier: it marks a tier-2 entry DEK, never a folder DEK.
 -    final metaJson = <String, dynamic>{
@@ -445,11 +2178,13 @@ index f283550..8483a06 100644
 -      'fields': updatedFields.map((f) => f.toJson()).toList(),
 -      if (updatedNotes != null) 'notes': updatedNotes,
 -    };
++    final (:dekId, :dek, :held) = await _keyToTypeUnder(existing, storedRow!);
++
 +    // The change starts from the item as it lies here, opened whole: what
 +    // another program wrote into it and the phone has no name for (the
 +    // desktop's AI settings and tier, its time of creation, a field's type)
 +    // stays.
-+    final (metaJson, dataJson) = _openedEntry(storedRow!);
++    final (metaJson, dataJson) = await _openedHere(storedRow);
 +    metaJson
 +      ..['name'] = updatedName
 +      ..['tags'] = updatedTags;
@@ -463,7 +2198,28 @@ index f283550..8483a06 100644
  
      final payload = _crypto.encryptEntryPayload(
        metaJson,
-@@ -2021,7 +2119,6 @@ class VaultService {
+@@ -2002,12 +2038,14 @@ class VaultService {
+       newVersion,
+     );
+     requireSyncablePayload(payload);
+-    await _assertTeamLogAllows(
+-      id: entryId,
+-      objectType: 'entry',
+-      parentRef: existing.parentRef,
+-      payload: payload,
+-    );
++    if (!held) {
++      await _assertTeamLogAllows(
++        id: entryId,
++        objectType: 'entry',
++        parentRef: existing.parentRef,
++        payload: payload,
++      );
++    }
+     final payloadHash = _crypto.sha256Hex(payload);
+ 
+     final signature = _crypto.signSyncObject(
+@@ -2021,7 +2059,6 @@ class VaultService {
        signingSecretKey: _signingSecretKey!,
      );
  
@@ -471,7 +2227,7 @@ index f283550..8483a06 100644
      try {
        await _db.upsertObject(
          id: entryId,
-@@ -2032,14 +2129,14 @@ class VaultService {
+@@ -2032,15 +2069,20 @@ class VaultService {
          version: newVersion,
          // Keep the last server-confirmed sequence: a local edit is not a new
          // never-synced object (see SyncService._computeStateHash).
@@ -485,40 +2241,131 @@ index f283550..8483a06 100644
 +        accessLevel: storedRow['access_level'] as String?,
          rebaseOn: rebaseOn,
 -        // R16-M1: a sync awaited above stored another version: not replaced.
+-        replacesVersion: rebaseOn == null ? existing.version : null,
 +        // R16-M1, for a sync that came in since the row was read above.
-         replacesVersion: rebaseOn == null ? existing.version : null,
++        replaces: rebaseOn != null
++            ? null
++            : (
++                version: existing.version,
++                hash: storedRow['payload_hash'] as String?,
++              ),
        );
      } on StaleRowException catch (e) {
-@@ -2068,6 +2165,55 @@ class VaultService {
+       throw StaleEntryEditException(
+@@ -2068,6 +2110,139 @@ class VaultService {
      return updated;
    });
  
-+  /// The item [row] opened, its two parts apart (older rows are one part).
-+  (Map<String, dynamic>, Map<String, dynamic>) _openedEntry(
++  /// The key a change of [existing] is sealed under: the folder's as ever.
++  /// While that one is not here, or the team log is refused, what is typed on
++  /// goes under the key the unsent change ([row]) already lies under
++  /// ([held]): typing waits for nobody's key, and the sender gives it the
++  /// right one. Not where others read it now.
++  Future<({String dekId, Uint8List dek, bool held})> _keyToTypeUnder(
++    VaultEntry existing,
 +    Map<String, dynamic> row,
++  ) async {
++    final lies = row['queued'] == 1 ? existing.dekId : null;
++    if (lies != null &&
++        teamLogRefusal != null &&
++        !_personalTree().contains(existing.parentRef)) {
++      return _openedWith(row, (_, key) => (dekId: lies, dek: key, held: true));
++    }
++    try {
++      final dekId = _writeDekId(
++        existing.parentRef,
++        existingDekId: existing.dekId,
++        existingParentRef: existing.parentRef,
++      );
++      return (dekId: dekId, dek: _deks[dekId]!, held: false);
++    } on TeamLogRefused {
++      final team = teamLog!.team;
++      final folder = teamFolderAbove(
++        {
++          for (final row in await _db.getObjectsByType('node'))
++            row['id'] as String: row,
++        },
++        team,
++        existing.parentRef,
++      );
++      if (lies == null || folder == null || keyWidens(team, lies, folder)) {
++        rethrow;
++      }
++      return _openedWith(row, (_, key) => (dekId: lies, dek: key, held: true));
++    }
++  }
++
++  /// What the folder or item [row] says, opened with [keys]: its meta and, of
++  /// an item, the data (older rows are one part). A delete only raises a
++  /// row's number: its payload is sealed below it.
++  (Map<String, dynamic>, Map<String, dynamic>) _opened(
++    Map<String, dynamic> row,
++    Map<String, Uint8List> keys,
 +  ) {
 +    final payload = row['payload'] as Uint8List;
 +    final id = row['id'] as String;
-+    final version = row['version'] as int;
-+    if (_crypto.isCanonicalEntryPayload(payload)) {
-+      return _crypto.decryptEntryParts(payload, id, version, _deks);
++    final isEntry = row['object_type'] == 'entry';
++    (Map<String, dynamic>, Map<String, dynamic>) at(int version) {
++      if (isEntry && _crypto.isCanonicalEntryPayload(payload)) {
++        return _crypto.decryptEntryParts(payload, id, version, keys);
++      }
++      final whole = _crypto.isEncryptedEnvelope(payload)
++          ? _crypto.decryptEnvelope(
++              payload,
++              id,
++              version,
++              keys,
++              expectedBlobKind: isEntry
++                  ? BlobKind.entryData
++                  : BlobKind.nodeMeta,
++            )
++          : jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
++      return (
++        whole,
++        {
++          if (isEntry)
++            for (final part in const ['fields', 'notes'])
++              if (whole.containsKey(part)) part: whole.remove(part),
++        },
++      );
 +    }
-+    final whole = _crypto.isEncryptedEnvelope(payload)
-+        ? _crypto.decryptEnvelope(
-+            payload,
-+            id,
-+            version,
-+            _deks,
-+            expectedBlobKind: BlobKind.entryData,
-+          )
-+        : jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
-+    return (
-+      whole,
-+      {
-+        for (final part in const ['fields', 'notes'])
-+          if (whole.containsKey(part)) part: whole.remove(part),
-+      },
++
++    final version = row['version'] as int;
++    if (row['is_deleted'] != 1) return at(version);
++    return _crypto.openTombstone(version, at) ??
++        (throw StateError('$id opens at no version up to $version'));
++  }
++
++  /// [_opened] with the keys in use and, of a change typed here and not sent,
++  /// with each key kept under the name it carries, whatever the log says of
++  /// that key today. Kept keys only read: what leaves is sealed with [_deks].
++  Future<(Map<String, dynamic>, Map<String, dynamic>)> _openedHere(
++    Map<String, dynamic> row,
++  ) async => row['queued'] == 1
++      ? _openedWith(row, (said, _) => said)
++      : _opened(row, _deks);
++
++  /// What this phone's own [row] (an unsent change, the copy it was made on,
++  /// a folder it brings back) says, and the key that opened it.
++  Future<T> _openedWith<T>(
++    Map<String, dynamic> row,
++    T Function((Map<String, dynamic>, Map<String, dynamic>) said, Uint8List key)
++    use,
++  ) async {
++    final dekId = _sealedUnder(
++      row['object_type'] as String,
++      row['payload'] as Uint8List,
 +    );
++    if (dekId == null) return use(_opened(row, const {}), Uint8List(0));
++    Object? why;
++    for (final key in [?_deks[dekId], ...await _keptKeys(dekId)]) {
++      try {
++        return use(_opened(row, {dekId: key}), key);
++      } catch (e) {
++        why = e;
++      }
++    }
++    throw why ?? StateError('The key of ${row['id']} is not on this phone');
 +  }
 +
 +  /// The fields as the user left them. A field that was there under the same
@@ -545,7 +2392,161 @@ index f283550..8483a06 100644
    /// R13 small-ends 2: this phone's change of [objectId], deleted on another
    /// device, goes on the tombstone the server collected ([over]), whose copy
    /// no pull brings. An edit brings the item back.
-@@ -2474,37 +2620,28 @@ class VaultService {
+@@ -2081,10 +2256,10 @@ class VaultService {
+     )),
+   );
+ 
+-  /// Conflict "keep mine": put this device's change on top of the server
+-  /// version (version = server + 1, re-encrypted and re-signed, still dirty),
+-  /// so the next push is accepted. The conflict shadow stays until then.
+-  /// False for a change that cannot be rebased here (keep it held aside).
++  /// Conflict "keep mine": this device's change builds on the server version
++  /// the dialog named, and the sender puts it on top. Nothing is opened or
++  /// sealed here, so it needs no key. False when that is not the version held
++  /// aside: the user chose about a copy that is not here.
+   Future<bool> keepLocalChange(String objectId, int serverVersion) =>
+       whileKekFixed(() async {
+         _ensureUnlocked();
+@@ -2095,80 +2270,14 @@ class VaultService {
+         // (review 3 B1: also once another conflict's Keep put the folder
+         // back, which only skips that folder).
+         final plan = await keepBelowRefusedPlan(await _db.database, objectId);
+-        if (plan == null) {
+-          return _keepOverServerCopy(objectId, serverVersion, row);
+-        }
++        if (plan == null) return _keepOverServerCopy(objectId, serverVersion);
+         return _keepBelowRefused(objectId, serverVersion, plan);
+       });
+ 
+-  Future<bool> _keepOverServerCopy(
+-    String objectId,
+-    int serverVersion,
+-    Map<String, dynamic> row,
+-  ) async {
+-    // S1: rebased on the server copy held aside, as (version, hash).
+-    final shadow = await _db.getSyncConflict(objectId);
+-    final serverHash = shadow?['server_version'] == serverVersion
+-        ? shadow!['server_payload_hash'] as String?
+-        : null;
+-    final version = serverVersion + 1;
+-    if ((row['is_deleted'] as int? ?? 0) == 1) {
+-      final payload = row['payload'] as Uint8List;
+-      final payloadHash = _crypto.sha256Hex(payload);
+-      // Capability run 567: the phone moves nothing, so a delete kept on
+-      // top of the server copy stays where that copy is. Its own older
+-      // parent read as a move; with that parent moved below the folder
+-      // meanwhile, the server refused it (folder_move_cycle) every push.
+-      final serverRow = serverHash == null ? null : shadow!['server_row'];
+-      final String? parentRef = serverRow is String
+-          ? (jsonDecode(serverRow) as Map)['parent_ref'] as String?
+-          : row['parent_ref'] as String?;
+-      await assertTrustedTeamWrites([
+-        {...row, 'parent_ref': parentRef},
+-      ]);
+-      if (serverHash == null) return false; // web-p7 review 3 B1 (below)
+-      await _db.upsertObject(
+-        id: objectId,
+-        objectType: row['object_type'] as String,
+-        payload: payload,
+-        ownerId: row['owner_id'] as String?,
+-        parentRef: parentRef,
+-        targetUserId: row['target_user_id'] as String?,
+-        version: version,
+-        commitSeq: row['commit_seq'] as int?,
+-        isDeleted: 1,
+-        payloadHash: payloadHash,
+-        clientSignature: _crypto.signSyncObject(
+-          id: objectId,
+-          objectType: row['object_type'] as String,
+-          parentRef: parentRef,
+-          targetUserId: row['target_user_id'] as String?,
+-          isDeleted: 1,
+-          version: version,
+-          payloadHashHex: payloadHash,
+-          signingSecretKey: _signingSecretKey!,
+-        ),
+-        queued: true,
+-        writePolicy: row['write_policy'] as String?,
+-        accessLevel: row['access_level'] as String?,
+-        rebaseOn: (version: serverVersion, hash: serverHash),
+-      );
+-      return true;
+-    }
+-    // web-p7 review 3 B1: never a rebase on a server copy this phone holds
+-    // no hash of. The server refuses a base given by version only (426) for
+-    // the whole request: two changes below one refused folder and one Keep
+-    // locked every later push out. The change keeps its base, held aside.
+-    if (serverHash == null) return false;
+-    if (row['object_type'] == 'entry' && _entries.containsKey(objectId)) {
+-      await updateEntry(
+-        entryId: objectId,
+-        rebaseOn: (version: serverVersion, hash: serverHash),
+-      );
+-      return true;
+-    }
+-    return false;
+-  }
++  Future<bool> _keepOverServerCopy(String objectId, int serverVersion) async =>
++      (await _db.getSyncConflict(objectId))?['server_version'] ==
++          serverVersion &&
++      await _db.buildOnServerConflictCopy(objectId);
+ 
+   /// web-p7 review 7 B1: set by SyncService: writes the rows 'Use the
+   /// server's version' drops below a refused copy to an export file first
+@@ -2256,7 +2365,7 @@ class VaultService {
+   /// made on: only a folder above was forged).
+   /// Review 3 B5: every folder it puts back is judged first; one the log
+   /// refuses refuses the Keep (TeamLogRefused, named) and nothing is queued.
+-  /// (The change is judged when it is built again, as any edit.)
++  /// (The change is judged when it is sent, as any edit.)
+   Future<bool> _keepBelowRefused(
+     String objectId,
+     int serverVersion,
+@@ -2278,19 +2387,14 @@ class VaultService {
+       await write();
+     }
+     final own = plan.own;
+-    final row = (await _db.getObject(objectId))!;
+     var kept = true;
+     if (own != null) {
++      final row = (await _db.getObject(objectId))!;
+       await noteStateBeforeKeep(db, objectId, own, await _counted(row));
+-      if (row['object_type'] == 'entry' &&
+-          (row['is_deleted'] as int? ?? 0) == 0) {
+-        await updateEntry(entryId: objectId, rebaseOn: own);
+-      } else {
+-        await (await _resealOver(row, own))();
+-      }
++      await _db.buildOnNamedCopy(objectId, own);
+     } else if (await _db.getSyncConflict(objectId) != null) {
+       // A server copy the pull took and held aside: kept on top of it.
+-      kept = await _keepOverServerCopy(objectId, serverVersion, row);
++      kept = await _keepOverServerCopy(objectId, serverVersion);
+     }
+     await _db.requeueBehind(objectId);
+     await dropBelowRefusedConflict(db, objectId);
+@@ -2336,8 +2440,9 @@ class VaultService {
+   /// What the state hash counts for [row] now (review 3 B2), to keep before
+   /// it is built on a copy the pulls refused.
+   Future<Map<String, Object?>> _counted(Map<String, dynamic> row) async {
+-    final kept = (await statesBeforeKeep(await _db.database))[row['id']];
+-    final state = kept ?? confirmedStateObject(row);
++    final db = await _db.database;
++    final kept = (await statesBeforeKeep(db))[row['id']];
++    final state = kept ?? await countedState(db, row);
+     return {
+       for (final MapEntry(:key, :value) in state.entries)
+         if (key != 'id' && key != 'payload') key: value,
+@@ -2369,7 +2474,7 @@ class VaultService {
+         expectedBlobKind: BlobKind.nodeMeta,
+       );
+       // The key it is sealed with here (one a re-key replaced goes out
+-      // under its successor at the push: resealUnsentOnCurrentKeys).
++      // under its successor: rowsToSend).
+       final dekId = _crypto.envelopeDekId(payload);
+       final dek = _deks[dekId];
+       if (dek == null) throw StateError('Cannot keep $id here');
+@@ -2474,37 +2579,28 @@ class VaultService {
      // A team key the verified log lets this account hold is held again (the
      // restored server lost its envelope, a full resync put the log's record
      // back): the item is written under the folder's current key, which the
@@ -588,7 +2589,7 @@ index f283550..8483a06 100644
        for (final object in objects) {
          if (object['object_type'] != 'dek' ||
              readDeks.containsKey(object['id'])) {
-@@ -2531,7 +2668,7 @@ class VaultService {
+@@ -2531,7 +2627,7 @@ class VaultService {
        }
      }
      // A key the resync no longer holds (a retired one the server lost),
@@ -597,7 +2598,16 @@ index f283550..8483a06 100644
      for (final object in objects) {
        final type = object['object_type'];
        if ((type != 'node' && type != 'entry') || object['is_deleted'] == 1) {
-@@ -3021,7 +3158,7 @@ class VaultService {
+@@ -2547,7 +2643,7 @@ class VaultService {
+         continue;
+       }
+       if (readDeks.containsKey(dekId)) continue;
+-      final kept = await _keptUnsentDek(dekId);
++      final kept = (await _keptKeys(dekId)).firstOrNull;
+       if (kept != null) readDeks[dekId] = kept;
+     }
+ 
+@@ -3021,7 +3117,7 @@ class VaultService {
            ),
            queued: true,
          );
@@ -606,7 +2616,160 @@ index f283550..8483a06 100644
        };
      } else {
        dekId = _writeDekId(parentRef);
-@@ -3406,7 +3543,7 @@ class VaultService {
+@@ -3128,7 +3224,6 @@ class VaultService {
+         final id = row['id'] as String;
+         final payload = row['payload'] as Uint8List;
+         final parentRef = row['parent_ref'] as String?;
+-        final tombstone = row['version'] as int;
+         // Review c78fd19 (medium): runs after the pull's checkpoint is
+         // stored, so a folder this phone could not open threw on every later
+         // pull too. It stays deleted now; the push reports the item.
+@@ -3138,20 +3233,18 @@ class VaultService {
+           continue;
+         }
+         final sealedWith = _crypto.envelopeDekId(payload);
+-        // A tombstone sealed with a key a re-key replaced since (kept for
+-        // the unsent work below it, as in _resealUnsent): the folder comes
+-        // back under the folder's current key.
++        // A tombstone sealed with a key a re-key replaced since (it is among
++        // the kept keys, as the unsent work below it needed it): the folder
++        // comes back under the folder's current key.
+         final team = teamLog?.team;
+-        final replaced = _deks[sealedWith] == null
+-            ? await _ownWrappedDek(sealedWith) ??
+-                  await _keptUnsentDek(sealedWith) ??
+-                  (team == null
+-                      ? null
+-                      : await _ownEnvelopeDek(sealedWith, team))
+-            : null;
+-        final opening = replaced ?? _deks[sealedWith];
++        Map<String, dynamic>? meta;
++        try {
++          meta = await _openedWith(row, (said, _) => said.$1);
++        } catch (_) {
++          meta = null; // named below
++        }
+         var dekId = sealedWith;
+-        if (opening != null && team != null) {
++        if (meta != null && team != null) {
+           final to =
+               (syncCore('reseal_targets', {
+                             'team': syncCoreTeam(
+@@ -3168,15 +3261,6 @@ class VaultService {
+           if (to['send'] == 'reseal') dekId = to['key'] as String;
+         }
+         final dek = _deks[dekId];
+-        final meta = opening == null || dek == null
+-            ? null
+-            : _crypto.openTombstone(
+-                tombstone,
+-                (sealedAt) => _crypto.decryptEnvelope(payload, id, sealedAt, {
+-                  sealedWith: opening,
+-                }, expectedBlobKind: BlobKind.nodeMeta),
+-              );
+-        if (replaced != null) _crypto.zeroize(replaced);
+         if (meta == null || dek == null) {
+           refused.add(id);
+           unopened.add(id);
+@@ -3246,37 +3330,79 @@ class VaultService {
+     final row = await _db.getObject(id);
+     if (row == null || (row['is_deleted'] as int? ?? 0) == 1) return;
+ 
+-    final payload = row['payload'] as Uint8List;
++    final db = await _db.database;
++    if (row['queued'] == 1 &&
++        row['base_version'] == null &&
++        (await _db.sentVersions(id)).isEmpty) {
++      // It never left this phone: nothing to tell the server.
++      final all = await _db.getAllObjects();
++      if (all.every(
++        (r) => r['parent_ref'] != id || r['object_type'] == 'dek',
++      )) {
++        await _db.dropUnsent([
++          id,
++          for (final key in all)
++            if (key['object_type'] == 'dek' &&
++                key['queued'] == 1 &&
++                key['base_version'] == null &&
++                (key['parent_ref'] == id ||
++                    (_nodes[id]?.personal == true &&
++                        key['id'] == _nodes[id]!.dekId)))
++              key['id'] as String,
++        ]);
++        return;
++      }
++    }
++    // The bytes and the folder of the copy it was made on: what was typed
++    // since and not sent leaves nowhere with a delete.
++    final last = row['queued'] == 1 ? await madeFrom(db, row) ?? row : row;
++    final payload = last['payload']! as Uint8List;
++    final parentRef = last['parent_ref'] as String?;
+     if (row['object_type'] == 'node' || row['object_type'] == 'entry') {
+       await _assertTeamLogAllows(
+         id: id,
+         objectType: row['object_type'] as String,
+-        parentRef: row['parent_ref'] as String?,
++        parentRef: parentRef,
+         payload: payload,
+         isDeleted: 1,
+       );
+     }
+-    final payloadHash = _crypto.sha256Hex(payload);
+-    final version = (row['version'] as int) + 1;
+-    final signature = _crypto.signSyncObject(
+-      id: id,
+-      objectType: row['object_type'] as String,
+-      parentRef: row['parent_ref'] as String?,
+-      targetUserId: row['target_user_id'] as String?,
+-      isDeleted: 1,
+-      version: version,
+-      payloadHashHex: payloadHash,
+-      signingSecretKey: _signingSecretKey!,
+-    );
+-
++    final gone = _signed({
++      ...row,
++      'payload': payload,
++      'parent_ref': parentRef,
++      'is_deleted': 1,
++      'version': (row['version'] as int) + 1,
++    });
+     await _db.softDelete(
+       id,
+-      version: version,
+-      payloadHash: payloadHash,
+-      clientSignature: signature,
++      payload: payload,
++      parentRef: parentRef,
++      version: gone['version'] as int,
++      payloadHash: gone['payload_hash'] as String,
++      clientSignature: gone['client_signature'] as Uint8List,
+     );
+   });
+ 
++  /// [row] with the hash of its payload, signed by this account today.
++  Map<String, dynamic> _signed(Map<String, dynamic> row) {
++    final payloadHash = _crypto.sha256Hex(row['payload'] as Uint8List);
++    return {
++      ...row,
++      'payload_hash': payloadHash,
++      'client_signature': _crypto.signSyncObject(
++        id: row['id'] as String,
++        objectType: row['object_type'] as String,
++        parentRef: row['parent_ref'] as String?,
++        targetUserId: row['target_user_id'] as String?,
++        isDeleted: row['is_deleted'] as int? ?? 0,
++        version: row['version'] as int,
++        payloadHashHex: payloadHash,
++        signingSecretKey: _signingSecretKey!,
++      ),
++    };
++  }
++
+   /// Soft-delete an entry (tombstone).
+   Future<void> deleteEntry(String entryId) async {
+     _ensureUnlocked();
+@@ -3406,7 +3532,7 @@ class VaultService {
        queued: true,
      );
  
@@ -615,7 +2778,406 @@ index f283550..8483a06 100644
      _rootDekId = dekId;
    }
  
-@@ -3482,9 +3619,10 @@ class VaultService {
+@@ -3442,7 +3568,7 @@ class VaultService {
+     try {
+       await _loadTeamLogOrRefusal();
+       await _loadDEKs();
+-      await _resealUnsent();
++      await _settleQuestions();
+       await _resealOwnSent();
+       await _loadDecryptedData();
+     } catch (_) {
+@@ -3451,19 +3577,381 @@ class VaultService {
+     }
+   });
+ 
+-  /// Review 1141a20 (R9-G): this phone's unsent folders and items sealed with
+-  /// a team folder's key the log has since replaced (the folder was re-keyed
+-  /// meanwhile) are sealed again with its current key, at their version: the
+-  /// log refuses an old generation, so they were hidden and refused on every
+-  /// push, for good. As the desktop does after a re-key. A row whose keys
+-  /// this phone does not hold stays as it is.
+-  Future<void> resealUnsentOnCurrentKeys() => whileKekFixed(() async {
++  // ── Sending what was typed here ──
++
++  static bool _isText(Map<String, dynamic> row) =>
++      row['object_type'] == 'node' || row['object_type'] == 'entry';
++
++  /// What goes out of the queue now ([going]: each row as it was read, and as
++  /// it goes) and why each of the others stays. Only here a folder or item
++  /// gets the number, the key and the signature it leaves with. [refusal]:
++  /// why this phone does not follow the server's team log; the team's rows
++  /// wait then (INV-7).
++  Future<
++    ({
++      List<(Map<String, dynamic>, Map<String, dynamic>)> going,
++      Map<String, String> stays,
++    })
++  >
++  rowsToSend({Object? refusal}) => whileKekFixed(() async {
+     _ensureUnlocked();
+-    await _resealUnsent();
+     // (Killed before the reload after a pull: no later one may come.)
+     if (await _resealOwnSent()) await _loadDecryptedData();
++    final why = refusal ?? teamLogRefusal;
++    final sendable = why == null ? null : await sendableWhileRefused();
++    final db = await _db.database;
++    final queue = await _db.getDirtyObjects();
++    final rows = {
++      for (final row in await _db.getAllObjects()) row['id'] as String: row,
++    };
++    final asked = {
++      for (final c in await _db.getSyncConflictShadows()) c['object_id'],
++    };
++    final going = <String, (Map<String, dynamic>, Map<String, dynamic>)>{};
++    final stays = <String, String>{};
++    // Folders the server has not, or not any more, that stay here.
++    final missing = <String>{};
++    for (final row in queue) {
++      final id = row['id'] as String;
++      final String? reason;
++      if (asked.contains(id)) {
++        reason = 'changed on another device too; the user chooses';
++      } else if (sendable != null && !sendable(row)) {
++        reason = '$why';
++      } else {
++        try {
++          going[id] = (row, await _asItGoes(row, rows));
++          continue;
++        } on TeamLogRefused catch (e) {
++          reason = '$e';
++        } on StateError catch (e) {
++          reason = e.message;
++        }
++      }
++      stays[id] = reason;
++      if (row['object_type'] == 'node' &&
++          (row['base_version'] == null ||
++              (await madeFrom(db, row))?['is_deleted'] == 1)) {
++        missing.add(id);
++      }
++    }
++    // What lies in such a folder waits for it, and so does its key.
++    for (var before = -1; before != missing.length;) {
++      before = missing.length;
++      for (final (row, _) in [...going.values]) {
++        if (!missing.contains(row['parent_ref'])) continue;
++        final id = row['id'] as String;
++        going.remove(id);
++        stays[id] = 'goes with its folder ${row['parent_ref']}, which stays';
++        if (row['object_type'] == 'node') missing.add(id);
++      }
++    }
++    return (going: going.values.toList(), stays: stays);
++  });
++
++  /// The queued [row] as it goes out: as it lies while its key is the one of
++  /// its place, its number is free and today's key signed it; else sealed
++  /// again whole, under the next free number. Throws why it cannot go
++  /// ([TeamLogRefused], [StateError]).
++  Future<Map<String, dynamic>> _asItGoes(
++    Map<String, dynamic> row,
++    Map<String, Map<String, dynamic>> rows,
++  ) async {
++    final id = row['id'] as String;
++    var form = row;
++    if (_isText(row)) {
++      final db = await _db.database;
++      final version = row['version'] as int;
++      final base = row['base_version'] as int? ?? 0;
++      final sent = await _db.sentVersions(id);
++      final top = [base, for (final s in sent) s.version].reduce(max);
++      // A delete carries what the server has, never what was typed: nothing
++      // is opened or sealed, and it waits for no key.
++      final from = row['is_deleted'] == 1 ? await madeFrom(db, row) : null;
++      if (from != null) {
++        form = {
++          ...row,
++          for (final column in const ['payload', 'payload_hash', 'parent_ref'])
++            column: from[column],
++        };
++      }
++      if (teamLogRefusal == null) {
++        await assertTrustedTeamWrites([form], heldRows: rows);
++      }
++      final String? key;
++      final (Map<String, dynamic>, Map<String, dynamic>)? said;
++      if (from != null) {
++        (key, said) = (null, null);
++      } else {
++        key = _keyOfItsPlace(row, rows);
++        try {
++          said = await _openedHere(row);
++        } catch (_) {
++          throw StateError('does not open on this phone');
++        }
++      }
++      final numbered =
++          version > top ||
++          (version > base &&
++              sent.any(
++                (s) => s.version == version && s.hash == form['payload_hash'],
++              ));
++      final atBase = version == base && row['payload_hash'] == row['base_hash'];
++      final sealed = _sealedUnder(
++        row['object_type'] as String,
++        form['payload'] as Uint8List,
++      );
++      if (!atBase &&
++          (!numbered || (key != null && key != sealed) || !_mySeal(form))) {
++        final number = version > top ? version : top + 1;
++        if (number > maxObjectVersion) throw StateError('has no next number');
++        form = _signed({
++          ...form,
++          'version': number,
++          if (said != null && (key != sealed || number != version))
++            'payload': _sealed(row, said, key!, _deks[key]!, number),
++        });
++      }
++      final team = teamLog?.team;
++      final refused = team == null
++          ? null
++          : teamLogWriteRefusal(team, _userId!, {
++              ...form,
++              'signer_id': _userId,
++            }, rows);
++      if (refused != null) throw TeamLogRefused(refused);
++    } else if (teamLogRefusal == null) {
++      await assertTrustedTeamWrites([row], heldRows: rows);
++    }
++    if ((form['payload'] as Uint8List).length > maxObjectPayloadBytes) {
++      throw StateError("exceeds the server's 1 MiB limit per object");
++    }
++    return form;
++  }
++
++  /// The key [row] goes out under: the current one of the shared folder it
++  /// was typed for, while it still lies there; in the private area the one it
++  /// has. Any other case waits, and the text stays here.
++  String _keyOfItsPlace(
++    Map<String, dynamic> row,
++    Map<String, Map<String, dynamic>> rows,
++  ) {
++    final sealed = _sealedUnder(
++      row['object_type'] as String,
++      row['payload'] as Uint8List,
++    );
++    final team = teamLog?.team;
++    final home = team?.dekIndex[sealed]?.first as String?;
++    final place = team == null
++        ? null
++        : teamFolderAbove(rows, team, row['parent_ref'] as String?);
++    if (home != place) {
++      throw StateError(
++        'has no place: it was typed for another folder than the one it is in '
++        'now, and other people read there',
++      );
++    }
++    final key = home == null
++        ? sealed ?? _writeDekId(row['parent_ref'] as String?)
++        : TeamLog.currentKey(team!, home)!;
++    if (_deks.containsKey(key)) return key;
++    final others = home == null
++        ? const <String>[]
++        : [
++            for (final person in TeamLog.keyRecipients(team!, home))
++              if (person.first != _userId) person.first,
++          ];
++    throw StateError(
++      'waits for the key of ${_nodes[home]?.name ?? 'its folder'}'
++      '${others.isEmpty ? '' : '; ${others.join(', ')} may have it'}',
++    );
++  }
++
++  /// Whether today's key of this account signed [row] as it is.
++  bool _mySeal(Map<String, dynamic> row) {
++    final signature = row['client_signature'];
++    return signature is Uint8List &&
++        _crypto.verifyDetached(
++          signature: signature,
++          message: _crypto.buildSyncSignatureData(
++            id: row['id'] as String,
++            objectType: row['object_type'] as String,
++            parentRef: row['parent_ref'] as String?,
++            targetUserId: row['target_user_id'] as String?,
++            isDeleted: row['is_deleted'] as int,
++            version: row['version'] as int,
++            payloadHashHex: row['payload_hash'] as String? ?? '',
++          ),
++          publicKey: _signingPublicKey!,
++        );
++  }
++
++  /// [rows] of [rowsToSend], right before their request: each stored as it
++  /// goes with its number as sent, unless it was typed on meanwhile. The ids
++  /// that may go.
++  Future<Set<Object?>> readyToSend(
++    List<(Map<String, dynamic>, Map<String, dynamic>)> rows,
++  ) => whileKekFixed(() async {
++    final ready = <Object?>{};
++    var renewed = false;
++    for (final (row, form) in rows) {
++      if (_isText(row) && !await _db.readyToSend(row, form)) continue;
++      ready.add(row['id']);
++      renewed = renewed || !identical(row, form);
++    }
++    if (renewed && isUnlocked) await _loadDecryptedData();
++    return ready;
+   });
+ 
++  /// The queued keys a queued folder or item is sealed under or brings along:
++  /// they are sent with it until a pull has brought it.
++  Future<Set<Object?>> keysOfUnsent() async {
++    final queue = await _db.getDirtyObjects();
++    final needing = {
++      for (final row in queue)
++        if (_isText(row)) ...[
++          row['id'],
++          _sealedUnder(
++            row['object_type'] as String,
++            row['payload'] as Uint8List,
++          ),
++        ],
++    };
++    return {
++      for (final row in queue)
++        if (row['object_type'] == 'dek' &&
++            (needing.contains(row['id']) ||
++                needing.contains(row['parent_ref'])))
++          row['id'],
++    };
++  }
++
++  /// The second pass of a pull: a question about nothing the user typed ends
++  /// here, once both copies open. Their copy says the same as mine: it is
++  /// taken, mine has arrived. It says the same as the copy mine was made on
++  /// (a colleague's new key, a new number): mine builds on it and goes out.
++  /// It only ends questions, and never one
++  /// * whose copy is not the newest one seen ([serverHoldsIt]), or is one the
++  ///   change builds on already;
++  /// * whose writer may not write there by today's log;
++  /// * where the old and the new key are not of one shared folder, or both of
++  ///   this account alone.
++  /// Whatever fails leaves the question to the user.
++  Future<void> _settleQuestions() async {
++    if (teamLogRefusal != null) return;
++    final questions = await _db.getSyncConflictShadows();
++    if (questions.isEmpty) return;
++    final db = await _db.database;
++    final newest = await serverHoldsIt(db);
++    final rows = {
++      for (final row in await _db.getAllObjects()) row['id'] as String: row,
++    };
++    for (final question in questions) {
++      final theirs = questionCopy(question);
++      final mine = rows[question['object_id']];
++      if (theirs == null ||
++          mine == null ||
++          mine['queued'] != 1 ||
++          (mine['base_version'] == theirs['version'] &&
++              mine['base_hash'] == theirs['payload_hash']) ||
++          !newest(theirs) ||
++          !_mayWriteThere(theirs, rows)) {
++        continue;
++      }
++      try {
++        final from = await madeFrom(db, mine);
++        final said = _opened(theirs, _deks);
++        final decision = decidePulled(
++          mine,
++          from,
++          theirs,
++          saysMine: _saysTheSame(
++            theirs,
++            said,
++            mine,
++            await _openedWith(mine, (said, _) => said),
++          ),
++          saysBase:
++              from != null &&
++              _sameReaders(theirs, from) &&
++              _saysTheSame(
++                theirs,
++                said,
++                from,
++                await _openedWith(from, (said, _) => said),
++              ),
++        );
++        final id = mine['id'] as String;
++        if (decision == 'sent') await _db.takeServerConflictCopy(id);
++        if (decision == 'adopt_as_base') {
++          await _db.buildOnServerConflictCopy(id);
++        }
++      } catch (e) {
++        debugPrint('Question of ${mine['id']} stays: ${e.runtimeType}');
++      }
++    }
++  }
++
++  /// Whether who signed [theirs] may write it there by today's log.
++  bool _mayWriteThere(
++    Map<String, Object?> theirs,
++    Map<String, Map<String, dynamic>> rows,
++  ) {
++    final team = teamLog?.team;
++    if (team == null) return theirs['signer_id'] == _userId;
++    return teamLogRefusedPulls(
++      [theirs],
++      rows,
++      team,
++      _userId,
++      ownEncryptionPk: _encryptionPublicKey == null
++          ? null
++          : bytesToHex(_encryptionPublicKey!),
++    ).isEmpty;
++  }
++
++  /// Whether the same people read both: the keys are of one shared folder in
++  /// the log, or both of this account alone.
++  bool _sameReaders(Map<String, Object?> a, Map<String, Object?> b) {
++    Object? folder(Map<String, Object?> row) {
++      final key = _sealedUnder(
++        row['object_type']! as String,
++        row['payload']! as Uint8List,
++      );
++      return teamLog?.team.dekIndex[key]?.first;
++    }
++
++    return folder(a) == folder(b);
++  }
++
++  /// Whether two copies of an object say the same: all their content (also
++  /// what this phone has no name for, and the time of the change), the
++  /// folder, the delete mark and who else may edit it.
++  static bool _saysTheSame(
++    Map<String, Object?> a,
++    (Map<String, dynamic>, Map<String, dynamic>) saysA,
++    Map<String, Object?> b,
++    (Map<String, dynamic>, Map<String, dynamic>) saysB,
++  ) {
++    bool same(Object? x, Object? y) => switch ((x, y)) {
++      (final Map x, final Map y) =>
++        x.length == y.length &&
++            x.keys.every((k) => y.containsKey(k) && same(x[k], y[k])),
++      (final List x, final List y) =>
++        x.length == y.length &&
++            [
++              for (var i = 0; i < x.length; i++) i,
++            ].every((i) => same(x[i], y[i])),
++      _ => x == y,
++    };
++    return a['parent_ref'] == b['parent_ref'] &&
++        a['is_deleted'] == b['is_deleted'] &&
++        (a['write_policy'] ?? 'owner_only') ==
++            (b['write_policy'] ?? 'owner_only') &&
++        same(saysA.$1, saysB.$1) &&
++        same(saysA.$2, saysB.$2);
++  }
++
+   /// [dekId] unwrapped from its key row under this account's KEK, or null.
+   Future<Uint8List?> _ownWrappedDek(String dekId) async {
+     final row = await _db.getObject(dekId);
+@@ -3482,9 +3970,10 @@ class VaultService {
      }
    }
  
@@ -628,7 +3190,18 @@ index f283550..8483a06 100644
  
    /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
    /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
-@@ -3553,81 +3691,9 @@ class VaultService {
+@@ -3542,7 +4031,9 @@ class VaultService {
+       final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
+       final dekId = _sealedUnder(row['object_type'] as String, payload);
+       if (dekId == null || keys.containsKey(dekId)) continue;
+-      final kept = _deks[dekId] == null ? await _keptUnsentDek(dekId) : null;
++      final kept = _deks[dekId] == null
++          ? (await _keptKeys(dekId)).firstOrNull
++          : null;
+       final key = _deks[dekId] ?? kept;
+       if (key == null) continue;
+       keys[dekId] = base64Encode(
+@@ -3553,256 +4044,6 @@ class VaultService {
      return keys;
    });
  
@@ -707,13 +3280,334 @@ index f283550..8483a06 100644
 -      return null;
 -    }
 -  }
-+  /// The first of [_keptKeys].
-+  Future<Uint8List?> _keptUnsentDek(String dekId) async =>
-+      (await _keptKeys(dekId)).firstOrNull;
+-
+-  /// [dekId] opened from an access envelope addressed to this account, while
+-  /// the phone still holds it (the log moved on before the objects were
+-  /// pulled), or null. Only for this account's own unsent ciphertext: the
+-  /// caller decrypts with it, which fails for any other key.
+-  Future<Uint8List?> _ownEnvelopeDek(String dekId, TeamState team) async {
+-    final sk = _encryptionSecretKey;
+-    if (sk == null || _userId == null) return null;
+-    for (final row in await _db.getObjectsByType('envelope')) {
+-      if (row['parent_ref'] != dekId || row['target_user_id'] != _userId)
+-        continue;
+-      final sender = team.members[row['signer_id'] as String? ?? ''];
+-      if (sender == null) continue;
+-      final payload = row['payload'] as Uint8List;
+-      try {
+-        if (!_crypto.verifyDetached(
+-          signature: row['client_signature'] as Uint8List,
+-          message: _crypto.buildSyncSignatureData(
+-            id: row['id'] as String,
+-            objectType: 'envelope',
+-            parentRef: dekId,
+-            targetUserId: _userId,
+-            isDeleted: 0,
+-            version: row['version'] as int,
+-            payloadHashHex: _crypto.sha256Hex(payload),
+-          ),
+-          publicKey: hexToBytes(sender.signingPk),
+-        )) {
+-          continue;
+-        }
+-        return _crypto.openAccessEnvelope(
+-          payload,
+-          sk,
+-          hexToBytes(sender.encryptionPk),
+-        );
+-      } catch (_) {
+-        continue; // A damaged or old-identity envelope supplies no key.
+-      }
+-    }
+-    return null;
+-  }
+-
+-  /// For the unsent delete [row], under the replaced key [sealed] of a team
+-  /// folder whose current key is not held here: the newest key of that folder
+-  /// this account made and opens, or null (it stays on [sealed], as before).
+-  /// As the desktop's newest_held (vault/misplaced.py): in its own folder a
+-  /// delete waits for no key and stays (R18-H3); where another device moved
+-  /// it, it took what the user wrote along under a key a removed member
+-  /// holds. An envelope of a replaced key ([_ownEnvelopeDek]) is judged by
+-  /// nobody, any member could have made it: nothing is sealed with its key.
+-  Future<(String, Uint8List)?> _newestHeld(
+-    Map<String, dynamic> row,
+-    String sealed,
+-    TeamState team,
+-  ) async {
+-    final home = team.dekIndex[sealed]?[0] as String?;
+-    if (home == null || row['id'] == home) return null;
+-    final rows = {
+-      for (final r in await _db.getAllObjects()) r['id'] as String: r,
+-    };
+-    if (teamFolderAbove(rows, team, row['parent_ref'] as String?) == home) {
+-      return null;
+-    }
+-    final line = [for (final gen in team.folders[home]!) gen[0]];
+-    // The last is the current one: the core said it is not held.
+-    for (var at = line.length - 2; line[at] != sealed; at--) {
+-      final key = await _ownWrappedDek(line[at]);
+-      if (key != null) return (line[at], key);
+-    }
+-    return null;
+-  }
+-
+-  Future<void> _resealUnsent() async {
+-    final team = teamLog?.team;
+-    if (team == null || _signingSecretKey == null) return;
+-    // Review 8bc70f7 M8: the held keys and the whole team went to the core
+-    // again for each unsent write. Opening a replaced key adds none to _deks.
+-    final held = _deks.keys.toList();
+-    for (final row in await _db.getDirtyObjects()) {
+-      final type = row['object_type'] as String;
+-      if (type != 'node' && type != 'entry') continue;
+-      // I8: an unsent delete too. It takes the item's contents along, the
+-      // user's own unsent edit among them, and went out (by "keep mine")
+-      // under the key a member removed meanwhile still holds.
+-      final deleted = row['is_deleted'] == 1;
+-      final payload = row['payload'] as Uint8List;
+-      final isEntry = type == 'entry';
+-      if (isEntry
+-          ? !_crypto.isCanonicalEntryPayload(payload)
+-          : !_crypto.isEncryptedEnvelope(payload)) {
+-        continue;
+-      }
+-      final sealed = isEntry
+-          ? _crypto.entryPayloadDekId(payload)
+-          : _crypto.envelopeDekId(payload);
+-      // The shared core decides (capability review run 365), as on the
+-      // desktop and web: the folder's current key, only if the log lets this
+-      // account hold it and it is held (only once the log is trusted,
+-      // _loadDEKs). A revoked account opens no replaced key.
+-      final to =
+-          (syncCore('reseal_targets', {
+-                        'team': syncCoreTeam(
+-                          team,
+-                          _userId ?? '',
+-                          keys: [sealed],
+-                        ),
+-                        'held': held,
+-                        'keys': [sealed],
+-                      })
+-                      as List)
+-                  .first
+-              as Map;
+-      // 'wait': the folder's new key is not here; the push refuses the row
+-      // under the replaced key (assertTrustedTeamWrites) and it stays queued.
+-      final newest = deleted && to['send'] == 'wait'
+-          ? await _newestHeld(row, sealed, team)
+-          : null;
+-      if (to['send'] != 'reseal' && newest == null) continue;
+-      final current = newest?.$1 ?? to['key'] as String;
+-      final currentKey = newest?.$2 ?? _deks[current]!;
+-      // The log lets no one hold a replaced generation, so it is not in
+-      // _deks: opened here, from this account's own wrap (the admin) or the
+-      // envelope it was given (a member), for its own unsent ciphertext only.
+-      final old = _deks[sealed] == null
+-          ? await _ownWrappedDek(sealed) ??
+-                await _keptUnsentDek(sealed) ??
+-                await _ownEnvelopeDek(sealed, team)
+-          : null;
+-      final key = old ?? _deks[sealed];
+-      if (key == null) {
+-        if (newest != null) _crypto.zeroize(newest.$2);
+-        continue;
+-      }
+-      final id = row['id'] as String;
+-      final version = row['version'] as int;
+-      final resealed = _sealAgain(
+-        row,
+-        {sealed: key},
+-        current,
+-        currentKey,
+-        version,
+-      );
+-      if (old != null) _crypto.zeroize(old);
+-      if (newest != null) _crypto.zeroize(newest.$2);
+-      if (resealed == null) continue;
+-      final payloadHash = _crypto.sha256Hex(resealed);
+-      await _db.upsertObject(
+-        id: id,
+-        keyOnly: await isKeyOnly(await _db.database, row),
+-        objectType: type,
+-        payload: resealed,
+-        ownerId: row['owner_id'] as String?,
+-        parentRef: row['parent_ref'] as String?,
+-        targetUserId: row['target_user_id'] as String?,
+-        version: version,
+-        commitSeq: row['commit_seq'] as int?,
+-        isDeleted: deleted ? 1 : 0,
+-        payloadHash: payloadHash,
+-        clientSignature: _crypto.signSyncObject(
+-          id: id,
+-          objectType: type,
+-          parentRef: row['parent_ref'] as String?,
+-          targetUserId: row['target_user_id'] as String?,
+-          isDeleted: deleted ? 1 : 0,
+-          version: version,
+-          payloadHashHex: payloadHash,
+-          signingSecretKey: _signingSecretKey!,
+-        ),
+-        queued: true,
+-        writePolicy: row['write_policy'] as String?,
+-        accessLevel: row['access_level'] as String?,
+-      );
+-    }
+-  }
+-
+   /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
+   /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
+   /// team folder and the server took, live, on a key of that folder a re-key
+@@ -3830,7 +4071,8 @@ class VaultService {
+     final serverHolds = await serverHoldsIt(db);
+     var changed = false;
+     final due = <String, String>{}; // id -> the team key it is under
+-    for (final MapEntry(key: id, value: row) in rows.entries) {
++    final sent = <String, int>{}; // numbers used already
++    for (var MapEntry(key: id, value: row) in rows.entries) {
+       if (row['is_deleted'] == 1) continue;
+       if (row['queued'] == 1) {
+         if (!await isKeyOnly(db, row)) continue;
+@@ -3838,9 +4080,10 @@ class VaultService {
+             teamLogWriteRefusal(team, _userId!, row, rows) == null) {
+           continue;
+         }
++        sent[id] = await _db.highestSentVersion(id) ?? 0;
+         await _db.withdrawKeyOnly(id);
+         changed = true;
+-        continue;
++        row = rows[id] = (await _db.getObject(id))!; // judged again
+       }
+       final sealed = _sealedUnder(
+         row['object_type'] as String,
+@@ -3877,7 +4120,7 @@ class VaultService {
+       )).any((f) => !serverHolds(rows[f.id]!))) {
+         continue;
+       }
+-      final version = (row['version'] as int) + 1;
++      final version = max(row['version'] as int, sent[id] ?? 0) + 1;
+       if (version > maxObjectVersion) continue;
+       final old = await _replacedDek(sealed, team);
+       if (old == null) continue;
+@@ -3928,7 +4171,10 @@ class VaultService {
+           queued: true,
+           writePolicy: row['write_policy'] as String?,
+           accessLevel: row['access_level'] as String?,
+-          replacesVersion: row['version'] as int,
++          replaces: (
++            version: row['version'] as int,
++            hash: row['payload_hash'] as String?,
++          ),
+           keyOnly: true,
+         );
+         changed = true;
+@@ -3944,22 +4190,7 @@ class VaultService {
+   /// (the server's word).
+   bool _accountSigned(Map<String, dynamic> row) {
+     final signer = row['signer_id'] as String?;
+-    if (signer != null) return signer == _userId;
+-    final signature = row['client_signature'];
+-    return signature is Uint8List &&
+-        _crypto.verifyDetached(
+-          signature: signature,
+-          message: _crypto.buildSyncSignatureData(
+-            id: row['id'] as String,
+-            objectType: row['object_type'] as String,
+-            parentRef: row['parent_ref'] as String?,
+-            targetUserId: row['target_user_id'] as String?,
+-            isDeleted: row['is_deleted'] as int,
+-            version: row['version'] as int,
+-            payloadHashHex: row['payload_hash'] as String? ?? '',
+-          ),
+-          publicKey: _signingPublicKey!,
+-        );
++    return signer == null ? _mySeal(row) : signer == _userId;
+   }
  
-   /// [dekId] opened from an access envelope addressed to this account, while
-   /// the phone still holds it (the log moved on before the objects were
-@@ -4181,7 +4247,7 @@ class VaultService {
+   /// [dekId], a replaced key of a team folder, from the key store: kept under
+@@ -3988,9 +4219,8 @@ class VaultService {
+   }
+ 
+   /// The folder or item [row], sealed with a key in [keys], as it is under
+-  /// [dekId] ([dek]) at [version]: an item's two parts whole, every key in
+-  /// them kept (a deleted one keeps its version). Null when it is not this
+-  /// account's ciphertext under that key: left as it is.
++  /// [dekId] ([dek]) at [version]. Null when it is not this account's
++  /// ciphertext under that key: left as it is.
+   Uint8List? _sealAgain(
+     Map<String, dynamic> row,
+     Map<String, Uint8List> keys,
+@@ -3998,45 +4228,36 @@ class VaultService {
+     Uint8List dek,
+     int version,
+   ) {
+-    final id = row['id'] as String;
+-    final payload = row['payload'] as Uint8List;
+-    final from = row['version'] as int;
+-    final isEntry = row['object_type'] == 'entry';
+     try {
+-      if ((row['is_deleted'] as int? ?? 0) == 1) {
+-        return _crypto.resealTombstone(
+-          payload,
+-          id,
+-          from,
+-          keys,
+-          dek,
+-          dekId,
+-          isEntry: isEntry,
+-        );
+-      }
+-      if (isEntry) {
+-        final (meta, data) = _crypto.decryptEntryParts(payload, id, from, keys);
+-        return _crypto.encryptEntryPayload(meta, data, dek, dekId, id, version);
+-      }
+-      return _crypto.encryptEnvelope(
+-        _crypto.decryptEnvelope(
+-          payload,
+-          id,
+-          from,
+-          keys,
+-          expectedBlobKind: BlobKind.nodeMeta,
+-        ),
+-        dek,
+-        dekId,
+-        id,
+-        version,
+-        BlobKind.nodeMeta,
+-      );
++      return _sealed(row, _opened(row, keys), dekId, dek, version);
+     } catch (_) {
+       return null;
+     }
+   }
+ 
++  /// [said] (all that [row] says, also what this phone has no name for) as
++  /// the payload of [row] under [dekId] ([dek]) at [version].
++  Uint8List _sealed(
++    Map<String, dynamic> row,
++    (Map<String, dynamic>, Map<String, dynamic>) said,
++    String dekId,
++    Uint8List dek,
++    int version,
++  ) {
++    final id = row['id'] as String;
++    final (meta, data) = said;
++    return row['object_type'] == 'entry'
++        ? _crypto.encryptEntryPayload(meta, data, dek, dekId, id, version)
++        : _crypto.encryptEnvelope(
++            meta,
++            dek,
++            dekId,
++            id,
++            version,
++            BlobKind.nodeMeta,
++          );
++  }
++
+   void _ensureUnlocked() {
+     if (!isUnlocked) {
+       throw StateError('Vault is locked. Call unlock() first.');
+@@ -4181,7 +4402,7 @@ class VaultService {
        queued: true,
      );
  
@@ -722,6 +3616,92 @@ index f283550..8483a06 100644
    }
  
    /// Create the root node (top-level folder that contains all other folders).
+diff --git a/mobile/test/below_refused_rules_test.dart b/mobile/test/below_refused_rules_test.dart
+index b12c175..7113f2a 100644
+--- a/mobile/test/below_refused_rules_test.dart
++++ b/mobile/test/below_refused_rules_test.dart
+@@ -163,12 +163,16 @@ void main() {
+     await refused({'F': 2});
+     expect(await listed(), [id('X')]);
+     // Nothing queued any more (sent, or another way out): no conflict.
+-    await db.markClean(
+-      id('X'),
+-      9,
+-      version: 2,
+-      isDeleted: 0,
+-      payloadHash: 'hX2',
++    await db.applyPullAndCommitCheckpoint(
++      objects: [
++        {
++          ...{...(await db.getObject(id('X')))!}..remove('queued'),
++          'commit_seq': 9,
++        },
++      ],
++      seq: 9,
++      checkpointKey: 'sync_checkpoint:test',
++      encryptedCheckpoint: 'x',
+     );
+     expect(await listed(), isEmpty);
+     await row('X', 'F', 3, type: 'entry', queued: true);
+@@ -211,14 +215,8 @@ void main() {
+     await row('S', null, 1);
+     await row('M', 'S', 2, type: 'entry', queued: true);
+     await row('S', null, 3, queued: true);
+-    await db.rememberSent([
+-      {
+-        'id': id('M'),
+-        'object_type': 'entry',
+-        'version': 2,
+-        'payload_hash': 'm',
+-      },
+-    ]);
++    final m = (await db.getObject(id('M')))!;
++    expect(await db.readyToSend(m, m), isTrue);
+     expect(
+       [
+         for (final r in await db.getDirtyObjects())
+diff --git a/mobile/test/inv7_unlock_never_blocked_test.dart b/mobile/test/inv7_unlock_never_blocked_test.dart
+index eb25258..57e341e 100644
+--- a/mobile/test/inv7_unlock_never_blocked_test.dart
++++ b/mobile/test/inv7_unlock_never_blocked_test.dart
+@@ -170,9 +170,11 @@ void main() {
+         for (final id in [fakeRoot, fakePersonal, orgRoot]) {
+           expect(vault.nodes, isNot(contains(id)), reason: '$id: not this account\'s personal tree');
+         }
+-        for (final id in [fakeEntry, plantedEntry, orgEntry.id]) {
++        for (final id in [fakeEntry, plantedEntry]) {
+           expect(vault.entries, isNot(contains(id)), reason: '$id: not this account\'s personal tree');
+         }
++        // What was typed here and is not sent stays readable (package 3.2).
++        expect(vault.entries[orgEntry.id]?.name, 'org');
+ 
+         // Each personal operation, in the personal tree.
+         final ops = <String, Future<Object?> Function()>{
+@@ -195,14 +197,21 @@ void main() {
+         final team = <String, Future<Object?> Function()>{
+           'create entry in the org root': () => vault.createEntry(parentRef: orgRoot, name: 'x', fields: const []),
+           'create folder in the org root': () => vault.createNode(name: 'x', parentRef: orgRoot),
+-          'update an org entry': () => vault.updateEntry(entryId: orgEntry.id, name: 'x'),
++          'update a server entry': () => vault.updateEntry(entryId: fakeEntry, name: 'x'),
+           'create entry in a server folder': () => vault.createEntry(parentRef: fakeRoot, name: 'x', fields: const []),
+         };
+         for (final op in team.entries) {
+           await expectLater(op.value(), throwsA(anything), reason: op.key);
+         }
+-        await vault.deleteEntry(orgEntry.id); // not shown: nothing to delete
+-        expect((await db.getObject(orgEntry.id))?['is_deleted'], isNot(1));
++        await vault.deleteEntry(fakeEntry); // not shown: nothing to delete
++        expect((await db.getObject(fakeEntry))?['is_deleted'], isNot(1));
++        expect((await db.getDirtyObjects()).length, dirty);
++        // Typing on in unsent text is not refused either: it stays under the
++        // key it lies under, and waits here with it.
++        await vault.updateEntry(entryId: orgEntry.id, name: 'org, typed on');
++        expect(vault.entries[orgEntry.id]?.name, 'org, typed on');
++        expect(vault.entries[orgEntry.id]?.dekId, orgEntry.dekId);
++        expect((await vault.rowsToSend()).stays, contains(orgEntry.id));
+         expect((await db.getDirtyObjects()).length, dirty);
+ 
+         // Nothing fetched or forgotten meanwhile: still refused, across a restart.
 diff --git a/mobile/test/key_store_test.dart b/mobile/test/key_store_test.dart
 index 9558e7e..9ac129f 100644
 --- a/mobile/test/key_store_test.dart
@@ -778,12 +3758,317 @@ index 9558e7e..9ac129f 100644
      expect(await vault.keepAllOpenable(), 0, reason: 'nothing kept twice');
  
      // The server's state, without the key rows (it lost them): the mirror
+diff --git a/mobile/test/mark_clean_keeps_conflict_n3_test.dart b/mobile/test/mark_clean_keeps_conflict_n3_test.dart
+index b1f5b56..9423c0e 100644
+--- a/mobile/test/mark_clean_keeps_conflict_n3_test.dart
++++ b/mobile/test/mark_clean_keeps_conflict_n3_test.dart
+@@ -1,112 +1,74 @@
+-// Review d150605 N3: markClean dropped every conflict shadow of the object.
+-// A pull that ran while the push was out could hold aside a later change
+-// from another device; its shadow was wiped and the conflict never shown.
++// Review d150605 N3: an accepted push dropped every open question of the
++// object. A pull that ran while the push was out could hold aside a later
++// change from another device; it was wiped and the question never asked.
++// Now (package 3.2) the server's answer ends no question at all: an edit with
++// one is not sent, and only a pull that ends the edit, or moves what it builds
++// on, takes the question with it.
+ 
+-import 'dart:convert';
+ import 'dart:io';
+-import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+-import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+ void main() {
+   late Directory appDir;
+-  late SyncService sync;
+-  Future<void> Function()? duringRequest;
+-  var acceptedSeq = 0;
++  final phone = PushOnlyPhone();
++  final db = DatabaseService();
++  const bob = '01JB0000000000000000000000';
+ 
+-  Future<void> save(String id, int version) => DatabaseService().upsertObject(
+-    id: id,
+-    objectType: 'entry',
+-    payload: Uint8List(100 + version),
+-    version: version,
+-    payloadHash: '0' * 64,
+-    clientSignature: Uint8List(64),
+-    queued: true,
+-  );
+-
+-  Future<List<Map<String, dynamic>>> pull(String id, int version, int seq) =>
+-      DatabaseService().applyPullAndCommitCheckpoint(
+-        objects: [
+-          {
+-            'id': id,
+-            'object_type': 'entry',
+-            'payload': Uint8List(200 + version),
+-            'version': version,
+-            'is_deleted': 0,
+-            'payload_hash': '1' * 64,
+-            'client_signature': Uint8List(64),
+-            'commit_seq': seq,
+-          },
+-        ],
+-        seq: seq,
+-        checkpointKey: 'sync_checkpoint:test',
+-        encryptedCheckpoint: 'enc:v1:test',
+-      );
+-
+-  Future<List<int?>> shadowSeqs(String id) async => [
+-    for (final row in await DatabaseService().getSyncConflicts())
++  Future<List<int?>> asked(String id) async => [
++    for (final row in await db.getSyncConflicts())
+       if (row['object_id'] == id) row['server_commit_seq'] as int?,
+   ];
+ 
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_mark_clean_');
+-    await setUpPhone(appDir.path);
+-    final client = MockClient((request) async {
+-      final objects = ((jsonDecode(request.body) as Map)['objects'] as List)
+-          .cast<Map<String, dynamic>>();
+-      final hook = duringRequest;
+-      duringRequest = null;
+-      if (hook != null) await hook();
+-      return http.Response(
+-        jsonEncode({
+-          'accepted': [
+-            for (final o in objects) {'id': o['id'], 'commit_seq': acceptedSeq},
+-          ],
+-          'conflicts': [],
+-        }),
+-        200,
+-      );
+-    });
+-    http.runWithClient(() {
+-      sync = SyncService()..configure('https://sezam.test');
+-    }, () => client);
+-    sync.setToken('jwt');
++    await phone.open(appDir.path);
+   });
+ 
+   tearDownAll(() async {
+-    await DatabaseService().close();
++    VaultService().lock();
++    await db.close();
+     await appDir.delete(recursive: true);
+   });
+ 
+   test('a later change pulled during the push keeps its conflict', () async {
+-    final id = '3'.padLeft(26, '0');
+-    await save(id, 3);
+-    acceptedSeq = 7;
+-    duringRequest = () async {
+-      expect(await pull(id, 4, 9), hasLength(1));
++    final id = await phone.newItem();
++    phone.commitSeq = 7;
++    phone.during = () async {
++      expect(
++        await phone.pulls(id, 2, 'b' * 64, signer: bob, commitSeq: 9),
++        hasLength(1),
++      );
+     };
+-    await sync.push();
+-    expect(await shadowSeqs(id), [9]);
++    await phone.sync.push();
++    expect(await asked(id), [9]);
+   });
+ 
+-  test('a shadow the accepted copy superseded goes', () async {
+-    final id = '4'.padLeft(26, '0');
+-    await save(id, 3);
+-    // Not v2: an edit queued without a base takes the copy one below it as
+-    // its base (review c78fd19), and that is no conflict.
+-    expect(await pull(id, 1, 10), hasLength(1));
+-    acceptedSeq = 11;
+-    await sync.push();
+-    expect(await shadowSeqs(id), isEmpty);
++  test('an edit with an open question is not sent, and it is named; the '
++      'question goes when the pull takes what the edit was', () async {
++    final id = await phone.newItem();
++    await phone.sync.push();
++    final sent = (await db.getObject(id))!['payload_hash'] as String;
++    await phone.edit(id, 'typed on');
+     expect(
+-      (await DatabaseService().getDirtyObjects()).where((r) => r['id'] == id),
+-      isEmpty,
++      await phone.pulls(id, 1, 'b' * 64, signer: bob, commitSeq: 10),
++      hasLength(1),
+     );
++    phone.requests.clear();
++    final result = await phone.sync.push();
++    expect([
++      for (final request in phone.requests)
++        for (final o in request) o['id'],
++    ], isNot(contains(id)));
++    expect(result.errors, contains(startsWith('$id: changed on another')));
++    expect(await asked(id), [10]);
++    // The server has my own copy after all: the edit builds on it.
++    expect(await phone.pulls(id, 1, sent, commitSeq: 11), isEmpty);
++    expect(await asked(id), isEmpty);
++    expect((await db.getObject(id))!['base_hash'], sent);
+   });
+ }
+diff --git a/mobile/test/own_push_not_conflict_n2_test.dart b/mobile/test/own_push_not_conflict_n2_test.dart
+index 01f2c8f..b5dc423 100644
+--- a/mobile/test/own_push_not_conflict_n2_test.dart
++++ b/mobile/test/own_push_not_conflict_n2_test.dart
+@@ -3,111 +3,60 @@
+ // pushed copy as a "conflict" against it. Only a server copy other than the
+ // one the edit is based on is a conflict.
+ 
+-import 'dart:convert';
+ import 'dart:io';
+-import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+-import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+ void main() {
+   late Directory appDir;
+-  late SyncService sync;
+-  final entryId = '2'.padLeft(26, '0');
+-  Future<void> Function()? duringRequest;
+-  // The content hash of a version this phone (or another device, [by]) wrote.
+-  String hash(int version, [String by = 'a']) => '$by$version'.padLeft(64, '0');
+-
+-  Future<void> save(int version) => DatabaseService().upsertObject(
+-    id: entryId,
+-    objectType: 'entry',
+-    payload: Uint8List(100 + version),
+-    version: version,
+-    payloadHash: hash(version),
+-    clientSignature: Uint8List(64),
+-    queued: true,
+-  );
+-
+-  Map<String, Object?> serverCopy(
+-    int version,
+-    int commitSeq, {
+-    String by = 'a',
+-  }) => {
+-    'id': entryId,
+-    'object_type': 'entry',
+-    'payload': Uint8List(100 + version),
+-    'version': version,
+-    'is_deleted': 0,
+-    'payload_hash': hash(version, by),
+-    'client_signature': Uint8List(64),
+-    'commit_seq': commitSeq,
+-  };
+-
+-  Future<List<Map<String, dynamic>>> pull(
+-    int version,
+-    int commitSeq, {
+-    String by = 'a',
+-  }) => DatabaseService().applyPullAndCommitCheckpoint(
+-    objects: [serverCopy(version, commitSeq, by: by)],
+-    seq: commitSeq,
+-    checkpointKey: 'sync_checkpoint:test',
+-    encryptedCheckpoint: 'enc:v1:test',
+-  );
++  late String entryId;
++  final phone = PushOnlyPhone();
++  final db = DatabaseService();
+ 
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_own_push_');
+-    await setUpPhone(appDir.path);
+-    final client = MockClient((request) async {
+-      final objects = ((jsonDecode(request.body) as Map)['objects'] as List)
+-          .cast<Map<String, dynamic>>();
+-      final hook = duringRequest;
+-      duringRequest = null;
+-      if (hook != null) await hook();
+-      return http.Response(
+-        jsonEncode({
+-          'accepted': [
+-            for (final o in objects) {'id': o['id'], 'commit_seq': 7},
+-          ],
+-          'conflicts': [],
+-        }),
+-        200,
+-      );
+-    });
+-    http.runWithClient(() {
+-      sync = SyncService()..configure('https://sezam.test');
+-    }, () => client);
+-    sync.setToken('jwt');
++    await phone.open(appDir.path);
+   });
+ 
+   tearDownAll(() async {
+-    await DatabaseService().close();
++    VaultService().lock();
++    await db.close();
+     await appDir.delete(recursive: true);
+   });
+ 
+   test(
+     'own pushed copy pulled back under a newer edit is no conflict',
+     () async {
+-      await save(2);
+-      duringRequest = () => save(3);
+-      await sync.push();
+-
+-      expect(await pull(2, 7), isEmpty);
+-      expect(await DatabaseService().getSyncConflicts(), isEmpty);
+-      final dirty = await DatabaseService().getDirtyObjects();
+-      expect(dirty.map((r) => [r['id'], r['version']]), [
+-        [entryId, 3],
++      entryId = await phone.newItem();
++      phone.during = () => phone.edit(entryId, 'typed on');
++      await phone.sync.push();
++
++      final sent = phone.requests.single.single;
++      expect(
++        await phone.pulls(entryId, 1, sent['payload_hash'] as String),
++        isEmpty,
++      );
++      expect(await db.getSyncConflicts(), isEmpty);
++      final dirty = await db.getDirtyObjects();
++      expect(dirty.map((r) => [r['id'], r['version'], r['base_version']]), [
++        [entryId, 2, 1],
+       ]);
+     },
+   );
+ 
+   test('a change from another device still is a conflict', () async {
+-    final conflicts = await pull(3, 8, by: 'b');
++    final conflicts = await phone.pulls(
++      entryId,
++      2,
++      'b' * 64,
++      signer: '01JB0000000000000000000000',
++      commitSeq: 8,
++    );
+     expect(conflicts.map((c) => c['id']), [entryId]);
+-    expect(await DatabaseService().getSyncConflicts(), hasLength(1));
++    expect(await db.getSyncConflicts(), hasLength(1));
+   });
+ }
 diff --git a/mobile/test/phone_b896ea5_test.dart b/mobile/test/phone_b896ea5_test.dart
 new file mode 100644
-index 0000000..72e9289
+index 0000000..84dec08
 --- /dev/null
 +++ b/mobile/test/phone_b896ea5_test.dart
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,122 @@
 +// Package 3.2: a phone of b896ea5 (tests/fixtures/phone_b896ea5, made by that
 +// version's own code) opens with this one. tests/test_phone_of_b896ea5.py
 +// sets it up and runs this file with SEZAM_X3_* set; without them the tests
@@ -799,7 +4084,6 @@ index 0000000..72e9289
 +import 'package:sezam_mobile/services/database_service.dart';
 +import 'package:sezam_mobile/services/vault_service.dart';
 +import 'package:shared_preferences/shared_preferences.dart';
-+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 +
 +import 'support/key_store_rows.dart';
 +import 'support/real_server_phone.dart';
@@ -933,8 +4217,905 @@ index 7d642cb..54409af 100644
            ];
            switch (cmd['action']) {
              case 'connect':
+diff --git a/mobile/test/phone_unsent_rekey_test.dart b/mobile/test/phone_unsent_rekey_test.dart
+index a814f25..d6f0d26 100644
+--- a/mobile/test/phone_unsent_rekey_test.dart
++++ b/mobile/test/phone_unsent_rekey_test.dart
+@@ -69,18 +69,10 @@ void main() {
+         };
+         expect(shown(), {added.id: 'offline-new', vpn: 'vpn-edited'});
+ 
+-        // The re-key sealed vpn again on the server: the edit is a conflict
+-        // with that copy, as on the desktop; kept, it goes out.
+-        final [conflict] = await DatabaseService().getSyncConflicts();
+-        expect(conflict['object_id'], vpn);
+-        var sent = await sync.push();
+-        expect(sent.errors, hasLength(1));
+-        expect(sent.errors.single, startsWith(vpn));
+-        expect(
+-          await vault.keepLocalChange(vpn, conflict['server_version'] as int),
+-          isTrue,
+-        );
+-        sent = await sync.push();
++        // The re-key sealed vpn again on the server, nothing else: that copy
++        // says what the edit was made on, so nobody is asked (package 3.2).
++        expect(await DatabaseService().getSyncConflicts(), isEmpty);
++        final sent = await sync.push();
+         expect(sent.errors, isEmpty);
+         expect(await DatabaseService().getDirtyObjects(), isEmpty);
+         await sync.pull();
+diff --git a/mobile/test/push_edit_during_push_test.dart b/mobile/test/push_edit_during_push_test.dart
+index 8aaaf69..bff0cff 100644
+--- a/mobile/test/push_edit_during_push_test.dart
++++ b/mobile/test/push_edit_during_push_test.dart
+@@ -1,103 +1,115 @@
+ // Review 526419e #2: an edit saved while a push was out was marked clean
+-// with the version that was sent, so it never reached the server. Only the
+-// sent version is marked clean now; the newer edit stays dirty.
++// with the version that was sent, so it never reached the server. Now the
++// server's answer ends nothing (package 3.2): the edit stays unsent and goes
++// out next, and what was sent goes again until a pull has brought it.
+ 
+-import 'dart:convert';
+ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+-import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+ void main() {
+   late Directory appDir;
+-  late SyncService sync;
+-  final entryId = '1'.padLeft(26, '0');
+-  Future<void> Function()? duringRequest;
++  final phone = PushOnlyPhone();
++  final db = DatabaseService();
+ 
+-  Future<void> save(int version) => DatabaseService().upsertObject(
+-    id: entryId,
+-    objectType: 'entry',
+-    payload: Uint8List(100 + version),
+-    version: version,
+-    payloadHash: '0' * 64,
+-    clientSignature: Uint8List(64),
+-    queued: true,
+-  );
++  Future<List<List<Object?>>> unsent() async => [
++    for (final row in await db.getDirtyObjects()) [row['id'], row['version']],
++  ];
++  List<List<Object?>> sent() => [
++    for (final o in phone.requests.last) [o['id'], o['version']],
++  ];
+ 
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_push_edit_');
+-    await setUpPhone(appDir.path);
+-    final client = MockClient((request) async {
+-      final objects = ((jsonDecode(request.body) as Map)['objects'] as List)
+-          .cast<Map<String, dynamic>>();
+-      final hook = duringRequest;
+-      duringRequest = null;
+-      if (hook != null) await hook();
+-      return http.Response(
+-        jsonEncode({
+-          'accepted': [
+-            for (final o in objects) {'id': o['id'], 'commit_seq': 1},
+-          ],
+-          'conflicts': [],
+-        }),
+-        200,
+-      );
+-    });
+-    http.runWithClient(() {
+-      sync = SyncService()..configure('https://sezam.test');
+-    }, () => client);
+-    sync.setToken('jwt');
++    await phone.open(appDir.path);
+   });
+ 
+   tearDownAll(() async {
+-    await DatabaseService().close();
++    VaultService().lock();
++    await db.close();
+     await appDir.delete(recursive: true);
+   });
+ 
+   test('an edit saved during the push stays dirty and goes out next', () async {
+-    await save(2);
+-    duringRequest = () => save(3);
+-    await sync.push();
+-    var dirty = await DatabaseService().getDirtyObjects();
+-    expect(dirty.map((r) => [r['id'], r['version']]), [
+-      [entryId, 3],
++    final id = await phone.newItem();
++    phone.during = () => phone.edit(id, 'typed on');
++    final result = await phone.sync.push();
++    expect(result.accepted, 1);
++    expect(result.notConfirmed, isNotNull, reason: 'no pull came');
++    expect(sent(), [
++      [id, 1],
++    ]);
++    expect(await unsent(), [
++      [id, 2],
++    ]);
++
++    await phone.sync.push();
++    expect(sent(), [
++      [id, 2],
++    ]);
++    // Accepted is not arrived: the same goes again until a pull brings it.
++    expect(await unsent(), [
++      [id, 2],
+     ]);
++    await phone.sync.push();
++    expect(sent(), [
++      [id, 2],
++    ]);
++    await allArrived();
++    expect(await unsent(), isEmpty);
++  });
+ 
+-    await sync.push();
+-    dirty = await DatabaseService().getDirtyObjects();
+-    expect(dirty, isEmpty);
++  test('one that was typed on since it was chosen waits for the next round, '
++      'and is sent whole then', () async {
++    final id = await phone.newItem();
++    final (going: going, stays: _) = await VaultService().rowsToSend();
++    await phone.edit(id, 'typed on');
++    expect(await VaultService().readyToSend(going), isEmpty);
++    expect(await db.sentVersions(id), isEmpty, reason: 'nothing went out');
++    expect(await unsent(), [
++      [id, 2],
++    ]);
++    await allArrived();
+   });
+ 
+-  test('a failed acknowledgement transaction leaves the whole chunk retryable', () async {
+-    final otherId = '2'.padLeft(26, '0');
+-    await save(4);
+-    await DatabaseService().upsertObject(
+-      id: otherId, objectType: 'entry', payload: Uint8List(100),
+-      version: 1, payloadHash: '0' * 64,
+-      clientSignature: Uint8List(64), queued: true,
++  test('a failed acknowledgement leaves everything retryable', () async {
++    final id = await phone.newItem();
++    final other = '2'.padLeft(26, '0');
++    await db.upsertObject(
++      id: other,
++      objectType: 'envelope',
++      payload: Uint8List(100),
++      version: 1,
++      payloadHash: '0' * 64,
++      clientSignature: Uint8List(64),
++      queued: true,
++    );
++    final database = await db.database;
++    await database.execute(
++      'CREATE TRIGGER fail_ack BEFORE DELETE ON outbox '
++      "WHEN OLD.object_id = '$other' "
++      "BEGIN SELECT RAISE(ABORT, 'simulated ack failure'); END",
+     );
+-    final db = await DatabaseService().database;
+-    await db.execute('''
+-      CREATE TRIGGER fail_ack BEFORE DELETE ON outbox
+-      WHEN OLD.object_id = '$otherId'
+-      BEGIN SELECT RAISE(ABORT, 'simulated ack failure'); END
+-    ''');
+     try {
+-      await expectLater(sync.push(), throwsA(predicate<Object>(
+-        (e) => e.toString().contains('simulated ack failure'),
+-      )));
+-      final dirty = await DatabaseService().getDirtyObjects();
+-      expect(dirty.map((row) => row['id']).toSet(), {entryId, otherId});
++      await expectLater(
++        phone.sync.push(),
++        throwsA(
++          predicate<Object>(
++            (e) => e.toString().contains('simulated ack failure'),
++          ),
++        ),
++      );
++      expect({for (final row in await unsent()) row.first}, {id, other});
+     } finally {
+-      await db.execute('DROP TRIGGER fail_ack');
++      await database.execute('DROP TRIGGER fail_ack');
+     }
+-    await sync.push();
+-    expect(await DatabaseService().getDirtyObjects(), isEmpty);
++    await phone.sync.push();
++    expect({for (final o in phone.requests.last) o['id']}, {id, other});
++    expect([for (final row in await unsent()) row.first], [id]);
+   });
+ }
+diff --git a/mobile/test/push_split_test.dart b/mobile/test/push_split_test.dart
+index f417fd5..b767e49 100644
+--- a/mobile/test/push_split_test.dart
++++ b/mobile/test/push_split_test.dart
+@@ -3,62 +3,36 @@
+ // object, so an import or one big note got a 422 on every sync and nothing
+ // was ever marked pushed. The push is now split, and an object the server
+ // can never take stays local, reported, without blocking the rest.
++// (Envelopes: an item ends only by a pull, package 3.2.)
+ 
+-import 'dart:convert';
+ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+ import 'package:sezam_mobile/services/sync_limits.dart';
+-import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+ void main() {
+   late Directory appDir;
+-  late SyncService sync;
+-  final requests = <List<Map<String, dynamic>>>[];
++  final phone = PushOnlyPhone();
+ 
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_push_split_');
+-    await setUpPhone(appDir.path);
+-    final client = MockClient((request) async {
+-      if (request.bodyBytes.length > 16 * 1024 * 1024) {
+-        return http.Response('{"detail": "body too large"}', 413);
+-      }
+-      final objects = ((jsonDecode(request.body) as Map)['objects'] as List)
+-          .cast<Map<String, dynamic>>();
+-      if (objects.length > 1000) {
+-        return http.Response('{"detail": "too many objects"}', 422);
+-      }
+-      requests.add(objects);
+-      return http.Response(
+-        jsonEncode({
+-          'accepted': [
+-            for (final o in objects) {'id': o['id'], 'commit_seq': 1},
+-          ],
+-          'conflicts': [],
+-        }),
+-        200,
+-      );
+-    });
+-    http.runWithClient(() {
+-      sync = SyncService()..configure('https://sezam.test');
+-    }, () => client);
+-    sync.setToken('jwt');
++    await phone.open(appDir.path);
+   });
+ 
+   tearDownAll(() async {
++    VaultService().lock();
+     await DatabaseService().close();
+     await appDir.delete(recursive: true);
+   });
+ 
+   Future<void> dirty(String id, int size) => DatabaseService().upsertObject(
+     id: id,
+-    objectType: 'entry',
++    objectType: 'envelope',
+     payload: Uint8List(size),
+     version: 1,
+     payloadHash: '0' * 64,
+@@ -74,32 +48,36 @@ void main() {
+     final batch = (await DatabaseService().database).batch();
+     for (var i = 0; i < 1206; i++) {
+       batch.insert('vault_objects', {
+-        'id': id(i), 'object_type': 'entry', 'payload': Uint8List(100),
+-        'version': 1, 'is_deleted': 0,
+-        'payload_hash': '0' * 64, 'client_signature': Uint8List(64),
++        'id': id(i),
++        'object_type': 'envelope',
++        'payload': Uint8List(100),
++        'version': 1,
++        'is_deleted': 0,
++        'payload_hash': '0' * 64,
++        'client_signature': Uint8List(64),
+         'modified_at': DateTime.now().millisecondsSinceEpoch,
+       });
+       batch.insert('outbox', {'kind': 'write', 'object_id': id(i)});
+     }
+     await batch.commit(noResult: true);
+-    final result = await sync.push();
++    final result = await phone.sync.push();
+     expect(result.accepted, 1206);
+-    expect(requests.length, greaterThan(1));
+-    expect(requests.every((r) => r.length <= 1000), isTrue);
++    expect(phone.requests.length, greaterThan(1));
++    expect(phone.requests.every((r) => r.length <= 1000), isTrue);
+     expect(await DatabaseService().getDirtyObjects(), isEmpty);
+   });
+ 
+   test('over 16 MiB is split by bytes; an object over 1 MiB stays', () async {
+-    requests.clear();
++    phone.requests.clear();
+     for (var i = 0; i < 20; i++) {
+       await dirty(id(5000 + i), 900 * 1024);
+     }
+     await dirty(id(9999), 1100 * 1024);
+-    final result = await sync.push();
++    final result = await phone.sync.push();
+     expect(result.accepted, 20);
+     expect(result.conflicts, 1);
+     expect(result.errors.single, contains('1 MiB'));
+-    expect(requests.length, greaterThan(1));
++    expect(phone.requests.length, greaterThan(1));
+     final left = await DatabaseService().getDirtyObjects();
+     expect(left.map((r) => r['id']), [id(9999)]);
+   });
+diff --git a/mobile/test/r11_team_log_required_test.dart b/mobile/test/r11_team_log_required_test.dart
+index 384bfad..d27ab21 100644
+--- a/mobile/test/r11_team_log_required_test.dart
++++ b/mobile/test/r11_team_log_required_test.dart
+@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
+ import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+ import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+@@ -22,6 +23,9 @@ void main() {
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_r11_log_required_');
+     await setUpPhone(appDir.path);
++    initPhoneCrypto();
++    await VaultService().createVault('correct horse battery');
++    await allArrived();
+     final client = MockClient((request) async {
+       if (request.url.path == '/api/sync') {
+         final objects = (jsonDecode(request.body) as Map)['objects'] as List;
+@@ -55,6 +59,7 @@ void main() {
+   });
+ 
+   tearDownAll(() async {
++    VaultService().lock();
+     await DatabaseService().close();
+     await appDir.delete(recursive: true);
+   });
+diff --git a/mobile/test/r13_phone_own_writes_rekey_test.dart b/mobile/test/r13_phone_own_writes_rekey_test.dart
+index d5ff09d..785b3a4 100644
+--- a/mobile/test/r13_phone_own_writes_rekey_test.dart
++++ b/mobile/test/r13_phone_own_writes_rekey_test.dart
+@@ -40,19 +40,6 @@ void main() {
+   Future<Map<String, dynamic>> row(String id) async =>
+       (await db.getObject(id))!;
+ 
+-  /// The server took everything queued.
+-  Future<void> sent() async {
+-    for (final row in await db.getDirtyObjects()) {
+-      await db.markClean(
+-        row['id'] as String,
+-        1,
+-        version: row['version'] as int,
+-        isDeleted: row['is_deleted'] as int,
+-        payloadHash: row['payload_hash'] as String?,
+-      );
+-    }
+-  }
+-
+   Future<void> set(String id, Map<String, Object?> values) async =>
+       (await db.database).update(
+         'vault_objects',
+@@ -79,7 +66,7 @@ void main() {
+     x = await item('x', fin);
+     y = await item('y', sub);
+     first = crypto.entryPayloadDekId((await row(x))['payload'] as Uint8List);
+-    await sent();
++    await allArrived();
+     await vault.keepAllOpenable();
+   });
+ 
+@@ -97,7 +84,7 @@ void main() {
+     final made = (await db.getObjectsByType(
+       'dek',
+     )).singleWhere((row) => !before.contains(row['id']))['id'];
+-    await sent();
++    await allArrived();
+     return made as String;
+   }
+ 
+@@ -125,7 +112,7 @@ void main() {
+   }
+ 
+   Future<Set<String>> resealed() async {
+-    await vault.resealUnsentOnCurrentKeys();
++    await vault.rowsToSend();
+     return {
+       for (final row in await db.getDirtyObjects())
+         if (const {'node', 'entry'}.contains(row['object_type']))
+@@ -257,7 +244,7 @@ void main() {
+     );
+     expect(await resealed(), {fin, sub, x, y});
+     expect((await row(x))['payload'], after['payload']);
+-    await sent();
++    await allArrived();
+     expect(await resealed(), isEmpty);
+     expect((await row(x))['version'], 2);
+   });
+diff --git a/mobile/test/r13_phone_unsent_delete_rekey_test.dart b/mobile/test/r13_phone_unsent_delete_rekey_test.dart
+deleted file mode 100644
+index ef6ed1a..0000000
+--- a/mobile/test/r13_phone_unsent_delete_rekey_test.dart
++++ /dev/null
+@@ -1,299 +0,0 @@
+-// I8 (plan D4 (2)), phone: which key an unsent delete goes out under. It takes
+-// the item's contents along, the user's own unsent edit among them; it was
+-// never sealed again, so it left under the key a removed member holds. The
+-// desktop's rule (vault/misplaced.py newest_held, sync_rekey's re-seal): the
+-// team folder's current key; where that is not held here, the newest one this
+-// phone opens once the item is in another folder, and none in its own (R18-H3).
+-// The whole way, with a server: tests/test_r13_phone_unsent_delete_rekey.py.
+-
+-import 'dart:ffi';
+-import 'dart:io';
+-import 'dart:typed_data';
+-
+-import 'package:flutter_test/flutter_test.dart';
+-import 'package:sezam_mobile/models/vault_models.dart';
+-import 'package:sezam_mobile/services/crypto_service.dart';
+-import 'package:sezam_mobile/services/database_service.dart';
+-import 'package:sezam_mobile/services/team_log.dart';
+-import 'package:sezam_mobile/services/team_log_client.dart';
+-import 'package:sezam_mobile/services/vault_service.dart';
+-import 'package:sodium/sodium_sumo.dart';
+-
+-import 'support/real_server_phone.dart';
+-
+-/// A key of the folder this phone does not hold.
+-const newest = '01JD0000000000000000000009';
+-
+-void main() {
+-  final db = DatabaseService();
+-  final vault = VaultService();
+-  final crypto = CryptoService();
+-  late Directory dir;
+-  late String fin, sub, ops, y, first;
+-
+-  List<EntryField> password(String value) => [
+-    EntryField(key: 'password', value: value, sensitive: true),
+-  ];
+-
+-  setUp(() async {
+-    dir = await Directory.systemTemp.createTemp('sezam_i8_');
+-    await setUpPhone(dir.path);
+-    initPhoneCrypto();
+-    await vault.createVault('correct horse battery');
+-    final root = vault.rootNodeId!;
+-    fin = (await vault.createNode(name: 'Fin', parentRef: root)).id;
+-    sub = (await vault.createNode(name: 'Sub', parentRef: fin)).id;
+-    ops = (await vault.createNode(name: 'Ops', parentRef: root)).id;
+-    y = (await vault.createEntry(
+-      parentRef: sub,
+-      name: 'y',
+-      fields: password('old'),
+-    )).id;
+-    first = crypto.entryPayloadDekId(await _payload(db, y));
+-  });
+-
+-  tearDown(() async {
+-    vault.lock();
+-    await db.close();
+-    await dir.delete(recursive: true);
+-  });
+-
+-  /// A key of its own this phone holds.
+-  Future<String> newKey() async {
+-    final before = {
+-      for (final row in await db.getObjectsByType('dek')) row['id'],
+-    };
+-    await vault.createRootDEK();
+-    return (await db.getObjectsByType(
+-          'dek',
+-        )).singleWhere((row) => !before.contains(row['id']))['id']
+-        as String;
+-  }
+-
+-  /// The log of a team whose folder Fin has had [keys], the last one current.
+-  void logSays(List<String> keys) {
+-    final me = vault.userId!;
+-    final team = TeamState()..genesisHash = 'ab' * 32;
+-    team.members[me] = TeamMember('11' * 32, '22' * 32, 'admin', true);
+-    team.access[fin] = {me: 'write'};
+-    team.folders[fin] = [
+-      for (final key in keys) [key, me],
+-    ];
+-    for (var i = 0; i < keys.length; i++) {
+-      team.dekIndex[keys[i]] = [fin, i];
+-    }
+-    vault.teamLog = LocalTeamLog(const [], team);
+-  }
+-
+-  Future<void> moved(String id, String parent) async =>
+-      (await db.database).update(
+-        'vault_objects',
+-        {'parent_ref': parent},
+-        where: 'id = ?',
+-        whereArgs: [id],
+-      );
+-
+-  Future<Uint8List> raw(String key) async => crypto.unwrapDEK(
+-    (await db.getObject(key))!['payload'] as Uint8List,
+-    vault.currentKek!,
+-    key,
+-  );
+-
+-  Future<void> editedThenDeleted() async {
+-    await vault.updateEntry(entryId: y, fields: password('mine'));
+-    await vault.deleteEntry(y);
+-  }
+-
+-  /// The delete of y is sealed with [key] at its own version, and is y whole.
+-  Future<void> expectUnder(String key) async {
+-    final row = (await db.getObject(y))!;
+-    final payload = row['payload'] as Uint8List;
+-    expect(row['is_deleted'], 1);
+-    expect(row['queued'], 1);
+-    expect(row['payload_hash'], crypto.sha256Hex(payload));
+-    final (meta, data) = crypto.decryptEntryParts(
+-      payload,
+-      y,
+-      row['version'] as int,
+-      {key: await raw(key)},
+-    );
+-    expect(meta['name'], 'y');
+-    expect((data['fields'] as List).single['value'], 'mine');
+-    expect(
+-      crypto.verifyDetached(
+-        signature: row['client_signature'] as Uint8List,
+-        message: crypto.buildSyncSignatureData(
+-          id: y,
+-          objectType: 'entry',
+-          parentRef: row['parent_ref'] as String?,
+-          targetUserId: null,
+-          isDeleted: 1,
+-          version: row['version'] as int,
+-          payloadHashHex: row['payload_hash'] as String,
+-        ),
+-        publicKey: vault.signingPublicKey!,
+-      ),
+-      isTrue,
+-    );
+-  }
+-
+-  test('an unsent delete goes under the folder\'s current key, once', () async {
+-    await editedThenDeleted();
+-    await vault.deleteNode(sub);
+-    final before = (await db.getObject(y))!;
+-    final current = await newKey();
+-    logSays([first, current]);
+-    await vault.resealUnsentOnCurrentKeys();
+-    await expectUnder(current);
+-    final after = (await db.getObject(y))!;
+-    for (final column in [
+-      'version',
+-      'base_version',
+-      'base_hash',
+-      'parent_ref',
+-    ]) {
+-      expect(after[column], before[column], reason: column);
+-    }
+-    expect(
+-      (after['payload'] as Uint8List).length,
+-      (before['payload'] as Uint8List).length,
+-      reason: 'a payload the server takes stays one',
+-    );
+-    final folder = (await db.getObject(sub))!;
+-    expect(folder['is_deleted'], 1);
+-    expect(
+-      crypto.decryptEnvelope(
+-        folder['payload'] as Uint8List,
+-        sub,
+-        folder['version'] as int,
+-        {current: await raw(current)},
+-        expectedBlobKind: BlobKind.nodeMeta,
+-      )['name'],
+-      'Sub',
+-    );
+-    await vault.resealUnsentOnCurrentKeys();
+-    expect((await db.getObject(y))!['payload'], after['payload']);
+-  });
+-
+-  test(
+-    'also when others raised its version; not one it does not open',
+-    () async {
+-      await editedThenDeleted();
+-      final current = await newKey();
+-      logSays([first, current]);
+-      final at = (await db.getObject(y))!['version'] as int;
+-      Future<void> version(int version) async => (await db.database).update(
+-        'vault_objects',
+-        {'version': version},
+-        where: 'id = ?',
+-        whereArgs: [y],
+-      );
+-      await version(at + 300);
+-      final before = await _payload(db, y);
+-      await vault.resealUnsentOnCurrentKeys();
+-      expect(await _payload(db, y), before);
+-      expect((await db.getDirtyObjects()).map((row) => row['id']), contains(y));
+-      await version(at + 7); // "keep mine" over a newer server copy
+-      await vault.resealUnsentOnCurrentKeys();
+-      await expectUnder(current);
+-    },
+-  );
+-
+-  test('without the current key: in its own folder it stays', () async {
+-    await editedThenDeleted();
+-    await vault.deleteNode(sub);
+-    await vault.deleteNode(fin); // under the key of its own
+-    final second = await newKey();
+-    logSays([first, second, newest]);
+-    final before = [
+-      for (final id in [y, sub, fin]) await _payload(db, id),
+-    ];
+-    await vault.resealUnsentOnCurrentKeys();
+-    expect([
+-      for (final id in [y, sub, fin]) await _payload(db, id),
+-    ], before);
+-  });
+-
+-  test(
+-    'without the current key: moved, it takes the newest key held',
+-    () async {
+-      await editedThenDeleted();
+-      final live = (await vault.createEntry(
+-        parentRef: sub,
+-        name: 'live',
+-        fields: password('waits'),
+-      )).id;
+-      await moved(sub, ops);
+-      final before = [await _payload(db, y), await _payload(db, live)];
+-      logSays([first, newest]);
+-      await vault.resealUnsentOnCurrentKeys();
+-      expect(await _payload(db, y), before[0], reason: 'none held');
+-
+-      final second = await newKey(), third = await newKey();
+-      logSays([first, second, third, newest]);
+-      await vault.resealUnsentOnCurrentKeys();
+-      await expectUnder(third);
+-      // An edit waits for the current key, as before.
+-      expect(await _payload(db, live), before[1]);
+-    },
+-  );
+-
+-  test('no key out of an envelope of a replaced one', () async {
+-    await editedThenDeleted();
+-    await moved(sub, ops);
+-    // Mallory, a member, sends "the key" the first re-key made, with the
+-    // server's help: only the current key's envelopes are judged by the log.
+-    const second = '01JD0000000000000000000002', mallory = 'mallory';
+-    final signing = crypto.generateSigningKeypair();
+-    final box = crypto.generateEncryptionKeypair();
+-    const me = '01JM0000000000000000000001';
+-    vault.bindRegisteredAccount(me, 'local');
+-    logSays([first, second, newest]);
+-    vault.teamLog!.team.members[mallory] = TeamMember(
+-      TeamLog.toHex(signing.pk),
+-      TeamLog.toHex(box.pk),
+-      'member',
+-      true,
+-    );
+-    final sodium = await SodiumSumoInit.init2(
+-      () => DynamicLibrary.open(hostLibsodium()),
+-    );
+-    final nonce = sodium.randombytes.buf(24);
+-    final payload = Uint8List.fromList([
+-      ...nonce,
+-      ...sodium.crypto.box.easy(
+-        message: Uint8List(32), // a key she knows
+-        nonce: nonce,
+-        publicKey: vault.encryptionPublicKey!,
+-        secretKey: SecureKey.fromList(sodium, box.sk),
+-      ),
+-    ]);
+-    const id = '01JE0000000000000000000001';
+-    await (await db.database).insert('vault_objects', {
+-      'id': id,
+-      'object_type': 'envelope',
+-      'payload': payload,
+-      'parent_ref': second,
+-      'target_user_id': me,
+-      'signer_id': mallory,
+-      'version': 1,
+-      'is_deleted': 0,
+-      'client_signature': crypto.signSyncObject(
+-        id: id,
+-        objectType: 'envelope',
+-        parentRef: second,
+-        targetUserId: me,
+-        isDeleted: 0,
+-        version: 1,
+-        payloadHashHex: crypto.sha256Hex(payload),
+-        signingSecretKey: signing.sk,
+-      ),
+-    });
+-    final before = await _payload(db, y);
+-    await vault.resealUnsentOnCurrentKeys();
+-    expect(await _payload(db, y), before);
+-  });
+-}
+-
+-Future<Uint8List> _payload(DatabaseService db, String id) async =>
+-    (await db.getObject(id))!['payload'] as Uint8List;
+diff --git a/mobile/test/review13_phone_sync_test.dart b/mobile/test/review13_phone_sync_test.dart
+index 7a85839..a563c6f 100644
+--- a/mobile/test/review13_phone_sync_test.dart
++++ b/mobile/test/review13_phone_sync_test.dart
+@@ -1,119 +1,86 @@
+ // Review c78fd19 (R13-5, as on the web):
+ // * an edit after a push whose reply was lost was a conflict with the phone's
+ //   own push: the phone now remembers what it sent (own_earlier_push);
+-// * an edit queued before the base was kept (schema v8) was refused as a new
+-//   object on every push: the server's copy one version below is its base;
+ // * a delta pull could take a folder or entry back to an older version.
++// Its third point, an edit queued before the base was kept (schema v8), took
++// the server's copy one version below as its base. A number alone does not
++// say so (package 3.2, rule 2 of "must not"): it is a question now.
+ 
+ import 'dart:io';
+-import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+ import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+ void main() {
+   late Directory appDir;
+-  late SyncService sync;
+-  var requests = 0;
+-  String hash(int version, [String by = 'a']) => '$by$version'.padLeft(64, '0');
+-
+-  Future<void> save(String id, int version) => DatabaseService().upsertObject(
+-    id: id,
+-    objectType: 'entry',
+-    payload: Uint8List(100 + version),
+-    version: version,
+-    payloadHash: hash(version),
+-    clientSignature: Uint8List(64),
+-    queued: true,
+-  );
+-
+-  Future<List<Map<String, dynamic>>> pull(
+-    String id,
+-    int version,
+-    int commitSeq, {
+-    String by = 'a',
+-  }) => DatabaseService().applyPullAndCommitCheckpoint(
+-    objects: [
+-      {
+-        'id': id,
+-        'object_type': 'entry',
+-        'payload': Uint8List(100 + version),
+-        'version': version,
+-        'is_deleted': 0,
+-        'payload_hash': hash(version, by),
+-        'client_signature': Uint8List(64),
+-        'commit_seq': commitSeq,
+-      },
+-    ],
+-    seq: commitSeq,
+-    checkpointKey: 'sync_checkpoint:test',
+-    encryptedCheckpoint: 'enc:v1:test',
+-  );
++  final phone = PushOnlyPhone();
++  const bob = '01JB0000000000000000000000';
+ 
+   Future<Map<String, dynamic>> row(String id) async =>
+       (await DatabaseService().getObject(id))!;
+ 
++  /// The server takes the push; its reply never arrives. The hash sent.
++  Future<String> pushLost(String id) async {
++    phone.during = () => throw http.ClientException('connection reset');
++    await expectLater(phone.sync.push(), throwsA(anything));
++    return phone.requests.last.singleWhere((o) => o['id'] == id)['payload_hash']
++        as String;
++  }
++
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_r13_sync_');
+-    await setUpPhone(appDir.path);
+-    // The server takes every push; its reply never arrives.
+-    final client = MockClient((request) async {
+-      requests += 1;
+-      throw http.ClientException('connection reset');
+-    });
+-    http.runWithClient(() {
+-      sync = SyncService()..configure('https://sezam.test');
+-    }, () => client);
+-    sync.setToken('jwt');
++    await phone.open(appDir.path);
+   });
+ 
+   tearDownAll(() async {
++    VaultService().lock();
+     await DatabaseService().close();
+     await appDir.delete(recursive: true);
+   });
+ 
+   test('an edit after a push whose reply was lost is no conflict', () async {
+-    final id = '3'.padLeft(26, '0');
+-    await pull(id, 1, 5);
+-    await save(id, 2); // made on v1
+-    await expectLater(sync.push(), throwsA(anything));
+-    expect(requests, 1);
+-    await save(id, 3); // edited again, still on v1
++    final id = await phone.newItem();
++    await allArrived();
++    await phone.edit(id, 'two'); // made on v1
++    final sent = await pushLost(id);
++    await phone.edit(id, 'three'); // edited again, still on v1
+     // The server committed v2: this phone's own push.
+-    expect(await pull(id, 2, 7), isEmpty); // c78fd19: a conflict
++    expect(await phone.pulls(id, 2, sent), isEmpty); // c78fd19: a conflict
+     expect(await DatabaseService().getSyncConflicts(), isEmpty);
+     final queued = await row(id);
+     expect([queued['version'], queued['queued']], [3, 1]);
+-    expect([queued['base_version'], queued['base_hash']], [2, hash(2)]);
++    expect([queued['base_version'], queued['base_hash']], [2, sent]);
++    await allArrived();
+   });
+ 
+   test('another device\'s copy still is a conflict', () async {
+-    final id = '4'.padLeft(26, '0');
+-    await pull(id, 1, 8);
+-    await save(id, 2);
+-    await expectLater(sync.push(), throwsA(anything));
+-    await save(id, 3);
+-    final conflicts = await pull(id, 2, 9, by: 'b');
++    final id = await phone.newItem();
++    await allArrived();
++    await phone.edit(id, 'two');
++    await pushLost(id);
++    await phone.edit(id, 'three');
++    final conflicts = await phone.pulls(id, 2, 'b' * 64, signer: bob);
+     expect(conflicts.map((c) => c['id']), [id]);
++    await DatabaseService().dropUnsent([id]);
+   });
+ 
+-  test('an edit queued without its base gets the copy below it', () async {
+-    final id = '5'.padLeft(26, '0');
+-    await save(id, 5); // as queued before schema v8: no base
++  test('a colleague\'s copy one number below an edit without a base is a '
++      'question, never its base', () async {
++    // Created here, sent, the reply lost; Bob changed it; typed on twice.
++    final id = await phone.newItem();
++    await pushLost(id);
++    await phone.edit(id, 'two');
++    await phone.edit(id, 'three');
+     expect((await row(id))['base_version'], isNull);
+-    expect(await pull(id, 4, 10), isEmpty); // c78fd19: a conflict for good
+-    final queued = await row(id);
+-    expect([queued['version'], queued['queued']], [5, 1]);
+-    expect([queued['base_version'], queued['base_hash']], [4, hash(4)]);
+-    // A server that moved past it: a conflict, as before.
+-    final other = '6'.padLeft(26, '0');
+-    await save(other, 5);
+-    expect((await pull(other, 5, 11, by: 'b')).map((c) => c['id']), [other]);
++    final asked = await phone.pulls(id, 2, 'b' * 64, signer: bob);
++    expect(asked.map((c) => c['id']), [id]);
++    expect((await row(id))['base_version'], isNull);
++    expect(VaultService().entries[id]?.name, 'three');
+   });
+ 
+   test('a delta pull never takes a held copy back', () {
 diff --git a/mobile/test/review2_mobile_test.dart b/mobile/test/review2_mobile_test.dart
-index fc4375b..ac8cb77 100644
+index fc4375b..144731b 100644
 --- a/mobile/test/review2_mobile_test.dart
 +++ b/mobile/test/review2_mobile_test.dart
 @@ -177,7 +177,9 @@ void main() {
@@ -944,15 +5125,386 @@ index fc4375b..ac8cb77 100644
 -      expect(vault, contains("'tier': existing.tier"));
 +      // An edit starts from the whole item, its tier too
 +      // (tests/test_unknown_fields_are_kept.py).
-+      expect(vault, contains('= _openedEntry(storedRow!);'));
++      expect(vault, contains('await _openedHere(storedRow);'));
        final entry = VaultEntry.fromJson('E', {'name': 'x', 'tier': 2});
        expect(entry.tier, 2);
      });
+@@ -261,7 +263,7 @@ void main() {
+       expect(db, contains('server_row TEXT'));
+     });
+ 
+-    test('keep mine rebases on the server version; server takes one copy', () {
++    test('keep mine builds on the server version; server takes one copy', () {
+       final vault = File(
+         'lib/services/vault_service.dart',
+       ).readAsStringSync().replaceAll('\r\n', '\n');
+@@ -270,17 +272,10 @@ void main() {
+         'Future<bool> keepLocalChange(',
+         'Future<bool> takeServerVersion(',
+       );
+-      expect(keep, contains('final version = serverVersion + 1;'));
+-      expect(
+-        keep,
+-        contains('rebaseOn: (version: serverVersion, hash: serverHash)'),
+-      );
+-      expect(
+-        vault,
+-        contains(
+-          'final newVersion = (rebaseOn?.version ?? existing.version) + 1;',
+-        ),
+-      );
++      // Package 3.2: nothing is sealed here; the sender numbers the change
++      // above that copy (phone_unsent_edit_test.dart).
++      expect(keep, contains('_db.buildOnServerConflictCopy(objectId)'));
++      expect(keep, contains("?['server_version'] ==\n          serverVersion"));
+       expect(vault, contains('_db.takeServerConflictCopy(objectId)'));
+ 
+       final screen = _body(
+diff --git a/mobile/test/support/real_server_phone.dart b/mobile/test/support/real_server_phone.dart
+index 0ec51f2..01b4f3e 100644
+--- a/mobile/test/support/real_server_phone.dart
++++ b/mobile/test/support/real_server_phone.dart
+@@ -13,8 +13,11 @@ import 'package:flutter/services.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:http/http.dart' as http;
+ import 'package:http/io_client.dart';
++import 'package:http/testing.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:sezam_mobile/services/crypto_service.dart';
++import 'package:sezam_mobile/services/database_service.dart';
++import 'package:sezam_mobile/services/sync_service.dart';
+ import 'package:sezam_mobile/services/vault_service.dart';
+ import 'package:sodium/sodium_sumo.dart';
+ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+@@ -295,5 +298,110 @@ Future<void> setUpPhone(String appDir) async {
+ SodiumSumo? _sodium;
+ 
+ /// Inside the [http.runWithClient] zone, after the services are constructed.
++/// An unlocked phone, all of it arrived, whose server takes every push and
++/// answers nothing else: no pull confirms what was sent.
++class PushOnlyPhone {
++  /// The objects of each push.
++  final requests = <List<Map<String, dynamic>>>[];
++
++  /// Runs once, while the next push is out.
++  Future<void> Function()? during;
++  int commitSeq = 1;
++  late final SyncService sync;
++
++  Future<void> open(String dir) async {
++    await setUpPhone(dir);
++    initPhoneCrypto();
++    await VaultService().createVault('correct horse battery');
++    await allArrived();
++    final client = MockClient((request) async {
++      if (request.method != 'POST') return http.Response('{}', 503);
++      if (request.bodyBytes.length > 16 * 1024 * 1024) {
++        return http.Response('{"detail": "body too large"}', 413);
++      }
++      final objects = ((jsonDecode(request.body) as Map)['objects'] as List)
++          .cast<Map<String, dynamic>>();
++      if (objects.length > 1000) {
++        return http.Response('{"detail": "too many objects"}', 422);
++      }
++      requests.add(objects);
++      final hook = during;
++      during = null;
++      if (hook != null) await hook();
++      return http.Response(
++        jsonEncode({
++          'accepted': [
++            for (final o in objects) {'id': o['id'], 'commit_seq': commitSeq},
++          ],
++          'conflicts': [],
++        }),
++        200,
++      );
++    });
++    http.runWithClient(() {
++      sync = SyncService()..configure('https://sezam.test');
++    }, () => client);
++    sync.setToken('jwt');
++  }
++
++  /// A new item in the root, as its editor stores it.
++  Future<String> newItem() async => (await VaultService().createEntry(
++    parentRef: VaultService().rootNodeId!,
++    name: 'x',
++    fields: const [],
++  )).id;
++
++  Future<void> edit(String id, String name) =>
++      VaultService().updateEntry(entryId: id, name: name);
++
++  /// The copy of [id] a pull brings: [version] with [hash], signed by
++  /// [signer] (this account).
++  Future<List<Map<String, dynamic>>> pulls(
++    String id,
++    int version,
++    String hash, {
++    String? signer,
++    int commitSeq = 7,
++  }) => DatabaseService().applyPullAndCommitCheckpoint(
++    objects: [
++      {
++        'id': id,
++        'object_type': 'entry',
++        'payload': Uint8List(100),
++        'parent_ref': VaultService().rootNodeId,
++        'version': version,
++        'is_deleted': 0,
++        'payload_hash': hash,
++        'client_signature': Uint8List(64),
++        'signer_id': signer ?? VaultService().userId,
++        'commit_seq': commitSeq,
++      },
++    ],
++    seq: commitSeq,
++    checkpointKey: 'sync_checkpoint:test',
++    encryptedCheckpoint: 'x',
++    userId: VaultService().userId,
++  );
++}
++
++/// The server took all that waits here, and a pull brought it back.
++Future<void> allArrived() async {
++  final db = DatabaseService();
++  await db.applyPullAndCommitCheckpoint(
++    objects: [
++      for (final row in await db.getDirtyObjects())
++        {
++          ...{...row}..remove('queued'),
++          'commit_seq': 1,
++          'signer_id': VaultService().userId,
++        },
++    ],
++    seq: 1,
++    checkpointKey: 'sync_checkpoint:test',
++    encryptedCheckpoint: 'x',
++    userId: VaultService().userId,
++  );
++}
++
+ void initPhoneCrypto() =>
+     CryptoService().initForTesting(_sodium!, argon2: nodeArgon2id);
+diff --git a/mobile/test/sync_s1_version_identity_test.dart b/mobile/test/sync_s1_version_identity_test.dart
+index 565acce..0321afd 100644
+--- a/mobile/test/sync_s1_version_identity_test.dart
++++ b/mobile/test/sync_s1_version_identity_test.dart
+@@ -4,136 +4,104 @@
+ // and compares the pair - never the number alone - when it decides whether a
+ // copy is its own.
+ 
+-import 'dart:convert';
+ import 'dart:io';
+ import 'dart:typed_data';
+ 
+ import 'package:flutter_test/flutter_test.dart';
+-import 'package:http/http.dart' as http;
+-import 'package:http/testing.dart';
+ import 'package:sezam_mobile/services/database_service.dart';
+-import 'package:sezam_mobile/services/sync_service.dart';
++import 'package:sezam_mobile/services/vault_service.dart';
+ 
+ import 'support/real_server_phone.dart';
+ 
+ void main() {
+   late Directory appDir;
+-  late SyncService sync;
+-  final entryId = '1'.padLeft(26, '0');
+-  final newId = '2'.padLeft(26, '0');
+-  final sentBodies = <Map<String, dynamic>>[];
+-  Future<void> Function()? duringRequest;
+-
+-  Future<void> save(String id, int version, String hash, {int dirty = 1}) =>
+-      DatabaseService().upsertObject(
+-        id: id,
+-        objectType: 'entry',
+-        payload: Uint8List(100),
+-        version: version,
+-        commitSeq: dirty == 0 ? version : null,
+-        payloadHash: hash,
+-        clientSignature: Uint8List(64),
+-        queued: dirty == 1,
+-      );
++  final phone = PushOnlyPhone();
++  final db = DatabaseService();
++  late String entryId;
+ 
+   Future<Map<String, dynamic>> row(String id) async =>
+-      (await DatabaseService().getObject(id))!;
++      (await db.getObject(id))!;
+ 
+   setUpAll(() async {
+     appDir = await Directory.systemTemp.createTemp('sezam_s1_');
+-    await setUpPhone(appDir.path);
+-    final client = MockClient((request) async {
+-      final body = jsonDecode(request.body) as Map<String, dynamic>;
+-      sentBodies.add(body);
+-      final hook = duringRequest;
+-      duringRequest = null;
+-      if (hook != null) await hook();
+-      return http.Response(
+-        jsonEncode({
+-          'accepted': [
+-            for (final o in body['objects'] as List)
+-              {'id': o['id'], 'commit_seq': 10},
+-          ],
+-          'conflicts': [],
+-        }),
+-        200,
+-      );
+-    });
+-    http.runWithClient(() {
+-      sync = SyncService()..configure('https://sezam.test');
+-    }, () => client);
+-    sync.setToken('jwt');
++    await phone.open(appDir.path);
++    entryId = await phone.newItem();
++    await allArrived();
+   });
+ 
+   tearDownAll(() async {
+-    await DatabaseService().close();
++    VaultService().lock();
++    await db.close();
+     await appDir.delete(recursive: true);
+   });
+ 
+   test('an update names its server copy as (version, hash); a create names none', () async {
+-    await save(entryId, 2, 'a' * 64, dirty: 0);
+-    await save(entryId, 3, 'b' * 64);
+-    await save(entryId, 4, 'c' * 64); // a second local edit keeps the base
+-    await save(newId, 1, 'd' * 64);
+-    sentBodies.clear();
+-    await sync.push();
+-    final sent = {
+-      for (final o in sentBodies.single['objects'] as List)
+-        o['id'] as String: o as Map<String, dynamic>,
+-    };
+-    expect(sent[entryId]!['base_version'], 2);
+-    expect(sent[entryId]!['base_payload_hash'], 'a' * 64);
++    final base = (await row(entryId))['payload_hash'];
++    await phone.edit(entryId, 'b');
++    await phone.edit(entryId, 'c'); // a second local edit keeps the base
++    final newId = await phone.newItem();
++    await phone.sync.push();
++    final sent = {for (final o in phone.requests.single) o['id']: o};
++    expect(sent[entryId]!['version'], 3);
++    expect(sent[entryId]!['base_version'], 1);
++    expect(sent[entryId]!['base_payload_hash'], base);
+     expect(sent[newId]!.containsKey('base_version'), isFalse);
+     expect(sent[newId]!.containsKey('base_payload_hash'), isFalse);
+-    // Accepted: the pushed copy is the new base.
++    // Accepted moves nothing; the pushed copy is the new base once a pull
++    // brought it (package 3.2).
++    expect((await row(entryId))['queued'], 1);
++    expect((await row(entryId))['base_version'], 1);
++    await allArrived();
+     expect((await row(entryId))['queued'], 0);
+-    expect((await row(entryId))['base_version'], 4);
+-    expect((await row(entryId))['base_hash'], 'c' * 64);
++    expect((await row(entryId))['base_version'], 3);
++    expect(
++      (await row(entryId))['base_hash'],
++      (await row(entryId))['payload_hash'],
++    );
+   });
+ 
+   test('same number, other content saved during the push stays unsent', () async {
+-    await save(entryId, 5, 'e' * 64);
++    await phone.edit(entryId, 'e');
+     // A re-seal while the push is out: same version number, other content.
+-    duringRequest = () => save(entryId, 5, 'f' * 64);
+-    await sync.push();
++    phone.during = () => db.upsertObject(
++      id: entryId,
++      objectType: 'entry',
++      payload: Uint8List(100),
++      version: 4,
++      payloadHash: 'f' * 64,
++      clientSignature: Uint8List(64),
++      queued: true,
++    );
++    await phone.sync.push();
+     final local = await row(entryId);
+     expect(local['queued'], 1);
+     expect(local['payload_hash'], 'f' * 64);
+-    // It now builds on what the server took: (5, e), not on (4, c).
+-    expect(local['base_version'], 5);
+-    expect(local['base_hash'], 'e' * 64);
++    expect(local['base_version'], 3, reason: 'only a pull moves it');
+   });
+ 
+   test('a pulled copy is this edit\'s base only when number and hash match', () async {
+-    // The local row: dirty (5, f) on base (5, e), from the test above.
+-    Map<String, Object?> served(String hash) => {
+-      'id': entryId,
+-      'object_type': 'entry',
+-      'payload': Uint8List(100),
+-      'version': 5,
+-      'commit_seq': 10,
+-      'is_deleted': 0,
+-      'payload_hash': hash,
+-      'client_signature': Uint8List(64),
+-    };
+-    final db = DatabaseService();
+-    var conflicts = await db.applyPullAndCommitCheckpoint(
+-      objects: [served('e' * 64)],
+-      seq: 10,
+-      checkpointKey: 's1_checkpoint',
+-      encryptedCheckpoint: 'x',
+-    );
+-    expect(conflicts, isEmpty);
++    // The local row: unsent (4, f), after (4, e) was sent, from the test above.
++    final e = phone.requests.last.single['payload_hash'] as String;
++    expect(await phone.pulls(entryId, 4, e), isEmpty);
+     expect((await row(entryId))['payload_hash'], 'f' * 64);
++    expect((await row(entryId))['queued'], 1);
++    // It now builds on what the server took: (4, e), not on (3, c).
++    expect((await row(entryId))['base_version'], 4);
++    expect((await row(entryId))['base_hash'], e);
+ 
+-    conflicts = await db.applyPullAndCommitCheckpoint(
+-      objects: [served('9' * 64)],
+-      seq: 11,
+-      checkpointKey: 's1_checkpoint',
+-      encryptedCheckpoint: 'x',
+-    );
+-    expect(conflicts.map((c) => c['id']), [entryId]);
++    final asked = await phone.pulls(entryId, 4, '9' * 64);
++    expect(asked.map((c) => c['id']), [entryId]);
+     expect((await db.getSyncConflict(entryId))!['server_payload_hash'], '9' * 64);
+     expect((await row(entryId))['payload_hash'], 'f' * 64);
+   });
++
++  test('what I sent is my own copy only when I signed it', () async {
++    final id = await phone.newItem();
++    await phone.sync.push();
++    final sent = (await row(id))['payload_hash'] as String;
++    await phone.edit(id, 'typed on');
++    const bob = '01JB0000000000000000000000';
++    expect(await phone.pulls(id, 1, sent, signer: bob), hasLength(1));
++    expect((await row(id))['base_version'], isNull);
++  });
+ }
 diff --git a/mobile/test/vault_write_path_test.dart b/mobile/test/vault_write_path_test.dart
-index 5a4cf99..6a4e1ba 100644
+index 5a4cf99..a8a361f 100644
 --- a/mobile/test/vault_write_path_test.dart
 +++ b/mobile/test/vault_write_path_test.dart
-@@ -158,7 +158,7 @@ void main() {
+@@ -114,8 +114,9 @@ void main() {
+ 
+     test('VaultService create/update paths use the resolver', () {
+       final source = File('lib/services/vault_service.dart').readAsStringSync();
+-      // definition + create node/entry, update entry, carried entry (join)
+-      expect(RegExp(r'_writeDekId\(').allMatches(source).length, 5);
++      // definition + create node/entry, update entry, carried entry (join),
++      // and what goes out sealed with no key at all (rowsToSend)
++      expect(RegExp(r'_writeDekId\(').allMatches(source).length, 6);
+       // Only the root folder itself is encrypted with the root DEK directly.
+       expect(
+         RegExp(r'final dekId = _rootDekId!;').allMatches(source).length,
+@@ -158,7 +159,7 @@ void main() {
        final update = source
            .split('Future<VaultEntry> updateEntry(')[1]
            .split('Future<void> _softDeleteObject(')[0];
@@ -3766,6 +8318,21 @@ index 0000000..2332d46
 +    """The setting 'unsent_team_keys' goes only when each key in it is kept: a
 +    phone killed in between still has it, and every text opens."""
 +    _old_phone("http://127.0.0.1:9", tmp_path, "the keys of unsent text go among the kept keys, whole or not at all")
+diff --git a/tests/test_r13_phone_unsent_delete_rekey.py b/tests/test_r13_phone_unsent_delete_rekey.py
+index 4e57eb2..3d9afdb 100644
+--- a/tests/test_r13_phone_unsent_delete_rekey.py
++++ b/tests/test_r13_phone_unsent_delete_rekey.py
+@@ -137,10 +137,6 @@ class _Phone:
+         return keys
+ 
+ 
+-def test_which_key_an_unsent_delete_goes_under(tmp_path):
+-    flutter_test("http://127.0.0.1:9", tmp_path, {}, {}, "test/r13_phone_unsent_delete_rekey_test.dart")
+-
+-
+ @pytest.mark.parametrize("then", ["stays", "moved", "moved_fin_deleted", "fin_deleted"])
+ def test_an_unsent_delete_gives_the_removed_member_nothing(server, tmp_path, then):  # noqa: F811
+     with _Phone(server, tmp_path) as p:
 diff --git a/tests/test_unknown_fields_are_kept.py b/tests/test_unknown_fields_are_kept.py
 index 354919b..e091869 100644
 --- a/tests/test_unknown_fields_are_kept.py
