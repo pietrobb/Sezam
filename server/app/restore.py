@@ -7,8 +7,10 @@
 4. The backup is poured into tables beside the present ones (``restoring__…``).
 5. One RENAME TABLE takes the present tables away and puts those in their place.
    MariaDB does all of it or nothing, also when it is killed in the middle.
-6. The upgrade steps the backup has not had, and the look of every start. If
-   that fails, one more RENAME puts the database of before back.
+6. The upgrade steps the backup has not had, and the look of every start: who
+   changed his password since the backup keeps the newer one, but not who was
+   named with --old-password. If that fails, one more RENAME puts the database
+   of before back.
 
 Killed before 5, the server goes on with the old database; after it, with the
 new one, and its next start finishes 6. What is left over (``restoring__…``,
@@ -22,7 +24,7 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Collection
 
 import pymysql
 
@@ -41,6 +43,8 @@ AFTERWARDS = """What to do now:
 3. The admin repeats what the team changed since the backup. Whoever was removed since then is back in the
    team: remove them first.
 More: docs/ZNAME_OBMEDZENIA.md, "Obnova servera po strate dát"."""
+ANOTHER_PASSWORD = """If nobody knows the newer password of one of them, or a stranger chose it: restore the same backup
+again and add --old-password NAME. Then the one of the backup opens the vault of NAME; all others keep theirs."""
 
 
 def choose(directory, wanted: str | None, answer_to: Callable[[str], str]) -> Backup:
@@ -126,7 +130,18 @@ async def _swap(cur, away: str, into: str) -> None:
         [f"`{name}` TO `{away}{name}`" for name in present] + [f"`{name}` TO `{name[len(into):]}`" for name in coming]))
 
 
-async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = print) -> None:
+async def _accounts(cur, names: Collection[str]) -> set[str]:
+    """Who is called so in the backup, which is not in its place yet."""
+    await cur.execute(f"SELECT id, username FROM {NEW}users WHERE encrypted_keypair IS NOT NULL")
+    there = {name: user_id for user_id, name in await cur.fetchall()}
+    if unknown := [name for name in names if name not in there]:
+        raise BackupError(f"the backup has no password of {', '.join(unknown)}. Nothing was changed. "
+                          "Write the name as the restore shows it, without what is in the brackets")
+    return {there[name] for name in names}
+
+
+async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = print,
+                  old_password: Collection[str] = ()) -> None:
     check(b)
     directory = Path(config.backup_dir)
     db = Database(config)
@@ -145,9 +160,15 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = 
                         f"the present database cannot be read, so it cannot be kept ({exc}). Nothing was changed. "
                         "Give MariaDB an empty volume (docs/TECHNICKA_DOKUMENTACIA.md, 16.7) and run this again") from exc
                 say(f"The present database is kept as {kept.name}.")
+                if Backup(kept, 0, "").head["whole"] == "yes":
+                    try:  # a password changed a moment ago is in it, and nowhere else
+                        await team_changes.write_new(conn, directory, settled=())
+                    except OSError as exc:
+                        say(f"{team_changes.FILE} may lack the last changes: {exc}")
 
             for line in backup.statements(b.path):
                 await conn.query(_beside(line))
+            named = await _accounts(cur, old_password)
             # Step 4 of the plan: "waiting for a new start" is written into
             # restoring__server_instance here. The server then never sees this
             # database without it.
@@ -158,7 +179,9 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = 
                                       "Stop it ('docker compose stop sezam-api') and run this again")
             await _swap(cur, OLD, NEW)
             try:
-                await db.prepare(conn, cur, backed_up=True)
+                newer = await db.prepare(conn, cur, backed_up=True, keep=named)
+                if named:  # their last line from now on, or the next start gives them the newer one
+                    await team_changes.write_new(conn, directory, settled=named)
             except (NotWhole, *upgrade.FAILURES) as exc:
                 await _swap(cur, NEW, OLD)
                 await drop_leftovers(cur)
@@ -166,7 +189,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = 
             await drop_leftovers(cur)
             say(f"Restored: the database of {backup.when(b.made)}.")
 
-            missing = await team_changes.lost(cur, directory, b.made)
+            missing = await team_changes.lost(cur, team_changes.entries(directory), b.made)
             try:
                 team_changes.append(
                     directory, [f"{backup.when(time.time())} the database was restored from {b.path.name}\n"])
@@ -174,6 +197,15 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = 
                 say(f"{team_changes.FILE} does not say so: {exc}")
     finally:
         conn.close()
+    if newer:
+        say("\nThese people changed their password after that backup. The newer one opens their vault, the one "
+            "of the backup does not:")
+        for person in newer:
+            say(f"  {person}")
+        say(ANOTHER_PASSWORD)
+    if named:
+        say(f"\nThe password of the backup opens the vault again of: {', '.join(old_password)}. Whoever else knows it "
+            "can open it too: change it.")
     if missing:
         say("\nThe team changed since that backup. The server does not know this any more:")
         for sentence in missing:
@@ -181,7 +213,7 @@ async def restore(config: ServerConfig, b: Backup, say: Callable[[str], None] = 
     say(f"\n{AFTERWARDS}\n\n{whole.REPLACED}")
 
 
-def command(config: ServerConfig, wanted: str | None, yes: bool) -> None:
+def command(config: ServerConfig, wanted: str | None, yes: bool, old_password: Collection[str] = ()) -> None:
     def answer_to(question: str) -> str:
         if not sys.stdin.isatty():
             raise BackupError("name the backup and add --yes (nobody is there to be asked)")
@@ -194,7 +226,7 @@ def command(config: ServerConfig, wanted: str | None, yes: bool) -> None:
         print("Nothing was changed.")
         return
     try:
-        asyncio.run(restore(config, b))
+        asyncio.run(restore(config, b, old_password=old_password))
     except pymysql.err.MySQLError as exc:
         raise BackupError(f"MariaDB does not answer as it should ({exc}). The database is the one of before or the "
                           "restored one, never a mix of both. Run this again when MariaDB runs") from exc

@@ -41,7 +41,7 @@ def _parse_dsn(dsn: str) -> dict:
 
 
 @pytest_asyncio.fixture
-async def mariadb():
+async def mariadb(tmp_path):
     if not _DSN:
         if os.environ.get("SEZAM_REQUIRE_MARIADB"):
             pytest.fail("SEZAM_REQUIRE_MARIADB is set but SEZAM_TEST_MARIADB is not")
@@ -56,7 +56,7 @@ async def mariadb():
         await cur.execute(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4")
     db = Database(SimpleNamespace(
         db_host=params["host"], db_port=params["port"], db_user=params["user"],
-        db_password=params["password"], db_name=name,
+        db_password=params["password"], db_name=name, backup_dir=str(tmp_path),
     ))
     await db.connect()
     try:

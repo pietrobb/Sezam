@@ -57,6 +57,7 @@ DAY_S = 86_400
 LOOK_EVERY_S = 15
 JOIN_S = 60  # further changes of the team go into the same backup
 RETRY_S = 600
+NOTE_WAIT_S = 2  # so long a password change waits for the disk
 KEEP_ALL_S, KEEP_DAILY, KEEP_ALWAYS = 2 * DAY_S, 30, 3
 # Left free on the disk, which is mostly the database's too: this much, or a
 # twentieth of a small one.
@@ -367,14 +368,16 @@ async def _take(config: ServerConfig, last: Optional[Backup]) -> None:
             await write(conn, Path(config.backup_dir))
 
 
-async def _note(config: ServerConfig) -> bool:
-    async with alone(config) as conn:
+async def _note(config: ServerConfig, wait_s: int = 0) -> bool:
+    async with alone(config, wait_s) as conn:
         if conn is None:
             return False
         directory = Path(config.backup_dir)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        async with conn.cursor() as cur:
-            await team_changes.write_new(cur, directory)
+        # First: a database that is older than the file gets the newer passwords
+        # back, before the file takes what it holds for the last state.
+        await team_changes.put_back(conn, team_changes.entries(directory))
+        await team_changes.write_new(conn, directory)
         return True
 
 
@@ -390,6 +393,20 @@ class Keeper:
         self.db, self.config = db, config
         self.noted: Optional[str] = None  # the team as the readable file knows it
         self.changed_at: Optional[float] = None  # when the team first differed from the last backup
+
+    async def note(self) -> None:
+        """Somebody changed his password: into the file before he is told so, if
+        the disk lets it. The change does not depend on it: after NOTE_WAIT_S,
+        or without room on the disk, the next look writes it."""
+        self.noted = None  # the next look goes over the file again
+
+        async def write() -> None:
+            try:
+                await _elsewhere(_note(self.config, NOTE_WAIT_S))
+            except (NotWhole, *upgrade.FAILURES) as exc:
+                logger.error("%s does not know the new password yet: %s", team_changes.FILE, exc)
+
+        await asyncio.wait([asyncio.create_task(write())], timeout=NOTE_WAIT_S)
 
     async def look(self) -> None:
         async with self.db.transaction() as conn:
@@ -412,7 +429,7 @@ class Keeper:
 
 async def keep(db: "database.Database", config: ServerConfig) -> None:
     """The background task of every worker."""
-    keeper = Keeper(db, config)
+    keeper = db.keeper = Keeper(db, config)
     pause = LOOK_EVERY_S
     while True:
         await asyncio.sleep(pause)
@@ -463,13 +480,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     one = commands.add_parser("restore", help="put a backup in the place of the database")
     one.add_argument("file", nargs="?", help="its name in the list; asked for when it is not given")
     one.add_argument("--yes", action="store_true", help="do not ask")
+    one.add_argument("--old-password", action="append", default=[], metavar="NAME",
+                     help="NAME gets the password of the backup, not a newer one; may be given for several people")
     args = parser.parse_args(argv)
     config = ServerConfig.from_env()
     try:
         if args.command == "now":
             print(f"Made {asyncio.run(_now(config))}")
         elif args.command == "restore":
-            restore.command(config, args.file, args.yes)
+            restore.command(config, args.file, args.yes, args.old_password)
         else:
             print("\n".join(table(config.backup_dir)) or f"No backup in {Path(config.backup_dir).absolute()}.")
     except (NotWhole, *upgrade.FAILURES) as exc:

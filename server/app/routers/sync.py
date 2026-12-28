@@ -1327,6 +1327,8 @@ async def _sync_push(
         if locked:
             raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
         raise
+    if req.key_rotation is not None and db.keeper is not None:
+        await db.keeper.note()  # from now on no restore brings the old password back
     if rotated_token_epoch is not None:
         response.token = create_jwt(
             jwt_mgr.signing_key, user_id, username, bool(is_admin),
@@ -1385,6 +1387,23 @@ async def _archive_key_material(cur, user_id: str, key_epoch: int, now_ms: int) 
         await cur.execute(
             "DELETE FROM user_key_material_archive WHERE id = %s", (stale_id,)
         )
+
+
+async def replace_key_material(
+    cur, user_id: str, old_key_epoch: int, now_ms: int, encrypted_keypair: bytes, argon2_salt: bytes,
+    auth_salt: bytes, verify_salt: bytes, auth_proof_hash: str, argon2_params: Optional[str], token_epoch: int,
+) -> None:
+    """A password change, or one taken back out of team-changes.log (app/team_changes.py)."""
+    await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
+    await cur.execute(
+        "UPDATE users SET "
+        "encrypted_keypair = %s, argon2_salt = %s, auth_salt = %s, "
+        "verify_salt = %s, auth_proof_hash = %s, argon2_params = %s, "
+        "token_epoch = %s "
+        "WHERE id = %s",
+        (encrypted_keypair, argon2_salt, auth_salt, verify_salt, auth_proof_hash, argon2_params, token_epoch,
+         user_id),
+    )
 
 
 async def _rotate_identity(
@@ -1652,24 +1671,10 @@ async def _apply_key_rotation(
     new_token_epoch = int((row[1] if row else 0) or 0) + 1
     if identity is not None:
         await _rotate_identity(cur, user_id, identity, now_ms, retired_seq, checked_vouchers)
-    await _archive_key_material(cur, user_id, old_key_epoch, now_ms)
-    await cur.execute(
-        "UPDATE users SET "
-        "encrypted_keypair = %s, argon2_salt = %s, auth_salt = %s, "
-        "verify_salt = %s, auth_proof_hash = %s, argon2_params = %s, "
-        "token_epoch = %s "
-        "WHERE id = %s",
-        (
-            new_keypair,
-            bytes.fromhex(rotation.argon2_salt),
-            bytes.fromhex(rotation.auth_salt),
-            verify_salt,
-            compute_auth_proof_hash(verify_salt, bytes.fromhex(rotation.auth_proof)),
-            kdf_json,
-            new_token_epoch,
-            user_id,
-        ),
-    )
+    await replace_key_material(
+        cur, user_id, old_key_epoch, now_ms, new_keypair, bytes.fromhex(rotation.argon2_salt),
+        bytes.fromhex(rotation.auth_salt), verify_salt,
+        compute_auth_proof_hash(verify_salt, bytes.fromhex(rotation.auth_proof)), kdf_json, new_token_epoch)
     return new_token_epoch
 
 

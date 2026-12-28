@@ -70,10 +70,10 @@ def keeper(running):  # noqa: F811
     return backup.Keeper(dependencies.get_db(), running.maria.config)
 
 
-def _restore(maria: Maria, name: str | None = None, said: list | None = None) -> None:
+def _restore(maria: Maria, name: str | None = None, said: list | None = None, **options) -> None:
     from server.app import backup, restore
     chosen = restore.choose(maria.config.backup_dir, name or backup.newest(maria.config.backup_dir).path.name, input)
-    return restore.restore(maria.config, chosen, (said if said is not None else []).append)
+    return restore.restore(maria.config, chosen, (said if said is not None else []).append, **options)
 
 
 # -- A backup by itself -------------------------------------------------------
