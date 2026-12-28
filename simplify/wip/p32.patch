@@ -902,7 +902,7 @@ index b571dd5..d6d2480 100644
      def get_field(self, key: str) -> Optional[EntryField]:
          for f in self.fields:
 diff --git a/src/sezam/vault/crud.py b/src/sezam/vault/crud.py
-index b0b7171..8c2dc79 100644
+index b0b7171..d7501c7 100644
 --- a/src/sezam/vault/crud.py
 +++ b/src/sezam/vault/crud.py
 @@ -10,7 +10,7 @@ import json
@@ -1275,7 +1275,13 @@ index b0b7171..8c2dc79 100644
              (entry_id,),
          )
          if row is None:
-@@ -1660,12 +1658,14 @@ class Vault:
+@@ -1655,17 +1653,19 @@ class Vault:
+         self._require_trusted_node_write(old_node_id)
+         self._require_trusted_node_write(new_node_id)
+         self._require_owner_write(entry_id, old_node_id)
+-        if old_node_id == new_node_id and not self._sealed_elsewhere(row["dek_id"], new_node_id):
++        if old_node_id == new_node_id and not self._sealed_elsewhere(header_key(row["encrypted_meta"]), new_node_id):
+             return  # No-op
          self._require_within_depth(new_node_id)
  
          new_version = row["version"] + 1
@@ -1637,14 +1643,14 @@ index be44c43..ab4b1ac 100644
      """open_held would open ``dek_id`` (exactly one usable row), without the
      KEK: plan WP6's 'the key is here' (key_wait), review 1 N2: a quarantined
 diff --git a/src/sezam/vault/misplaced.py b/src/sezam/vault/misplaced.py
-index 7c498bd..3f07cba 100644
+index 7c498bd..ce2b35a 100644
 --- a/src/sezam/vault/misplaced.py
 +++ b/src/sezam/vault/misplaced.py
 @@ -220,6 +220,7 @@ def put_home(db, dek_mgr, team, kind: str, row, own_root: Optional[str]) -> bool
      behind by a folder another device moved, goes back into the folder its
      key belongs to (home), sealed one version up. Inside the caller's
      transaction; False: that folder is not usable here, it stays as it is."""
-+    from .own_text import typed_ids
++    from .own_text import for_the_sender
      from .personal_root import moved_subtree_keys, reseal_moved_subtree
  
      old_key = header_key(row["encrypted_meta"])
@@ -1654,7 +1660,7 @@ index 7c498bd..3f07cba 100644
      logged = team.dek_index if team is not None and team_folder_at_or_above(db, team, folder) else None
 -    reseal_moved_subtree(db, dek_mgr, row["id"], moved_subtree_keys(db, row["id"], key_id, False, logged))
 +    reseal_moved_subtree(db, dek_mgr, row["id"], moved_subtree_keys(db, row["id"], key_id, False, logged),
-+                         left=typed_ids(dek_mgr))
++                         left=for_the_sender(dek_mgr))
      return True
  
  
@@ -1698,10 +1704,10 @@ index 6979236..73a046c 100644
          "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
 diff --git a/src/sezam/vault/own_text.py b/src/sezam/vault/own_text.py
 new file mode 100644
-index 0000000..e59f48f
+index 0000000..e4f15f6
 --- /dev/null
 +++ b/src/sezam/vault/own_text.py
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,109 @@
 +"""My own unsent text opens with the key its header names (package 3.2, the reading rule).
 +
 +A folder can get a new key, or the team log can take a right away, while
@@ -1772,14 +1778,16 @@ index 0000000..e59f48f
 +    return True, mine
 +
 +
-+def typed_ids(dek_mgr) -> set[str]:
-+    """The unsent folders and items that carry something typed: no place but
-+    the sender gives them another key or folder (sync_send.py). Without what a
-+    waiting re-key names, which goes out with it."""
++def for_the_sender(dek_mgr) -> set[str]:
++    """The unsent folders and items no place but the sender gives another key
++    or folder (sync_send.py): what carries something typed, and every delete,
++    which goes with the copy it was made on. Without what a waiting re-key
++    names, which goes out with it."""
 +    db = dek_mgr._db
 +    batch = pending_states.rekey_batch(db).get("object_ids") or []
-+    return {row["object_id"] for row in db.fetchall("SELECT object_id FROM outbox WHERE kind = 'write'")
-+            if row["object_id"] not in batch and typed(dek_mgr, row["object_id"])[0]}
++    return {row["id"] for table in ("nodes", "entries") for row in db.fetchall(
++        f"SELECT id, is_deleted FROM {table} t WHERE {outbox.queued('t')}")
++        if row["id"] not in batch and (row["is_deleted"] or typed(dek_mgr, row["id"])[0])}
 +
 +
 +def unsent_row(db, object_id: str):
@@ -1810,7 +1818,7 @@ index 0000000..e59f48f
 +    return {kind: open_sealed(blob, dek, object_id, row["version"], kind, deleted=bool(row["is_deleted"]))[0]
 +            for kind, blob in blobs.items()}
 diff --git a/src/sezam/vault/personal_root.py b/src/sezam/vault/personal_root.py
-index 247c1bc..9d99e18 100644
+index 247c1bc..b256915 100644
 --- a/src/sezam/vault/personal_root.py
 +++ b/src/sezam/vault/personal_root.py
 @@ -8,7 +8,7 @@ the server cannot make the org root personal or a personal root the org root.
@@ -1879,7 +1887,7 @@ index 247c1bc..9d99e18 100644
 +    says where it may go (package 3.2, sync_send.py).
      """
      from .. import teamlog
-+    from .own_text import typed_ids
++    from .own_text import for_the_sender
      from .misplaced import key_line, put_home, undo_foreign_move, widens
      from .team_log_state import team_folder_at_or_above
  
@@ -1887,7 +1895,7 @@ index 247c1bc..9d99e18 100644
      own_root = db.get_meta("root_node_id") if team is None or teamlog.is_admin(team, me) else next(
          iter(personal_root_ids(db, dek_mgr)), None)
      gone_home: set[str] = set()
-+    typed_here = typed_ids(dek_mgr)
++    the_senders = for_the_sender(dek_mgr)
  
      for folder, (old_id, new_id) in changes.items():
          above = db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (folder,))["parent_id"]
@@ -1895,7 +1903,7 @@ index 247c1bc..9d99e18 100644
              f"WHERE node_id = ? AND dek_id IS NULL AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
              + own.format(t="entries"), (folder, *sealed),
          ):
-+            if entry["id"] in typed_here:
++            if entry["id"] in the_senders:
 +                continue
              if apart:
                  if put_home(db, dek_mgr, team, "entry", entry, own_root):
@@ -1904,7 +1912,7 @@ index 247c1bc..9d99e18 100644
              f"WHERE parent_id = ? AND is_deleted = 0 AND substr(encrypted_meta, 4, 26) IN ({marks}) "
              + own.format(t="nodes"), (folder, *sealed),
          ):
-+            if child["id"] in typed_here:
++            if child["id"] in the_senders:
 +                continue
              if apart:
                  if put_home(db, dek_mgr, team, "node", child, own_root):
@@ -2957,14 +2965,14 @@ index 3155d23..0140c5f 100644
                      # Refused: this version is not a write the server has.
                      self._db.execute(
 diff --git a/src/sezam/vault/sync_rekey.py b/src/sezam/vault/sync_rekey.py
-index 6322d49..f064bf1 100644
+index 6322d49..83c59f2 100644
 --- a/src/sezam/vault/sync_rekey.py
 +++ b/src/sezam/vault/sync_rekey.py
 @@ -15,6 +15,7 @@ from ..models import bytes_to_ulid, new_ulid, ulid_to_bytes
  from . import key_wait, oplock, outbox, pending_states, sync_core
  from .dek import KeyUnavailable
  from .misplaced import OtherReaders, newest_held, take_newer_contents
-+from .own_text import typed_ids
++from .own_text import for_the_sender
  from .rekey_abandon import abandon_pending_rekey, superseded_rekey
  from .rekey_net import items_go_alone, named_by_id, note_stay, only_items, stays_because
  from .rekey_log_wait import push_outside_waiting_rekey
@@ -3001,7 +3009,7 @@ index 6322d49..f064bf1 100644
              with log_read_once(self._db):
                  cand = Candidates(self._db, confirmed_team(self._db))
                  take_newer_contents(self, confirmed_team(self._db))
-+                left_to_the_sender |= typed_ids(self._dek_mgr)
++                left_to_the_sender |= for_the_sender(self._dek_mgr)
                  nodes = [] if cand.idle() else self._db.fetchall(
                      f"SELECT id, parent_id, encrypted_meta, version, base_version, is_deleted, "
                      f"{outbox.queued('nodes')} AS queued, "
@@ -3013,12 +3021,50 @@ index 6322d49..f064bf1 100644
                  key_wait.note(self._db, "reseal", key_waits)
                  note_stay(self._db, stay)
                  self._db.commit()
+diff --git a/src/sezam/vault/sync_resync.py b/src/sezam/vault/sync_resync.py
+index 4fe4187..0bc9e73 100644
+--- a/src/sezam/vault/sync_resync.py
++++ b/src/sezam/vault/sync_resync.py
+@@ -20,6 +20,7 @@ from .team_log_state import _set_queued_changes, queued_changes
+ from .sync_common import (
+     logger,
+     FULL_RESYNC_HINT,
++    NO_SERVER_COPY_HASH,
+     REJOINED_META,
+     RESEED_ARCHIVES_META,
+     SERVER_ROLLBACK_META,
+@@ -858,6 +859,14 @@ class ResyncMixin:
+                     self, accepted, unauthorized, server_copies).items():
+                 kept_sent[table].update(kept)
+                 waits_for_its_folder -= set(kept)  # no pull will take the server's copy
++            # The server that went back holds another copy at the very number of
++            # mine: let in later, it would only be named as a second version, and
++            # neither copy would ever reach the other device. As lost_by_server
++            # says it, mine is unsent on no server copy: the pull that lets the
++            # other one in asks (package 3.2).
++            two_copies = {i for table in kept_sent for i, version in kept_sent[table].items()
++                          if i in waits_for_its_folder and server_copies[i].get("version") == version
++                          and not self._own_sent_version(i, version, server_copies[i]["payload_hash"])}
+             went_back = resync_went_back.to_send_again(
+                 self, confirmed_folders, unauthorized, objects, set(ids_by_type["dek"]))
+             for obj in self._order_pulled_objects(objects):
+@@ -961,6 +970,10 @@ class ResyncMixin:
+                 for obj_id, version in kept.items():
+                     self._db.execute(f"UPDATE {table} SET version = ? WHERE id = ?", (version, obj_id))
+                     server_copy = server_copies.get(obj_id)
++                    if obj_id in two_copies:
++                        outbox.queue_write(self._db, obj_id)
++                        self._set_base(obj_id, 0, NO_SERVER_COPY_HASH, parent="")
++                        continue
+                     if obj_id in waits_for_its_folder or (  # web-p7 review 7 B2: kept, not sent
+                         server_copy is not None and resync_went_back.resend_refused(self, server_copy, objects)
+                     ):
 diff --git a/src/sezam/vault/sync_send.py b/src/sezam/vault/sync_send.py
 new file mode 100644
-index 0000000..6ec4544
+index 0000000..57e342a
 --- /dev/null
 +++ b/src/sezam/vault/sync_send.py
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,321 @@
 +"""What goes out, and when it has arrived (package 3.2; part of SyncClient, sync_client.py).
 +
 +Only a pull ends or moves an unsent edit. The server's "accepted" changes
@@ -3048,6 +3094,7 @@ index 0000000..6ec4544
 +from .misplaced import SEALED_FOR_OTHERS, OtherReaders, header_key
 +from .own_text import NOT_OPENED, OwnText, typed
 +from .queued_base import carried_by_delete
++from .rekey_trash import refused_server_copy
 +from .reseal_plan import confirmed_team
 +from .schema import row_payload_hash
 +from .sync_common import logger
@@ -3136,10 +3183,13 @@ index 0000000..6ec4544
 +        if pulled.get("rollback_warning"):
 +            resp["rollback_warning"] = pulled["rollback_warning"]
 +            return False
-+        refused = {c.get("id") for c in resp.get("conflicts") or []}
++        refused = {c.get("id"): c for c in resp.get("conflicts") or []}
 +        return any(
-+            not row["asked"] and _form(row) not in self._tried
-+            and (row["id"] in refused or row["id"] in self._waits and pulled.get("pulled"))
++            not row["asked"] and (
++                # A copy only this pull showed, and no log takes: the change goes above it (_goes_above).
++                refused_server_copy(self._db, row["id"], refused.get(row["id"]) or {})
++                or _form(row) not in self._tried
++                and (row["id"] in refused or row["id"] in self._waits and pulled.get("pulled")))
 +            for row in unsent_rows(self._db).values())
 +
 +    @staticmethod
@@ -3446,14 +3496,14 @@ index a94b15f..04195e3 100644
      def _without_copies_refused_here(self, objects: list[dict]) -> tuple[list[dict], dict]:
          """web-p7 review 4 B2: the server's state the audit judges, without
 diff --git a/src/sezam/vault/team_log_local.py b/src/sezam/vault/team_log_local.py
-index 6574342..b2cfe2c 100644
+index 6574342..df1edfe 100644
 --- a/src/sezam/vault/team_log_local.py
 +++ b/src/sezam/vault/team_log_local.py
 @@ -747,6 +747,7 @@ class TeamLogMixin:
          here (nothing is sealed with its old one); logging the old key would
          have made it a team folder under a key that seals nothing.
          """
-+        from .own_text import typed_ids
++        from .own_text import for_the_sender
          from .personal_root import moved_subtree_keys, reseal_moved_subtree
  
          state, me = self.team_state(), self._db.get_meta("user_id")
@@ -3465,7 +3515,7 @@ index 6574342..b2cfe2c 100644
 +                    # Nor what was typed and is unsent: whoever reads the team
 +                    # folder is not who it was typed for (sync_send.SendKeys).
 +                    reseal_moved_subtree(self._db, self._dek_mgr, folder, changes, trash=False,
-+                                         left=typed_ids(self._dek_mgr))
++                                         left=for_the_sender(self._dek_mgr))
              except CryptoError:
                  # #513 (stateful-deep 46519984300): the key is a former
                  # admin's, made before it handed the role over; only its KEK
@@ -5262,6 +5312,66 @@ index 0000000..a21eaa0
 +    assert b"typed x" in mine.text[BlobKind.ENTRY_META] and b"typed value" in mine.text[BlobKind.ENTRY_DATA]
 +    typed.forget_kept(typed.old_key)
 +    assert _own_text(typed.vault, typed.x) is None
+diff --git a/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py b/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
+index ad94837..c988232 100644
+--- a/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
++++ b/tests/test_r13_d14_sa_kept_copy_below_a_refused_folder.py
+@@ -58,13 +58,14 @@ def _member(url, inviter_client, tmp_path, monkeypatch, name: str):
+     return vault
+ 
+ 
+-def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edits: bool = False):
++def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edits=False, phone_edits_on=False):
+     """Bob makes Sub in the account's team folder F; the laptop puts an item
+     in it and removes Bob (F, Sub and the item re-keyed); the phone edits the
+     item. Then the server serves Bob's copy of Sub from before the re-key,
+     and the laptop runs a full resync. ``laptop_edits``: the laptop edits
+     the item instead, and the server serves the item's copy before that
+-    edit (on the current key) too."""
++    edit (on the current key) too. ``phone_edits_on``: the phone, which never
++    saw the laptop's edit, edits the item on that server."""
+     url, db = server
+     laptop, phone = _two_devices(url, tmp_path)
+     laptop_client, phone_client = _client(laptop, url), _client(phone, url)
+@@ -95,6 +96,10 @@ def _removed_members_folder_served(server, tmp_path, monkeypatch, *, laptop_edit
+     assert editor_client.push()["conflicts"] == []
+     good_sub = copy.deepcopy(_row(db, sub))
+     _serve(db, served)
++    if phone_edits_on:
++        phone.update_entry(entry, fields=[{"key": "password", "value": "phone", "sensitive": True}])
++        phone_client.push()
++        assert _row(db, entry)["version"] == served[entry]["version"] + 1
+     laptop_client.full_resync(confirmed=True)
+     return db, laptop, phone, laptop_client, phone_client, entry, sub, good_sub, bob
+ 
+@@ -171,6 +176,27 @@ def test_an_own_newer_copy_over_an_older_one_below_a_refused_folder_still_goes_b
+         vault.lock()
+ 
+ 
++def test_two_copies_of_one_number_below_a_refused_folder_are_a_question(server, tmp_path, monkeypatch):  # noqa: F811
++    """Package 3.2: the server went back behind the laptop's edit, and the
++    phone's edit took its number. Once the folder is let in, the pull named a
++    second version and kept the laptop's: neither edit ever reached the other
++    device. It asks, and nothing is replaced before that."""
++    db, laptop, phone, laptop_client, phone_client, entry, sub, good_sub, bob = _removed_members_folder_served(
++        server, tmp_path, monkeypatch, laptop_edits=True, phone_edits_on=True)
++    for _ in range(2):
++        laptop_client.push()
++        laptop_client.pull()
++    assert [c["id"] for c in laptop_client.get_pull_conflicts()] == [entry]
++    assert _value(laptop, entry) == "edit" and outbox.has_write(laptop.db, entry)
++    laptop_client.resolve_conflict(entry, "local")
++    assert laptop_client.push()["conflicts"] == []
++    phone_client.pull()
++    assert _value(phone, entry) == _value(laptop, entry) == "edit"
++    assert not outbox.has_write(laptop.db, entry)
++    for vault in (laptop, phone, bob):
++        vault.lock()
++
++
+ def test_below_a_folder_taken_the_folders_the_same_pass_applies_decide(
+     team, server, tmp_path, monkeypatch,  # noqa: F811
+ ):
 diff --git a/tests/test_r13_d26_sa_reseed_behind_the_log.py b/tests/test_r13_d26_sa_reseed_behind_the_log.py
 index 43527be..cf700ee 100644
 --- a/tests/test_r13_d26_sa_reseed_behind_the_log.py
@@ -5290,10 +5400,48 @@ index c787e15..9d34f66 100644
      desk.pull()
      assert laptop.db.fetchone("SELECT parent_id FROM nodes WHERE id = ?", (t["sub"],))[0] == t["fin"]
 diff --git a/tests/test_r13_edit_vs_move.py b/tests/test_r13_edit_vs_move.py
-index 39cb42e..03e1277 100644
+index 39cb42e..7ca1c86 100644
 --- a/tests/test_r13_edit_vs_move.py
 +++ b/tests/test_r13_edit_vs_move.py
-@@ -239,7 +239,7 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
+@@ -15,6 +15,7 @@ new seal they go into the item's history (review 1 B1).
+ 
+ from __future__ import annotations
+ 
++import base64
+ import json
+ import os
+ 
+@@ -83,6 +84,16 @@ class _Case:
+         assert not self.lap.db.fetchall(
+             "SELECT 1 FROM outbox WHERE kind = 'write' UNION ALL SELECT 1 FROM sync_conflicts")
+ 
++    def puts_y_where_it_is(self):
++        """Package 3.2 B2: the user typed y for the readers of Fin, and another
++        device took its folder into Ops. No program gives it to them by itself:
++        it stays here, unsent and named, until the user moves it to where it is."""
++        self.client.pull()
++        before = _server_object(self.db, self.y)
++        assert self.client.push()["reseal_waits"] == {self.y: misplaced.SEALED_FOR_OTHERS}
++        assert _server_object(self.db, self.y) == before
++        self.lap.move_entry(self.y, self.lap.db.fetchone("SELECT node_id FROM entries WHERE id = ?", (self.y,))[0])
++
+     def removes(self, member):
+         """The removal lands (D5 item 3): Fin has a new key."""
+         old = _key_of(self.lap, self.t["fin"])
+@@ -152,9 +163,11 @@ def test_the_users_own_unsent_edit_goes_and_hers_is_in_the_history(case, device,
+     c.moves(device)
+     if then != "push":
+         c.removes(then)
++    if device == "second":
++        c.puts_y_where_it_is()
+     c.syncs()
+     assert c.read() == ["mine", "mine"]
+-    assert sorted(c.history()) == ["new", "old"]
++    assert sorted(c.history()) == (["mine"] if device == "second" else []) + ["new", "old"]  # a move keeps one too
+ 
+ 
+ @pytest.mark.parametrize("device", ["laptop", "second"])
+@@ -239,7 +252,7 @@ def test_an_unsent_delete_gives_the_removed_member_nothing_new(case, monkeypatch
      c.moves("second")
      if then == "fin_deleted":
          c.second.delete_node(c.t["fin"])
@@ -5302,6 +5450,206 @@ index 39cb42e..03e1277 100644
      c.client.pull()
      if then == "alice":
          c.removes("alice")
+@@ -275,13 +288,16 @@ def test_a_members_unsent_delete_gives_the_removed_member_nothing_new(case, monk
+ @pytest.mark.parametrize("withheld", [False, True])
+ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, withheld):
+     """Two removals: Alice holds the key the first one made. The newest one
+-    withheld by the server: the newest the laptop opens is still not Carol's."""
++    withheld by the server: the newest the laptop opens is still not Carol's.
++
++    Package 3.2 B2: the delete is not sealed again for that. It carries the copy
++    the server has, whatever its key, and the row here keeps what was typed.
++    That y is for the readers of Ops now is a question first."""
+     c = case()
+     c.lap.update_entry(c.y, fields=_pw("mine"))
+     c.lap.delete_entry(c.y)
+     keys, sent = _keys(c, "carol", "fin", "ops"), _sent_by(c.client, monkeypatch)
+     _second_removes(c, "carol")
+-    expected = _key_of(c.second, c.t["fin"])
+     if not withheld:
+         keys = {**keys, **_keys(c, "alice", "fin")}
+     _second_removes(c, "alice")
+@@ -297,11 +313,15 @@ def test_an_unsent_delete_goes_under_the_newest_key_held(case, monkeypatch, with
+ 
+         monkeypatch.setattr(c.lap.dek_mgr, "unlock_dek", unlock)
+     c.client.pull()
+-    held = c.lap.db.fetchone("SELECT encrypted_data FROM entries WHERE id = ?", (c.y,))["encrypted_data"]
+-    assert misplaced.header_key(held) == (expected if withheld else newest)
++    there = _server_object(c.db, c.y)
++    assert [one["id"] for one in c.client.push()["conflicts"]] == [c.y]
++    assert c.y not in [obj["id"] for obj in sent]
++    c.client.resolve_conflict(c.y, "local")
+     c.client.push()
+-    assert c.y in [obj["id"] for obj in sent]
++    assert [obj["payload"] for obj in sent if obj["id"] == c.y] == [base64.b64encode(bytes(there["payload"])).decode()]
+     assert _opened(sent, keys) == []
++    trash.restore_entry(c.lap, c.y)
++    assert c.lap.get_field_value(c.y, "password") == "mine"
+ 
+ 
+ def test_a_conflict_kept_before_is_no_licence_for_the_next_edit(case):
+@@ -332,6 +352,8 @@ def test_what_else_is_a_change_of_the_users_own(case, what):
+         c.lap.update_entry(c.y, fields=_pw("mine"))
+         c.lap.delete_entry(c.y)
+     c.moves("second")
++    if what == "rename":
++        c.puts_y_where_it_is()
+     c.syncs()
+     if what == "rename":
+         assert c.lap.read_entry(c.y)["name"] == "my name"
+@@ -368,9 +390,11 @@ def test_an_item_whose_first_answer_was_lost(case, monkeypatch, mover):
+     third.update_entry(c.y, fields=_pw("new"))
+     assert c.y in {done["id"] for done in third_client.push()["accepted"]}
+     c.moves(mover)
++    if mover == "second":
++        c.puts_y_where_it_is()
+     c.syncs()
+     assert c.read() == ["mine", "mine"]
+-    assert c.history() == ["new"]
++    assert sorted(c.history()) == (["mine"] if mover == "second" else []) + ["new"]  # a move keeps one too
+ 
+ 
+ @pytest.mark.parametrize("mover", ["laptop", "second"])
+@@ -394,6 +418,8 @@ def test_an_item_taken_into_hers_whose_answer_was_lost(case, monkeypatch, own, m
+     c.members.pull()
+     c.alice_edits()
+     c.moves(mover)
++    if mover == "second":
++        c.puts_y_where_it_is()
+     c.syncs()
+     assert c.read() == ["mine" if own else "old"] * 2
+     assert c.history().count("new") == 1
+@@ -566,6 +592,8 @@ def test_a_folder_moved_elsewhere_that_is_a_conflict_here(case, own, keep):
+     assert [row["object_id"] for row in c.lap.db.fetchall("SELECT object_id FROM sync_conflicts")] == [c.hers]
+     c.client.resolve_conflict(c.hers, keep)
+     c.client.push()
++    if own == "edit" and keep == "server":
++        c.puts_y_where_it_is()
+     c.syncs()
+     if own == "delete":
+         assert _server_object(c.db, c.y)["is_deleted"]
+diff --git a/tests/test_r13_r2_launder.py b/tests/test_r13_r2_launder.py
+index 37e259a..9ddcfcd 100644
+--- a/tests/test_r13_r2_launder.py
++++ b/tests/test_r13_r2_launder.py
+@@ -32,7 +32,7 @@ import pytest
+ from sezam import cli, key_vouchers
+ from sezam.crypto.aead import BlobKind, encrypt
+ from sezam.models import ulid_to_bytes
+-from sezam.vault import revocation, trash
++from sezam.vault import misplaced, revocation, trash
+ from tests.test_integration_client_server import (  # noqa: F401  (server: fixture)
+     PASSWORD,
+     _client,
+@@ -213,7 +213,9 @@ def test_two_laptops_put_the_item_back_without_a_conflict(server, tmp_path):  #
+ def test_an_unsent_edit_stays_with_the_readers_of_fin(server, tmp_path):  # noqa: F811
+     """The laptop edited x and had not sent it; Carol, a Fin reader, sealed x
+     under Ops's key as well and the new device signed both. The edit is a
+-    conflict; kept, it goes into Fin, never to Ops's readers."""
++    conflict; kept, it stays on the laptop and is named (package 3.2: it does
++    not go home by itself any more), never sent to Ops's readers. The user
++    puts it into Fin."""
+     url, db = server
+     t = _team(url, tmp_path)
+     t["laptop"].update_entry(t["x"], fields=EDIT)
+@@ -226,6 +228,12 @@ def test_an_unsent_edit_stays_with_the_readers_of_fin(server, tmp_path):  # noqa
+     assert _reads(t["bob"], url, t["x"]) == "v1"  # what Carol gave away herself
+     assert [r[0] for r in t["laptop"].db.fetchall("SELECT object_id FROM sync_conflicts")] == [t["x"]]
+     client.resolve_conflict(t["x"], "local")
++    there = _server_object(db, t["x"])
++    sent = client.push()
++    assert sent["conflicts"] == [] and sent["reseal_waits"] == {t["x"]: misplaced.SEALED_FOR_OTHERS}
++    assert _server_object(db, t["x"]) == there and _reads(t["bob"], url, t["x"]) == "v1"
++    assert t["laptop"].get_field_value(t["x"], "password") == "v2"
++    t["laptop"].move_entry(t["x"], t["fin"])
+     assert client.push()["conflicts"] == []
+     assert _server_object(db, t["x"])["parent_ref"] == t["fin"]
+     _fin_reads(t, url, tmp_path, "v2")
+diff --git a/tests/test_r13_r2_launder_review1.py b/tests/test_r13_r2_launder_review1.py
+index 4ed34a2..516eabd 100644
+--- a/tests/test_r13_r2_launder_review1.py
++++ b/tests/test_r13_r2_launder_review1.py
+@@ -249,6 +249,18 @@ def test_what_an_admin_device_held_goes_back_as_far_as_it_opens(server, tmp_path
+         assert _reads(t["bob"], url, z) == "z"
+ 
+ 
++def _push_and_no_pull(client):
++    """A push whose closing pull does not get through."""
++    def no_pull():
++        raise RuntimeError("no connection")
++
++    client.pull = no_pull
++    try:
++        assert client.push()["not_confirmed"]
++    finally:
++        del client.pull
++
++
+ def _moved_away(db, t, url, tmp_path, move):
+     """Alice's folder Hers with y goes from Fin to Ops: really, by the admin's
+     second device while Alice's newer edit of y lands, or forged and signed by
+@@ -266,7 +278,7 @@ def _moved_away(db, t, url, tmp_path, move):
+         alice.update_entry(y, fields=_pw("alice2"))
+         hers_client.push()
+         second.move_node(hers, t["ops"])
+-        other.push()
++        _push_and_no_pull(other)  # else Alice's edit goes along to Ops with it (package 3.2)
+     for _ in range(2):
+         client.pull()
+         client.push()
+@@ -337,7 +349,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
+         server, tmp_path, monkeypatch, edited, device):  # noqa: F811
+     """bfc33ec left y under Fin's key in the admin's own folder. Edited there
+     with this version it goes under the folder's key; left as it is, the re-key
+-    of Fin does not take it back but seals it for the folder it is in."""
++    of Fin does not take it back but seals it for the folder it is in. What was
++    typed there with bfc33ec and is unsent waits, named, for the admin's own
++    move (package 3.2: only the sender gives it another key, never other
++    readers)."""
+     url, db = server
+     t = _team(url, tmp_path)
+     hers, y, value = _moved_away(db, t, url, tmp_path, "honest")
+@@ -352,6 +367,10 @@ def test_a_vault_of_an_older_version_keeps_the_private_folder_private(
+         assert client.push()["conflicts"] == []
+     value = value if edited == "never" else "private-edit"
+     _remove(t, url, tmp_path, device)
++    if edited == "before":
++        assert client.push()["reseal_waits"] == {y: misplaced.SEALED_FOR_OTHERS}
++        lap.move_entry(y, hers)
++        assert client.push()["conflicts"] == []
+     assert lap.get_field_value(y, "password") == value
+     assert _server_object(db, y)["parent_ref"] == hers
+     assert _sealed_with(_server_object(db, y)) == _key_of(lap, t["mine"])
+@@ -541,7 +560,8 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
+     """B3 (D1, D2). The laptop wrote n (offline, or just sent) before a new
+     device re-keyed Fin; its pull of the new key was cut off before n was sealed again. The
+     next pull brings the signed forged move: n, under the key before, goes
+-    into Fin on its key of now, as x does."""
++    into Fin on its key of now, as x does. Not yet sent it waits, named, for
++    the user, who puts it there (package 3.2)."""
+     url, db = server
+     t = _team(url, tmp_path)
+     lap, client = t["laptop"], _client(t["laptop"], url)
+@@ -567,6 +587,10 @@ def test_an_item_on_an_earlier_key_of_fin_goes_home_too(server, tmp_path, monkey
+     _forge_folder(db, {**t, "laptop": vault}, t["sub"])
+     _signed_by_a_new_device(db, t, url, tmp_path, t["sub"])
+     client.pull()
++    if not landed:
++        assert client.push()["reseal_waits"] == {n: misplaced.SEALED_FOR_OTHERS}
++        assert n not in {o["id"] for o in db._storage["vault_objects"]}
++        lap.move_entry(n, t["fin"])
+     for _ in range(2):
+         assert client.push()["conflicts"] == []
+         client.pull()
+@@ -598,7 +622,7 @@ def test_the_last_edit_of_a_member_comes_along(server, tmp_path, device, damaged
+         alice.update_entry(y, fields=_pw("last"))
+         hers_client.push()
+         second.move_node(hers, t["ops"])
+-        other.push()
++        _push_and_no_pull(other)  # else her edit goes along to Ops with it (package 3.2)
+         if damaged:
+             row = _server_object(db, y)
+             payload = _damage(bytes(row["payload"])) if damaged == "fields" else _sealed(
 diff --git a/tests/test_r13_web_rebase_over_rekey_rules.py b/tests/test_r13_web_rebase_over_rekey_rules.py
 index 20f8961..feec9cd 100644
 --- a/tests/test_r13_web_rebase_over_rekey_rules.py
@@ -5405,6 +5753,161 @@ index 4d6a82f..3944ca7 100644
      for vault in (laptop, second):
          vault.lock()
  
+diff --git a/tests/test_reseal_ownership_rules.py b/tests/test_reseal_ownership_rules.py
+index db13511..aad0330 100644
+--- a/tests/test_reseal_ownership_rules.py
++++ b/tests/test_reseal_ownership_rules.py
+@@ -221,18 +221,23 @@ def test_nothing_is_sealed_into_another_accounts_folder_that_is_not_this_devices
+     assert _served_key(db, second_item) == old_side
+ 
+ 
+-def test_an_unsent_delete_goes_out_on_the_current_key(scene):
+-    """Its writer seals it again before the push: sent on the replaced key, a
+-    removed member would read the deleted item's last content."""
++def test_an_unsent_delete_goes_out_with_the_copy_the_server_has(scene):
++    """Package 3.2: nothing seals it again. Its request carries the copy the
++    server has, so a removed member finds nothing in it he did not have, and
++    the row here stays under the key it was deleted under."""
+     db, _admin, (bob, bob_client), items, (old_side, _old_sub), new_side = scene
+     late = items["late"]
+     assert _queued(bob, late) and _header(bob, "entries", late) == old_side
++
++    def served():
++        return next(o for o in db._storage["vault_objects"] if o["id"] == late)
++
++    there = bytes(served()["payload"])
+     bob_client.pull()
+     assert _row(bob, "entries", late)["is_deleted"]
+-    assert _header(bob, "entries", late) == new_side
++    assert _header(bob, "entries", late) == old_side
+     assert late in _accepted(bob_client)
+-    served = next(o for o in db._storage["vault_objects"] if o["id"] == late)
+-    assert served["is_deleted"] and _served_key(db, late) == new_side
++    assert served()["is_deleted"] and bytes(served()["payload"]) == there
+ 
+ 
+ def test_a_delete_the_server_holds_stays_on_its_key_for_its_writer_and_the_owner(scene):
+diff --git a/tests/test_reseed_sends_every_named_key.py b/tests/test_reseed_sends_every_named_key.py
+index 3fefae5..6ff1c64 100644
+--- a/tests/test_reseed_sends_every_named_key.py
++++ b/tests/test_reseed_sends_every_named_key.py
+@@ -21,30 +21,21 @@ object it signs may have), while the confirmed log lets it open the key;
+ with the archive under it. Nothing is sealed again, no envelope is made, and
+ the password change afterwards wraps it again with the rest.
+ 
+-Until the reseal (plan WP3, 84a8b3d) this test reached the member's key
+-through the first device's unsent delete; the reseal now seals that one
+-again on the folder's current key at the pull (plan section 5: a removed
+-member would otherwise read the deleted item's last content), which is
+-asserted here too. The sent delete the re-key missed is what still reaches
+-the reseed on the member's key. The reseed queues it again, so its push
+-seals it again on the folder's current key too (this device's unsent delete
+-now) whenever this device holds that key ('reseal-at-reseed': the member's
+-key is sent all the same). Only where it does not, the reseal's fallback
+-(plan section 5, R18-H3) sends the tombstone as it is, on the member's key
+-('reseal-falls-back', simulated as the missing target of a device without
+-the folder's current key): there the key this module sends is what keeps
+-the trash readable on a new device.
++Since package 3.2 no delete is sealed again after a pull or at a reseed: its
++request carries the copy the server had last, so no removed member reads what
++was deleted unsent, and the row here stays under the key it was deleted under.
++So the unsent deletes of the first device reach the reseeded server on the
++folder's current key (the re-key's copies of them), and the sent one on the
++member's key: there the key this module sends is what keeps the trash readable
++on a new device.
+ """
+ 
+ from __future__ import annotations
+ 
+-import pytest
+-
+ from sezam import cli, teamlog
+ from sezam.crypto.aead import parse_envelope
+ from sezam.models import bytes_to_ulid
+ from sezam.vault import revocation, trash
+-from sezam.vault.sync_client import SyncClient
+ from sezam.vault.reseed import reseed_server
+ from sezam.vault.team_migration import hand_over_admin
+ from tests.key_changes import change_keys
+@@ -91,20 +82,7 @@ def _no_pull(*_a, **_k):
+     raise RuntimeError("Network error: the pull did not get through")
+ 
+ 
+-def _without_targets_for(key: str):
+-    """SyncClient._successor_targets as on a device that does not hold the
+-    folder's current key to seal ``key``'s copies again on (its
+-    get_dek_for_node raises KeyError: no target, the copy goes as it is)."""
+-    original = SyncClient._successor_targets
+-
+-    def targets(self, wanted):
+-        return original(self, [(dek_id, folder) for dek_id, folder in wanted if bytes_to_ulid(dek_id) != key])
+-
+-    return targets
+-
+-
+-@pytest.mark.parametrize("current_key_held", [True, False], ids=["reseal-at-reseed", "reseal-falls-back"])
+-def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, monkeypatch, current_key_held):  # noqa: F811
++def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path):  # noqa: F811
+     url, db = server
+     _db, admin, admin_client, bob, bob_client = team
+     _found_with_bob(admin_client, bob)
+@@ -160,24 +138,18 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
+         own_key = teamlog.current_key(second_client.team_state(), folder)
+         admin_client.pull()
+         before = {i: _row(admin, i) for i in (item, earlier, kept, gone)}
+-        # The sent delete stays on Bob's key (R18-H3), here and on the
+-        # server; the unsent one went to the folder's current key (plan WP3).
++        # The sent delete stays on Bob's key (R18-H3), here and on the server;
++        # so does the unsent one here (package 3.2: the pull seals nothing of it).
+         assert before[gone]["is_deleted"] and _sealed_with(before[gone]["encrypted_meta"]) == bobs_key
+         assert _served_copies_keys(db)[gone] == bobs_key
+-        assert before[item]["is_deleted"] and _sealed_with(before[item]["encrypted_meta"]) == own_key
++        assert before[item]["is_deleted"] and _sealed_with(before[item]["encrypted_meta"]) == bobs_key
+         assert len({bobs_key, earlier_key, own_key}) == 3
+         assert bobs_key in set(admin.db.get_meta_json("foreign_dek_ids") or [])
+         assert _trash_names(admin) == {item: "db", earlier: "old", gone: "gone"}
+ 
+         _wipe(db)
+         _forget_server_cache()
+-        if not current_key_held:
+-            # The reseal's fallback (plan section 5, R18-H3): a tombstone
+-            # whose folder's current key this device does not hold to seal it
+-            # on stays on its key, here through the reseed's push.
+-            monkeypatch.setattr(SyncClient, "_successor_targets", _without_targets_for(bobs_key))
+         assert reseed_server(admin, url, PASSWORD)["conflicts"] == []
+-        monkeypatch.undo()
+ 
+         # The reseeded server serves the key of every copy it serves.
+         served = _served_keys(db)
+@@ -189,18 +161,17 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
+         assert not [o for o in db._storage["vault_objects"] if o["object_type"] == "envelope"
+                     and o.get("target_user_id") == bob_id and not o["is_deleted"]]
+         assert {o["owner_id"] for o in db._storage["vault_objects"]} == {admin_id}
+-        # The trash is not sealed again: the tombstones went as they were;
+-        # only the one the reseed queued again on a replaced key was sealed
+-        # again by the reseal before the push (it is this device's unsent
+-        # delete now: plan WP3, mutant RL9), unless the fallback kept it.
++        # The unsent deletes went with the copies the server had last, on the
++        # folder's current key, whatever the rows here lie under; the unsent
++        # edit got that key when it was sent (package 3.2). The delete sent
++        # before goes as it was, on the member's key.
+         after = {i: _row(admin, i) for i in (item, earlier, kept, gone)}
+-        for untouched in (item, earlier, kept, gone) if not current_key_held else (item, earlier, kept):
+-            assert bytes(after[untouched]["encrypted_meta"]) == bytes(before[untouched]["encrypted_meta"])
+-            assert after[untouched]["version"] == before[untouched]["version"]
+-        if current_key_held:
+-            assert after[gone]["is_deleted"] and after[gone]["version"] == before[gone]["version"] + 1
+-            assert _sealed_with(after[gone]["encrypted_meta"]) == own_key
+-        assert _served_copies_keys(db)[gone] == (own_key if current_key_held else bobs_key)
++        for deleted in (item, earlier):
++            assert _sealed_with(after[deleted]["encrypted_meta"]) == _sealed_with(before[deleted]["encrypted_meta"])
++            assert after[deleted]["is_deleted"] and _served_copies_keys(db)[deleted] == own_key
++        assert _served_copies_keys(db)[kept] == _sealed_with(after[kept]["encrypted_meta"]) == own_key
++        assert bytes(after[gone]["encrypted_meta"]) == bytes(before[gone]["encrypted_meta"])
++        assert after[gone]["version"] == before[gone]["version"] and _served_copies_keys(db)[gone] == bobs_key
+         assert _trash_names(admin) == {item: "db", earlier: "old", gone: "gone"}
+ 
+         # A new device of the account reads the whole trash and restores it.
 diff --git a/tests/test_revive_above_own_sent_version_sm18.py b/tests/test_revive_above_own_sent_version_sm18.py
 index 3bd9c48..d9f15e3 100644
 --- a/tests/test_revive_above_own_sent_version_sm18.py

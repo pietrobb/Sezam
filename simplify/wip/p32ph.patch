@@ -89,7 +89,7 @@ index d54218c..fe07630 100644
      setState(() {});
      final dropped = _vault.lastDropExport;
 diff --git a/mobile/lib/services/database_service.dart b/mobile/lib/services/database_service.dart
-index 024df68..e28c3a3 100644
+index 024df68..f4e71a3 100644
 --- a/mobile/lib/services/database_service.dart
 +++ b/mobile/lib/services/database_service.dart
 @@ -32,7 +32,7 @@ bool isExportFileName(String name) =>
@@ -534,7 +534,7 @@ index 024df68..e28c3a3 100644
          whereArgs: [objectId],
        );
 +      final theirs = questionCopy(rows.firstOrNull);
-+      if (theirs == null || !await _queued(txn, objectId)) return false;
++      if (theirs == null) return false;
 +      await _buildOn(txn, theirs);
        return true;
      });
@@ -935,7 +935,7 @@ index 534062f..3083ff9 100644
  /// queued; else null.
  Future<Map<String, Object?>?> queuedBaseOf(
 diff --git a/mobile/lib/services/sync_service.dart b/mobile/lib/services/sync_service.dart
-index fb9beb0..f1cda55 100644
+index fb9beb0..bde4380 100644
 --- a/mobile/lib/services/sync_service.dart
 +++ b/mobile/lib/services/sync_service.dart
 @@ -19,6 +19,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -996,7 +996,7 @@ index fb9beb0..f1cda55 100644
  /// The state hash fields of a vault_objects row or a server copy.
  Map<String, dynamic> stateObject(Map<String, Object?> row) => {
    'id': row['id'] as String,
-@@ -1034,97 +1048,160 @@ class SyncService {
+@@ -1034,97 +1048,163 @@ class SyncService {
  
    // ── Delta Push ──
  
@@ -1038,16 +1038,16 @@ index fb9beb0..f1cda55 100644
 +        pulled: pulledNow(),
 +      );
 +    }
-+    // The log first: it names the keys. While the pull that follows it fails,
-+    // only the team's rows wait for it (INV-7).
++    // The log first: it names the keys. While it, or the pull that follows it,
++    // does not come, only the team's rows wait for it (INV-7).
 +    Object? behind;
-+    if (await _teamLogMovedOn()) {
-+      try {
++    try {
++      if (await _teamLogMovedOn()) {
 +        _toTell(await _pull(fullResync: false));
 +        await _vault.reloadData();
-+      } catch (e) {
-+        behind = e;
 +      }
++    } catch (e) {
++      behind = e;
 +    }
 +    var accepted = 0;
 +    var said = const <String, String>{};
@@ -1088,12 +1088,15 @@ index fb9beb0..f1cda55 100644
 +              "changes' or 'Use server versions'"
 +        else if (said[row['id']] case final why?)
 +          "${row['id']}: $why",
++      // The answer is unsigned: refused under a name this phone does not hold.
++      for (final MapEntry(key: id, value: why) in said.entries)
++        if (await _db.getObject(id) == null) '$id: $why',
 +    ];
 +    return PushResult(
 +      accepted: accepted,
 +      conflicts: errors.length,
 +      errors: errors,
-+      pulled: pulledNow(),
++      pulled: notConfirmed == null ? pulledNow() : null,
 +      notConfirmed: notConfirmed,
 +    );
 +  }
@@ -1225,7 +1228,7 @@ index fb9beb0..f1cda55 100644
  
      final keyEpoch =
          int.tryParse(await _db.getSetting('key_epoch') ?? '0') ?? 0;
-@@ -1139,12 +1216,19 @@ class SyncService {
+@@ -1139,12 +1219,19 @@ class SyncService {
          ? checkpoint!['commit_token'] as String?
          : null;
      var acceptedCount = 0;
@@ -1251,7 +1254,7 @@ index fb9beb0..f1cda55 100644
        final response = await _http.post(
          Uri.parse('$_serverUrl/api/sync'),
          headers: _authHeaders(),
-@@ -1166,7 +1250,7 @@ class SyncService {
+@@ -1166,7 +1253,7 @@ class SyncService {
          // Review 12 of d70aba5: this one unsigned answer set the flag, which
          // spares the pull's gate its second question. The pull decides now
          // (R11-P0-4): a server that went back sets it and throws there.
@@ -1260,7 +1263,7 @@ index fb9beb0..f1cda55 100644
          throw const SyncException(
            operation: 'push',
            statusCode: 409,
-@@ -1180,8 +1264,6 @@ class SyncService {
+@@ -1180,8 +1267,6 @@ class SyncService {
  
        final data = jsonDecode(response.body) as Map<String, dynamic>;
        final accepted = data['accepted'] as List? ?? [];
@@ -1269,7 +1272,7 @@ index fb9beb0..f1cda55 100644
        final sent = {for (final obj in chunk) obj['id'] as String: obj};
        final db = await _db.database;
        final conflicts = [
-@@ -1195,90 +1277,76 @@ class SyncService {
+@@ -1195,90 +1280,77 @@ class SyncService {
                await isKeyOnly(db, sent[c['id']]!)))
              c,
        ];
@@ -1352,6 +1355,7 @@ index fb9beb0..f1cda55 100644
 +        final version = c['server_version'];
 +        final hash = c['server_payload_hash'];
 +        if (c['code'] != collectedObjectCode ||
++            sent[c['id']] == null ||
 +            open.contains(c['id']) ||
 +            // Unsigned: a base the server never takes (422 for the whole
 +            // push) would hold back everything this phone has to send.
@@ -1376,7 +1380,7 @@ index fb9beb0..f1cda55 100644
 -              : '${c['id']}: ${c['error'] ?? 'conflict'}',
 -        ),
 -      );
-     }
+-    }
 -
 -    if (rebuilt) {
 -      // What this push refused is refused again, and reported, by that one.
@@ -1386,7 +1390,7 @@ index fb9beb0..f1cda55 100644
 -        conflicts: after.conflicts,
 -        errors: after.errors,
 -      );
--    }
+     }
 -    return PushResult(
 -      accepted: acceptedCount,
 -      conflicts: conflictCount,
@@ -1419,7 +1423,7 @@ index fb9beb0..f1cda55 100644
    // ── Delta Pull ──
  
    String _checkpointKey([String? userId]) {
-@@ -1632,12 +1700,13 @@ class SyncService {
+@@ -1632,12 +1704,13 @@ class SyncService {
          );
        }
        if (checkpoint != null) {
@@ -1435,7 +1439,7 @@ index fb9beb0..f1cda55 100644
            ],
          );
          checkpointKey = _checkpointKey(checkpointUserId);
-@@ -1795,11 +1864,12 @@ class SyncService {
+@@ -1795,11 +1868,12 @@ class SyncService {
    }) async {
      final objects = <String, Map<String, dynamic>>{};
      if (!replaceAll) {
@@ -1450,7 +1454,7 @@ index fb9beb0..f1cda55 100644
        }
        for (final conflict in await _db.getSyncConflicts()) {
          // web-p7 review 2 B1: a named conflict below a refused folder holds
-@@ -2072,7 +2142,6 @@ class SyncService {
+@@ -2072,7 +2146,6 @@ class SyncService {
      await _finishInterruptedResyncExports();
      final dirty = await _db.getDirtyObjects();
      final dirtyCount = dirty.length;
@@ -1458,7 +1462,7 @@ index fb9beb0..f1cda55 100644
      // R1 (review C11): what the mirror opens is kept before the server's
      // rows replace it.
      await _vault.keepAllOpenable();
-@@ -2170,36 +2239,43 @@ class SyncService {
+@@ -2170,36 +2243,43 @@ class SyncService {
  
    /// Pull new objects from server since last known commit_seq.
    Future<PullResult> pull() => _exclusive(() async {
@@ -1525,7 +1529,7 @@ index fb9beb0..f1cda55 100644
  
      final checkpoint = await _loadSyncCheckpoint();
      final storedSeq = await _db.getLastCommitSeq();
-@@ -2838,7 +2914,7 @@ class SyncService {
+@@ -2838,7 +2918,7 @@ class SyncService {
        for (final row in await _db.getAllObjects()) {
          if (heldIds.contains(row['id'])) {
            heldBack.add(Map<String, dynamic>.from(row));
@@ -1534,7 +1538,7 @@ index fb9beb0..f1cda55 100644
          }
        }
      }
-@@ -2903,7 +2979,7 @@ class SyncService {
+@@ -2903,7 +2983,7 @@ class SyncService {
            final row = await _heldThroughResync(held[id]);
            if (row == null) continue;
            heldBack.add(Map<String, dynamic>.from(row));
@@ -1543,7 +1547,7 @@ index fb9beb0..f1cda55 100644
          }
        }
      }
-@@ -2917,12 +2993,21 @@ class SyncService {
+@@ -2917,12 +2997,21 @@ class SyncService {
        };
        final floor = data['gc_floor_seq'];
        final keptByResync = await keptThroughResync(await _db.database);
@@ -1568,7 +1572,7 @@ index fb9beb0..f1cda55 100644
              objectType: (item['object'] as PullObject).objectType,
              version: (item['object'] as PullObject).version,
              hash: (item['object'] as PullObject).payloadHash,
-@@ -2935,6 +3020,14 @@ class SyncService {
+@@ -2935,6 +3024,14 @@ class SyncService {
        final stale = {
          for (final e in decisions.entries)
            if (e.value == 'keep_held' || e.value == 'equivocation') e.key,
@@ -1583,7 +1587,7 @@ index fb9beb0..f1cda55 100644
        };
        equivocations.addAll([
          for (final e in decisions.entries)
-@@ -3076,9 +3169,9 @@ class SyncService {
+@@ -3076,9 +3173,9 @@ class SyncService {
          seq: cursor,
          checkpointKey: _checkpointKey(),
          encryptedCheckpoint: encryptedCheckpoint,
@@ -1594,7 +1598,7 @@ index fb9beb0..f1cda55 100644
      _vault.teamLog = teamLog;
      // INV-7: the copy fetched again ends the refusal; the team keys open now.
      if (_vault.teamLogRefusal != null && _vault.isUnlocked)
-@@ -3115,6 +3208,19 @@ class SyncService {
+@@ -3115,6 +3212,19 @@ class SyncService {
        await _db.setSetting('key_epoch', serverKeyEpoch.toString());
      }
      final stillNotServed = await _noteNotServed(notServed, servedIds);
@@ -1614,17 +1618,27 @@ index fb9beb0..f1cda55 100644
      if (stillNotServed.isNotEmpty) {
        debugPrint(notServedWarning(stillNotServed.length));
      }
-@@ -3846,14 +3952,34 @@ class SyncService {
-       await pull();
+@@ -3830,7 +3940,7 @@ class SyncService {
+     // tree's back: the push sends them, the pull below fetches again (and throws).
+     if (_vault.teamLogRefusal?.cause == 'local_damaged') {
+       try {
+-        await pull();
++        _toTell(await pull());
+       } on Exception {
+         // Reported by the pull after the push.
+       }
+@@ -3843,17 +3953,34 @@ class SyncService {
+       // With the KEK from the server's current salt the pull takes the
+       // server's epoch over first, and the unsent changes go out under it.
+       if (!_vault.kekMatchesServer) rethrow;
+-      await pull();
++      _toTell(await pull());
        pushResult = await push();
      }
 -    final pullResult = await pull();
 +    // The push closed with a pull, unless it had nothing to send or that pull
 +    // failed: this one throws what is wrong then.
-+    if (pushResult.pulled case final pulled?) _toTell(pulled);
-+    if (pushResult.pulled == null || pushResult.notConfirmed != null) {
-+      _toTell(await _pull(fullResync: false));
-+    }
++    _toTell(pushResult.pulled ?? await _pull(fullResync: false));
 +    final pulled = _told()!;
  
      // If we pulled new data, reload decrypted cache in vault_service
@@ -1652,7 +1666,7 @@ index fb9beb0..f1cda55 100644
    }
  
    // ── Helpers ──
-@@ -4080,12 +4206,24 @@ class SyncService {
+@@ -4080,12 +4207,25 @@ class SyncService {
  class PushResult {
    final int accepted;
    final int conflicts;
@@ -1661,7 +1675,8 @@ index fb9beb0..f1cda55 100644
    final List<String> errors;
  
 +  /// What the pulls of this push brought and have to tell; null without one
-+  /// (nothing was sent and nothing waits, or [notConfirmed]).
++  /// (nothing was sent and nothing waits) and when the last one failed
++  /// ([notConfirmed]): the next pull tells it then.
 +  final PullResult? pulled;
 +
 +  /// Why the pull that closes the push failed; the push itself did not. What
@@ -1678,7 +1693,7 @@ index fb9beb0..f1cda55 100644
  }
  
 diff --git a/mobile/lib/services/vault_service.dart b/mobile/lib/services/vault_service.dart
-index f283550..6bba8f9 100644
+index f283550..ee81e60 100644
 --- a/mobile/lib/services/vault_service.dart
 +++ b/mobile/lib/services/vault_service.dart
 @@ -14,8 +14,9 @@ import 'dart:convert';
@@ -2883,7 +2898,7 @@ index f283550..6bba8f9 100644
        await _resealOwnSent();
        await _loadDecryptedData();
      } catch (_) {
-@@ -3451,19 +3580,382 @@ class VaultService {
+@@ -3451,19 +3580,386 @@ class VaultService {
      }
    });
  
@@ -3014,7 +3029,11 @@ index f283550..6bba8f9 100644
 +              sent.any(
 +                (s) => s.version == version && s.hash == form['payload_hash'],
 +              ));
-+      final atBase = version == base && row['payload_hash'] == row['base_hash'];
++      // (A delete has the bytes of what it was made on: no mark of that.)
++      final atBase =
++          row['is_deleted'] != 1 &&
++          version == base &&
++          row['payload_hash'] == row['base_hash'];
 +      final sealed = _sealedUnder(
 +        row['object_type'] as String,
 +        form['payload'] as Uint8List,
@@ -3274,7 +3293,7 @@ index f283550..6bba8f9 100644
    /// [dekId] unwrapped from its key row under this account's KEK, or null.
    Future<Uint8List?> _ownWrappedDek(String dekId) async {
      final row = await _db.getObject(dekId);
-@@ -3482,9 +3974,10 @@ class VaultService {
+@@ -3482,9 +3978,10 @@ class VaultService {
      }
    }
  
@@ -3287,7 +3306,7 @@ index f283550..6bba8f9 100644
  
    /// R12-N7 (review 12 of d70aba5): the KEKs before each password change,
    /// each wrapped under the current KEK (as a DEK under [formerKekId]). An
-@@ -3542,7 +4035,9 @@ class VaultService {
+@@ -3542,7 +4039,9 @@ class VaultService {
        final payload = raw is String ? base64Decode(raw) : raw as Uint8List;
        final dekId = _sealedUnder(row['object_type'] as String, payload);
        if (dekId == null || keys.containsKey(dekId)) continue;
@@ -3298,7 +3317,7 @@ index f283550..6bba8f9 100644
        final key = _deks[dekId] ?? kept;
        if (key == null) continue;
        keys[dekId] = base64Encode(
-@@ -3553,256 +4048,6 @@ class VaultService {
+@@ -3553,256 +4052,6 @@ class VaultService {
      return keys;
    });
  
@@ -3555,7 +3574,7 @@ index f283550..6bba8f9 100644
    /// R13 b3 (int10-e review 2, B3; the desktop's may_reseal "mine", the
    /// page's resealOwnWritesUnderSuccessors): what this account wrote in a
    /// team folder and the server took, live, on a key of that folder a re-key
-@@ -3830,7 +4075,8 @@ class VaultService {
+@@ -3830,7 +4079,8 @@ class VaultService {
      final serverHolds = await serverHoldsIt(db);
      var changed = false;
      final due = <String, String>{}; // id -> the team key it is under
@@ -3565,7 +3584,7 @@ index f283550..6bba8f9 100644
        if (row['is_deleted'] == 1) continue;
        if (row['queued'] == 1) {
          if (!await isKeyOnly(db, row)) continue;
-@@ -3838,9 +4084,10 @@ class VaultService {
+@@ -3838,9 +4088,10 @@ class VaultService {
              teamLogWriteRefusal(team, _userId!, row, rows) == null) {
            continue;
          }
@@ -3577,7 +3596,7 @@ index f283550..6bba8f9 100644
        }
        final sealed = _sealedUnder(
          row['object_type'] as String,
-@@ -3877,7 +4124,7 @@ class VaultService {
+@@ -3877,7 +4128,7 @@ class VaultService {
        )).any((f) => !serverHolds(rows[f.id]!))) {
          continue;
        }
@@ -3586,7 +3605,7 @@ index f283550..6bba8f9 100644
        if (version > maxObjectVersion) continue;
        final old = await _replacedDek(sealed, team);
        if (old == null) continue;
-@@ -3928,7 +4175,10 @@ class VaultService {
+@@ -3928,7 +4179,10 @@ class VaultService {
            queued: true,
            writePolicy: row['write_policy'] as String?,
            accessLevel: row['access_level'] as String?,
@@ -3598,7 +3617,7 @@ index f283550..6bba8f9 100644
            keyOnly: true,
          );
          changed = true;
-@@ -3944,22 +4194,7 @@ class VaultService {
+@@ -3944,22 +4198,7 @@ class VaultService {
    /// (the server's word).
    bool _accountSigned(Map<String, dynamic> row) {
      final signer = row['signer_id'] as String?;
@@ -3622,7 +3641,7 @@ index f283550..6bba8f9 100644
    }
  
    /// [dekId], a replaced key of a team folder, from the key store: kept under
-@@ -3988,9 +4223,8 @@ class VaultService {
+@@ -3988,9 +4227,8 @@ class VaultService {
    }
  
    /// The folder or item [row], sealed with a key in [keys], as it is under
@@ -3634,7 +3653,7 @@ index f283550..6bba8f9 100644
    Uint8List? _sealAgain(
      Map<String, dynamic> row,
      Map<String, Uint8List> keys,
-@@ -3998,45 +4232,36 @@ class VaultService {
+@@ -3998,45 +4236,36 @@ class VaultService {
      Uint8List dek,
      int version,
    ) {
@@ -3704,7 +3723,7 @@ index f283550..6bba8f9 100644
    void _ensureUnlocked() {
      if (!isUnlocked) {
        throw StateError('Vault is locked. Call unlock() first.');
-@@ -4181,7 +4406,7 @@ class VaultService {
+@@ -4181,7 +4410,7 @@ class VaultService {
        queued: true,
      );
  
@@ -4204,10 +4223,10 @@ index 01f2c8f..b5dc423 100644
  }
 diff --git a/mobile/test/phone_b896ea5_test.dart b/mobile/test/phone_b896ea5_test.dart
 new file mode 100644
-index 0000000..84dec08
+index 0000000..4652c1b
 --- /dev/null
 +++ b/mobile/test/phone_b896ea5_test.dart
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,103 @@
 +// Package 3.2: a phone of b896ea5 (tests/fixtures/phone_b896ea5, made by that
 +// version's own code) opens with this one. tests/test_phone_of_b896ea5.py
 +// sets it up and runs this file with SEZAM_X3_* set; without them the tests
@@ -4216,13 +4235,11 @@ index 0000000..84dec08
 +import 'dart:convert';
 +import 'dart:io';
 +
-+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:http/http.dart' as http;
 +import 'package:sezam_mobile/services/auth_service.dart';
 +import 'package:sezam_mobile/services/database_service.dart';
 +import 'package:sezam_mobile/services/vault_service.dart';
-+import 'package:shared_preferences/shared_preferences.dart';
 +
 +import 'support/key_store_rows.dart';
 +import 'support/real_server_phone.dart';
@@ -4232,31 +4249,14 @@ index 0000000..84dec08
 +void main() {
 +  final dir = env['SEZAM_X3_DIR'];
 +
-+  /// The old phone's app folder, Keychain and preferences.
-+  Future<Map<String, dynamic>> oldPhone() async {
-+    await setUpPhone('$dir/app');
-+    final old =
-+        jsonDecode(File('$dir/phone.json').readAsStringSync())
-+            as Map<String, dynamic>;
-+    for (final e in (old['keychain'] as Map).entries) {
-+      await const FlutterSecureStorage().write(
-+        key: e.key as String,
-+        value: e.value as String,
-+      );
-+    }
-+    SharedPreferences.setMockInitialValues(
-+      (old['preferences'] as Map).cast<String, Object>(),
-+    );
-+    Directory('$dir/app/vault').createSync(recursive: true);
-+    File('$dir/phone.db').copySync('$dir/app/vault/sezam_vault.db');
-+    return jsonDecode(File('$dir/config.json').readAsStringSync())
-+        as Map<String, dynamic>;
-+  }
-+
 +  test(
 +    'the keys of unsent text go among the kept keys, whole or not at all',
 +    () async {
-+      final cfg = await oldPhone();
++      await setUpPhone('$dir/app');
++      await oldPhone(dir!);
++      final cfg =
++          jsonDecode(File('$dir/config.json').readAsStringSync())
++              as Map<String, dynamic>;
 +      await http.runWithClient(() async {
 +        final auth = AuthService();
 +        final vault = VaultService();
@@ -4331,7 +4331,7 @@ index 0000000..84dec08
 +  );
 +}
 diff --git a/mobile/test/phone_device_test.dart b/mobile/test/phone_device_test.dart
-index 7d642cb..f88afb5 100644
+index 7d642cb..fbcda09 100644
 --- a/mobile/test/phone_device_test.dart
 +++ b/mobile/test/phone_device_test.dart
 @@ -7,6 +7,7 @@
@@ -4342,7 +4342,15 @@ index 7d642cb..f88afb5 100644
  import 'dart:convert';
  import 'dart:io';
  
-@@ -41,6 +42,9 @@ void main() {
+@@ -29,6 +30,7 @@ void main() {
+     'the phone takes commands',
+     () async {
+       await setUpPhone('$dir/app');
++      if (File('$dir/phone.json').existsSync()) await oldPhone(dir!);
+       final net = Net();
+       await http.runWithClient(() async {
+         final auth = AuthService();
+@@ -41,6 +43,9 @@ void main() {
          final resolved = <String>[];
          // web-p7 review 2 B1: what the last pull gave the conflict dialog.
          var pulledConflicts = <String>[];
@@ -4352,7 +4360,7 @@ index 7d642cb..f88afb5 100644
          Map<String, Object>?
          told; // what the password dialog tells after the change
  
-@@ -82,6 +86,14 @@ void main() {
+@@ -82,6 +87,14 @@ void main() {
                for (final c in await DatabaseService().getSyncConflicts())
                  c['object_id'],
              ],
@@ -4367,7 +4375,7 @@ index 7d642cb..f88afb5 100644
              'session': sync.isAuthenticated,
              // R12-N1: kept, though a list from 0 left them out.
              'not_served': jsonDecode(
-@@ -94,12 +106,16 @@ void main() {
+@@ -94,12 +107,16 @@ void main() {
            final root = vault.rootNodeId;
            String parentOf(Object? p) =>
                p == null || p == 'ROOT' ? root! : p as String;
@@ -4389,7 +4397,7 @@ index 7d642cb..f88afb5 100644
            ];
            switch (cmd['action']) {
              case 'connect':
-@@ -270,9 +286,9 @@ void main() {
+@@ -270,9 +287,9 @@ void main() {
                await vault.reloadData();
                return taken ? null : 'not resolved';
              case 'pull':
@@ -4402,29 +4410,36 @@ index 7d642cb..f88afb5 100644
                await vault.reloadData();
                return null;
              // The Sync button's key-change dialog, answered "accept" (the user
-@@ -287,6 +303,11 @@ void main() {
+@@ -286,7 +303,18 @@ void main() {
+               }
                return 'no key change to accept';
              case 'push':
-               final pushed = await sync.push();
-+              pulledConflicts = [
-+                for (final c in pushed.pulled?.conflicts ?? const []) c.id,
-+              ];
-+              equivocations = [...?pushed.pulled?.equivocations];
-+              notConfirmed = pushed.notConfirmed != null;
+-              final pushed = await sync.push();
++              final dynamic pushed = await sync.push();
++              // dynamic: this file also runs on the code before package 3.2,
++              // whose push ends without a pull.
++              try {
++                notConfirmed = pushed.notConfirmed != null;
++                pulledConflicts = [
++                  for (final c in pushed.pulled?.conflicts ?? const []) c.id,
++                ];
++                equivocations = [...?pushed.pulled?.equivocations];
++              } on NoSuchMethodError {
++                notConfirmed = false;
++              }
                await vault.reloadData();
                return pushed.errors.isEmpty
                    ? null
-@@ -325,6 +346,9 @@ void main() {
+@@ -325,6 +353,8 @@ void main() {
            String? error;
            resolved.clear();
            pulledConflicts = [];
 +          equivocations = [];
 +          notConfirmed = false;
-+          net.pushed.clear();
            told = null;
            // What fails during this command: {"down": [path], "drop": path (a
            // POST's answer), "refuse": {path, method, status, body}, "lock_at":
-@@ -345,6 +369,13 @@ void main() {
+@@ -345,6 +375,13 @@ void main() {
            net.onSend = fault['lock_at'] == null
                ? null
                : (path) => path == fault['lock_at'] ? vault.lock() : null;
@@ -4438,25 +4453,29 @@ index 7d642cb..f88afb5 100644
            final kill = fault['kill'] as Map<String, dynamic>?;
            appKill = kill == null
                ? null
-@@ -381,6 +412,12 @@ void main() {
+@@ -381,8 +418,16 @@ void main() {
              'view': await view(),
              'resolved': resolved,
              'pulled_conflicts': pulledConflicts,
 +            'equivocations': equivocations,
 +            'not_confirmed': notConfirmed,
++            // Since the last answer, those of a sync in the background too.
 +            'pushed': [
 +              for (final body in net.pushed)
 +                (jsonDecode(body) as Map)['objects'],
 +            ],
              'told': told,
            });
++          net.pushed.clear();
            File('$dir/res$n.json.tmp').writeAsStringSync(out);
+           File('$dir/res$n.json.tmp').renameSync('$dir/res$n.json');
+         }
 diff --git a/mobile/test/phone_unsent_edit_test.dart b/mobile/test/phone_unsent_edit_test.dart
 new file mode 100644
-index 0000000..dd49c43
+index 0000000..85f9bdc
 --- /dev/null
 +++ b/mobile/test/phone_unsent_edit_test.dart
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,966 @@
 +// Package 3.2, the phone: what is typed here and not sent yet. One place
 +// gives it number, key and signature (VaultService.rowsToSend), only a pull
 +// ends it or moves what it builds on, and a question about nothing the user
@@ -4904,6 +4923,24 @@ index 0000000..dd49c43
 +      expect(await asked(), {x});
 +    });
 +
++    test('nor while the team log is refused', () async {
++      await vault.updateEntry(entryId: y, fields: password('mine'));
++      final mineNow = await row(y);
++      final key = crypto.entryPayloadDekId(mineNow['payload'] as Uint8List);
++      final said = await says(mineNow, key);
++      expect(await pulls(y, 3, key, said, parent: mine, signer: me), {y});
++      await db.setSetting(teamLogRecordsSetting, '[]');
++      expect(await asked(), {y});
++      expect(vault.teamLogRefusal, isNotNull);
++      expect(vault.entries[x]?.fields.single.value, 'mine', reason: 'unsent');
++      // Typing goes on, under the key the change lies under.
++      await vault.updateEntry(entryId: x, fields: password('typed on'));
++      expect(vault.entries[x]?.dekId, first);
++      await db.setSetting(teamLogRecordsSetting, jsonEncode(log));
++      expect(await asked(), isEmpty);
++      expect(vault.entries[x]?.fields.single.value, 'typed on');
++    });
++
 +    test('a copy that does not open leaves the question, and the vault '
 +        'opens', () async {
 +      expect(await pulls(x, 2, second, old), {x});
@@ -4944,6 +4981,48 @@ index 0000000..dd49c43
 +    expect([now['queued'], now['base_version']], [1, 2]);
 +    expect((await madeFrom(await db.database, now))?['version'], 2);
 +    expect(vault.entries[x]?.fields.single.value, 'typed on');
++  });
++
++  test('the copy a change was made on counts only as the copy it builds '
++      'on', () async {
++    await vault.updateEntry(entryId: x, fields: password('mine'));
++    final database = await db.database;
++    final now = await row(x);
++    expect((await madeFrom(database, now))?['version'], 1);
++    expect(await madeFrom(database, {...now, 'base_version': 2}), isNull);
++    expect(await madeFrom(database, {...now, 'base_hash': 'ff' * 32}), isNull);
++    expect(await madeFrom(database, {...now, 'base_hash': null}), isNull);
++  });
++
++  test('the pull: a key this account signed is the one queued here; anybody '
++      'else\'s is not', () async {
++    final folder = (await vault.createPersonalFolder(name: 'Two')).id;
++    final key = await row(vault.nodes[folder]!.dekId!);
++    final other = Uint8List.fromList(key['payload'] as List<int>)..last ^= 1;
++    Future<int> queued(String signer) async {
++      await db.applyPullAndCommitCheckpoint(
++        objects: [
++          {
++            ...{...key}..remove('queued'),
++            'payload': other,
++            'payload_hash': crypto.sha256Hex(other),
++            'commit_seq': 9,
++            'signer_id': signer,
++          },
++        ],
++        seq: 9,
++        checkpointKey: 'sync_checkpoint:test',
++        encryptedCheckpoint: 'x',
++        userId: me,
++      );
++      return (await row(key['id'] as String))['queued'] as int;
++    }
++
++    expect(await queued(bob), 1);
++    expect((await row(key['id'] as String))['payload'], key['payload']);
++    expect(await queued(me), 0);
++    expect((await row(key['id'] as String))['payload'], other);
++    expect(await db.getSyncConflictShadows(), isEmpty);
 +  });
 +
 +  test('the pull: both deleted is no question', () async {
@@ -5050,12 +5129,20 @@ index 0000000..dd49c43
 +    expect(await goes(x), contains('no place'));
 +    // Mine is shared now, and has a key of its own: neither y, typed when it
 +    // was private, nor x of Fin is for who reads there.
++    await keyed(mine, newest);
 +    await keyed(mine, second);
 +    expect(await goes(y), contains('no place'));
 +    expect(await goes(x), contains('no place'));
 +    await set(x, {'parent_ref': fin});
 +    expect(await goes(x), isA<Map>());
 +    expect(vault.entries[y]?.fields.single.value, 'mine');
++    // Nor is y typed on there, while the folder does not open here.
++    await set(mine, {'payload': Uint8List(80)});
++    await vault.reloadData();
++    await expectLater(
++      vault.updateEntry(entryId: y, fields: password('typed on')),
++      throwsA(anything),
++    );
 +  });
 +
 +  test('a row that does not open is named, and stays', () async {
@@ -5084,6 +5171,25 @@ index 0000000..dd49c43
 +    expect(await goes(folder), isA<String>());
 +    expect(await goes(item), contains(folder));
 +    expect(await goes(beside), isA<Map>());
++    // Nor what lies in one that comes back out of the trash for it.
++    final below = (await vault.createEntry(
++      parentRef: sub,
++      name: 'in Sub',
++      fields: const [],
++    )).id;
++    final there = await row(sub);
++    await set(sub, {'is_deleted': 1});
++    Future<void> revive(Uint8List payload) => db.reviveFolder(
++      sub,
++      payload: payload,
++      version: 2,
++      payloadHash: crypto.sha256Hex(payload),
++      clientSignature: Uint8List(64),
++    );
++    await revive(Uint8List(80));
++    expect(await goes(sub), isA<String>());
++    expect(await goes(below), contains(sub));
++    await set(sub, {'payload': there['payload']});
 +  });
 +
 +  test(
@@ -5103,6 +5209,8 @@ index 0000000..dd49c43
 +  test('keep mine seals nothing: it needs no key, and is one step', () async {
 +    final old = await says(await row(x), first);
 +    await vault.updateEntry(entryId: x, fields: password('mine'));
++    final (going: going, stays: _) = await vault.rowsToSend();
++    expect(await vault.readyToSend(going), {x});
 +    final hers = await sealed(x, 4, second, {...old, 'name': 'hers'});
 +    expect(await pulls(x, 4, second, const {}, payload: hers), {x});
 +    await keyed(fin, newest);
@@ -5552,7 +5660,7 @@ index 8aaaf69..bff0cff 100644
    });
  }
 diff --git a/mobile/test/push_split_test.dart b/mobile/test/push_split_test.dart
-index f417fd5..b767e49 100644
+index f417fd5..995a19c 100644
 --- a/mobile/test/push_split_test.dart
 +++ b/mobile/test/push_split_test.dart
 @@ -3,62 +3,36 @@
@@ -5624,7 +5732,7 @@ index f417fd5..b767e49 100644
      payload: Uint8List(size),
      version: 1,
      payloadHash: '0' * 64,
-@@ -74,32 +48,36 @@ void main() {
+@@ -74,36 +48,73 @@ void main() {
      final batch = (await DatabaseService().database).batch();
      for (var i = 0; i < 1206; i++) {
        batch.insert('vault_objects', {
@@ -5670,6 +5778,43 @@ index f417fd5..b767e49 100644
      final left = await DatabaseService().getDirtyObjects();
      expect(left.map((r) => r['id']), [id(9999)]);
    });
+ 
++  test('killed between two requests of a long list: all of it is unsent, and '
++      'goes again as it was', () async {
++    await (await DatabaseService().database).delete('outbox');
++    phone.requests.clear();
++    final vault = VaultService();
++    final ids = <String>{
++      for (var i = 0; i < 18; i++)
++        (await vault.createEntry(
++          parentRef: vault.rootNodeId!,
++          name: 'n$i',
++          fields: const [],
++          notes: 'n' * (680 * 1024),
++        )).id,
++    };
++    phone.during = () async =>
++        phone.during = () async => throw const SocketException('killed');
++    await expectLater(phone.sync.push(), throwsA(anything));
++    expect(phone.requests, hasLength(2));
++    Future<Set<Object?>> unsent() async => {
++      for (final row in await DatabaseService().getDirtyObjects()) row['id'],
++    };
++    expect(await unsent(), ids);
++    final first = [...phone.requests.expand((r) => r)];
++    phone.requests.clear();
++    await phone.sync.push();
++    Map<Object?, Object?> sent(Iterable<Map<String, dynamic>> objects) => {
++      for (final o in objects) o['id']: [o['version'], o['payload_hash']],
++    };
++    expect(sent(phone.requests.expand((r) => r)), sent(first));
++    expect(sent(first).keys, unorderedEquals(ids));
++    expect(await unsent(), ids, reason: 'no pull has come');
++  });
++
+   test('an entry over 1 MiB is refused when saved', () {
+     expect(
+       () => requireSyncablePayload(Uint8List(1100 * 1024)),
 diff --git a/mobile/test/r11_team_log_required_test.dart b/mobile/test/r11_team_log_required_test.dart
 index 384bfad..d27ab21 100644
 --- a/mobile/test/r11_team_log_required_test.dart
@@ -6278,10 +6423,14 @@ index fc4375b..144731b 100644
  
        final screen = _body(
 diff --git a/mobile/test/support/real_server_phone.dart b/mobile/test/support/real_server_phone.dart
-index 0ec51f2..a5fddc1 100644
+index 0ec51f2..070e824 100644
 --- a/mobile/test/support/real_server_phone.dart
 +++ b/mobile/test/support/real_server_phone.dart
-@@ -13,8 +13,11 @@ import 'package:flutter/services.dart';
+@@ -10,11 +10,15 @@ import 'dart:ffi';
+ import 'dart:io';
+ 
+ import 'package:flutter/services.dart';
++import 'package:flutter_secure_storage/flutter_secure_storage.dart';
  import 'package:flutter_test/flutter_test.dart';
  import 'package:http/http.dart' as http;
  import 'package:http/io_client.dart';
@@ -6293,7 +6442,7 @@ index 0ec51f2..a5fddc1 100644
  import 'package:sezam_mobile/services/vault_service.dart';
  import 'package:sodium/sodium_sumo.dart';
  import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-@@ -75,6 +78,9 @@ class Net extends http.BaseClient {
+@@ -75,6 +79,9 @@ class Net extends http.BaseClient {
    /// (a service down until the set is emptied).
    final downPaths = <String>{};
  
@@ -6303,7 +6452,7 @@ index 0ec51f2..a5fddc1 100644
    /// The next GET to this path answers with these fields over the server's.
    ({String path, Map<String, Object?> fields})? patchGet;
  
-@@ -94,6 +100,11 @@ class Net extends http.BaseClient {
+@@ -94,6 +101,11 @@ class Net extends http.BaseClient {
    Future<http.StreamedResponse> _send(http.BaseRequest request) async {
      paths.add(request.url.path);
      onSend?.call(request.url.path);
@@ -6315,7 +6464,7 @@ index 0ec51f2..a5fddc1 100644
      if (refusePath != null &&
          request.url.path == refusePath &&
          (refuseMethod == null || request.method == refuseMethod)) {
-@@ -295,5 +306,110 @@ Future<void> setUpPhone(String appDir) async {
+@@ -295,5 +307,129 @@ Future<void> setUpPhone(String appDir) async {
  SodiumSumo? _sodium;
  
  /// Inside the [http.runWithClient] zone, after the services are constructed.
@@ -6426,6 +6575,25 @@ index 0ec51f2..a5fddc1 100644
 +
  void initPhoneCrypto() =>
      CryptoService().initForTesting(_sodium!, argon2: nodeArgon2id);
++
++/// The app folder, Keychain and preferences another version left in [dir]
++/// (tests/fixtures/phone_b896ea5), after [setUpPhone].
++Future<void> oldPhone(String dir) async {
++  final old =
++      jsonDecode(File('$dir/phone.json').readAsStringSync())
++          as Map<String, dynamic>;
++  for (final e in (old['keychain'] as Map).entries) {
++    await const FlutterSecureStorage().write(
++      key: e.key as String,
++      value: e.value as String,
++    );
++  }
++  SharedPreferences.setMockInitialValues(
++    (old['preferences'] as Map).cast<String, Object>(),
++  );
++  Directory('$dir/app/vault').createSync(recursive: true);
++  File('$dir/phone.db').copySync('$dir/app/vault/sezam_vault.db');
++}
 diff --git a/mobile/test/sync_s1_version_identity_test.dart b/mobile/test/sync_s1_version_identity_test.dart
 index 565acce..0321afd 100644
 --- a/mobile/test/sync_s1_version_identity_test.dart
@@ -9419,10 +9587,10 @@ index ed69a6d..7c90694 100644
          try:
 diff --git a/tests/test_phone_of_b896ea5.py b/tests/test_phone_of_b896ea5.py
 new file mode 100644
-index 0000000..2332d46
+index 0000000..efa8ffe
 --- /dev/null
 +++ b/tests/test_phone_of_b896ea5.py
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,90 @@
 +"""Package 3.2: the phone's own unsent work of the version before it.
 +
 +tests/fixtures/phone_b896ea5 was made by the code of b896ea5 (see
@@ -9433,36 +9601,92 @@ index 0000000..2332d46
 +
 +from __future__ import annotations
 +
++import base64
 +import json
 +import shutil
 +from pathlib import Path
 +
++from sezam.vault.crud import Vault
++from tests.phone_device import PhoneDevice
 +from tests.test_cross_client_password_change import _phone
++from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
++from tests.test_phone_unsent_edit import sealed
++from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
++from tests.test_r13_restore_requeued_rekey import _restore
 +
 +OLD = Path(__file__).parent / "fixtures" / "phone_b896ea5"
 +ABOUT = json.loads((OLD / "about.json").read_text(encoding="utf-8"))
 +TYPED = ["ops-lost", "ops-new", "ops-changed", "dev-new", "dev-changed", "own-new"]
 +
 +
-+def _old_phone(url: str, tmp_path: Path, name: str, steps: dict | None = None) -> str:
++def _old_phone(tmp_path: Path) -> Path:
 +    work = tmp_path / "phone"
 +    work.mkdir()
 +    for file in ("phone.db", "phone.json"):
 +        shutil.copyfile(OLD / file, work / file)
-+    return _phone(url, tmp_path, {**ABOUT, "typed": TYPED}, steps or {},
-+                  "test/phone_b896ea5_test.dart", "--plain-name", name)
++    return work
 +
 +
 +def test_the_keys_of_unsent_text_go_among_the_kept_keys(tmp_path):
 +    """The setting 'unsent_team_keys' goes only when each key in it is kept: a
 +    phone killed in between still has it, and every text opens."""
-+    _old_phone("http://127.0.0.1:9", tmp_path, "the keys of unsent text go among the kept keys, whole or not at all")
++    _old_phone(tmp_path)
++    _phone("http://127.0.0.1:9", tmp_path, {**ABOUT, "typed": TYPED}, {}, "test/phone_b896ea5_test.dart")
++
++
++def test_each_text_goes_out_once(server, tmp_path):  # noqa: F811
++    """One push: everything typed is on the server once, under the key its
++    folder has now, and the needless questions the old phone had left are gone.
++    The user is asked about one item only: the server took that change, its
++    answer was lost, the user typed on and the admin changed the key, so the
++    server's copy says what neither the change nor the copy it was made on says
++    (an accepted limit). Kept, that goes out too."""
++    url, db = server
++    _restore(db, json.loads((OLD / "server.json").read_text(encoding="utf-8"),
++                            object_hook=lambda v: base64.b64decode(v["b64"]) if list(v) == ["b64"] else v))
++    (tmp_path / "admin").mkdir()
++    shutil.copyfile(OLD / "admin.db", tmp_path / "admin" / "sezam.db")
++    admin = Vault(tmp_path / "admin")
++    admin.unlock(PASSWORD)
++    ids = ABOUT["ids"]
++    phone = PhoneDevice(url, _old_phone(tmp_path))
++    try:
++        view = phone.do("unlock_offline", password=PASSWORD)["view"]
++        waited = set(view["dirty"])
++        assert {ids[name] for name in (*TYPED, "ops-deleted", "Bob only")} <= waited, view
++        lost = ids["ops-lost"]
++        # Signed in, the app syncs in the background too.
++        first = phone.do("unlock", username="bob", password=PASSWORD)
++        answer = phone.do("push")
++        assert answer["view"]["dirty"] == answer["view"]["conflicts"] == [lost], answer
++        assert answer["error"].startswith(f"push: {lost}: changed on another device too"), answer
++        pushed = [obj for request in first["pushed"] + answer["pushed"] for obj in request]
++        assert sorted(o["id"] for o in pushed if o["object_type"] != "envelope") == sorted(waited - {lost})
++        answer = phone.do("sync", keep="mine")
++        assert answer["resolved"] == [lost] and answer["view"]["dirty"] == answer["view"]["conflicts"] == [], answer
++        again = [obj for request in answer["pushed"] for obj in request]
++        assert [o["id"] for o in again] == [lost], answer
++        for obj in pushed + again:
++            if obj["object_type"] in ("node", "entry"):
++                keys = {key for key, _, _ in sealed(obj["object_type"], base64.b64decode(obj["payload"]))}
++                assert keys.isdisjoint(ABOUT["old_keys"].values()) or obj["is_deleted"], obj
++        assert {e["name"]: e["value"] for e in answer["view"]["entries"]} == {name: f"{name} typed" for name in TYPED}
++        client = _client(admin, url)
++        client.pull()
++        for name in TYPED:
++            if name != "own-new":  # Bob's own folder
++                assert admin.get_field_value(ids[name], "password") == f"{name} typed"
++        [deleted] = [o for o in db._storage["vault_objects"] if o["id"] == ids["ops-deleted"]]
++        assert deleted["is_deleted"]
++        assert client.push()["conflicts"] == []
++    finally:
++        phone.close()
 diff --git a/tests/test_phone_unsent_edit.py b/tests/test_phone_unsent_edit.py
 new file mode 100644
-index 0000000..4fd265b
+index 0000000..99258ab
 --- /dev/null
 +++ b/tests/test_phone_unsent_edit.py
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,391 @@
 +"""Package 3.2: what is typed on the phone, until a pull has brought it back.
 +
 +The phone gives an unsent text its number, key and signature when it sends it,
@@ -9477,7 +9701,6 @@ index 0000000..4fd265b
 +import base64
 +import copy
 +
-+import pytest
 +
 +from sezam.crypto.aead import BlobKind
 +from sezam.vault import revocation
@@ -9725,12 +9948,18 @@ index 0000000..4fd265b
 +
 +
 +def test_the_server_went_back_after_it_took_mine(server, tmp_path):  # noqa: F811
-+    """Mine goes up again; after a colleague used the same number I am asked."""
++    """Mine goes up again, a folder made here with its key; after a colleague
++    used the same number I am asked."""
 +    with Phone(server, tmp_path, items=2) as p:
 +        backup = copy.deepcopy(p.db._storage)
 +        for item in p.items:
 +            p.edits(item, "mine")
++        before = {n["id"] for n in p.view["nodes"]}
++        p.do("create_personal", name="Own")
++        [own] = {n["id"] for n in p.view["nodes"]} - before
++        in_own = p.creates("my own", parent=own)
 +        p.do("push", fault=CUTS["accepted, and the pull fails"])
++        assert p.row(in_own)
 +        assert {p.row(i)["version"] for i in p.items} == {2}
 +        _restored(p, backup)
 +        assert {p.row(i)["version"] for i in p.items} == {1}
@@ -9741,9 +9970,30 @@ index 0000000..4fd265b
 +        assert p.view["dirty"] == p.view["conflicts"] == [p.items[1]]
 +        assert [p.shows(i) for i in p.items] == ["mine", "mine"]
 +        assert [p.says(i) for i in p.items] == ["mine", "hers"]
++        assert p.row(own) and p.row(p.key(in_own))["object_type"] == "dek"
 +        p.tries("sync", keep="mine")
 +        p.settled()
 +        assert [p.says(i) for i in p.items] == ["mine", "mine"]
++
++
++def test_the_new_log_is_here_and_not_the_new_key(server, tmp_path):  # noqa: F811
++    """The admin removed Carol, and the first pull of the push fails: what is
++    the phone's own goes, Fin's waits for the pull, and none of it goes out
++    under the key Carol holds."""
++    with Phone(server, tmp_path) as p:
++        [y] = p.items
++        before = {n["id"] for n in p.view["nodes"]}
++        p.do("create_personal", name="Own")
++        [own] = {n["id"] for n in p.view["nodes"]} - before
++        in_own = p.creates("my own", parent=own)
++        p.edits(y, "mine")
++        current = p.removes("carol")
++        answer = p.do("push", fault=CUTS["accepted, and the pull fails"])
++        first, second = ({o["id"] for o in request} for request in answer["pushed"])
++        assert {own, in_own} <= first and second == {y}
++        assert reads(p.carols, p.pushed) == []
++        p.settled()
++        assert p.key(y) == current and p.says(y) == "mine"
 +
 +
 +def test_private_text_under_a_folder_shared_meanwhile(server, tmp_path):  # noqa: F811
@@ -9791,8 +10041,8 @@ index 0000000..4fd265b
 +    """The server shows another copy under the number I am asked about, then an
 +    older one: the question stays about the first, and the pull says that the
 +    server showed two versions."""
-+    with Phone(server, tmp_path) as p:
-+        [y] = p.items
++    with Phone(server, tmp_path, items=2) as p:
++        y, z = p.items
 +        old = copy.deepcopy(p.row(y))
 +        backup = copy.deepcopy(p.db._storage)
 +        p.edits(y, "mine")
@@ -9819,21 +10069,331 @@ index 0000000..4fd265b
 +            answer = p.tries("pull")
 +            assert p.view["asked_about"] == asked and p.shows(y) == "mine", answer
 +            assert bool(answer["equivocations"]) == (shown is other), answer
++        # A push of something else, whose first pull sees it: the push says so.
++        [counter] = p.db._storage["commit_counter"]
++        p.row(y).update({**other, "commit_seq": counter["next_seq"]})
++        counter["next_seq"] += 1
++        p.edits(z, "mine")
++        p.removes("carol")
++        answer = p.tries("push")
++        assert [o["id"] for request in answer["pushed"] for o in request] == [z]
++        assert answer["equivocations"] and p.view["asked_about"] == asked, answer
+diff --git a/tests/test_r13_edit_vs_move.py b/tests/test_r13_edit_vs_move.py
+index 39cb42e..0dc955a 100644
+--- a/tests/test_r13_edit_vs_move.py
++++ b/tests/test_r13_edit_vs_move.py
+@@ -720,8 +720,10 @@ def test_a_page_whose_own_copy_does_not_open_takes_her_edit(case):
+ 
+ 
+ def test_the_phone_names_the_conflict(case):
+-    """The phone moves no folder and re-keys none. Its unsent edit of y waits
+-    as a conflict the user settles, never sent above Alice's by itself."""
++    """The phone moves no folder and re-keys none. Its unsent edit of y waits,
++    named, and is never sent above Alice's by itself. (Package 3.2: typed for
++    the readers of Fin, it is not sent to those of Ops at all; before, the
++    server's refusal of it was the question.)"""
+     if flutter() is None:
+         if os.environ.get("SEZAM_REQUIRE_FLUTTER") == "1":
+             pytest.fail("flutter is not installed but SEZAM_REQUIRE_FLUTTER=1")
+@@ -736,7 +738,9 @@ def test_the_phone_names_the_conflict(case):
+         for _ in range(2):
+             phone.do("pull")
+             answer = phone.do("push")
+-        assert answer["view"]["conflicts"] == [c.y], answer
++        assert answer["error"].startswith(f"push: {c.y}: has no place"), answer
++        assert answer["pushed"] == [] and answer["view"]["dirty"] == [c.y], answer
++        assert "mine" in [e["value"] for e in answer["view"]["entries"] if e["id"] == c.y], answer
+     finally:
+         phone.close()
+     row = _server_object(c.db, c.y)
+diff --git a/tests/test_r13_phone_edit_of_a_collected_item.py b/tests/test_r13_phone_edit_of_a_collected_item.py
+index e10797e..a7bb766 100644
+--- a/tests/test_r13_phone_edit_of_a_collected_item.py
++++ b/tests/test_r13_phone_edit_of_a_collected_item.py
+@@ -102,8 +102,10 @@ def test_a_conflict_the_phone_shows_stays_the_users_choice(world):
+     laptop.update_entry(b, fields=_pw("laptop"))
+     assert client.push()["conflicts"] == []
+ 
+-    answer = phone.do("push")
+-    assert answer["error"] == f"push: {a}: conflict; {b}: conflict" and answer["view"]["conflicts"] == [a], answer
++    answer = phone.do("push")  # a is not sent (package 3.2); b is refused, and the pull at the end asks about it
++    assert [o["id"] for request in answer["pushed"] for o in request] == [b], answer
++    assert a in answer["error"] and b in answer["error"] and "Keep my changes" in answer["error"], answer
++    assert sorted(answer["view"]["conflicts"]) == sorted([a, b]), answer
+     answer = phone.do("sync", keep="server")
+     assert sorted(answer["resolved"]) == sorted([a, b]) and _names(answer) == {"b", "c"}, answer
+     assert phone.do("sync")["error"] is None
 diff --git a/tests/test_r13_phone_unsent_delete_rekey.py b/tests/test_r13_phone_unsent_delete_rekey.py
-index 4e57eb2..3d9afdb 100644
+index 4e57eb2..d9a4d9d 100644
 --- a/tests/test_r13_phone_unsent_delete_rekey.py
 +++ b/tests/test_r13_phone_unsent_delete_rekey.py
-@@ -137,10 +137,6 @@ class _Phone:
-         return keys
+@@ -1,101 +1,51 @@
+ """I8 (plan D4 (2), ordinary use): the phone's unsent delete and a removal.
+ 
+ On the phone an item is edited, then deleted, both unsent. Another device
+-removes Carol and Fin gets a new key. A delete takes the item's contents along
+-into the trash, the unsent edit among them. The phone sealed its unsent edits
+-again under the new key, but no delete: "keep my changes" sent it under the key
+-Carol keeps (D3), and she reads "mine". Without a conflict too, for an item
+-made and deleted offline. The desktop's rule for it is misplaced.newest_held;
+-the cases a server cannot make are in
+-mobile/test/r13_phone_unsent_delete_rekey_test.dart.
++removes Carol and Fin gets a new key. A delete took what was typed into the
++trash, under the key Carol keeps (D3), and she read "mine". Since package 3.2 a
++delete carries the bytes the server has, whatever happened to the folder or to
++its key, and what never left the phone leaves its queue at once. Each case by
++itself: "a delete" in mobile/test/phone_unsent_edit_test.dart.
+ """
+ 
+ from __future__ import annotations
+ 
+ import copy
+-import sqlite3
+ 
+ import pytest
+ 
+-from sezam.crypto.aead import BlobKind
+-from sezam.vault import revocation
+-from sezam.vault.sealed import open_sealed
+-from tests.phone_device import PhoneDevice
+-from tests.test_cross_client_password_change import _phone as flutter_test
+-from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
++from tests.test_integration_client_server import _client, server  # noqa: F401  (fixture)
++from tests.test_phone_unsent_edit import Phone, keys_of, reads
+ from tests.test_r13_d15_sa_web_lost_rekey import _sync
+-from tests.test_r13_r2_launder import _new_desktop, _page, _team
++from tests.test_r13_r2_launder import _page
+ from tests.test_r13_r2_launder_phone import _needs_flutter  # noqa: F401  (autouse)
+ from tests.test_r13_restore_requeued_rekey import _restored
+ from tests.test_r13_web_rebase_over_a_forged_move import _key_of
+-from tests.test_rekey_rebase_review8 import _server_object
  
  
+-def _sealed(kind, payload):
+-    """(the key's id, the envelope, its kind) of each envelope of a payload."""
+-    payload = bytes(payload)
+-    cut = 4 + int.from_bytes(payload[:4], "big")
+-    parts = ([(payload, BlobKind.NODE_META)] if kind == "node" else
+-             [(payload[4:cut], BlobKind.ENTRY_META), (payload[cut:], BlobKind.ENTRY_DATA)])
+-    return [(blob[3:29].decode().rstrip("\0"), blob, blob_kind) for blob, blob_kind in parts]
+-
+-
+-class _Phone:
+-    """``user``'s phone, offline since her item y was edited to "mine" and
+-    deleted, "new" made and deleted beside it, and a folder "mine too" too."""
++class _Phone(Phone):
++    """Offline since the item y was edited to "mine" and deleted, an item made
++    and deleted beside it, and a folder "mine too" as well."""
+ 
+     def __init__(self, server, tmp_path, user="admin"):  # noqa: F811
+-        self.url, self.db = server
+-        self.tmp_path = tmp_path
+-        self.t = t = _team(self.url, tmp_path)
+-        self.lap, self.client = t["laptop"], _client(t["laptop"], self.url)
+-        self.carols = {key: bytes(t["carol"].dek_mgr.unlock_dek(key))
+-                       for key in (_key_of(t["carol"], t["fin"]), _key_of(t["carol"], t["ops"]))}
+-        self.first = _key_of(self.lap, t["fin"])
++        super().__init__(server, tmp_path, user=user)
++        [self.y] = self.items
++        self.first = self.key(self.y)
+         assert self.first in self.carols
+-        writer = t["laptop" if user == "admin" else user]
+-        # The server takes a member's new item in Fin itself, not in the admin's Sub.
+-        place = t["sub" if user == "admin" else "fin"]
+-        _client(writer, self.url).push()  # what joining the account left to send
+-        self.y = writer.create_entry(place, "y", [{"key": "password", "value": "old", "sensitive": True}])
+-        assert self.y in {done["id"] for done in _client(writer, self.url).push()["accepted"]}
+-        self.client.pull()
+-        self.phone = PhoneDevice(self.url, tmp_path / "phone")
+         try:
+-            self.do("connect", username=user, password=PASSWORD)
+-            self.do("pull")
+-            self.do("edit_entry", id=self.y, name="y", value="mine")
++            self.edits(self.y, "mine")
+             self.do("delete_entry", id=self.y)
+-            view = self.do("create_entry", parent=place, name="new", value="mine")["view"]
+-            self.new = next(e["id"] for e in view["entries"] if e["value"] == "mine")
++            self.new = self.creates("mine")
+             self.do("delete_entry", id=self.new)
+-            before = {n["id"] for n in view["nodes"]}
+-            view = self.do("create_folder", parent=place, name="mine too")["view"]
+-            [self.folder] = {n["id"] for n in view["nodes"]} - before
++            before = {n["id"] for n in self.view["nodes"]}
++            self.do("create_folder", parent=self.place, name="mine too")
++            [self.folder] = {n["id"] for n in self.view["nodes"]} - before
+             self.do("delete_folder", id=self.folder)
++            assert self.view["dirty"] == [self.y]
+         except BaseException:
+             self.phone.close()
+             raise
+ 
+-    def __enter__(self):
+-        return self
+-
+-    def __exit__(self, *_exc):
+-        self.phone.close()
+-
+-    def do(self, action, **step):
+-        answer = self.phone.do(action, **step)
+-        assert answer["error"] is None, answer
+-        return answer
+-
+-    def removes(self, member):
+-        """Another device removes ``member``; the key Fin has then."""
+-        old = _key_of(self.lap, self.t["fin"])
+-        revocation.revoke_member(self.lap, self.client, self.t[f"{member}_id"])
+-        new = _key_of(self.lap, self.t["fin"])
+-        assert new != old
+-        return new
+-
+     def moves(self):
+         self.lap.move_node(self.t["sub"], self.t["ops"])
+         assert self.client.push()["conflicts"] == []
+@@ -104,100 +54,65 @@ class _Phone:
+         self.lap.delete_node(self.t["fin"])
+         assert self.client.push()["conflicts"] == []
+ 
+-    def queued(self):
+-        """The key of every write that waits on the phone: a push the server
+-        refuses has shown it, so none may be Carol's."""
+-        [path] = (self.tmp_path / "phone").rglob("*.db")
+-        db = sqlite3.connect(path)
+-        try:
+-            rows = db.execute("SELECT v.id, v.object_type, v.payload FROM vault_objects v "
+-                              "JOIN outbox o ON o.kind = 'write' AND o.object_id = v.id").fetchall()
+-        finally:
+-            db.close()
+-        return {row[0]: {key for key, _, _ in _sealed(row[1], row[2])} for row in rows}
+-
+-    def keeps_mine(self):
+-        """Push, the conflict on y, "keep my changes"; all is sent then."""
+-        self.phone.do("push")
+-        self.phone.do("sync", keep="mine")
+-        view = self.do("sync")["view"]
+-        assert view["dirty"] == [] and view["conflicts"] == [], view
+-
+-    def sent(self):
+-        """The key each deleted object is under at the server; Carol opens none."""
+-        keys, read = {}, []
+-        for obj_id in (self.y, self.new, self.folder):
+-            row = _server_object(self.db, obj_id)
+-            assert row["is_deleted"], row
+-            for key, blob, kind in _sealed(row["object_type"], row["payload"]):
+-                keys.setdefault(obj_id, set()).add(key)
+-                if key in self.carols:
+-                    read.append(open_sealed(blob, self.carols[key], obj_id, row["version"], kind, deleted=True)[0].decode())
+-        assert read == []
+-        return keys
+-
+-
 -def test_which_key_an_unsent_delete_goes_under(tmp_path):
 -    flutter_test("http://127.0.0.1:9", tmp_path, {}, {}, "test/r13_phone_unsent_delete_rekey_test.dart")
--
--
++    def ends(self):
++        """A push, "keep my changes" where it asks, a sync: all is sent. Then y
++        is deleted, the server never heard of the others, and nobody, whoever
++        he is, reads in the requests what was typed; Carol nothing at all in
++        the server's copy but what she had."""
++        self.tries("push")
++        self.tries("sync", keep="mine")
++        self.do("sync")
++        self.settled()
++        assert self.row(self.y)["is_deleted"]
++        assert {self.new, self.folder}.isdisjoint(o["id"] for o in self.db._storage["vault_objects"])
++        assert {self.new, self.folder}.isdisjoint(o["id"] for o in self.pushed)
++        everybodys = {**self.carols, **keys_of(self.lap), **keys_of(self.t["alice"]), **keys_of(self.t["bob"])}
++        said = "".join(reads(everybodys, self.pushed + [self.row(self.y)]))
++        assert "old" in said and "mine" not in said
+ 
+ 
  @pytest.mark.parametrize("then", ["stays", "moved", "moved_fin_deleted", "fin_deleted"])
  def test_an_unsent_delete_gives_the_removed_member_nothing(server, tmp_path, then):  # noqa: F811
      with _Phone(server, tmp_path) as p:
+-        current = p.removes("carol")
++        p.removes("carol")
+         if then.startswith("moved"):
+             p.moves()
+         if then.endswith("fin_deleted"):
+             p.deletes_fin()
+-        p.do("pull")
+-        waiting = p.queued()
+-        assert {p.y, p.new, p.folder} <= set(waiting)
+-        assert set().union(*waiting.values()) == {current}
+-        p.keeps_mine()
+-        assert p.sent() == {obj_id: {current} for obj_id in (p.y, p.new, p.folder)}
+-    # The user's own words are in the trash, for who may read Fin.
+-    new, _ = _new_desktop(p.url, tmp_path)
+-    row = _server_object(p.db, p.y)
+-    [_, (_, blob, kind)] = _sealed("entry", row["payload"])
+-    assert b'"mine"' in open_sealed(blob, new.dek_mgr.unlock_dek(current), p.y, row["version"], kind, deleted=True)[0]
++        answer = p.tries("push")
++        # Only the key is new, or it is deleted there too: nothing to ask. In
++        # Ops other people read it.
++        assert answer["pulled_conflicts"] == ([p.y] if then.startswith("moved") else []), answer
++        p.ends()
+ 
+ 
+ def test_nor_does_a_members_phone(server, tmp_path):  # noqa: F811
+-    """Alice holds Fin's key by the admin's envelope only, and the pull that
+-    brings the new one takes it away: the phone keeps it for her deletes."""
+     with _Phone(server, tmp_path, user="alice") as p:
+-        current = p.removes("carol")
+-        p.do("pull")
+-        assert set().union(*p.queued().values()) == {current}
+-        p.keeps_mine()
+-        assert set().union(*p.sent().values()) == {current}
++        p.removes("carol")
++        p.do("push")
++        p.settled()
++        p.ends()
+ 
+ 
+ @pytest.mark.parametrize("moved", [True, False])
+ def test_the_current_key_withheld(server, tmp_path, moved):  # noqa: F811
+-    """Two removals, and the server holds the newest key back. Moved, a delete
+-    goes under the newest one held, which is not Carol's. In Fin it is sent as
+-    before and waits for nothing (R18-H3)."""
++    """Two removals, and the server holds the newest key back: the server's copy
++    does not open here, so the phone asks; the answer needs no key (R18-H3)."""
+     with _Phone(server, tmp_path) as p:
+-        second = p.removes("carol")
++        p.removes("carol")
+         newest = p.removes("alice")
+         if moved:
+             p.moves()
+         objects = p.db._storage["vault_objects"]
+         [kept] = [row for row in objects if row["id"] == newest]
+         objects.remove(kept)
+-        p.do("pull")
+-        assert set().union(*p.queued().values()) == {second if moved else p.first}
+-        p.keeps_mine()
+-        if moved:
+-            assert set().union(*p.sent().values()) == {second}
+-        assert _server_object(p.db, p.y)["is_deleted"]
+-        assert _server_object(p.db, p.new)["is_deleted"]
++        p.tries("pull")
++        assert p.view["conflicts"] == [p.y]
++        p.ends()
+ 
+ 
+ @pytest.mark.parametrize("user, fin", [("admin", "live"), ("admin", "deleted"), ("alice", "live")])
+-def test_the_phones_unsent_delete_goes_under_the_key_made_over_the_lost_one(  # noqa: F811
+-        server, tmp_path, user, fin):
++def test_a_key_made_over_the_lost_one(server, tmp_path, user, fin):  # noqa: F811
+     """A page removed Carol (K1 to K2) and the server went back to a backup from
+     before: the laptop makes K3 from K1, of the deleted Fin too (d26-sa)."""
+     with _Phone(server, tmp_path, user=user) as p:
+@@ -216,9 +131,5 @@ def test_the_phones_unsent_delete_goes_under_the_key_made_over_the_lost_one(  #
+             client.full_resync(confirmed=True)
+         for _ in range(2):
+             _sync(p.lap, p.url)
+-        current = _key_of(p.lap, p.t["fin"])
+-        assert current not in p.carols
+-        p.do("pull")
+-        assert set().union(*p.queued().values()) == {current}
+-        p.keeps_mine()
+-        assert set().union(*p.sent().values()) == {current}
++        assert _key_of(p.lap, p.t["fin"]) not in p.carols
++        p.ends()
 diff --git a/tests/test_unknown_fields_are_kept.py b/tests/test_unknown_fields_are_kept.py
 index 354919b..e091869 100644
 --- a/tests/test_unknown_fields_are_kept.py
