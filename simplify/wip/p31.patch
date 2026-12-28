@@ -360,7 +360,7 @@ index 314c2ad..b14fb21 100644
  ### 4. One core
  
 diff --git a/docs/TECHNICKA_DOKUMENTACIA.md b/docs/TECHNICKA_DOKUMENTACIA.md
-index 7b3e7cc..4fef83e 100644
+index 7b3e7cc..35e37d9 100644
 --- a/docs/TECHNICKA_DOKUMENTACIA.md
 +++ b/docs/TECHNICKA_DOKUMENTACIA.md
 @@ -584,17 +584,9 @@ starých) a vezme ich do relácie (`adoptWebKeysFromStore`). Bez odložených zm
@@ -644,10 +644,10 @@ index 7b3e7cc..4fef83e 100644
 +
 +- bez spojenia alebo odmietnuté: nič sa nezmenilo, staré heslo platí všade;
 +- prijaté: zariadenie prevezme nový prihlasovací záznam v jednej lokálnej transakcii (`SyncClient.take_over`) a potom stiahne zvyšok;
-+- odpoveď sa stratila: zariadenie sa spýta na salt účtu (`GET /api/meta`) — tento mohol vyrobiť len ono — a podľa neho skončí, alebo pošle to isté znova. Ak nepríde vôbec žiadna odpoveď: „Not confirmed, checking“;
++- odpoveď sa stratila: zariadenie sa spýta na salt účtu (`GET /api/meta`) — tento mohol vyrobiť len ono — a podľa neho skončí, alebo pošle to isté znova. Po stratenej odpovedi odmietnutie samo nič nedokazuje (server mohol prijať prvý pokus), rozhodne až salt. Ak nepríde vôbec žiadna odpoveď: „Not confirmed, checking“;
 +- program spadol medzi odoslaním a prevzatím: toto zariadenie otvára staré heslo a ďalší sync si vypýta to, ktoré má server (`KeyEpochStale` → `adopt_rotated_key_material`), rovnako ako po zmene na inom zariadení.
 +
-+Vlastný kľúč, ktorý sa tu neotvorí, zmenu nezastaví: požiadavka ho menuje v `key_rotation.unopened_deks` a výsledok ho vypíše. Ak sa server medzitým pohol (iný DEK, denník), zariadenie stiahne nové a zmenu pripraví znova, najviac trikrát. Účet, ktorý server nemá (obnova zo zálohy) alebo má ako odobratý, sa z obálok vynechá. Vlastné kľúče, ktoré obnovený server stratil, pošle zariadenie po potvrdenom full resyncu znova (`_send_lost_rotation_again`).
++Vlastný kľúč ide so zmenou z ktorejkoľvek kópie, ktorá sa otvorí: z riadku zariadenia, zo servera (pull ju vezme namiesto tej, čo sa neotvorí), alebo z ponechaných kľúčov (`key_store`). Ten, ktorý sa neotvorí nikde, zmenu nezastaví: požiadavka ho menuje v `key_rotation.unopened_deks` a výsledok ho vypíše. Ak sa server medzitým pohol (iný DEK, denník), zariadenie stiahne nové a zmenu pripraví znova, najviac trikrát. Účet, ktorý server nemá (obnova zo zálohy) alebo má ako odobratý, sa z obálok vynechá. Vlastné kľúče, ktoré obnovený server stratil, pošle zariadenie po potvrdenom full resyncu znova (`_send_lost_rotation_again`).
 +
 +Stránka (`changeWebPasswordLocked`, tlačidlo „Heslo“ v hlavičke) a telefón (`AuthService.changePassword`, Nastavenia → „Zmeniť heslo účtu“) robia to isté tou istou požiadavkou. „Potvrdiť zakladateľa“ na nich je tá istá zmena s kotvou tímu v novom zväzku kľúčov. Kde sa líšia:
 +
@@ -660,7 +660,7 @@ index 7b3e7cc..4fef83e 100644
 +Bývalý admin mení heslo tiež: kľúče priečinkov, ktoré robil ako admin a server ich drží pri jeho účte, server v zmene kľúčov prijme, ak sa na nich nemení nič okrem obalu a podpisu (`_not_a_personal_dek(obj, kept)` v `routers/sync.py`). Predtým server odmietol celú zmenu.
  
 -**Úniková cesta zo zaseknutého žurnálu (review e4cd15a #2).** Žurnál, ktorý server nikdy neprijme (spred K1 bez `current_auth_proof`, proof hesla, ktoré server už nemá, alebo rotácia prehratá s iným zariadením — aj keď org recovery posunula lokálnu epochu o dve vpred), zahodí `sezam abandon-pending-change` (žurnál spred K1 radšej dokončí `sezam finish-pending-change`: `/auth/recover` overí heslo servera, jeho dôkaz sa zapečatí do žurnálu a push pošle nové heslo; review 4acfdde R11): s heslom, ktoré má server teraz, prevezme kľúčový materiál zo servera (Path B, ako pri zmene hesla inde) a žurnál zmaže; dáta a ostatné zmeny ostanú. Pred tým varuje a pýta sa (`--yes` to preskočí; review 526419e N6): zahodí nové heslo nastavené na tomto zariadení a pri rotácii identity kľúča aj ju, takže starý (možno uniknutý) kľúč na serveri ostáva platný a treba hneď znova `sezam rotate-identity`. `sezam push` to pri 403 na vlastnú zmenu hesla poradí spolu s `allow-key-reset`. Rival rotáciu pod lokálnou epochou (`last_pushed < server_epoch ≤ local_epoch`, iný `key_material_hash`) pull aj push hlásia ako `KeyEpochStale` (prevzatie heslom), nie trvalým 409 „must include every active DEK“.
-+Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
++Trezor so žurnálom staršej verzie nič nemení a povie „finish this with the old version first“ (`pending_states.OldChangeUnfinished`); otvorí sa a číta ako predtým. Trezor bez servera mení heslo len u seba (`Vault.change_password`). Diely bez spojenia trezor otvoria na čítanie; nové heslo potrebuje server. Testy: `tests/test_key_change_cut_everywhere.py` (rez v každom kroku, potom toto, druhé aj nové zariadenie), `tests/test_key_change_keeps_the_last_copy.py` (posledná kópia vlastného kľúča), `tests/test_org_recovery_in_one_request.py`, `tests/test_key_change_in_one_request_server.py`, `tests/test_old_key_change_left.py`, `tests/test_page_password_change.py`, `tests/test_page_printed_shares.py`, `tests/test_phone_password_change.py`.
  
  ---
  
@@ -2758,10 +2758,10 @@ index 2b2b470..f260711 100644
              found[name] = hits
      return found
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 7af09d3..609c0a0 100644
+index 7af09d3..2b954e4 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
-@@ -50,6 +50,20 @@ class Mutant:
+@@ -50,6 +50,21 @@ class Mutant:
  
  
  SERVER = "server/app/team_log.py"
@@ -2769,6 +2769,7 @@ index 7af09d3..609c0a0 100644
 +KCO = "src/sezam/vault/org_recovery_server.py"
 +KCS = "src/sezam/vault/sync_client.py"
 +KCT = "tests/test_key_change_cut_everywhere.py::"
++KCKEEP = "tests/test_key_change_keeps_the_last_copy.py::"
 +KCL = "tests/test_lost_key_change_goes_out_again.py::"
 +KCR = "tests/test_org_recovery_in_one_request.py::"
 +KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -2782,7 +2783,7 @@ index 7af09d3..609c0a0 100644
  DATABASE = "server/app/database.py"
  WHOLE = "server/app/whole.py"
  S1W = "tests/test_s1_whole_database.py"
-@@ -271,9 +285,9 @@ MUTANTS = (
+@@ -271,9 +286,9 @@ MUTANTS = (
      # keep_opened at receipt), so the hold no longer changed any outcome.
      Mutant(
          "R16", "revert", "src/sezam/vault/sync_client.py",
@@ -2795,7 +2796,7 @@ index 7af09d3..609c0a0 100644
          "capability run 277 (#513): the takeover sends a rotation the server lost again, "
          "or the devices waiting for it wait for good",
      ),
-@@ -397,10 +411,10 @@ MUTANTS = (
+@@ -397,10 +412,10 @@ MUTANTS = (
      ),
      Mutant(
          "O7", "open", "src/sezam/vault/outbox.py",
@@ -2809,7 +2810,7 @@ index 7af09d3..609c0a0 100644
      ),
      # Similar faults: the same rule broken in another branch -----------------
      Mutant(
-@@ -1065,8 +1079,8 @@ MUTANTS = (
+@@ -1065,8 +1080,8 @@ MUTANTS = (
      ),
      Mutant(
          "N6b", "revert", "src/sezam/vault/crud.py",
@@ -2820,7 +2821,7 @@ index 7af09d3..609c0a0 100644
          ("tests/test_r12_n6_password_change_keeps_unsent_copy.py",),
          "R12-N6: the copy of the unsent work stays under the old password",
      ),
-@@ -1120,13 +1134,6 @@ MUTANTS = (
+@@ -1120,13 +1135,6 @@ MUTANTS = (
          ("tests/test_r11_phone_rollback_one_reply.py",),
          "R12 (phone): one 409 history_changed marks the server as gone back",
      ),
@@ -2834,7 +2835,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "N7h", "revert", "src/sezam/vault/revocation.py",
          "        if not pinned_before:\n",
-@@ -1219,9 +1226,9 @@ MUTANTS = (
+@@ -1219,9 +1227,9 @@ MUTANTS = (
          "R12 part 3: a bare challenge signature logs in again",
      ),
      Mutant(
@@ -2847,7 +2848,7 @@ index 7af09d3..609c0a0 100644
          ("tests/test_r12_bare_signature_login_gone.py",),
          "R12 part 3: the desktop signs the org recovery challenge bare",
      ),
-@@ -1270,10 +1277,8 @@ MUTANTS = (
+@@ -1270,10 +1278,8 @@ MUTANTS = (
      # while a sibling holds the rotation; it relies on the wait ending.
      Mutant(
          "TL2", "open", "src/sezam/vault/sync_client.py",
@@ -2860,7 +2861,7 @@ index 7af09d3..609c0a0 100644
          ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
          "a device whose key a sibling's rotation retired is not told to take the keys over",
      ),
-@@ -1360,7 +1365,7 @@ MUTANTS = (
+@@ -1360,7 +1366,7 @@ MUTANTS = (
      ),
      Mutant(
          "RG11", "revert", "src/sezam/vault/sync_resync.py",
@@ -2869,7 +2870,7 @@ index 7af09d3..609c0a0 100644
          "            pass\n",
          ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
          "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
-@@ -1525,27 +1530,19 @@ MUTANTS = (
+@@ -1525,27 +1531,19 @@ MUTANTS = (
      ),
      # R13 deep run d9 (sa93): an identity rotation after the server lost its team log.
      Mutant(
@@ -2902,7 +2903,7 @@ index 7af09d3..609c0a0 100644
      # R13 deep run 48915015061 (sa3).
      Mutant(
          "LS1", "revert", "src/sezam/vault/pending_states.py",
-@@ -1731,7 +1728,7 @@ MUTANTS = (
+@@ -1731,7 +1729,7 @@ MUTANTS = (
          "        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):\n",
          "        if sent is None or len(signed) != len(accepted) or not all(signed.values()):\n",
          ("tests/test_r13_push_answer_is_no_rollback.py",),
@@ -2911,7 +2912,7 @@ index 7af09d3..609c0a0 100644
      ),
      Mutant(
          "PA1d", "revert", "src/sezam/vault/sync_state.py",
-@@ -1921,13 +1918,6 @@ MUTANTS = (
+@@ -1921,13 +1919,6 @@ MUTANTS = (
          (WRT + "::test_nothing_is_pulled_without_need",),
          'R13 i21: every queued team change pulls first',
      ),
@@ -2925,7 +2926,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "QR6", "open", "tests/test_sync_state_machine.py",
          ' & self.removals_ordered\n',
-@@ -2493,13 +2483,6 @@ MUTANTS = (
+@@ -2493,13 +2484,6 @@ MUTANTS = (
          ("tests/test_rekey_rebase_waits_for_missing_key.py",),
          "WP6 review 1 MX3: after a server rollback the push also names a key's holder as the way out (RC1 rule b: the full resync is)",
      ),
@@ -2939,7 +2940,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "MK15", "open", "src/sezam/vault/key_wait.py",
          "    return may_open_held(db, key, team, db.get_meta(\"user_id\") or \"\")\n",
-@@ -2867,43 +2850,7 @@ MUTANTS = (
+@@ -2867,43 +2851,7 @@ MUTANTS = (
          (CDT + "::test_an_item_of_theirs_the_desktop_lost_is_not_brought_back_unseen",),
          "R13 i25: the way out brings back an item of the member's own the desktop had lost, unreported",
      ),
@@ -2984,7 +2985,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "WO6", "open", "tests/test_sync_state_machine.py",
          "            assert row[\"version\"] >= version and opens, (\n",
-@@ -2913,29 +2860,10 @@ MUTANTS = (
+@@ -2913,29 +2861,10 @@ MUTANTS = (
      ),
      Mutant(
          "WO7", "open", "tests/test_sync_state_machine.py",
@@ -3018,7 +3019,7 @@ index 7af09d3..609c0a0 100644
      ),
      # R13 i17: a new phone's sign-in while the server has lost the team log.
      Mutant(
-@@ -3228,30 +3156,6 @@ MUTANTS = (
+@@ -3228,30 +3157,6 @@ MUTANTS = (
          "Review 1 of WP8 (B1): a write the server held back for the team log it lost is remembered as a "
          "refused ciphertext; once a device puts the same log back, Retry never sends it again",
      ),
@@ -3049,7 +3050,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "WB9", "open", "web/static/js/app.js",
          "    const password = await askWebPassword(t('key_store.old_password'));\n",
-@@ -3290,54 +3194,7 @@ MUTANTS = (
+@@ -3290,54 +3195,7 @@ MUTANTS = (
          ("tests/test_r13_web_key_store_rules.py",),
          "Review 1 of WP8 (B4 B): of two kept records that would both open, the first opens (not fail closed)",
      ),
@@ -3105,7 +3106,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "WB20", "open", "web/static/js/app.js",
          "    // The user gave the password once: what an even older one sealed goes.\n    await forgetWebKeysOfOldKek(_sodium);\n",
-@@ -3370,14 +3227,6 @@ MUTANTS = (
+@@ -3370,14 +3228,6 @@ MUTANTS = (
          "Review 2 of WP8 (B2 C2): the pull's kept keys skip its refused team keys (a log that is not the "
          "confirmed one, or one that lets this account not hold the key)",
      ),
@@ -3120,7 +3121,7 @@ index 7af09d3..609c0a0 100644
      # R13 d13-tle1 (product part): a /api/sync POST refused for a stale key
      # epoch ends the session, named, as the pull's newer epoch does.
      Mutant(
-@@ -3413,39 +3262,6 @@ MUTANTS = (
+@@ -3413,39 +3263,6 @@ MUTANTS = (
          "Plan WP8 (R3) on R13 sa2: an item refused while its folder was still queued here is never sent again "
          "against the same log, even once the folder went out (Retry stuck for good)",
      ),
@@ -3160,7 +3161,7 @@ index 7af09d3..609c0a0 100644
      # Review B3-1 of WP8 (B2): R3 for an item whose folder is on the server.
      Mutant(
          "WB30", "open", "web/static/js/app.js",
-@@ -4880,12 +4696,12 @@ MUTANTS = (
+@@ -4880,12 +4697,12 @@ MUTANTS = (
      ),
      Mutant(
          "KP15", "revert", "mobile/lib/services/auth_service.dart",
@@ -3175,7 +3176,7 @@ index 7af09d3..609c0a0 100644
          (PHONE_KEY_STORE_TAKEOVER + "[locked]",),
          "D2: a locked takeover of a password changed elsewhere, on a phone without an own key row, leaves the "
          "kept keys under the old KEK",
-@@ -4900,11 +4716,10 @@ MUTANTS = (
+@@ -4900,11 +4717,10 @@ MUTANTS = (
      # Review 2 of the phone package (B1): every KEK move takes the store along.
      Mutant(
          "KP17", "revert", "mobile/lib/services/auth_service.dart",
@@ -3191,7 +3192,7 @@ index 7af09d3..609c0a0 100644
          (PHONE_KEY_STORE_KEK_MOVE + "[import]",),
          "D2: a .sezam-key import with another KEK, on a phone without an own key row, leaves the kept keys "
          "under the old KEK; the next keep quarantines the keys it holds (x1 once the envelope is lost)",
-@@ -11911,13 +11726,6 @@ MUTANTS += (
+@@ -11911,13 +11727,6 @@ MUTANTS += (
          "the command the log names raises a reader",
      ),
      # ── I7: a member only a log that lost their removal lets back in rotates ──
@@ -3205,7 +3206,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "I72", "branch", "src/sezam/vault/sync_own_keys.py",
          "                        else self._is_back_unasked(state, dek_id, user_id):",
-@@ -11926,9 +11734,9 @@ MUTANTS += (
+@@ -11926,9 +11735,9 @@ MUTANTS += (
          "L2: the same envelope from the check that seals again what no key of the log opens",
      ),
      Mutant(
@@ -3218,7 +3219,7 @@ index 7af09d3..609c0a0 100644
          ("tests/test_r13_rotated_and_back.py::test_nor_when_the_admin_rotates",),
          "L2: the same envelope from the admin's own rotation",
      ),
-@@ -11953,14 +11761,6 @@ MUTANTS += (
+@@ -11953,14 +11762,6 @@ MUTANTS += (
          ("tests/test_r13_rotated_and_back.py::test_a_member_let_in_again_before_the_loss_gets_the_key[re-keyed twice since-page]",),
          "lockout: the same on the page",
      ),
@@ -3233,7 +3234,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "GK25", "revert", GK_PY,
          "(key := teamlog.current_key(state, folder)) in here}\n",
-@@ -13144,13 +12944,6 @@ MUTANTS += (
+@@ -13144,13 +12945,6 @@ MUTANTS += (
          (EK + "test_the_envelopes_of_the_lost_key_do_not_wait_for_ever[the second]", EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "the envelope of a lost and replaced folder key waits for good, and with it a grant",
      ),
@@ -3247,7 +3248,7 @@ index 7af09d3..609c0a0 100644
      Mutant(
          "EK3", "revert", "src/sezam/vault/sync_rekey.py",
          'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
-@@ -13229,6 +13022,591 @@ MUTANTS += (
+@@ -13229,6 +13023,634 @@ MUTANTS += (
          (EK + "test_a_grant_that_waited_goes_onto_the_new_key",),
          "a grant reported as going with the next push is dropped",
      ),
@@ -3304,16 +3305,30 @@ index 7af09d3..609c0a0 100644
 +        "the blob of an older key is stored as the current one",
 +    ),
 +    Mutant(
++        "KC8", "open", "server/app/routers/sync.py",
++        'with_new_password=req.key_epoch > server_key_epoch,',
++        'with_new_password=req.key_rotation is not None,',
++        (KCV + "test_a_login_record_sent_again_does_not_vouch_for_other_shares",),
++        "lockout: a thief of the signing key alone makes the printed shares worthless",
++    ),
++    Mutant(
++        "KC9", "revert", KC,
++        '        except (ServerError, KeyEpochStale) as exc:\n            if not lost:\n                raise\n',
++        '        except (ServerError, KeyEpochStale) as exc:\n            if exc:\n                raise\n',
++        (KCR + "test_a_reset_sent_again_after_a_lost_answer_is_not_said_to_be_refused",),
++        "after a lost answer a refusal of the second try says that nothing was changed, though it was",
++    ),
++    Mutant(
 +        "KC10", "open", KC,
-+        '            if stale and _has(client, new):\n                return\n',
-+        '            if stale:\n                return\n',
++        '        if has:\n            return\n        if refused is not None',
++        '        if has or refused is not None:\n            return\n        if refused is not None',
 +        (KCT + "test_another_devices_change_that_came_first_is_not_taken_for_this_one",),
 +        "another device's change counts as this one's: the device takes a password the server does not have",
 +    ),
 +    Mutant(
 +        "KC11", "revert", KC,
-+        '        if _has(client, new):\n            return\n    raise NotConfirmed()',
-+        '    raise NotConfirmed()',
++        '        has = _has(client, new)\n',
++        '        has = None\n',
 +        (KCT + "test_only_the_reply_was_lost_the_change_is_finished_here",),
 +        "after a lost answer nobody asks the server which password it has",
 +    ),
@@ -3354,8 +3369,8 @@ index 7af09d3..609c0a0 100644
 +    ),
 +    Mutant(
 +        "KC17", "open", KC,
-+        '            if dek_id in own_unopened or dek_id not in foreign:\n                unopened[dek_id]',
-+        '            if False:\n                unopened[dek_id]',
++        '            if dek_id in foreign and dek_id not in own_unopened:\n                continue\n',
++        '            if True:\n                continue\n',
 +        (KCT + "test_an_own_key_that_does_not_open_is_named_and_stops_nothing",),
 +        "SPEC G4: a key that does not open is not named, and the server refuses every change",
 +    ),
@@ -3700,6 +3715,35 @@ index 7af09d3..609c0a0 100644
 +        (KCP + "test_what_this_browser_could_not_send_does_not_stop_the_change",),
 +        "a folder made offline goes out after the change with its key under the password before: nobody opens it",
 +    ),
++    Mutant(
++        "KC81", "revert", "src/sezam/vault/sync_apply.py",
++        '                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])\n',
++        "",
++        (KCKEEP + "test_a_key_the_server_still_opens_goes_with_the_change",),
++        "the server's copy of an own key, which opens, does not take the place of the one here, which does not: "
++        "after a password change nothing opens the folder",
++    ),
++    Mutant(
++        "KC82", "revert", KC,
++        "                raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)\n",
++        '                raise CryptoError("not here")\n',
++        (KCKEEP + "test_a_key_only_this_device_keeps_open_goes_with_the_change",),
++        "a folder this device still shows is lost with the password change",
++    ),
++    Mutant(
++        "KC83", "revert", "src/sezam/vault/sync_own_keys.py",
++        "if any(level == recipient[2] and opens(blob, recipient_pk) for level, blob in envelopes):",
++        "if any(opens(blob, recipient_pk) for level, blob in envelopes):",
++        (KCKEEP + "test_a_right_raised_while_the_member_changed_his_keys_reaches_him",),
++        "SPEC G3: an envelope of a lower right counts, and the member has none he can use",
++    ),
++    Mutant(
++        "KC84", "open", KC,
++        "        if refused is not None and has is False:\n",
++        "        if refused is not None and not has:\n",
++        (KCR + "test_a_reset_taken_and_the_network_gone",),
++        "a refused second try says that nothing was changed, though nobody could say what became of the first",
++    ),
 +    # The phone's half.
 +    Mutant(
 +        "KC62", "open", KCDS,
@@ -3927,7 +3971,7 @@ index a59e583..77c091e 100644
      configured: bool
      threshold: Optional[int] = None
 diff --git a/server/app/routers/recovery.py b/server/app/routers/recovery.py
-index 9a93327..b490365 100644
+index 9a93327..ee9f45a 100644
 --- a/server/app/routers/recovery.py
 +++ b/server/app/routers/recovery.py
 @@ -53,37 +53,9 @@ async def store_recovery_blob(
@@ -3979,7 +4023,7 @@ index 9a93327..b490365 100644
      pass
  
  
-@@ -163,134 +135,174 @@ async def _require_current_password(
+@@ -163,134 +135,175 @@ async def _require_current_password(
          )
      computed = compute_auth_proof_hash(bytes(row[0]), bytes.fromhex(proof_hex))
      if not hmac.compare_digest(computed, row[1]):
@@ -4076,7 +4120,8 @@ index 9a93327..b490365 100644
 +
 +    ``with_new_password``: the same request replaces the account's password,
 +    which proves itself (sync._authorize_key_material_change); the wrap of the
-+    current recovery key then needs no proof of its own. A NEW key always
++    current recovery key then needs no proof of its own. The login record the
++    server has already, sent again, replaces nothing. A NEW key always
 +    does, before its record is in the log: named there first, it would vouch
 +    for the change of the password itself.
 +    """
@@ -4269,7 +4314,7 @@ index 9a93327..b490365 100644
  
  async def _blob_is_stale(cur, created_by: str, blob_epoch) -> bool:
 diff --git a/server/app/routers/sync.py b/server/app/routers/sync.py
-index 40093cd..3bf3609 100644
+index 40093cd..35c85cb 100644
 --- a/server/app/routers/sync.py
 +++ b/server/app/routers/sync.py
 @@ -60,7 +60,7 @@ from .auth import (
@@ -4281,32 +4326,108 @@ index 40093cd..3bf3609 100644
  from ..models.schemas import (
      normalize_username,
      CLIENT_DEFAULT_ACCOUNT_KDFS,
-@@ -610,6 +610,14 @@ async def _sync_push(
+@@ -610,43 +610,6 @@ async def _sync_push(
                      "full resync required before pushing.",
                  )
              objects = await _with_staged_objects(cur, user_id, req, staged)
+-            # Team log records land first, onto the head, in this transaction:
+-            # a refused record or a moved head refuses the whole push.
+-            # The objects below are then checked against the log as it stands
+-            # after these records (None: no log yet, the old rules apply).
+-            if team_log_records:
+-                if log_refusal is not None:
+-                    raise log_refusal
+-                identity_keys = (
+-                    (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
+-                    if identity_pre is not None else None
+-                )
+-                # U9: a handover's envelopes for the new admin come in the
+-                # push of its member.role records; their sender is the admin
+-                # of the log these records continue, not of the log after them.
+-                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
+-                team_state = await team_log.append(
+-                    cur, team_log_records, user_id,
+-                    pending_identity=identity_keys, prepared=log_prepared,
+-                )
+-            else:
+-                team_state = await team_log.load_state(cur)
+-                is_admin = await authority.team_admin(cur, user_id, state=team_state)
+-            # Review R17-R9s (V5): whether this account is the admin, from the
+-            # log as it stands under this lock; the request's answer is from
+-            # before it (a handover meanwhile).
+-            # S6.3: the cache's admin next to other accounts and no log is no
+-            # admin until the log is founded or put back; its admin objects are
+-            # refused with that reason (team_log_required), not as a member's.
+-            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
+-                cur, user_id, state=team_state) else None
+-            # Everything an identity rotated by this push could still have
+-            # signed carries a commit_seq up to here (review 688edcb V4).
+-            seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
+-            # Review 7c10379: the commit_seq of each object is counted here and
+-            # written once at the end, under the same row lock; two statements
+-            # per object kept the global lock 67 s for a 100k-object push.
+-            next_seq = seq_before_push + 1
+             # Review e4cd15a (low): the identity key as of this lock. Read
+             # before it, a rotation another device committed meanwhile left
+             # the retired key verifying this batch, which then landed behind
+@@ -701,6 +664,56 @@ async def _sync_push(
+                         "Stale key epoch; another device changed the key material "
+                         "first. Recover with the current password before push.",
+                     )
 +            if req.org_recovery is not None:
 +                # Before the records below: a recovery key they name is
-+                # vouched for by the present password, not by itself.
++                # vouched for by the present password, not by itself. Only a
++                # change that replaces the login record proves the new one: the
++                # record this server already has, sent again, proves nothing.
 +                await check_recovery_blob(
 +                    cur, config, req.org_recovery, user_id,
 +                    await authority.team_admin(cur, user_id, state=await team_log.load_state(cur)),
-+                    with_new_password=req.key_rotation is not None,
++                    with_new_password=req.key_epoch > server_key_epoch,
 +                )
-             # Team log records land first, onto the head, in this transaction:
-             # a refused record or a moved head refuses the whole push.
-             # The objects below are then checked against the log as it stands
-@@ -628,6 +636,9 @@ async def _sync_push(
-                 team_state = await team_log.append(
-                     cur, team_log_records, user_id,
-                     pending_identity=identity_keys, prepared=log_prepared,
++            # Team log records land first, onto the head, in this transaction:
++            # a refused record or a moved head refuses the whole push.
++            # The objects below are then checked against the log as it stands
++            # after these records (None: no log yet, the old rules apply).
++            if team_log_records:
++                if log_refusal is not None:
++                    raise log_refusal
++                identity_keys = (
++                    (identity_pre.new_signing_pk, identity_pre.new_encryption_pk)
++                    if identity_pre is not None else None
++                )
++                # U9: a handover's envelopes for the new admin come in the
++                # push of its member.role records; their sender is the admin
++                # of the log these records continue, not of the log after them.
++                is_admin = await authority.team_admin(cur, user_id, state=await team_log.load_state(cur))
++                team_state = await team_log.append(
++                    cur, team_log_records, user_id,
++                    pending_identity=identity_keys, prepared=log_prepared,
 +                    stores_recovery_pk=(
 +                        req.org_recovery.recovery_signing_pk.lower() if req.org_recovery else None
 +                    ),
-                 )
-             else:
-                 team_state = await team_log.load_state(cur)
-@@ -718,11 +729,14 @@ async def _sync_push(
++                )
++            else:
++                team_state = await team_log.load_state(cur)
++                is_admin = await authority.team_admin(cur, user_id, state=team_state)
++            # Review R17-R9s (V5): whether this account is the admin, from the
++            # log as it stands under this lock; the request's answer is from
++            # before it (a handover meanwhile).
++            # S6.3: the cache's admin next to other accounts and no log is no
++            # admin until the log is founded or put back; its admin objects are
++            # refused with that reason (team_log_required), not as a member's.
++            admin_code = TEAM_LOG_REQUIRED if not is_admin and await authority.no_log_founder(
++                cur, user_id, state=team_state) else None
++            # Everything an identity rotated by this push could still have
++            # signed carries a commit_seq up to here (review 688edcb V4).
++            seq_before_push = int(counter_row[0]) - 1 if counter_row else 0
++            # Review 7c10379: the commit_seq of each object is counted here and
++            # written once at the end, under the same row lock; two statements
++            # per object kept the global lock 67 s for a 100k-object push.
++            next_seq = seq_before_push + 1
+             if req.key_epoch > server_key_epoch:
+                 if not req.atomic_batch:
+                     raise HTTPException(
+@@ -718,11 +731,14 @@ async def _sync_push(
                      (user_id,),
                  )
                  server_dek_ids = {row[0] for row in await cur.fetchall()}
@@ -4323,7 +4444,7 @@ index 40093cd..3bf3609 100644
                      raise ApiError(
                          409, KEY_CHANGE_MISSES_DEKS,
                          "Key epoch advance must include every active DEK.",
-@@ -838,7 +852,14 @@ async def _sync_push(
+@@ -838,7 +854,14 @@ async def _sync_push(
                  # Review a159e97 H7: only an admin names a target user (an
                  # envelope). A member's object naming one share-locked that
                  # users row to commit, and the admin's login waited (500).
@@ -4339,7 +4460,7 @@ index 40093cd..3bf3609 100644
                      conflicts.append(PushObjectResult(
                          id=obj.id, error="target_user_id is admin only"
                      ))
-@@ -858,13 +879,16 @@ async def _sync_push(
+@@ -858,13 +881,16 @@ async def _sync_push(
  
                  # Non-admins may manage only their own metadata-free personal DEKs.
                  # Shared envelopes, archives and audit records remain admin-only.
@@ -4358,7 +4479,7 @@ index 40093cd..3bf3609 100644
                          conflicts.append(PushObjectResult(
                              id=obj.id, error="invalid personal DEK metadata", code=admin_code,
                          ))
-@@ -1308,6 +1332,8 @@ async def _sync_push(
+@@ -1308,6 +1334,8 @@ async def _sync_push(
                  "WHERE user_id = %s",
                  (req.key_epoch, now_ms, user_id),
              )
@@ -4367,7 +4488,7 @@ index 40093cd..3bf3609 100644
          return PushResponse(
              accepted=accepted, conflicts=conflicts, commit_token=commit_token,
          ), rotated_token_epoch
-@@ -1318,7 +1344,7 @@ async def _sync_push(
+@@ -1318,7 +1346,7 @@ async def _sync_push(
          # took the whole pool and /health answered 503.
          async with _push_gate():
              response, rotated_token_epoch = await run_transaction(db, _apply)
@@ -4376,7 +4497,7 @@ index 40093cd..3bf3609 100644
          # Counted outside the rolled-back push: guessing the password here
          # is bounded by the same per-name lock as /recover.
          async with db.transaction() as conn:
-@@ -1326,7 +1352,7 @@ async def _sync_push(
+@@ -1326,7 +1354,7 @@ async def _sync_push(
                  locked = await record_wrong_account_proof(cur, config, user_id)
          if locked:
              raise HTTPException(status_code=423, detail="Recovery locked. Contact admin.")
@@ -4385,7 +4506,7 @@ index 40093cd..3bf3609 100644
      if rotated_token_epoch is not None:
          response.token = create_jwt(
              jwt_mgr.signing_key, user_id, username, bool(is_admin),
-@@ -1982,10 +2008,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
+@@ -1982,10 +2010,11 @@ async def _sibling_folder_keys(cur, objects, check_seq: int) -> list[PushObjectR
      return refused
  
  
@@ -7008,10 +7129,10 @@ index af1bfd4..e047cc2 100644
          ``store`` False (an unlock that writes nothing, R11-P0-5): kept in memory."""
 diff --git a/src/sezam/vault/key_change.py b/src/sezam/vault/key_change.py
 new file mode 100644
-index 0000000..b934deb
+index 0000000..6de2fde
 --- /dev/null
 +++ b/src/sezam/vault/key_change.py
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,620 @@
 +"""A change of the password, of the KDF or of the own keys: on the server, or nothing.
 +
 +SPEC sections 2 and 3 (docs/ROOT_CAUSE_PLAN.md step 3.1). The change is built
@@ -7370,35 +7491,39 @@ index 0000000..b934deb
 +
 +    After a lost answer the salt of the account says it: nobody else can have
 +    made this one. If the server does not have it yet, the same change goes
-+    out again: whichever of the two the server takes, the other one is
-+    refused as stale. NotConfirmed when no answer comes at all."""
++    out again. A refusal then says nothing by itself: it may be the answer to
++    a change the server has already (one epoch late, a log that moved on, a
++    sign-in that meets the new keys). NotConfirmed when no answer comes."""
++    lost = False
 +    for _ in range(TRIES):
++        refused = None
 +        try:
 +            _with_challenge(client, new, body)
 +            reply = answered(
 +                client, "POST", "/api/sync", {**body, **_staged(client, body["objects"])}, auth=True) or {}
 +        except ConnectionError:
-+            pass
++            lost = True
 +        except (ServerError, KeyEpochStale) as exc:
-+            # Taken at the first try: the second is one epoch late, or its
-+            # sign-in meets the new keys.
-+            stale = isinstance(exc, KeyEpochStale) or exc.code == STALE_KEY_EPOCH
-+            if stale and _has(client, new):
-+                return
-+            raise
++            if not lost:
++                raise
++            refused = exc
 +        else:
 +            client._token = reply.get("token")
 +            return
-+        if _has(client, new):
++        has = _has(client, new)
++        if has:
 +            return
++        if refused is not None and has is False:
++            raise refused
 +    raise NotConfirmed()
 +
 +
-+def _has(client: "SyncClient", new: _New) -> bool:
++def _has(client: "SyncClient", new: _New) -> Optional[bool]:
++    """Whether the server has the change; None: it did not say."""
 +    try:
 +        meta = answered(client, "GET", f"/api/meta?username={quote(client._get_username())}") or {}
 +    except (ConnectionError, ServerError):
-+        return False
++        return None
 +    return str(meta.get("argon2_salt") or "").lower() == new.salt.hex()
 +
 +
@@ -7516,9 +7641,13 @@ index 0000000..b934deb
 +        try:
 +            raw = decrypt_dek_wrap(row["encrypted_dek"], kek, ulid_to_bytes(dek_id), row["version"] or 1)
 +        except (CryptoError, ValueError):
-+            if dek_id in own_unopened or dek_id not in foreign:
++            if dek_id in foreign and dek_id not in own_unopened:
++                continue
++            try:
++                raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)
++            except (CryptoError, ValueError, KeyUnavailable):
 +                unopened[dek_id] = _folder_name(vault, row["node_id"]) if row["node_id"] else dek_id
-+            continue
++                continue
 +        version = max(int(row["version"] or 1), int(pushed[dek_id] or 0)) + 1
 +        try:
 +            wrapped = encrypt_dek_wrap(
@@ -9160,7 +9289,7 @@ index 3e613e2..552c7bb 100644
          if client is None:
              raise RuntimeError(
 diff --git a/src/sezam/vault/sync_apply.py b/src/sezam/vault/sync_apply.py
-index 21ad187..aa32504 100644
+index 21ad187..251f0cd 100644
 --- a/src/sezam/vault/sync_apply.py
 +++ b/src/sezam/vault/sync_apply.py
 @@ -18,9 +18,6 @@ from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed
@@ -9173,12 +9302,28 @@ index 21ad187..aa32504 100644
  
  from .sync_common import (
      DETACHED_DEKS_META,
-@@ -452,22 +449,8 @@ class ApplyMixin:
-             and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
+@@ -444,30 +441,21 @@ class ApplyMixin:
+         # the same epoch first) left this DEK unpushed at the version the
+         # winner's wrap holds on the server. Once the device adopted the
+         # winner's KEK that wrap opens: it is the same DEK, take it and the
+-        # DEK is settled instead of conflicting on every push.
++        # DEK is settled instead of conflicting on every push. So it is, at
++        # whatever version, when the wrap here does not open: the server's
++        # may be the last one that does (SPEC section 2, "takes the keys along").
+         superseded_local_wrap = (
+             existing is not None
+-            and existing["version"] == version
+             and self._dek_mgr is not None
+-            and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
              and self._dek_mgr.can_unwrap(obj_id, payload, version)
++            and (
++                (existing["version"] == version
++                 and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version)
++                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])
++            )
          )
 -        change_rewrap = None
-         if (
+-        if (
 -            existing is not None
 -            and existing["version"] == version
 -            and not superseded_local_wrap
@@ -9191,13 +9336,13 @@ index 21ad187..aa32504 100644
 -            # (an org recovery pulls nothing first). The change was refused on
 -            # every push; the server's copy joins it at the next version.
 -            change_rewrap = self._rewrap_under_pending_change(obj_id, payload, version)
--        if (
+         if (
 -            existing and not superseded_local_wrap and change_rewrap is None
 +            existing and not superseded_local_wrap
              and self._keeps_held_copy(
                  "dek", obj_id, {"version": existing["version"], "is_deleted": 0, "queued": 0},
                  hashlib.sha256(bytes(existing["encrypted_dek"])).hexdigest(), version, payload_hash,
-@@ -477,15 +460,6 @@ class ApplyMixin:
+@@ -477,15 +465,6 @@ class ApplyMixin:
              # stale server wrap (e.g. one under our pre-password-change KEK).
              return
  
@@ -9213,7 +9358,7 @@ index 21ad187..aa32504 100644
          foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
          # owner_id is unsigned server metadata; a server could use it to hide
          # our own DEKs. Ours is exactly what our KEK can unwrap.
-@@ -546,27 +520,13 @@ class ApplyMixin:
+@@ -546,27 +525,13 @@ class ApplyMixin:
                  self._new_unbound_dek_ids.add(obj_id)
  
          pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
@@ -10375,7 +10520,7 @@ index fc987a5..c0345ec 100644
          changes = [] if logged == pk else [["org.recovery", {"recovery_pk": pk}]]
          wrap = dict(self._db.get_meta_json(SERVER_WRAP_META) or {})
 diff --git a/src/sezam/vault/sync_own_keys.py b/src/sezam/vault/sync_own_keys.py
-index 9fc77ab..4d434dc 100644
+index 9fc77ab..ef79256 100644
 --- a/src/sezam/vault/sync_own_keys.py
 +++ b/src/sezam/vault/sync_own_keys.py
 @@ -278,258 +278,16 @@ class OwnKeysMixin:
@@ -10666,6 +10811,44 @@ index 9fc77ab..4d434dc 100644
          projected = projected_team_state(self._db, self._user_id)
          withheld = queued_for_removal(self._db)
          own_sk = self._keypair.to_nacl_private_key().encode()
+@@ -595,14 +352,15 @@ class OwnKeysMixin:
+                 return False
+             return True
+ 
+-        issued: dict[tuple[str, str], list[bytes]] = {}
++        issued: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
+         for row in self._db.fetchall(
+-            "SELECT dek_id, user_id, encrypted_dek FROM access_envelopes "
++            "SELECT dek_id, user_id, access_level, encrypted_dek FROM access_envelopes "
+             "WHERE created_by = ? AND user_id != ? ORDER BY id",
+             (self._user_id, self._user_id),
+         ):
+             if row["dek_id"] in folders:
+-                issued.setdefault((row["dek_id"], row["user_id"]), []).append(bytes(row["encrypted_dek"]))
++                issued.setdefault((row["dek_id"], row["user_id"]), []).append(
++                    (row["access_level"], bytes(row["encrypted_dek"])))
+         # Nor under a key the re-key replaced whose lost records the next push
+         # puts back: it sealed the new one to them (R13 d15-sa).
+         moves = puts_back(self, state, {folders[dek_id] for dek_id, _ in lacking})
+@@ -613,13 +371,16 @@ class OwnKeysMixin:
+                    for folder in {folders[dek_id] for dek_id, _ in issued}}
+         waits = False  # asked again on the next pull, whatever it brings
+         with self._db.transaction():
+-            for (dek_id, user_id), blobs in sorted(issued.items()):
++            for (dek_id, user_id), envelopes in sorted(issued.items()):
+                 folder = folders[dek_id]
+                 recipient = readers[folder].get(user_id)
+                 if recipient is None or not teamlog.may_seal(state, folder):
+                     continue  # no reader by the log, or its re-key seals to the readers
+                 recipient_pk = bytes.fromhex(recipient[1])
+-                if any(opens(blob, recipient_pk) for blob in blobs):
++                # A reader takes only one at the level the log names (SPEC G3): a
++                # raised right sealed to his keys before is not made up for by the
++                # lower one that opens.
++                if any(level == recipient[2] and opens(blob, recipient_pk) for level, blob in envelopes):
+                     continue
+                 # docs/SYNC_SINGLE_SOURCE.md 3.5, as the core's rotated seals: no
+                 # envelope under a key a removal queued here retires.
 diff --git a/src/sezam/vault/sync_pull.py b/src/sezam/vault/sync_pull.py
 index 22a773b..1ccc6f1 100644
 --- a/src/sezam/vault/sync_pull.py
@@ -15612,10 +15795,10 @@ index c65b69b..f159055 100644
      phone.lock()
 diff --git a/tests/test_key_change_cut_everywhere.py b/tests/test_key_change_cut_everywhere.py
 new file mode 100644
-index 0000000..ae3a5e6
+index 0000000..9a7b718
 --- /dev/null
 +++ b/tests/test_key_change_cut_everywhere.py
-@@ -0,0 +1,673 @@
+@@ -0,0 +1,704 @@
 +"""A change of the password, the KDF or the own keys: on the server or nowhere.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The user's greatest
@@ -15668,6 +15851,7 @@ index 0000000..ae3a5e6
 +    def __init__(self, monkeypatch):
 +        self.change_seen = 0  # requests with a key change the server got
 +        self.offline = self.lose_request = self.lose_reply = self.dead_after = False
++        self.lose_salt = 0  # so many questions after the salt get no answer, once the change was sent
 +        self.refuse = None
 +        self.just_before = None  # called once, before the change goes out
 +        real = SyncClient._request
@@ -15678,6 +15862,9 @@ index 0000000..ae3a5e6
 +            if is_change and self.just_before is not None:
 +                first, self.just_before = self.just_before, None
 +                first()
++            if path.startswith("/api/meta") and self.change_seen and self.lose_salt:
++                self.lose_salt -= 1
++                raise URLError("unreachable")
 +            if self.offline or (is_change and self.lose_request):
 +                raise URLError("unreachable")
 +            if is_change and self.refuse is not None:
@@ -15694,7 +15881,7 @@ index 0000000..ae3a5e6
 +
 +    def heal(self):
 +        self.offline = self.lose_request = self.lose_reply = self.dead_after = False
-+        self.refuse = None
++        self.lose_salt, self.refuse = 0, None
 +
 +
 +@pytest.fixture
@@ -15872,7 +16059,23 @@ index 0000000..ae3a5e6
 +    _new_device(url, tmp_path, new, PASSWORD)
 +
 +
-+@pytest.mark.parametrize("lost", [False, True], ids=["refused", "lost too"])
++@pytest.mark.parametrize("kind", KINDS)
++def test_nor_does_the_server_say_which_salt_it_has(pair, tmp_path, wire, kind):
++    """The answer lost, and the one to the question after it: the same change
++    goes out again, and what the server says to that one is no refusal of the
++    first. Asked again it says that it has the change."""
++    url, _db, laptop, desktop = pair
++    wire.lose_reply, wire.lose_salt = True, 1
++    _change(laptop, url, kind)
++    wire.heal()
++    laptop.lock()
++    new = KINDS[kind][0]
++    _opens_with(tmp_path / "laptop", new, PASSWORD).lock()
++    _learns(desktop, url, new)
++    _new_device(url, tmp_path, new, PASSWORD)
++
++
++@pytest.mark.parametrize("lost", ["refused", "lost too", "lost, then refused"])
 +def test_another_devices_change_that_came_first_is_not_taken_for_this_one(pair, tmp_path, wire, lost):
 +    """Both change the password at once: the server takes one, and the device
 +    whose change was refused goes on opening with the password before it."""
@@ -15885,10 +16088,11 @@ index 0000000..ae3a5e6
 +        client = SyncClient(desktop.db, url, desktop.keypair, desktop.db.get_meta("user_id"))
 +        client.set_dek_manager(desktop.dek_mgr)
 +        client.change_password(desktop, PASSWORD, theirs)
-+        wire.lose_request = lost
++        wire.lose_request = lost != "refused"
++        wire.just_before = wire.heal if lost == "lost, then refused" else None
 +
 +    wire.just_before = first
-+    with pytest.raises((KeyEpochStale, NotConfirmed)):
++    with pytest.raises(NotConfirmed if lost == "lost too" else KeyEpochStale):
 +        _change(laptop, url, "password")
 +    wire.heal()
 +    laptop.lock()
@@ -16176,17 +16380,27 @@ index 0000000..ae3a5e6
 +# ── What cannot be sealed again (SPEC G4) ──
 +
 +
++def _wrap_instead(db, vault: Vault, url: str, key: str, wrap: bytes) -> None:
++    """``wrap`` as the only copy of the own key ``key``, here and on the server."""
++    with oplock.exclusive(vault.db.path):
++        vault.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (wrap, key))
++    row = next(o for o in db._storage["vault_objects"] if o["id"] == key)
++    sent = _client(vault, url)._make_sync_object(
++        id=key, object_type="dek", payload=wrap, parent_ref=row["parent_ref"], version=row["version"])
++    row.update(payload=wrap, payload_hash=sent["payload_hash"], client_signature=bytes.fromhex(sent["signature"]))
++
++
 +def test_an_own_key_that_does_not_open_is_named_and_stops_nothing(pair, tmp_path):
-+    """It stays sealed as it was; everything else moves to the new password."""
++    """It stays sealed as it was; everything else moves to the new password.
++    One the server's copy still opens is taken along: test_key_change_keeps_the_last_copy.py."""
 +    url, db, laptop, desktop = pair
 +    lost = laptop.create_node("Old lab")
 +    laptop.create_entry(lost, "gone", [{"key": "password", "value": "?", "sensitive": True}])
 +    _syncs(laptop, url)
 +    key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (lost,))["dek_id"]
-+    with oplock.exclusive(laptop.db.path):
-+        laptop.db.execute("UPDATE deks SET encrypted_dek = ? WHERE id = ?", (b"\1" * 72, key))
-+        for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):  # as the pull of such a wrap leaves it
-+            laptop.db.set_meta_json(meta, [key])
++    _wrap_instead(db, laptop, url, key, b"\1" * 72)
++    for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):  # as the pull of such a wrap leaves it
++        laptop.db.set_meta_json(meta, [key])
 +    laptop.lock()
 +    laptop.unlock(PASSWORD)
 +
@@ -16387,10 +16601,10 @@ index 850bc63..0cc2097 100644
          recovered.lock()
 diff --git a/tests/test_key_change_in_one_request_server.py b/tests/test_key_change_in_one_request_server.py
 new file mode 100644
-index 0000000..4aa796d
+index 0000000..e3f2762
 --- /dev/null
 +++ b/tests/test_key_change_in_one_request_server.py
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,262 @@
 +"""The server's half of a key change in one request (docs/ROOT_CAUSE_PLAN.md, step 3.1).
 +
 +A password, own keys or printed recovery shares change on the server or not at
@@ -16625,6 +16839,192 @@ index 0000000..4aa796d
 +    assert not mock_db._storage.get("org_recovery_blobs")
 +    assert len(mock_db._storage["team_log"]) == 3
 +    assert _row(mock_db, ADMIN)["auth_proof_hash"] == before["auth_proof_hash"]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("bundle", ["the one the server has", "another"])
++async def test_a_login_record_sent_again_does_not_vouch_for_other_shares(app_client, mock_db, bundle):  # noqa: F811
++    """Whoever has the signing key alone may read the sealed login record and
++    send it once more; that needs no password. So it proves nothing for the
++    wrap the printed shares open: rubbish in its place locked the admin out
++    who forgot the password. Another record at the same epoch is the change
++    of a second device that came too late, and is told so."""
++    team = Team(mock_db)
++    await _founded(app_client, team)
++    _password(mock_db, b"p" * 32)
++    assert (await _set_up_shares(app_client, team, current_auth_proof=(b"p" * 32).hex())).status_code == 200
++    [blob] = mock_db._storage["org_recovery_blobs"]
++    kept = bytes(blob["wrapped_kek"])
++    held = _row(mock_db, ADMIN)["encrypted_keypair"] = _keypair()
++    sent = held if bundle == "the one the server has" else _keypair()
++    resp = await app_client.post("/api/sync", json={
++        "objects": [], "atomic_batch": True, "key_epoch": 0,
++        "key_rotation": await _rotation(app_client, team.sk[ADMIN], sent, os.urandom(32)),
++        "org_recovery": _store_body(
++            recovery_signing_pk=NEW_KEY, wrapped_kek="ee" * 72, threshold=2, total_shares=3, key_epoch=0),
++    }, headers=_auth(team.token[ADMIN]))
++    assert (resp.status_code, resp.json().get("code")) == (
++        (403, None) if sent is held else (409, "stale_key_epoch")), resp.text
++    [blob] = mock_db._storage["org_recovery_blobs"]
++    assert bytes(blob["wrapped_kek"]) == kept
+diff --git a/tests/test_key_change_keeps_the_last_copy.py b/tests/test_key_change_keeps_the_last_copy.py
+new file mode 100644
+index 0000000..7c0a940
+--- /dev/null
++++ b/tests/test_key_change_keeps_the_last_copy.py
+@@ -0,0 +1,152 @@
++"""A key change takes nothing away that could still be opened.
++
++Review A of package 3.1: (1) an own folder key whose copy on this device does
++not open, while the server's copy does (SPEC G4, section 2: "takes a login
++record only if it contains the key of every private folder"); (2) a right
++raised on one device of the admin while the member changed his keys (SPEC G3).
++"""
++
++from __future__ import annotations
++
++import os
++from urllib.error import URLError
++
++import pytest
++
++from sezam import cli
++from sezam.crypto.aead import encrypt_dek_wrap
++from sezam.models import new_ulid, ulid_to_bytes
++from sezam.vault import oplock
++from sezam.vault.revocation import grant_member, push_with_queued_revocations
++from sezam.vault.sync_client import SyncClient
++from sezam.vault.sync_common import STALE_OWN_WRAPS_META
++from tests.test_integration_client_server import (  # noqa: F401
++    PASSWORD, _client, _logged_member, _vault, server,
++)
++from tests.test_key_change_cut_everywhere import NEW, _change, _syncs, _wrap_instead, pair  # noqa: F401
++
++
++def _reads(vault, title: str) -> str | None:
++    """In whichever folder: a member has a shared one under a name of its own."""
++    return next((vault.get_field_value(entry["id"], "password") for node in vault.list_nodes()
++                 for entry in vault.list_entries(node["id"]) if entry["name"] == title), None)
++
++
++def _under_another_password(key: str, version: int) -> bytes:
++    return encrypt_dek_wrap(
++        dek_to_wrap=os.urandom(32), wrapping_key=os.urandom(32), wrapping_key_id=ulid_to_bytes(new_ulid()),
++        dek_archive_id=ulid_to_bytes(key), version=version)
++
++
++def _new_device_reads(url, path, name, password, title) -> str | None:
++    device = _vault(path, name)
++    cli._server_connect_flow(url, device, password)
++    try:
++        return _reads(device, title)
++    finally:
++        device.lock()
++
++
++@pytest.mark.parametrize("kind", ["password", "own keys"])
++@pytest.mark.parametrize(("bad", "flagged"), [
++    ("stale", False), ("stale", True), ("damaged", False), ("damaged", True), ("no key at all", True),
++    ("ahead", True)])
++def test_a_key_the_server_still_opens_goes_with_the_change(pair, tmp_path, bad, flagged, kind):  # noqa: F811
++    """``flagged``: a pull marked the row here as one that does not open;
++    ``no key at all``: the key this device kept (key_store.py) is not used
++    then, so only the server's copy opens; ``ahead``: the row that does not
++    open has a later version than the server's."""
++    url, _db, laptop, _desktop = pair
++    folder = laptop.create_node("Old lab")
++    laptop.create_entry(folder, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    _syncs(laptop, url)
++    row = laptop.db.fetchone(
++        "SELECT d.id, d.version, d.encrypted_dek FROM nodes n JOIN deks d ON d.id = n.dek_id WHERE n.id = ?", (folder,))
++    held, version = bytes(row["encrypted_dek"]), row["version"] + (bad == "ahead")
++    wrap = {
++        "damaged": held[:-1] + bytes([held[-1] ^ 1]), "no key at all": b"\1" * 72,
++    }.get(bad) or _under_another_password(row["id"], version)
++    with oplock.exclusive(laptop.db.path):
++        laptop.db.execute("UPDATE deks SET encrypted_dek = ?, version = ? WHERE id = ?", (wrap, version, row["id"]))
++        if flagged:
++            for meta in ("foreign_dek_ids", STALE_OWN_WRAPS_META):
++                laptop.db.set_meta_json(meta, [row["id"]])
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++    assert _new_device_reads(url, tmp_path / "before", "admin", PASSWORD, "gone") == "treasure"
++
++    done = _change(laptop, url, kind)
++
++    now = NEW if kind == "password" else PASSWORD
++    assert not done.unopened
++    assert _reads(laptop, "gone") == "treasure"
++    assert _new_device_reads(url, tmp_path / "after", "admin", now, "gone") == "treasure"
++
++
++def test_a_key_only_this_device_keeps_open_goes_with_the_change(pair, tmp_path):  # noqa: F811
++    """Neither its own row nor the server's copy opens; the device still shows
++    the folder with the key it kept. The change seals that one again."""
++    url, db, laptop, _desktop = pair
++    folder = laptop.create_node("Old lab")
++    laptop.create_entry(folder, "gone", [{"key": "password", "value": "treasure", "sensitive": True}])
++    _syncs(laptop, url)
++    key = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
++    _wrap_instead(db, laptop, url, key, _under_another_password(key, 1))
++    laptop.lock()
++    laptop.unlock(PASSWORD)
++    assert _reads(laptop, "gone") == "treasure"
++
++    done = _change(laptop, url, "password")
++
++    assert not done.unopened
++    assert _new_device_reads(url, tmp_path / "after", "admin", NEW, "gone") == "treasure"
++
++
++def _pulls(vault, url) -> None:
++    client = _client(vault, url)
++    for _ in range(3):
++        changes = client.pull().get("key_changes")
++        if not changes:
++            return
++        for change in changes:
++            client.confirm_tofu_key_change(change, change.new_fingerprint)
++
++
++def _in_step(vault, url) -> None:
++    _pulls(vault, url)
++    push_with_queued_revocations(vault, _client(vault, url))
++
++
++def test_a_right_raised_while_the_member_changed_his_keys_reaches_him(server, tmp_path, monkeypatch):  # noqa: F811
++    """The read right was sealed to his new key, the waiting write right to the
++    old one: at the level the log names, nothing opened with any key he has."""
++    url, db = server
++    desk = _vault(tmp_path / "desk", "admin")
++    lab = desk.create_node("Lab")
++    desk.create_entry(lab, "db01", [{"key": "password", "value": "s3cret", "sensitive": True}])
++    cli._server_connect_flow(url, desk, PASSWORD)
++    bob_id, bob = _logged_member(url, tmp_path, desk, "bob", keep=True)
++    grant_member(desk, _client(desk, url), bob_id, lab, "read", confirm_fingerprint=lambda _fp: True)
++    travel = _vault(tmp_path / "travel", "admin")
++    cli._server_connect_flow(url, travel, PASSWORD)
++    _in_step(travel, url)
++    _in_step(bob, url)
++
++    def down(*_args, **_kwargs):
++        raise URLError("no network")
++
++    grants = _client(travel, url)  # signed in while the network was there
++    with monkeypatch.context() as offline:
++        offline.setattr(SyncClient, "_request", down)
++        with pytest.raises(RuntimeError, match="was not sent"):  # it waits on this device
++            grant_member(travel, grants, bob_id, lab, "write", confirm_fingerprint=lambda _fp: True)
++    _client(bob, url).change_password(bob, PASSWORD, PASSWORD, rotate_identity=True)
++
++    for _ in range(2):
++        for device in (desk, travel, bob):
++            _in_step(device, url)
++
++    assert [o["access_level"] for o in db._storage["vault_objects"]  # the raised right did arrive
++            if o["object_type"] == "envelope" and o["target_user_id"] == bob_id and not o["is_deleted"]].count("write")
++    assert _reads(bob, "db01") == "s3cret"
++    assert _new_device_reads(url, tmp_path / "new", "bob", PASSWORD, "db01") == "s3cret"
 diff --git a/tests/test_key_change_lost_by_restore_sm12.py b/tests/test_key_change_lost_by_restore_sm12.py
 index 49020e8..fafa0b6 100644
 --- a/tests/test_key_change_lost_by_restore_sm12.py
@@ -18042,10 +18442,10 @@ index 6bb0dc4..475e5b1 100644
 +    assert "the printed recovery shares no longer work on the server" in result.output
 diff --git a/tests/test_org_recovery_in_one_request.py b/tests/test_org_recovery_in_one_request.py
 new file mode 100644
-index 0000000..2233ebd
+index 0000000..2379f4e
 --- /dev/null
 +++ b/tests/test_org_recovery_in_one_request.py
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,401 @@
 +"""Printed recovery shares: set up and used on the server, or nothing changed.
 +
 +docs/ROOT_CAUSE_PLAN.md step 3.1, SPEC sections 2 and 3. The shares are what a
@@ -18224,14 +18624,36 @@ index 0000000..2233ebd
 +    _learns(desktop, url, NEW)
 +
 +
-+def test_a_reset_taken_and_the_network_gone(founded, tmp_path, wire):  # noqa: F811
++def test_a_reset_sent_again_after_a_lost_answer_is_not_said_to_be_refused(founded, tmp_path, wire):  # noqa: F811
++    """The answer lost, and the one to the question which salt the server has.
++    It refuses the same reset the second time (its shares' wrap is proved by a
++    new password only once), but it has the new password already."""
++    url, _db, laptop, desktop = founded
++    shares = _setup(laptop)
++    wire.change_seen = 0
++    laptop.lock()
++    wire.lose_reply, wire.lose_salt = True, 1
++    _reset(tmp_path / "laptop", shares, NEW)
++    assert wire.change_seen == 1
++    wire.heal()
++    _opens_with(tmp_path / "laptop", NEW, PASSWORD).lock()
++    _learns(desktop, url, NEW)
++    _new_device(url, tmp_path, NEW, PASSWORD)
++    _reset(tmp_path / "laptop", shares, "a-third-password-1!")
++
++
++@pytest.mark.parametrize("after", ["the network gone", "only refusals"])
++def test_a_reset_taken_and_the_network_gone(founded, tmp_path, wire, after):  # noqa: F811
 +    """This device cannot know yet. The shares open it again, and the server
 +    already has the new password: any device takes it over with that one."""
 +    url, _db, laptop, desktop = founded
 +    shares = _setup(laptop)
 +    wire.change_seen = 0
 +    laptop.lock()
-+    wire.dead_after = True
++    if after == "the network gone":
++        wire.dead_after = True
++    else:
++        wire.lose_reply, wire.lose_salt = True, 99
 +    with pytest.raises(NotConfirmed):
 +        Vault(tmp_path / "laptop").org_recovery(shares, NEW)
 +    assert wire.change_seen == 1
