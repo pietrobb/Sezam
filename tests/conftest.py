@@ -120,6 +120,21 @@ def _private_control_endpoints(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(ssh_agent, "known_hosts_path", lambda: str(known_hosts))
 
 
+@pytest.fixture
+def real_clock():
+    """The server's clock runs in this test (see _the_clock_stands)."""
+
+
+@pytest.fixture(autouse=True)
+def _the_clock_stands(request, monkeypatch):
+    """A number is the server's time or one more than the last (SPEC G6). The
+    time it says stands at 0 here, so every number a test counts is one more.
+    It runs for the random model and the replay, for the tests with a real
+    MariaDB, and for a test that asks for ``real_clock``."""
+    if not {"real_clock", "mariadb"} & set(request.fixturenames):
+        monkeypatch.setattr("server.app.clock.now_s", lambda: 0)
+
+
 @pytest.fixture(autouse=True)
 def _keep_pytest_dumpable(monkeypatch):
     """In-process 'mcp-serve' / 'ssh-agent' runs must not make the whole

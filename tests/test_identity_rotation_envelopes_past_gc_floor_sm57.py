@@ -14,7 +14,7 @@ from sezam.vault import revocation
 from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
+from tests.legacy_gc import _gc
 
 
 def test_identity_rotation_with_shared_folder_goes_out_after_the_server_compacted(

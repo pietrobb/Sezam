@@ -630,7 +630,7 @@ CREATE TABLE revoked_tokens (
 -- 4. Automatická aktualizácia: server pridá ACL pri prijatí envelope AK access_level='write' (target_user_id + parent_ref)
 --    Read-only envelopes (access_level='read') NEDOSTANÚ write_acl záznam
 -- 5. Automatické odobranie: pri tombstone envelope alebo user revokácii
--- 6. Tombstone GC maže aj osirelé write_acl záznamy
+-- 6. (zrušené v kroku 4.1: značky po zmazaní sa už nemažú)
 CREATE TABLE write_acl (
     user_id         VARCHAR(26) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     node_id         VARCHAR(26) NOT NULL,
@@ -642,7 +642,7 @@ CREATE TABLE write_acl (
 CREATE TABLE commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
     next_seq        BIGINT NOT NULL DEFAULT 1,
-    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- najnižší commit_seq po tombstone GC
+    gc_floor_seq    BIGINT NOT NULL DEFAULT 0    -- pokiaľ staršie verzie mazali tombstony; už sa neposúva
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 -- INIT: INSERT INTO commit_counter (id, next_seq, gc_floor_seq) VALUES (1, 1, 0) pri DB vytvorení
 
@@ -986,11 +986,11 @@ Sort: lexikograficky podľa `object_id` bytes (ULID je naturally sortable). Kaž
 - **payload_hash sémantika:** `SHA-256(payload)` je **bitwise integrity check** (rovnaký šifrovaný blob?), nie semantic dedup (rovnaký plaintext?). Dva rôzne encrypty rovnakého plaintextu majú rôzny hash (kvôli random nonce). Toto je zámer
 - Každý pushnutý objekt je podpísaný klientovým Ed25519 kľúčom — ostatní klienti môžu overiť autorov
 
-### 8.4 Tombstone GC
+### 8.4 Značky po zmazaní
 
-Tombstones (`is_deleted=1`) sa fyzicky mažú po **90 dňoch** od `modified_at`. Server aj klient. Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
+Tombstones (`is_deleted=1`) zostávajú na serveri natrvalo (od kroku 4.1; dovtedy sa fyzicky mazali po 90 dňoch od `modified_at`). Audit log si ponechá záznam o mazaní (Ed25519 podpísaný).
 
-**Long-offline klient:** Server udržiava `gc_floor_seq` v `commit_counter`. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
+**Databáza, ktorú vyčistila staršia verzia:** `gc_floor_seq` v `commit_counter` hovorí, pokiaľ mazala. Ak klient príde s `since_commit_seq < gc_floor_seq`, server vráti `410 Gone`.
 
 Full resync flow:
 1. GUI varovanie: "Máte X nesynchronizovaných zmien. Full resync ich prepíše."
@@ -998,7 +998,7 @@ Full resync flow:
 3. Ak používateľ potvrdí: stiahni celý vault
 3. **Overí client_signature** na každom objekte (rovnako ako pri delta pull krok 3a)
 4. Nahraď lokálny stav
-5. Dirty (nepushnuté) objekty sa stratia — dokumentovaná limitácia pre 90+ dní offline
+5. Dirty (nepushnuté) objekty sa stratia — dokumentovaná limitácia
 
 ### 8.5 ETag pre efektívny pull
 
@@ -1236,7 +1236,7 @@ Dôkazy: `server/app/`, `web/`, `tests/test_server_spec.py`, `tests/test_e2e_sce
 - [x] Web UI (libsodium-wrappers, Argon2id WASM, CSP, SRI, PWA)
 - [x] Kolega onboarding + `.sezam-key` backup
 - [x] Delta sync + rollback protection + ETag
-- [x] Tombstone GC (90d)
+- [x] Značky po zmazaní zostávajú natrvalo (do kroku 4.1 tombstone GC po 90 dňoch)
 - [x] Secure Share (random 256-bit ID, expiry delete, PIN)
 - [~] TOTP: seed v `encrypted_data` a countdown UI sú hotové; automatický import `otpauth://` nie je implementovaný
 - [x] Org break-glass (Shamir)
@@ -1311,7 +1311,7 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
 | Invitation | 128-bit random, 72h, one-time, hashed | Nie plain text na serveri |
 | Users status | pending/active/revoked | Explicitný lifecycle |
 | `encrypted_meta` DEK | Folder DEK (nie globálny Metadata DEK) | Web user dešifruje len svoje vetvy |
-| Tombstone GC | 90 dní | Potom fyzické vymazanie |
+| Značky po zmazaní | Natrvalo | Zariadenie sa o zmazaní dozvie po akomkoľvek čase |
 | Push | Idempotentný (==version + ==payload_hash = OK) | Bezpečný retry, rôzny payload = 409 |
 | Sync model | Server-assigned `commit_seq` | Server je autoritatívny zdroj poradia. Klient má `is_dirty` + `version` |
 | Write ACL | Server-side `write_acl(user_id, node_id)` | Content-blind pre obsah, ale nie pre write permissions |
@@ -1327,7 +1327,7 @@ Dôkazy hotových bodov: `src/sezam/watchtower.py`, `src/sezam/autotype.py`, tag
 | `vault_use` security | **Open item Phase 3** — vyžaduje vlastný bezpečnostný model | Command whitelist, scope, approval — bude špecifikované pred Phase 3 implementáciou |
 | Sync podpis | Viaže aj server-visible metadáta (object_type, parent_ref, target_user_id, is_deleted) | Ochrana pred topológia/ACL manipuláciou |
 | Device bootstrap | Provisioning token (128-bit, 10min, one-time) | Obchádza Ed25519 auth pre prvé stiahnutie keypair |
-| Tombstone GC long-offline | `gc_floor_commit_seq` + 410 Gone → full resync | Klient offline >90d musí urobiť full resync |
+| Databáza vyčistená staršou verziou | `gc_floor_seq` + 410 Gone → full resync | Klient, ktorý bol naposledy pred čistením, musí urobiť full resync |
 | Share atómovosť | SELECT FOR UPDATE → check all → increment → return | Žiadne race conditions |
 | JWT server key | Ed25519, generovaný pri štarte, v config/env | Manuálna rotácia, `alg=EdDSA, crv=Ed25519` |
 | Identity key rotation | Manuálny incident response: revoke → re-onboard → re-key | Sekcia 2.8 |

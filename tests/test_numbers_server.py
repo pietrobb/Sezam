@@ -163,12 +163,19 @@ async def test_every_answer_says_the_servers_time(app_client, mock_db, clock_say
         assert answer.headers["Sezam-Time"] == str(NOW), path
 
 
-def test_the_servers_time_is_seconds_since_2026(monkeypatch):
+def test_the_servers_time_is_seconds_since_2026(monkeypatch, real_clock):
     from server.app import clock
 
     for unix, said in ((1_767_225_600, 0), (1_767_225_661.9, 61), (0, 0), (IN_2090 + 1_767_225_600, IN_2090)):
         monkeypatch.setattr(clock.time, "time", lambda unix=unix: unix)
         assert clock.now_s() == said
+
+
+def test_the_clock_stands_in_a_test_that_does_not_ask_for_it():
+    """tests/conftest.py: so every number the other tests count is one more."""
+    from server.app import clock
+
+    assert clock.now_s() == 0
 
 
 # ── A clock that was wrong, and a server that was put back ──

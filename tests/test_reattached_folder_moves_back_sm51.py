@@ -19,7 +19,7 @@ import copy
 from sezam import cli
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _restore, sees_rollback
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
+from tests.legacy_gc import _gc
 
 
 def _dirty(vault) -> list[str]:

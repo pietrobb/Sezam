@@ -22,7 +22,7 @@ import asyncio
 import pytest
 
 import tests.test_sync_state_machine as sm
-from server.app.main import _cleanup_tombstones
+from tests.legacy_gc import _cleanup_tombstones
 from sezam.vault import pending_states, sync_reask
 from sezam.vault.sync_client import SyncClient
 from tests.test_sync_state_machine import TeamLogMachine, _Scripted, loopback_server  # noqa: F401

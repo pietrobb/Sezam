@@ -17,7 +17,7 @@ from tests.test_integration_client_server import (
     _vault,
     server,  # noqa: F401  (fixture)
 )
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
+from tests.legacy_gc import _gc
 
 
 def _newest_commits_collected(url, tmp_path, db):

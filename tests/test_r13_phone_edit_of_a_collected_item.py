@@ -32,7 +32,7 @@ def _pw(value):
 
 def _collect(db, *items):
     """The GC window passed for every tombstone: the server's own collector."""
-    from server.app.main import _cleanup_tombstones
+    from tests.legacy_gc import _cleanup_tombstones
 
     for obj in db._storage["vault_objects"]:
         if obj.get("is_deleted"):

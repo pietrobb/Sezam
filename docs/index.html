@@ -879,9 +879,9 @@ X-Content-Type-Options: nosniff</pre><button class="copy-btn" onclick="copyCode(
 
 <p>Detects: rollback (lower commit_seq), silent payload changes, equivocation (same version, different payload).</p>
 
-<h3>Tombstone GC</h3>
-<p>Deleted objects (<code>is_deleted=1</code>) are physically removed after <strong>90 days</strong>. The audit log retains a signed record of the deletion.</p>
-<p>If a client comes back after 90+ days offline with <code>since_commit_seq &lt; gc_floor_seq</code>, the server returns <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
+<h3>Deleted objects</h3>
+<p>What the server keeps of a deleted object (<code>is_deleted=1</code>) stays for good, so a device that was away for any length of time learns of the deletion with its next pull.</p>
+<p>Servers of earlier versions removed it after 90 days. On a database one of them cleaned up, a client with <code>since_commit_seq &lt; gc_floor_seq</code> still gets <code>410 Gone</code>, requiring a full resync. The GUI warns the user and offers to export unsynchronized changes before overwriting.</p>
 
 <h3>Idempotent retry</h3>
 <p>On push retry, the client sends the <strong>exact same encrypted blob</strong> (from push cache), not a re-encryption. Re-encrypting would produce a different nonce, different ciphertext, different <code>payload_hash</code>, and the server would return 409 instead of OK.</p>

@@ -163,28 +163,6 @@ async def test_two_devices_of_one_user_update_and_create_concurrently(mariadb):
     assert len(set(seqs)) == len(seqs)
 
 
-@pytest.mark.asyncio
-async def test_tombstone_gc_running_during_pushes_never_deadlocks(mariadb):
-    from server.app.main import _cleanup_tombstones
-
-    user_id, sk = await _add_user(mariadb, "gc")
-    for _ in range(4):
-        doomed = [str(ULID()) for _ in range(10)]
-        await _push(mariadb, user_id, [_signed(sk, oid, 1) for oid in doomed])
-        async with mariadb.acquire() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(
-                    "UPDATE vault_objects SET is_deleted = 1, modified_at = 0 WHERE id IN ("
-                    + ",".join(["%s"] * len(doomed)) + ")",
-                    doomed,
-                )
-        jobs = [_push(mariadb, user_id, [_signed(sk, str(ULID()), 1)]) for _ in range(15)]
-        jobs.insert(7, _cleanup_tombstones(mariadb, 1))
-        results = await asyncio.gather(*jobs, return_exceptions=True)
-        failures = [r for r in results if isinstance(r, BaseException)]
-        assert not failures, repr(failures[0]) if failures else ""
-
-
 def test_run_transaction_retries_deadlocks_only():
     """Unit check (no MariaDB needed) of the retry wrapper itself."""
     import pymysql

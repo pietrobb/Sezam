@@ -41,6 +41,7 @@ from tests.model.telling import WORLDS, Difference, Telling, alike  # noqa: E402
 HERE = Path(__file__).resolve().parent
 STORIES = {s["name"]: s for f in ("stories.json", "daily.json") for s in json.loads((HERE / f).read_text(encoding="utf-8"))}
 NOT_YET = HERE / "not_yet.json"
+pytestmark = pytest.mark.usefixtures("real_clock")  # the real server's own time
 LISTED = 64                  # stories and kinds of cuts on the list "not yet": never raise it
 
 

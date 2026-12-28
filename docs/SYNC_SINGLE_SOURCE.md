@@ -45,7 +45,7 @@ Each row: where, what is duplicated, which point removes it.
 | # | Where | Two copies / gap | Point |
 |---|---|---|---|
 | 1.1 | `server/app/routers/sync.py:1052-1054` (push) | `base_version` and `base_payload_hash` are optional. With `base_version=None` the server takes **any** higher version — a blind overwrite. Web and phone never send a base. | 1 |
-| 1.2 | `server/app/main.py:163` `_cleanup_tombstones` | Tombstone GC deletes the row: the server forgets the object's last version and hash, so the same `(id, version)` can later name different content (SM8, SM20, SM21). | 1 |
+| 1.2 | `server/app/main.py:163` `_cleanup_tombstones` (gone since step 4.1: a deleted item's row stays) | Tombstone GC deletes the row: the server forgets the object's last version and hash, so the same `(id, version)` can later name different content (SM8, SM20, SM21). | 1 |
 | 1.3 | `src/sezam/vault/schema.py:42-121` | `object_base_version` and `object_base_hash` are separate tables kept in step with `nodes`/`entries` by triggers; a new base deletes the hash (`base_hash_reset`), so the hash is often unknown and not sent. | 1 |
 | 1.4 | `src/sezam/vault/sync_state.py:221-410` | `_set_base_version`, `_sent_from`, `_written_without_my_write`, `_lost_same_version`, `_own_sent_version`, `_stamp_base_versions`, `_revives_collected_tombstone`, `_record_base_hash`, `_holds_server_copy`: number-based identity repaired case by case. | 1 |
 | 1.5 | `src/sezam/vault/sync_resync.py` (full resync) | Matched local and server copies by number; patched in `ab815d0` to compare the hash. | 1 |
@@ -96,7 +96,7 @@ Each row: where, what is duplicated, which point removes it.
   `base_payload_hash`; a missing base on an existing object is a conflict,
   not an overwrite. A create carries no base and is a conflict when the id
   exists or was collected.
-- Tombstone GC keeps a ledger `collected_objects(id, version, payload_hash,
+- Tombstone GC (gone since step 4.1; its ledger still counts) keeps a ledger `collected_objects(id, version, payload_hash,
   commit_seq)` instead of forgetting. A write to a collected id is an update
   of that ledger row (base must match it). Version numbers of an id are never
   reused, so `(id, version)` names exactly one content forever.

@@ -14,7 +14,7 @@ from __future__ import annotations
 from sezam import cli
 from sezam.vault import trash
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
+from tests.legacy_gc import _gc
 
 
 def _dirty(vault) -> list[str]:

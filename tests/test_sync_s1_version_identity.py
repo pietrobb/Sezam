@@ -14,7 +14,7 @@ import hashlib
 
 import pytest
 
-from server.app.main import _cleanup_tombstones
+from tests.legacy_gc import _cleanup_tombstones
 from tests.test_review8_member_push_h7 import ALICE, _folders, _push
 from tests.test_server_spec import (  # noqa: F401  (fixtures)
     _create_regular_user,

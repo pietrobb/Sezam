@@ -12,7 +12,7 @@ from __future__ import annotations
 from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
+from tests.legacy_gc import _gc
 
 NEW_PASSWORD = "pw-2-Sezam!-landed"
 

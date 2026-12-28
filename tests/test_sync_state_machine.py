@@ -104,6 +104,7 @@ DEEP = int(os.environ.get("SEZAM_STATEFUL_EXAMPLES", "0"))
 MAX_DEVICES = 3
 MAX_MEMBERS = 2
 SETTLE_ROUNDS = 6
+pytestmark = pytest.mark.usefixtures("real_clock")  # numbers as a real server makes them
 
 
 class _Server:
@@ -4136,7 +4137,7 @@ class SyncMachine(RuleBasedStateMachine):
     @rule()
     def gc_tombstones(self):
         """The GC window passed for every tombstone the server holds now."""
-        from server.app.main import _cleanup_tombstones
+        from tests.legacy_gc import _cleanup_tombstones
 
         objects = self.db._storage["vault_objects"]
         for obj in objects:

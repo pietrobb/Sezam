@@ -252,7 +252,8 @@ async def test_periodic_cleanup_skips_without_maintenance_lock(monkeypatch):
 
     calls = []
     for name in ("_cleanup_spent_challenges", "_cleanup_revoked_tokens",
-                 "_cleanup_expired_shares", "_cleanup_tombstones"):
+                 "_cleanup_expired_shares", "_cleanup_recovery_name_limits",
+                 "_cleanup_key_material_archive"):
         async def record(*_args, _name=name):
             calls.append(_name)
         monkeypatch.setattr(main, name, record)
@@ -276,7 +277,7 @@ async def test_periodic_cleanup_skips_without_maintenance_lock(monkeypatch):
 
     with pytest.raises(asyncio.CancelledError):
         await main._periodic_cleanup(FakeDb(leader=True), config)
-    assert len(calls) == 4
+    assert len(calls) == 5
 
 
 class _FakeCursor:

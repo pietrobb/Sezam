@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 
-from server.app.main import _cleanup_tombstones
+from tests.legacy_gc import _cleanup_tombstones
 from sezam import teamlog
 from sezam.vault import pending_states, revocation
 from sezam.vault.team_migration import hand_over_admin

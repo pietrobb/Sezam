@@ -16,8 +16,6 @@ from pathlib import Path
 
 from nacl.signing import SigningKey
 
-# Shortest tombstone retention the server starts with (SEZAM_TOMBSTONE_GC_DAYS).
-MIN_TOMBSTONE_GC_DAYS = 7
 # Review 10 section 5: the HMAC hashes client IPs and derives the fake salts of
 # unknown usernames; a short key can be brute-forced from them.
 MIN_HMAC_SECRET_BYTES = 32
@@ -71,9 +69,6 @@ class ServerConfig:
     # Security
     hmac_server_secret: str = ""  # For HMAC(server_secret, IP), user enumeration fake salts
     cors_origins: list[str] = field(default_factory=list)
-
-    # Tombstone GC
-    tombstone_gc_days: int = 90
 
     # Share
     share_expiry_cron_hours: int = 1
@@ -132,14 +127,6 @@ class ServerConfig:
             raise ValueError("SEZAM_HMAC_SECRET must be set and non-empty")
         # Its length is checked at startup, once the database says whether
         # this is a new installation (require_hmac_secret).
-        # Review 8595ec1: 0 (or less) collected every tombstone on the next
-        # run, and every device that had not pulled it needed a full resync.
-        tombstone_gc_days = int(os.getenv("SEZAM_TOMBSTONE_GC_DAYS", "90"))
-        if tombstone_gc_days < MIN_TOMBSTONE_GC_DAYS:
-            raise ValueError(
-                f"SEZAM_TOMBSTONE_GC_DAYS must be at least {MIN_TOMBSTONE_GC_DAYS} "
-                f"(got {tombstone_gc_days})"
-            )
         return cls(
             db_host=os.getenv("SEZAM_DB_HOST", "localhost"),
             db_port=int(os.getenv("SEZAM_DB_PORT", "3306")),
@@ -153,7 +140,6 @@ class ServerConfig:
             base_url=os.getenv("SEZAM_BASE_URL", "http://localhost:8000"),
             hmac_server_secret=hmac_server_secret,
             cors_origins=cls.cors_origins_from_env(),
-            tombstone_gc_days=tombstone_gc_days,
             share_expiry_cron_hours=int(os.getenv("SEZAM_SHARE_EXPIRY_CRON_HOURS", "1")),
             recovery_ip_max_failures_per_hour=int(
                 os.getenv("SEZAM_RECOVERY_IP_MAX_FAILURES_PER_HOUR", "10")

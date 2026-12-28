@@ -258,7 +258,9 @@ CREATE TABLE IF NOT EXISTS write_acl (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
 -- One row, locked by every push. log_seq, log_hash: the last record of
--- team_log, moved with it (app/whole.py).
+-- team_log, moved with it (app/whole.py). gc_floor_seq: up to here a server
+-- before step 4.1 cleared deleted items away. Nothing moves it any more, nor
+-- the clock it went by (gc_clock_*). All of it goes with step 4.7.
 CREATE TABLE IF NOT EXISTS commit_counter (
     id              INTEGER PRIMARY KEY DEFAULT 1,
     next_seq        BIGINT NOT NULL DEFAULT 1,
@@ -273,16 +275,16 @@ CREATE TABLE IF NOT EXISTS commit_counter (
 -- from a backup hands out the same commit_seq again, under a new token: a
 -- device whose checkpoint names the old token knows the server went back
 -- even when other devices have since pushed the head past its checkpoint.
--- Tombstone GC keeps these rows (one per push): a device anchored below the
--- GC floor must still be told apart from one the server lost commits for.
+-- They stay (one per push), also below gc_floor_seq: a device anchored there
+-- must still be told apart from one the server lost commits for.
 CREATE TABLE IF NOT EXISTS commit_log (
     last_seq        BIGINT PRIMARY KEY,
     first_seq       BIGINT NOT NULL,
     token           CHAR(32) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
 
--- Folders and entries tombstone GC removed: their last version and payload
--- hash stay, so the same (id, version) never names other content. A write
+-- Folders and entries a server before step 4.1 cleared away 90 days after
+-- they were deleted: their last version and payload hash stay, so the same (id, version) never names other content. A write
 -- to a collected id builds on this row (docs/SYNC_SINGLE_SOURCE.md point 1).
 CREATE TABLE IF NOT EXISTS collected_objects (
     id              VARCHAR(26) PRIMARY KEY,

@@ -520,7 +520,7 @@ def test_gui_bootstrap_with_failed_keypair_upload_finishes_on_reconnect(
 
 
 def _gc_tombstones(db) -> None:
-    """What server.app.main._cleanup_tombstones does once the GC window passed."""
+    """What an older server did 90 days after a deletion (tests/legacy_gc.py)."""
     objects = db._storage["vault_objects"]
     tombstones = [o for o in objects if o.get("is_deleted")]
     assert tombstones, "nothing to collect"

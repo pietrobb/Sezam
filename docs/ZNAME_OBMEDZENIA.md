@@ -215,8 +215,8 @@ to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
 PR6.
 
 Desktop člena si medzitým nechá bokom, čo A podpísalo vyradeným kľúčom
-(`held_for_retired_key`), aj zmazania. Ak server tie zmazania zozbieral (GC po
-`tombstone_gc_days`) skôr, než B poslalo rotáciu, nikto ich už znova nepošle a
+(`held_for_retired_key`), aj zmazania. Ak server tie zmazania zozbieral (pred krokom
+4.1 po 90 dňoch, dnes už nie) skôr, než B poslalo rotáciu, nikto ich už znova nepošle a
 desktop do R13 i19 čakal navždy, hoci mal všetko ostatné. Teraz na zmazanie,
 ktoré zoznam servera od 0 už nemá a ktorého položku desktop nedrží, prestane
 čakať. Zoznam od 0 si naň vypýta znova vždy, keď hranica GC servera
@@ -495,7 +495,7 @@ podáva kópiu podpísanú vyradeným kľúčom, zariadenie nepresvedčí: zmena
 vo fronte, zadržanie s cestou von `--drop-held` platí ako doteraz a zoznam od 0
 sa pre tú istú kópiu druhý raz nepýta. Zoznam od 0, ktorý končí pod kontrolným
 bodom, lebo posledný commit, ktorý zariadenie videlo, bol tombstone a server ho
-medzitým zozbieral (GC po `tombstone_gc_days`, bez jediného commitu odvtedy),
+medzitým zozbieral (pred krokom 4.1, bez jediného commitu odvtedy),
 desktop nerozozná od servera, ktorý sa vrátil: jeho kontrolný bod nenesie hash
 živých objektov, ktorým to jadro (`check_state`, `gc_explains`) vie vysvetliť.
 Stane sa to len vtedy, keď posledný commit je zmazanie od člena (zmazanie od

@@ -10,8 +10,6 @@ orphan to delete it.
 
 from __future__ import annotations
 
-import asyncio
-
 from sezam import cli
 from tests.test_integration_client_server import (
     PASSWORD,
@@ -28,15 +26,6 @@ def _node_id(vault, name: str) -> str:
 def _root_entries(vault) -> dict[str, str]:
     root = vault.db.get_meta("root_node_id")
     return {e["name"]: e["id"] for e in vault.list_entries(root)}
-
-
-def _gc(db, days: int = 0) -> None:
-    from server.app.main import _cleanup_tombstones
-
-    for obj in db._storage["vault_objects"]:
-        if obj.get("is_deleted"):
-            obj["modified_at"] = 0
-    asyncio.run(_cleanup_tombstones(db, days))
 
 
 def test_server_refuses_a_live_entry_below_a_deleted_folder(server, tmp_path):  # noqa: F811
@@ -60,27 +49,6 @@ def test_server_refuses_a_live_entry_below_a_deleted_folder(server, tmp_path):  
     assert not [o for o in db._storage["vault_objects"] if o["id"] == late]
     laptop.lock()
     phone.lock()
-
-
-def test_gc_keeps_a_deleted_folder_something_still_hangs_below(server, tmp_path):  # noqa: F811
-    url, db = server
-    laptop = _vault(tmp_path / "laptop", "admin")
-    folder = laptop.create_node("F")
-    sub = laptop.create_node("Sub", parent_id=folder)
-    laptop.create_entry(sub, "alive", [{"key": "password", "value": "x", "sensitive": True}])
-    gone = laptop.create_node("Gone")
-    cli._server_connect_flow(url, laptop, PASSWORD)
-    laptop.lock()
-
-    # What an older server let in: F and Sub tombstoned, the entry still live.
-    for obj in db._storage["vault_objects"]:
-        if obj["id"] in (folder, sub, gone):
-            obj["is_deleted"] = 1
-    _gc(db)
-
-    ids = {o["id"] for o in db._storage["vault_objects"]}
-    assert folder in ids and sub in ids
-    assert gone not in ids
 
 
 def test_new_device_and_full_resync_reattach_an_orphan(server, tmp_path):  # noqa: F811

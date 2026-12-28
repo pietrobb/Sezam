@@ -400,7 +400,7 @@ class Server:
     def step(self, step: dict) -> None:
         do = step["do"]
         if do == "gc":
-            from server.app.main import _cleanup_tombstones
+            from tests.legacy_gc import _cleanup_tombstones
 
             for obj in self.db._storage["vault_objects"]:
                 if obj.get("is_deleted"):

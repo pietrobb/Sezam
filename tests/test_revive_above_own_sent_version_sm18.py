@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 
 from sezam import cli
-from server.app.main import _cleanup_tombstones
+from tests.legacy_gc import _cleanup_tombstones
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,

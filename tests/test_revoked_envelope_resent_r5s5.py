@@ -17,7 +17,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     server,
 )
 from tests.test_revoke_second_member_8b import _admin_with_two_members, _envelopes_live
-from tests.test_tombstone_gc_orphans_r5k1 import _gc
+from tests.legacy_gc import _gc
 
 
 def _bob_envelope(db, bob_id):
