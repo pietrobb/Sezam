@@ -22,6 +22,7 @@ from sezam import cli
 from sezam.vault import sync_common
 from sezam.vault.sync_client import KeyEpochStale, ServerError
 from sezam.vault.sync_common import server_error
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -122,7 +123,7 @@ def test_desktop_follows_codes_when_the_wording_changes(server, tmp_path, monkey
     assert not phone_client.push()["conflicts"]  # the phone holds a session
 
     _client(laptop, url).pull()
-    laptop.change_password(PASSWORD, PASSWORD)
+    change_keys(laptop, PASSWORD, PASSWORD)
     assert not _client(laptop, url).push()["conflicts"]
 
     seen = _reword_server_errors(monkeypatch)

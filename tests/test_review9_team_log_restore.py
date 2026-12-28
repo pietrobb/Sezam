@@ -137,7 +137,6 @@ def test_a_restore_from_before_an_identity_rotation_brings_the_rotation_back(tea
     """Capability run 277: a real backup rolls back the users table with the log."""
     import copy
 
-    from sezam.vault import pending_states
     from sezam.vault.sync_client import KeyEpochStale, SyncClient
     from tests.test_integration_client_server import PASSWORD, _client
     from tests.test_review9_team_identity import _rotate
@@ -185,7 +184,6 @@ def test_a_restore_from_before_an_identity_rotation_brings_the_rotation_back(tea
     rotated.set_dek_manager(vault.dek_mgr)
     rotated.full_resync(confirmed=True)
     rotated.push()
-    assert not pending_states.key_change_journal(vault.db)
     assert _server_head(db) == head
     assert bytes(vault.keypair.signing_pk).hex() == new_pk  # never back to the retired keypair
     assert rotated.team_state().members[uid].signing_pk == new_pk

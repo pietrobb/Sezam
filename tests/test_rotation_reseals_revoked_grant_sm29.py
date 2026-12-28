@@ -8,7 +8,7 @@ revoked user, and with it the whole atomic rotation, on every sync. The
 refused envelope now stays local and the rotation goes out without it.
 
 Since S6 the laptop holds the phone's member.remove in its log: the rotation
-is refused until the folder is re-keyed ("sync first"), and the laptop's own
+is refused until the folder is re-keyed ("run 'sezam push' first"), and the laptop's own
 push re-keys it, so no envelope for Bob is re-sealed. The phone's batch is
 superseded and settles after it takes the rotated keys over.
 """
@@ -20,6 +20,7 @@ import pytest
 from sezam.vault import pending_states
 from sezam.vault import revocation
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live, _status
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
@@ -50,17 +51,13 @@ def test_rotation_goes_out_without_the_envelope_of_a_removed_member(
     assert _status(db, bob_id) == "revoked"
     assert (pending_states.rekey_batch(phone.db) or None)
 
-    laptop_client.prepare_key_change()
-    with pytest.raises(RuntimeError, match="sync first"):
-        laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    with pytest.raises(RuntimeError, match="run 'sezam push' first"):
+        change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
     assert revocation.push_with_queued_revocations(laptop, laptop_client)["rekeyed"] == {bob_id: 1}
     assert not _bob_envelopes_live(db, bob_id)
-    laptop_client.prepare_key_change()
-    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
     laptop_client = _client(laptop, url)
-    result = laptop_client.push()
-    assert not laptop_client.has_pending_key_change(), result
+    assert laptop_client.push()["conflicts"] == []
 
     # The phone takes the rotated keys over, as after any change made elsewhere.
     with pytest.raises(KeyEpochStale):

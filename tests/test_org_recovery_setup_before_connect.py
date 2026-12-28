@@ -5,7 +5,7 @@ f7f43cc registered the recovery key on the server during
 init -> org-recovery-setup -> connect) the registration was skipped silently,
 its body lived only in memory, and connect never made up for it: after a
 forgotten password and 'sezam org-recovery' a lone admin was back at the
-permanent 403. The public body now waits in vault_meta and connect sends it.
+permanent 403. The vault keeps the wrap made with the shares and connect sends it.
 """
 
 from __future__ import annotations
@@ -15,10 +15,11 @@ from pathlib import Path
 
 from click.testing import CliRunner
 
-from sezam.vault import oplock, pending_states
+from sezam.vault import org_recovery_server
 from sezam import cli
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys, print_shares
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -71,7 +72,6 @@ def test_setup_before_connect_registers_at_connect(server, tmp_path, monkeypatch
     recovered.unlock(RECOVERED)
     try:
         assert _client(recovered, url).push()["conflicts"] == []
-        assert (pending_states.key_change_journal(recovered.db) or None) is None
     finally:
         recovered.lock()
 
@@ -80,25 +80,14 @@ def test_connect_warns_when_the_server_cannot_learn_the_recovery(server, tmp_pat
     url, db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     try:
-        laptop.setup_org_recovery(threshold=2, shares=3)
-        # Path B: the vault takes the account KEK, the setup's body is void.
-        with oplock.exclusive(laptop.db.path):  # INV-6
-            laptop._drop_pending_org_recovery_registration()
-        cli._server_connect_flow(url, laptop, PASSWORD)
-        message = SyncClient.org_recovery_after_connect(laptop, PASSWORD)
+        print_shares(laptop, PASSWORD)
+        # The wrap made with the shares is of the key of the setup; a new
+        # password makes it a lie, and only the shares could make another.
+        change_keys(laptop, PASSWORD, RECOVERED)
+        assert org_recovery_server.held_wrap(laptop) is None
+        cli._server_connect_flow(url, laptop, RECOVERED)
+        message = SyncClient.org_recovery_after_connect(laptop, RECOVERED)
     finally:
         laptop.lock()
     assert not db._storage.get("org_recovery_blobs")
-    assert message.startswith("Warning") and "--replace" in message
-
-
-def test_a_pending_registration_is_dropped_when_the_kek_changes(tmp_path):
-    vault = _vault(tmp_path / "laptop", "admin")
-    try:
-        vault.setup_org_recovery(threshold=2, shares=3)
-        assert pending_states.org_recovery_registration(vault.db)
-        # The body wraps the KEK of the setup; a later KEK makes it a lie.
-        vault.change_password(PASSWORD, RECOVERED)
-        assert pending_states.org_recovery_registration(vault.db) is None
-    finally:
-        vault.lock()
+    assert "org-recovery-setup --replace" in message

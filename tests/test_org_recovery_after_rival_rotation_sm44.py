@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from sezam.vault import org_recovery_server
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
@@ -36,18 +37,15 @@ def test_org_recovery_goes_out_over_dek_versions_it_never_pulled(
 
     for _ in range(rotations):
         laptop_client.prepare_key_change()
-        proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
         laptop_client = _client(laptop, url)
         laptop_client.push()
-        assert not laptop_client.has_pending_key_change()
 
     phone_client.adopt_rotated_key_material(phone, PASSWORD)
     phone.lock()
     phone.org_recovery(shares[:2], RECOVERED)
     phone_client = _client(phone, url)
     phone_client.push()
-    assert not phone_client.has_pending_key_change()
     phone_client.pull()
     phone.lock()
     phone.unlock(RECOVERED)

@@ -14,6 +14,8 @@ import pytest
 from sezam import cli
 from sezam.vault import crud, sync_limits
 from sezam.vault.sync_limits import SyncUnitTooLarge
+from sezam.vault.key_change import NotChanged
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -118,7 +120,7 @@ def test_an_atomic_unit_over_the_limit_is_refused_before_the_change(server, tmp_
     cli._server_connect_flow(url, laptop, PASSWORD)
     epoch = laptop.db.get_meta("key_epoch")
     monkeypatch.setattr(sync_limits, "MAX_STAGED_OBJECTS", 2)
-    with pytest.raises(SyncUnitTooLarge, match="one unit"):
-        laptop.change_password(PASSWORD, "another-password-1!")
+    with pytest.raises(NotChanged, match="one unit"):
+        change_keys(laptop, PASSWORD, "another-password-1!")
     assert laptop.db.get_meta("key_epoch") == epoch
     laptop.lock()

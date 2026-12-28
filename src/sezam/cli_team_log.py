@@ -229,7 +229,6 @@ def team_log_publish_anchor():
     import sys
     import time
 
-    from .vault.snapshots import SnapshotError
     from .vault.sync_client import SyncClient
     from .vault.team_log_local import publishable_anchor
 
@@ -258,43 +257,22 @@ def team_log_publish_anchor():
             "still give a new device the older keys without the genesis. Nothing was published."
         )
 
-    def _client() -> SyncClient:
-        client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        return client
-
-    auth_proof = None
-    server_error = None
+    client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
+    client.set_dek_manager(vault.dek_mgr)
     try:
-        try:
-            _client().prepare_key_change()
-        except RuntimeError as exc:
-            raise click.ClickException(f"Server sync failed; nothing was published: {exc}") from exc
-        anchor = publishable_anchor(vault.db, vault.db.get_meta("user_id"), vault.keypair)
-        if anchor is None:
-            raise click.ClickException(
-                "The team log is not trusted on this device ('sezam team-log status'); nothing was published."
-            )
-        try:
-            auth_proof = vault.change_password(password, new_password)
-        except (SnapshotError, ValueError, RuntimeError) as exc:
-            raise click.ClickException(f"{exc}; nothing was published") from exc
-        try:
-            _client().push()
-        except RuntimeError as exc:
-            server_error = exc
-    finally:
-        if auth_proof is not None:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-        cli._clear_session()
+        client.prepare_key_change()
+    except (RuntimeError, OSError) as exc:
         vault.lock()
-    click.echo(f"Genesis {anchor} is stored in your encrypted account keys; unlock with the new password.")
-    if server_error is not None:
-        click.echo(
-            f"Warning: the server was not updated yet ({server_error}). "
-            "It is kept locally and sent by the next 'sezam push'.",
-            err=True,
+        raise click.ClickException(f"Server sync failed; nothing was published: {exc}") from exc
+    anchor = publishable_anchor(vault.db, vault.db.get_meta("user_id"), vault.keypair)
+    if anchor is None:
+        vault.lock()
+        raise click.ClickException(
+            "The team log is not trusted on this device ('sezam team-log status'); nothing was published."
         )
+    _client, done = cli._change_account_keys(vault, password, new_password)
+    click.echo(f"Genesis {anchor} is stored in your encrypted account keys; unlock with the new password.")
+    cli._echo_unopened(done)
 
 
 @team_log_group.command("init")

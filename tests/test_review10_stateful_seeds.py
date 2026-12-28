@@ -146,7 +146,8 @@ def test_reviewer_seed_the_second_admin_keeps_a_folder_shared_with_it(
             getattr(machine, rule)(_Scripted(**draws), **args)
             _invariants(machine)
         # The failed password change ran (the server took it, the reply was lost).
-        assert "B: push failed (after)" in machine.log, machine._trace()
+        assert any(line.startswith("B: change password") and "not confirmed (after)" in line
+                   for line in machine.log), machine._trace()
     finally:
         machine.teardown()
 

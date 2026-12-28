@@ -15,6 +15,7 @@ from __future__ import annotations
 from sezam.vault import pending_states
 from sezam.vault import revocation
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_member_key_from_own_envelope_sm46 import _shared_with_two
 from tests.test_revoke_member_review8 import _bob_envelopes_live
@@ -22,12 +23,9 @@ from tests.test_revoke_member_review8 import _bob_envelopes_live
 
 def _rotate_identity(vault, url):
     client = _client(vault, url)
-    client.prepare_key_change()
-    proof = vault.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(vault, PASSWORD, PASSWORD, rotate_identity=True)
     client = _client(vault, url)
     client.push()
-    assert not client.has_pending_key_change()
 
 
 def test_queued_rekey_after_taking_over_a_rotated_identity(server, tmp_path, monkeypatch):  # noqa: F811

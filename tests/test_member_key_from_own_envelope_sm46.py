@@ -16,6 +16,7 @@ from sezam.vault import pending_states
 from sezam import cli
 from sezam.vault import revocation
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
@@ -65,11 +66,9 @@ def test_identity_rotation_on_the_device_that_did_not_grant(server, tmp_path, mo
     url, db, laptop, phone, phone_client, _bob, carol = _shared_with_two(server, tmp_path, monkeypatch)
     before = {e["id"] for e in _bob_envelopes_live(db, carol)}
     phone_client.prepare_key_change()
-    proof = phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
     phone_client = _client(phone, url)
     phone_client.push()
-    assert not phone_client.has_pending_key_change()
     after = {e["id"] for e in _bob_envelopes_live(db, carol)}
     assert after and after != before  # re-sealed under the rotated key
     laptop.lock()

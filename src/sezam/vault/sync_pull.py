@@ -29,7 +29,6 @@ from .sync_common import (
     server_error,
     FULL_RESYNC_HINT,
     logger,
-    REFUSED_DEKS_META,
     SERVER_ROLLBACK_META,
     RESEND_LOST_META,
     STALE_OWN_WRAPS_META,
@@ -224,6 +223,13 @@ class PullMixin:
         # this delta does not bring: the list from 0 instead (sync_reask).
         asked_for = sync_reask.ask_from_zero(
             self._db, {o.get("id") for o in resp["objects"]}, _seq(resp.get("gc_floor_seq")) or 0) if since else None
+        if since and asked_for is None and not self._own_wraps_asked and self._stale_own_wraps():
+            # SPEC G4: an own key the server sent in a copy this password does
+            # not open (from before a change). The current copy lies below the
+            # checkpoint, no delta brings it. Asked once; what still does not
+            # open is named (pending_states, a key change) and stops nothing.
+            self._own_wraps_asked = True
+            asked_for = {}
         asked_at_rest = asked_for is not None and not resp["objects"]  # after a delta that brought nothing
         if asked_for is not None:
             since = 0
@@ -254,14 +260,6 @@ class PullMixin:
                 f"device's checkpoint is {last_seq}); a delta pull would skip what "
                 f"it committed since. {FULL_RESYNC_HINT}"
             )
-        stale_own = self._stale_own_wraps()
-        if stale_own:
-            raise RuntimeError(
-                f"The server sent {len(stale_own)} key(s) of this account in a copy "
-                "from before a password change, which the current password does not "
-                f"open; a delta pull never brings the current copy. {FULL_RESYNC_HINT}"
-            )
-
         # max_commit_seq never goes below our baseline, so only the server
         # head (or, once a push moved it past this checkpoint, the commit
         # token: stateful test SM7) reveals a server restored from a backup.
@@ -360,14 +358,6 @@ class PullMixin:
                 self._served_from_zero = {obj.get("id") for obj in resp.get("objects", [])}
             if since == 0 and last_seq:
                 self._mark_not_served({obj.get("id") for obj in resp.get("objects", [])})
-                if pending_states.rekey_batch(self._db).get("identity_rotation"):
-                    # SM57, as the full resync it replaces: an unsent identity
-                    # rotation re-seals the envelopes the server holds now.
-                    from .crud import reseal_envelopes_for_rotation
-
-                    pending_states.clear_rekey_batch(self._db)
-                    reseal_envelopes_for_rotation(
-                        self._db, self._dek_mgr, self._user_id, self._keypair, rebuild=True)
             self._detach_orphan_deks()
             self._reattach_orphans()
             self._revive_folders_of_unsent()
@@ -437,7 +427,6 @@ class PullMixin:
             self._reseal_under_successors()
             self._grant_again_on_successors()
         if rollback_warning is None:
-            self._seal_to_rotated_members()
             self._seal_again_what_the_log_keys_do_not_open()
 
         result: dict = {
@@ -1183,34 +1172,6 @@ class PullMixin:
             named = named or self._db.fetchone("SELECT 1 FROM dek_archive WHERE replaced_by = ?", (dek_id,))
             scope = "folder" if named else "audit"
         self._db.execute("UPDATE deks SET scope = ? WHERE id = ?", (scope, dek_id))
-
-    def _key_change_dek_ids(self) -> set[str]:
-        """The DEKs a password / identity change must carry atomically.
-
-        Review d615826 (E8): a team member's folder under their own top-level
-        root never reaches the server (its key has a parent_ref, which the
-        server refuses from a non-admin). As part of the atomic change it sank
-        the change on every sync, so the new epoch never arrived. A folder key
-        the server has never held (neither the key nor its folder was ever in
-        step) is not required: the server asks only for the keys it holds, and
-        this one rides re-wrapped in the normal push after the change.
-        """
-        foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
-        pushed = self._db.get_meta_json("pushed_dek_versions") or {}
-        # TL7: below a member's own top-level folder (now on the server) the
-        # folder is in step while the server refused its key.
-        refused = set(self._db.get_meta_json(REFUSED_DEKS_META) or [])
-        return {
-            row["id"]
-            for row in self._db.fetchall(
-                "SELECT d.id, d.node_id, EXISTS (SELECT 1 FROM nodes n WHERE n.id = d.node_id "
-                f"AND ({outbox.not_queued('n')} OR n.base_version IS NOT NULL)) AS node_synced "
-                "FROM deks d"
-            )
-            if row["id"] not in foreign
-            and (row["node_id"] is None or row["id"] in pushed
-                 or (row["node_synced"] and row["id"] not in refused))
-        }
 
     def _adopt_server_root(self) -> None:
         """Make the account's root this vault's root on a newly joined device.

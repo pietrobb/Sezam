@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from sezam.vault import revocation
 from sezam.vault.team_migration import hand_over_admin
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401  (fixture)
 from tests.test_team_log_desktop import _client, _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)
 
@@ -42,8 +43,7 @@ def test_the_admin_rotates_while_holding_a_key_by_a_members_envelope(team, serve
     assert _read_fresh(admin, in_side) == "side-pw"  # by Bob's envelope: no push of the admin since
 
     admin_client.prepare_key_change()
-    proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
     assert _read_fresh(admin, in_side) == "side-pw"  # the rotation is not on the server yet
     admin_client = _client(admin, url)
     assert admin_client.push()["conflicts"] == []

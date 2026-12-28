@@ -13,14 +13,14 @@ import re
 
 import pytest
 
-from sezam.vault import oplock
+from sezam.vault import oplock, outbox
 from sezam.vault import pending_states as ps
 from sezam.vault.sync_common import SERVER_ROLLBACK_META
 from tests.test_integration_client_server import _vault
 
 OBJ = "01M7OBJECT0000000000000000"
 URL = "http://127.0.0.1:9"
-NO_DROP = (ps.ABANDON_REKEY, ps.ABANDON_QUEUED, ps.ABANDON_KEY_CHANGE)
+NO_DROP = (ps.ABANDON_REKEY, ps.ABANDON_QUEUED)
 
 
 def _set(db, state: str) -> None:
@@ -33,53 +33,24 @@ def _seed(db, state: str) -> None:
         # R11-P0-4: the server went back, so a push cannot send what is pending.
         db.set_meta(SERVER_ROLLBACK_META, "9")
         state = state.removesuffix("_went_back")
-    if state in ("epoch", "journal", "journal_rewraps", "identity_rewraps", "identity_plain"):
-        db.set_meta("key_epoch", "2")
-        ps.set_last_pushed_key_epoch(db, 1)
-    journals = {
-        "journal": {"epoch": 2},
-        "journal_rewraps": {"epoch": 2, "old_kek": "00"},
-        "identity_rewraps": {"epoch": 2, "old_kek": "00", "identity": {}},
-        "identity_plain": {"epoch": 2, "identity": {}},
-    }
-    if state in journals:
-        ps.set_key_change_journal(db, journals[state])
     if state == "rekey":
         ps.set_rekey_batch(db, {"revoked_user_id": "M", "object_ids": [OBJ]})
-    if state in ("identity_rewraps", "identity_plain"):
-        ps.set_rekey_batch(db, {"identity_rotation": True, "object_ids": [OBJ]})
     if state == "queue":
         ps.set_revocation_queue(db, ["M"])
 
 
 # state -> operation -> (blocking state when connected, when offline).
-# KEY_CHANGE is asked without rotate_identity; RESOLVE_CONFLICT for OBJ.
-N, K, R, Q = None, "key_change", "rekey", "queued_revocations"
-NOTHING = {ps.ABANDON_REKEY: (R, R), ps.ABANDON_QUEUED: (Q, Q), ps.ABANDON_KEY_CHANGE: (K, K)}
+# RESOLVE_CONFLICT is asked for OBJ.
+N, R, Q = None, "rekey", "queued_revocations"
+NOTHING = {ps.ABANDON_REKEY: (R, R), ps.ABANDON_QUEUED: (Q, Q)}
 EXPECTED: dict[str, dict[str, tuple]] = {
     "none": {},
-    "epoch": {ps.FULL_RESYNC: (K, K), ps.REKEY: (K, N), ps.ABANDON_KEY_CHANGE: (N, N)},
-    "journal": {
-        ps.FULL_RESYNC: (K, K), ps.KEY_CHANGE: (K, N), ps.REKEY: (K, N),
-        ps.ABANDON_KEY_CHANGE: (N, N),
-    },
-    "journal_rewraps": {ps.KEY_CHANGE: (K, N), ps.REKEY: (K, N), ps.ABANDON_KEY_CHANGE: (N, N)},
     "rekey": {
-        ps.FULL_RESYNC: (R, R), ps.KEY_CHANGE: (R, N), ps.GRANT_AGAIN: (R, R),
+        ps.FULL_RESYNC: (R, R), ps.KEY_CHANGE: (R, R), ps.GRANT_AGAIN: (R, R),
         ps.REKEY: (R, R), ps.RESOLVE_CONFLICT: (R, R), ps.ABANDON_REKEY: (N, N),
-    },
-    "identity_rewraps": {
-        ps.KEY_CHANGE: (K, N), ps.GRANT_AGAIN: (R, R), ps.REKEY: (R, R),
-        ps.RESOLVE_CONFLICT: (R, R), ps.ABANDON_REKEY: (K, K), ps.ABANDON_KEY_CHANGE: (N, N),
-    },
-    "identity_plain": {
-        ps.FULL_RESYNC: (K, K), ps.KEY_CHANGE: (K, N), ps.GRANT_AGAIN: (R, R),
-        ps.REKEY: (R, R), ps.RESOLVE_CONFLICT: (R, R), ps.ABANDON_REKEY: (K, K),
-        ps.ABANDON_KEY_CHANGE: (N, N),
     },
     "queue": {ps.ABANDON_QUEUED: (N, N)},
 }
-EXPECTED["journal_went_back"] = EXPECTED["journal"]
 EXPECTED["rekey_went_back"] = EXPECTED["rekey"]
 CASES = [
     (state, connected) for state in EXPECTED for connected in (True, False)
@@ -147,19 +118,19 @@ def test_every_rule_decides_some_case_and_names_the_way_out(make_db):
             assert "push" in rule.message or "abandon" in rule.message, rule
 
 
-def test_rotate_identity_is_refused_offline_during_a_rekey(make_db):
+def test_only_the_rekeyed_items_wait(make_db):
     vault = make_db("rekey", False)
-    assert ps.blocker(vault.db, ps.KEY_CHANGE) is None
-    assert ps.blocker(vault.db, ps.KEY_CHANGE, rotate_identity=True).state == R
     assert ps.blocker(vault.db, ps.RESOLVE_CONFLICT, object_id="OTHER") is None
 
 
+def _old_change(db) -> None:
+    db.execute("INSERT INTO outbox (kind, object_id, state) VALUES ('key_change', ?, 'queued')", (outbox.ONE,))
+
+
 @pytest.mark.parametrize("kind,setup", [
-    ("key_change", lambda db: _set(db, "journal")),
     ("rekey", lambda db: _set(db, "rekey")),
     ("queued_revocations", lambda db: _set(db, "queue")),
-    ("org_recovery_registration", lambda db: ps.set_org_recovery_registration(db, {})),
-    ("org_recovery_rewrap", lambda db: ps.set_org_recovery_rewrap(db, {})),
+    ("old_change", _old_change),
     ("server_reseed", lambda db: ps.set_reseed_state(db, f"push {URL}")),
     ("bootstrap_upload", lambda db: ps.mark_bootstrap_upload_pending(db, True)),
 ])

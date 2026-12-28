@@ -16,6 +16,7 @@ import pytest
 
 from sezam.vault import oplock
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_ai_p3_session_limits import FAST_PARAMS
 
 PASSWORD = "oplock-master-password"
@@ -49,7 +50,7 @@ def test_a_key_change_waits_for_another_process_and_then_runs(vault):
     proc = _hold_in_another_process(vault.db.path, 1.0)
     try:
         started = time.monotonic()
-        vault.change_password(PASSWORD, "oplock-new-password")
+        change_keys(vault, PASSWORD, "oplock-new-password")
         assert time.monotonic() - started >= 0.5
     finally:
         proc.wait(10)
@@ -63,10 +64,10 @@ def test_a_key_change_gives_up_while_another_process_holds_it(vault, monkeypatch
             with oplock.exclusive(vault.db.path, timeout=0.3):
                 pass
         with pytest.raises(oplock.VaultBusy):
-            vault.change_password(PASSWORD, "oplock-new-password")
+            change_keys(vault, PASSWORD, "oplock-new-password")
     finally:
         proc.wait(10)
-    vault.change_password(PASSWORD, "oplock-new-password")
+    change_keys(vault, PASSWORD, "oplock-new-password")
 
 
 @pytest.mark.parametrize("op", ["push", "pull", "full_resync"])

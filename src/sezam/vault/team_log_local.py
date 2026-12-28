@@ -23,7 +23,6 @@ from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log
 from ..models import new_ulid
 from .sync_common import (
     ATOMIC_BATCH_CONFLICT,
-    KEY_ROTATION_REQUIRED,
     TEAM_LOG_HEAD_MOVED,
     TEAM_LOG_REFUSED,
     _batch_conflicts,
@@ -73,8 +72,6 @@ from .team_log_state import (  # noqa: F401 - re-exported: callers import these 
     keep_identity_continuation,
     identity_continuation,
     drop_identity_continuation,
-    kept_keypair_named,
-    settle_lost_rotation_keys,
     member_keys_record,
     import_account_anchor,
     log_admins,
@@ -93,6 +90,9 @@ class TeamLogMixin:
     # Set by team_migration.found_team_log around its pull: the user founding
     # the team's new log is the one who left the old one.
     _founding_team_log = False
+    # SyncClient._send_lost_rotation_again: the keys held here (KeyPair), which
+    # the server lost, while this client signs in with the older ones it has.
+    _linked_to = None
 
     # ── Local copy ──────────────────────────────────────────────────
 
@@ -142,11 +142,7 @@ class TeamLogMixin:
         """The local log retired ``signing_pk`` although the server calls it current.
 
         A server restored from before the rotation (or lying) still serves the
-        retired key; it vouches for nothing (capability run 294). The one
-        exception: this account's own old key while this device re-sends its
-        rotation the restore lost - this device signed that rotation with it and
-        verifies its own history under it until the rotation lands. Every other
-        device keeps refusing the key.
+        retired key; it vouches for nothing (capability run 294).
         """
         if not teamlog.signing_key_retired(self.team_state(), user_id, bytes(signing_pk).hex()):
             return False
@@ -156,14 +152,16 @@ class TeamLogMixin:
             # rotation: the server takes nothing else from a retired key) to
             # rotate to fresh keys on an admin's grant; others still refuse it.
             return False
-        return not (
-            user_id == self._user_id
-            and self._rotation_authorizer == bytes(signing_pk)
-            and self._pending_identity() is not None
-        )
+        return True
 
     def _server_lost_own_rotation(self, server_keypair, local) -> bool:
-        """The local team log retired the server's keypair for the one held here."""
+        """The local team log retired the server's keypair for the one held here,
+        or did before it followed the server's (_send_lost_rotation_again)."""
+        kept = self._continuation_old_keypair()
+        if kept is not None:
+            kept.zeroize()
+            if (kept.signing_pk, kept.encryption_pk) == (server_keypair.signing_pk, server_keypair.encryption_pk):
+                return True
         state = self.team_state()
         member = state.members.get(self._user_id) if state is not None else None
         server_pks = (server_keypair.signing_pk.hex(), server_keypair.encryption_pk.hex())
@@ -174,65 +172,19 @@ class TeamLogMixin:
             and all(state.seen_keys.get(pk) == self._user_id for pk in server_pks)
         )
 
-    def _current_key_prover(self):
-        """Signs the proof of the log's current key at a login with a retired one:
-        the keys held here, or the kept ones the log names (kept_keypair_named)."""
-        try:
-            state = self.team_state()
-        except TeamLogMismatch:
-            state = None
-        member = state.members.get(self._user_id) if state is not None else None
-        if member is not None and member.signing_pk != self._keypair.signing_pk.hex():
-            kept = kept_keypair_named(member.signing_pk, self._continuation_old_keypair())
-            if kept is not None:
-                try:
-                    return kept.to_nacl_signing_key()
-                finally:
-                    kept.zeroize()
-        return self._keypair.to_nacl_signing_key()
-
-    def _server_lost_anchored_rotation(self, server_keypair, held) -> bool:
-        """R12-N7d (review 12, seed 7070707): the server went back to a backup
-        holding this device's keys from before its pending rotation, sealed
-        before it had the anchor. Taking them over is the downgrade
-        rebind_server_identity refuses, and every push stopped; the rotation
-        goes out again from them, anchored."""
-        if server_keypair.confirmed_genesis is not None or held.confirmed_genesis is None:
-            return False
-        old = self._pending_old_keypair()
-        if old is None:
-            return False
-        try:
-            return (old.signing_pk, old.encryption_pk) == (server_keypair.signing_pk, server_keypair.encryption_pk)
-        finally:
-            old.zeroize()
-
-    def _server_lost_rotation_before_pending(self, server_keypair):
-        """R16-N12: the pending rotation's old keypair when the server went back to
-        a backup from before the committed rotation to it (the log names those
-        keys, so the check against the held ones never matched: 401); else None."""
-        old = self._pending_old_keypair()
-        if old is not None and not self._server_lost_own_rotation(server_keypair, old):
-            old.zeroize()
-            return None
-        return old
-
     def team_log_trusted(self, state: Optional[teamlog.TeamState] = None) -> bool:
         """Is the pinned genesis anchored (own, or the founder's key confirmed)?"""
         state = state or self.team_state()
         if log_trusted(self._db, self._user_id, self._keypair, state):
             return True
-        # A pending identity rotation still anchors the log with its old key,
-        # as does the kept one of a rotation taken over without the log.
-        for old in (self._pending_old_keypair(), self._continuation_old_keypair()):
-            if old is None:
-                continue
-            try:
-                if log_trusted(self._db, self._user_id, old, state):
-                    return True
-            finally:
-                old.zeroize()
-        return False
+        # The kept key of a rotation taken over without the log still anchors it.
+        old = self._continuation_old_keypair()
+        if old is None:
+            return False
+        try:
+            return log_trusted(self._db, self._user_id, old, state)
+        finally:
+            old.zeroize()
 
     def _continuation_old_keypair(self):
         dek_mgr = getattr(self, "_dek_mgr", None)
@@ -271,10 +223,6 @@ class TeamLogMixin:
         """member.keys from the kept keys onto ``state``, or None (dropped once moot)."""
         if self._db.get_meta(IDENTITY_CONTINUATION_META) is None:
             return None
-        if self._pending_identity() is not None:
-            # R16-N12: the server takes the link only with the rotation to the
-            # held keys; it goes in that push (add_identity_team_record).
-            return None
         old = self._continuation_old_keypair()
         if old is None:
             drop_identity_continuation(self._db)
@@ -287,27 +235,6 @@ class TeamLogMixin:
                 or teamlog.signing_key_retired(state, self._user_id, old.signing_pk.hex())
             ):
                 drop_identity_continuation(self._db)  # linked, or no longer this key's to link
-                return None
-            return member_keys_record(state, self._user_id, old, self._keypair)
-        finally:
-            old.zeroize()
-
-    def _landed_rotation_link(self, state: teamlog.TeamState) -> Optional[dict]:
-        """member.keys of this device's pending rotation the server took, or None.
-
-        R16-Z SM19b: the rotation landed, its reply was lost, and the server
-        then lost its log. Put back as this copy held it, the log gave the
-        account the keys before the rotation: refused ('keys the account does
-        not sign in with'), and every sync stopped for good.
-        """
-        if not self._signs_in_rotated:
-            return None
-        old = self._pending_old_keypair()
-        if old is None:
-            return None
-        try:
-            member = state.members.get(self._user_id)
-            if member is None or not member.active or member.signing_pk != old.signing_pk.hex():
                 return None
             return member_keys_record(state, self._user_id, old, self._keypair)
         finally:
@@ -577,7 +504,7 @@ class TeamLogMixin:
         head = server_head
         # The server takes back no log naming keys this account does not sign
         # in with: the link to the ones taken over goes with it (R15, #429).
-        link = self._identity_link(local) or self._landed_rotation_link(local)
+        link = self._identity_link(local)
         bodies = [teamlog.parse_body(r["body"]) for r in rows]
         start = 0
         # R13 i10: onto no log at all, the server takes another account's founding
@@ -657,19 +584,12 @@ class TeamLogMixin:
         return records
 
     def _log_signing_key(self, state: teamlog.TeamState):
-        """The key the log names for this account signs its records.
-
-        Review e443cbc R15 (goal #429): while this device's identity rotation
-        has not landed the log names the old key, and member.keys goes last
-        (add_identity_team_record). A grant signed with the new key came
-        before it: the device's own replay refused it (bad_signature) and
-        the grant could not be made until the rotation was pushed.
-        """
+        """The key the log names for this account signs its records: the kept one
+        (IDENTITY_CONTINUATION_META) while the link to the held one is not in it."""
         member = state.members.get(self._user_id)
         if member is not None and member.signing_pk != self._keypair.signing_pk.hex():
-            for old in (self._pending_old_keypair(), self._continuation_old_keypair()):
-                if old is None:
-                    continue
+            old = self._continuation_old_keypair()
+            if old is not None:
                 try:
                     if old.signing_pk.hex() == member.signing_pk:
                         return old.to_nacl_signing_key()
@@ -677,48 +597,22 @@ class TeamLogMixin:
                     old.zeroize()
         return self._keypair.to_nacl_signing_key()
 
-    def add_identity_team_record(self, records: list[dict]) -> list[dict]:
-        """Rebuild the two-key proof on each CAS attempt, inside the epoch push."""
-        from . import pending_states
-
-        journal = pending_states.key_change_journal(self._db)
-        if not journal.get("identity"):
-            return records
+    def identity_record(self, new) -> list[dict]:
+        """The log's ``member.keys`` for this account's change to ``new``, on
+        the log as held; none without a log or when it names them already."""
         state = self.team_state()
-        if state is None:
-            return records
-        if records:
-            state = teamlog.replay(records, state)
-        member = state.members.get(self._user_id)
-        if member is None:
-            return records
-        spk = self._keypair.signing_pk.hex()
-        epk = self._keypair.encryption_pk.hex()
-        if (member.signing_pk, member.encryption_pk) == (spk, epk):
-            return records  # The response was lost and the accepted record was pulled.
-        old = self._pending_old_keypair()
-        if old is None:
-            raise RuntimeError("The team identity rotation has no old signing key")
-        if old.signing_pk.hex() != member.signing_pk:
-            # R16-N12: the rotation goes from the server's keys, the log names the kept ones.
-            kept = kept_keypair_named(member.signing_pk, self._continuation_old_keypair())
-            if kept is not None:
-                old.zeroize()
-                old = kept
-        if teamlog.signing_key_retired(state, self._user_id, bytes(old.signing_pk).hex()):
-            # Review 8595ec1 (R10-F): rotating away from a key the log already
-            # retired (a restore, the device with the log's key lost) on an
-            # admin's key-reset grant. Nobody holds the key that could sign
-            # member.keys; the admin readmits the new keys instead.
-            old.zeroize()
-            return records
-        try:
-            record = member_keys_record(state, self._user_id, old, self._keypair)
-            teamlog.replay([record], state)
-            records.append(record)
-            return records
-        finally:
-            old.zeroize()
+        member = state.members.get(self._user_id) if state is not None else None
+        if member is None or (member.signing_pk, member.encryption_pk) == (new.signing_pk.hex(), new.encryption_pk.hex()):
+            return []
+        old = self._keypair
+        if teamlog.signing_key_retired(state, self._user_id, old.signing_pk.hex()):
+            # Review 8595ec1 (R10-F): the log retired the server's key (a
+            # restore, the device with the log's key lost). Nobody holds the key
+            # that could sign; the admin readmits the new keys instead.
+            return []
+        record = member_keys_record(state, self._user_id, old, new)
+        teamlog.replay([record], state)
+        return [record]
 
     def pending_team_changes(self) -> list[list]:
         return queued_changes(self._db)
@@ -743,11 +637,8 @@ class TeamLogMixin:
         """Index -> reason of each change the rules refuse on the local head."""
         state = self.team_state() or teamlog.TeamState()
         # R13 (d9-sa91): judged with the key the records are built with
-        # (_log_signing_key). While this device's own identity rotation waits,
-        # the log names the old key, which the device holds; judged by nobody,
-        # a change the log can never take (a re-key the server's log replaced
-        # after a reseed, made again by a fork follow) stopped every push:
-        # the builder refused it, nothing set it aside.
+        # (_log_signing_key): judged by nobody, a change the log can never take
+        # stopped every push: the builder refused it, nothing set it aside.
         signing_key = self._log_signing_key(state)
         own = state.members.get(self._user_id)
         if own is not None and own.signing_pk != signing_key.verify_key.encode().hex():
@@ -951,8 +842,6 @@ class TeamLogMixin:
         grants = self.pending_team_grants()
         if not grants:
             return []
-        if self.has_pending_key_change():
-            return []  # it goes after the key change landed
         refused = []
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         # Manual stateful-deep 46855934415 (R19, TeamLogMachine@55): a grant on
@@ -989,7 +878,7 @@ class TeamLogMixin:
                     self.drop_team_grant(envelope_id)
                     continue
                 result = self._send_push(
-                    [self._envelope_object(row)], True, key_epoch, {}, False, {envelope_id},
+                    [self._envelope_object(row)], True, key_epoch, {}, {envelope_id},
                     team_changes=changes,
                 )
                 if result.get("rollback_warning"):
@@ -1062,7 +951,7 @@ class TeamLogMixin:
         ]
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         result = self._send_push(
-            [self._envelope_object(row) for row in rows], True, key_epoch, {}, False, set(envelope_ids),
+            [self._envelope_object(row) for row in rows], True, key_epoch, {}, set(envelope_ids),
             team_changes=changes,
         )
         if result.get("rollback_warning"):
@@ -1191,11 +1080,6 @@ class TeamLogMixin:
             except teamlog.TeamLogError:
                 continue  # the log moved on (pulled on 409): what it no longer takes goes aside
             except RuntimeError as exc:
-                if server_error(exc, 403, KEY_ROTATION_REQUIRED) and pending_states.key_change_pending(self._db):
-                    # R13 finding 1114 (rec_f0): the server lost this account's
-                    # identity rotation and signs it in for that alone; the
-                    # push sends the rotation, the queue goes after it lands.
-                    return
                 if self._drop_refused_org_recovery(exc):
                     continue
                 pending = self.pending_team_changes()

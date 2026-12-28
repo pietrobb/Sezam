@@ -18,6 +18,7 @@ from sezam import cli
 from sezam.crypto.kdf import Argon2Params
 from sezam.vault.crud import Vault
 from sezam.vault.dek import KeyChangedElsewhere
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
     PASSWORD,
@@ -37,8 +38,7 @@ def stale_gui(server, tmp_path):  # noqa: F811
     gui = Vault(path)
     gui.unlock(PASSWORD)
 
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     assert not _client(laptop, url).push()["conflicts"]
     laptop.lock()

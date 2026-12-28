@@ -18,9 +18,6 @@ from . import key_store, outbox, pending_states, queued_base, sync_core, unnamed
 from .misplaced import PULLED_MOVES_META, leaves_its_folder, note_pulled_move
 from .reseal_plan import server_holds_this_reseal
 from .schema import row_payload_hash
-from .key_rotation import (
-    open_old_kek,
-)
 
 from .sync_common import (
     DETACHED_DEKS_META,
@@ -444,30 +441,21 @@ class ApplyMixin:
         # the same epoch first) left this DEK unpushed at the version the
         # winner's wrap holds on the server. Once the device adopted the
         # winner's KEK that wrap opens: it is the same DEK, take it and the
-        # DEK is settled instead of conflicting on every push.
+        # DEK is settled instead of conflicting on every push. So it is, at
+        # whatever version, when the wrap here does not open: the server's
+        # may be the last one that does (SPEC section 2, "takes the keys along").
         superseded_local_wrap = (
             existing is not None
-            and existing["version"] == version
             and self._dek_mgr is not None
-            and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
             and self._dek_mgr.can_unwrap(obj_id, payload, version)
+            and (
+                (existing["version"] == version
+                 and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version)
+                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])
+            )
         )
-        change_rewrap = None
         if (
-            existing is not None
-            and existing["version"] == version
-            and not superseded_local_wrap
-            and self._dek_mgr is not None
-            and (self._db.get_meta_json("pushed_dek_versions") or {}).get(obj_id) != version
-            and not self._dek_mgr.can_unwrap(obj_id, payload, version)
-        ):
-            # Stateful test SM44: this device's waiting change re-wrapped the
-            # DEK at the version another device's rotation took meanwhile
-            # (an org recovery pulls nothing first). The change was refused on
-            # every push; the server's copy joins it at the next version.
-            change_rewrap = self._rewrap_under_pending_change(obj_id, payload, version)
-        if (
-            existing and not superseded_local_wrap and change_rewrap is None
+            existing and not superseded_local_wrap
             and self._keeps_held_copy(
                 "dek", obj_id, {"version": existing["version"], "is_deleted": 0, "queued": 0},
                 hashlib.sha256(bytes(existing["encrypted_dek"])).hexdigest(), version, payload_hash,
@@ -477,15 +465,6 @@ class ApplyMixin:
             # stale server wrap (e.g. one under our pre-password-change KEK).
             return
 
-        server_version = version
-        if self._dek_mgr is not None and not self._dek_mgr.can_unwrap(obj_id, payload, version):
-            # Stateful test SM31: made elsewhere while this device's password
-            # change waits, so wrapped under the KEK the server still has.
-            # Unreadable here, and the change (it must carry every active DEK)
-            # was refused on every push. It joins the change at the next version.
-            rewrapped = self._rewrap_under_pending_change(obj_id, payload, version)
-            if rewrapped is not None:
-                payload, version = rewrapped, version + 1
         foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
         # owner_id is unsigned server metadata; a server could use it to hide
         # our own DEKs. Ours is exactly what our KEK can unwrap.
@@ -546,26 +525,12 @@ class ApplyMixin:
                 self._new_unbound_dek_ids.add(obj_id)
 
         pushed_dek_versions = self._db.get_meta_json("pushed_dek_versions") or {}
-        pushed_dek_versions[obj_id] = server_version
+        pushed_dek_versions[obj_id] = version
         self._db.set_meta_json("pushed_dek_versions", pushed_dek_versions)
         # Node binding is resolved after the whole batch is applied, see
         # _bind_pulled_deks: a second DEK under a folder is tier-2 unless an
         # archive marks it as the folder's re-key replacement.
         self._pulled_dek_ids.append(obj_id)
-
-    def _rewrap_under_pending_change(
-        self, dek_id: str, payload: bytes, version: int
-    ) -> Optional[bytes]:
-        """``payload`` re-wrapped under this device's pending KEK, when the
-        KEK the pending change replaces opens it."""
-        journal = pending_states.key_change_journal(self._db)
-        if "old_kek" not in journal:
-            return None
-        old_kek = open_old_kek(journal, self._dek_mgr._kek, self._user_id)
-        try:
-            return self._dek_mgr.rewrap_from(dek_id, payload, version, old_kek)
-        finally:
-            old_kek[:] = b"\x00" * len(old_kek)
 
     def _apply_envelope(
         self, obj_id: str, dek_id: Optional[str],

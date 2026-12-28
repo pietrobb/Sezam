@@ -30,6 +30,7 @@ import pytest
 
 from sezam import cli, key_vouchers, teamlog
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (server: fixture)
 from tests.test_r13_rekey_net import (
     _bad_item, _page, _password, _pw, _remove, _team, stay_lines, teamlog_of,
@@ -250,8 +251,7 @@ def test_items_in_a_journal_survive_a_password_changed_elsewhere(server, tmp_pat
         other = _vault(tmp_path / "other", "admin")
         cli._server_connect_flow(url, other, PASSWORD)
     _client(other, url).pull()
-    proof = other.change_password(PASSWORD, NEW)
-    proof[:] = b"\0" * len(proof)
+    change_keys(other, PASSWORD, NEW)
     other.unlock(NEW)
     _client(other, url).push()
     tab = WebTab(way, tmp_path / "again.log", idb=profile)

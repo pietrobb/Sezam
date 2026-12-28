@@ -11,6 +11,7 @@ import pytest
 from sezam.vault import pending_states
 from sezam.crypto.kdf import Argon2Params, derive_kek_and_proof
 from sezam.vault.crud import Vault, VaultLocked
+from tests.key_changes import change_keys
 
 
 # Fast Argon2id params for testing
@@ -271,12 +272,10 @@ class TestChangePassword:
         entry_id = v.create_entry(
             node_id, "Login", [{"key": "password", "value": "my_secret"}]
         )
-        auth_proof = v.change_password(TEST_PASSWORD, "new_password_456!")
+        change_keys(v, TEST_PASSWORD, "new_password_456!")
         new_salt = bytes.fromhex(v.db.get_meta("argon2_salt"))
-        _, expected_proof = derive_kek_and_proof(
-            "new_password_456!", new_salt, FAST_PARAMS
-        )
-        assert auth_proof == expected_proof
+        kek, _proof = derive_kek_and_proof("new_password_456!", new_salt, FAST_PARAMS)
+        assert kek == v.current_kek
         v.lock()
 
         # Verify old password no longer works

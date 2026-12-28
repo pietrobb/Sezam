@@ -372,9 +372,6 @@ def test_a_recorded_wait_ends_with_its_batch_or_its_key(tmp_path):
     # Another batch (made after this one went) does not wait for it.
     assert key_wait.rekey_wait(db, None, {"dek_map": {"OLD": "NEW2"}}) is None
     assert key_wait.rekey_wait(db, None, {}) is None
-    # An identity rotation re-wraps this account's own keys: it never waits
-    # for a folder key held elsewhere (MK14).
-    assert key_wait.rekey_wait(db, None, {**batch, "identity_rotation": True}) is None
     # Review 1 N2: a quarantined kept copy opens nothing; the key has not
     # arrived and the batch still waits (MK15).
     with db.transaction():

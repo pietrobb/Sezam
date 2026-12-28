@@ -13,11 +13,11 @@ import copy
 
 from sezam import cli
 from sezam.vault.org_recovery_server import (
-    UNREGISTERED_HINT,
+    REGISTERED_NOTICE,
     register_while_password_known,
     registration_issue,
 )
-from sezam.vault.sync_client import SyncClient
+from tests.key_changes import print_shares
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _vault,
@@ -34,8 +34,7 @@ def test_push_reports_a_recovery_the_restored_server_lost(
     cli._server_connect_flow(url, vault, PASSWORD)
     backup = copy.deepcopy(db._storage)  # taken before the org recovery setup
 
-    vault.setup_org_recovery(threshold=2, shares=3)
-    assert SyncClient.register_org_recovery(vault, PASSWORD)
+    print_shares(vault, PASSWORD)
     assert registration_issue(vault) is None
 
     db._storage.clear()
@@ -43,9 +42,13 @@ def test_push_reports_a_recovery_the_restored_server_lost(
     assert not db._storage.get("org_recovery_blobs")
 
     assert registration_issue(vault) == "unregistered"
-    assert register_while_password_known(vault, PASSWORD) == UNREGISTERED_HINT
     vault.lock()
-
     result = _cli(tmp_path / "laptop", monkeypatch, ["push"])
     assert result.exit_code == 0, result.output
-    assert "does not know this vault's org recovery" in result.output
+    assert "org recovery is not registered on the server yet" in result.output
+
+    # The vault still has the wrap made with the shares: they go on working.
+    vault.unlock(PASSWORD)
+    assert register_while_password_known(vault, PASSWORD) == REGISTERED_NOTICE
+    assert registration_issue(vault) is None
+    vault.lock()

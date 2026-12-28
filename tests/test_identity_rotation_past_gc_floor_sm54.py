@@ -1,19 +1,15 @@
-"""Stateful test finding SM54: an identity rotation waiting while the server compacted.
+"""Stateful test finding SM54: new own keys on a device the server compacted past.
 
-Like SM40, but the phone's password change also rotated its identity key.
-The change has to carry the laptop's new folder DEK, the pull for it was a
-410, and the full resync stayed refused for a change with an identity
-rotation, so the phone could never sync again. The journal keeps the old
-KEK and the old keypair, so the resync re-wraps the new DEK into the change
-like a plain password change, and the rotation goes out.
+Like SM40, but the phone's change also replaced its identity keys: it has to
+carry the laptop's new folder DEK, and the pull for that one was a 410.
 """
 
 from __future__ import annotations
 
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_sync_state_machine import _fail_once
 from tests.test_tombstone_gc_orphans_r5k1 import _gc
 
 import pytest
@@ -30,19 +26,6 @@ def test_identity_rotation_goes_out_after_the_server_compacted_past_the_device(
     laptop_client.push()
     phone_client.pull()
 
-    phone_client.prepare_key_change()
-    phone.change_password(PASSWORD, "phone-pw-sm54!", rotate_identity=True)
-    new_signing_pk = phone._keypair.signing_pk.hex()
-    phone_client = _client(phone, url)
-    undo = _fail_once(phone_client, "POST", "/api/sync", "before")
-    try:
-        phone_client.push()
-    except RuntimeError:
-        pass
-    finally:
-        undo()
-    assert phone_client.has_pending_key_change()
-
     new_folder = laptop.create_node("G", parent_id=folder)
     entry = laptop.create_entry(new_folder, "vpn", [{"key": "password", "value": "g-pw", "sensitive": True}])
     laptop.delete_entry(doomed)
@@ -51,9 +34,10 @@ def test_identity_rotation_goes_out_after_the_server_compacted_past_the_device(
 
     # R11-P0-4: the 410 is no rollback; the pull takes the server's state
     # from 0 and the change goes out without a full resync.
-    phone_client.push()
+    change_keys(phone, PASSWORD, "phone-pw-sm54!", rotate_identity=True)
+    new_signing_pk = phone._keypair.signing_pk.hex()
+    phone_client = _client(phone, url)
     assert "g-pw" in str(phone.read_entry(entry))
-    assert not phone_client.has_pending_key_change()
     user_id = phone._db.get_meta("user_id")
     keys = phone_client._request("GET", f"/api/users/{user_id}/keys", auth=True)
     assert keys["signing_pk"] == new_signing_pk

@@ -17,7 +17,7 @@ from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     _vault,
     server,
 )
-from tests.test_review2_web_rotation import NEW_PASSWORD, _apply, pytestmark  # noqa: F401
+from tests.test_review2_web_rotation import _apply, _journal, pytestmark  # noqa: F401
 from tests.test_review_web import ROOT, _function
 
 
@@ -30,22 +30,13 @@ def test_journal_the_server_refuses_for_good_is_dropped(server, tmp_path):  # no
     user_id = laptop.db.get_meta("user_id")
     old_keypair = next(u for u in db._storage["users"] if u["id"] == user_id)["encrypted_keypair"]
 
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
     client = _client(laptop, url)
-    deks = [o for o in client._collect_dirty_objects() if o["object_type"] == "dek"]
-    assert len(deks) >= 2
-    material = client._key_rotation_payload(1)
-    journal = {
-        "username": "admin", "user_id": user_id,
-        "argon2_salt": material["argon2_salt"], "argon2_params": material["argon2_params"],
-        "encrypted_keypair": material["encrypted_keypair"],
-        "deks": deks[:-1],  # a data key the journal does not know
-        "key_epoch": 1, "recovery_store": None,
-    }
+    journal, auth_proof = _journal(laptop, url)
+    assert len(journal["deks"]) >= 2
+    journal["deks"] = journal["deks"][:-1]  # a data key the journal does not know
     signing_sk = (bytes(laptop.keypair.signing_sk) + laptop.keypair.signing_pk).hex()
 
-    refused = _apply(url, journal, material["auth_proof"], signing_sk, client.token)
+    refused = _apply(url, journal, auth_proof, signing_sk, client.token)
     assert refused["errorName"] == "KekRotationRefusedError", refused
     assert refused["error"] == "recovery.rotation_refused" and refused["cleared"]
     user = next(u for u in db._storage["users"] if u["id"] == user_id)

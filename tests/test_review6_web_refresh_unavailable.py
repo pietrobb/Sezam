@@ -10,6 +10,7 @@ the next request.
 from __future__ import annotations
 
 from sezam import cli
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import NEW_PASSWORD
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -33,8 +34,7 @@ def test_refresh_lost_on_the_network_keeps_the_session(server, tmp_path):  # noq
     try:
         assert tab.do("login", username="admin", password=PASSWORD)["error"] is None
         # The password change revokes the page's token: the next pull meets a 401.
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD)
         laptop.unlock(NEW_PASSWORD)
         _client(laptop, url).push()
 

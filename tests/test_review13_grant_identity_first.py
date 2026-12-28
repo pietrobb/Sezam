@@ -18,6 +18,7 @@ from sezam.models import new_ulid
 from sezam.vault import outbox
 from sezam.vault.crud import Vault
 from sezam.vault.db import VaultChangedElsewhere, VaultDB
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import MASTER, _make_vault
 
 TABLES = ("access_envelopes", "outbox", "audit_log")
@@ -45,7 +46,7 @@ def _grant(gui, folder):
 def test_no_envelope_after_the_password_changed_elsewhere(tmp_path):
     _path, cli_process, gui, folder = _two_processes(tmp_path)
     try:
-        cli_process.change_password(MASTER, MASTER + "-new")
+        change_keys(cli_process, MASTER, MASTER + "-new")
         before = _snapshot(cli_process)
         with pytest.raises(VaultChangedElsewhere):
             _grant(gui, folder)

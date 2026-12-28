@@ -56,9 +56,7 @@ def _member_behind_the_key_change(machine, shared: bool):
         machine._member_sync(user_id)
         assert member.vault.db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (top,))
     machine.delete_folder(_Scripted(device="A", folder=top))
-    machine.rotate_identity(_Scripted(device="B"), None)
-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
-    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
+    sm.reseed_behind_a_key_change(machine)
     if shared:
         machine._member_sync(user_id)
     deleted = {i for i, o in _held(member.vault).items() if o["is_deleted"]}
@@ -87,7 +85,7 @@ def test_a_member_does_not_wait_for_deletes_the_server_collected(machine, synced
     # Before B's change: the rest is held back still, the deletes are not.
     machine._member_sync(user_id)
     assert _held(vault) and "held_for_retired_key" in _waiting(vault), machine._trace()
-    machine._push("B")
+    machine._full_resync("B")
     for _ in range(2):
         machine._member_sync(user_id)
     assert not _held(vault) and "held_for_retired_key" not in _waiting(vault), (machine._trace(), _held(vault))
@@ -119,7 +117,7 @@ def test_a_folder_collected_after_its_last_item_is_not_waited_for(machine):
         i: o for i, o in _held(vault).items() if i != last["id"]})
 
     machine.gc_tombstones()
-    machine._push("B")
+    machine._full_resync("B")
     for _ in range(2):
         machine._member_sync(user_id)
     assert not _held(vault), (machine._trace(), _held(vault))
@@ -140,7 +138,7 @@ def test_a_delete_that_waits_on_is_asked_for_once_per_floor(machine, monkeypatch
         machine._member_sync(user_id)
     assert deleted <= set(_held(vault)) and lists.count(0) == 1, lists
 
-    machine._push("B")
+    machine._full_resync("B")
     machine._member_sync(user_id)
     _the_named_way_out_works(machine, user_id, vault, deleted)
 
@@ -149,7 +147,7 @@ def test_deletes_the_server_still_holds_come_in(machine):
     user_id, vault, deleted = _member_behind_the_key_change(machine, shared=False)
     machine._member_sync(user_id)
     assert deleted <= set(_held(vault)), machine._trace()  # asked for from 0, listed, held on
-    machine._push("B")
+    machine._full_resync("B")
     machine._member_sync(user_id)
     assert not _held(vault), machine._trace()
 
@@ -160,7 +158,7 @@ def test_a_delete_of_what_the_member_holds_waits_on(machine):
     end it. The way out 'sezam status' names works."""
     user_id, vault, deleted = _member_behind_the_key_change(machine, shared=True)
     machine.gc_tombstones()
-    machine._push("B")
+    machine._full_resync("B")
     for _ in range(2):
         machine._member_sync(user_id)
     assert deleted <= set(_held(vault)), (machine._trace(), _held(vault))

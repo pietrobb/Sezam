@@ -28,6 +28,7 @@ import json
 
 from sezam import cli
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests import web_tab
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
@@ -135,8 +136,7 @@ def test_a_change_set_aside_under_a_replaced_key_is_sealed_again_by_its_restore(
     assert revocation.revoke_member(laptop, desk, member) == 1
     new = laptop.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))[0]
     assert new != old
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     db._storage["vault_objects"] = [o for o in db._storage["vault_objects"]
@@ -183,8 +183,7 @@ def _changed_elsewhere(url, db, tmp_path, prune: bool, laptops: list | None = No
     before = _kept(idb)
     assert before, "the page keeps no key it opened"
     key = _entry_key(db)
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     laptop.lock()
@@ -279,8 +278,7 @@ def test_the_old_password_seals_its_keys_again_and_an_even_older_kek_goes(server
     (laptop,) = laptops
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).pull()
-    proof = laptop.change_password(NEW_PASSWORD, THIRD_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, NEW_PASSWORD, THIRD_PASSWORD)
     laptop.unlock(THIRD_PASSWORD)
     _client(laptop, url).push()
     laptop.lock()

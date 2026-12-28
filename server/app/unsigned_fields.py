@@ -152,7 +152,7 @@ FIELDS: dict[str, Field] = {
         "signature it verifies, under the retiring "
         "key, or a retired one where a list or the held copy already names it; a lie leaves an object out, "
         "and the server then refuses the rotation naming it",
-        ("key_vouchers:object_entry", "vault.sync_vouchers:VoucherMixin._rotation_vouchers")),
+        ("key_vouchers:object_entry", "vault.sync_vouchers:VoucherMixin.rotation_vouchers")),
     "GET /api/users/me/signed-objects .more": Field(HINT, "a lie only ends the paging early or asks for an empty page"),
     "POST /api/users/{user_id}/unlock-recovery .expires_at": Field(UNREAD, _SHOWN),
     "POST /api/users/{user_id}/unlock-recovery .status": Field(UNREAD),
@@ -299,31 +299,31 @@ FIELDS: dict[str, Field] = {
     # ── Org recovery ────────────────────────────────────────────────────────
     "OrgRecoveryStatusResponse.configured": Field(
         HINT,
-        "superseded_by only withholds this device's waiting org recovery setup (its registration and "
-        "queued org.recovery record); its local recovery key stays until the team log names a newer one "
+        "a lie has a setup or the shares' new wrap refused, which the server could do anyway; the local "
+        "recovery key stays until the team log names a newer one "
         "(tests/test_inv3_org_recovery_status_withholds.py)",
-        ("vault.org_recovery_server:superseded_by", "vault.org_recovery_server:withhold_superseded_setup"),
+        ("vault.org_recovery_server:setup_and_register", "vault.org_recovery_server:_reset_proof"),
         ("server_lies_about_org_recovery",)),
     "OrgRecoveryStatusResponse.threshold": Field(HINT, "a label kept with an adopted recovery; the shares' threshold was fixed when they were split"),
     "OrgRecoveryStatusResponse.total_shares": Field(HINT, "a label kept with an adopted recovery; the shares' threshold was fixed when they were split"),
     "OrgRecoveryStatusResponse.created_at": Field(UNREAD, _SHOWN),
     "OrgRecoveryStatusResponse.created_by": Field(
         HINT,
-        "superseded_by only withholds this device's waiting org recovery setup (its registration and "
-        "queued org.recovery record); its local recovery key stays until the team log names a newer one "
+        "a lie has a setup or the shares' new wrap refused, which the server could do anyway; the local "
+        "recovery key stays until the team log names a newer one "
         "(tests/test_inv3_org_recovery_status_withholds.py)",
-        ("vault.org_recovery_server:superseded_by", "vault.org_recovery_server:withhold_superseded_setup"),
+        ("vault.org_recovery_server:setup_and_register", "vault.org_recovery_server:_reset_proof"),
         ("server_lies_about_org_recovery",)),
     "OrgRecoveryStatusResponse.stale": Field(HINT, "only tells the user to set up again, or skips adopting the key the log names (withholding)"),
     "OrgRecoveryStatusResponse.recovery_signing_pk": Field(
         HINT,
-        "superseded_by only withholds this device's waiting org recovery setup (its registration and "
-        "queued org.recovery record); its local recovery key stays until the team log names a newer one "
+        "a lie has a setup or the shares' new wrap refused, which the server could do anyway; the local "
+        "recovery key stays until the team log names a newer one "
         "(tests/test_inv3_org_recovery_status_withholds.py)",
-        ("vault.org_recovery_server:superseded_by", "vault.org_recovery_server:withhold_superseded_setup"),
+        ("vault.org_recovery_server:setup_and_register", "vault.org_recovery_server:_reset_proof"),
         ("server_lies_about_org_recovery",)),
-    "OrgRecoveryBlobResponse.wrapped_kek": Field(HINT, "only whether a registration whose answer was lost landed: a lie registers again or "
-        "stops resending it, which the server could do anyway"),
+    "OrgRecoveryBlobResponse.wrapped_kek": Field(HINT, "only whether a setup whose answer was lost landed: a lie shows shares the server does not "
+        "have, or withholds ones it has; it could do both anyway"),
     "OrgRecoveryBlobResponse.stale": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.encrypted_keypair": Field(UNREAD, "not read by the desktop"),
     "OrgRecoveryKeypairResponse.argon2_salt": Field(UNREAD, "not read by the desktop"),

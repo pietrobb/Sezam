@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from nacl.public import PrivateKey
 
+from tests.key_changes import change_keys
 from tests.team_log_vectors import A, B, C, D, F1, ITEM, K, Actor, Log
 from tests.test_review_web import _function, _run_source, pytestmark  # noqa: F401
 from tests.test_web_old_kek_records import FAKE_IDB
@@ -639,8 +640,7 @@ def test_web_team_key_receipt_requires_confirmed_authority(team, server, tmp_pat
         from tests.test_integration_client_server import _client
         client.prepare_key_change()
         admin.db.execute("DELETE FROM access_envelopes WHERE user_id = ?", (bob_id,))
-        proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-        proof[:] = bytes(len(proof))
+        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
         client = _client(admin, url)
         assert client.push()["conflicts"] == []
     if case == "level":

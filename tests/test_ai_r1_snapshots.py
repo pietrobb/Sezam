@@ -22,6 +22,7 @@ from sezam.vault.snapshots import (
     snapshot_dir,
     take_snapshot,
 )
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PARAMS,
     PASSWORD,
@@ -111,7 +112,7 @@ def test_snapshot_reason_cannot_name_a_path(tmp_path):
 
 def test_change_password_snapshots_the_old_state_first(tmp_path):
     vault = _make_vault(tmp_path / "v")
-    vault.change_password(MASTER, "new-master-pw")
+    change_keys(vault, MASTER, "new-master-pw")
     vault.lock()
 
     snaps = list_snapshots(tmp_path / "v")
@@ -122,7 +123,7 @@ def test_change_password_snapshots_the_old_state_first(tmp_path):
 
 def test_kdf_upgrade_snapshots_first(tmp_path):
     vault = _make_vault(tmp_path / "v")
-    vault.change_password(
+    change_keys(vault,
         MASTER, MASTER, new_params=Argon2Params(time_cost=2, memory_cost=8192, parallelism=1)
     )
     vault.lock()
@@ -218,7 +219,7 @@ def test_change_password_does_not_run_without_a_snapshot(tmp_path):
     vault = _make_vault(tmp_path / "v")
     _break_snapshots(tmp_path / "v")
     with pytest.raises(SnapshotError):
-        vault.change_password(MASTER, "new-master-pw")
+        change_keys(vault, MASTER, "new-master-pw")
     vault.lock()
     reopened = Vault(tmp_path / "v")
     reopened.unlock(MASTER)

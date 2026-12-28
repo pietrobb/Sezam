@@ -20,9 +20,9 @@ import pytest
 
 from sezam import teamlog
 from sezam.vault import key_resend, revocation
-from sezam.vault.pending_states import key_change_journal
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.team_migration import hand_over_admin
+from tests.key_changes import change_keys
 from tests.test_ai_r3_reseed import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_archives_sent_again import (
@@ -235,10 +235,8 @@ def test_the_former_admin_goes_on_after_the_admin_sent_his_key(interim, how, ste
     elif step == "push":
         _client(dave, team.url).push()
     elif step == "password":
-        dave.change_password(PASSWORD, "dave-new-password-1")
-        # As one batch, before this device pulled the laptop's key.
+        change_keys(dave, PASSWORD, "dave-new-password-1")
         assert _client(dave, team.url).push()["conflicts"] == []
-        assert not key_change_journal(dave.db)
     _sync(dave, team.url)
     assert _client(dave, team.url).push()["conflicts"] == []
     assert _reads(dave, team.x) == "v1" and all(dave.opens_key(key) for key in mine)
@@ -255,8 +253,8 @@ def test_a_former_admin_changes_the_password_after_the_admin_sent_his_key(interi
     else:
         _resync(team, dave)
     _sync(dave, team.url)
-    dave.change_password(PASSWORD, "dave-new-password-1", rotate_identity=identity)
-    assert _client(dave, team.url).push()["conflicts"] == [] and not key_change_journal(dave.db)
+    change_keys(dave, PASSWORD, "dave-new-password-1", rotate_identity=identity)
+    assert _client(dave, team.url).push()["conflicts"] == []
     _sync(dave, team.url)
     # The server's copies, from the laptop: his device opens the keys without the archives too.
     dave.db.execute("DELETE FROM dek_archive")

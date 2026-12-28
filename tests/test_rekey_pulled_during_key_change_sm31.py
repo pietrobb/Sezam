@@ -1,12 +1,11 @@
-"""Stateful test finding SM31: a re-key pulled while a password change waits.
+"""Stateful test finding SM31: a re-key pulled around a failed password change.
 
-The laptop shared a folder with Bob; the phone removed him (it re-keyed
-nothing, SM23) and changed the password, but that push failed. The laptop
-then re-keyed the folder. Its new DEK is wrapped under the KEK the server
-still has, which the phone had already replaced: the folder was unreadable on
-the phone, and its change, which must carry every active DEK, was refused on
-every push. The pending change now keeps the old KEK in its journal (sealed
-under the new one): such a DEK is re-wrapped and joins the change.
+The laptop shared a folder with Bob; the phone removed him and changed the
+password, but that request failed. A key made since, wrapped under the KEK the
+server still has, was unreadable on the phone, which had already replaced that
+KEK, and its change, which must carry every active DEK, was refused on every
+push. Since step 3.1 a change the server did not take changes nothing here: the
+key reads, and the change made again carries it.
 """
 
 from __future__ import annotations
@@ -14,14 +13,15 @@ from __future__ import annotations
 import pytest
 
 from sezam.vault import revocation
-from sezam.vault.sync_client import KeyEpochStale
+from sezam.vault.key_change import NotConfirmed
+from sezam.vault.sync_client import KeyEpochStale, SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_sync_state_machine import _fail_once
 
 
-def test_rekey_pulled_while_own_password_change_waits_stays_readable(
+def test_a_rekey_pulled_after_a_failed_password_change_is_readable_and_goes_with_the_next(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
     url, db = server
@@ -35,26 +35,26 @@ def test_rekey_pulled_while_own_password_change_waits_stays_readable(
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
 
     assert revocation.revoke_member(phone, phone_client, bob_id) == 1  # S6: it pulls the grant first
-    phone_client.prepare_key_change()
-    phone.change_password(PASSWORD, "phone-pw-sm31!")
+    real = SyncClient._request
+
+    def fails(self, method, path, data=None, **kwargs):
+        if path == "/api/sync" and (data or {}).get("key_rotation"):
+            raise OSError("network down")
+        return real(self, method, path, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SyncClient, "_request", fails)
+        with pytest.raises(NotConfirmed):
+            change_keys(phone, PASSWORD, "phone-pw-sm31!")
     phone_client = _client(phone, url)
-    undo = _fail_once(phone_client, "POST", "/api/sync", "before")
-    try:
-        phone_client.push()
-    except RuntimeError:
-        pass
-    finally:
-        undo()
-    assert phone_client.has_pending_key_change()
 
     result = revocation.push_with_queued_revocations(laptop, laptop_client)
     assert not result["rekeyed"].get(bob_id), result  # the phone re-keyed it (S6)
     phone_client.pull()
     assert "ops-pw" in str(phone.read_entry(entry))
 
-    # The change goes out with the re-key's DEK in it, and the laptop takes it over.
-    phone_client.push()
-    assert not phone_client.has_pending_key_change()
+    # The change made again carries the re-key's DEK, and the laptop takes it over.
+    change_keys(phone, PASSWORD, "phone-pw-sm31!")
     with pytest.raises(KeyEpochStale):
         laptop_client.pull()
     laptop_client.adopt_rotated_key_material(laptop, "phone-pw-sm31!")

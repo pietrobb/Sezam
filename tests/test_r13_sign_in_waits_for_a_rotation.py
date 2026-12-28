@@ -46,10 +46,7 @@ def machine(loopback_server, monkeypatch):  # noqa: F811
     run.teardown()
 
 
-def _begin_the_wait(machine) -> None:
-    machine.rotate_identity(_Scripted(device="B"), None)
-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
-    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
+_begin_the_wait = sm.reseed_behind_a_key_change
 
 
 def _sign_in(tab: WebTab) -> dict:
@@ -78,7 +75,7 @@ def test_the_page_is_told_what_ends_the_wait_and_signs_in_right_after_it(machine
     assert "sezam server reseed" in lost and "allow-key-reset" not in lost, refused["error"]
     assert not refused["view"]["unlocked"] and not refused["view"]["token"]
 
-    machine._push("B")
+    machine._full_resync("B")
     signed_in = _sign_in(machine.web)
     assert signed_in["error"] is None and signed_in["view"]["unlocked"], signed_in["error"]
     # The rotation drew a new KEK: what the browser held unsent under the old

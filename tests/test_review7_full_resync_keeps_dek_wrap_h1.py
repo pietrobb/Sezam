@@ -16,6 +16,7 @@ import copy
 
 import pytest
 
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (
     PASSWORD,
     _client,
@@ -43,12 +44,9 @@ def test_full_resync_never_takes_an_older_wrap_of_an_own_dek(server, tmp_path, w
     old_wraps = {o["id"]: copy.deepcopy(o) for o in _dek_objects(db)}
     assert old_wraps
 
-    client.prepare_key_change()
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     client = _client(laptop, url)
     assert client.push()["conflicts"] == []
-    assert not client.has_pending_key_change()
 
     # The server goes back to the wraps from before the password change
     # (or leaves the DEKs out) and the device runs a full resync.

@@ -36,6 +36,9 @@ def _dev(name):
 
 
 # (rule, arguments, draws): r16_G11_sm.log, the trace of the deep run on 07487c3.
+# Without its step 10, A's password change while the re-key of step 7 waits:
+# a change of the keys waits for the re-key now (ROOT_CAUSE_PLAN step 3.1) and
+# the push after it sends it, so no re-key was left for the steps below.
 G11 = [
     ("server_lies_about_users", {"lie": "revoked_active"}, [_dev("B")]),
     ("restore_from_trash", {}, [_dev("A")]),
@@ -46,7 +49,6 @@ G11 = [
     ("revoke", {"failure": "before"}, [_dev("A"), ["member", ["member", "m7"]]]),
     ("delete_folder", {}, [_dev("B")]),
     ("pull", {"failure": None}, [_dev("A")]),
-    ("change_password", {"failure": None}, [_dev("A")]),
     ("push", {"failure": None}, [_dev("B")]),
     ("server_swaps_a_member_key", {"access": "read"},
      [_dev("A"), ["member", ["member", "m6"]], ["folder", ["node", "F9"]]]),
@@ -62,13 +64,13 @@ G11 = [
     ("gc_tombstones", None, []),
     ("server_restore", None, []),
     ("open_web_tab", None, []),
-    # On the fixed server A's held re-key is refused at the grant (step 15),
+    # On the fixed server A's held re-key is refused at the grant (step 14),
     # A drops it before its full resync, and the restored server holds no
     # folder the page can see yet: the page draws none.
     ("web_create_entry", {"failure": None}, [["folder", ["node", "F9"]]]),
 ]
 # Steps whose rule may return before its last draws (see above).
-MAY_DRAW_LESS = {25}
+MAY_DRAW_LESS = {24}
 # What the G11 steps must have done (machine log), whichever way the fix went.
 G11_EFFECTS = ("server: tombstone GC collected", "server: backup", "B: restore folder",
                "server: restored from backup", "W: open the web client")

@@ -245,7 +245,11 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
         return None, None
     rows = db.fetchall("SELECT body, sig FROM team_log ORDER BY seq")
     whole = copy = [{"body": row["body"], "sig": row["sig"]} for row in rows]
-    keypair = getattr(client, "_keypair", None)
+    # The own keys a restored server lost are linked again on its log by the
+    # change that brings them back (SyncClient._send_lost_rotation_again).
+    signs, keypair = getattr(client, "_keypair", None), client._linked_to
+    old_pk = None if keypair is None else signs.signing_pk.hex()
+    keypair = keypair or signs
     held = None if keypair is None else [keypair.signing_pk.hex(), keypair.encryption_pk.hex()]
     try:
         moot = unnamed_removal.moot(copy, records)
@@ -280,20 +284,12 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
     fork = split["fork"]
     # Not of this account's rotations that only led to the last one (passed_rotations).
     missing = [seq for seq in split["missing"] if teamlog.record_hash(whole[seq]) not in passed["moot"]]
-    old = client._pending_old_keypair() if keypair is not None and split["relink"] else None
-    try:
-        old_pk = None if old is None else old.signing_pk.hex()
-    finally:
-        if old is not None:
-            old.zeroize()
     take = sync_core.call(
         "team_log_fork_take", state=state.to_core(), head=server_head, lost=whole[fork:],
         missing=missing, user_id=client._user_id, held_keys=held, old_signing_pk=old_pk,
     )
     if "stand" in take:
         return None, None
-    # A rotation linked again is signed again on that head by the push
-    # (add_identity_team_record), so nothing is lost by following.
     plan = take["follow"]
     batch = new_ulid()  # set aside together or not at all, as they were made
     lost, there = ([teamlog.parse_body(record["body"]) for record in log[fork:]] for log in (whole, records))

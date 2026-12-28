@@ -26,6 +26,7 @@ from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
 
 from .. import key_vouchers, teamlog
+from ..crypto.keys import KeyPair
 from . import pending_states, sync_core
 from .personal_root import dek_parent_ref, personal_root_ids
 from .sync_common import DETACHED_DEKS_META, keep_own_identity_archives
@@ -297,25 +298,19 @@ class VoucherMixin:
                 return
             after = last
 
-    def _signed_lists(self, entries: list) -> list[dict]:
-        signing_key = self._keypair.to_nacl_signing_key()
+    def _signed_lists(self, entries: list, signing_key=None) -> list[dict]:
+        signing_key = signing_key or self._keypair.to_nacl_signing_key()
         return [
             key_vouchers.sign_vouchers(self._user_id, signing_key, entries[start:start + VOUCHERS_PER_LIST])
             for start in range(0, len(entries), VOUCHERS_PER_LIST)
         ]
 
-    def _rotation_vouchers(self) -> list[dict]:
-        """Lists for this device's identity rotation, signed by the new key:
-        every live object the old key signed, and every one a list of the old
-        key named that a retired key signed."""
-        ring = self._get_signing_pks(self._user_id)
-        old = self._rotation_authorizer
-        if old is None:
-            if self._keypair.signing_pk in ring:
-                # The rotation landed and its reply was lost (SM43): its lists
-                # went with it; the server answers that it needs new keys.
-                return []
-            raise RuntimeError("The key this device's identity rotation retires is not known yet")
+    def rotation_vouchers(self, new: KeyPair) -> list[dict]:
+        """Lists for the change of this account's keys to ``new``, signed by
+        them: every live object the key held now signed, and every one a list
+        of that key named that a retired key signed."""
+        self._get_signing_pks(self._user_id)  # the retired keys and whose lists count
+        old = bytes(self._keypair.signing_pk)
         vouched = self._vouched(self._user_id)
         retired = self._retired_keys.get(self._user_id, frozenset())
         # What this device holds now: the push since the last pull changed it
@@ -338,7 +333,7 @@ class VoucherMixin:
                 if entry in vouched or (pk == old and (held or local.get(obj["id"]) == _local_key(obj))):
                     entries.append(entry)
                     break
-        return self._signed_lists(entries)
+        return self._signed_lists(entries, new.to_nacl_signing_key())
 
     def _held_locally(self) -> dict[str, tuple]:
         """A copy held from before held_signed, as _local_key reads a served

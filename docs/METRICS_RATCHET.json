@@ -1,7 +1,7 @@
 {
   "except_exception": {
     "what": "Python handlers for every exception (except Exception / BaseException)",
-    "baseline": 188,
+    "baseline": 185,
     "exceptions": []
   },
   "swallowing_catch_js": {
@@ -41,17 +41,17 @@
   },
   "stored_side_notes": {
     "what": "names the desktop keeps notes under in vault_meta (*_META constants and every other key it writes)",
-    "baseline": 110,
+    "baseline": 106,
     "exceptions": []
   },
   "stored_operations": {
     "what": "operations the desktop stores: the outbox kinds (journals, batches, queues) and the tables",
-    "baseline": 34,
+    "baseline": 32,
     "exceptions": []
   },
   "waiting_states": {
     "what": "states of the desktop that wait for a later step ('sezam status')",
-    "baseline": 26,
+    "baseline": 24,
     "exceptions": []
   }
 }

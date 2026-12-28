@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from sezam.vault import pending_states
 from sezam.vault.crud import Vault
+from tests.key_changes import print_shares
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -28,11 +29,8 @@ NEW = "a-new-password-1!"
 def test_shamir_recovery_after_a_landed_rekey_without_a_pull_settles(server, tmp_path):  # noqa: F811
     url, db = server
     laptop, phone, folder, entry, _old_dek, member_id = _folder_shared_with_member(url, tmp_path, db)
-    shares = laptop.setup_org_recovery(threshold=2, shares=3)
+    shares = print_shares(laptop, PASSWORD)
     client = _client(laptop, url)
-    client.store_org_recovery(
-        pending_states.org_recovery_registration(laptop.db), laptop.current_auth_proof(PASSWORD)
-    )
     assert laptop.rekey_after_revocation(member_id) == 1
     undo = _fail_once(client, "POST", "/api/sync", "after")
     try:

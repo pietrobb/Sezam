@@ -15,6 +15,7 @@ from sezam.models import new_ulid
 from sezam.vault import outbox
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys
 
 FAST_PARAMS = Argon2Params(time_cost=1, memory_cost=8192, parallelism=1)
 PASSWORD = "review-data-loss-pw!"
@@ -110,7 +111,7 @@ def test_kdf_upgrade_with_wrong_password_changes_nothing(vault):
     epoch_before = vault.db.get_meta("key_epoch")
     stronger = Argon2Params(time_cost=2, memory_cost=8192, parallelism=1)
     with pytest.raises(ValueError, match="Wrong master password"):
-        vault.change_password("typo" + PASSWORD, "typo" + PASSWORD, stronger)
+        change_keys(vault, "typo" + PASSWORD, "typo" + PASSWORD, new_params=stronger)
     assert vault.db.get_meta("argon2_salt") == salt_before
     assert vault.db.get_meta("key_epoch") == epoch_before
 

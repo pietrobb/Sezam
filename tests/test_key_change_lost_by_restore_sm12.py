@@ -15,6 +15,7 @@ import copy
 import pytest
 
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _restore, _two_devices, sees_rollback
 
@@ -23,10 +24,9 @@ def test_key_change_lost_by_restore_stops_sync(server, tmp_path):  # noqa: F811
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
-    laptop.change_password(PASSWORD, "new-pw-sm12!")
+    change_keys(laptop, PASSWORD, "new-pw-sm12!")
     laptop_client = _client(laptop, url)
     laptop_client.push()
-    assert not laptop_client.has_pending_key_change()
     _restore(db, backup)
 
     assert sees_rollback(laptop_client)

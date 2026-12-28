@@ -11,6 +11,11 @@ sealed one to her as well.
 
 The same question is asked before those envelopes are sealed. A member really
 let in again has such an envelope from the grant, and still gets the keys.
+
+Since ROOT_CAUSE_PLAN step 3.1 her own device seals to her new identity what she
+opened before (SPEC Q8), here the key from before her removal. That gives her
+nothing she did not have, and it is no word of the admin: rule P stops the next
+re-key as before.
 """
 
 from __future__ import annotations
@@ -126,6 +131,14 @@ def _opens(run, name="carol") -> bool:
     return True
 
 
+def _from_the_admin(run) -> list[str]:
+    """The levels the admin sealed the current key to Carol with; not what her own device did."""
+    hers, mine = run.ids["carol"], teamlog.current_key(_state(run.db), run.folder)
+    return sorted(o["access_level"] for o in run.db._storage["vault_objects"]
+                  if o["object_type"] == "envelope" and o["target_user_id"] == hers and o["parent_ref"] == mine
+                  and not o["is_deleted"] and o["signature_user_id"] != hers)
+
+
 def _bob_goes_only_after_carol(run) -> None:
     said = run.admin.remove("bob")
     assert run.ids["carol"] in said and ("again first" in said or "rekey_removed_is_back" in said), said
@@ -142,7 +155,7 @@ def _bob_goes_only_after_carol(run) -> None:
 def test_a_removed_member_gets_no_key_for_a_new_identity(story, by):
     run = story(by)
     _carol_rotates(run)
-    assert _envelopes(run, "carol") == [] and not _opens(run)
+    assert _from_the_admin(run) == [] and _envelopes(run, "carol") == ["write"]
     _bob_goes_only_after_carol(run)
 
 
@@ -159,7 +172,7 @@ def test_nor_when_the_server_hides_that_her_envelope_was_withdrawn(story):
     held = "SELECT id FROM access_envelopes WHERE user_id = ? AND dek_id = ?", (run.ids["carol"], run.k1)
     before = [row["id"] for row in run.short.db.fetchall(*held)]
     _carol_rotates(run)
-    assert before and [row["id"] for row in run.short.db.fetchall(*held)] == before and _envelopes(run, "carol") == []
+    assert before and [row["id"] for row in run.short.db.fetchall(*held)] == before and _from_the_admin(run) == []
     _bob_goes_only_after_carol(run)
 
 
@@ -178,7 +191,9 @@ def test_nor_when_the_admin_rotates(story):
 def test_a_member_let_in_again_before_the_loss_gets_the_key(story, by, changes):
     run = story(by, changes)
     _carol_rotates(run)
-    assert _envelopes(run, "carol") == ["write"] and _opens(run)
+    # The page still seals for a member who rotated on an older version.
+    assert _from_the_admin(run) == (["write"] if by == "page" else [])
+    assert set(_envelopes(run, "carol")) == {"write"} and _opens(run)
     assert run.admin.remove("bob") == ""
     run.admin.pull()
     assert _state(run.db).members[run.ids["carol"]].active and _opens(run)

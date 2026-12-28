@@ -70,7 +70,7 @@ def test_desktop_takes_over_under_the_current_name():
     client._db = db
     client._keypair = generate_keypair()
     client._token = None
-    client._pending_old_keypair = lambda: None
+    client._linked_to = None
     challenge, _ = generate_challenge()
     body = json.dumps({
         "detail": {"error": "Identity key rotated", "username": "carol-2"},

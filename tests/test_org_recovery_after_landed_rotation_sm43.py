@@ -1,25 +1,25 @@
-"""Stateful test finding SM43: an org recovery on top of a rotation that landed.
+"""Stateful test finding SM43: a reset with shares on top of new keys that landed.
 
-The phone rotated its identity; the server took the push, but the reply never
-came, so the change still looked pending. The phone's password was then
-forgotten and reset with an org recovery (Shamir), which carries the waiting
-change, rotation included, into its own. The server already had the rotated
-keys and refused every push of it: 'An identity rotation needs new keys'. The
-change now goes out again without the rotation part.
+The phone changed its identity keys; the server took them, but the reply never
+came. The phone's password was then forgotten and reset with the shares. The
+server refused that change on every push: 'An identity rotation needs new
+keys'. The lost reply is now found out by the change itself, and the shares
+still open this device afterwards.
 """
 
 from __future__ import annotations
 
 from sezam.vault import org_recovery_server
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
+from tests.test_key_change_cut_everywhere import wire  # noqa: F401  (fixture)
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_sync_state_machine import _fail_once
 
 RECOVERED = "phone-rec-sm43!"
 
 
 def test_org_recovery_goes_out_after_a_rotation_whose_reply_was_lost(
-    server, tmp_path  # noqa: F811
+    server, tmp_path, wire  # noqa: F811
 ):
     url, _db = server
     laptop, phone = _two_devices(url, tmp_path)
@@ -30,24 +30,14 @@ def test_org_recovery_goes_out_after_a_rotation_whose_reply_was_lost(
     phone_client.pull()
     shares = org_recovery_server.setup_and_register(phone, PASSWORD, 2, 3).shares
 
-    phone_client.prepare_key_change()
-    proof = phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
-    phone_client = _client(phone, url)
-    undo = _fail_once(phone_client, "POST", "/api/sync", "after")
-    try:
-        phone_client.push()
-    except RuntimeError:
-        pass
-    finally:
-        undo()
-    assert phone_client.has_pending_key_change()  # landed, but the reply was lost
+    wire.lose_reply = True
+    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
+    wire.heal()
 
     phone.lock()
     phone.org_recovery(shares[:2], RECOVERED)
     phone_client = _client(phone, url)
     phone_client.push()
-    assert not phone_client.has_pending_key_change()
     phone_client.pull()
     phone.lock()
     phone.unlock(RECOVERED)

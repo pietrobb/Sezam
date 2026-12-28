@@ -108,8 +108,10 @@ def test_grant_to_a_member_queued_for_removal_seals_nothing(server, tmp_path, mo
 
 
 def test_rotated_member_gets_no_envelope_under_a_key_a_queued_removal_retires(team, server, tmp_path, monkeypatch):  # noqa: F811
-    """A member rotated while the admin's removal of another member waits: the& echo     admin seals nothing under the key that removal retires; its re-key seals the& echo     new key to the rotated member's new key."""
-    from sezam.vault.sync_rekey import ROTATION_SEALED_META
+    """A member changed his keys while the admin's removal of another member
+    waits. He sealed the folder's key to himself (SPEC Q8), so the admin seals
+    nothing under the key that removal retires; his re-key seals the new key
+    to the member's new keys."""
     from tests.test_review9_member_rotation_envelope import _bob_reads
     from tests.test_review9_team_identity import _rotate
     from tests.test_review9_team_log_restore import _pull_confirming
@@ -154,7 +156,7 @@ def test_rotated_member_gets_no_envelope_under_a_key_a_queued_removal_retires(te
         (old_key, bob_id, admin.db.get_meta("user_id")),
     )
     assert len(sealed_here) == 1  # only the grant from before the rotation
-    assert int(admin.db.get_meta(ROTATION_SEALED_META) or -1) < admin_client.team_state().head_seq
+    _bob_reads(bob, url, item)  # by his own envelope, although the folder waits
     monkeypatch.setattr(admin_client, "_request", real)
     revocation.push_with_queued_revocations(admin, admin_client)
     _pull_confirming(admin_client)

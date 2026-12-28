@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from sezam import cli
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_team_log_desktop import _confirm_founder
 from tests.test_web_queued_change_after_rekey_sm70 import _member
@@ -47,8 +48,7 @@ def test_full_resync_of_a_joined_device_drops_its_unsent_root(server, tmp_path):
     desk = _client(laptop, url)
     _member(url, tmp_path, laptop, desk)  # the team log
     desk.prepare_key_change()
-    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)  # the keys pin the log
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)  # the keys pin the log
     desk = _client(laptop, url)
     desk.push()
     db._storage["team_log"] = []  # a restore without it
@@ -96,8 +96,7 @@ def test_first_full_resync_takes_the_root_this_device_opens(server, tmp_path):  
     desk = _client(laptop, url)
     member_id = _member(url, tmp_path, laptop, desk)
     desk.prepare_key_change()
-    proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
     desk = _client(laptop, url)
     desk.push()
     db._storage["team_log"] = []

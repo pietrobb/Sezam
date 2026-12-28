@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from sezam import cli, teamlog
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -63,8 +64,7 @@ def test_web_reseals_after_signing_in_again_after_a_password_change_elsewhere(se
     url, db = server
     laptop, desk, tab, entry, new_dek = _setup(url, db, tmp_path)
     try:
-        proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, NEW_PASSWORD)
         laptop.unlock(NEW_PASSWORD)
         assert _client(laptop, url).push()["accepted"]  # re-sends the retired DEK unbound
         assert tab.do("refresh")["error"] == "error.session_ended"

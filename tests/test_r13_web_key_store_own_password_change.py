@@ -25,6 +25,7 @@ import pytest
 from sezam import cli
 from sezam.crypto.keys import compute_fingerprint
 from sezam.vault.revocation import grant_member
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 from tests.test_r13_web_key_store import _entry_key, _kept
 from tests.test_review_web import pytestmark  # noqa: F401
@@ -387,8 +388,7 @@ def test_a_change_the_server_never_saw_hides_nothing_after_a_change_elsewhere(te
     copies = _keks(idb) - old
     assert copies, "no copy under the journal's KEK"
     _confirm_founder(admin, bob)
-    proof = bob.change_password(PASSWORD, ELSEWHERE)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(bob, PASSWORD, ELSEWHERE)
     bob.unlock(ELSEWHERE)
     _client(bob, url).push()
     _lose_key(db, key)

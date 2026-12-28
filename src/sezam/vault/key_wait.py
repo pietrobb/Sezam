@@ -111,7 +111,7 @@ def rekey_wait(db, team, batch: dict, own_user: Optional[str] = None) -> Optiona
     held elsewhere, or None: a folder of it the log moved on to a key this
     device does not hold (R16-Z SM26c), or a key its rebase found missing
     (KeyUnavailable, recorded by the rebase)."""
-    if not batch or batch.get("identity_rotation"):
+    if not batch:
         return None
     from .team_log_state import rekey_waiting_for_log_key
 

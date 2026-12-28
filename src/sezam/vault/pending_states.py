@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
 from . import oplock, outbox
 
-# The server's key_epoch as of the last key-change push it took; the local
-# key_epoch above it is a password/identity change the server lacks.
+# The server's key_epoch as this device last took it; a local key_epoch above it is a
+# change an older version made here that the server lacks.
 LAST_PUSHED_KEY_EPOCH = "last_pushed_key_epoch"
 
 
@@ -41,42 +41,47 @@ def set_last_pushed_key_epoch(db, epoch: int | str) -> None:
     db.set_meta(LAST_PUSHED_KEY_EPOCH, str(epoch))
 
 
-def key_epoch_unpushed(db) -> bool:
-    """The local key_epoch is above the last one the server took."""
-    return int(db.get_meta("key_epoch") or "0") > last_pushed_key_epoch(db)
+def has_server(db) -> bool:
+    """Whether a server holds this vault's account. Its password, keys and
+    printed shares then change on the server or not at all (key_change.py)."""
+    return bool(
+        db.get_meta("server_url") or db.get_meta_json("pushed_dek_versions")
+        or int(db.get_meta("last_known_commit_seq") or "0")
+    )
 
 
-def key_change_journal(db) -> dict:
-    """The journal (key_rotation.make_journal) of the unsent password/identity
-    change, {} when none."""
-    return outbox.body(db, outbox.KEY_CHANGE) or {}
+class OldChangeUnfinished(RuntimeError):
+    """An older version began a change here and did not finish it."""
+
+    def __init__(self):
+        super().__init__(
+            "An older Sezam version began a change of the password, the keys or the recovery shares "
+            "on this device and the server does not have it yet. Nothing was changed; finish this with "
+            "the old version first ('sezam push' there). The vault opens and reads as before."
+        )
 
 
-def set_key_change_journal(db, journal: dict) -> None:
-    outbox.put(db, outbox.KEY_CHANGE, journal)
+def old_change_unfinished(db) -> bool:
+    """Read from what the older version left: its queued change (rows no
+    version writes any more) or an epoch the server never took."""
+    return has_server(db) and (
+        outbox.has(db, outbox.OLD_KEY_CHANGE)
+        or bool(rekey_batch(db).get("identity_rotation"))
+        or int(db.get_meta("key_epoch") or "0") > last_pushed_key_epoch(db)
+    )
 
 
-def clear_key_change_journal(db) -> None:
-    outbox.sent(db, outbox.KEY_CHANGE, outbox.ONE)
+def refuse_old_change(db) -> None:
+    if old_change_unfinished(db):
+        raise OldChangeUnfinished()
 
 
-PRE_PROOF_CHANGE = (
-    "This device's password change was made by an older Sezam version, which kept no "
-    "proof of the password the server has; the server refuses it without that proof."
-)
-
-
-def change_lacks_server_proof(db) -> bool:
-    """The unsent change carries neither the proof of the password the server
-    has nor an org recovery secret: a journal of a version from before the
-    server asked for one (688edcb K1). The server refuses it until
-    'sezam finish-pending-change' adds the proof (review 4acfdde R11)."""
-    journal = key_change_journal(db)
-    return bool(journal) and not ({"current_auth_proof", "recovery_secret"} & journal.keys())
-
-
-def key_change_pending(db) -> bool:
-    return key_epoch_unpushed(db) or outbox.has(db, outbox.KEY_CHANGE)
+def drop_old_change(db) -> None:
+    """The account's key material was just taken: what an older version queued
+    here before the vault had a server means nothing any more."""
+    oplock.require(db)
+    outbox.replace_items(db, outbox.OLD_KEY_CHANGE, [])
+    outbox.replace_items(db, outbox.OLD_ORG_RECOVERY, [])
 
 
 def rekey_batch(db) -> dict:
@@ -178,35 +183,6 @@ def leaked_grant_keys(db, user_id: Optional[str] = None) -> dict[str, list[str]]
     }
 
 
-def org_recovery_registration(db) -> Optional[Any]:
-    """The public /store body the server has not registered, or None
-    (capability review run 91): wrapped_kek is sealed under the recovery
-    secret, the rest is public. Dropped when the KEK it wraps changes."""
-    return outbox.body(db, outbox.ORG_RECOVERY, "registration")
-
-
-def set_org_recovery_registration(db, body) -> None:
-    outbox.put(db, outbox.ORG_RECOVERY, body, "registration")
-
-
-def clear_org_recovery_registration(db) -> None:
-    outbox.sent(db, outbox.ORG_RECOVERY, "registration")
-
-
-def org_recovery_rewrap(db) -> Optional[Any]:
-    """The server blob re-wrapped after an org recovery that the server has
-    not taken, or None (review 526419e N5): the /store body, nothing secret."""
-    return outbox.body(db, outbox.ORG_RECOVERY, "rewrap")
-
-
-def set_org_recovery_rewrap(db, body) -> None:
-    outbox.put(db, outbox.ORG_RECOVERY, body, "rewrap")
-
-
-def clear_org_recovery_rewrap(db) -> None:
-    outbox.sent(db, outbox.ORG_RECOVERY, "rewrap")
-
-
 def reseed_state(db) -> Optional[str]:
     """'sezam server reseed': "bootstrap URL" = bootstrap sent, objects not yet
     queued; "push URL" = everything queued, push/pull not finished."""
@@ -234,44 +210,22 @@ def mark_bootstrap_upload_pending(db, pending: bool) -> None:
         outbox.sent(db, outbox.BOOTSTRAP, outbox.ONE)
 
 
-class RekeyWaitsForKeyChange(RuntimeError):
-    """A member re-key would be pushed together with an unsent password change
-    and refused for good (review 526419e V4); it waits until that change landed."""
-
-
-KEY_CHANGE_BLOCKS_RESYNC = (
-    "This device has a password change the server has not received yet; "
-    "a full resync would make every entry unreadable. "
-    "Run 'sezam push' first."
-)
-
 # Operations a pending state can refuse (blocker()).
 FULL_RESYNC = "full_resync"
-KEY_CHANGE = "key_change"  # change_password, rotate_identity; ctx: rotate_identity
+KEY_CHANGE = "key_change"  # key_change.change: password, KDF, own keys
 GRANT_AGAIN = "grant_again"  # a new envelope for a member whose old one is stale
 REKEY = "rekey"  # rekey_after_revocation
 RESOLVE_CONFLICT = "resolve_conflict"  # ctx: object_id
 ABANDON_REKEY = "abandon_rekey"
 ABANDON_QUEUED = "abandon_queued"  # sezam abandon-rekey --queued
-ABANDON_KEY_CHANGE = "abandon_key_change"
 OPERATIONS = (
     FULL_RESYNC, KEY_CHANGE, GRANT_AGAIN, REKEY, RESOLVE_CONFLICT,
-    ABANDON_REKEY, ABANDON_QUEUED, ABANDON_KEY_CHANGE,
+    ABANDON_REKEY, ABANDON_QUEUED,
 )
 
 
 def _connected(db) -> bool:
     return bool(db.get_meta("server_url"))
-
-
-def _journal_rewraps(db) -> bool:
-    """SM40/SM54: the journal keeps the old KEK, so the change re-wraps every
-    server wrap as it is applied and survives a full resync."""
-    return "old_kek" in key_change_journal(db)
-
-
-def _key_change_blocks_resync(db, ctx: dict) -> bool:
-    return (key_epoch_unpushed(db) or bool(key_change_journal(db))) and not _journal_rewraps(db)
 
 
 def _server_went_back(db) -> bool:
@@ -281,13 +235,7 @@ def _server_went_back(db) -> bool:
 
 
 def _rekey_blocks_resync(db, ctx: dict) -> bool:
-    batch = rekey_batch(db)
-    # SM57: an identity rotation's batch only re-seals this account's
-    # envelopes; full_resync seals the server's again.
-    return bool(batch) and not (
-        batch.get("identity_rotation") and _journal_rewraps(db)
-        and "identity" in key_change_journal(db)
-    )
+    return bool(rekey_batch(db))
 
 
 @dataclass(frozen=True)
@@ -305,14 +253,6 @@ BLOCKS: tuple[_Rule, ...] = (
     # R11-P0-4: a push is blocked like the pull once the server went back, so
     # 'sezam push first' left the user with no way out.
     _Rule(
-        FULL_RESYNC, "key_change",
-        lambda db, ctx: _server_went_back(db) and _key_change_blocks_resync(db, ctx),
-        "This device has a password change the server has not received yet, and the "
-        "server went back, so a push cannot send it; drop it first "
-        "('sezam abandon-pending-change', asks for the password the server has now).",
-    ),
-    _Rule(FULL_RESYNC, "key_change", _key_change_blocks_resync, KEY_CHANGE_BLOCKS_RESYNC),
-    _Rule(
         FULL_RESYNC, "rekey",
         lambda db, ctx: _server_went_back(db) and _rekey_blocks_resync(db, ctx),
         "This device has a folder re-key the server has not received yet, and the "
@@ -325,23 +265,11 @@ BLOCKS: tuple[_Rule, ...] = (
         "a full resync would make the re-keyed entries unreadable. "
         "Run 'sezam push' first (or drop the re-key: 'sezam abandon-rekey').",
     ),
-    # Review 688edcb K2: a second change would overwrite the journal of the
-    # first, which holds what the server still knows.
-    _Rule(
-        KEY_CHANGE, "key_change",
-        lambda db, ctx: _connected(db) and bool(key_change_journal(db)),
-        "The previous password or key change has not reached the server yet; "
-        "run 'sezam push' first (if the server refuses it, "
-        "'sezam abandon-pending-change' drops it).",
-        ValueError,
-    ),
     # Review 526419e V4: pushed together with the re-key, the change was
     # refused with 409 on every sync and the re-key rebase was skipped.
     _Rule(
         KEY_CHANGE, "rekey",
-        lambda db, ctx: bool(rekey_batch(db)) and (
-            bool(ctx.get("rotate_identity")) or _connected(db)
-        ),
+        lambda db, ctx: bool(rekey_batch(db)),
         "A member re-key has not reached the server yet; run 'sezam push' "
         "first (if the server keeps refusing it, 'sezam abandon-rekey' drops it).",
         ValueError,
@@ -357,12 +285,6 @@ BLOCKS: tuple[_Rule, ...] = (
         "(or dropped with 'sezam abandon-rekey')",
     ),
     _Rule(
-        REKEY, "key_change", lambda db, ctx: _connected(db) and key_change_pending(db),
-        "This device's password change has not reached the server yet; "
-        "the re-key follows the push that sends it",
-        RekeyWaitsForKeyChange,
-    ),
-    _Rule(
         RESOLVE_CONFLICT, "rekey",
         lambda db, ctx: ctx.get("object_id") in (rekey_batch(db).get("object_ids") or []),
         "This item is part of a pending re-key; push it first, or drop the "
@@ -373,16 +295,8 @@ BLOCKS: tuple[_Rule, ...] = (
         "This device has no member re-key waiting for the server",
     ),
     _Rule(
-        ABANDON_REKEY, "key_change", lambda db, ctx: bool(rekey_batch(db).get("identity_rotation")),
-        "The pending change is an identity rotation; use 'sezam abandon-pending-change'",
-    ),
-    _Rule(
         ABANDON_QUEUED, "queued_revocations", lambda db, ctx: not revocation_queue(db),
         "No removed member waits for a re-key",
-    ),
-    _Rule(
-        ABANDON_KEY_CHANGE, "key_change", lambda db, ctx: not key_change_pending(db),
-        "This device has no password or key change waiting for the server",
     ),
 )
 
@@ -435,7 +349,8 @@ def refusal_way_out(refusal) -> str:
 
 
 def key_reset_way_out(db, user_id: str, read: Optional[tuple[Any, Any]] = None) -> str:
-    """How a password change the server refuses (no old password) gets through.
+    """How a new password set with printed shares the server does not know
+    gets through ("it needs ...").
 
     Review 8595ec1 #3/#4: the admin of a team log is its only admin, so no
     'allow-key-reset' can come from another admin; the way out is the
@@ -455,29 +370,23 @@ def key_reset_way_out(db, user_id: str, read: Optional[tuple[Any, Any]] = None) 
     if state is None:
         # Review 4acfdde R11 (medium): without a team log the only admin was
         # sent to another admin's allow-key-reset, which cannot exist.
-        if db.get_meta("org_recovery_signing_pk"):
-            lone = (
-                "found the team log ('sezam team-log init'), then 'sezam push' names this vault's "
-                "org recovery key and the server takes a reset signed by it"
-            )
-        else:
-            lone = "only the password the server has works ('sezam abandon-pending-change')"
+        lone = "only the password the server has works"
         return (
-            f"another admin's 'sezam allow-key-reset {user_id}', then 'sezam push'. If this account "
+            f"another admin's 'sezam allow-key-reset {user_id}', then 'sezam org-recovery' again. If this account "
             f"is the organisation's only admin, there is no other admin: {lone}"
         )
     if not teamlog.is_admin(state, user_id):
-        return f"another admin's 'sezam allow-key-reset {user_id}', then 'sezam push'"
+        return f"another admin's 'sezam allow-key-reset {user_id}', then 'sezam org-recovery' again"
     if teamlog.recovery_key(state, user_id) is not None:
         return (
             "this account is the team log's only admin, so nobody can allow a key reset; "
             "the server takes a reset signed by the org recovery key the team log names "
-            "('sezam push' also puts back a team log a restored server lost)"
+            "(a device that still opens puts back a team log a restored server lost: 'sezam push')"
         )
     return (
         "this account is the team log's only admin, so nobody can allow a key reset, and "
         "the team log names no org recovery key of it: only the password the server has "
-        "works ('sezam abandon-pending-change'). While a password is known, set up org "
+        "works. While a password is known, set up org "
         "recovery ('sezam org-recovery-setup') and consider 'sezam team-log hand-over USER_ID'"
     )
 
@@ -648,10 +557,10 @@ def pending_states(vault: "Vault") -> list[PendingState]:
     if connected and db.get_meta_json(STALE_OWN_WRAPS_META):
         states.append(PendingState(
             "stale_own_wraps",
-            "The server sent keys of this account in a copy from before a password "
-            "change; the folders they lock do not open here and pulls stop until a "
-            "full resync.",
-            "'sezam pull --full-resync' takes the server's current copies over.",
+            f"{len(db.get_meta_json(STALE_OWN_WRAPS_META))} key(s) of this account do not open on this "
+            "device; the folders they lock stay closed here, everything else works.",
+            "Another device that opens them sends them again; 'sezam pull --full-resync' asks the "
+            "server for its current copies.",
             None,
         ))
 
@@ -667,30 +576,11 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             None,
         ))
 
-    if vault.key_change_unpushed():
-        journal = key_change_journal(db)
-        if "recovery_secret" in journal:
-            states.append(PendingState(
-                "key_change",
-                "A password reset by org recovery has not reached the server.",
-                "'sezam push' sends it, signed with the recovery key the server registered.",
-                f"If the server refuses it: {key_reset_way_out(db, user_id, read)}.",
-            ))
-        elif change_lacks_server_proof(db):
-            states.append(PendingState(
-                "key_change",
-                PRE_PROOF_CHANGE,
-                "'sezam finish-pending-change' (asks for the password the server has now; "
-                "the new password stays).",
-                "'sezam abandon-pending-change' (drops the new password for the server's).",
-            ))
-        else:
-            states.append(PendingState(
-                "key_change",
-                "This device's password or key change has not reached the server.",
-                "'sezam push' sends it.",
-                "'sezam abandon-pending-change' (asks for the password the server has now).",
-            ))
+    if old_change_unfinished(db):
+        states.append(PendingState(
+            "old_change", str(OldChangeUnfinished()),
+            "The old version's 'sezam push' sends it.", None,
+        ))
 
     batch = rekey_batch(db)
     # Plan WP6 (d11 saq1): one state for every wait for a key held elsewhere
@@ -708,7 +598,7 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             "since removed made then stays closed here until the key's holder has synced."
             if wait["source"] == "rekey" else None,
         ))
-    if batch and not batch.get("identity_rotation") and not any(w["source"] == "rekey" for w in key_waits):
+    if batch and not any(w["source"] == "rekey" for w in key_waits):
         held = len(batch.get("held_edits") or {})
         states.append(PendingState(
             "rekey",
@@ -841,23 +731,6 @@ def pending_states(vault: "Vault") -> list[PendingState]:
             "'sezam conflicts' lists them; 'sezam conflicts resolve ID --keep local' "
             "sends this copy.",
             "'sezam conflicts resolve ID --keep server' takes the server's copy.",
-        ))
-
-    if connected and org_recovery_registration(db) is not None:
-        states.append(PendingState(
-            "org_recovery_registration",
-            "The server has not registered this vault's org recovery key yet.",
-            "'sezam push' in a terminal registers it (asks for the password).",
-            "'sezam org-recovery-setup --replace' sets up a new one instead.",
-        ))
-
-    if connected and org_recovery_rewrap(db) is not None:
-        states.append(PendingState(
-            "org_recovery_rewrap",
-            "After the org recovery, the server still holds the recovery blob of the "
-            "old password: the shares do not work there yet.",
-            "'sezam push' sends the new one.",
-            "'sezam org-recovery-setup --replace' sets up a new recovery instead.",
         ))
 
     reseed = reseed_state(db)

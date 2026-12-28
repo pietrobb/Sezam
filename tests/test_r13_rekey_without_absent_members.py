@@ -107,7 +107,6 @@ def test_an_identity_rotation_after_the_reseed_does_not_wait_either(server, tmp_
     reseed_server(team.laptop, team.url, PASSWORD)
     _rotate(team.laptop, _client(team.laptop, team.url), team.url).push()
     assert not pending_states.rekey_batch(team.laptop.db)
-    assert not pending_states.key_change_journal(team.laptop.db)
 
     for name in ("dave", "carol"):
         assert rejoin_server(team.vaults[name], team.url, PASSWORD)["conflicts"] == []

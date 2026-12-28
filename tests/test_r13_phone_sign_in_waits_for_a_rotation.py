@@ -15,6 +15,8 @@ reports.
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 import tests.test_sync_state_machine as sm
@@ -52,10 +54,7 @@ def machine(loopback_server, monkeypatch):  # noqa: F811
     run.teardown()
 
 
-def _begin_the_wait(machine) -> None:
-    machine.rotate_identity(_Scripted(device="B"), None)
-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
-    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
+_begin_the_wait = sm.reseed_behind_a_key_change
 
 
 def _refused(phone: PhoneDevice, password: str) -> str:
@@ -99,7 +98,7 @@ def test_the_phone_is_told_what_ends_the_wait_and_signs_in_right_after_it(machin
     try:
         for _ in range(2):
             _refused(phone, password)
-        machine._push("B")  # 'sezam push' on the device the refusal names
+        machine._full_resync("B")  # 'sezam push' on the device the refusal names
         _signed_in(machine, phone, password, "B")
     finally:
         phone.close()
@@ -134,7 +133,7 @@ def test_the_wait_is_judged_at_each_sign_in(machine):
     machine.phone_create_folder(_Scripted(parent="ROOT"))  # tries again, writes nothing
     assert machine.phone_waits and not machine.phone_signed_in_once
     # B's rotation is there: a phone still refused is locked out.
-    machine._push("B")
+    machine._full_resync("B")
     with pytest.raises(AssertionError, match="P: sign in .* failed"):
         machine.phone_sync("server")
 
@@ -148,9 +147,12 @@ def test_a_refusal_no_desktop_ends_is_reported(machine, monkeypatch):
 
 
 def test_a_refusal_while_the_servers_log_retired_nothing_is_reported(machine):
-    """B holds a rotation it has not sent; the server's log still names the
-    account's key, so the server has no reason to refuse it."""
-    machine.rotate_identity(_Scripted(device="B"), "before")
+    """B holds a rotation the restored server lost; the server's log still names
+    the account's key, so the server has no reason to refuse it."""
+    before = copy.deepcopy(machine.db._storage)
+    machine.rotate_identity(_Scripted(device="B"), None)
+    machine.db._storage.clear()
+    machine.db._storage.update(before)
     assert machine._rotation_the_log_waits_for() == "B", machine._trace()
     machine.phone = _Phone()
     with pytest.raises(AssertionError, match="P: sign in .* failed"):

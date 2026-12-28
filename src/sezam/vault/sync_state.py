@@ -35,18 +35,16 @@ class SyncStateMixin:
     # This pull found a push answer's anchor wrong (_settle_push_anchor); its own replaces it.
     _push_answer_was_wrong = False
 
-    def _forget_session_after_lost_rotation(self) -> None:
-        """Drop what this session learned before the identity rotation is sent again.
+    def _forget_session(self) -> None:
+        """Drop what this session learned under the keys it signed in with.
 
         R16-Z SM26b: the ring loaded before the server went back named this
-        device's key as the account's: the rotation's lists came out empty
-        (as for one that landed, SM43) and the server refused every push
-        with key_vouchers_incomplete.
+        device's key as the account's: the rotation's lists came out empty and
+        the server refused it with key_vouchers_incomplete.
         """
         self._token = None
         self._push_cache.clear()
         self._signing_key_rings.pop(self._user_id, None)
-        self._rotation_authorizer = None
 
     # ── Sync Checkpoint (spec 8.3) ──
 
@@ -336,7 +334,7 @@ class SyncStateMixin:
         such an anchor keeps beside it the anchor it replaced (``before``) and
         the signature of every object sent since (``sent``), for
         _settle_push_anchor. ``sent`` is None when a push carried more than
-        objects (team log records, a key change): no pull list shows those.
+        objects (team log records): no pull list shows those.
         """
         accepted = {acc.get("id"): acc.get("commit_seq") for acc in resp.get("accepted") or []}
         seq = max((s for s in accepted.values() if isinstance(s, int)), default=0)

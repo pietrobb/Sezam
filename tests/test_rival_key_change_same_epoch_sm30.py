@@ -17,6 +17,7 @@ import copy
 import pytest
 
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _restore, _two_devices
 
@@ -25,18 +26,16 @@ def test_rival_key_change_at_the_epoch_a_restore_lost_stops_sync(server, tmp_pat
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
-    laptop.change_password(PASSWORD, "laptop-pw-sm30!")
+    change_keys(laptop, PASSWORD, "laptop-pw-sm30!")
     laptop_client = _client(laptop, url)
     laptop_client.push()
-    assert not laptop_client.has_pending_key_change()
     _restore(db, backup)
 
     phone_client = _client(phone, url)
     phone_client.prepare_key_change()
-    phone.change_password(PASSWORD, "phone-pw-sm30!")
+    change_keys(phone, PASSWORD, "phone-pw-sm30!")
     phone_client = _client(phone, url)
     phone_client.push()
-    assert not phone_client.has_pending_key_change()
     assert laptop.db.get_meta("key_epoch") == phone.db.get_meta("key_epoch")
 
     with pytest.raises(KeyEpochStale):
@@ -57,7 +56,7 @@ def test_change_taken_over_then_lost_and_replaced_at_its_epoch_stops_sync(
     url, db = server
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
-    laptop.change_password(PASSWORD, "first-pw-sm30!")
+    change_keys(laptop, PASSWORD, "first-pw-sm30!")
     laptop_client = _client(laptop, url)
     laptop_client.push()
     phone_client = _client(phone, url)
@@ -71,7 +70,7 @@ def test_change_taken_over_then_lost_and_replaced_at_its_epoch_stops_sync(
     laptop_client.adopt_rotated_key_material(laptop, PASSWORD)
     laptop_client = _client(laptop, url)
     laptop_client.full_resync(confirmed=True)
-    laptop.change_password(PASSWORD, "second-pw-sm30!")
+    change_keys(laptop, PASSWORD, "second-pw-sm30!")
     laptop_client = _client(laptop, url)
     laptop_client.push()
     assert laptop.db.get_meta("key_epoch") == phone.db.get_meta("key_epoch")

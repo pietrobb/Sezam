@@ -143,7 +143,6 @@ def test_her_desktop_rejoins_and_the_grant_arrives(forgotten, tmp_path, meanwhil
         assert _key(team, folder) != first_key
     elif meanwhile == "an identity rotation":
         _rotate(team.laptop, _client(team.laptop, team.url), team.url).push()
-        assert not pending_states.key_change_journal(team.laptop.db)
     _wait_is_told(story)
     with pytest.raises(AccountLostOnServer, match="sezam server rejoin"):
         _client(mia, team.url).pull()

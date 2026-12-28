@@ -146,4 +146,4 @@ def test_cli_change_password_warns_that_web_org_recovery_went_stale(
         cli.main, ["change-password"], input=f"{PASSWORD}\n{NEW_PASSWORD}\n{NEW_PASSWORD}\n"
     )
     assert result.exit_code == 0, result.output
-    assert "organization recovery shares" in result.output
+    assert "the printed recovery shares no longer work on the server" in result.output

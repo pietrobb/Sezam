@@ -24,8 +24,9 @@ from nacl.public import PrivateKey, SealedBox
 from nacl.signing import SigningKey
 
 from sezam.crypto.shamir import reconstruct_secret, split_secret
-from sezam.vault import pending_states
 from sezam.vault.crud import Vault
+from sezam.vault.org_recovery_server import held_wrap, reset_with_shares
+from tests.key_changes import page_stores_recovery, print_shares
 from tests.node_support import requires_node
 from tests.test_grant_folder_access import team  # noqa: F401  (fixture)
 from tests.test_integration_client_server import PASSWORD, _client
@@ -61,9 +62,9 @@ def _v1_wrap(kek: bytes, secret: bytes) -> bytes:
 
 def test_a_new_setup_uses_no_key_twice_nor_the_secret_itself(team):  # noqa: F811
     _, _, admin, _, _, _ = team
-    shares = admin.setup_org_recovery(threshold=2, shares=3)
+    shares = print_shares(admin, PASSWORD)
     secret = reconstruct_secret(shares[:2])
-    registration = pending_states.org_recovery_registration(admin.db)
+    registration = held_wrap(admin)
     blob = bytes.fromhex(registration["wrapped_kek"])
     kek = bytes(admin.dek_mgr._kek)
 
@@ -82,21 +83,16 @@ def test_a_new_setup_uses_no_key_twice_nor_the_secret_itself(team):  # noqa: F81
 
 def test_a_new_desktop_setup_recovers_and_syncs(team, tmp_path):  # noqa: F811
     url, db, admin, admin_client, _, _ = team
-    shares = admin.setup_org_recovery(threshold=2, shares=3)
-    admin_client.store_org_recovery(
-        pending_states.org_recovery_registration(admin.db), admin.current_auth_proof(PASSWORD)
-    )
+    shares = print_shares(admin, PASSWORD)
     admin.lock()
     secret = reconstruct_secret(shares[1:])
 
     recovered = Vault(tmp_path / "admin")
-    recovered.org_recovery(shares[1:], RECOVERED)
+    reset_with_shares(recovered, shares[1:], RECOVERED)  # the version 2 key proved the reset
     recovered.lock()
     recovered.unlock(RECOVERED)
     try:
-        client = _client(recovered, url)
-        assert client.push()["conflicts"] == []  # the version 2 key proved the reset
-        assert (pending_states.key_change_journal(recovered.db) or None) is None
+        assert _client(recovered, url).push()["conflicts"] == []
         assert _recover(recovered, url, RECOVERED)["user_id"] == recovered.db.get_meta("user_id")
         # The server blob was re-wrapped under the version 2 wrap key.
         assert _open(_stored_blob(db), _hkdf(secret, "kek-wrap"), V2_AAD) == bytes(recovered.dek_mgr._kek)
@@ -130,18 +126,17 @@ def _legacy_setup(vault: Vault) -> tuple[list, dict]:
 def test_a_version_1_setup_still_recovers_and_syncs(team, tmp_path):  # noqa: F811
     url, db, admin, admin_client, _, _ = team
     shares, server_blob = _legacy_setup(admin)
-    admin_client.store_org_recovery(server_blob, admin.current_auth_proof(PASSWORD))
+    page_stores_recovery(admin_client, server_blob, admin.current_auth_proof(PASSWORD))
     admin.lock()
     secret = reconstruct_secret(shares[:2])
 
     recovered = Vault(tmp_path / "admin")
-    recovered.org_recovery(shares[:2], RECOVERED)
+    reset_with_shares(recovered, shares[:2], RECOVERED)  # the version 1 key proved the reset
     recovered.lock()
     recovered.unlock(RECOVERED)
     try:
         client = _client(recovered, url)
-        assert client.push()["conflicts"] == []  # the version 1 key proved the reset
-        assert (pending_states.key_change_journal(recovered.db) or None) is None
+        assert client.push()["conflicts"] == []
         status = client._request("GET", "/api/org-recovery/status", auth=True)
         assert status["recovery_signing_pk"] == server_blob["recovery_signing_pk"] and not status["stale"]
         # Still version 1: the web rebuilds the same secret and opens it.

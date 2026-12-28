@@ -8,9 +8,9 @@ key epoch was stale: the grant said 'it goes with the next push'. C then
 rotated the account's identity. The rotation reissues the folder keys to the
 recipients the team log names and withdraws the old envelopes; the waiting
 grant was no recipient of the log yet, so its envelope was withdrawn and none
-was sealed again, while its access.set stayed queued. A grant waiting for its
-log records stays a grant: it is sealed again with the new key and goes out
-with its access.set.
+was sealed again, while its access.set stayed queued. A change of the own keys
+now sends what waits first, so the log names the member, and then seals the
+folder to him again with the new keys.
 """
 
 from __future__ import annotations
@@ -18,15 +18,16 @@ from __future__ import annotations
 import pytest
 
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_sync_state_machine import _fail_once
-from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401  (fixture)
+from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401  (fixture)
 from tests.test_team_log_desktop_changes import _ops
 
 
 def test_a_grant_waiting_for_its_push_survives_an_identity_rotation(team, server):  # noqa: F811
-    db, admin, admin_client, bob, _ = team
+    db, admin, admin_client, bob, bob_client = team
     url, _ = server
     bob_id = bob.db.get_meta("user_id")
     _found_with_bob(admin_client, bob)
@@ -41,15 +42,13 @@ def test_a_grant_waiting_for_its_push_survives_an_identity_rotation(team, server
         revocation.grant_member(admin, admin_client, bob_id, ops, "write")
     assert admin_client.pending_team_grants()
 
-    admin_client.prepare_key_change()
-    admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
     client = _client(admin, url)
-    [waiting] = client.pending_team_grants()
-    assert admin.db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (waiting,)), (
-        "the rotation dropped the waiting grant's envelope")
-
     assert client.push()["conflicts"] == []
     assert not client.pending_team_grants()
     [envelope] = _bob_envelopes_live(db, bob_id)
+    _confirm_founder(admin, bob)
+    bob_client.pull()
+    assert bob.dek_mgr.unlock_dek(envelope["parent_ref"])
     assert envelope["access_level"] == "write"
     assert client.team_state().access[ops] == {bob_id: "write"}

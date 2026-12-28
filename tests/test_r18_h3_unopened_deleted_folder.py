@@ -52,7 +52,6 @@ def test_the_new_admin_syncs_past_a_deleted_folder_it_cannot_open(team, server, 
         revocation.push_with_queued_revocations(bob, bob_client)
         bob_client.pull()
     assert teamlog.current_key(bob_client.team_state(), side) != old_key  # the removal finished
-    assert not bob_client.has_pending_key_change()
     assert bob.db.fetchone("SELECT is_deleted FROM nodes WHERE id = ?", (side,))["is_deleted"] == 1
     states = {s.key: s for s in pending_states.pending_states(bob)}
     assert "work_in_unopened_deleted_folder" in states, states

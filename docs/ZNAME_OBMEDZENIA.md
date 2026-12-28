@@ -35,6 +35,32 @@ bežia na desktope, webe aj mobile (`test_sync_conformance.py`).
 Web a mobil nezdieľajú ani nerotujú identitu (`CLIENT_LACKS`). Tieto kroky
 robí v scenári desktop toho istého účtu. Člen „bob“ je v scenároch desktop.
 
+## Zmena hesla, vlastných kľúčov a dielov obnovy
+
+Od kroku 3.1 (`docs/ROOT_CAUSE_PLAN.md`) sa zmena spraví na serveri, alebo sa
+nestane nič; ako to beží, je v TECHNICKA_DOKUMENTACIA.md 10.2. Z toho ostáva:
+
+- Bez spojenia sa heslo, kľúče ani diely nezmenia. Povie to hláška a doterajšie
+  heslo platí.
+- Po zmene hesla alebo kľúčov desktop, `sezam status` aj GUI povedia, že diely
+  treba vytlačiť znova (`sezam org-recovery-setup --replace`): na serveri
+  otvárajú kľúč spred zmeny. Na zariadení, ktoré ich má, trezor otvoria ďalej.
+  Po obnove dielmi (`sezam org-recovery`) platia tie isté.
+- Diely nastavia nové heslo len so serverom. Ak server zanikol navždy a heslo je
+  zabudnuté, diely trezor otvoria na čítanie (`sezam org-recovery` to
+  ponúkne), nové heslo na tom istom trezore nenastavia.
+- Organizácia zo staršej verzie s viacerými účtami, bez denníka tímu, ktorej
+  server stratil registráciu dielov: jediný admin so zabudnutým heslom tiež len
+  číta. S heslom to vyrieši `sezam team-log init`.
+- Zmena, ktorú začala a nedokončila staršia verzia, stojí sync, kým ju tá istá
+  staršia verzia nedokončí (`sezam push`). Trezor sa otvorí a číta.
+- Server obnovený zo zálohy spred zmeny vlastných kľúčov člena (nie admina),
+  ktorú ešte nevidelo žiadne zariadenie admina: denník tímu o nej vie len to
+  jedno zariadenie a vrátiť ho nesmie. Trezor na ňom otvorí a číta heslom ako
+  doteraz, ale nesynchronizuje sa (`The server's team log went back`), rovnako
+  ako pred krokom 3.1. Člen sa pripojí na novom trezore heslom, ktoré má teraz
+  server. Doriešiť to má krok 4.
+
 ## Obnova servera po strate dát
 
 Server môže prísť o dáta: obnoví sa zo zálohy, stratí tímový denník alebo sa
@@ -143,13 +169,14 @@ Známe pády hĺbkového testu v tejto oblasti:
 
 Notebook B zmenil kľúče účtu (`sezam rotate-identity`), server prišiel o
 databázu a naplnil ho notebook A, ktorý o zmene nevedel. Full resync B vráti
-denník a ten starý kľúč vyradí; rotáciu samu pošle až ďalší push B. Dovtedy
-server odmietne A, stránku aj telefón účtu (`identity_key_retired`) a hláška
-povie, čo treba: otvoriť Sezam na zariadení, kde sa kľúče menili, a
-synchronizovať ho. Hneď po pushi B sa stránka aj telefón prihlásia tým istým
-heslom a ukážu všetko; čo stránka neodoslala, ostalo v prehliadači a odíde.
+denník, ten starý kľúč vyradí; B sa hneď spýta na heslo, ktoré má teraz server,
+a rotáciu pošle znova. Kým sa tak nestane (B stratilo spojenie), server
+odmietne A, stránku aj telefón účtu (`identity_key_retired`) a hláška povie, čo
+treba: otvoriť Sezam na zariadení, kde sa kľúče menili, a synchronizovať ho.
+Hneď potom sa stránka aj telefón prihlásia tým istým heslom a ukážu všetko; čo
+stránka neodoslala, ostalo v prehliadači a odíde.
 
-Keď je B stratené navždy skôr, než push odišiel:
+Keď je B stratené navždy skôr, než ju poslalo:
 
 - Člen: `sezam allow-key-reset` od admina, `sezam rotate-identity`, `sezam
   team-log readmit`.
@@ -170,7 +197,7 @@ Testy: `tests/test_r13_sign_in_waits_for_a_rotation.py`, programy
 `TeamLogMachine-r13-d26-tl-*`, mutanty RW1 až RW7.
 
 Nový telefón (R13 i19): prvé prihlásenie sa v tom čase odmietne tou istou
-hláškou, na telefóne nič neostane a po pushi B (alebo po reseede, keď je B
+hláškou, na telefóne nič neostane a keď ju B pošle (alebo po reseede, keď je B
 stratené) to isté prihlásenie prejde, aj na telefóne, ktorý to už skúšal.
 Telefón, ktorý trezor už má, sa odomkne, píše ďalej a pri synchronizácii povie
 to isté. Testy: `tests/test_r13_phone_sign_in_waits_for_a_rotation.py`, program
@@ -3781,8 +3808,11 @@ zmení identitu alebo ju zmení admin (obálka by pre pravidlo P znamenala „zn
 vpustená“ a ďalší re-key by jej dal nový kľúč). Desktop vypíše príkaz
 `sezam grant-access`, ktorým jej admin kľúč dá, ak ju v tíme chce. Kto bol naozaj
 znova vpustený, má obálku z toho prístupu, aj keď ju ďalšie stratené re-key
-preniesli na novší kľúč, a kľúče dostane ďalej. Testy
-`tests/test_r13_rotated_and_back.py`, mutanty I71 až I77. Ostáva: ak ju znova
+preniesli na novší kľúč, a kľúče dostane ďalej. Pre svoju novú identitu si Carol
+zapečatí sama kľúč, ktorý mala pred odobratím (zmena vlastných kľúčov, krok
+3.1): nedozvie sa tým nič nové a pre pravidlo P to nie je obálka od admina, takže
+nový kľúč nedostane. Testy
+`tests/test_r13_rotated_and_back.py`, mutanty I72 až I76. Ostáva: ak ju znova
 vpustil iný admin a záznamy o tom server stratil tiež, čaká na ten príkaz.
 
 Testy `tests/test_r13_rekey_net.py`, `tests/test_r13_rekey_net_page.py`,

@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 from sezam import cli
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_integration_client_server import (
     NEW_PASSWORD,
@@ -49,7 +50,7 @@ def _lands(url, tmp_path, laptop, phone, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "server was not updated" not in result.output, result.output
     phone.unlock(NEW_PASSWORD)
-    assert not _client(phone, url).has_pending_key_change()
+    assert _client(phone, url).push()["conflicts"] == []
     laptop_client = _client(laptop, url)
     with pytest.raises(KeyEpochStale):
         laptop_client.pull()
@@ -64,7 +65,7 @@ def test_password_change_after_taking_a_rotation_over(server, tmp_path, monkeypa
     laptop, phone = _laptop_and_phone(url, tmp_path)
     phone_client = _client(phone, url)
     _client(laptop, url).pull()
-    laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
     assert not _client(laptop, url).push()["conflicts"]
 
     phone_client._token = None  # a new login, as after the session ended

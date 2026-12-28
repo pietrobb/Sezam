@@ -28,6 +28,7 @@ import pytest
 
 import server.app.main as server_main
 from sezam import cli
+from tests.key_changes import change_keys
 from tests import server_field_lies as field_lies
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401  (fixture)
 from tests.test_review_web import pytestmark  # noqa: F401
@@ -114,8 +115,7 @@ class _Story:
         return NEW_PASSWORD if self.changed else PASSWORD
 
     def the_laptop_changes_the_password(self) -> None:
-        proof = self.laptop.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(self.laptop, PASSWORD, NEW_PASSWORD)
         self.laptop.unlock(NEW_PASSWORD)
         _client(self.laptop, self.url).push()
         self.changed = True

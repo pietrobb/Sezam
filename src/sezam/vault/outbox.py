@@ -33,10 +33,8 @@ from . import oplock, sync_core
 WRITE = "write"
 ENVELOPE = "envelope"
 AUDIT = "audit"
-KEY_CHANGE = "key_change"
 REKEY = "rekey"
 REVOKE = "revoke"
-ORG_RECOVERY = "org_recovery"
 RESEED = "reseed"
 BOOTSTRAP = "bootstrap"
 TEAM_CHANGE = "team_change"
@@ -51,7 +49,9 @@ REVIVED_BODY = '{"revived":true}'  # body of a write that brings a folder back
 # takes it per statement and transaction; the outbox refuses a write without
 # it, R15-P5). These account-level ones are read, sent and rewritten across
 # several transactions: their caller holds the lock for all of it.
-LOCKED = frozenset({KEY_CHANGE, REKEY, REVOKE, ORG_RECOVERY})
+LOCKED = frozenset({REKEY, REVOKE})
+# What versions before step 3.1 left; read to refuse, never written.
+OLD_KEY_CHANGE, OLD_ORG_RECOVERY = "key_change", "org_recovery"
 
 
 def _write(db: Any, kind: str) -> None:

@@ -72,8 +72,7 @@ def _story(machine, delete="folder", access="read", rotation_sent=True, collecte
         entry = next(e for e, (_, _, parent) in _live(snapshot(machine.devices["A"].vault)).items()
                      if parent == top and e in machine._entries("A"))
         machine.delete_entry(_Scripted(device="A", entry=entry))
-    machine.rotate_identity(_Scripted(device="B"), None)
-    machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+    sm.reseed_behind_a_key_change(machine)
     machine._member_sync(user_id)
     story.deletes = {i for i, o in _held(story.vault).items() if o["is_deleted"]}
     story.rows = [copy.deepcopy(o) for o in machine.db._storage["vault_objects"] if o["id"] in story.deletes]
@@ -81,7 +80,7 @@ def _story(machine, delete="folder", access="read", rotation_sent=True, collecte
         machine.gc_tombstones()
         machine._member_sync(user_id)
     if rotation_sent:
-        machine._push("B")
+        machine._full_resync("B")  # B's keys go out again
         for _ in range(2):
             machine._member_sync(user_id)
     machine.track_member_keys()
@@ -167,7 +166,7 @@ def test_what_still_comes_in_is_told_apart(machine):  # noqa: F811
     left = _held(story.vault)
     assert left and not [i for i in story.deletes if i in left or machine._has_live(story.vault, i)]
     assert COMES in _told(story.vault).resolve and "No pull brings" not in _told(story.vault).resolve
-    machine._push("B")
+    machine._full_resync("B")
     for _ in range(2):
         machine._member_sync(story.user_id)
     assert not _held(story.vault) and not {WAIT, KEPT} & _waiting(story.vault)
@@ -178,7 +177,7 @@ def test_a_delete_the_server_still_has_comes_in(machine):  # noqa: F811
     story = _story(machine, rotation_sent=False, collected=False)
     told = _told(story.vault).resolve
     assert COMES in told and "No pull brings" not in told
-    machine._push("B")
+    machine._full_resync("B")
     for _ in range(2):
         machine._member_sync(story.user_id)
     assert not _held(story.vault) and not any(machine._has_live(story.vault, i) for i in story.deletes)

@@ -105,10 +105,6 @@ class CollectMixin:
             self._push_cache[obj_id] = obj
             objects.append(obj)
 
-        # Password rotation re-wraps every active DEK, including root/audit DEKs
-        # that have no dirty node. Until that epoch is accepted, send all of them.
-        key_epoch = int(self._db.get_meta("key_epoch") or "0")
-        last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
         # R13 d12-sa1 (review): not a key made here as interim admin that
         # the server refused and the team log has moved past.
         superseded = forget_superseded_own_keys(self)
@@ -120,7 +116,6 @@ class CollectMixin:
             f"{outbox.queued('n')} AS node_dirty "
             "FROM deks d LEFT JOIN nodes n ON d.node_id = n.id"
         )
-        rewrap_all = key_epoch > last_pushed_key_epoch
         foreign_dek_ids = set(self._db.get_meta_json("foreign_dek_ids") or [])
         detached = self._db.get_meta_json(DETACHED_DEKS_META) or {}
         personal_tops = None
@@ -128,11 +123,7 @@ class CollectMixin:
             obj_id = row["id"]
             if obj_id in foreign_dek_ids or obj_id in superseded:
                 continue
-            if not (
-                rewrap_all
-                or row["node_dirty"] == 1
-                or pushed_dek_versions.get(obj_id) != row["version"]
-            ):
+            if row["node_dirty"] != 1 and pushed_dek_versions.get(obj_id) == row["version"]:
                 continue
             cached = self._push_cache.get(obj_id)
             if cached is not None and cached["version"] == row["version"]:
@@ -148,9 +139,8 @@ class CollectMixin:
                 object_type="dek",
                 payload=row["encrypted_dek"],
                 # Stateful test SM64: a DEK detached from its GC-collected
-                # folder still names it on the server. Sent without it, the
-                # resend of a landed key change was no identical retry and
-                # refused for good; a re-wrap erased the folder's binding.
+                # folder still names it on the server; a re-wrap sent without
+                # it erased the folder's binding.
                 parent_ref=dek_parent_ref(self._db, row, detached, personal_tops or ()),
                 version=row["version"],
             )

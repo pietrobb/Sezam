@@ -75,7 +75,7 @@ def test_a_device_behind_the_password_change_refuses_to_sync_and_reads_after_tak
             if machine._behind_a_key_change(dev):
                 with pytest.raises(KeyEpochStale):
                     dev.client.pull()
-                machine._take_over_account_keys(name, abandon=False)
+                machine._take_over_account_keys(name)
             assert not machine._behind_a_key_change(dev)
             unreadable = {obj: state for obj, state in snapshot(dev.vault).items()
                           if str(state[1]).startswith("<unreadable")}

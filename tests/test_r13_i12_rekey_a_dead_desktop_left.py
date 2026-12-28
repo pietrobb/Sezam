@@ -16,6 +16,7 @@ import pytest
 from sezam import teamlog
 from sezam.vault import revocation
 from sezam.vault.dek import archive_removed
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_d15_sa_web_lost_rekey import _no_put_back, _sealed_with, _state, _sync
 from tests.test_r13_rekey_without_absent_members import _revoke_fails
@@ -184,8 +185,7 @@ def _changes_the_password(story) -> dict:
     """On the laptop; the page signs in anew and restores what it set aside."""
     team, tab = story.team, story.admin.tab
     client = _client(team.laptop, team.url)
-    client.prepare_key_change()
-    team.laptop.change_password(PASSWORD, NEW_PASSWORD)
+    change_keys(team.laptop, PASSWORD, NEW_PASSWORD)
     client = _client(team.laptop, team.url)
     revocation.push_with_queued_revocations(team.laptop, client)
     client.pull()

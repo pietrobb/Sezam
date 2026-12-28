@@ -11,8 +11,8 @@ from __future__ import annotations
 from nacl.signing import SigningKey
 
 from sezam.crypto.shamir import split_secret
-from sezam.vault import pending_states
 from sezam.vault.crud import Vault
+from sezam.vault.org_recovery_server import reset_with_shares
 from tests.test_integration_client_server import _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
 from tests.test_r16_org_recovery_key_separation import _hkdf
@@ -34,12 +34,10 @@ def test_a_web_setup_the_desktop_adopted_recovers_the_desktop(team, server, tmp_
     admin.lock()
 
     recovered = Vault(tmp_path / "admin")
-    recovered.org_recovery(split_secret(web, 2, 3)[:2], RECOVERED)
+    reset_with_shares(recovered, split_secret(web, 2, 3)[:2], RECOVERED)  # the version 2 key proved it
     recovered.lock()
     recovered.unlock(RECOVERED)
     try:
-        assert "recovery_secret" in (pending_states.key_change_journal(recovered.db) or {})
-        assert _client(recovered, url).push()["conflicts"] == []  # the version 2 key proved it
-        assert (pending_states.key_change_journal(recovered.db) or None) is None
+        assert _client(recovered, url).push()["conflicts"] == []
     finally:
         recovered.lock()

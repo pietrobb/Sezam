@@ -31,9 +31,12 @@ import pytest
 from sezam import cli
 from sezam.vault import pending_states
 from sezam.vault.sync_client import COMMIT_ANCHOR_META, SERVER_ROLLBACK_META, SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
+    _logged_member,
+    _share_with_logged_member,
     _vault,
     server,
 )
@@ -42,7 +45,8 @@ from tests.test_rollback_commit_token_sm7 import _add, _names, _restore, _two_de
 
 def _seq_far_ahead(reply):
     for accepted in reply["accepted"]:
-        accepted["commit_seq"] += 1000
+        if accepted["commit_seq"] is not None:  # None: nothing to write there any more
+            accepted["commit_seq"] += 1000
 
 
 def _seq_of_the_commit_before(reply):
@@ -63,14 +67,15 @@ LIES = {"seq far ahead": _seq_far_ahead, "seq of the commit before": _seq_of_the
         "another token": _other_token, "seq and token": _both}
 
 
-def _wrong_push_answers(monkeypatch, lie, count=1):
+def _wrong_push_answers(monkeypatch, lie, count=1, carrying="objects"):
     """The next ``count`` answers to POST /api/sync are changed by ``lie``."""
     real = SyncClient._request
     left = [count]
 
-    def request(self, method, path, *args, **kwargs):
-        reply = real(self, method, path, *args, **kwargs)
-        if left[0] and method == "POST" and path == "/api/sync" and (reply or {}).get("accepted"):
+    def request(self, method, path, body=None, *args, **kwargs):
+        carries = carrying in (body or {})
+        reply = real(self, method, path, body, *args, **kwargs)
+        if left[0] and carries and method == "POST" and path == "/api/sync" and (reply or {}).get("accepted"):
             left[0] -= 1
             reply = copy.deepcopy(reply)
             lie(reply)
@@ -270,18 +275,38 @@ def test_a_server_that_went_back_behind_the_last_pull_is_a_rollback_whatever_it_
         vault.lock()
 
 
-def test_a_wrong_answer_to_a_push_with_a_key_change_still_asks_for_the_full_resync(server, tmp_path, monkeypatch):  # noqa: F811
-    """No pull list shows that the server kept a key change (or team log
-    records): such a push is not vouched for by what a list serves."""
+def test_a_wrong_answer_to_a_push_with_log_records_still_asks_for_the_full_resync(server, tmp_path, monkeypatch):  # noqa: F811
+    """No pull list shows that the server kept team log records: a push that
+    carried some (an access) is not vouched for by the objects a list serves."""
+    url, _db = server
+    laptop, phone, _client_before, _phone_client = _synced(url, tmp_path)
+    member_id = _logged_member(url, tmp_path, laptop)
+    folder = laptop.create_node("Shared")
+    _share_with_logged_member(url, laptop, member_id, folder)
+    client = _client(laptop, url)
+    client.push()
+    client.pull()
+    left = _wrong_push_answers(monkeypatch, _seq_far_ahead, carrying="team_log")
+    _share_with_logged_member(url, laptop, member_id, folder, "write")
+    assert left == [0]
+
+    assert sees_rollback(client)
+    laptop.lock()
+    phone.lock()
+
+
+def test_a_wrong_answer_to_a_key_change_moves_no_checkpoint(server, tmp_path, monkeypatch):  # noqa: F811
+    """The change is learnt by the pull after it (key_change.py), never from
+    the numbers in the answer: a wrong one asks for nothing."""
     url, _db = server
     laptop, phone, client, _phone_client = _synced(url, tmp_path)
     client.pull()
-    _wrong_push_answers(monkeypatch, _seq_far_ahead)
-    client.prepare_key_change()
-    laptop.change_password(PASSWORD, PASSWORD + "-2")
-    assert client.push()["accepted"]
-
-    assert sees_rollback(client)
+    left = _wrong_push_answers(monkeypatch, _seq_far_ahead)
+    change_keys(laptop, PASSWORD, PASSWORD + "-2")
+    assert left == [0]
+    assert not sees_rollback(_client(laptop, url))
+    laptop.lock()
+    laptop.unlock(PASSWORD + "-2")
     laptop.lock()
     phone.lock()
 

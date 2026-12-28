@@ -20,6 +20,7 @@ from sezam import cli
 from sezam.vault.team_log_forget import forget_team_log_pin
 from sezam.vault.team_log_local import publishable_anchor
 from sezam.vault.team_migration import found_team_log
+from tests.key_changes import change_keys
 from tests.node_support import requires_node
 from tests.phone_device import PhoneDevice
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -52,8 +53,7 @@ def _publish(vault, url: str, old: str, new: str) -> str:
     """'sezam team-log publish-anchor': the trusted genesis goes into the
     account keys together with a new password."""
     anchor = publishable_anchor(vault.db, vault.db.get_meta("user_id"), vault.keypair)
-    proof = vault.change_password(old, new)
-    proof[:] = bytes(len(proof))
+    change_keys(vault, old, new)
     vault.unlock(new)
     assert not _client(vault, url).push()["conflicts"]
     return anchor

@@ -29,7 +29,7 @@ def _client(replies: list[dict]):
     client._token = None
     client._get_username = lambda: "alice"
     client._report_legacy_kdf_params = lambda: None
-    client._pending_old_keypair = lambda: None
+    client._linked_to = None
     sent: list[tuple[str, dict]] = []
 
     def request(method, path, body=None, auth=False):

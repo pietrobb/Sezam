@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import base64
 import json
-import shutil
 import subprocess
 
 import pytest
 from nacl.signing import SigningKey
 
 from sezam import cli
+from sezam.vault.key_change import NotConfirmed
+from sezam.vault.sync_client import SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -126,6 +128,34 @@ def _apply(url: str, journal: dict, auth_proof: str, signing_sk: str, token: str
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+def _journal(vault, url: str, epoch: int = 1) -> tuple[dict, str]:
+    """The page's journal of its own password change, and the new login proof:
+    the material is a desktop's, built for its one request, which is not sent.
+    The code under test is the page's, which sends it."""
+    built: list[dict] = []
+    real = SyncClient._request
+
+    def request(client, method, path, body=None, *args, **kw):
+        if built:
+            raise ConnectionResetError("the desktop's network is gone")
+        if method == "POST" and path == "/api/sync" and body.get("key_rotation"):
+            built.append(body)
+            raise ConnectionResetError("not sent")
+        return real(client, method, path, body, *args, **kw)
+
+    with pytest.MonkeyPatch.context() as patched, pytest.raises(NotConfirmed):
+        patched.setattr(SyncClient, "_request", request)
+        change_keys(vault, PASSWORD, NEW_PASSWORD)
+    material = built[0]["key_rotation"]
+    return {
+        "username": "admin", "user_id": vault.db.get_meta("user_id"),
+        "argon2_salt": material["argon2_salt"], "argon2_params": material["argon2_params"],
+        "encrypted_keypair": material["encrypted_keypair"],
+        "deks": [o for o in built[0]["objects"] if o["object_type"] == "dek"],
+        "key_epoch": epoch, "recovery_store": None,
+    }, material["auth_proof"]
+
+
 def test_web_rotation_is_one_resendable_push_other_devices_follow(server, tmp_path):  # noqa: F811
     url, db = server
     laptop = _vault(tmp_path / "laptop", "admin")
@@ -140,24 +170,8 @@ def test_web_rotation_is_one_resendable_push_other_devices_follow(server, tmp_pa
     def server_epoch():
         return next(s for s in db._storage["sync_state"] if s["user_id"] == user_id)["key_epoch"]
 
-    # The web journal: DEKs re-wrapped under the new KEK and the new key
-    # material (built here with the desktop crypto; the web code under test
-    # is the protocol that sends it).
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    journal, auth_proof = _journal(laptop, url)
     client = _client(laptop, url)
-    deks = [o for o in client._collect_dirty_objects() if o["object_type"] == "dek"]
-    material = client._key_rotation_payload(1)
-    journal = {
-        "username": "admin",
-        "user_id": user_id,
-        "argon2_salt": material["argon2_salt"],
-        "argon2_params": material["argon2_params"],
-        "encrypted_keypair": material["encrypted_keypair"],
-        "deks": deks,
-        "key_epoch": 1,
-        "recovery_store": None,
-    }
     # libsodium's 64-byte Ed25519 secret key: seed || public key.
     signing_sk = (bytes(laptop.keypair.signing_sk) + laptop.keypair.signing_pk).hex()
     old_keypair = server_user()["encrypted_keypair"]
@@ -171,25 +185,25 @@ def test_web_rotation_is_one_resendable_push_other_devices_follow(server, tmp_pa
     })
     recovery_sk = (bytes(recovery_key) + bytes(recovery_key.verify_key)).hex()
 
-    refused = _apply(url, journal, material["auth_proof"], signing_sk, client.token)
+    refused = _apply(url, journal, auth_proof, signing_sk, client.token)
     assert "key reset" in refused["error"], refused
     assert server_user()["encrypted_keypair"] == old_keypair
 
-    failed = _apply(url, journal, material["auth_proof"], signing_sk, client.token,
+    failed = _apply(url, journal, auth_proof, signing_sk, client.token,
                     drop_sync=True, recovery_sk=recovery_sk)
     assert failed["error"] == "network down" and not failed["cleared"]
     assert server_user()["encrypted_keypair"] == old_keypair
     assert server_epoch() == 0
 
-    done = _apply(url, journal, material["auth_proof"], signing_sk, client.token,
+    done = _apply(url, journal, auth_proof, signing_sk, client.token,
                   recovery_sk=recovery_sk)
     assert done["error"] is None and done["cleared"], done
     assert done["keyEpoch"] == 1 and done["token"] != client.token
     assert server_epoch() == 1
-    assert bytes(server_user()["encrypted_keypair"]).hex() == material["encrypted_keypair"]
+    assert bytes(server_user()["encrypted_keypair"]).hex() == journal["encrypted_keypair"]
 
     # The response was lost: resending the journal is harmless.
-    again = _apply(url, journal, material["auth_proof"], signing_sk, done["token"])
+    again = _apply(url, journal, auth_proof, signing_sk, done["token"])
     assert again["error"] is None, again
     assert server_epoch() == 1
 
@@ -213,26 +227,18 @@ def test_web_rotation_that_lost_to_another_device_is_dropped(server, tmp_path): 
     from tests.test_integration_client_server import _rotate_on_laptop
 
     url, db = server
-    laptop, web_device = _rotate_on_laptop(url, tmp_path)
+    of_the_page = []
+    laptop, web_device = _rotate_on_laptop(url, tmp_path, lambda phone: of_the_page.append(_journal(phone, url)))
+    [(journal, auth_proof)] = of_the_page
     user_id = laptop.db.get_meta("user_id")
     winner = bytes(
         next(u for u in db._storage["users"] if u["id"] == user_id)["encrypted_keypair"]
     )
 
-    proof = web_device.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
     client = _client(web_device, url)
-    deks = [o for o in client._collect_dirty_objects() if o["object_type"] == "dek"]
-    material = client._key_rotation_payload(1)
-    journal = {
-        "username": "admin", "user_id": user_id,
-        "argon2_salt": material["argon2_salt"], "argon2_params": material["argon2_params"],
-        "encrypted_keypair": material["encrypted_keypair"], "deks": deks,
-        "key_epoch": 1, "recovery_store": None,
-    }
     signing_sk = (bytes(web_device.keypair.signing_sk) + web_device.keypair.signing_pk).hex()
 
-    lost = _apply(url, journal, material["auth_proof"], signing_sk, client.token)
+    lost = _apply(url, journal, auth_proof, signing_sk, client.token)
     assert lost["errorName"] == "KeyEpochChangedError", lost
     assert lost["error"] == "error.key_epoch_changed" and lost["cleared"]
     assert bytes(

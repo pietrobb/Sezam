@@ -197,6 +197,10 @@
     {
       "where": "phone gate",
       "reason": "review 12 recommendation 5: the client's call sites ask the core through one function (pullGate, also after a 410), which tests/test_core_differential.py runs on tests/vectors/rollback_gate.json"
+    },
+    {
+      "where": "desktop team_log_rotated_seals",
+      "reason": "simplification step 3.1: a member who changes the own keys seals the shared folders to them in the same request (key_change.py), so no admin device seals to rotated members any more; the page's call and the core rule go with the page's change"
     }
   ]
 }

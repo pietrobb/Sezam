@@ -502,14 +502,12 @@ class TeamDialog(QDialog):
         if reply != QMessageBox.Yes:
             return
 
-        from ..vault.org_recovery_server import (
-            OrgRecoveryNotReplaced,
-            OrgRecoveryOnServer,
-            setup_and_register,
-        )
+        from ..vault.key_change import NotConfirmed
+        from ..vault.pending_states import has_server
+        from ..vault.org_recovery_server import OrgRecoveryOnServer, setup_and_register
 
         password = ""
-        if self._vault.db.get_meta("server_url"):
+        if has_server(self._vault.db):
             password, ok = QInputDialog.getText(
                 self, "Org Recovery na serveri",
                 "Heslo účtu (server si recovery kľúč zaregistruje):",
@@ -550,17 +548,18 @@ class TeamDialog(QDialog):
                     self._vault, password, threshold, total, replace=True,
                     replace_other_admin=bool(on_server.other_admin),
                 )
-        except OrgRecoveryNotReplaced as e:
+        except NotConfirmed:
             QMessageBox.critical(
                 self, "Org Recovery",
-                f"Server nový recovery kľúč neprijal ({e}).\n"
-                "Doterajšie nastavenie aj jeho kusy zostávajú platné.",
+                "Nepotvrdené: odpoveď servera neprišla. Nové kusy sa nezobrazia, lebo nie je "
+                "isté, či platia. Nastavte Org Recovery znova, keď bude server dostupný; "
+                "dovtedy sa na doterajšie kusy nespoliehajte.",
             )
             return
         except Exception as e:
             QMessageBox.critical(
                 self, "Chyba",
-                f"Nepodarilo sa nastaviť Org Recovery:\n{e}"
+                f"Nepodarilo sa nastaviť Org Recovery, nič sa nezmenilo:\n{e}"
             )
             return
         shares = setup.shares
@@ -594,13 +593,6 @@ class TeamDialog(QDialog):
                 self, "Org Recovery",
                 "Trezor ešte nie je pripojený k serveru: recovery kľúč sa na "
                 "serveri zaregistruje pri pripojení.",
-            )
-        elif not setup.registered:
-            QMessageBox.warning(
-                self, "Org Recovery",
-                f"Server recovery kľúč zatiaľ nepozná ({setup.error}). Registráciu "
-                "ponúkne znova ďalšie odomknutie; dovtedy obnova týmito kusmi "
-                "potrebuje 'sezam allow-key-reset' od iného admina.",
             )
 
     @Slot()

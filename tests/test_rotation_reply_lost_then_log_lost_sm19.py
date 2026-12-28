@@ -17,7 +17,6 @@ it signs in with), as the rotation itself would have.
 
 from __future__ import annotations
 
-from sezam.vault import pending_states
 from tests.test_integration_client_server import _client, server  # noqa: F401
 from tests.test_review9_team_identity import _rotate
 from tests.test_review9_team_log_restore import _pull_confirming
@@ -58,7 +57,6 @@ def test_the_admin_puts_back_a_lost_log_after_its_rotation_reply_was_lost(team, 
     rotated.push()
     rotated.pull()
 
-    assert not pending_states.key_change_journal(admin.db)
     server_state = rotated.team_state()
     assert server_state.members[uid].signing_pk == new_pk
     assert db._storage["team_log"], "the log was not put back"

@@ -278,258 +278,16 @@ class OwnKeysMixin:
             archive_removed(archive, new, self._dek_mgr.unlock_dek(new), env["user_id"])
             for old in keys for new, archive in self._dek_mgr._successor_links(old) if new in keys[gen + 1:])
 
-    def _rotation_envelopes_on_successors(self) -> None:
-        """R16-Z SM20 (deep stateful run): an unsent identity rotation re-sealed
-        a grant under a folder key another device's re-key has since replaced
-        (pulled after the rotation was built). The server takes no live
-        envelope under a key that names no folder any more ('envelope
-        references unknown DEK') and refused the whole rotation on every push.
-        As for a grant outside the rotation (SM19c, _grant_again_on_successors):
-        the retired copy leaves the unit; a member the re-key neither withdrew
-        nor gave the current key gets it on that key, in the unit."""
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation") or self._dek_mgr is None or self._keypair is None:
-            return
-        from ..crypto.envelope_crypto import create_envelope
-
-        tombstoned = {item["id"] for item in pending.get("envelope_tombstones") or []}
-        resealed = [i for i in pending.get("object_ids") or [] if i not in tombstoned]
-        if not resealed:
-            return
-        rows = self._db.fetchall(
-            "SELECT e.id, e.dek_id, e.user_id, e.access_level FROM access_envelopes e "
-            "JOIN deks d ON d.id = e.dek_id WHERE d.scope = 'folder' AND d.node_id IS NULL "
-            f"AND e.id IN ({','.join('?' * len(resealed))})",
-            tuple(resealed),
-        )
-        object_ids = list(pending["object_ids"])
-        withheld = queued_for_removal(self._db)
-        own_sk = self._keypair.to_nacl_private_key().encode()
-        changed = False
-        with self._db.transaction():
-            for env in rows:
-                current, withdrawn = self._folder_key_now(env)
-                if current is None:
-                    continue
-                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (env["id"],))
-                object_ids.remove(env["id"])
-                self._push_cache.pop(env["id"], None)
-                changed = True
-                key_row = self._db.fetchone(
-                    "SELECT encryption_pk FROM known_keys WHERE user_id = ?", (env["user_id"],)
-                )
-                if withdrawn or key_row is None or env["user_id"] in withheld or self._db.fetchone(
-                    "SELECT 1 FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                    (current, env["user_id"]),
-                ):
-                    continue
-                new_id = new_ulid()
-                self._db.execute(
-                    "INSERT INTO access_envelopes "
-                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (new_id, current, env["user_id"], self._user_id, env["access_level"],
-                     create_envelope(self._dek_mgr.unlock_dek(current), own_sk, bytes(key_row["encryption_pk"]))),
-                )
-                object_ids.append(new_id)
-                # Envelopes are pushed with their folder.
-                outbox.queue_writes(self._db, "nodes", "id = (SELECT node_id FROM deks WHERE id = ?)", (current,))
-            if changed:
-                pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids})
-
-    def _rotation_seals_pulled_foreign_keys(self) -> None:
-        """R15 #441 for a key pulled after the unsent identity rotation was built.
-
-        Review 10 follow-up (scripted pending_rotation_meets_a_logged_member_remove,
-        second admin): the second admin re-keyed a folder during a handover
-        and handed the role back while B's rotation waited. The new key came
-        only as the second admin's envelope, sealed to the account's old key;
-        the rotation, built before, sealed only the keys held then. Once it
-        landed no device of the account opened the folder, and nobody else
-        may reissue an admin's key. The admin seals it to itself in the batch.
-        """
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation") or self._dek_mgr is None or self._keypair is None:
-            return
-        from .. import teamlog
-        from ..crypto.envelope_crypto import create_envelope
-
-        team = local_team_state(self._db)
-        if team is None or not teamlog.is_admin(team, self._user_id):
-            return
-        foreign = set(self._db.get_meta_json("foreign_dek_ids") or [])
-        object_ids = list(pending.get("object_ids") or [])
-        in_batch = set(object_ids)
-        own_sk = self._keypair.to_nacl_private_key().encode()
-        own_pk = bytes(self._keypair.encryption_pk)
-        added = []
-        with self._db.transaction():
-            for folder in sorted(team.folders):
-                dek_id = teamlog.current_key(team, folder)
-                if dek_id not in foreign or not teamlog.may_seal(team, folder) or any(
-                    row["id"] in in_batch for row in self._db.fetchall(
-                        "SELECT id FROM access_envelopes WHERE dek_id = ? AND user_id = ?",
-                        (dek_id, self._user_id),
-                    )
-                ) or not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
-                    continue
-                try:
-                    dek = self._dek_mgr.unlock_dek(dek_id)
-                except (CryptoError, RuntimeError, KeyError, ValueError):
-                    continue  # not held here: nothing to seal
-                new_id = new_ulid()
-                self._db.execute(
-                    "INSERT INTO access_envelopes "
-                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (new_id, dek_id, self._user_id, self._user_id,
-                     team.access.get(folder, {}).get(self._user_id, "write"),
-                     create_envelope(dek, own_sk, own_pk)),
-                )
-                added.append(new_id)
-                outbox.queue_write(self._db, folder)
-            if added:
-                pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids + added})
-
-    def _team_state_with_queue(self):
-        """The log as the rotation's request leaves it: queued team changes
-        the session could not send first (a server that lost the rotation
-        signs the account in for it alone) go in the same request, before
-        member.keys (R13 finding 1114, rec_f0: a queued access change made a
-        folder wait for a re-key the rotation's reissue was then refused for)."""
-        team = self.team_state()
-        pending = self.pending_team_changes()
-        if team is None or not pending or not pending_states.key_change_journal(self._db).get("identity"):
-            return team
-        from .. import teamlog
-
-        try:
-            return teamlog.replay(self.team_log_records(pending), team)
-        except teamlog.TeamLogError:
-            return team  # the send refuses it the same way; nothing more held back
-
-    def rotation_holds_back_stale(self, team) -> None:
-        """Keep this account's own reissue for a folder waiting for a re-key here.
-
-        Seed test_a_full_resync_does_not_reseal_a_member_queued_for_removal:
-        A's unsent identity rotation sealed the folder's key (the second
-        admin's re-key, held by its envelope) to A's new identity; then A
-        revoked the second admin, whose re-key waits for the rotation to land.
-        The server takes no new envelope for a folder waiting for a re-key
-        ('folder waits for a re-key'), so every push of the rotation was
-        refused for good. This account's envelope stays here
-        (OWN_LOCAL_ENVELOPES_META, never sent): once the rotation lands it
-        opens the key for that re-key, and it goes as the takeover's do.
-        Another member's reissue there is dropped: that re-key seals the new
-        key to the log's recipients."""
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation") or team is None:
-            return
-        from .. import teamlog
-
-        object_ids = list(pending.get("object_ids") or [])
-        kept: dict[str, dict] = {}
-        with self._db.transaction():
-            for row in self._db.fetchall(
-                "SELECT * FROM access_envelopes WHERE created_by = ?", (self._user_id,)
-            ):
-                found = team.dek_index.get(row["dek_id"])
-                if row["id"] not in object_ids or found is None or teamlog.may_seal(team, found[0]):
-                    continue
-                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (row["id"],))
-                object_ids.remove(row["id"])
-                self._push_cache.pop(row["id"], None)
-                if row["user_id"] == self._user_id:
-                    kept[row["dek_id"]] = {
-                        "id": row["id"], "dek_id": row["dek_id"], "user_id": row["user_id"],
-                        "created_by": row["created_by"], "access_level": row["access_level"],
-                        "encrypted_dek": bytes(row["encrypted_dek"]).hex(),
-                    }
-            if object_ids != list(pending.get("object_ids") or []):
-                if kept:
-                    self._db.set_meta_json(OWN_LOCAL_ENVELOPES_META, [
-                        item for item in self._db.get_meta_json(OWN_LOCAL_ENVELOPES_META) or []
-                        if item["dek_id"] not in kept
-                    ] + list(kept.values()))
-                pending_states.set_rekey_batch(self._db, {**pending, "object_ids": object_ids})
-
-    def _rotation_keeps_out_unlogged_keys(self, team) -> None:
-        """An envelope on a key the team log does not know stays out of the rotation.
-
-        Deep run d9 (sa93, SecondAdminMachine on 959a2a1): the server lost its
-        team log and device B of the admin put its shorter copy back. A's
-        re-key, which only the lost records named, was still on the server:
-        its key (naming the team folder) and the member's envelope on it. B
-        pulled both, rotated the identity and sealed that envelope again; the
-        server takes no envelope on a key its log does not know ('envelope for
-        a key the team log does not know'; for a folder the put-back log does
-        not know either, 'another account gets a key only with an access.set')
-        and refused the whole rotation on every push.
-
-        The log names nobody to hold such a key, so the rotation has nothing
-        to reissue: the re-sealed copy leaves the unit and the envelope stays
-        as the server holds it, as a pulled one waits until the log names its
-        key (sync_apply, UNKNOWN_KEY_ENVELOPES_META). Once the log names the
-        key (the device holding the lost records makes them again), the
-        envelope is this account's word that the member got it, and it is
-        sealed again under the identity the log names then
-        (_seal_again_what_the_log_keys_do_not_open); withdrawn here, the
-        member lost the folder. ``team``: the log as the rotation's request
-        leaves it (_team_state_with_queue); a grant waiting with its records
-        is not in the unit (_push_team_grants).
-        """
-        pending = pending_states.rekey_batch(self._db)
-        if not pending.get("identity_rotation") or team is None:
-            return
-        tombstones = list(pending.get("envelope_tombstones") or [])
-        object_ids = list(pending.get("object_ids") or [])
-        resealed = sorted(set(object_ids) - {item["id"] for item in tombstones})
-        if not resealed:
-            return
-        rows = self._db.fetchall(
-            "SELECT e.id, e.dek_id, e.user_id, d.node_id FROM access_envelopes e "
-            "LEFT JOIN deks d ON d.id = e.dek_id WHERE e.created_by = ? "
-            f"AND e.id IN ({','.join('?' * len(resealed))})",
-            (self._user_id, *resealed),
-        )
-        # The server's rule (server/app/team_log.py envelope_refusal): a key
-        # outside the log gets no new envelope for another account, and none
-        # at all while it names a folder of the log.
-        unlogged = [
-            row for row in rows if row["dek_id"] not in team.dek_index
-            and (row["user_id"] != self._user_id or row["node_id"] in team.folders)
-        ]
-        if not unlogged:
-            return
-        with self._db.transaction():
-            for row in unlogged:
-                self._db.execute("DELETE FROM access_envelopes WHERE id = ?", (row["id"],))
-                object_ids.remove(row["id"])
-                self._push_cache.pop(row["id"], None)
-                for item in [t for t in tombstones
-                             if (t["dek_id"], t["user_id"]) == (row["dek_id"], row["user_id"])]:
-                    outbox.restore_envelope(self._db, item, self._user_id)
-                    tombstones.remove(item)
-                    object_ids.remove(item["id"])
-                    self._push_cache.pop(item["id"], None)
-            pending_states.set_rekey_batch(
-                self._db, {**pending, "object_ids": object_ids, "envelope_tombstones": tombstones})
-
     def _seal_again_what_the_log_keys_do_not_open(self) -> None:
         """This account's envelope on a folder's current key opens with the
         keys the team log names, or an admin device seals the key again.
 
-        A recipient opens an envelope with the sender's key in the log. An
-        identity rotation reissues what the log names then. An envelope sealed
-        under the identity before it still became the log's word afterwards
-        in two ways, and the member read nothing of the folder ('No authorized
-        team envelope opens this key') until a re-key:
-
-        - sa93: held back from the rotation on a key the server's log had
-          lost (_rotation_keeps_out_unlogged_keys); the device holding the
-          lost records then made them again;
-        - a grant sealed here while another device of the account rotated
-          the identity, sent after this device took the rotation over.
+        A recipient opens an envelope with the sender's key in the log. A
+        change of the account's keys reissues what the log names then
+        (key_change._envelopes). A grant sealed here while another device of
+        the account changed them, sent after this device took the change over,
+        is under the identity before it, and the member read nothing of the
+        folder ('No authorized team envelope opens this key') until a re-key.
 
         R13 lost grant D: nor is one there at all, at the level the log names,
         when the server lost its whole database: a device made the lost
@@ -544,8 +302,8 @@ class OwnKeysMixin:
         Only to the log's recipient of the folder (key_recipients), on its current key,
         while the log lets the folder be sealed, by the log's admin under the
         identity the log names. The server judges the new envelope as any
-        (envelope_refusal). The former copy stays, as after a member's own
-        rotation (_seal_to_rotated_members); the next rotation withdraws it.
+        (envelope_refusal). The former copy stays; the next change of the
+        keys withdraws it.
         """
         from .. import teamlog
         from ..crypto.envelope_crypto import create_envelope, open_envelope
@@ -580,10 +338,9 @@ class OwnKeysMixin:
             return
         if (
             pending_states.blocker(self._db, pending_states.GRANT_AGAIN)
-            or pending_states.key_change_pending(self._db)
             or not self.team_log_trusted(state)
         ):
-            return  # a pending re-key or rotation seals to the log's recipients itself
+            return  # a pending re-key seals to the log's recipients itself
         projected = projected_team_state(self._db, self._user_id)
         withheld = queued_for_removal(self._db)
         own_sk = self._keypair.to_nacl_private_key().encode()
@@ -595,14 +352,15 @@ class OwnKeysMixin:
                 return False
             return True
 
-        issued: dict[tuple[str, str], list[bytes]] = {}
+        issued: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
         for row in self._db.fetchall(
-            "SELECT dek_id, user_id, encrypted_dek FROM access_envelopes "
+            "SELECT dek_id, user_id, access_level, encrypted_dek FROM access_envelopes "
             "WHERE created_by = ? AND user_id != ? ORDER BY id",
             (self._user_id, self._user_id),
         ):
             if row["dek_id"] in folders:
-                issued.setdefault((row["dek_id"], row["user_id"]), []).append(bytes(row["encrypted_dek"]))
+                issued.setdefault((row["dek_id"], row["user_id"]), []).append(
+                    (row["access_level"], bytes(row["encrypted_dek"])))
         # Nor under a key the re-key replaced whose lost records the next push
         # puts back: it sealed the new one to them (R13 d15-sa).
         moves = puts_back(self, state, {folders[dek_id] for dek_id, _ in lacking})
@@ -613,13 +371,16 @@ class OwnKeysMixin:
                    for folder in {folders[dek_id] for dek_id, _ in issued}}
         waits = False  # asked again on the next pull, whatever it brings
         with self._db.transaction():
-            for (dek_id, user_id), blobs in sorted(issued.items()):
+            for (dek_id, user_id), envelopes in sorted(issued.items()):
                 folder = folders[dek_id]
                 recipient = readers[folder].get(user_id)
                 if recipient is None or not teamlog.may_seal(state, folder):
                     continue  # no reader by the log, or its re-key seals to the readers
                 recipient_pk = bytes.fromhex(recipient[1])
-                if any(opens(blob, recipient_pk) for blob in blobs):
+                # A reader takes only one at the level the log names (SPEC G3): a
+                # raised right sealed to his keys before is not made up for by the
+                # lower one that opens.
+                if any(level == recipient[2] and opens(blob, recipient_pk) for level, blob in envelopes):
                     continue
                 # docs/SYNC_SINGLE_SOURCE.md 3.5, as the core's rotated seals: no
                 # envelope under a key a removal queued here retires.

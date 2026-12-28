@@ -46,9 +46,7 @@ from .sync_common import (
     _batch_conflicts,
     FULL_RESYNC_HINT,
     DEK_REFUSALS,
-    KEY_CHANGE_REFUSED,
     REFUSED_DEKS_META,
-    _KeyChangeMissesDeks,
     KeyEpochStale,
     logger,
     _payload_len,
@@ -58,20 +56,15 @@ from .sync_common import (
     COLLECTED_OBJECT,
     FOLDER_KEY_MOVED,
     HISTORY_CHANGED,
-    IDENTITY_ROTATION_NEEDS_NEW_KEYS,
-    KEY_CHANGE_MISSES_DEKS,
-    KEY_VOUCHERS_INCOMPLETE,
     PARENT_DELETED,
     REVOKED_ENVELOPE,
     TEAM_LOG_ENVELOPE,
     serialize_audit_row,
     server_error,
     STALE_KEY_EPOCH,
-    WRONG_CURRENT_PASSWORD,
     _RekeyRebasedOnCollected,
     _RekeyRecipientsMoved,
     _RevokedEnvelopesRefused,
-    SERVER_KEY_MATERIAL_META,
     SERVER_ROLLBACK_META,
     NO_SERVER_COPY_HASH,
     RESEND_LOST_META,
@@ -171,13 +164,13 @@ class PushMixin:
                 resp = self._push()
             finally:
                 self._push_unchecked = False
-        if self.has_pending_key_change() or pending_states.rekey_batch(self._db):
+        if pending_states.rekey_batch(self._db):
             return resp
         # Stateful test SM66: the unchecked push moved the commit anchor onto
         # the restored server's history, so the pull after it no longer saw
         # the restore, and what the server lost of this device's (a rename
         # pushed before it) never went out again. The full resync that keeps
-        # and resends it is allowed now that the change has landed.
+        # and resends it is allowed now that the re-key has landed.
         message = (
             f"Sync rollback detected: the server no longer holds commit_seq "
             f"{lost_seq} as this device saw it (restored from a backup). "
@@ -247,10 +240,7 @@ class PushMixin:
         # device's key change too. The resend goes out unchecked, at the epoch
         # the server no longer has, and was refused on every push; the device
         # takes over the server's key material first, as every pull does (SM12).
-        # A pending change rewraps every DEK anyway; its refusal names the way
-        # out (SM9).
-        if not self.has_pending_key_change():
-            self._check_key_epoch(snapshot)
+        self._check_key_epoch(snapshot)
         # Stateful test SM87: the DEKs it lost go out again too. A re-key the
         # restored server lost left items sealed with its new DEK; this push
         # sent them again without it, and no other device could open them.
@@ -282,27 +272,6 @@ class PushMixin:
             del self._push_cache[obj_id]
 
     def _push(self) -> dict:
-        try:
-            return self._push_rebased()
-        except _KeyChangeMissesDeks:
-            pulled = self.pull()
-            if pulled.get("rollback_warning"):
-                # Stateful test SM65: the server was restored from a backup, so
-                # the pull applied nothing and the change still missed the
-                # folder keys; the way out then named was abandoning it, which
-                # an org recovery cannot do. A full resync brings those keys
-                # and keeps the change (its journal re-wraps them, SM40).
-                raise RuntimeError(
-                    "The password change misses folder keys the server holds. "
-                    + pulled["rollback_warning"]
-                )
-            self._pulled_for_key_change = True
-            try:
-                return self._push_rebased()
-            finally:
-                self._pulled_for_key_change = False
-
-    def _push_rebased(self) -> dict:
         self._rebased_on_own_write = False
         try:
             # Without the refused envelopes. Review a159e97 H7: the server stops
@@ -351,11 +320,6 @@ class PushMixin:
                     result = self._push_once()
             except _RekeyBatchConflict as exc:
                 return self._rekey_batch_conflict(exc)
-        if not self.retry_org_recovery_rewrap():
-            result = {**result, "org_recovery_rewrap_pending": True}
-        if getattr(self, "_org_recovery_superseded", False):
-            self._org_recovery_superseded = False
-            result = {**result, "org_recovery_superseded": True}
         if getattr(self, "_reseal_waits", None):
             result = {**result, "reseal_waits": dict(self._reseal_waits)}
         return result
@@ -383,19 +347,8 @@ class PushMixin:
             self.close_rekey_if_landed()
         # Team changes first (docs/DESIGN_TEAM_LOG.md §5): an access the
         # objects below rely on is in the log before they land.
-        if self.drop_superseded_org_recovery():
-            self._org_recovery_superseded = True
         self.adopt_logged_org_recovery()
         self.anchor_org_recovery()
-        if pending_states.key_change_journal(self._db).get("identity"):
-            # Review e443cbc R15 (goal #442): a server restored from before
-            # this rotation's member.keys lacks it; this copy holds it, so the
-            # push sent the rotation alone and was refused for good ('requires
-            # matching member.keys'). The log is put back first.
-            # S6.3: a device holding no log waited while the server had lost
-            # it (nobody is the admin then); once another device put it back,
-            # this device fetches it, so its rotation carries the member.keys.
-            self._refresh_team_log()
         self.continue_identity_in_log()
         self.fold_unlogged_folder_keys()
         put_back_lost_own_rekeys(self)  # R13 d15-sa: the records a lost log took
@@ -404,15 +357,8 @@ class PushMixin:
         # a member removed meanwhile gets nothing the batch holds (R17-N8).
         self._withdraw_batch_envelopes_of_removed(self.team_state())
         self._reseal_team_rekey(self.team_state())
-        self._rotation_envelopes_on_successors()
-        self._rotation_seals_pulled_foreign_keys()
-        rotation_team = self._team_state_with_queue()
-        self.rotation_holds_back_stale(rotation_team)
-        self._rotation_keeps_out_unlogged_keys(rotation_team)
         pending_rekey = pending_states.rekey_batch(self._db)
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
-        last_pushed_key_epoch = pending_states.last_pushed_key_epoch(self._db)
-        password_rewrap_pending = key_epoch > last_pushed_key_epoch
         waits = self._reseal_under_successors()
         # Stateful test SM34: a change made after the last pull to an item below
         # a folder deleted elsewhere was refused ('parent folder is deleted');
@@ -424,10 +370,8 @@ class PushMixin:
         # Review 9 E3: an item waiting for its folder's new key stays here;
         # the rest goes out (it went under the key a removed member reads).
         objects = [obj for obj in objects if obj["id"] not in waits]
-        atomic_batch = bool(pending_rekey) or password_rewrap_pending
+        atomic_batch = bool(pending_rekey)
         required_ids = unit_ids(self._db, pending_rekey)
-        if password_rewrap_pending:
-            required_ids.update(self._key_change_dek_ids())
         missing_ids = required_ids - {obj["id"] for obj in objects}
         if missing_ids:
             # Stateful test SM36: the batch landed, its reply was lost, and a
@@ -471,7 +415,7 @@ class PushMixin:
         # a normal push afterwards. A member's unpushable top-level root
         # (review 2052248) or any unrelated conflicting edit would otherwise
         # sink the atomic batch on every sync.
-        if pending_rekey and not password_rewrap_pending and any(
+        if pending_rekey and any(
             never_taken(obj) for obj in objects if obj["id"] in required_ids
         ) and items_go_alone(self._db):
             # Review d150605 S1: a re-key batch with an object the server never
@@ -482,8 +426,6 @@ class PushMixin:
         # never came when that push failed: the server held a record whose
         # parents it did not have and every full resync refused the audit DAG.
         # Unsent audit records are append-only and go with a member re-key.
-        # A password / identity change batch stays as it was: with them a
-        # member's rotation no longer retired the old envelope (#270 test).
         # Stateful test SM73: a folder of the re-key deleted elsewhere is taken
         # back for the unsent item in it, and so is its parent deleted there
         # too. Left for the normal push after the unit, that parent was gone on
@@ -501,8 +443,7 @@ class PushMixin:
 
         def in_unit(obj: dict) -> bool:
             return obj["id"] in required_ids or obj["id"] in revived or (
-                bool(pending_rekey) and not password_rewrap_pending
-                and obj["object_type"] == "audit" and obj["id"] not in foreign_audit
+                bool(pending_rekey) and obj["object_type"] == "audit" and obj["id"] not in foreign_audit
             )
 
         deferred = atomic_batch and any(not in_unit(obj) for obj in objects)
@@ -520,17 +461,14 @@ class PushMixin:
             # limits it goes staged (review d150605 #3).
             if any(payload_too_large(_payload_len(obj)) for obj in objects):
                 raise SyncUnitTooLarge(
-                    "An object of the pending re-key / password change exceeds "
+                    "An object of the pending re-key exceeds "
                     "the server's 1 MiB limit per object."
                 )
             require_fits_atomic_unit(
                 len(objects), sum(object_json_bytes(obj) for obj in objects),
-                "The pending re-key / password change",
+                "The pending re-key",
             )
-            resp = self._send_push(
-                objects, True, key_epoch, pending_rekey, password_rewrap_pending,
-                required_ids,
-            )
+            resp = self._send_push(objects, True, key_epoch, pending_rekey, required_ids)
         else:
             # Review 526419e #1: the server takes at most 1000 objects / 16 MiB
             # per request and 1 MiB per object. One push of everything was
@@ -550,7 +488,7 @@ class PushMixin:
                 for obj in too_large
             ]}
             for chunk in split_for_push(objects):
-                part = self._send_push(chunk, False, key_epoch, {}, False, set())
+                part = self._send_push(chunk, False, key_epoch, {}, set())
                 resp = {
                     **part,
                     "accepted": resp["accepted"] + list(part.get("accepted", [])),
@@ -569,10 +507,10 @@ class PushMixin:
     def _push_personal_while_refused(self, refusal: Exception) -> dict:
         """INV-7: a refused team log holds back only the team's changes. The
         personal tree's go out; the rest stays queued and the refusal names its
-        way out. A re-key or key change is one unit with the team's keys and waits whole.
+        way out. A re-key is one unit with the team's keys and waits whole.
         A failure that is no TeamLogMismatch is raised after the push in any case,
         so its caller still sees it (a founder to confirm, a server to retry)."""
-        if pending_states.rekey_batch(self._db) or self.has_pending_key_change():
+        if pending_states.rekey_batch(self._db):
             raise refusal
         if not self._token:
             self.authenticate()
@@ -596,7 +534,7 @@ class PushMixin:
         ]}
         key_epoch = int(self._db.get_meta("key_epoch") or "0")
         for chunk in split_for_push([obj for obj in objects if obj["id"] not in too_large]):
-            part = self._send_push(chunk, False, key_epoch, {}, False, set())
+            part = self._send_push(chunk, False, key_epoch, {}, set())
             resp = {**part, "accepted": resp["accepted"] + list(part.get("accepted", [])),
                     "conflicts": resp["conflicts"] + list(part.get("conflicts", []))}
         waiting = len(collected) - len(objects)
@@ -627,7 +565,7 @@ class PushMixin:
                 # is collected again with the envelopes of the new head.
                 raise _RekeyRecipientsMoved()
             sends.append(1)
-            if self.add_identity_team_record(records):
+            if records:
                 body["team_log"] = records
             else:
                 body.pop("team_log", None)
@@ -652,7 +590,6 @@ class PushMixin:
         atomic_batch: bool,
         key_epoch: int,
         pending_rekey: dict,
-        password_rewrap_pending: bool,
         required_ids: set,
         team_changes: tuple = (),
     ) -> dict:
@@ -661,40 +598,20 @@ class PushMixin:
             obj["id"]: obj["version"] for obj in objects if obj["object_type"] == "dek"
         }
         self._stamp_base_versions(objects)
-        # Review d150605 #3: an atomic batch over one request's limits (a
-        # password change re-wraps every DEK) is staged in parts and the last
-        # part applies all of it at once.
-        chunks = split_for_push(objects) if atomic_batch else [objects]
         body = {
-            "objects": chunks[-1],
+            **(self.staged(objects) if atomic_batch else {"objects": objects}),
             "atomic_batch": atomic_batch,
             "key_epoch": key_epoch,
         }
         anchor_seq, anchor_token = self._commit_anchor()
-        # With a password change or re-key the server lacks, a full resync is
+        # With a re-key the server lacks, a full resync is
         # refused (it would make the entries unreadable): that push has to go
         # out first, so it is not held back by the check; the pull after it
         # reports the rollback.
-        blocked = self.has_pending_key_change() or bool(
-            pending_states.rekey_batch(self._db)
-        )
+        blocked = bool(pending_states.rekey_batch(self._db))
         if anchor_token and not getattr(self, "_push_unchecked", False):
             body["check_seq"] = anchor_seq
             body["check_token"] = anchor_token
-        if len(chunks) > 1:
-            batch_id, staged = new_ulid(), 0
-            for chunk in chunks[:-1]:
-                self._request(
-                    "POST", "/api/sync/stage",
-                    {"batch_id": batch_id, "start": staged, "objects": chunk}, auth=True,
-                )
-                staged += len(chunk)
-            body["staged_batch_id"] = batch_id
-            body["staged_count"] = staged
-        landed_journal = None
-        if password_rewrap_pending:
-            body["key_rotation"] = self._key_rotation_payload(key_epoch)
-            landed_journal = pending_states.key_change_journal(self._db)
         # A re-key of a folder in the team log lands with its folder.key
         # records in this same request, or not at all.
         if pending_rekey:
@@ -704,15 +621,12 @@ class PushMixin:
         else:
             team_extra = [list(change) for change in team_changes]
         try:
-            if team_extra or (landed_journal or {}).get("identity"):
+            if team_extra:
                 resp = self._send_with_team_records(body, team_extra)
             else:
                 resp = self._request("POST", "/api/sync", body, auth=True)
         except RuntimeError as exc:
-            if (
-                pending_rekey and not password_rewrap_pending
-                and getattr(exc.__cause__, "code", None) == FOLDER_KEY_MOVED
-            ):
+            if pending_rekey and getattr(exc.__cause__, "code", None) == FOLDER_KEY_MOVED:
                 # Stateful test (review e443cbc R15, #429): another device of
                 # this account re-keyed the folder after this batch was made
                 # (it finished the revocation this device's push had not sent).
@@ -732,62 +646,6 @@ class PushMixin:
                 return self._after_history_changed(exc, anchor_seq)
             if server_error(exc, 409, STALE_KEY_EPOCH):
                 raise KeyEpochStale() from exc
-            if password_rewrap_pending and server_error(exc, 409, KEY_CHANGE_MISSES_DEKS):
-                journal = pending_states.key_change_journal(self._db)
-                if "old_kek" in journal and not getattr(self, "_pulled_for_key_change", False):
-                    # Stateful test SM40: DEKs made elsewhere since the last
-                    # pull (an org recovery pulls nothing first). The pull
-                    # re-wraps them into the change (SM31); the way out named
-                    # below needs the old password, forgotten after a recovery.
-                    raise _KeyChangeMissesDeks() from exc
-                # A rival rotation brought DEKs this device never saw (#2c).
-                self._check_key_epoch(self._request(
-                    "GET",
-                    "/api/sync?since_commit_seq="
-                    f"{int(self._db.get_meta('last_known_commit_seq') or '0')}",
-                    auth=True,
-                ) or {})
-                raise RuntimeError(
-                    f"{exc}. If this device cannot send its password change, run "
-                    "'sezam abandon-pending-change' to take over the server's."
-                ) from exc
-            if (
-                password_rewrap_pending
-                and server_error(exc, 409, KEY_VOUCHERS_INCOMPLETE)
-                and "identity" in (landed_journal or {})
-            ):
-                # R18-L8: the rotation vouches only for versions this device
-                # holds (R17-N1); another device of the account wrote a newer
-                # one under the old key since the last pull. The pull brings
-                # it and the rotation goes out again with it.
-                if not getattr(self, "_pulled_for_key_change", False):
-                    raise _KeyChangeMissesDeks() from exc
-                raise RuntimeError(
-                    f"{exc}. This device does not hold that object as the server "
-                    "does, so its identity rotation cannot vouch for it; "
-                    f"{FULL_RESYNC_HINT}"
-                ) from exc
-            if password_rewrap_pending and server_error(exc, 403, WRONG_CURRENT_PASSWORD):
-                # Stateful test SM9: the change proves the password this device
-                # last sent, but the server no longer has it (restored from a
-                # backup that predates it). Resent as it is, it can never land;
-                # the refusal named no way out.
-                raise RuntimeError(f"{exc}. {KEY_CHANGE_REFUSED}") from exc
-            if (
-                password_rewrap_pending
-                and server_error(exc, 400, IDENTITY_ROTATION_NEEDS_NEW_KEYS)
-                and "identity" in (landed_journal or {})
-                and not getattr(self, "_identity_landed", False)
-            ):
-                # Stateful test SM43: the rotation's push landed and its reply
-                # was lost; an org recovery then made a new change on top of it
-                # that still carried the rotation. The server already has these
-                # keys, so the change goes out again without the rotation part.
-                self._identity_landed = True
-                try:
-                    return self._push_once()
-                finally:
-                    self._identity_landed = False
             if server_error(exc, 409, ATOMIC_BATCH_CONFLICT):
                 refused = _batch_conflicts(exc)
                 if any(c.get("code") == TEAM_LOG_REQUIRED for c in refused):
@@ -806,27 +664,11 @@ class PushMixin:
                     # lost the log; refused as a member's DEKs it raised raw.
                     raise AdminWaitsForTeamLog(f"{exc}. {ADMIN_WAITS_FOR_LOG}") from exc
                 envelope_ids = {obj["id"] for obj in objects if obj["object_type"] == "envelope"}
-                if (
-                    password_rewrap_pending
-                    and "identity" in (landed_journal or {})
-                    and refused
-                    and all(
-                        c.get("code") == TEAM_LOG_ENVELOPE and c.get("id") in envelope_ids
-                        for c in refused
-                    )
-                    and not getattr(self, "_pulled_for_key_change", False)
-                ):
-                    # R11 #543 (review10 seed 377002 after R11 part 3): another
-                    # device of this account re-keyed a folder since this
-                    # device's last pull, so the rotation re-sealed to itself a
-                    # key the log no longer makes current. The pull brings the
-                    # new head and the rotation re-seals what it names.
-                    raise _KeyChangeMissesDeks() from exc
                 if refused and all(
                     c.get("code") == REVOKED_ENVELOPE and c.get("id") in envelope_ids
                     for c in refused
                 ):
-                    # Stateful test SM29: an identity rotation (or re-key) re-sealed
+                    # Stateful test SM29: a re-key re-sealed
                     # a grant for a member another device removed meanwhile. The
                     # server refuses that envelope, and with it the whole unit on
                     # every sync. Like a refused envelope outside a unit (review
@@ -845,43 +687,11 @@ class PushMixin:
                     raise _RevokedEnvelopesRefused(str(exc)) from exc
                 if leave_out_absent_accounts(self._db, pending_rekey, refused):
                     raise _RevokedEnvelopesRefused(str(exc)) from exc
-                dek_ids = {obj["id"] for obj in objects if obj["object_type"] == "dek"}
-                if (
-                    password_rewrap_pending
-                    and refused
-                    and all(c.get("id") in dek_ids for c in refused)
-                    and "old_kek" in (landed_journal or {})
-                    and not getattr(self, "_pulled_for_key_change", False)
-                ):
-                    # Stateful test SM44: an org recovery (it pulls nothing
-                    # first) re-wrapped DEKs another device's rotation had moved
-                    # on since this device's last pull. The pull re-wraps the
-                    # newer copies into the change (SM31), which goes out again.
-                    raise _KeyChangeMissesDeks() from exc
-                versions = {obj["id"]: int(obj.get("version") or 0) for obj in objects if obj["id"] in dek_ids}
-                if (
-                    password_rewrap_pending
-                    and refused
-                    and getattr(self, "_pulled_for_key_change", False)
-                    and all(int(c.get("server_version") or 0) >= versions.get(c.get("id"), 1 << 62)
-                            for c in refused)
-                ):
-                    # Stateful test (review 7c10379 R7-G): the server holds newer
-                    # copies of these DEKs than this device, and the pull just
-                    # made brought none - a full resync answered with older ones
-                    # and the checkpoint has passed the current copies. Only a
-                    # full resync brings them (the change re-wraps them, SM40);
-                    # the raw 409 named no way out.
-                    raise RuntimeError(
-                        f"The password change re-wraps {len(refused)} key(s) the server "
-                        "holds in newer copies that no delta pull brings. "
-                        f"{FULL_RESYNC_HINT}"
-                    ) from exc
                 items = {
                     obj["id"]: obj for obj in objects if obj["object_type"] in ("node", "entry")
                 }
                 back = {c.get("id"): signed_server_parent(self, c) for c in refused}
-                if pending_rekey and not password_rewrap_pending and refused and all(
+                if pending_rekey and refused and all(
                     c.get("id") in items
                     and (c.get("code") == COLLECTED_OBJECT or back[c["id"]] is not _NO_PARENT)
                     for c in refused
@@ -914,7 +724,7 @@ class PushMixin:
                             self._db, {**pending_rekey, "rekeyed_versions": rekeyed}
                         )
                     raise _RekeyRebasedOnCollected() from exc
-                if pending_rekey and not password_rewrap_pending and refused and all(
+                if pending_rekey and refused and all(
                     c.get("code") == PARENT_DELETED and c.get("id") in items
                     and below_deleted_folder(self._db, items[c["id"]])
                     for c in refused
@@ -934,17 +744,10 @@ class PushMixin:
                         trashed,
                     )
                     raise _RekeyRebasedOnCollected() from exc
-                if pending_rekey and not password_rewrap_pending:
+                if pending_rekey:
                     raise _RekeyBatchConflict(refused) from exc
             raise
-        finally:
-            if "key_rotation" in body:
-                body["key_rotation"]["auth_proof"] = ""
-                body["key_rotation"].pop("current_auth_proof", None)
-        # The rotation bumped token_epoch: every older token, ours included, is dead.
-        if resp.get("token"):
-            self._token = resp["token"]
-        self._anchor_push(resp, objects, not team_extra and "key_rotation" not in body)
+        self._anchor_push(resp, objects, not team_extra)
         accepted_ids = {acc["id"] for acc in resp.get("accepted", [])}
         if atomic_batch and (
             resp.get("conflicts") or not required_ids.issubset(accepted_ids)
@@ -1115,16 +918,6 @@ class PushMixin:
                     archive_id for archive_id in reseed_archives
                     if archive_id not in accepted_ids
                 ])
-            if password_rewrap_pending:
-                pending_states.set_last_pushed_key_epoch(self._db, key_epoch)
-                # Which key material that epoch is on the server (SM30).
-                self._db.set_meta(SERVER_KEY_MATERIAL_META, hashlib.sha256(
-                    bytes.fromhex(self._db.get_meta("encrypted_keypair") or "")
-                ).hexdigest())
-                pending_states.clear_key_change_journal(self._db)
-                # A rotated identity: the server now also lists the old key
-                # (certified) for this account.
-                self._signing_key_rings.pop(self._user_id, None)
             self._db.commit()
         except BaseException:
             self._db.rollback()
@@ -1132,9 +925,24 @@ class PushMixin:
 
         for obj_id in accepted_ids:
             self._push_cache.pop(obj_id, None)
-        if landed_journal:
-            self._restore_org_recovery_blob(landed_journal, key_epoch)
         return resp
+
+    def staged(self, objects: list[dict]) -> dict:
+        """The part of a push that carries one atomic batch of ``objects``.
+
+        Review d150605 #3: a batch over one request's limits (a password change
+        seals every own key again) is staged in parts first, and the last part
+        applies all of it at once."""
+        *parts, last = split_for_push(objects) or [[]]
+        body: dict = {"objects": last}
+        if parts:
+            body.update(staged_batch_id=new_ulid(), staged_count=0)
+            for part in parts:
+                self._request("POST", "/api/sync/stage", {
+                    "batch_id": body["staged_batch_id"], "start": body["staged_count"], "objects": part,
+                }, auth=True)
+                body["staged_count"] += len(part)
+        return body
 
     def _envelopes_for_unknown_accounts(self, sent: dict, resp: dict, accepted_ids) -> dict:
         """``resp`` without the envelopes refused as 'unknown target user'.
@@ -1205,16 +1013,17 @@ class PushMixin:
         access_level: Optional[str] = None,
         version: int = 1,
         is_deleted: int = 0,
+        signing_key=None,
     ) -> dict:
-        """Create a sync object dict with signature."""
+        """Create a sync object dict with signature (by ``signing_key``: the
+        account's next one, in the request that brings it)."""
         payload_hash = hashlib.sha256(payload).hexdigest()
 
         # Build canonical signed data (spec 8.2)
         canonical = self._build_signature_payload(
             id, object_type, parent_ref, target_user_id, is_deleted, version, payload_hash
         )
-        signing_key = self._keypair.to_nacl_signing_key()
-        signature = signing_key.sign(canonical).signature.hex()
+        signature = (signing_key or self._keypair.to_nacl_signing_key()).sign(canonical).signature.hex()
 
         return {
             "id": id,

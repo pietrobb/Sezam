@@ -47,6 +47,7 @@ from sezam.vault import revocation, trash
 from sezam.vault.sync_client import SyncClient
 from sezam.vault.reseed import reseed_server
 from sezam.vault.team_migration import hand_over_admin
+from tests.key_changes import change_keys
 from tests.test_ai_r3_reseed import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_team_log_desktop import _confirm_founder, _forget_server_cache, _found_with_bob, team  # noqa: F401
@@ -226,9 +227,8 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
         # account owns), and the old password opens none of them.
         admin_client = _client(admin, url)
         admin_client.pull()
-        admin.change_password(PASSWORD, NEW_PASSWORD)
+        change_keys(admin, PASSWORD, NEW_PASSWORD)
         assert admin_client.push()["conflicts"] == []
-        assert not admin_client.has_pending_key_change()
         admin.lock()
         admin.unlock(NEW_PASSWORD)
         assert admin.get_field_value(gone, "password") == "gone-pw"

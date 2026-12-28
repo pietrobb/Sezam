@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from sezam.vault import pending_states, revocation
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_revoke_member_review8 import _bob_envelopes_live
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
@@ -35,8 +36,7 @@ def test_a_resealed_grant_pulled_after_the_removal_is_withdrawn(
     phone_client.pull()
 
     phone_client.prepare_key_change()
-    proof = phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
     _client(phone, url).push()
     resealed = {o["id"] for o in _bob_envelopes_live(db, bob_id)}
     assert resealed and not resealed & granted

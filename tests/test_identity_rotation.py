@@ -14,12 +14,14 @@ key is warned instead of silently trusting the new one.
 from __future__ import annotations
 
 import shutil
+from urllib.error import URLError
 
 import pytest
 from click.testing import CliRunner
 
 from sezam.vault import pending_states
 from sezam import cli
+from sezam.crypto.keys import generate_keypair
 from sezam.vault.crud import Vault
 from sezam.vault.revocation import grant_member
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
@@ -78,7 +80,6 @@ def test_rotated_identity_reaches_server_clients_and_members(team, monkeypatch):
     assert [a["signing_pk"] for a in keys["archived_keys"]] == [old_signing_pk.hex()]
     assert keys["archived_keys"][0]["successor_signing_pk"] == new_keypair.signing_pk.hex()
     assert int(admin.db.get_meta("key_epoch")) == old_epoch + 1
-    assert (pending_states.key_change_journal(admin.db) or None) is None
     assert (pending_states.rekey_batch(admin.db) or None) in (None, {})
 
     # The envelope was sealed again with the new key; the old one is withdrawn.
@@ -183,48 +184,49 @@ def test_rotation_without_the_old_keys_authorization_changes_nothing(
     url, db, admin, admin_client, bob_id, folders = team
     admin_id = admin.db.get_meta("user_id")
     before = dict(_user(db, admin_id))
-    real_seal = Vault._seal_identity_rotation
+    held = admin.keypair.signing_pk
+    real = SyncClient._request
 
-    def forged(self, user_id, old_keypair, new_keypair, **kwargs):
-        identity = real_seal(self, user_id, old_keypair, new_keypair, **kwargs)
-        identity["authorization_signature"] = new_keypair.to_nacl_signing_key().sign(
-            b"not the rotation message"
-        ).signature.hex()
-        return identity
+    def forged(self, method, path, body=None, **kwargs):
+        identity = ((body or {}).get("key_rotation") or {}).get("identity")
+        if identity:
+            identity["authorization_signature"] = generate_keypair().to_nacl_signing_key().sign(
+                b"not the rotation message"
+            ).signature.hex()
+        return real(self, method, path, body, **kwargs)
 
-    monkeypatch.setattr(Vault, "_seal_identity_rotation", forged)
+    monkeypatch.setattr(SyncClient, "_request", forged)
     result = _rotate(admin, monkeypatch)
-    assert "server was not updated" in result.output, result.output
+    assert result.exit_code == 1 and "Nothing was changed" in result.output, result.output
     assert "did not authorize" in result.output
     after = _user(db, admin_id)
     assert _hex(after["signing_pk"]) == _hex(before["signing_pk"])
     assert _hex(after["encrypted_keypair"]) == _hex(before["encrypted_keypair"])
     assert not db._storage.get("user_key_archives")
+    assert admin.keypair.signing_pk == held
 
 
-def test_offline_rotation_is_sent_by_a_later_push(team, monkeypatch):  # noqa: F811
+def test_offline_rotation_changes_nothing_and_works_later(team, monkeypatch):  # noqa: F811
     url, db, admin, admin_client, bob_id, folders = team
     admin_id = admin.db.get_meta("user_id")
     old_signing_pk = admin.keypair.signing_pk
-    real_push = SyncClient.push
 
-    def offline_push(self):
-        raise RuntimeError("Network error: connection refused")
+    def offline(self, *args, **kwargs):
+        raise URLError("connection refused")
 
-    monkeypatch.setattr(SyncClient, "push", offline_push)
-    result = _rotate(admin, monkeypatch)
-    assert "server was not updated" in result.output, result.output
+    with monkeypatch.context() as cut:
+        cut.setattr(SyncClient, "_request", offline)
+        result = _rotate(admin, monkeypatch)
+    assert result.exit_code == 1, result.output
+    assert "You are offline. Nothing was changed" in result.output, result.output
     assert _hex(_user(db, admin_id)["signing_pk"]) == old_signing_pk.hex()
+    assert admin.keypair.signing_pk == old_signing_pk
 
-    # A new process: the server still knows only the old key, which the
-    # journal keeps for the login; the push then lands the rotation.
-    monkeypatch.setattr(SyncClient, "push", real_push)
-    later = _client(admin, url)
-    assert old_signing_pk in later._get_signing_pks(admin_id)
-    later.push()
-    assert _hex(_user(db, admin_id)["signing_pk"]) == admin.keypair.signing_pk.hex()
-    assert (pending_states.key_change_journal(admin.db) or None) is None
-    # Logging in now works with the new key alone.
+    # A new process signs in with the keys it has, and no push sends anything more.
+    _client(admin, url).push()
+    assert _hex(_user(db, admin_id)["signing_pk"]) == old_signing_pk.hex()
+    assert _rotate(admin, monkeypatch).exit_code == 0
+    assert _hex(_user(db, admin_id)["signing_pk"]) == admin.keypair.signing_pk.hex() != old_signing_pk.hex()
     assert _client(admin, url).token
     web_admin = _web_login(url, "admin", PASSWORD, {})
     assert web_admin["error"] is None, web_admin

@@ -1,28 +1,20 @@
 """Stateful test finding SM57: SM54 with a folder shared with a member.
 
-The phone rotated its identity key while the account had shared a folder with
-Bob, so the rotation re-sealed Bob's envelope (the outbox ``rekey`` row with
-``identity_rotation``). The push failed; the laptop meanwhile shared another
-folder with Bob (its envelope sealed with the old key) and the server
-collected a tombstone past the phone's checkpoint. The rotation needs the new DEK, the
-pull for it was a 410, and the full resync stayed refused for the re-sealed
-envelopes, naming 'sezam abandon-rekey', which refuses an identity rotation:
-the phone could never sync again. The resync now goes through and the rotation
-re-seals the envelopes the server has, the laptop's included.
+The phone was away while the laptop shared another folder with Bob and the
+server collected a tombstone past the phone's checkpoint. New own keys leave
+every envelope of the account behind: the change must seal again all of them,
+also the one the laptop made, or Bob loses that folder.
 """
 
 from __future__ import annotations
 
-from sezam.vault import pending_states
 from sezam import cli
 from sezam.crypto.envelope_crypto import open_envelope
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
-from tests.test_sync_state_machine import _fail_once
 from tests.test_tombstone_gc_orphans_r5k1 import _gc
-
-import pytest
 
 
 def test_identity_rotation_with_shared_folder_goes_out_after_the_server_compacted(
@@ -48,19 +40,6 @@ def test_identity_rotation_with_shared_folder_goes_out_after_the_server_compacte
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
     phone_client.pull()
 
-    phone_client.prepare_key_change()
-    phone.change_password(PASSWORD, "phone-pw-sm57!", rotate_identity=True)
-    new_encryption_pk = bytes(phone._keypair.encryption_pk)
-    phone_client = _client(phone, url)
-    undo = _fail_once(phone_client, "POST", "/api/sync", "before")
-    try:
-        phone_client.push()
-    except RuntimeError:
-        pass
-    finally:
-        undo()
-    assert (pending_states.rekey_batch(phone.db) or None)
-
     other = laptop.create_node("G", parent_id=laptop.db.get_meta("root_node_id"))
     entry = laptop.create_entry(other, "vpn", [{"key": "password", "value": "g-pw", "sensitive": True}])
     laptop.delete_entry(doomed)
@@ -70,17 +49,15 @@ def test_identity_rotation_with_shared_folder_goes_out_after_the_server_compacte
 
     # R11-P0-4: the 410 is no rollback; the pull takes the server's state
     # from 0 and the change goes out without a full resync.
-    phone_client.push()
+    change_keys(phone, PASSWORD, "phone-pw-sm57!", rotate_identity=True)
+    new_encryption_pk = bytes(phone._keypair.encryption_pk)
     assert "g-pw" in str(phone.read_entry(entry))
-    assert not phone_client.has_pending_key_change()
-    assert not (pending_states.rekey_batch(phone.db) or None)
-
     envelopes = [
         o for o in db._storage["vault_objects"]
         if o["object_type"] == "envelope" and not o.get("is_deleted")
         and o.get("target_user_id") == bob_id
     ]
-    assert len(envelopes) == 2  # both folders, the one the laptop shared after the rotation too
+    assert len(envelopes) == 2  # both folders, the one the laptop shared meanwhile too
     for envelope in envelopes:
         open_envelope(bytes(envelope["payload"]), bob_sk, new_encryption_pk)
     laptop.lock()

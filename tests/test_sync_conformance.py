@@ -50,6 +50,7 @@ from sezam.vault.team_migration import add_member, found_team_log
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import SyncClient
 from server.app import team_log
+from tests.key_changes import change_keys
 from tests.node_support import node_problem
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import PARAMS, PASSWORD
@@ -174,8 +175,7 @@ class Desktop:
             revocation.revoke_member(v, self._client(), self.users[step["member"]])
         elif do == "rotate_identity":  # 'sezam rotate-identity'
             self._client().prepare_key_change()
-            proof = v.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-            proof[:] = b"\x00" * len(proof)
+            change_keys(v, PASSWORD, PASSWORD, rotate_identity=True)
         else:
             raise AssertionError(f"unknown step {step}")
 

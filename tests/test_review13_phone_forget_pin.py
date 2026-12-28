@@ -4,6 +4,7 @@ the new log (mobile/test/review13_phone_forget_pin_test.dart).
 """
 from __future__ import annotations
 
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import server  # noqa: F401
 from tests.test_review13_forget_pin import _reseed_server
 from tests.test_team_log_desktop import team, _found_with_bob  # noqa: F401
@@ -53,8 +54,7 @@ def test_a_phone_leaves_a_lost_team_log(team, server, tmp_path, monkeypatch):  #
         # the phone takes the server's bundle and checks it against its own.
         from tests.test_integration_client_server import NEW_PASSWORD, _client
         new = client.team_state().genesis_hash
-        proof = admin.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = bytes(len(proof))
+        change_keys(admin, PASSWORD, NEW_PASSWORD)
         admin.unlock(NEW_PASSWORD)
         assert _client(admin, url).push()["conflicts"] == []
         anchor(new)

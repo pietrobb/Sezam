@@ -59,9 +59,9 @@ def test_no_metric_allows_more_than_review_10_counted():
     at_c02cc47 = {
         "except_exception": 190, "swallowing_catch_js": 32, "swallowing_catch_dart": 45,
         "personal_tree_functions": 4, "no_log_and_pre_log": 20, "team_log_replays_outside_core": 21,
-        # Counted from b896ea5 on, where the simplification of the team, key
+        # Counted from b896ea5 on (110, 34, 26), where the simplification of the team, key
         # and password changes began.
-        "stored_side_notes": 110, "stored_operations": 34, "waiting_states": 26,
+        "stored_side_notes": 106, "stored_operations": 32, "waiting_states": 24,
     }
     register = _mr().load()
     allowed = {name: entry["baseline"] + len(entry["exceptions"]) for name, entry in register.items()}

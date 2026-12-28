@@ -50,6 +50,14 @@ class Mutant:
 
 
 SERVER = "server/app/team_log.py"
+KC = "src/sezam/vault/key_change.py"
+KCO = "src/sezam/vault/org_recovery_server.py"
+KCS = "src/sezam/vault/sync_client.py"
+KCT = "tests/test_key_change_cut_everywhere.py::"
+KCKEEP = "tests/test_key_change_keeps_the_last_copy.py::"
+KCL = "tests/test_lost_key_change_goes_out_again.py::"
+KCR = "tests/test_org_recovery_in_one_request.py::"
+KCV = "tests/test_key_change_in_one_request_server.py::"
 DATABASE = "server/app/database.py"
 WHOLE = "server/app/whole.py"
 S1W = "tests/test_s1_whole_database.py"
@@ -78,7 +86,6 @@ SERVER_TL = (
 )
 
 SAT = "tests/test_r13_web_set_aside_held_not_lost.py"
-KCV = "tests/test_key_change_in_one_request_server.py::"
 I16C = "tests/test_r13_i16_imported_conflict_is_the_users.py"
 I16S = "tests/test_r13_i16_lying_server_takes_the_queue.py"
 RWT = "tests/test_r13_sign_in_waits_for_a_rotation.py"
@@ -274,9 +281,9 @@ MUTANTS = (
     # keep_opened at receipt), so the hold no longer changed any outcome.
     Mutant(
         "R16", "revert", "src/sezam/vault/sync_client.py",
-        "            if (log_keys is not None or self._server_lost_own_rotation(server_keypair, vault.keypair)\n",
-        "            if (log_keys is not None\n",
-        ("tests/test_sync_state_machine.py::test_sync_state_machine_reseed_by_a_device_behind_a_rotation",),
+        "            if self._server_lost_own_rotation(server_keypair, vault.keypair):\n",
+        "            if False:\n",
+        ("tests/test_lost_key_change_goes_out_again.py",),
         "capability run 277 (#513): the takeover sends a rotation the server lost again, "
         "or the devices waiting for it wait for good",
     ),
@@ -400,10 +407,10 @@ MUTANTS = (
     ),
     Mutant(
         "O7", "open", "src/sezam/vault/outbox.py",
-        "LOCKED = frozenset({KEY_CHANGE, REKEY, REVOKE, ORG_RECOVERY})",
-        "LOCKED = frozenset({KEY_CHANGE, REKEY, REVOKE})",
+        "LOCKED = frozenset({REKEY, REVOKE})",
+        "LOCKED = frozenset({REKEY})",
         ("tests/test_review14_oplock_coverage.py", "tests/test_sync_s3_outbox.py"),
-        "an org recovery outbox row written without the vault lock",
+        "a queued removal written without the vault lock",
     ),
     # Similar faults: the same rule broken in another branch -----------------
     Mutant(
@@ -1068,8 +1075,8 @@ MUTANTS = (
     ),
     Mutant(
         "N6b", "revert", "src/sezam/vault/crud.py",
-        "        self._reseal_unsent_copies(old_kek)\n        active_kek[:]",
-        "        active_kek[:]",
+        "        self._reseal_unsent_copies(old_kek)\n        old_kek[:]",
+        "        old_kek[:]",
         ("tests/test_r12_n6_password_change_keeps_unsent_copy.py",),
         "R12-N6: the copy of the unsent work stays under the old password",
     ),
@@ -1122,13 +1129,6 @@ MUTANTS = (
         "        await _db.setSetting(serverRollbackSetting, '$checkSeq');\n",
         ("tests/test_r11_phone_rollback_one_reply.py",),
         "R12 (phone): one 409 history_changed marks the server as gone back",
-    ),
-    Mutant(
-        "N7g", "revert", "src/sezam/vault/sync_client.py",
-        "                    or self._server_lost_anchored_rotation(server_keypair, vault.keypair)):\n",
-        "                    or False):\n",
-        ("tests/test_sync_state_machine.py::test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_it",),
-        "R12-N7d: a restore lost an anchored password change and the rotation on it; the abandon refuses the server's keys",
     ),
     Mutant(
         "N7h", "revert", "src/sezam/vault/revocation.py",
@@ -1222,9 +1222,9 @@ MUTANTS = (
         "R12 part 3: a bare challenge signature logs in again",
     ),
     Mutant(
-        "R12h", "revert", "src/sezam/vault/sync_org_recovery.py",
-        "            signature = signing_key.sign(auth_challenge_message(challenge)).signature\n",
-        "            signature = signing_key.sign(bytes.fromhex(challenge)).signature\n",
+        "R12h", "revert", "src/sezam/vault/org_recovery_server.py",
+        "    signature = signing_key.sign(auth_challenge_message(challenge)).signature.hex()\n",
+        "    signature = signing_key.sign(bytes.fromhex(challenge)).signature.hex()\n",
         ("tests/test_r12_bare_signature_login_gone.py",),
         "R12 part 3: the desktop signs the org recovery challenge bare",
     ),
@@ -1273,10 +1273,8 @@ MUTANTS = (
     # while a sibling holds the rotation; it relies on the wait ending.
     Mutant(
         "TL2", "open", "src/sezam/vault/sync_client.py",
-        "                        raise KeyEpochStale() from exc\n"
-        "                    if refused and pending_states.last_pushed_key_epoch(self._db) > 0:\n",
-        "                        raise\n"
-        "                    if refused and pending_states.last_pushed_key_epoch(self._db) > 0:\n",
+        "                raise KeyEpochStale() from exc\n            if server_error(exc, 401):\n",
+        "                raise\n            if server_error(exc, 401):\n",
         ("tests/test_r12_seed120504_off_waits_for_the_sibling_rotation.py",),
         "a device whose key a sibling's rotation retired is not told to take the keys over",
     ),
@@ -1363,7 +1361,7 @@ MUTANTS = (
     ),
     Mutant(
         "RG11", "revert", "src/sezam/vault/sync_resync.py",
-        "            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in [*log_named, *earlier_keys]}}, objects)\n",
+        "            self._restore_own_dek_wraps(own_wraps, objects)\n",
         "            pass\n",
         ("tests/test_sync_state_machine.py::test_sync_state_machine_full_resync_lies",),
         "R11-P0-4 oracle: a lying full resync must not take DEK wraps the KEK no longer opens",
@@ -1528,26 +1526,18 @@ MUTANTS = (
     ),
     # R13 deep run d9 (sa93): an identity rotation after the server lost its team log.
     Mutant(
-        "RU1", "revert", "src/sezam/vault/sync_push.py",
-        "        self._rotation_keeps_out_unlogged_keys(rotation_team)\n",
-        "",
+        "RU1", "revert", KC,
+        "        if team is not None and row[\"dek_id\"] not in team.dek_index:\n",
+        "        if False:\n",
         ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
-        "R13 sa93: the rotation sends an envelope on a key the team log does not know",
+        "R13 sa93: the change of the keys names an envelope on a key the team log does not know",
     ),
     Mutant(
         "RU2", "revert", "src/sezam/vault/sync_pull.py",
         "            self._seal_again_what_the_log_keys_do_not_open()\n",
-        "",
+        "            pass\n",
         ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
         "R13 sa93: an envelope sealed under a retired identity is never sealed again for its reader",
-    ),
-    Mutant(
-        "RU3", "branch", "src/sezam/vault/sync_own_keys.py",
-        "                for item in [t for t in tombstones\n"
-        "                             if (t[\"dek_id\"], t[\"user_id\"]) == (row[\"dek_id\"], row[\"user_id\"])]:\n",
-        "                for item in []:\n",
-        ("tests/test_r13_rotation_meets_a_key_the_log_lost.py",),
-        "R13 sa93: the rotation withdraws the member's envelope on a key the log may name again",
     ),
     # R13 deep run 48915015061 (sa3).
     Mutant(
@@ -1734,7 +1724,7 @@ MUTANTS = (
         "        if sent is None or not only_objects or len(signed) != len(accepted) or not all(signed.values()):\n",
         "        if sent is None or len(signed) != len(accepted) or not all(signed.values()):\n",
         ("tests/test_r13_push_answer_is_no_rollback.py",),
-        "INV-5: a push that carried a key change is vouched for by the objects a pull list serves",
+        "INV-5: a push that carried team log records is vouched for by the objects a pull list serves",
     ),
     Mutant(
         "PA1d", "revert", "src/sezam/vault/sync_state.py",
@@ -1923,13 +1913,6 @@ MUTANTS = (
         "f for f, former in team.former_admins.items() if former):",
         (WRT + "::test_nothing_is_pulled_without_need",),
         'R13 i21: every queued team change pulls first',
-    ),
-    Mutant(
-        "QR5", "revert", "src/sezam/vault/team_log_local.py",
-        '            try:\n                self._read_the_keys_of_who_is_removed()\n',
-        '            self._read_the_keys_of_who_is_removed()\n            try:\n',
-        (WRT + "::test_a_rotation_the_server_lost_goes_before_the_pull",),
-        'R13 i21: a session that may send its rotation alone never gets to send it: the pull before the removal is refused',
     ),
     Mutant(
         "QR6", "open", "tests/test_sync_state_machine.py",
@@ -2497,13 +2480,6 @@ MUTANTS = (
         "WP6 review 1 MX3: after a server rollback the push also names a key's holder as the way out (RC1 rule b: the full resync is)",
     ),
     Mutant(
-        "MK14", "open", "src/sezam/vault/key_wait.py",
-        "    if not batch or batch.get(\"identity_rotation\"):\n",
-        "    if not batch:\n",
-        ("tests/test_rekey_rebase_waits_for_missing_key.py",),
-        "WP6 review 1 MX4: an identity rotation batch is reported as waiting for a folder key held elsewhere",
-    ),
-    Mutant(
         "MK15", "open", "src/sezam/vault/key_wait.py",
         "    return may_open_held(db, key, team, db.get_meta(\"user_id\") or \"\")\n",
         "    return db.fetchone(\"SELECT 1 FROM key_store WHERE id = ?\", (key,)) is not None\n",
@@ -2870,43 +2846,7 @@ MUTANTS = (
         (CDT + "::test_an_item_of_theirs_the_desktop_lost_is_not_brought_back_unseen",),
         "R13 i25: the way out brings back an item of the member's own the desktop had lost, unreported",
     ),
-    # R13 i14: a DEK wrap below the version held before, on a restored server
-    # with the device's own key change waiting: the oracle's narrowing.
-    Mutant(
-        "WO1", "open", "tests/test_sync_state_machine.py",
-        "            own[dek_id] = min(own[dek_id], version + 1)\n",
-        "            own[dek_id] = min(own[dek_id], version)\n",
-        (WOT + "::test_a_wrap_not_above_the_restored_servers_is_reported",),
-        "R13 i14: the change that waits leaves the restored server's own wrap version, which its push cannot send",
-    ),
-    Mutant(
-        "WO2", "open", "tests/test_sync_state_machine.py",
-        "        served = {o[\"id\"]: o[\"version\"] for o in self.db._storage[\"vault_objects\"] if o[\"id\"] in own}\n",
-        "        served = {dek_id: min(self.wire[dek_id]) for dek_id in own if self.wire.get(dek_id)}\n",
-        (WOT + "::test_a_lower_wrap_on_a_server_that_only_lies_is_reported",),
-        "R13 i14: an old wrap a lying server serves counts as a restore",
-    ),
-    Mutant(
-        "WO3", "open", "tests/test_sync_state_machine.py",
-        "        return {dek_id: version for dek_id, version in served.items() if version < int(acked.get(dek_id) or 0)}\n",
-        "        return dict(served)\n",
-        (WOT + "::test_a_lower_wrap_on_a_server_that_only_lies_is_reported",),
-        "R13 i14: a server that holds what the device sent counts as restored",
-    ),
-    Mutant(
-        "WO4", "open", "tests/test_sync_state_machine.py",
-        "            if done and went_back:\n",
-        "            if went_back:\n",
-        (WOT + "::test_a_lower_wrap_without_a_full_resync_is_reported",),
-        "R13 i14: a wrap goes down though no full resync ran, so nobody confirmed it",
-    ),
-    Mutant(
-        "WO5", "open", "tests/test_sync_state_machine.py",
-        "        assert \"restored from a backup\" in notice and \"sezam pull --full-resync\" in notice, (\n",
-        "        assert True, (\n",
-        (WOT + "::test_a_full_resync_the_user_was_not_told_about_is_reported",),
-        "R13 i14: the wraps follow the restored server and the user was never told that it went back",
-    ),
+    # R13 i14: a DEK wrap that does not open, after the server went back.
     Mutant(
         "WO6", "open", "tests/test_sync_state_machine.py",
         "            assert row[\"version\"] >= version and opens, (\n",
@@ -2916,29 +2856,10 @@ MUTANTS = (
     ),
     Mutant(
         "WO7", "open", "tests/test_sync_state_machine.py",
-        "        self._check_the_wraps_the_restore_took()\n"
-        "\n"
-        "    def _check_served_blobs_have_served_keys(self) -> None:\n",
-        "\n"
-        "    def _check_served_blobs_have_served_keys(self) -> None:\n",
-        (WOT + "::test_a_wrap_on_the_server_the_device_does_not_open_fails_the_settle",),
-        "R13 i14: nobody checks that the way out (the push) put a wrap on the server that opens",
-    ),
-    Mutant(
-        "WO8", "open", "tests/test_sync_state_machine.py",
-        "            assert not self.devices[device].client.has_pending_key_change(), (\n"
-        "                f\"{device}: its key change still waits after the settle\\n\" + self._trace())\n",
-        "            assert True, (\n"
-        "                f\"{device}: its key change still waits after the settle\\n\" + self._trace())\n",
-        (WOT + "::test_a_change_that_still_waits_fails_the_settle",),
-        "R13 i14: a key change that never goes out passes the settle",
-    ),
-    Mutant(
-        "WO9", "open", "tests/test_sync_state_machine.py",
-        "        went_back: dict[str, int] = {}\n",
-        "        went_back = self._own_wraps_the_restore_took(own, db.get_meta_json(\"pushed_dek_versions\") or {})\n",
-        (WOT + "::test_a_lower_wrap_without_a_waiting_change_is_reported",),
-        "R13 i14: newer wraps of a device with nothing waiting go down with the restored server",
+        "            assert got == expected, (\n                \"a new device sees a different vault\\n\"\n",
+        "            assert True, (\n                \"a new device sees a different vault\\n\"\n",
+        (WOT + "::test_a_wrap_on_the_server_no_device_opens_fails_the_run",),
+        "R13 i14: nobody checks that the server holds a wrap that opens",
     ),
     # R13 i17: a new phone's sign-in while the server has lost the team log.
     Mutant(
@@ -12193,13 +12114,6 @@ MUTANTS += (
     ),
     # ── I7: a member only a log that lost their removal lets back in rotates ──
     Mutant(
-        "I71", "revert", "src/sezam/vault/sync_rekey.py",
-        "if sealed or self._is_back_unasked(state, dek_id, uid):",
-        "if sealed:",
-        ("tests/test_r13_rotated_and_back.py::test_a_removed_member_gets_no_key_for_a_new_identity[desktop]",),
-        "L2: the desktop's envelope for the removed member's new identity tells rule P she was let in again",
-    ),
-    Mutant(
         "I72", "branch", "src/sezam/vault/sync_own_keys.py",
         "                        else self._is_back_unasked(state, dek_id, user_id):",
         "                        else False:",
@@ -12207,9 +12121,9 @@ MUTANTS += (
         "L2: the same envelope from the check that seals again what no key of the log opens",
     ),
     Mutant(
-        "I73", "branch", "src/sezam/vault/crud.py",
-        "if uid in withheld or (dek_id, uid) in removed_and_back(me, team, [dek_id]):",
-        "if uid in withheld:",
+        "I73", "branch", KC,
+        "kept_out = {me, *withheld, *(uid for _key, uid in removed_and_back(client, team, [dek_id]))}",
+        "kept_out = {me, *withheld}",
         ("tests/test_r13_rotated_and_back.py::test_nor_when_the_admin_rotates",),
         "L2: the same envelope from the admin's own rotation",
     ),
@@ -12233,14 +12147,6 @@ MUTANTS += (
         "    const keyIds = [dekId, ...[...lostSuccessors.keys()].slice(0, 2)];",
         ("tests/test_r13_rotated_and_back.py::test_a_member_let_in_again_before_the_loss_gets_the_key[re-keyed twice since-page]",),
         "lockout: the same on the page",
-    ),
-    Mutant(
-        "I77", "branch", "src/sezam/vault/crud.py",
-        "            for uid, encryption_pk, level in recipients:\n                # I7",
-        '            db.execute("DELETE FROM access_envelopes WHERE dek_id = ? AND created_by = ?", (dek_id, user_id))\n'
-        "            for uid, encryption_pk, level in recipients:\n                # I7",
-        ("tests/test_r13_rotated_and_back.py::test_and_keeps_it_when_the_admin_rotates[let in]",),
-        "lockout: the admin's own rotation withdraws the envelope of a member let in again before it asks for it",
     ),
     Mutant(
         "GK25", "revert", GK_PY,
@@ -13426,13 +13332,6 @@ MUTANTS += (
         "the envelope of a lost and replaced folder key waits for good, and with it a grant",
     ),
     Mutant(
-        "EK2", "revert", "src/sezam/vault/sync_own_keys.py",
-        'current, withdrawn = self._folder_key_now(env)',
-        'current, withdrawn = current_folder_key(\n                    self._db, self._dek_mgr, env["dek_id"], env["user_id"], 0)',
-        (EK + "test_an_identity_rotation_made_in_between_goes_out",),
-        "an identity rotation that carries such an envelope is refused whole on every push",
-    ),
-    Mutant(
         "EK3", "revert", "src/sezam/vault/sync_rekey.py",
         'f"AND (p.envelope_id IS NULL OR {outbox.pending(outbox.ENVELOPE, \'e.id\')})",',
         '"AND p.envelope_id IS NULL",',
@@ -13768,6 +13667,288 @@ MUTANTS += (
         'with_new_password=req.key_rotation is not None,',
         (KCV + "test_a_login_record_sent_again_does_not_vouch_for_other_shares",),
         "lockout: a thief of the signing key alone makes the printed shares worthless",
+    ),
+    Mutant(
+        "KC9", "revert", KC,
+        '        except (ServerError, KeyEpochStale) as exc:\n            if not lost:\n                raise\n',
+        '        except (ServerError, KeyEpochStale) as exc:\n            if exc:\n                raise\n',
+        (KCR + "test_a_reset_sent_again_after_a_lost_answer_is_not_said_to_be_refused",),
+        "after a lost answer a refusal of the second try says that nothing was changed, though it was",
+    ),
+    Mutant(
+        "KC10", "open", KC,
+        '        if has:\n            return\n        if refused is not None',
+        '        if has or refused is not None:\n            return\n        if refused is not None',
+        (KCT + "test_another_devices_change_that_came_first_is_not_taken_for_this_one",),
+        "another device's change counts as this one's: the device takes a password the server does not have",
+    ),
+    Mutant(
+        "KC11", "revert", KC,
+        '        has = _has(client, new)\n',
+        '        has = None\n',
+        (KCT + "test_only_the_reply_was_lost_the_change_is_finished_here",),
+        "after a lost answer nobody asks the server which password it has",
+    ),
+    Mutant(
+        "KC12", "open", KC,
+        '    return str(meta.get("argon2_salt") or "").lower() == new.salt.hex()\n',
+        '    return bool(meta.get("argon2_salt"))\n',
+        (KCT + "test_not_taken_by_the_server_nothing_changed",),
+        "lockout: a change the server never got is taken over here",
+    ),
+    Mutant(
+        "KC13", "open", KC,
+        '    except NO_ANSWER as exc:\n        raise Offline() from exc\n',
+        '    except NO_ANSWER as exc:\n        raise NotConfirmed() from exc\n',
+        (KCT + "test_not_taken_by_the_server_nothing_changed",),
+        "offline the user is not told that nothing changed",
+    ),
+    Mutant(
+        "KC14", "open", KC,
+        '                if exc.code not in _MOVED_ON or attempt == tries:\n                    raise NotChanged(reason(exc)) from exc\n',
+        '                if exc.code not in _MOVED_ON or attempt == tries:\n                    break\n',
+        (KCT + "test_not_taken_by_the_server_nothing_changed",),
+        "lockout: a change the server refused is taken over here",
+    ),
+    Mutant(
+        "KC15", "revert", KC,
+        '    pending_states.refuse_old_change(client._db)\n',
+        '',
+        ("tests/test_old_key_change_left.py",),
+        "a change on top of one an older version left half done",
+    ),
+    Mutant(
+        "KC16", "open", KC,
+        '    proof = vault.current_auth_proof(password)  # ValueError: the wrong password, before anything goes out\n',
+        '    proof = vault.current_auth_proof(password) if password == new_password else bytearray(32)\n',
+        ("tests/test_key_material_needs_password.py", "tests/test_vault.py"),
+        "the password is changed without the one before it",
+    ),
+    Mutant(
+        "KC17", "open", KC,
+        '            if dek_id in foreign and dek_id not in own_unopened:\n                continue\n',
+        '            if True:\n                continue\n',
+        (KCT + "test_an_own_key_that_does_not_open_is_named_and_stops_nothing",),
+        "SPEC G4: a key that does not open is not named, and the server refuses every change",
+    ),
+    Mutant(
+        "KC81", "revert", "src/sezam/vault/sync_apply.py",
+        '                or not self._dek_mgr.can_unwrap(obj_id, bytes(existing["encrypted_dek"]), existing["version"])\n',
+        "",
+        (KCKEEP + "test_a_key_the_server_still_opens_goes_with_the_change",),
+        "the server's copy of an own key, which opens, does not take the place of the one here, which does not: "
+        "after a password change nothing opens the folder",
+    ),
+    Mutant(
+        "KC82", "revert", KC,
+        "                raw = bytearray(vault.dek_mgr.unlock_dek(dek_id))  # kept here (key_store.py)\n",
+        '                raise CryptoError("not here")\n',
+        (KCKEEP + "test_a_key_only_this_device_keeps_open_goes_with_the_change",),
+        "a folder this device still shows is lost with the password change",
+    ),
+    Mutant(
+        "KC83", "revert", "src/sezam/vault/sync_own_keys.py",
+        "if any(level == recipient[2] and opens(blob, recipient_pk) for level, blob in envelopes):",
+        "if any(opens(blob, recipient_pk) for level, blob in envelopes):",
+        (KCKEEP + "test_a_right_raised_while_the_member_changed_his_keys_reaches_him",),
+        "SPEC G3: an envelope of a lower right counts, and the member has none he can use",
+    ),
+    Mutant(
+        "KC84", "open", KC,
+        "        if refused is not None and has is False:\n",
+        "        if refused is not None and not has:\n",
+        (KCR + "test_a_reset_taken_and_the_network_gone",),
+        "a refused second try says that nothing was changed, though nobody could say what became of the first",
+    ),
+    Mutant(
+        "KC85", "revert", KC,
+        '            raise NotConfirmed(\n                f"The server has the change;',
+        '            raise RuntimeError(\n                f"The server has the change;',
+        (KCT + "test_cli_taken_by_the_server_and_not_by_this_device_is_no_nothing_changed",),
+        "'Nothing was changed' although the server has the new password: the user throws it away",
+    ),
+    Mutant(
+        "KC18", "open", KC,
+        '        if dek_id in foreign and teamlog.may_hold_key(team, me, dek_id):\n            seal(',
+        '        if False:\n            seal(',
+        (KCT + "test_a_members_new_keys_wait_for_no_admin",),
+        "SPEC Q8: his own device seals nothing to the member's new keys",
+    ),
+    Mutant(
+        "KC19", "open", KC,
+        '            if admin:  # nobody else could open the folder after this\n',
+        '            if False:\n',
+        (KCT + "test_an_admin_who_cannot_open_a_team_folder_keeps_his_keys",),
+        "lockout: an admin who cannot open a folder changes his keys, and nobody opens it again",
+    ),
+    Mutant(
+        "KC20", "revert", KC,
+        '                if named:\n                    absent |= named\n                    continue\n',
+        '',
+        (KCT + "test_an_account_the_server_lets_hold_nothing_stops_no_change[unknown]",),
+        "one account the restored server does not know stops every change of the keys",
+    ),
+    Mutant(
+        "KC21", "revert", KC,
+        ' or code == REVOKED_ENVELOPE:',
+        ':',
+        (KCT + "test_an_account_the_server_lets_hold_nothing_stops_no_change[removed]",),
+        "a member removed elsewhere stops every change of the keys",
+    ),
+    Mutant(
+        "KC22", "revert", KCS,
+        '            for payload, envelope_id in waiting:\n',
+        '            for payload, envelope_id in ():\n',
+        ("tests/test_r18_deep_reseed_pending_rotation.py::test_an_envelope_that_waits_goes_out_under_the_newest_keys",),
+        "an envelope that waits for its member goes out under the keys before the change",
+    ),
+    Mutant(
+        "KC23", "open", KCS,
+        '            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch, before_commit=bind, way_back=way_back)\n',
+        '            bind()\n            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch, way_back=way_back)\n',
+        (KCT + "test_killed_at_any_statement_one_password_opens_it",),
+        "lockout: the takeover is two transactions, and a cut between them leaves half",
+    ),
+    Mutant(
+        "KC24", "open", KCS,
+        '            if resync is None:\n                raise key_change.ServerWentBack() from exc\n',
+        '            resync = resync or {"confirmed": True}\n',
+        (KCL + "test_without_consent_nothing_is_taken_and_nothing_sent",),
+        "the server's older state is taken without the user's word",
+    ),
+    Mutant(
+        "KC25", "revert", KCS,
+        'key_epoch=key_epoch, before_commit=still_ahead)',
+        'key_epoch=key_epoch)',
+        (KCL + "test_cut_at_every_request_one_password_opens_it",),
+        "a cut in the resend leaves a device whose keys the server does not know and that no longer asks for the password",
+    ),
+    Mutant(
+        "KC26", "revert", KCS,
+        '                if self._linked_to is not None:  # what this device wrote since with the keys put back\n                    ring = (*ring, self._linked_to.signing_pk)\n',
+        '',
+        (KCL + "test_cut_at_every_request_one_password_opens_it",),
+        "after a cut in the resend no full resync ever gets through: the device's own records do not verify",
+    ),
+    Mutant(
+        "KC27", "revert", KCS,
+        '        published = (same_keys and account_keypair.confirmed_genesis is not None\n',
+        '        published = (False and account_keypair.confirmed_genesis is not None\n',
+        ("tests/test_account_anchor_bundle.py",),
+        "an anchor published with the answer lost never reaches this device",
+    ),
+    Mutant(
+        "KC28", "open", KCO,
+        '            except key_change.ServerWentBack:\n                if not take_server_state:\n                    raise\n',
+        '            except key_change.ServerWentBack:\n',
+        (KCR + "test_cli_asks_before_it_takes_a_server_that_went_back",),
+        "a reset with shares takes the server's older state without asking",
+    ),
+    Mutant(
+        "KC29", "revert", KCO,
+        '            client.adopt_rotated_key_material(vault, new_password)\n            return\n',
+        '            raise RuntimeError()\n',
+        (KCR + "test_a_reset_taken_and_the_network_gone", KCR + "test_a_reset_killed_at_any_statement"),
+        "lockout: after a reset whose answer was lost neither a second try nor the shares help",
+    ),
+    Mutant(
+        "KC30", "open", KCO,
+        '            if _server_holds(client, blob["wrapped_kek"]):\n                return\n',
+        '            return\n',
+        (KCR + "test_a_setup_the_server_did_not_take_keeps_the_shares_printed_before",),
+        "shares the server never got are printed as working",
+    ),
+    Mutant(
+        "KC31", "revert", KCO,
+        '        vault.keep_org_recovery(new)\n        try:\n',
+        '        try:\n',
+        (KCR + "test_the_setup_is_one_request_with_its_log_records", KCR + "test_a_reset_reaches_every_device_and_the_shares_go_on_working"),
+        "the shares on the paper do not open this device",
+    ),
+    Mutant(
+        "KC32", "revert", "src/sezam/cli.py",
+        '        click.echo(f"Recovery failed: {e} The shares keep working.", err=True)\n        _session_by_shares(vault, parsed_shares)\n',
+        '        click.echo(f"Recovery failed: {e} The shares keep working.", err=True)\n',
+        (KCR + "test_cli_offline_the_shares_open_this_device",),
+        "with the password forgotten and no server the shares open nothing",
+    ),
+    Mutant(
+        "KC33", "revert", KCO,
+        '            client._found_team_log_alone()\n            client.push()\n',
+        '            pass\n',
+        (KCR + "test_a_reset_after_the_server_went_back",),
+        "lockout: a lone admin whose server lost the recovery key cannot reset with his shares",
+    ),
+    Mutant(
+        "KC34", "open", KCS,
+        '        pending_states.refuse_old_change(self._db)\n',
+        '',
+        ("tests/test_old_key_change_left.py",),
+        "a sync over a change an older version left half done",
+    ),
+    Mutant(
+        "KC35", "revert", KC,
+        '        elif error == "envelope references unknown DEK":\n            left_out.add(obj["parent_ref"])\n',
+        '',
+        (KCL + "test_nor_does_the_folder_key_of_somebody_else",),
+        "one folder newer than the backup stops every change of a member's keys",
+    ),
+    Mutant(
+        "KC36", "revert", KCS,
+        '                absent=key_change.folder_keys_not_sealed(vault, sender.team_state()),\n',
+        '',
+        (KCL + "test_a_folder_that_waits_for_its_next_key_stops_nothing",),
+        "lockout: the keys wait for a folder's next key, which the server takes only with those keys",
+    ),
+    Mutant(
+        "KC37", "revert", "src/sezam/vault/sync_resync.py",
+        '        if self._resynced is not None:  # the takeover of the keys this one asked for did it\n',
+        '        if False:\n',
+        (KCL + "test_the_copy_the_command_names_holds_what_was_never_sent",),
+        "the copy the command names is one from after the unsent changes were gone",
+    ),
+    Mutant(
+        "KC38", "revert", KCS,
+        '        """Perform challenge-response auth, get JWT."""\n        self._resynced = None\n',
+        '        """Perform challenge-response auth, get JWT."""\n',
+        (KCL + "test_a_full_resync_asked_for_later_is_one_of_its_own",),
+        "a full resync asked for later does nothing and names an old copy",
+    ),
+    Mutant(
+        "KC39", "revert", "src/sezam/cli.py",
+        '            except KeyEpochStale:\n                # The full resync itself asks',
+        '            except ZeroDivisionError:\n                # The full resync itself asks',
+        (KCL + "test_the_copy_the_command_names_holds_what_was_never_sent",),
+        "'sezam pull --full-resync', the way every message names, fails where the server lost the account's keys",
+    ),
+    Mutant(
+        "KC40", "revert", KCS,
+        '        remember()\n        with key_change.online():\n',
+        '        with key_change.online():\n',
+        (KCL + "test_cut_at_every_request_one_password_opens_it",),
+        "after a cut the device takes the server's older keys for the newer ones, which its anchor refuses for good",
+    ),
+    Mutant(
+        "KC41", "revert", KCS,
+        '                remember()  # under the KEK the vault has now\n',
+        '',
+        (KCL + "test_cut_at_every_request_one_password_opens_it",),
+        "the same after a cut in the middle of the full resync",
+    ),
+    Mutant(
+        "KC42", "revert", KC,
+        '                if exc.code != IDENTITY_KEY_RETIRED:\n                    raise\n',
+        '                raise\n',
+        ("tests/test_review10_readmit.py::test_a_member_who_lost_the_rotated_device_is_readmitted",),
+        "a member whose keys the log retired cannot make new ones: no way back for him",
+    ),
+    Mutant(
+        "KC43", "open", "src/sezam/vault/sync_resync.py",
+        '            and server_versions[obj["id"]] >= own_wraps.get(obj["id"], (b"", 0))[1]\n',
+        '',
+        ("tests/test_sync_state_machine.py::test_sync_state_machine_saved_program"
+         "[SecondAdminMachine-r13-d26-sa-reseed-behind-the-log]",),
+        "a server that sends an old copy of a key after a password change takes the wrap that opens",
     ),
 )
 

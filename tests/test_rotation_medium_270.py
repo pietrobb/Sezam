@@ -43,8 +43,8 @@ def test_grant_after_the_members_rotation_seals_for_the_new_key(
         assert result.exit_code == 0, result.output
     finally:
         Vault.lock(bob)
-    # The old envelope is sealed for a key Bob no longer has.
-    assert _readable_passwords(_web_login(url, "bob", PASSWORD, {})) == {}
+    # Bob's device sealed the folder for his new keys itself (SPEC Q8).
+    assert _readable_passwords(_web_login(url, "bob", PASSWORD, {})) == {"vpn": "ops-pw"}
 
     # The admin confirms Bob's new key and grants the folder again.
     client = _client(admin, url)
@@ -74,12 +74,12 @@ def test_lost_response_of_own_rotation_is_recognised(team, monkeypatch):  # noqa
     def lost_reply(self, method, path, body=None, **kwargs):
         resp = real_request(self, method, path, body, **kwargs)
         if path == "/api/sync" and method == "POST" and body and body.get("key_rotation"):
-            raise RuntimeError("Network error: connection reset")
+            raise OSError("connection reset")
         return resp
 
     monkeypatch.setattr(SyncClient, "_request", lost_reply)
     result = _rotate(admin, monkeypatch)
-    assert "server was not updated" in result.output, result.output
+    assert result.exit_code == 0, result.output
     monkeypatch.setattr(SyncClient, "_request", real_request)
     # The server took the rotation; only its answer was lost.
     assert _hex(_user(db, admin_id)["signing_pk"]) == admin.keypair.signing_pk.hex()
@@ -88,14 +88,13 @@ def test_lost_response_of_own_rotation_is_recognised(team, monkeypatch):  # noqa
     # and the device reported keys changed by another device (KeyEpochStale).
     later = _client(admin, url)
     assert later.push()["conflicts"] == []
-    assert (pending_states.key_change_journal(admin.db) or None) is None
     assert (pending_states.rekey_batch(admin.db) or None) in (None, {})
     assert _client(admin, url).pull() is not None
     member = _web_login(url, "bob", PASSWORD, {})
     assert _readable_passwords(member) == {"vpn": "ops-pw"}
 
 
-def test_lost_offline_rotation_sends_no_envelope_under_its_key(
+def test_a_rotation_offline_changes_nothing_and_the_other_devices_one_is_taken_over(
     team, monkeypatch, tmp_path  # noqa: F811
 ):
     url, db, admin, admin_client, bob_id, folders = team
@@ -106,14 +105,13 @@ def test_lost_offline_rotation_sends_no_envelope_under_its_key(
     other = Vault(tmp_path / "admin2")
     other.unlock(PASSWORD)
     try:
-        # The second device rotates offline; the first one rotates online.
-        real_push = SyncClient.push
-        monkeypatch.setattr(SyncClient, "push", lambda self: (_ for _ in ()).throw(
-            RuntimeError("Network error: connection refused")
-        ))
-        assert "server was not updated" in _rotate(other, monkeypatch).output
-        lost_key = other.keypair.encryption_pk
-        monkeypatch.setattr(SyncClient, "push", real_push)
+        # The second device is offline; the first one rotates online.
+        before = other.keypair.encryption_pk
+        with monkeypatch.context() as m:
+            m.setattr(SyncClient, "_request", lambda *a, **k: (_ for _ in ()).throw(OSError("connection refused")))
+            result = _rotate(other, monkeypatch)
+        assert result.exit_code == 1 and "You are offline. Nothing was changed" in result.output, result.output
+        assert other.keypair.encryption_pk == before
         assert _rotate(admin, monkeypatch).exit_code == 0
         winner = admin.keypair
 
@@ -135,10 +133,8 @@ def test_lost_offline_rotation_sends_no_envelope_under_its_key(
     finally:
         Vault.lock(other)
 
-    # Nothing sealed with the lost rotation's key reached the server.
     [envelope] = _envelopes(db, bob_id)
     bob_pk = _client(admin, url).verified_encryption_pk(bob_id)
     open_envelope(bytes(envelope["payload"]), winner.to_nacl_private_key().encode(), bob_pk)
-    assert lost_key != winner.encryption_pk
     member = _web_login(url, "bob", PASSWORD, {})
     assert _readable_passwords(member) == {"vpn": "ops-pw"}

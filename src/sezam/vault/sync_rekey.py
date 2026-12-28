@@ -29,11 +29,11 @@ from .sync_common import (
     vouched_access_level,
 )
 from .sync_writers import AUTHOR_REFUSED_META, REFUSED_COPIES_META, UNKNOWN_KEY_WRITES_META
-from .team_log_local import local_team_state, projected_team_state
+from .team_log_local import local_team_state
 from .team_log_state import log_read_once
 
 # Last team-log seq whose member.keys records this device sealed keys for.
-ROTATION_SEALED_META = "team_rotation_sealed_seq"
+
 
 # Same as server/app/routers/sync_held.py MAX_HELD_IDS.
 HELD_IDS_PER_REQUEST = 200
@@ -105,7 +105,7 @@ class RekeyMixin:
                 return {"accepted": [], "conflicts": [], "rollback_warning": pulled["rollback_warning"]}
             self._rebase_pending_rekey()
             items_go_alone(self._db)
-            return self._push_rebased()
+            return self._push()
         if waits is None:
             raise RuntimeError(
                 "Atomic re-key batch conflict; it stays pending for the next sync "
@@ -138,7 +138,7 @@ class RekeyMixin:
             return
         pending = pending_states.rekey_batch(self._db)
         dek_map = pending.get("dek_map")
-        if not dek_map and self._dek_mgr is not None and not pending.get("identity_rotation"):
+        if not dek_map and self._dek_mgr is not None:
             # R17-N8, capability finding 689: a batch with no new key (a level
             # change: an envelope and its access.set) has nothing to re-seal.
             # The pull just made may have changed it (a removal took its
@@ -593,8 +593,8 @@ class RekeyMixin:
         """The pending batch's unsent envelopes to ``removed`` leave it (never sent)."""
         pending = pending_states.rekey_batch(self._db)
         object_ids = list(pending.get("object_ids") or [])
-        if not object_ids or not removed or pending.get("identity_rotation"):
-            return  # a rotation's envelopes are judged by its own rules (key vouchers)
+        if not object_ids or not removed:
+            return
         withdrawn = {t["id"] for t in pending.get("envelope_tombstones") or []}
         with self._db.transaction(immediate=True):
             dropped = [
@@ -1124,71 +1124,6 @@ class RekeyMixin:
                 outbox.queue_writes(
                     self._db, "nodes", "id = (SELECT node_id FROM deks WHERE id = ?)", (current,)
                 )
-
-    def _seal_to_rotated_members(self) -> None:
-        """Seal the current team keys again to a member who rotated its identity.
-
-        Review 1141a20 H1 / goal #369: a member cannot seal team keys, so after
-        its member.keys only envelopes on its retired encryption key existed
-        and its next unlock opened nothing. An admin device holding a folder's
-        current key seals it to the member's new key (the signed record names
-        it), once per member.keys record; the marker moves in the same
-        transaction as the envelopes, which go out with their folder.
-        """
-        from ..crypto.envelope_crypto import create_envelope, open_envelope
-
-        if self._dek_mgr is None or self._keypair is None:
-            return
-        state = self.team_state()
-        if state is None:
-            return
-        done = int(self._db.get_meta(ROTATION_SEALED_META) or -1)
-        if done >= state.head_seq:
-            return  # no record since: nothing to ask (team_log_trusted opens old keys)
-        bodies = [row["body"] for row in self._db.fetchall(
-            "SELECT body FROM team_log WHERE seq > ? AND seq <= ? ORDER BY seq",
-            (done, state.head_seq),
-        )]
-        projected = projected_team_state(self._db, self._user_id)
-        # docs/CORE_UNIFICATION.md U7e: who gets an envelope, and whether the
-        # marker moves, is the core's (core/src/teamlog/rotated.rs).
-        plan = sync_core.call(
-            "team_log_rotated_seals", state=state.to_core(), done=done, bodies=bodies,
-            user_id=self._user_id, trusted=bool(self.team_log_trusted(state)),
-            blocked=bool(pending_states.blocker(self._db, pending_states.GRANT_AGAIN)),
-            withheld=sorted(queued_for_removal(self._db)),
-            projected=None if projected is None else projected.to_core(),
-        )
-        own_sk = self._keypair.to_nacl_private_key().encode()
-        with self._db.transaction():
-            for seal in plan["seal"]:
-                dek_id, uid, level = seal["dek_id"], seal["user_id"], seal["level"]
-                if not self._db.fetchone("SELECT 1 FROM deks WHERE id = ?", (dek_id,)):
-                    continue  # another admin holds it
-                pk = bytes.fromhex(seal["encryption_pk"])
-                sealed = False
-                for env in self._db.fetchall(
-                    "SELECT encrypted_dek, access_level FROM access_envelopes "
-                    "WHERE dek_id = ? AND user_id = ? AND created_by = ?",
-                    (dek_id, uid, self._user_id),
-                ):
-                    try:
-                        open_envelope(bytes(env["encrypted_dek"]), own_sk, pk)[:] = bytes(32)
-                        sealed = sealed or env["access_level"] == level
-                    except CryptoError:
-                        pass
-                if sealed or self._is_back_unasked(state, dek_id, uid):
-                    continue  # a retry after a crash, or a grant made after the rotation; or I7
-                self._db.execute(
-                    "INSERT INTO access_envelopes "
-                    "(id, dek_id, user_id, created_by, access_level, encrypted_dek) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (new_ulid(), dek_id, uid, self._user_id, level,
-                     create_envelope(self._dek_mgr.unlock_dek(dek_id), own_sk, pk)),
-                )
-                outbox.queue_write(self._db, seal["folder"])
-            if plan["advance"]:
-                self._db.set_meta(ROTATION_SEALED_META, str(state.head_seq))
 
     def _successor_dek(
         self, dek_id: bytes, dek: bytearray, folder_id: Optional[str]

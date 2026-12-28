@@ -17,6 +17,7 @@ import pytest
 from sezam import cli
 from sezam.vault.crud import Vault
 from sezam.vault.snapshots import list_snapshots, take_snapshot
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import _opens_with
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
@@ -55,7 +56,7 @@ def _check_way_back(tmp_path, device, old_salt) -> None:
     assert _reasons(vault_dir) == ["server-connect"]
 
     # A real password change still drops it.
-    reopened.change_password(PASSWORD, NEW_PASSWORD)
+    change_keys(reopened, PASSWORD, NEW_PASSWORD)
     assert "server-connect" not in _reasons(vault_dir)
     reopened.lock()
 

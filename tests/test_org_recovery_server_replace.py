@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from sezam import cli
 from sezam.vault import org_recovery_server
-from sezam.vault.sync_client import SyncClient
+from tests.key_changes import print_shares
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -33,7 +33,7 @@ def test_setup_does_not_silently_replace_the_recovery_from_elsewhere(
     server, tmp_path, monkeypatch  # noqa: F811
 ):
     url, db = server
-    _connected(url, tmp_path / "laptop", registered=True).lock()  # e.g. the web
+    _connected(url, tmp_path / "laptop").lock()  # e.g. the web
     before = _blob(db)
     phone = _vault(tmp_path / "phone", "admin")
     cli._server_connect_flow(url, phone, PASSWORD)
@@ -51,10 +51,12 @@ def test_setup_does_not_silently_replace_the_recovery_from_elsewhere(
     assert _blob(db)["recovery_signing_pk"] != before["recovery_signing_pk"]
 
 
-def _second_admin(url, db, admin, path, monkeypatch):
+def _second_admin(url, db, admin, path, monkeypatch, *, shares_first=False):
     invitation = _client(admin, url).create_invitation()
     monkeypatch.setattr(cli, "_poll_for_approval", lambda *a, **k: None)
     bob = _vault(path, "bob")
+    if shares_first:
+        print_shares(bob, PASSWORD)
     cli._server_register_and_upload(
         url, bob, PASSWORD, is_bootstrap=False, invitation_token=invitation["invitation_token"], genesis_hash=invitation.get("genesis_hash")
     )
@@ -78,7 +80,7 @@ def _second_admin(url, db, admin, path, monkeypatch):
 
 def test_replace_over_another_admin_names_the_way_out(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
-    admin = _connected(url, tmp_path / "admin", registered=True)
+    admin = _connected(url, tmp_path / "admin")
     admin_id = admin.db.get_meta("user_id")
     bob = _second_admin(url, db, admin, tmp_path / "bob", monkeypatch)
     admin.lock()
@@ -101,16 +103,14 @@ def test_replace_over_another_admin_names_the_way_out(server, tmp_path, monkeypa
 
 def test_unlock_does_not_advise_replace_over_another_admin(server, tmp_path, monkeypatch):  # noqa: F811
     url, db = server
-    admin = _connected(url, tmp_path / "admin", registered=True)
-    bob = _second_admin(url, db, admin, tmp_path / "bob", monkeypatch)
+    admin = _connected(url, tmp_path / "admin")
+    bob = _second_admin(url, db, admin, tmp_path / "bob", monkeypatch, shares_first=True)
     try:
-        bob.setup_org_recovery(threshold=2, shares=3)  # its registration would get a 409
-        stored = []
-        monkeypatch.setattr(SyncClient, "store_org_recovery", lambda *a: stored.append(a))
+        before = _blob(db)
         note = org_recovery_server.register_while_password_known(bob, PASSWORD)
         assert note and "allow-key-reset" in note
         assert "'sezam org-recovery-setup --replace'" not in note
-        assert stored == []
+        assert _blob(db) == before
         assert org_recovery_server.register_while_password_known(bob, PASSWORD) is None
     finally:
         admin.lock()

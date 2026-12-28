@@ -97,7 +97,7 @@ def _desktop(confirm):
     client._keypair = generate_keypair()
     client._token = None
     client._report_legacy_kdf_params = lambda: None
-    client._pending_old_keypair = lambda: None
+    client._linked_to = None
     sent = []
     replies = [{"challenge": generate_challenge()[0].hex()}, {"token": "jwt", "username": "carol-2"},
                {"challenge": generate_challenge()[0].hex()}, confirm]

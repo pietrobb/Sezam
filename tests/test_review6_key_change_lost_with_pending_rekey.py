@@ -21,6 +21,7 @@ import pytest
 from sezam.vault import pending_states
 from sezam.vault import revocation
 from sezam.vault.rekey_abandon import abandon_pending_rekey
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_revoke_unseen_grant_sm23 import invite_bob
 from tests.test_rollback_commit_token_sm7 import _folder, _restore, _two_devices
@@ -40,9 +41,8 @@ def test_rekey_push_after_a_restore_lost_the_key_change_takes_over_the_server_ke
     revocation.grant_member(laptop, laptop_client, bob_id, folder, confirm_fingerprint=lambda _fp: True)
     backup = copy.deepcopy(db._storage)
 
-    laptop.change_password(PASSWORD, "new-pw-r6-bg238!")
+    change_keys(laptop, PASSWORD, "new-pw-r6-bg238!")
     laptop_client.push()
-    assert not laptop_client.has_pending_key_change()
     _restore(db, backup)
     undo = _fail_once(laptop_client, "POST", "/api/sync", "before")
     try:

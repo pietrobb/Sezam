@@ -82,7 +82,6 @@ Server: 57 routes, 35 of them change something.
 
 | Operation | Changes | Who may | Decided by | Tests / run by |
 |---|---|---|---|---|
-| `abandon-pending-change` | drops an unsent password or key change | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.abandon_pending_change` |
 | `abandon-rekey` | drops a pending re-key | whoever unlocked the vault (master password, or the broker's session key) | — | runs `rekey_abandon:abandon_pending_rekey`<br>`pending_states:set_revocation_queue` |
 | `ai log` | — | — | — | — |
 | `ai off` | turns AI access off; on an unlocked vault also anchors the 'off' on the sync server | whoever unlocked the vault (master password, or the broker's session key) | — | runs `ai_access:disable` |
@@ -91,7 +90,7 @@ Server: 57 routes, 35 of them change something.
 | `ai-host-setup` | the AI host's local configuration files | whoever unlocked the vault (master password, or the broker's session key) | `local` | — |
 | `allow-key-reset` | a member's one-time key reset | an admin on the server (users.is_admin) | — | runs `SyncClient.allow_key_reset` |
 | `broker install-service` | installs the broker service | the operating system user | `local` | — |
-| `change-password` | the master password and the account's key material | the signed-in account, for itself | — | runs `Vault.change_password`<br>`SyncClient.push` |
+| `change-password` | the master password and the account's key material | the signed-in account, for itself | — | runs `SyncClient.change_password`<br>`Vault.change_password` |
 | `conflicts resolve` | settles a pull conflict | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.resolve_conflict` |
 | `connect` | connects a vault to a server account | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.authenticate`<br>`Vault.rebind_server_identity`<br>`onboarding:finish_bootstrap_upload` |
 | `create-personal` | a personal folder | the signed-in account, for itself | `POST /api/sync` | runs `Vault.create_personal_folder` |
@@ -99,7 +98,6 @@ Server: 57 routes, 35 of them change something.
 | `export` | — (writes a plaintext export to a file) | — | — | runs `Vault.read_entry` |
 | `export-key` | — (writes the wrapped key to a file the user names) | — | — | — |
 | `fingerprint` | — | — | — | — |
-| `finish-pending-change` | completes an older queued key change | the signed-in account, for itself | — | runs `SyncClient.finish_pending_change`<br>`SyncClient.push` |
 | `generate` | — | — | — | — |
 | `get` | — | — | — | runs `Vault.find_entry_by_path` |
 | `grant-access` | a member's access to a folder | the team admin in the local team log; the server takes only records the log allows | — | runs `revocation:grant_member` |
@@ -111,14 +109,14 @@ Server: 57 routes, 35 of them change something.
 | `lock` | — | — | — | — |
 | `mcp-policy` | an entry's AI policy | whoever unlocked the vault (master password, or the broker's session key) | `POST /api/sync` | runs `Vault.update_entry` |
 | `mcp-serve` | — (serves the MCP tools below) | — | — | — |
-| `org-recovery` | the KEK from recovery shares | whoever holds the threshold of shares | — | runs `Vault.org_recovery` |
+| `org-recovery` | the password, with the recovery shares | whoever holds the threshold of shares | — | runs `org_recovery_server:reset_with_shares` |
 | `org-recovery-setup` | the organisation's recovery | the team admin in the local team log; the server takes only records the log allows | — | runs `org_recovery_server:setup_and_register` |
 | `provision-device` | a one-time device token | the signed-in account, for itself | — | runs `SyncClient.create_provisioning_token` |
 | `pull` | applies the server's changes | whoever unlocked the vault (master password, or the broker's session key) | — | runs `SyncClient.pull`<br>`SyncClient.drop_retired_key_holds` |
 | `push` | sends local changes | a team member; each object by the signer's write access, team folders by the log | — | runs `revocation:push_with_queued_revocations` |
 | `restore` | replaces the vault with a backup file | whoever unlocked the vault (master password, or the broker's session key) | — | runs `snapshots:stage_file`<br>`snapshots:install_staged` |
 | `revoke-user` | removes a member | the team admin in the local team log; the server takes only records the log allows | — | runs `revocation:revoke_member` |
-| `rotate-identity` | the account's identity keys | the signed-in account, for itself | — | runs `Vault.change_password`<br>`SyncClient.push` |
+| `rotate-identity` | the account's identity keys | the signed-in account, for itself | — | runs `SyncClient.change_password` |
 | `search` | — | — | — | runs `Vault.search` |
 | `server rejoin` | this account on a server a backup lost | whoever unlocked the vault (master password, or the broker's session key) | — | runs `reseed:rejoin_server` |
 | `server reseed` | the first admin of an empty server | whoever unlocked the vault (master password, or the broker's session key) | — | runs `reseed:reseed_server` |
@@ -177,7 +175,7 @@ Local changes; the push sends them and the server decides there.
 |---|---|---|---|---|
 | `adopt_account_kek` | this device's KEK wrap: the account KEK after a password recovery | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review7_stale_kek_pull.py |
 | `bind_taken_over_identity` | the server's account keypair, at the end of a takeover of rotated key material | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.adopt_rotated_key_material` |
-| `change_password` | the KEK wrap and, queued for the push, the account's key material | the signed-in account, for itself | `POST /api/sync` | test_sync_state_machine.py |
+| `change_password` | the KEK wrap of a vault without a server (with one: SyncClient.change_password) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_key_change_cut_everywhere.py |
 | `create_entry` | a new entry | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_e2e_scenarios.py |
 | `create_node` | a new folder | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_e2e_scenarios.py |
 | `create_personal_folder` | a personal folder with a key of its own (no admin envelope) | the signed-in account, for itself | `POST /api/sync` | test_team_log_personal_root_desktop.py |
@@ -189,16 +187,18 @@ Local changes; the push sends them and the server decides there.
 | `get_field_value` | — | — | — | test_review9_team_identity.py |
 | `get_tree` | — | — | — | test_vault.py |
 | `grant_folder_access` | an access envelope with the folder key, and the log's access.set | the team admin in the local team log; the server takes only records the log allows | `POST /api/sync`<br>`POST /api/team-log` | test_grant_folder_access.py<br>test_review9_desktop_tree_authority.py |
-| `held_kdf` | — (a copy of the unlocked KEK, for re-sending a lost rotation with its own salt) | — | — | test_lost_rotation_sent_again_sm23b.py |
 | `holds_unopenable_key` | — (a row of a key this vault does not open (a re-key from it is not made here)) | — | — | test_r13_d15_sa_web_lost_rekey.py |
-| `key_change_unpushed` | — | — | — | test_inv7_unlock_never_blocked.py |
+| `keep_org_recovery` | the wrap printed shares open here | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `org_recovery_server:setup_and_register` |
 | `list_entries` | — | — | — | test_gui_e2e_flow.py |
 | `list_nodes` | — | — | — | test_gui_e2e_flow.py |
 | `lock` | forgets the unlocked keys | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
 | `move_entry` | moves an entry (re-sealed to the target folder's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `move_node` | moves a folder (re-sealed to the target's key) | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_review9_move_node_reseal.py |
+| `new_org_recovery` | — (makes printed shares in memory) | — | — | run by `org_recovery_server:setup_and_register` |
+| `note_org_recovery` | the audit record of a reset with shares | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `org_recovery_server:reset_with_shares` |
+| `open_with_shares` | opens the vault with printed shares | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_org_recovery_in_one_request.py |
 | `opens_key` | — | — | — | test_r13_d15_sa_web_lost_rekey.py |
-| `org_recovery` | the KEK from the recovery shares; a new password and key material, pushed | whoever holds the threshold of recovery shares | `POST /api/sync`<br>`POST /api/org-recovery/keypair` | test_review8_org_recovery_lost_answer_h9.py |
+| `org_recovery` | a new password proved with printed shares: on the server, then the KEK wrap here | whoever holds the threshold of recovery shares | `POST /api/sync` | test_org_recovery_in_one_request.py |
 | `org_recovery_configured` | — | — | — | test_org_recovery_resetup_review_n4.py |
 | `password_form` | — | — | — | test_password_nfc_review_m8.py |
 | `read_entry` | — | — | — | test_e2e_scenarios.py |
@@ -211,8 +211,9 @@ Local changes; the push sends them and the server decides there.
 | `resolve_path` | — | — | — | test_e2e_scenarios.py |
 | `seal_handover_envelopes` | seals the keys the next admin lacks (sent with the role change) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.team_migration:hand_over_admin` |
 | `search` | — | — | — | test_spec_compliance.py |
+| `set_password_after_shares` | the KEK wrap of a vault without a server, after its shares opened it | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `org_recovery_server:reset_with_shares` |
 | `settle_handover_envelopes` | drops or marks sent the envelopes of a handover that failed or landed | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.team_migration:hand_over_admin` |
-| `setup_org_recovery` | the recovery shares and a recovery wrap of the KEK (sent by setup_and_register) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_org_recovery_resetup_review_n4.py |
+| `setup_org_recovery` | printed shares of a vault without a server | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_org_recovery_resetup_review_n4.py |
 | `unlock` | opens the vault with the master password | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_e2e_scenarios.py |
 | `unlock_with_kek` | opens the vault with a KEK (broker session) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_ai_s1b_control.py |
 | `update_entry` | an entry's fields | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
@@ -226,18 +227,17 @@ The client side of every route; the team log's records are checked against the l
 
 | Operation | Changes | Who may | Decided by | Tests / run by |
 |---|---|---|---|---|
-| `abandon_pending_change` | drops this device's unsent password or key change | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_stuck_key_change_escape.py |
 | `accept_own_team_log` | stores records the server accepted | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
-| `add_identity_team_record` | the log's member.keys for an identity rotation | the signed-in account, for itself | `POST /api/sync` | run by `SyncClient.push` |
 | `adopt_logged_org_recovery` | a local KEK wrap of a recovery the log names (set up elsewhere) | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
 | `adopt_rotated_key_material` | this device's key material: a password change made on another device | the signed-in account, for itself | `POST /api/auth/recover` | test_rival_key_change_same_epoch_sm30.py |
 | `allow_key_reset` | lets a member replace its key material once | an admin on the server (users.is_admin) | `POST /api/users/{user_id}/allow-key-reset` | test_key_material_needs_password.py |
-| `anchor_org_recovery` | queues the log's org.recovery naming this vault's recovery key | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | run by `sezam.vault.org_recovery_server:setup_and_register` |
+| `anchor_org_recovery` | queues the log's org.recovery naming this vault's recovery key | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | run by `SyncClient.push` |
 | `append_team_log` | team log records, sent now (queued if that fails) | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | test_team_log_desktop_pull.py |
 | `approve_user` | activates a pending account | an admin on the server (users.is_admin) | `PATCH /api/users/{user_id}/approve` | test_grant_folder_access.py |
 | `authenticate` | a session (consumes a challenge) | the signed-in account, for itself | `POST /api/auth/verify` | test_review9_retired_key_after_restore.py |
 | `carry_held_keys` | seals to this account, kept here only, keys of own items held by envelopes about to be withdrawn or lose their sender | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
 | `carry_keys_of_removed` | carry_held_keys for envelopes from members a stored log removes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.pull`<br>`SyncClient.push` |
+| `change_password` | the account's password, KDF or own keys, with every own key, in one request; then this device's KEK wrap | the signed-in account, for itself | `POST /api/sync` | test_key_change_cut_everywhere.py |
 | `close_rekey_if_landed` | closes a pending re-key the server already took | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
 | `confirm_tofu_key_change` | a member's changed pinned key, after its fingerprint was verified | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_conformance.py |
 | `continue_identity_in_log` | links the account's current keys to the ones the log names | the signed-in account, for itself | `POST /api/team-log`<br>`POST /api/team-log/restore` | run by `SyncClient.push`<br>`SyncClient.pull` |
@@ -246,9 +246,7 @@ The client side of every route; the team log's records are checked against the l
 | `dirty_object_count` | — | — | — | test_sync_state_machine.py |
 | `discard_set_aside_team_changes` | drops team changes set aside (refused by the log) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_team_queue.py |
 | `drop_retired_key_holds` | forgets held-back copies a retired key signed (never applied); unsent work stays | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r11_p1_5_drop_retired_holds.py |
-| `drop_superseded_org_recovery` | withholds a local recovery setup the server reports replaced | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review13_org_recovery_queued_record.py |
 | `drop_team_grant` | drops a queued grant the log refuses | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
-| `finish_pending_change` | adds the server password's proof to an older queued change | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review11_pre_proof_change.py |
 | `flush_team_log` | sends queued team records | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log`<br>`POST /api/team-log/restore` | test_review13_team_queue_race.py |
 | `fold_unlogged_folder_keys` | re-seals folders below a team folder to the keys the log knows | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | run by `SyncClient.push` |
 | `found_team_log` | the log's genesis, by this account | the team admin in the local team log; the server takes only records the log allows (the server's admin before a genesis) | `POST /api/team-log` | test_review9_team_log_restore.py |
@@ -256,7 +254,7 @@ The client side of every route; the team log's records are checked against the l
 | `full_resync_blocker` | — | — | — | test_sync_state_machine.py |
 | `get_ai_policy` | — | — | — | test_ai_s1e_server_mariadb.py |
 | `get_pull_conflicts` | — | — | — | test_sync_state_machine.py |
-| `has_pending_key_change` | — | — | — | test_sync_state_machine.py |
+| `identity_record` | — (member.keys for the account's new keys) | — | — | run by `SyncClient.change_password` |
 | `list_shares` | — | — | — | test_crypto.py |
 | `list_users` | — | — | — | test_crypto.py |
 | `pending_team_changes` | — | — | — | test_review10_team_queue.py |
@@ -265,25 +263,25 @@ The client side of every route; the team log's records are checked against the l
 | `poll_share_notifications` | claims this account's share view notifications | the signed-in account, for itself | `GET /api/share-notifications` | test_gui_full.py |
 | `prepare_key_change` | — (logs in and pulls) | — | — | test_review9_team_identity.py |
 | `pull` | applies the server's objects and team log, each checked against the log and signatures (the server's data is checked, not trusted (INV-3)) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_state_machine.py |
-| `push` | sends dirty objects, key changes and queued team records | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
+| `push` | sends dirty objects and queued team records | a team member; each object by the signer's write access, team folders by the log | `POST /api/sync` | test_sync_state_machine.py |
 | `put_ai_policy` | this account's signed AI kill switch | the signed-in account, for itself | `PUT /api/ai-policy` | test_ai_s1e_server_mariadb.py |
 | `queue_team_changes` | queues team records for the next push; refused now if the log's rules would | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review13_team_queue_race.py |
 | `queue_team_grant` | queues a grant's records with its envelope; refused now if the rules would | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `sezam.vault.revocation:grant_member` |
 | `rekey_batch_on_server` | — | — | — | test_r15_rekey_held_many_deks.py |
 | `require_trusted_team_log` | — | — | — | test_inv7_personal_push_while_refused.py |
 | `resolve_conflict` | settles a pull conflict (keep local or server) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_sync_state_machine.py |
-| `retry_org_recovery_rewrap` | re-stores the recovery blob (signed by the recovery key) | the team admin in the local team log; the server takes only records the log allows | `POST /api/org-recovery/store` | run by `SyncClient.push` |
 | `retry_set_aside_team_changes` | queues set-aside team changes again | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_team_queue.py |
 | `revoke_share` | deletes a share link | its creator, or an admin on the server (users.is_admin) | `DELETE /api/share/{share_id}` | test_crypto.py |
 | `revoke_user` | revokes an account on the server | an admin on the server (users.is_admin) | `DELETE /api/users/{user_id}` | test_vault.py |
 | `rotation_carried_keys` | — (keys held only by an envelope to the current identity that own items use) | — | — | run by `SyncClient.adopt_rotated_key_material` |
-| `rotation_holds_back_stale` | keeps this account's own reissue for a folder waiting for a re-key | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.push` |
+| `rotation_vouchers` | — (what the replaced key signed, vouched) | — | — | run by `SyncClient.change_password` |
 | `send_handover` | the member.role records and the next admin's envelopes, one atomic request | the team admin in the local team log; the server takes only records the log allows | `POST /api/team-log` | run by `sezam.vault.team_migration:hand_over_admin` |
 | `server_org_recovery_stale` | — | — | — | run by `sezam.cli:change_password` |
 | `set_aside_refused_team_changes` | sets aside a queued change the log no longer takes | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.queue_team_grant` |
 | `set_aside_team_changes` | sets queued team changes aside | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_review10_team_queue.py |
 | `set_dek_manager` | the key manager the checkpoint is encrypted with | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_crypto.py |
-| `store_org_recovery` | registers this vault's recovery key on the server | an admin on the server (users.is_admin), with the password | `POST /api/org-recovery/store` | test_lone_admin_org_recovery.py |
+| `staged` | — (sends all but the last part of a batch over one request's limits) | — | — | run by `SyncClient.push` |
+| `take_over` | this device's login record: the KEK, epoch and own keys the server has | whoever unlocked the vault (master password, or the broker's session key) | `local` | run by `SyncClient.adopt_rotated_key_material` |
 | `team_log_records` | — (signs records onto the local head; stores nothing) | — | — | test_team_log_desktop.py |
 | `team_log_refusal` | — | — | — | test_inv7_unlock_never_blocked.py |
 | `team_log_trusted` | — | — | — | test_team_log_desktop.py |
@@ -333,15 +331,15 @@ Keyed `module:function` under `sezam.vault`.
 | `onboarding:pin_invited_genesis` | pins the genesis the admin's invitation link names (#g=) | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_s6_members_need_team_log.py |
 | `oplock:exclusive` | — (the vault's operation lock) | — | — | test_review6_vault_oplock.py |
 | `oplock:patience` | — (how long the operation lock waits after the AI brake (R11-P0-5)) | — | — | run by `sezam.mcp.control:pull_brake` |
-| `org_recovery_server:register_while_password_known` | the recovery blob on the server | an admin on the server (users.is_admin), with the password | `POST /api/org-recovery/store` | test_org_recovery_server_replace.py |
+| `org_recovery_server:held_wrap` | — | — | — | test_org_recovery_setup_before_connect.py |
+| `org_recovery_server:register_while_password_known` | the recovery blob on the server | an admin on the server (users.is_admin), with the password | `POST /api/sync` | test_org_recovery_server_replace.py |
 | `org_recovery_server:registration_issue` | — | — | — | test_org_recovery_stale_told.py |
-| `org_recovery_server:setup_and_register` | the recovery shares, the blob on the server and the log's org.recovery | the team admin in the local team log; the server takes only records the log allows; an admin on the server (users.is_admin) for the blob | `POST /api/org-recovery/store`<br>`POST /api/team-log` | test_review10_single_admin.py |
+| `org_recovery_server:reset_with_shares` | a new password proved with printed shares: on the server, then the KEK wrap here | whoever holds the threshold of recovery shares | `POST /api/sync`<br>`local` | test_org_recovery_in_one_request.py |
+| `org_recovery_server:setup_and_register` | the recovery shares, the blob on the server and the log's org.recovery | the team admin in the local team log; the server takes only records the log allows; an admin on the server (users.is_admin) for the blob | `POST /api/sync`<br>`POST /api/team-log` | test_review10_single_admin.py |
 | `outbox:queue_write` | queues a local object for the next push | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_inv6_every_writer_locked.py |
 | `pending_states:blocker` | — | — | — | test_pending_states_blocks.py |
-| `pending_states:change_lacks_server_proof` | — | — | — | test_review11_pre_proof_change.py |
 | `pending_states:discard_work_in_unopened_folders` | drops unsent changes below a deleted folder whose key this device cannot open | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_r18_h3_unopened_deleted_folder.py |
-| `pending_states:key_change_journal` | — | — | — | test_review9_team_identity.py |
-| `pending_states:key_reset_way_out` | — | — | — | test_review10_single_admin.py |
+| `pending_states:has_server` | — | — | — | run by `org_recovery_server:setup_and_register` |
 | `pending_states:mark_bootstrap_upload_pending` | notes an unfinished key upload | whoever unlocked the vault (master password, or the broker's session key) | `local` | test_pending_states_blocks.py |
 | `pending_states:pending_states` | — | — | — | test_sync_state_machine.py |
 | `pending_states:rekey_batch` | — | — | — | test_sync_state_machine.py |

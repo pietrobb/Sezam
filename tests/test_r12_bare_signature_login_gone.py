@@ -50,24 +50,23 @@ async def _login_with(app_client, sk, *, bare: bool):
     })
 
 
-def test_the_desktop_s_org_recovery_proof_signs_the_login_message(monkeypatch):
+def test_the_desktop_s_org_recovery_proof_signs_the_login_message():
     """The desktop signed the org recovery challenge bare: only the grace
     period let a lone admin's recovery through."""
     from types import SimpleNamespace
 
     from server.app.auth import auth_challenge_message
-    from sezam.vault import sync_org_recovery
+    from sezam.vault import org_recovery_server
     from sezam.vault.key_rotation import org_recovery_signing_key
 
     secret = bytes(range(32))
     challenge, _ = generate_challenge()
-    monkeypatch.setattr(sync_org_recovery, "open_recovery_secret", lambda *a: bytearray(secret))
-    client = sync_org_recovery.OrgRecoveryMixin()
-    client._dek_mgr = SimpleNamespace(_kek=b"k")
-    client._db = SimpleNamespace(get_meta=lambda key: None)
-    client._request = lambda method, path, body=None: {"challenge": challenge.hex()}
-    proof = client._recovery_proof({}, "ADMIN")
-    pk = bytes(org_recovery_signing_key(secret, 1).verify_key)
+    signing_key = org_recovery_signing_key(secret)
+    client = SimpleNamespace(
+        _user_id="ADMIN", team_state=lambda: None, _found_team_log_alone=lambda: None, push=lambda: None,
+        _request=lambda method, path, body=None, **kw: {"challenge": challenge.hex()})
+    proof, _named = org_recovery_server._reset_proof(client, signing_key)
+    pk = bytes(signing_key.verify_key)
     signature = bytes.fromhex(proof["recovery_signature"])
     assert verify_challenge_signature(challenge, signature, pk)
     VerifyKey(pk).verify(auth_challenge_message(challenge), signature)

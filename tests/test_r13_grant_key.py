@@ -306,7 +306,8 @@ def test_nor_does_it_a_rotated_members(server, tmp_path, monkeypatch):  # noqa: 
         sealed = _envelopes(run, "bob")
         for _ in range(2):  # the refused one is tried again, his is not
             page.pull()
-        assert _envelopes(run, "bob") == sealed == ["read", "read"]
+        # The admin's from before, his own device's for his new keys, the page's.
+        assert _envelopes(run, "bob") == sealed == ["read", "read", "read"]
     finally:
         page.close()
     assert lg.reads(lg.fresh_device(run, "bob-new", "bob"), run) == {"x": "v1"}

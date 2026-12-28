@@ -4,7 +4,7 @@ keeps the vault locked, on the emergency paths either.
 The unlock already opens with a damaged copy or keys naming another genesis
 (tests/test_inv7_unlock_never_blocked.py). A Shamir org recovery and a
 password change are the ways back in when the password is lost or leaked;
-each must open the vault in the same states, the team alone waiting.
+each must work in the same states, the team alone waiting.
 """
 
 from __future__ import annotations
@@ -12,10 +12,12 @@ from __future__ import annotations
 import pytest
 
 from sezam.vault.crud import Vault
+from sezam.vault.key_change import Offline
 from sezam.vault.team_log_local import CONFIRMED_GENESIS_META, local_team_state
+from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
 from tests.test_integration_client_server import PASSWORD, server  # noqa: F401
-from tests.test_inv7_unlock_never_blocked import OTHER_GENESIS, STATES, _device, _Server, _wrap_keys
-from tests.test_team_log_desktop import _client, _found_with_bob, team  # noqa: F401
+from tests.test_inv7_unlock_never_blocked import DAMAGED, OTHER_GENESIS, STATES, _device, _wrap_keys
+from tests.test_team_log_desktop import _found_with_bob, team  # noqa: F401
 
 NEW_PASSWORD = "a-new-recovered-passw0rd!"
 
@@ -30,10 +32,11 @@ def _damage(vault, state, pinned):
         if not pinned:
             vault.db.execute("DELETE FROM vault_meta WHERE key = ?", (CONFIRMED_GENESIS_META,))
             _wrap_keys(vault, None)
+        last = "(SELECT MAX(seq) FROM team_log)"
         if state == "holds_damaged_sig":
-            vault.db.execute("UPDATE team_log SET sig = ? WHERE seq = 2", ("00" * 64,))
+            vault.db.execute(f"UPDATE team_log SET sig = ? WHERE seq = {last}", ("00" * 64,))
         elif state == "holds_damaged_hash":
-            vault.db.execute("UPDATE team_log SET hash = ? WHERE seq = 2", ("00" * 32,))
+            vault.db.execute(f"UPDATE team_log SET hash = ? WHERE seq = {last}", ("00" * 32,))
         elif state == "holds_damaged_genesis_sig":
             vault.db.execute("UPDATE team_log SET sig = ? WHERE seq = 0", ("00" * 64,))
         elif state == "holds_damaged_genesis_hash":
@@ -45,52 +48,78 @@ def _damage(vault, state, pinned):
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "founder_lineage"])
 @pytest.mark.parametrize("state", STATES)
-def test_org_recovery_opens_the_vault(tmp_path, state, pinned):
+def test_the_shares_open_the_vault(tmp_path, state, pinned):
+    """Its server is out of reach: no new password, but nobody is kept out."""
     vault, entry = _device(tmp_path, "none")
     vault.unlock(PASSWORD)
-    shares = vault.setup_org_recovery(threshold=2, shares=3)
+    server_url = vault.db.get_meta("server_url")
+    vault.db.set_meta("server_url", "")
+    shares = print_shares(vault, PASSWORD)
+    vault.db.set_meta("server_url", server_url)
     vault.lock()
     _damage(vault, state, pinned)
 
     recovered = Vault(vault.path)
-    recovered.org_recovery(shares[:2], NEW_PASSWORD)
+    with pytest.raises(Offline):
+        recovered.org_recovery(shares[:2], NEW_PASSWORD)
+    recovered.open_with_shares(shares[:2])
     assert recovered.get_field_value(entry, "password") == "keep-me"
     recovered.lock()
-    recovered.unlock(NEW_PASSWORD)
+    recovered.unlock(PASSWORD)
     assert recovered.get_field_value(entry, "password") == "keep-me"
-    assert _Server(recovered, "same").team_log_refusal() is None or state == "anchor_names_other"
+    recovered.lock()
+
+
+@pytest.mark.parametrize("by", ["password", "shares"])
+@pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "founder_lineage"])
+@pytest.mark.parametrize("state", DAMAGED)
+def test_the_password_change_of_a_damaged_copy_reaches_the_server(team, state, pinned, by):  # noqa: F811
+    """The way out of local_damaged is the next pull; the change makes it
+    first and goes out whole, and the server holds the new key material."""
+    db, admin, admin_client, bob, _ = team
+    _found_with_bob(admin_client, bob)
+    admin_client.pull()
+    shares = print_shares(admin, PASSWORD)
+    admin.lock()
+    _damage(admin, state, pinned)
+    if by == "password":
+        admin.unlock(PASSWORD)
+        change_keys(admin, PASSWORD, NEW_PASSWORD)
+    else:
+        admin.org_recovery(shares[:2], NEW_PASSWORD)
+    assert local_team_state(admin.db) is not None  # fetched again under its pins
+    assert server_has_the_keys_of(db, admin)
+    admin.lock()
+    admin.unlock(NEW_PASSWORD)
 
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "founder_lineage"])
-def test_the_password_change_of_a_damaged_copy_reaches_the_server(team, pinned):  # noqa: F811
-    """The way out of local_damaged is the next pull; after it the change
-    goes out whole, and the server holds the new key material."""
+def test_a_password_change_while_the_keys_name_another_team(team, pinned):  # noqa: F811
+    """Only the user can say which team is his; until then the change is
+    refused whole, and the password he knows opens the vault."""
     db, admin, admin_client, bob, _ = team
     _found_with_bob(admin_client, bob)
-    with admin.db.transaction(immediate=True):
-        if not pinned:
-            admin.db.execute("DELETE FROM vault_meta WHERE key = ?", (CONFIRMED_GENESIS_META,))
-            _wrap_keys(admin, None)
-        admin.db.execute("UPDATE team_log SET hash = ? WHERE seq = (SELECT MAX(seq) FROM team_log)", ("00" * 32,))
+    admin_client.pull()
+    admin.lock()
+    _damage(admin, "anchor_names_other", pinned)
+    admin.unlock(PASSWORD)
+    before = admin.db.get_meta("argon2_salt")
+    with pytest.raises(RuntimeError):
+        change_keys(admin, PASSWORD, NEW_PASSWORD)
+    assert admin.db.get_meta("argon2_salt") == before
+    assert server_has_the_keys_of(db, admin)
     admin.lock()
     admin.unlock(PASSWORD)
-    admin.change_password(PASSWORD, NEW_PASSWORD)
-    client = _client(admin, admin.db.get_meta("server_url"))
-    client.pull()
-    assert local_team_state(admin.db) is not None  # fetched again under its pins
-    client.push()
-    user_id = admin.db.get_meta("user_id")
-    held = bytes(next(u for u in db._storage["users"] if u["id"] == user_id)["encrypted_keypair"]).hex()
-    assert held == admin.db.get_meta("encrypted_keypair")
 
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["pinned", "founder_lineage"])
 @pytest.mark.parametrize("state", STATES)
-def test_a_password_change_opens_the_vault(tmp_path, state, pinned):
+def test_a_local_password_change_opens_the_vault(tmp_path, state, pinned):
     vault, entry = _device(tmp_path, "none")
     _damage(vault, state, pinned)
     vault.unlock(PASSWORD)
-    vault.change_password(PASSWORD, NEW_PASSWORD)
+    vault.db.set_meta("server_url", "")
+    change_keys(vault, PASSWORD, NEW_PASSWORD)
     assert vault.get_field_value(entry, "password") == "keep-me"
     vault.lock()
     vault.unlock(NEW_PASSWORD)

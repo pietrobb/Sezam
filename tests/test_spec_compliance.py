@@ -70,6 +70,7 @@ from sezam.vault.audit import AuditLog
 from sezam.vault.crud import Vault, VaultLocked
 from sezam.vault.dek import DEKManager, generate_dek
 from sezam.vault.search import SearchIndex
+from tests.key_changes import change_keys
 
 
 # ============================================================
@@ -1096,7 +1097,7 @@ class TestChangePassword:
         v = Vault.create(str(vault_path), "old_pw", argon2_params=FAST_ARGON2)
         node_id = v.create_node("BeforeChange")
         entry_id = v.create_entry(node_id, "Entry1", [{"key": "k", "value": "v"}])
-        v.change_password("old_pw", "new_pw")
+        change_keys(v, "old_pw", "new_pw")
         v.lock()
 
         # Old password should fail
@@ -1118,7 +1119,7 @@ class TestChangePassword:
         shares = v.setup_org_recovery(threshold=2, shares=3)
         wrapped_before = v.db.get_meta("org_recovery_wrapped_kek")
 
-        v.change_password("old_pw", "new_pw")
+        change_keys(v, "old_pw", "new_pw")
 
         wrapped_after = v.db.get_meta("org_recovery_wrapped_kek")
         assert wrapped_after

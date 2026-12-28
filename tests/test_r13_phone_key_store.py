@@ -20,6 +20,7 @@ from sezam.crypto.aead import encrypt_dek_wrap
 from sezam.crypto.envelope_crypto import compute_fingerprint
 from sezam.models import ulid_to_bytes
 from sezam.vault import revocation
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import NEW_PASSWORD, PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -187,16 +188,18 @@ def test_the_phone_takes_over_a_password_changed_elsewhere_with_its_kept_keys(
     root_row.update(payload=payload, payload_hash=signed["payload_hash"],
                     client_signature=bytes.fromhex(signed["signature"]))
 
+    rows = db._storage["vault_objects"]
+
     def changed():
         _confirm_founder(admin, bob)
-        proof = bob.change_password(PASSWORD, NEW_PASSWORD)
-        proof[:] = b"\x00" * len(proof)
+        rows.remove(root_row)  # the phone's alone: no key row of his own, his desktop never held it
+        change_keys(bob, PASSWORD, NEW_PASSWORD)
         bob.unlock(NEW_PASSWORD)
         _client(bob, url).push()
+        rows.append(root_row)
         bob.lock()
 
     def lost():
-        rows = db._storage["vault_objects"]
         gone = [o for o in rows if o["object_type"] == "envelope" and o["target_user_id"] == bob_id]
         assert [o["parent_ref"] for o in gone] == [key]
         for row in gone:

@@ -18,6 +18,7 @@ import sqlite3
 import pytest
 
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PARAMS, PASSWORD
 
 NEW_PASSWORD = "integration-test-pw-2!"
@@ -130,8 +131,7 @@ def test_the_password_change_rewraps_the_kept_keys_and_the_old_password_opens_no
     vault, folder = _vault_with_a_folder(tmp_path)
     old_kek = bytearray(vault.dek_mgr._kek)
     old_kek_id = vault.db.get_meta("kek_dek_id")
-    proof = vault.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(vault, PASSWORD, NEW_PASSWORD)
     new_kek_id = vault.db.get_meta("kek_dek_id")
     assert new_kek_id != old_kek_id
     rows = vault.db.fetchall("SELECT * FROM key_store")

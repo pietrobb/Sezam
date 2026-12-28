@@ -19,6 +19,7 @@ import copy
 import json
 
 from sezam import cli
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
     PASSWORD,
@@ -52,8 +53,7 @@ def _saved_file(url, db, tmp_path) -> tuple[str, str]:
 
 
 def _change_password_on_the_desktop(laptop, url) -> None:
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
 

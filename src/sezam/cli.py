@@ -1256,9 +1256,47 @@ def generate(length: int, symbols: bool, no_symbols: bool, passphrase: bool, wor
     click.echo(f"Strength: {strength['label']} ({strength['entropy_bits']} bits)", err=True)
 
 
+_CHANGED_ELSEWHERE = (
+    "Not done: the account password or keys were changed on another device. Nothing was changed; "
+    "'sezam pull' takes that change over first (it asks for the password set there)."
+)
+
+
+def _change_account_keys(vault: Vault, password: str, new_password: str, *, rotate_identity: bool = False):
+    """The change on the server, then here (vault/key_change.py); (client, Done),
+    or a ClickException that says nothing was changed. The vault is locked after."""
+    from .vault.key_change import NotChanged, NotConfirmed
+    from .vault.sync_client import KeyEpochStale, SyncClient
+
+    client = SyncClient(
+        vault.db, vault.db.get_meta("server_url"), vault.keypair, vault.db.get_meta("user_id"))
+    client.set_dek_manager(vault.dek_mgr)
+    try:
+        return client, client.change_password(vault, password, new_password, rotate_identity=rotate_identity)
+    except KeyEpochStale as exc:
+        raise click.ClickException(_CHANGED_ELSEWHERE) from exc
+    except (NotChanged, NotConfirmed) as exc:
+        raise click.ClickException(str(exc)) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise click.ClickException(str(NotChanged(str(exc)))) from exc
+    finally:
+        _clear_session()
+        vault.lock()
+
+
+def _echo_unopened(done) -> None:
+    if done.unopened:
+        click.echo(
+            "Left as they were, because no key on this device opens them: " + ", ".join(done.unopened), err=True)
+
+
 @main.command("change-password")
 def change_password():
-    """Change master password (re-derives KEK, re-wraps all DEKs)."""
+    """Change the master password.
+
+    With a server it changes there first, for every device, or not at all:
+    offline, or refused, nothing is changed.
+    """
     vault = _open_vault()
     _check_rate_limit()
     old_password = _get_password("Current master password: ")
@@ -1278,71 +1316,38 @@ def change_password():
     strength = estimate_strength(new_password)
     click.echo(f"New password strength: {strength['label']} ({strength['entropy_bits']} bits)")
 
-    client = None
-    server_url = vault.db.get_meta("server_url")
-    if server_url:
-        from .vault.sync_client import SyncClient
+    client = done = None
+    if vault.db.get_meta("server_url"):
+        client, done = _change_account_keys(vault, old_password, new_password)
+    else:
+        from .vault.snapshots import SnapshotError
 
-        client = SyncClient(
-            vault.db, server_url, vault.keypair, vault.db.get_meta("user_id")
-        )
-        # A pending identity rotation logs in with the old key from the journal.
-        client.set_dek_manager(vault.dek_mgr)
         try:
-            client.prepare_key_change()
-        except RuntimeError as exc:
-            vault.lock()
-            raise click.ClickException(
-                f"Server sync failed; password was not changed: {exc}"
-            ) from exc
-
-    auth_proof = None
-    server_error = None
-    from .vault.snapshots import SnapshotError
-
-    try:
-        try:
-            auth_proof = vault.change_password(old_password, new_password)
+            vault.change_password(old_password, new_password)
         except (SnapshotError, ValueError) as exc:
             raise click.ClickException(f"{exc}; password was not changed") from exc
-        if client is not None:
-            # One push carries the DEK rewrap, the epoch and the new key
-            # material; the server applies them together or not at all.
-            client.set_dek_manager(vault.dek_mgr)
-            try:
-                client.push()
-            except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
-                server_error = exc
-    finally:
-        if auth_proof is not None:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-        _clear_session()
-        vault.lock()
+        finally:
+            _clear_session()
+            vault.lock()
     click.echo("Master password changed. Please unlock again.")
-    if server_error is not None:
-        click.echo(
-            f"Warning: the server was not updated yet ({server_error}). "
-            "The change is kept locally and is sent by the next 'sezam push'; "
-            "until then other devices still use the old password.",
-            err=True,
-        )
-    elif client is not None and client.server_org_recovery_stale():
-        click.echo(
-            "Warning: the organization recovery shares no longer work in the web vault "
-            "after this password change. "
-            "Set org recovery up again ('sezam org-recovery-setup --replace' or in the "
-            "web vault) and hand out the new shares.",
-            err=True,
-        )
+    if done is not None:
+        _echo_unopened(done)
+        if client.server_org_recovery_stale():
+            click.echo(
+                "Warning: the printed recovery shares no longer work on the server after this password "
+                "change; they still open this device. Print the shares again "
+                "('sezam org-recovery-setup --replace' or in the web vault) and hand them out.",
+                err=True,
+            )
 
 
 @main.command("rotate-identity")
 def rotate_identity():
     """Replace your signing/encryption keys (e.g. after they leaked).
 
-    The new keys, the rotation certificate, the DEK rewrap and the new key
-    material reach the server in one push. Other members see a key-change
-    warning and should confirm the new fingerprint with you.
+    The new keys go to the server with everything they lock, or nothing is
+    changed. Other members see a key-change warning and should confirm the
+    new fingerprint with you. Folders shared with you stay open.
     """
     vault = _open_vault()
     _check_rate_limit()
@@ -1356,56 +1361,14 @@ def rotate_identity():
         sys.exit(1)
     _clear_failed_attempts()
     # R16-L7: read before the unlock it was 'Database not open' (traceback).
-    server_url = vault.db.get_meta("server_url")
-    if not server_url:
+    if not vault.db.get_meta("server_url"):
         vault.lock()
         raise click.ClickException("Identity keys are used only with a server; none is set")
 
-    from .vault.snapshots import SnapshotError
-    from .vault.sync_client import SyncClient
-
-    def _client() -> SyncClient:
-        client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        return client
-
-    try:
-        _client().prepare_key_change()
-    except RuntimeError as exc:
-        vault.lock()
-        raise click.ClickException(
-            f"Server sync failed; keys were not rotated: {exc}"
-        ) from exc
-
-    auth_proof = None
-    server_error = None
-    try:
-        try:
-            auth_proof = vault.change_password(password, password, rotate_identity=True)
-        except (SnapshotError, ValueError, RuntimeError) as exc:
-            raise click.ClickException(f"{exc}; keys were not rotated") from exc
-        fingerprint = vault.keypair.fingerprint
-        try:
-            _client().push()
-        except (RuntimeError, OSError) as exc:  # R18-M4: the network too (URLError)
-            server_error = exc
-    finally:
-        if auth_proof is not None:
-            auth_proof[:] = b"\x00" * len(auth_proof)
-        _clear_session()
-        vault.lock()
-    click.echo(f"Identity keys rotated. New fingerprint: {fingerprint}")
-    if server_error is not None:
-        click.echo(
-            f"Warning: the server was not updated yet ({server_error}). "
-            "The rotation is kept locally and is sent by the next 'sezam push'.",
-            err=True,
-        )
-    else:
-        click.echo(
-            "Members you shared folders with must confirm the new fingerprint; "
-            "folders shared with you must be shared again by their owner."
-        )
+    client, done = _change_account_keys(vault, password, password, rotate_identity=True)
+    click.echo(f"Identity keys rotated. New fingerprint: {done.fingerprint}")
+    _echo_unopened(done)
+    click.echo("Members you shared folders with must confirm the new fingerprint.")
 
 
 # ── Key export/import (.sezam-key) ──
@@ -1604,16 +1567,14 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
             sys.exit(1)
         replace = True
 
-    from .vault.org_recovery_server import (
-        OrgRecoveryNotReplaced,
-        OrgRecoveryOnServer,
-        setup_and_register,
-    )
+    from .vault.key_change import NotChanged, NotConfirmed
+    from .vault.org_recovery_server import OrgRecoveryOnServer, setup_and_register
+    from .vault.sync_common import KeyEpochStale
 
     click.echo(f"Setting up organizational recovery ({threshold}-of-{shares})...")
     try:
-        # Review 526419e V5: registered before the shares are shown; a
-        # replacement the server refuses keeps the old setup and its shares.
+        # Review 526419e V5: on the server before the shares are shown; what it
+        # does not take keeps the old setup and its shares.
         try:
             setup = setup_and_register(
                 vault, password, threshold, shares,
@@ -1635,14 +1596,15 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
                 vault, password, threshold, shares,
                 replace=True, replace_other_admin=bool(exc.other_admin),
             )
-    except OrgRecoveryNotReplaced as exc:
-        click.echo(
-            f"Org recovery NOT replaced: the server did not take the new recovery key "
-            f"({exc}). The existing setup and its shares stay valid.",
-            err=True,
-        )
+    except (NotChanged, NotConfirmed) as exc:
         vault.lock()
-        sys.exit(1)
+        raise click.ClickException(str(exc)) from exc
+    except KeyEpochStale as exc:
+        vault.lock()
+        raise click.ClickException(_CHANGED_ELSEWHERE) from exc
+    except RuntimeError as exc:
+        vault.lock()
+        raise click.ClickException(str(NotChanged(str(exc)))) from exc
     shamir_shares = setup.shares
 
     click.echo()
@@ -1668,31 +1630,10 @@ def org_recovery_setup(threshold: int, shares: int, replace: bool, replace_other
     if setup.registered:
         click.echo("The server knows this recovery: after 'sezam org-recovery' it "
                    "accepts the new password without the old one.")
-    elif setup.registered is None:
+    else:
         click.echo("This vault is not connected yet: 'sezam connect URL' registers "
                    "this recovery on the server.")
-    else:
-        click.echo(
-            f"Warning: the server did not take this org recovery yet ({setup.error}). "
-            "'sezam push' offers the registration again; until the server has it, a "
-            "reset with these shares needs "
-            f"{_setup_reset_way_out(vault)}.",
-            err=True,
-        )
     vault.lock()
-
-
-def _setup_reset_way_out(vault: Vault) -> str:
-    """Review 8595ec1 #4: a team log's admin has no other admin; the log names the key."""
-    from . import teamlog
-    from .vault.team_log_local import local_team_state
-
-    state = local_team_state(vault.db)
-    if state is not None and teamlog.is_admin(state, vault.db.get_meta("user_id")):
-        return "the team log to name it (the next 'sezam push' sends that)"
-    return "another admin's 'sezam allow-key-reset'"
-
-
 
 
 @main.command("org-recovery")
@@ -1747,44 +1688,48 @@ def org_recovery(share_inputs: tuple):
 
     vault = Vault(vault_path)
 
+    from .vault.key_change import NotChanged, NotConfirmed, ServerWentBack
+    from .vault.org_recovery_server import reset_with_shares
+
     try:
-        vault.org_recovery(parsed_shares, new_password)
-    except (ValueError, SnapshotError) as e:
+        try:
+            reset_with_shares(vault, parsed_shares, new_password)
+        except ServerWentBack:
+            # Without the password he could not run 'sezam pull --full-resync'.
+            click.echo(FULL_RESYNC_WARNING)
+            if not click.confirm("Continue with full resync, then set the new password?", default=False):
+                raise
+            reset_with_shares(vault, parsed_shares, new_password, take_server_state=True)
+    except (NotChanged, NotConfirmed) as e:
+        click.echo(f"Recovery failed: {e} The shares keep working.", err=True)
+        _session_by_shares(vault, parsed_shares)
+        sys.exit(1)
+    except (ValueError, SnapshotError, RuntimeError) as e:
         click.echo(f"Recovery failed: {e}", err=True)
         sys.exit(1)
 
     click.echo("Recovery successful. Master password has been reset.")
-    # The server must learn the new key material and key epoch, otherwise the
-    # account password on the server (and every other device) stays the old one.
-    server_url = vault.db.get_meta("server_url")
-    if server_url and vault.db.get_meta("user_id"):
-        from .vault.sync_client import SyncClient
-
-        client = SyncClient(vault.db, server_url, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        try:
-            result = client.push()
-            click.echo("The new password was sent to the server.")
-            if result.get("org_recovery_rewrap_pending"):
-                from .vault.revocation import ORG_RECOVERY_REWRAP_WARNING
-
-                click.echo(ORG_RECOVERY_REWRAP_WARNING, err=True)
-        except RuntimeError as e:
-            hint = "The next 'sezam push' sends the new password."
-            from .vault.sync_common import KEY_CHANGE_NEEDS_PROOF, server_error
-
-            if server_error(e, 403, KEY_CHANGE_NEEDS_PROOF):
-                # Without the old password the server needs an admin's grant
-                # (review 8595ec1: a team log's lone admin has none).
-                from .vault.pending_states import key_reset_way_out
-
-                hint = (
-                    "The server needs the old password, the registered recovery key or an "
-                    f"admin's approval: {key_reset_way_out(vault.db, vault.db.get_meta('user_id'))}."
-                )
-            click.echo(f"Server sync failed: {e}\n{hint}", err=True)
+    if vault.db.get_meta("server_url"):
+        click.echo("The server has the new password; your other devices ask for it at their next sync.")
     vault.lock()
     click.echo("You can now unlock the vault with your new password.")
+
+
+def _session_by_shares(vault: Vault, shares: list[tuple[int, bytes]]) -> None:
+    """The shares open this device also while the server takes no new password
+    (offline, restored, gone): nobody is kept out of what he has here."""
+    try:
+        secret = vault.open_with_shares(shares)
+        secret[:] = bytes(len(secret))
+        _save_session(vault.current_kek)
+    except (ValueError, click.ClickException) as exc:
+        logger.warning("No session opened with the shares: %s", exc)
+        return
+    finally:
+        vault.lock()
+    click.echo(
+        f"The shares opened the vault on this device for {DEFAULT_SESSION_TTL_MINUTES} min ('sezam list', "
+        "'sezam get'; 'sezam lock' closes it). Run 'sezam org-recovery' again to set the new password.")
 
 
 # ── Grant a member access to a folder ──
@@ -2780,8 +2725,9 @@ def _ensure_folder_path(vault: Vault, folder_path: str) -> str:
 # ── Push / Pull ──
 
 
-def _adopt_rotation_prompt(client, vault: Vault) -> None:
-    """Take over a password change made on another device, then sync again."""
+def _adopt_rotation_prompt(client, vault: Vault, resync: Optional[dict] = None) -> None:
+    """Take over a password change made on another device, then sync again.
+    ``resync``: the full resync the user confirmed, which asked for this."""
     click.echo(
         "The account password or identity key was changed on another device; "
         "this vault still uses the old one.",
@@ -2790,7 +2736,7 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
     _check_rate_limit()
     password = _get_password("Current account password: ")
     try:
-        epoch = client.adopt_rotated_key_material(vault, password)
+        epoch = client.adopt_rotated_key_material(vault, password, resync=resync)
     except RuntimeError:
         _record_failed_attempt()
         raise
@@ -2801,104 +2747,6 @@ def _adopt_rotation_prompt(client, vault: Vault) -> None:
         f"Adopted the new account password (key epoch {epoch}); "
         "this vault now unlocks with it."
     )
-
-
-@main.command("abandon-pending-change")
-@click.option("--yes", is_flag=True, help="Do not ask for confirmation")
-def abandon_pending_change(yes: bool):
-    """Drop a password/key change the server refuses; take over the server's password.
-
-    Use it when 'sezam push' keeps failing on this device's own password
-    change (e.g. 'Wrong current account password'). You need the account
-    password the server has now (the one your other devices still use); this
-    vault then unlocks with it. Entries and changes stay. The new password
-    and an identity key rotation are dropped with the change.
-    """
-    from .vault import pending_states
-    from .vault.sync_client import SyncClient
-
-    vault = _open_vault()
-    _unlock_vault_fresh(vault)
-    server = vault.db.get_meta("server_url")
-    try:
-        if not server or not vault.db.get_meta("user_id"):
-            raise click.ClickException("This vault is not connected to a server")
-        client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        found = pending_states.blocker(vault.db, pending_states.ABANDON_KEY_CHANGE)
-        if found:
-            raise click.ClickException(found.message)
-        if not yes:
-            # Review 526419e N6: it said nothing of what goes with the change.
-            journal = pending_states.key_change_journal(vault.db)
-            batch = pending_states.rekey_batch(vault.db)
-            warning = (
-                "This drops the new password set on this device: the vault will unlock "
-                "only with the password the server has now."
-            )
-            if "identity" in journal or batch.get("identity_rotation"):
-                warning += (
-                    " It also drops the identity key rotation: the old identity key stays "
-                    "valid on the server. If it leaked, run 'sezam rotate-identity' again "
-                    "right after."
-                )
-            click.echo(f"Warning: {warning}", err=True)
-            click.confirm("Drop the unsent change?", abort=True)
-        _check_rate_limit()
-        password = _get_password("Account password the server has now: ")
-        try:
-            epoch = client.abandon_pending_change(vault, password)
-        except RuntimeError as exc:
-            _record_failed_attempt()
-            raise click.ClickException(f"{exc}; nothing was changed") from exc
-        _clear_failed_attempts()
-        _clear_session()
-    finally:
-        vault.lock()
-    click.echo(
-        f"Dropped the unsent change; this vault now uses the server's account "
-        f"password (key epoch {epoch}). Run 'sezam push' to send your other changes."
-    )
-
-
-@main.command("finish-pending-change")
-def finish_pending_change():
-    """Send a password change an older Sezam version left unsent; keep the new password.
-
-    That version kept no proof of the password the server has, and the
-    server now refuses a change without it. You need the account password
-    the server has now (the one your other devices still use).
-    """
-    from .vault import pending_states
-    from .vault.sync_client import SyncClient
-
-    vault = _open_vault()
-    _unlock_vault_fresh(vault)
-    server = vault.db.get_meta("server_url")
-    try:
-        if not server or not vault.db.get_meta("user_id"):
-            raise click.ClickException("This vault is not connected to a server")
-        if not pending_states.change_lacks_server_proof(vault.db):
-            raise click.ClickException("No unsent password change here lacks the server's password")
-        client = SyncClient(vault.db, server, vault.keypair, vault.db.get_meta("user_id"))
-        client.set_dek_manager(vault.dek_mgr)
-        _check_rate_limit()
-        password = _get_password("Account password the server has now: ")
-        try:
-            client.finish_pending_change(vault, password)
-        except RuntimeError as exc:
-            _record_failed_attempt()
-            raise click.ClickException(f"{exc}; nothing was changed") from exc
-        _clear_failed_attempts()
-        try:
-            client.push()
-        except RuntimeError as exc:
-            raise click.ClickException(
-                f"The proof is kept, but the push failed: {exc}. Run 'sezam push' again."
-            ) from exc
-    finally:
-        vault.lock()
-    click.echo("The new password was sent to the server.")
 
 
 @main.command("abandon-rekey")
@@ -3106,32 +2954,6 @@ def push(server: Optional[str]):
         _check_org_recovery_registration(vault)
     except RuntimeError as e:
         click.echo(f"Push failed: {e}", err=True)
-        from .vault.sync_common import server_error
-
-        if client.has_pending_key_change() and server_error(e, 403):
-            from .vault.pending_states import (
-                PRE_PROOF_CHANGE,
-                change_lacks_server_proof,
-                key_reset_way_out,
-            )
-
-            if change_lacks_server_proof(vault.db):
-                # Review 4acfdde R11: it never said the change was an older
-                # version's, nor how to keep its new password.
-                click.echo(
-                    f"{PRE_PROOF_CHANGE} 'sezam finish-pending-change' adds it and keeps the "
-                    "new password; 'sezam abandon-pending-change' drops the new password.",
-                    err=True,
-                )
-                vault.lock()
-                sys.exit(1)
-            click.echo(
-                "The server refuses this device's password change. Way out: "
-                f"{key_reset_way_out(vault.db, vault.db.get_meta('user_id'))}; "
-                "or drop the change with 'sezam abandon-pending-change' "
-                "(needs the password the server has now).",
-                err=True,
-            )
         vault.lock()
         sys.exit(1)
     vault.lock()
@@ -3146,25 +2968,21 @@ def _check_org_recovery_registration(vault: Vault) -> None:
     while the password can still be asked for."""
     from .vault.org_recovery_server import (
         STALE_NOTE,
-        SUPERSEDED_NOTE,
         UNREGISTERED_HINT,
+        held_wrap,
         register_while_password_known,
         registration_issue,
     )
 
-    if vault.key_change_unpushed():
-        return
     try:
         issue = registration_issue(vault)
-    except RuntimeError:
+    except (RuntimeError, OSError):
         return
-    if issue == "unregistered":
-        click.echo(f"Warning: {UNREGISTERED_HINT}", err=True)
-    elif issue == "superseded":
-        click.echo(f"Warning: {SUPERSEDED_NOTE}", err=True)
-    elif issue == "stale":
+    if issue == "stale":
         click.echo(f"Warning: {STALE_NOTE}", err=True)
-    elif issue == "pending":
+    elif issue == "unregistered" and held_wrap(vault) is None:
+        click.echo(f"Warning: {UNREGISTERED_HINT}", err=True)
+    elif issue == "unregistered":
         if not sys.stdin.isatty():
             click.echo(
                 "Warning: this vault's org recovery is not registered on the server yet; "
@@ -3388,10 +3206,14 @@ def pull(
         if full_resync:
             from .vault.log_put_back import full_resync_refusal
 
-            blocker = full_resync_refusal(client)  # puts back the team log the server lost first
+            try:
+                blocker = full_resync_refusal(client)  # puts back the team log the server lost first
+                dirty_count = client.dirty_object_count()
+            except KeyEpochStale:
+                # The full resync itself asks for the account's password, then looks again.
+                blocker, dirty_count = None, 0
             if blocker:
                 raise RuntimeError(blocker)
-            dirty_count = client.dirty_object_count()
             click.echo(FULL_RESYNC_WARNING)
             if dirty_count:
                 click.echo(f"{dirty_count} unsynchronized object(s) on this device are NOT sent.")
@@ -3409,13 +3231,11 @@ def pull(
                 sys.exit(1)
 
         adopted = False
+        confirmed_resync = {"confirmed": True, "dirty_export_path": export_dirty}
         while True:
             try:
                 if full_resync:
-                    result = client.full_resync(
-                        confirmed=True,
-                        dirty_export_path=export_dirty,
-                    )
+                    result = client.full_resync(**confirmed_resync)
                 else:
                     result = client.pull()
                     if result.get("key_changes"):
@@ -3426,7 +3246,7 @@ def pull(
             except KeyEpochStale:
                 if adopted:
                     raise
-                _adopt_rotation_prompt(client, vault)
+                _adopt_rotation_prompt(client, vault, confirmed_resync if full_resync else None)
                 adopted = True
             except TofuKeyChangeError as change:
                 click.echo(

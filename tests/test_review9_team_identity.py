@@ -5,14 +5,35 @@ import pytest
 
 from sezam import teamlog
 from sezam.vault import pending_states
+from sezam.vault.key_change import NotChanged
+from sezam.vault.sync_client import KeyEpochStale, SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_team_log_desktop import _confirm_founder, _found_with_bob, team  # noqa: F401
 
 
+def _answer_lost(monkeypatch) -> None:
+    """The server takes the change of the keys, its answer does not arrive."""
+    real, lost = SyncClient._request, []
+
+    def request(self, method, path, data=None, **kwargs):
+        result = real(self, method, path, data, **kwargs)
+        if path == "/api/sync" and (data or {}).get("key_rotation") and not lost:
+            lost.append(True)
+            raise OSError("rotation response lost")
+        return result
+
+    monkeypatch.setattr(SyncClient, "_request", request)
+
+
+def _signed_out(vault, url) -> SyncClient:
+    client = SyncClient(vault.db, url, vault.keypair, vault.db.get_meta("user_id"))
+    client.set_dek_manager(vault.dek_mgr)
+    return client
+
+
 def _rotate(vault, client, url):
-    client.prepare_key_change()
-    proof = vault.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(vault, PASSWORD, PASSWORD, rotate_identity=True)
     return _client(vault, url)
 
 
@@ -34,14 +55,12 @@ def test_rotation_updates_log_and_keeps_founder_trusted(team, server, who):  # n
         vault.update_entry(offline, name="still-trusted")
         assert vault.read_entry(offline)["name"] == "still-trusted"
     client.push()  # The fixture's legacy member root can be refused on the follow-up push.
-    assert not pending_states.key_change_journal(vault.db)
     state = client.team_state()
     assert state.members[uid].signing_pk == vault.keypair.signing_pk.hex()
     assert state.members[uid].encryption_pk == vault.keypair.encryption_pk.hex()
     records = [{"body": row["body"], "sig": row["sig"]} for row in db._storage["team_log"]]
     assert teamlog.replay(records).to_json() == state.to_json()
     assert teamlog.parse_body(records[-1]["body"])["type"] == "member.keys"
-    assert not pending_states.key_change_journal(vault.db)
     if who == "admin":
         assert client.team_log_trusted()
         client.append_team_log([("member.remove", {"user_id": bob.db.get_meta("user_id")})])
@@ -173,27 +192,13 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
         unrelated = generate_keypair()
         admin.db.execute("UPDATE known_keys SET encryption_pk = ? WHERE user_id = ?", (unrelated.encryption_pk, uid))
         unrelated.zeroize()
-    proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = bytes(len(proof))
+    if failure == "response-lost":
+        _answer_lost(monkeypatch)
+    change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
     admin.lock()
     admin.unlock(PASSWORD)
     client = _client(admin, url)
-    if failure == "response-lost":
-        real = client._request
-        def lose(method, path, data=None, **kwargs):
-            result = real(method, path, data, **kwargs)
-            if method == "POST" and path == "/api/sync":
-                raise RuntimeError("rotation response lost")
-            return result
-        monkeypatch.setattr(client, "_request", lose)
-        with pytest.raises(RuntimeError, match="response lost"):
-            client.push()
-        assert pending_states.key_change_journal(admin.db)
-        admin.lock()
-        admin.unlock(PASSWORD)
-        client = _client(admin, url)
     client.push()
-    assert not pending_states.key_change_journal(admin.db)
     bob_client.pull()  # No envelope or receipt existed on Bob before the rotation.
     assert bob.get_field_value(item, "password") == "current-sender"
     bob.lock()
@@ -201,49 +206,56 @@ def test_rotation_reissues_from_log_for_first_receipt(team, server, tmp_path, mo
     assert bob.get_field_value(item, "password") == "current-sender"
 
 
-@pytest.mark.parametrize("fault", ["unconfirmed", "removed", "storage"])
-def test_log_reissue_failure_preserves_rotation_state(team, server, monkeypatch, fault):  # noqa: F811
-    from nacl.exceptions import CryptoError
+@pytest.mark.parametrize("fault", ["another log", "removed", "storage"])
+def test_a_failed_rotation_changes_nothing(team, server, monkeypatch, fault):  # noqa: F811
+    """A log this device does not trust, a member removed meanwhile, a fault of
+    the storage while the keys the server took are taken over: this device is
+    as it was; the first and the last leave a way to the new keys."""
     from sezam.vault.revocation import grant_member
     from tests.test_team_log_desktop_changes import _ops
 
     _, admin, client, bob, _ = team
     _found_with_bob(client, bob)
+    uid = bob.db.get_meta("user_id")
     folder = _ops(admin)
-    grant_member(admin, client, bob.db.get_meta("user_id"), folder, "read")
-    client.prepare_key_change()
-    if fault == "unconfirmed":
+    grant_member(admin, client, uid, folder, "read")
+    client.pull()
+    if fault == "another log":
         admin.db.set_meta("team_log_confirmed_genesis_hash", "ab" * 32)
     elif fault == "removed":
-        client.append_team_log([("member.remove", {"user_id": bob.db.get_meta("user_id")})])
+        client.append_team_log([("member.remove", {"user_id": uid})])
     else:
         execute = admin.db.execute
+
         def failed(sql, *args, **kwargs):
-            if sql.startswith("INSERT INTO access_envelopes"):
-                raise OSError("reissue storage fault")
+            if sql.startswith("UPDATE vault_meta") or sql.startswith("INSERT OR REPLACE INTO vault_meta"):
+                if args and "encrypted_keypair" in str(args[0]):
+                    raise OSError("storage fault")
             return execute(sql, *args, **kwargs)
         monkeypatch.setattr(admin.db, "execute", failed)
+
     def snapshot():
         return ([dict(r) for r in admin.db.fetchall("SELECT * FROM deks ORDER BY id")],
                 [dict(r) for r in admin.db.fetchall("SELECT * FROM access_envelopes ORDER BY id")],
                 admin.db.get_meta("encrypted_keypair"), admin.db.get_meta("key_epoch"))
     before = snapshot()
-    with pytest.raises({"unconfirmed": CryptoError, "removed": RuntimeError, "storage": OSError}[fault]):
-        admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    with pytest.raises({"another log": RuntimeError, "removed": RuntimeError, "storage": OSError}[fault]):
+        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
     assert snapshot() == before
-    assert not pending_states.key_change_journal(admin.db)
     assert not pending_states.rekey_batch(admin.db)
+    monkeypatch.undo()
+    if fault == "another log":
+        admin.db.execute("DELETE FROM vault_meta WHERE key = 'team_log_confirmed_genesis_hash'")
+        change_keys(admin, PASSWORD, PASSWORD, rotate_identity=True)
+    elif fault == "storage":  # the server has the new keys: the next sync takes them over
+        client = _signed_out(admin, server[0])
+        with pytest.raises(KeyEpochStale):
+            client.pull()
+        client.adopt_rotated_key_material(admin, PASSWORD)
     if fault != "removed":
-        if fault == "unconfirmed":
-            admin.db.execute("DELETE FROM vault_meta WHERE key = 'team_log_confirmed_genesis_hash'")
-        else:
-            monkeypatch.undo()
-        proof = admin.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-        proof[:] = bytes(len(proof))
         admin.lock()
         admin.unlock(PASSWORD)
-        _client(admin, server[0]).push()
-        assert not pending_states.key_change_journal(admin.db)
+        assert _client(admin, server[0]).push()["conflicts"] == []
 
 
 def test_founder_reads_shared_folder_during_offline_identity_rotation(team, server):  # noqa: F811
@@ -311,7 +323,7 @@ def test_next_rekey_cannot_be_opened_with_members_retired_key(team, server, tmp_
         carol.lock()
 
 
-@pytest.mark.parametrize("failure", ["head_moved", "response_lost", "restart_after_response_lost"])
+@pytest.mark.parametrize("failure", ["head_moved", "response_lost"])
 def test_rotation_retries_without_losing_the_two_key_proof(team, server, monkeypatch, failure):  # noqa: F811
     from sezam.models import new_ulid
 
@@ -320,37 +332,25 @@ def test_rotation_retries_without_losing_the_two_key_proof(team, server, monkeyp
     _found_with_bob(admin_client, bob)
     _confirm_founder(admin, bob)
     bob_client.pull()
-    client = _rotate(bob, bob_client, url)
     if failure == "head_moved":
-        admin_client.append_team_log([("folder.key", {
-            "folder": new_ulid(), "dek_id": new_ulid(), "prev_dek_id": None,
-        })])
+        real, moved = SyncClient._request, []
+
+        def request(self, method, path, data=None, **kwargs):
+            if path == "/api/sync" and (data or {}).get("key_rotation") and not moved:
+                moved.append(True)
+                admin_client.append_team_log([("folder.key", {
+                    "folder": new_ulid(), "dek_id": new_ulid(), "prev_dek_id": None,
+                })])
+            return real(self, method, path, data, **kwargs)
+        monkeypatch.setattr(SyncClient, "_request", request)
     else:
-        real = client._request
-        lost = False
-
-        def lose(method, path, data=None, *args, **kwargs):
-            nonlocal lost
-            result = real(method, path, data, *args, **kwargs)
-            if method == "POST" and path == "/api/sync" and not lost:
-                lost = True
-                raise RuntimeError("Network error: rotation response lost")
-            return result
-
-        monkeypatch.setattr(client, "_request", lose)
-        with pytest.raises(RuntimeError, match="response lost"):
-            client.push()
-        assert pending_states.key_change_journal(bob.db)
-        if failure == "restart_after_response_lost":
-            bob.lock()
-            bob.unlock(PASSWORD)
-            client = _client(bob, url)
+        _answer_lost(monkeypatch)
+    client = _rotate(bob, bob_client, url)
     client.push()
     uid = bob.db.get_meta("user_id")
     assert client.team_state().members[uid].encryption_pk == bob.keypair.encryption_pk.hex()
     changes = [teamlog.parse_body(row["body"]) for row in db._storage["team_log"]]
     assert len([b for b in changes if b["type"] == "member.keys"]) == 1
-    assert not pending_states.key_change_journal(bob.db)
 
 
 def test_founder_confirmed_after_first_rotation_stays_trusted_after_second(team, server):  # noqa: F811
@@ -424,17 +424,17 @@ def test_server_refuses_rotation_with_member_keys_stripped(team, server, monkeyp
     uid = bob.db.get_meta("user_id")
     before = next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"]
     before_records = list(db._storage["team_log"])
-    client = _rotate(bob, bob_client, url)
-    real = client._request
+    held = bob.keypair.signing_pk
+    real = SyncClient._request
 
-    def strip(method, path, data=None, **kwargs):
-        if method == "POST" and path == "/api/sync":
+    def strip(self, method, path, data=None, **kwargs):
+        if path == "/api/sync" and (data or {}).get("key_rotation"):
             data = {k: v for k, v in data.items() if k != "team_log"}
-        return real(method, path, data, **kwargs)
+        return real(self, method, path, data, **kwargs)
 
-    monkeypatch.setattr(client, "_request", strip)
-    with pytest.raises(RuntimeError, match="team_log_refused"):
-        client.push()
+    monkeypatch.setattr(SyncClient, "_request", strip)
+    with pytest.raises(NotChanged, match="matching member.keys"):
+        change_keys(bob, PASSWORD, PASSWORD, rotate_identity=True)
     assert next(u for u in db._storage["users"] if u["id"] == uid)["signing_pk"] == before
     assert db._storage["team_log"] == before_records
-    assert pending_states.key_change_journal(bob.db)
+    assert bob.keypair.signing_pk == held

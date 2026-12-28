@@ -13,7 +13,6 @@ import struct
 import pytest
 from nacl.exceptions import CryptoError
 
-from sezam.vault import pending_states
 from sezam.crypto.aead import (
     ALG_XCHACHA20POLY1305,
     SCHEMA_VERSION,
@@ -37,7 +36,9 @@ from sezam.crypto.keys import (
 )
 from sezam.crypto.padding import pad, unpad
 from sezam.models import bytes_to_ulid, new_ulid, ulid_to_bytes
+from tests.key_changes import change_keys
 from tests.node_support import node_cmd
+from tests.test_integration_client_server import server  # noqa: F401
 from sezam.vault import outbox
 
 
@@ -1953,6 +1954,12 @@ class TestExplicitFullResync:
             def get_meta(self, key):
                 return "5" if key == "last_known_commit_seq" else None
 
+            def get_meta_json(self, key):
+                return None
+
+            def fetchone(self, query, params=()):
+                return None
+
         paths = []
 
         def request(method, path, **kwargs):
@@ -2861,96 +2868,41 @@ class TestPasswordChangeRecovery:
 
         return Path(__file__).resolve().parents[1]
 
-    def test_cli_wires_server_upload_around_local_rotation(self):
-        src = (self._repo_root() / "src" / "sezam" / "cli.py").read_text(
-            encoding="utf-8"
-        )
-        body = src.split('@main.command("change-password")', 1)[1].split(
-            "# ── Key export/import", 1
-        )[0]
-        # Logs in and pulls first (stateful test SM15).
-        authenticate = body.index("client.prepare_key_change()")
-        rotate = body.index("auth_proof = vault.change_password")
-        sync = body.index("client.push()")
-        assert authenticate < rotate < sync
-        # Review 2052248 #1: no separate keypair upload; the push carries the
-        # key material so the server applies it with the epoch atomically.
-        assert "upload_keypair" not in body
-
-    def test_password_change_pushes_every_dek_as_one_key_epoch(self, tmp_path):
-        from sezam.vault.crud import Vault
+    def test_password_change_sends_every_dek_as_one_key_epoch(self, server, tmp_path, monkeypatch):  # noqa: F811
+        """One request carries the new key material (review 2052248 #1) and every
+        own key the server holds. Review d615826 (E8): a folder key it never held
+        rides with its folder in the next push."""
+        from sezam import cli
         from sezam.vault.sync_client import SyncClient
+        from tests.test_integration_client_server import PASSWORD, _client, _vault
 
-        vault = Vault.create(
-            str(tmp_path / "epoch_sync"),
-            "old-password",
-            Argon2Params(time_cost=1, memory_cost=8192, parallelism=1),
-        )
+        url, _db = server
+        vault = _vault(tmp_path / "epoch_sync", "owner")
+        cli._server_connect_flow(url, vault, PASSWORD)
+        held = {row["id"] for row in vault.db.fetchall("SELECT id FROM deks")}
         vault.create_node("extra-folder")
-        proof = vault.change_password("old-password", "new-password")
+        requests, real = [], SyncClient._request
+
+        def request(self, method, path, body=None, *args, **kwargs):
+            answer = real(self, method, path, body, *args, **kwargs)
+            if method == "POST" and path == "/api/sync":
+                requests.append((body, answer))
+            return answer
+
+        monkeypatch.setattr(SyncClient, "_request", request)
+        change_keys(vault, PASSWORD, "a-new-password-epoch-1!")
         try:
-            requests = []
-            client = SyncClient(
-                vault.db,
-                "https://sync.invalid",
-                vault.keypair,
-                vault.db.get_meta("user_id"),
-            )
-            client.token = "test-token"
-            client.set_dek_manager(vault.dek_mgr)
-            sent_rotation = {}
-
-            def fake_request(method, path, body=None, auth=False, extra_headers=None):
-                requests.append((method, path, body, auth))
-                if method == "GET":
-                    # Own key ring lookup while validating local audit records.
-                    raise RuntimeError("offline")
-                if path == "/api/auth/challenge":
-                    return {"challenge": "00" * 40}
-                sent_rotation.update(body.get("key_rotation") or {})
-                return {
-                    "accepted": [
-                        {"id": obj["id"], "commit_seq": index + 1}
-                        for index, obj in enumerate(body["objects"])
-                    ],
-                    "conflicts": [],
-                    "token": "rotated-token",
-                }
-
-            client._request = fake_request
-            client.push()
-
-            method, path, body, auth = next(r for r in requests if r[1] == "/api/sync")
-            assert (method, path, auth) == ("POST", "/api/sync", True)
-            assert body["atomic_batch"] is True
-            assert body["key_epoch"] == 1
-            # Review 2052248 #1: the epoch push carries the new key material.
-            assert sent_rotation["auth_proof"] == bytes(proof).hex()
-            assert sent_rotation["encrypted_keypair"] == vault.db.get_meta("encrypted_keypair")
-            assert sent_rotation["argon2_salt"] == vault.db.get_meta("argon2_salt")
-            assert client.token == "rotated-token"
-            assert (pending_states.key_change_journal(vault.db) or None) is None
-            pushed_deks = {
-                obj["id"] for obj in body["objects"] if obj["object_type"] == "dek"
-            }
-            local_deks = {
-                row["id"] for row in vault.db.fetchall("SELECT id FROM deks")
-            }
-            # Review d615826 (E8): a folder key the server never held rides
-            # with its folder in the push after the atomic change.
-            unsynced_folder_deks = {
-                row["id"] for row in vault.db.fetchall("SELECT id FROM deks WHERE node_id IS NOT NULL")
-            }
-            assert unsynced_folder_deks
-            assert pushed_deks == local_deks - unsynced_folder_deks
-            all_pushed = {
-                obj["id"] for _m, p, b, _a in requests if p == "/api/sync"
-                for obj in b["objects"] if obj["object_type"] == "dek"
-            }
-            assert all_pushed == local_deks
-            assert vault.db.get_meta("last_pushed_key_epoch") == "1"
+            [(body, _answer)] = [(b, a) for b, a in requests if b.get("key_rotation")]
+            assert body["atomic_batch"] is True and body["key_epoch"] == 1
+            assert body["key_rotation"]["argon2_salt"] == vault.db.get_meta("argon2_salt")
+            assert {"encrypted_keypair", "auth_proof", "current_auth_proof"} <= set(body["key_rotation"])
+            assert {o["id"] for o in body["objects"]} == held
+            assert {o["object_type"] for o in body["objects"]} == {"dek"}
+            assert _client(vault, url).push()["conflicts"] == []
+            assert {o["id"] for b, _a in requests for o in b["objects"] if o["object_type"] == "dek"} == {
+                row["id"] for row in vault.db.fetchall("SELECT id FROM deks")}
+            assert vault.db.get_meta("last_pushed_key_epoch") == vault.db.get_meta("key_epoch") == "1"
         finally:
-            proof[:] = b"\x00" * len(proof)
             vault.lock()
 
     def test_pull_rejects_newer_server_key_epoch_before_local_mutation(self):
@@ -2962,6 +2914,9 @@ class TestPasswordChangeRecovery:
 
             def get_meta(self, key):
                 return {"key_epoch": "0", "last_known_commit_seq": "0"}.get(key)
+
+            def get_meta_json(self, key):
+                return None
 
         client = SyncClient(MetaDB(), "https://sync.invalid", generate_keypair(), new_ulid())
         client.token = "test-token"

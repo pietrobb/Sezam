@@ -501,13 +501,6 @@ class TofuKeyChangeError(RuntimeError):
         self.signing_key_ring = signing_key_ring or (signing_pk,)
 
 
-KEY_CHANGE_REFUSED = (
-    "If the server no longer has the password this pending change starts from (was it "
-    "restored from a backup?), run 'sezam abandon-pending-change' with the password the "
-    "server has now, then change the password again"
-)
-
-
 class KeyEpochStale(RuntimeError):
     """The account's key material was rotated on another device.
 
@@ -532,10 +525,6 @@ class _RekeyBatchConflict(RuntimeError):
 
 class _AuditLostByRestore(RuntimeError):
     """A push that cannot wait for a full resync met a server restored from a backup."""
-
-
-class _KeyChangeMissesDeks(RuntimeError):
-    """A pending key change lacks folder keys made elsewhere; a pull re-wraps them in."""
 
 
 class _RevokedEnvelopesRefused(RuntimeError):

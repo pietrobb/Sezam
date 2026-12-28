@@ -132,19 +132,27 @@ def test_the_envelopes_of_the_lost_key_do_not_wait_for_ever(lost):
 
 
 def test_an_identity_rotation_made_in_between_goes_out(lost):
-    """It was refused whole on every push, and with it all this desktop had."""
+    """It was refused whole on every push, and with it all this desktop had.
+    Now it follows a push, so the server has K2 before the laptop needs a K3."""
     team = lost
     client = _rotate(team.second, _client(team.second, team.url), team.url)
-    _the_laptop_makes_the_next_key(team)
     client.pull()
-    assert client.push()["conflicts"] == []
-    assert not client.has_pending_key_change() and not pending_states.rekey_batch(team.second.db)
-    _take_the_rotation_over(team.laptop, team.url).pull()
-    for name in ("dave", "carol"):
+    assert client.push()["conflicts"] == [] and not pending_states.rekey_batch(team.second.db)
+    assert not _queued_envelopes(team.second, team.k2)
+    _take_the_rotation_over(team.laptop, team.url)
+    names = ("dave", "carol")
+    for name in names:
         member = _client(team.vaults[name], team.url)
         for change in member.pull().get("key_changes") or []:
             member.confirm_tofu_key_change(change, change.new_fingerprint)
-    _well(team, "dave", "carol")
+    later = team.second.create_entry(team.folder, "later", _pw("later"))
+    for _ in range(2):
+        for vault in (team.second, team.laptop, *(team.vaults[name] for name in names)):
+            _pushes_cleanly(team, vault)
+    assert _keys(team) == [team.k1, team.k2]
+    new = [_new_laptop(team, f"new-{name}", name) for name in names] + [_new_laptop(team)]
+    for vault in (team.second, team.laptop, *(team.vaults[name] for name in names), *new):
+        assert [_reads(vault, item) for item in (team.x, team.b1, later)] == ["v1", "of the second", "later"]
 
 
 def _grant_offline(team, monkeypatch, name, level="write") -> None:

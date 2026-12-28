@@ -16,7 +16,6 @@ the admin opened those folders again.
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -26,9 +25,10 @@ from sezam import teamlog
 from sezam.vault import pending_states, revocation
 from sezam.vault.reseed import ReseedError, rejoin_server, reseed_server
 from sezam.vault.sync_client import SyncClient
-from sezam.vault.sync_common import KEY_ROTATION_REQUIRED, AccountLostOnServer, ServerError, TofuKeyChangeError
+from sezam.vault.sync_common import AccountLostOnServer, TofuKeyChangeError
 from sezam.vault.team_log_state import _set_queued_changes, queued_changes
 from sezam.vault.team_migration import hand_over_admin
+from tests.key_changes import change_keys
 from tests.test_ai_r3_reseed import _wipe
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401  (fixture)
 from tests.test_r13_d15_sa_web_lost_rekey import _state, _sync
@@ -197,22 +197,6 @@ def test_a_server_that_went_back_is_settled_before_the_removal_goes(story, monke
     story.carol_is_out({story.team.x: "v1", made: "of Carol as the admin"})
 
 
-def test_a_rotation_the_server_lost_goes_before_the_pull(story, monkeypatch):
-    """Such a session may send the rotation alone; the queue follows it."""
-    story.carol_is_the_admin_for_a_while()
-    client = _knows_the_log_alone(story)
-
-    def pull():
-        raise ServerError(403, json.dumps({"code": KEY_ROTATION_REQUIRED}))
-    monkeypatch.setattr(client, "pull", pull)
-    with monkeypatch.context() as patch:
-        patch.setattr(pending_states, "key_change_pending", lambda _db: True)
-        client.flush_team_log()
-    with pytest.raises(ServerError):
-        client.flush_team_log()
-    assert story.is_member() and story.waits()
-
-
 def test_a_key_the_pull_does_not_bring_holds_up_no_removal(story, monkeypatch):
     story.carol_is_the_admin_for_a_while()
     client = _knows_the_log_alone(story)
@@ -246,7 +230,7 @@ def test_who_was_never_the_admin_is_out_at_once(server, tmp_path, monkeypatch): 
     it can pull nothing and opens no key made since. That held back every
     removal it ordered; only a former admin's keys are worth the wait."""
     team = _team(server, tmp_path, monkeypatch)
-    team.laptop.change_password(PASSWORD, "a new password 1")
+    change_keys(team.laptop, PASSWORD, "a new password 1")
     _sync(team.laptop, team.url)
     revocation.revoke_member(team.laptop, _client(team.laptop, team.url), team.ids["dave"])
     client = SyncClient(team.second.db, team.url, team.second.keypair, team.laptop.db.get_meta("user_id"))

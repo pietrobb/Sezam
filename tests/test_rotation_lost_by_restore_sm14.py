@@ -15,6 +15,7 @@ import copy
 import pytest
 
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import (
     _add,
@@ -32,8 +33,7 @@ def test_rotation_lost_by_restore_has_a_way_out(server, tmp_path):  # noqa: F811
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
     _client(phone, url).authenticate()
-    proof = phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
     _add(phone, "after-rotation")
     assert _client(phone, url).push()["accepted"]
     _restore(db, backup)
@@ -61,13 +61,12 @@ def test_rotation_lost_by_restore_seen_with_a_live_session(server, tmp_path):  #
     laptop, phone = _two_devices(url, tmp_path)
     backup = copy.deepcopy(db._storage)
     _client(phone, url).authenticate()
-    proof = phone.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(phone, PASSWORD, PASSWORD, rotate_identity=True)
     phone_client = _client(phone, url)
     phone_client.push()
     _restore(db, backup)
     # The laptop's password change takes the epoch the lost rotation had.
-    laptop.change_password(PASSWORD, NEW)
+    change_keys(laptop, PASSWORD, NEW)
     _client(laptop, url).push()
 
     assert sees_rollback(phone_client)

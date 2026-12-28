@@ -26,6 +26,7 @@ import copy
 
 from sezam import cli
 from sezam.vault.reseed import rejoin_server, reseed_server
+from tests.key_changes import change_keys
 from tests.test_ai_r3_reseed import NEW_PASSWORD, _seeded_laptop, _wipe
 from tests.test_integration_client_server import PASSWORD, _client, _vault
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -47,8 +48,7 @@ def _status(url: str, token: str) -> int:
 
 
 def _change_password(vault, url: str, old: str, new: str) -> None:
-    proof = vault.change_password(old, new)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(vault, old, new)
     vault.unlock(new)
     _client(vault, url).push()  # the key change bumps the token epoch
 

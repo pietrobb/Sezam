@@ -34,16 +34,9 @@ class ResyncMixin:
         """Why a full resync would destroy local key material, or None.
 
         A full resync overwrites every local DEK wrap with the server's. While
-        this device holds an unpushed password change or member re-key, the
-        server's wraps are under the old KEK / old DEKs: every DEK would end up
-        unreadable here and the pending push would have nothing left to send.
+        this device holds an unpushed member re-key, those are the DEKs from
+        before it: the new ones would be gone and the push have nothing to send.
         """
-        # Stateful test SM40: a password change whose journal keeps the old KEK
-        # survives it - every server wrap is re-wrapped into the change as it
-        # is applied (SM31). Refused, a change that had to pull a DEK made
-        # elsewhere past the server's GC floor (410) could never go out.
-        # SM54: the same with an identity rotation; the journal keeps the old
-        # keypair, and re-sealed envelopes wait in the outbox's rekey row.
         found = pending_states.blocker(self._db, pending_states.FULL_RESYNC)
         return found.message if found else None
 
@@ -254,18 +247,15 @@ class ResyncMixin:
                 return {"id": dek_id}
         return None
 
-    def _own_dek_wraps(self, with_key_change: bool = False) -> dict[str, tuple[bytes, int]]:
+    def _own_dek_wraps(self) -> dict[str, tuple[bytes, int]]:
         """The DEK wraps this device's KEK opens, before a full resync resets them.
 
         Review 7c10379 H1: with every DEK at version 0 any server copy replaced
         the local wrap, and a server that kept the wraps from before a password
         change (old KEK, old version, validly signed back then) locked the
-        vault for good. A pending key change re-wraps the server's copies
-        itself and stops the resync when it cannot (SM40). with_key_change:
-        the wraps even then, for keys the server holds no copy of
-        (_own_keys_the_log_names).
+        vault for good.
         """
-        if self._dek_mgr is None or (self.has_pending_key_change() and not with_key_change):
+        if self._dek_mgr is None:
             return {}
         return {
             row["id"]: (bytes(row["encrypted_dek"]), row["version"])
@@ -522,12 +512,14 @@ class ResyncMixin:
         # the admin sent again as theirs, stays theirs (foreign). Kept as ours
         # it counted as sent, no push could carry it, and a password change
         # waited for it for good. It opens as any replaced key (key_store).
+        # Not a copy older than the one here: that is the server gone back.
         from .. import teamlog
 
         team = self.team_state()
         taken_over = {
             obj["id"] for obj in objects
             if team is not None and obj["id"] in server_versions and obj["id"] in team.dek_index
+            and server_versions[obj["id"]] >= own_wraps.get(obj["id"], (b"", 0))[1]
             and self._signer_id(obj) != self._user_id
             and teamlog.key_generation(team, team.dek_index[obj["id"]][0], obj["id"])[0] == "old"
         }
@@ -546,8 +538,12 @@ class ResyncMixin:
                 (wrap, version, dek_id),
             )
             foreign.discard(dek_id)
-            if server_versions.get(dek_id, 0) < version:
-                pushed.pop(dek_id, None)  # the server gets this copy back
+            if dek_id not in server_versions:
+                pushed.pop(dek_id, None)
+            elif server_versions[dek_id] < version:
+                # The server gets this copy back: it holds the key at another
+                # version. A key change must name it like every key it holds.
+                pushed[dek_id] = server_versions[dek_id]
             else:
                 logger.warning(
                     "Full resync: the server's wrap of DEK %s at version %d does not "
@@ -632,6 +628,10 @@ class ResyncMixin:
         the current password). Bringing a server back after data loss is the
         manual procedure (docs/TECHNICKA_DOKUMENTACIA.md, SERVER_LOST_DATA_STEPS).
         """
+        if self._resynced is not None:  # the takeover of the keys this one asked for did it
+            done, self._resynced = self._resynced, None
+            self._push_cache.clear()
+            return done
         self._require_current_kek()
         blocker = log_put_back.full_resync_refusal(self)  # puts back the lost log first
         if blocker:
@@ -712,10 +712,6 @@ class ResyncMixin:
         }
         objects = verified
         gc_floor = resp.get("gc_floor_seq")
-        # SM57: an unsent identity rotation re-seals the server's envelopes below.
-        rotation = pending_states.rekey_batch(self._db)
-        if not rotation.get("identity_rotation"):
-            rotation = {}
         key_resend.take_over_archived_keys(
             self._db, self._dek_mgr, set(ids_by_type["dek"]) | set(ids_by_type["dek_archive"]))
         # Review 7c10379 H1: a lockout guard, not a merge - a DEK wrap this
@@ -765,17 +761,14 @@ class ResyncMixin:
         held_on = {row["id"]: row["key"] for row in self._db.fetchall(
             "SELECT id, dek_id AS key FROM nodes UNION ALL SELECT e.id, COALESCE(e.dek_id, n.dek_id) "
             "FROM entries e JOIN nodes n ON n.id = e.node_id")}
-        # R13 tl-a (finding 1116): B took the account keys over after the
-        # restore, so a key change waited; own_wraps was empty and the folder
-        # key B made at the hand-over, which the server lost and the log
-        # names, was pruned. No device held it, and every re-key waited.
-        # The server holds no copy of such a key: the local wrap is all.
-        named_wraps = own_wraps or self._own_dek_wraps(with_key_change=True)
+        # R13 tl-a (finding 1116): the folder key B made at the hand-over, which
+        # the server lost and the log names, was pruned. No device held it, and
+        # every re-key waited. The server holds no copy: the local wrap is all.
         log_named, log_named_envelopes = self._own_keys_the_log_names(
-            named_wraps, ids_by_type["dek"], ids_by_type["envelope"])
+            own_wraps, ids_by_type["dek"], ids_by_type["envelope"])
         # I11: with the keys before them, and the archive each re-key left.
         earlier_keys, lost_archives = key_resend.own_chains_lost(
-            self._db, self._dek_mgr, self._user_id, self.team_state(), named_wraps,
+            self._db, self._dek_mgr, self._user_id, self.team_state(), own_wraps,
             set(ids_by_type["dek"]) | set(log_named), set(ids_by_type["dek_archive"]))
         log_named_envelopes += self._own_unsent_envelopes_the_log_gives(
             set(ids_by_type["dek"]) | set(log_named), ids_by_type["envelope"])
@@ -978,25 +971,9 @@ class ResyncMixin:
                             obj_id, server_copy.get("version", 1), server_copy["payload_hash"],
                             parent=server_copy.get("parent_ref") or "",
                         )
-            self._restore_own_dek_wraps({**own_wraps, **{d: named_wraps[d] for d in [*log_named, *earlier_keys]}}, objects)
+            self._restore_own_dek_wraps(own_wraps, objects)
             resync_went_back.send_again(self, went_back, confirmed_folders)
             self._validate_audit_dag()
-            if self.has_pending_key_change() and self._dek_mgr is not None:
-                # SM40: allowed with a change that re-wraps the server's DEKs,
-                # but only if they are under the KEK it replaces.
-                for obj in objects:
-                    if obj["object_type"] != "dek" or obj.get("is_deleted"):
-                        continue
-                    if self._signer_id(obj) != self._user_id:  # INV-3
-                        continue
-                    row = self._db.fetchone(
-                        "SELECT encrypted_dek, version FROM deks WHERE id = ?", (obj["id"],)
-                    )
-                    if row is not None and not self._dek_mgr.can_unwrap(
-                        obj["id"], bytes(row["encrypted_dek"]), row["version"]
-                    ):
-                        raise RuntimeError(pending_states.KEY_CHANGE_BLOCKS_RESYNC)
-
             served_roots = [
                 obj["id"]
                 for obj in objects
@@ -1043,13 +1020,6 @@ class ResyncMixin:
                 # top-level folder 'Root' on every device of the account.
                 drop_unsent_root(self._db, self._dek_mgr, own_root["id"], own_root["dek_id"], ids_by_type["dek"])
             self._reattach_orphans()
-            if rotation:
-                from .crud import reseal_envelopes_for_rotation
-
-                pending_states.clear_rekey_batch(self._db)
-                reseal_envelopes_for_rotation(
-                    self._db, self._dek_mgr, self._user_id, self._keypair, rebuild=True)
-
             self._hold_verified()
             key_store.keep_all_openable(self._db, self._dek_mgr)  # R1: what the server's copy opens
             state_hash = self._compute_state_hash()

@@ -33,6 +33,7 @@ import pytest
 from sezam import cli
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     NEW_PASSWORD,
     PASSWORD,
@@ -153,8 +154,7 @@ def test_password_changed_on_desktop_then_web_login(server, tmp_path):  # noqa: 
     assert stale_cache and stale_cache["user_id"] == user_id
 
     # Desktop A changes the password and keeps working under the new one.
-    proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(laptop, PASSWORD, NEW_PASSWORD)
     laptop.unlock(NEW_PASSWORD)
     _client(laptop, url).push()
     folder = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")
@@ -447,8 +447,7 @@ def test_password_changed_on_desktop_or_web_then_phone_takes_it_over(
         after = {"db01": "s3cret", "desk": "after"}
 
         def changed():
-            proof = laptop.change_password(PASSWORD, NEW_PASSWORD)
-            proof[:] = b"\x00" * len(proof)
+            change_keys(laptop, PASSWORD, NEW_PASSWORD)
             laptop.unlock(NEW_PASSWORD)
             _client(laptop, url).push()
             node = next(n["id"] for n in laptop.list_nodes() if n["name"] == "Servers")

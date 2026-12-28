@@ -18,6 +18,7 @@ from sezam.mcp.broker import MCPBroker
 from sezam.mcp.remote_policy import MAX_EPOCH, applied_epoch
 from sezam.vault import ai_access
 from sezam.vault.crud import Vault
+from tests.key_changes import change_keys
 from tests.test_ai_p3_session_limits import FAST_PARAMS
 from tests.test_ai_s1b_control import _code, _FakeSSH
 from tests.test_ai_s1e_remote_policy import _policy, _poller
@@ -73,7 +74,7 @@ def test_a_sealed_on_with_another_epoch_does_not_verify(vault):
 
 
 def test_ai_on_survives_a_password_change(vault):
-    vault.change_password(PASSWORD, PASSWORD + "-new")
+    change_keys(vault, PASSWORD, PASSWORD + "-new")
 
     assert ai_access.read_state(vault).enabled
     vault.lock()
@@ -103,7 +104,7 @@ def test_the_applied_remote_epoch_stays_sealed_across_a_password_change(vault):
     assert poller.poll_once() == "applied"
     ai_access.enable(vault, "cli")
 
-    vault.change_password(PASSWORD, PASSWORD + "-new")
+    change_keys(vault, PASSWORD, PASSWORD + "-new")
 
     assert applied_epoch(vault) == 9
     assert poller.poll_once() == "unchanged"  # 'sezam ai on' after the brake sticks

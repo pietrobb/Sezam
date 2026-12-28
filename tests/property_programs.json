@@ -14861,7 +14861,7 @@
  "TeamLogMachine-r13-f1-reseed-rotation-lock": {
   "file": "test_sync_state_machine.py",
   "target": "TeamLogMachine",
-  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again.",
+  "why": "R13 capability finding 1114: the default team_log test on the tl5 fix (local targeted run, derandomized) found it; it fails the same way on 06c2adf (review 13). A's identity rotation never landed; after the server was lost and B reseeded it, taking the account keys over refused ('the team folder needs a re-key before identity rotation: sync first') and the sync needed the takeover (AccountLostOnServer): A was locked out. Then m6's rejoin met a log forked from its copy; it resumes once the author makes the change again. ROOT_CAUSE_PLAN step 3.1: a rotation waits on no device now and A puts a lost one back before m6's rejoin, so steps 16 to 19 were added: A's rotation and a grant land, m6 sees them, B holds a grant of its own, then the server is lost.",
   "steps": [
    {
     "rule": "gc_tombstones",
@@ -15099,6 +15099,76 @@
     "rule": "server_swaps_a_member_key",
     "args": {
      "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "read"
     },
     "draws": [
      [
@@ -21713,7 +21783,7 @@
  "TeamLogMachine-r13-tldk3-web-write-refused-for-the-lost-log-stays-queued": {
   "file": "test_sync_state_machine.py",
   "target": "TeamLogMachine",
-  "why": "R13 random deep run (tldk3), reported as 'W: ... holds (True, F11, ROOT), which no device ever wrote' (the settle of the teardown). The first failure was the step: with the server's team log lost, the page's create of folder F11 under ROOT was refused as one atomic batch (409 atomic_batch_conflict, the folder's new key refused with code team_log_required); the page kept the folder and its key queued and its retry in the settle landed them, signed by the admin. Not a product fault (plan WP0, probe test_tldk3_safety). The state machine now knows that refusal (WEB_LOG_REQUIRED, _web_refused_while_the_log_is_lost: the page must keep what it posted queued) and records a refused write the page keeps queued as W's (_web_note_queued_write); the harness reports the step's failure before the teardown's (property_seeds.keep_step_failure)",
+  "why": "R13 random deep run (tldk3), reported as 'W: ... holds (True, F11, ROOT), which no device ever wrote' (the settle of the teardown). The first failure was the step: with the server's team log lost, the page's create of folder F11 under ROOT was refused as one atomic batch (409 atomic_batch_conflict, the folder's new key refused with code team_log_required); the page kept the folder and its key queued and its retry in the settle landed them, signed by the admin. Not a product fault (plan WP0, probe test_tldk3_safety). The state machine now knows that refusal (WEB_LOG_REQUIRED, _web_refused_while_the_log_is_lost: the page must keep what it posted queued) and records a refused write the page keeps queued as W's (_web_note_queued_write); the harness reports the step's failure before the teardown's (property_seeds.keep_step_failure). Step 3.1 (keys change on the server or not at all): the org recovery of step 7 is out, it now writes the confirmed genesis into the login record with the new password, so the page knows the server's log is lost before it writes",
   "steps": [
    {
     "rule": "move_entry",
@@ -21832,13 +21902,6 @@
     ]
    },
    {
-    "rule": "org_recovery",
-    "args": {
-     "failure": null
-    },
-    "draws": []
-   },
-   {
     "rule": "invite_member",
     "args": {},
     "draws": [
@@ -21924,7 +21987,7 @@
  "TeamLogMachine-r13-tldk1-removed-member-keeps-its-older-log": {
   "file": "test_sync_state_machine.py",
   "target": "TeamLogMachine",
-  "why": "R13 random deep run (tldk1): 'm10's team log forks from the server's at record 3' in the settled check. The server lost its team log after m10's desktop had pulled B's member.add of m10; B made m10 again on the server's side and m6 (then the admin) removed m10. The server refuses m10's sign-in (revoked), so its desktop never pulls the log that removed it and keeps its older copy: a fork at the record the server lost. Not a product fault. Plan WP0b: the settled check leaves out the desktop of a member the log removed and the server no longer signs in, and checks that its side of the fork is records the server lost, that it holds none of the server's records after the fork and that nothing offers it rejoin or forget-pin (_removed_member_holds_its_fork); its refused sign-in now names the removal first (AccountLostOnServer)",
+  "why": "R13 random deep run (tldk1): 'm10's team log forks from the server's at record 3' in the settled check. The server lost its team log after m10's desktop had pulled B's member.add of m10; B made m10 again on the server's side and m6 (then the admin) removed m10. The server refuses m10's sign-in (revoked), so its desktop never pulls the log that removed it and keeps its older copy: a fork at the record the server lost. Not a product fault. Plan WP0b: the settled check leaves out the desktop of a member the log removed and the server no longer signs in, and checks that its side of the fork is records the server lost, that it holds none of the server's records after the fork and that nothing offers it rejoin or forget-pin (_removed_member_holds_its_fork); its refused sign-in now names the removal first (AccountLostOnServer). Step 3.1 (keys change on the server or not at all): A's rotation of step 7 is not taken (its pending batch had put the server's log back at A's next push), A's pull after step 21 puts it back",
   "steps": [
    {
     "rule": "rotate_identity",
@@ -22005,7 +22068,7 @@
    {
     "rule": "rotate_identity",
     "args": {
-     "failure": "after"
+     "failure": "before"
     },
     "draws": [
      [
@@ -22236,6 +22299,19 @@
      ],
      [
       "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
       "index",
       0
      ]
@@ -28801,7 +28877,7 @@
   "file": "test_sync_state_machine.py",
   "target": "TeamLogMachine",
   "phone": true,
-  "why": "R13 i19 (TeamLogMachine with SEZAM_SM_PHONE=1, 40 examples, seed 170002), reduced from 11 to 3 steps: B rotated the admin's identity and pushed, the server lost its database, A, which had not learned the rotation, reseeded it, and the log B put back retires A's key until B's next push. A new phone signs in then ('P: sign in failed: This key was retired by an identity rotation the server has yet to get again'). The refusal is right, says which device to sync and leaves nothing on the phone; the machine knew this wait for the desktops and the page only. After B's push the same sign-in works",
+  "why": "R13 i19 (TeamLogMachine with SEZAM_SM_PHONE=1, 40 examples, seed 170002), reduced from 11 to 3 steps: B rotated the admin's identity and pushed, the server lost its database, A, which had not learned the rotation, reseeded it, and the log B put back retires A's key until B's next push. A new phone signs in then ('P: sign in failed: This key was retired by an identity rotation the server has yet to get again'). The refusal is right, says which device to sync and leaves nothing on the phone; the machine knew this wait for the desktops and the page only. After B's push the same sign-in works. Step 3.1: no rotation waits any more; B sends the lost one again when the reseed asks it to sync, and the new phone signs in at once (step 4 now writes)",
   "steps": [
    {
     "rule": "rotate_identity",
@@ -28835,7 +28911,13 @@
    {
     "rule": "phone_create_entry",
     "args": {},
-    "draws": []
+    "draws": [
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
    },
    {
     "rule": "push",
@@ -29817,6 +29899,653 @@
      ],
      [
       "folder",
+      "index",
+      0
+     ]
+    ]
+   }
+  ]
+ },
+ "SecondAdminMachine-r19-web-restore-under-a-withdrawn-team-key": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R19 #523 second_admin default after fix @61: the web restored a change set aside under a team key it had only by the envelope the re-key withdrew; nothing opened that key, so it could not be sealed again (log: sealed with an old key generation) (property_seeds.txt:60 AXicjZDNCsJADIQn..., recorded on b896ea5: the key-change rules of step 3.1 draw no batch that waits; the page now sees the entries there, so its edit of step 24 is one)",
+  "steps": [
+   {
+    "rule": "user_forgets_the_pin",
+    "args": {
+     "lie": null
+    },
+    "draws": [
+     [
+      "target",
+      "value",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rename_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "yield_the_admin_role_and_take_it_back",
+    "args": {
+     "chain": false,
+     "unsent": true
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      1
+     ],
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "append",
+     "race": "appoint self"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_makes_up_a_member",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ],
+     [
+      "eve_writes",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "setup_org_recovery",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "operator_loses_the_log",
+    "args": {
+     "path": "restore",
+     "race": "sign as the admin"
+    },
+    "draws": [
+     [
+      "forger",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "member_write",
+    "args": {
+     "op": "edit"
+    },
+    "draws": [
+     [
+      "member",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "grant",
+    "args": {
+     "access": "write"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      1
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "entry",
+      "index",
+      3
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "pull",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "org_recovery",
+    "args": {
+     "failure": "after"
+    },
+    "draws": []
+   },
+   {
+    "rule": "move_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "entry",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "full_resync",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ]
+    ]
+   },
+   {
+    "rule": "open_web_tab",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "rename_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "concurrent_change",
+    "args": {
+     "push_first": false
+    },
+    "draws": [
+     [
+      "devices",
+      "value",
+      [
+       "B",
+       "A"
+      ]
+     ],
+     [
+      "object",
+      "index",
+      3
+     ],
+     [
+      "B op",
+      "index",
+      2
+     ],
+     [
+      "target",
+      "index",
+      0
+     ],
+     [
+      "A op",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "create_entry",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "web_edit_entry",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "entry",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "change_password",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      2
+     ]
+    ]
+   }
+  ]
+ },
+ "SecondAdminMachine-r19-dropped-rekey-copies-on-a-replaced-key": {
+  "file": "test_sync_state_machine.py",
+  "target": "SecondAdminMachine",
+  "why": "R19 #523 manual stateful-deep 46992891479 on ed34134: dropping a re-key sealed its copies back on the old key, which another admin re-key the device never pulled had replaced in the log here (DEK not found); it opens the old key through its own archive (property_seeds.txt:63 AXicbVBdC8IwDLyb..., recorded on b896ea5: the key-change rules of step 3.1 draw no batch that waits)",
+  "steps": [
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "POST /api/auth/refresh .token"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 0,
+     "key": "PushObjectResult.commit_seq"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "delete_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "folder",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "connect_another_device",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "open_second_process",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "push",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "server_lies_in_a_field",
+    "args": {
+     "how": 2,
+     "key": "PushObjectResult.server_payload_hash"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ]
+    ]
+   },
+   {
+    "rule": "create_folder",
+    "args": {},
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ],
+     [
+      "parent",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "second_admin_revokes",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "admin",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "revoke",
+    "args": {
+     "failure": "after"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      1
+     ],
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": "before"
+    },
+    "draws": [
+     [
+      "device",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "gc_tombstones",
+    "args": {},
+    "draws": []
+   },
+   {
+    "rule": "member_sync",
+    "args": {},
+    "draws": [
+     [
+      "member",
+      "index",
+      0
+     ]
+    ]
+   },
+   {
+    "rule": "rotate_identity",
+    "args": {
+     "failure": null
+    },
+    "draws": [
+     [
+      "device",
       "index",
       0
      ]

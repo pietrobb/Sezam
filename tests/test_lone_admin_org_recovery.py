@@ -16,12 +16,12 @@ from pathlib import Path
 from click.testing import CliRunner
 from nacl.signing import SigningKey
 
-from sezam.vault import pending_states
 from sezam import cli
 from sezam.crypto.kdf import Argon2Params, derive_kek_and_proof
 from sezam.vault.crud import Vault
 from sezam.vault.key_rotation import org_recovery_rewrap_message
 from sezam.vault.sync_client import SyncClient
+from tests.key_changes import page_stores_recovery, print_shares
 from tests.test_ai_r1_snapshots import _cli_env
 from tests.test_grant_folder_access import team  # noqa: F401  (fixture)
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
@@ -83,7 +83,7 @@ def test_a_new_recovery_key_needs_the_current_password(team):  # noqa: F811
     recovery_key = SigningKey.generate()
     body = _store_body(recovery_signing_pk=bytes(recovery_key.verify_key).hex())
     proof = admin.current_auth_proof(PASSWORD)
-    admin_client.store_org_recovery(body, proof)
+    page_stores_recovery(admin_client, body, proof)
     assert db._storage["org_recovery_blobs"][0]["created_by"] == admin_id
     stored_blob = db._storage["org_recovery_blobs"][0]["wrapped_kek"]
     # Review d615826: the same recovery key with a blob the shares cannot
@@ -120,10 +120,7 @@ def test_a_new_recovery_key_needs_the_current_password(team):  # noqa: F811
 def test_lone_admin_syncs_after_a_desktop_org_recovery(team, tmp_path):  # noqa: F811
     url, db, admin, admin_client, bob_id, folders = team
     admin_id = admin.db.get_meta("user_id")
-    shares = admin.setup_org_recovery(threshold=2, shares=3)
-    admin_client.store_org_recovery(
-        pending_states.org_recovery_registration(admin.db), admin.current_auth_proof(PASSWORD)
-    )
+    shares = print_shares(admin, PASSWORD)
     admin.lock()
 
     recovered = Vault(tmp_path / "admin")
@@ -131,10 +128,8 @@ def test_lone_admin_syncs_after_a_desktop_org_recovery(team, tmp_path):  # noqa:
     recovered.lock()
     recovered.unlock(RECOVERED)
     try:
-        assert "recovery_secret" in (pending_states.key_change_journal(recovered.db) or None)
         client = _client(recovered, url)
         assert client.push()["conflicts"] == []
-        assert (pending_states.key_change_journal(recovered.db) or None) is None
         user = _user(db, admin_id)
         assert not user.get("recovery_attempts")
         assert not user.get("key_reset_until")

@@ -11,6 +11,7 @@ now does before collecting what to send.
 
 from __future__ import annotations
 
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 
@@ -30,9 +31,8 @@ def test_rename_below_a_folder_deleted_elsewhere_goes_out_with_a_password_change
     phone_client.pull()
 
     laptop.rename_node(sub, "renamed")
-    laptop.change_password(PASSWORD, "new-pw-sm34!")
+    change_keys(laptop, PASSWORD, "new-pw-sm34!")
     assert not laptop_client.push()["conflicts"]
-    assert not laptop_client.has_pending_key_change()
     assert not laptop.db.fetchone("SELECT 1 FROM nodes WHERE id IN (SELECT object_id FROM outbox WHERE kind = 'write')")
     assert laptop.db.fetchone("SELECT 1 FROM nodes WHERE id = ? AND is_deleted = 0", (folder,))
     laptop.lock()

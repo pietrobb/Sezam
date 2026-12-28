@@ -13,6 +13,7 @@ from sezam.mcp import control
 from sezam.vault import snapshots
 from sezam.vault.crud import Vault
 from sezam.vault.snapshots import list_snapshots, take_snapshot
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import MASTER, _cli_env, _make_vault
 
 
@@ -105,7 +106,7 @@ def test_restore_returns_the_vault_to_the_snapshot_and_can_be_undone(vault_dir, 
 
 def test_restore_needs_the_password_that_opens_the_snapshot(vault_dir, sent):
     def change(vault):
-        vault.change_password(MASTER, "new-master-pw")
+        change_keys(vault, MASTER, "new-master-pw")
 
     _with_vault(vault_dir, change)
     old = next(s for s in list_snapshots(vault_dir) if s.reason == "change-password")

@@ -15,6 +15,7 @@ import threading
 from sezam.models import new_ulid
 from sezam.vault.crud import Vault
 from sezam.vault.db import VaultDB
+from tests.key_changes import change_keys
 from tests.test_ai_r1_snapshots import MASTER, _make_vault
 
 
@@ -76,7 +77,7 @@ def test_a_stale_process_writes_nothing_once_the_password_changed_elsewhere(tmp_
     gui.unlock(MASTER)
     folder = gui.create_node("F")
     entry = gui.create_entry(folder, "E", [{"key": "password", "value": "p"}])
-    cli_process.change_password(MASTER, MASTER + "-new")
+    change_keys(cli_process, MASTER, MASTER + "-new")
     tables = ("nodes", "entries", "deks", "entry_history", "audit_log")
     before = {t: [dict(r) for r in cli_process.db.fetchall(f"SELECT * FROM {t}")] for t in tables}
     writes = {

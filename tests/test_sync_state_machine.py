@@ -46,6 +46,7 @@ import tempfile
 import threading
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,6 +77,7 @@ from sezam.vault import org_recovery_server, outbox, revocation, trash
 from sezam.crypto.shamir import reconstruct_secret
 from sezam.vault.crud import Vault
 from sezam.vault.db import VaultChangedElsewhere
+from sezam.vault.key_change import NotConfirmed, ServerWentBack
 from sezam.vault.dek import DEKManager, TeamKeyRefused
 from sezam.vault.key_rotation import org_recovery_signing_key
 from sezam.vault.pending_states import pending_states, rekey_batch
@@ -554,8 +556,6 @@ class SyncMachine(RuleBasedStateMachine):
         # Every object a pull ever received: id -> version -> wire object,
         # what a malicious server can replay (validly signed, just old).
         self.wire: dict[str, dict[int, dict]] = defaultdict(dict)
-        # device -> its DEKs a restore took back to an older wrap (R13 i14).
-        self.wraps_restore_took: dict[str, set[str]] = {}
         # device -> a second process unlocked on its vault (GUI / mcp-serve).
         self.second: dict[str, Vault] = {}
         # Devices whose AI switch was pulled and not turned on since (ai_off).
@@ -1013,24 +1013,22 @@ class SyncMachine(RuleBasedStateMachine):
 
     # ── sync ──
 
-    def _take_over_account_keys(self, device: str, abandon: bool) -> None:
-        """The way out the device offers: the user types the account password."""
+    def _take_over_account_keys(self, device: str, resync: dict | None = None) -> None:
+        """The way out the device offers: the user types the account password.
+        ``resync``: a confirmed full resync asked for it, and goes on after it."""
         dev = self.devices[device]
         password = self._account_password()
-        journal = pending_store.key_change_journal(dev.vault.db)
         held_pk = bytes(dev.vault.keypair.encryption_pk)
-        if abandon and "recovery_secret" in journal:
-            raise AssertionError(
-                f"{device}: an org recovery could only be abandoned with the password "
-                "the user forgot\n" + self._trace()
-            )
         try:
-            if abandon:
-                dev.client.abandon_pending_change(dev.vault, password)
-            else:
-                dev.client.adopt_rotated_key_material(dev.vault, password)
+            dev.client.adopt_rotated_key_material(dev.vault, password, resync=resync)
+        except ServerWentBack as exc:
+            # The backup is from before this device's change of the own keys, and
+            # another device wrote there since: it names the full resync.
+            coverage_event("a lost change of the own keys goes out again after the full resync")
+            self.log.append(f"{device}: takes nothing over before a full resync: {exc}")
+            raise
         except Exception as exc:
-            what = "abandon its pending change" if abandon else "take the key change over"
+            what = "take the key change over"
             self.log.append(f"{device}: {what} raised {type(exc).__name__}: {exc}")
             if self.field_lie is not None and isinstance(exc, REFUSALS):
                 # The server lies in a field the key change is read from (e.g. a
@@ -1041,23 +1039,22 @@ class SyncMachine(RuleBasedStateMachine):
                 f"{device}: cannot {what} with the account password: {exc!r}\n" + self._trace()
             ) from exc
         dev.password = password
-        # R12-N7e: a rotation the server lost goes out again under a new salt
-        # of the typed password; the next takeover asks for it by that salt.
+        # R12-N7e: own keys the server lost went out again, with a new salt
+        # for the typed password; the next takeover asks for it by that salt.
         self.salt_password[dev.vault.db.get_meta("argon2_salt")] = password
-        self.log.append(f"{device}: {'abandoned own change, ' if abandon else ''}"
-                        f"took the account keys over ({password})")
-        if not abandon:
-            # Review 10 follow-up (SecondAdminMachine, p503_sa2.log): a folder key
-            # another admin made reaches this account only by an envelope, sealed
-            # to the identity this device just left. The rotating device sealed it
-            # again to the new one; the takeover pulls it next, as the desktop
-            # dialog does (server_connect_dialog: adopt, then pull). Review 13
-            # (06c2adf, replay 0): a password change too, whose folder keys the
-            # changing device wrapped again under the new KEK.
-            rotated = bytes(dev.vault.keypair.encryption_pk) != held_pk
-            coverage_event("a takeover of a rotated identity pulls the envelopes sealed again" if rotated
-                           else "a takeover of a password change pulls the keys wrapped again")
-            self.takeover_unpulled.add(device)
+        self.log.append(f"{device}: took the account keys over ({password})")
+        # Review 10 follow-up (SecondAdminMachine, p503_sa2.log): a folder key
+        # another admin made reaches this account only by an envelope, sealed
+        # to the identity this device just left. The rotating device sealed it
+        # again to the new one; the takeover pulls it next, as the desktop
+        # dialog does (server_connect_dialog: adopt, then pull). Review 13
+        # (06c2adf, replay 0): a password change too, whose folder keys the
+        # changing device wrapped again under the new KEK.
+        rotated = bytes(dev.vault.keypair.encryption_pk) != held_pk
+        coverage_event("a takeover of a rotated identity pulls the envelopes sealed again" if rotated
+                       else "a takeover of a password change pulls the keys wrapped again")
+        self.takeover_unpulled.add(device)
+        if resync is None:
             self._pull(device)
 
     def _command(self, device: str):
@@ -1083,12 +1080,7 @@ class SyncMachine(RuleBasedStateMachine):
                 if attempt == 2:
                     raise
                 self.log.append(f"{device}: {method} says the account keys changed")
-                self._take_over_account_keys(device, abandon=False)
-            except RuntimeError as exc:
-                if attempt == 2 or "abandon-pending-change" not in str(exc):
-                    raise
-                self.log.append(f"{device}: {method} refused the pending change: {exc}")
-                self._take_over_account_keys(device, abandon=True)
+                self._take_over_account_keys(device, kwargs if method == "full_resync" else None)
 
     def _push(self, device: str, failure: str | None = None) -> None:
         dev = self._command(device)
@@ -1144,17 +1136,6 @@ class SyncMachine(RuleBasedStateMachine):
                     refused.discard(device)
                     self._observe(device)
                     return self._push(device)
-                if self._recovery_lost_by_restore(device, exc):
-                    # The documented way out (pending_states): another admin's
-                    # 'sezam allow-key-reset', then the push goes through.
-                    coverage_event("org recovery lost by a restore: key reset")
-                    # An admin the machine does not model (the log names A alone).
-                    for user in self.db._storage.get("users", []):
-                        if user.get("username") == "admin":
-                            user["key_reset_until"] = int(time.time() * 1000) + 600_000
-                    self.log.append(f"{device}: the server lost its org recovery; "
-                                    "another admin allowed a key reset")
-                    return self._push(device)
                 if self._waits_for_sibling_rotation(device, exc):
                     return
                 if self._waits_for_lost_log(device, exc):
@@ -1174,21 +1155,10 @@ class SyncMachine(RuleBasedStateMachine):
                 undo()
         self._note_pushed(device, before, undo)
 
-    def _recovery_lost_by_restore(self, device: str, exc: Exception) -> bool:
-        """A password reset by org recovery the server can no longer check:
-        it was restored from a backup taken before the recovery was set up.
-        A lone admin cannot get out of this alone (review e4cd15a #1)."""
-        journal = pending_store.key_change_journal(self.devices[device].vault.db)
-        return (
-            "Replacing the key material needs" in str(exc)
-            and "recovery_secret" in journal
-            and not self._org_recovery_usable()
-        )
-
     def _rotation_the_log_waits_for(self, skip: str | None = None) -> str | None:
         """The admin device holding an identity rotation of the account that
         the server lost (restored from a backup), named by that device's copy
-        of the log or still pending there, while the server signs the account
+        of the log, while the server signs the account
         in with another key (review e443cbc R15, #429: a backup from before
         two rotations came back). Until that device puts the log back and its
         rotation goes out again, the account's other devices are refused as
@@ -1207,9 +1177,6 @@ class SyncMachine(RuleBasedStateMachine):
             held = dev.vault.keypair.signing_pk.hex()
             if held == server_key:
                 continue
-            journal = dev.client._pending_identity()
-            if journal is not None and journal["identity"].get("new_signing_pk") == held:
-                return name
             try:
                 state = dev.client.team_state()
             except TeamLogMismatch:
@@ -1412,39 +1379,68 @@ class SyncMachine(RuleBasedStateMachine):
 
     # ── keys: password change and identity rotation ──
 
+    @contextmanager
+    def _cut_with_the_change(self, failure: str | None, password: str):
+        """The network goes down with the one request of a key change: before
+        the server has it, or after it took it (every answer is lost)."""
+        real, down = SyncClient._request, []
+
+        def request(client, method, path, body=None, **kwargs):
+            if down:
+                raise ConnectionResetError("network down (injected)")
+            if failure and method == "POST" and path == "/api/sync" and (body or {}).get("key_rotation"):
+                down.append(path)
+                if failure == "after":
+                    real(client, method, path, body, **kwargs)
+                    self.salt_password[body["key_rotation"]["argon2_salt"]] = password
+                raise ConnectionResetError("reply lost (injected)")
+            return real(client, method, path, body, **kwargs)
+
+        SyncClient._request = request
+        try:
+            yield
+        finally:
+            SyncClient._request = real
+
+    def _account_salt(self) -> str:
+        [user] = [u for u in self.db._storage["users"] if u.get("username") == "admin"]
+        return bytes(user["argon2_salt"]).hex()
+
     def _key_change(self, device: str, rotate: bool, failure: str | None) -> None:
-        """What 'sezam change-password' / 'sezam rotate-identity' do."""
-        dev = self._command(device)
+        """What 'sezam change-password' / 'sezam rotate-identity' do: done on the
+        server, or nothing was changed (SPEC sections 2 and 3)."""
+        dev = self.devices[device]
         what = "rotate identity" if rotate else "change password"
         new = dev.password if rotate else self._token("pw-") + "-Sezam!"
-        try:
-            dev.client.prepare_key_change()
-        except RuntimeError as exc:
-            # The CLI stops here ("password was not changed"); the next sync
-            # shows the user the way on.
-            self.log.append(f"{device}: {what} not started, sync failed: {exc}")
-            if "full-resync" in str(exc):
-                self.resync_due.add(device)
-            # Its pull may have run before the failure: what the device now
-            # holds is known to its next writes.
-            self._observe(device)
-            return
-        self._observe(device)
         old_signer = SigningKey(bytes(dev.vault.keypair.to_nacl_signing_key()))
+        held = (dev.vault.db.get_meta("argon2_salt"), dev.vault.keypair.signing_pk)
+        # A server that lies in a field: its record may be the lie's.
+        on_server = self._account_salt() if self.field_lie is None else None
         try:
-            proof = dev.vault.change_password(dev.password, new, rotate_identity=rotate)
+            with self._cut_with_the_change(failure, new):
+                self._new_client(dev.vault).change_password(dev.vault, dev.password, new, rotate_identity=rotate)
+        except NotConfirmed as exc:
+            assert failure, f"{device}: {what} not confirmed by a server that answers: {exc}\n" + self._trace()
+            coverage_event(f"a key change cut {failure} the server has it")
+            self.log.append(f"{device}: {what} -> {new}, not confirmed ({failure})")
         except (ValueError, RuntimeError) as exc:
             self.log.append(f"{device}: {what} refused: {exc}")
-            return
-        if rotate:
+            if "full-resync" in str(exc):
+                self.resync_due.add(device)
+            assert on_server is None or self._account_salt() == on_server, (
+                f"{device}: {what} was refused, but the server has it: {exc}\n" + self._trace())
+        else:
+            self.salt_password[dev.vault.db.get_meta("argon2_salt")] = new
+            dev.password = new
+            self.log.append(f"{device}: {what}" + ("" if rotate else f" -> {new}"))
+        done = (dev.vault.db.get_meta("argon2_salt"), dev.vault.keypair.signing_pk) != held
+        assert dev.vault.verify_password(dev.password), (
+            f"{device}: {what} left this device to another password than {dev.password}\n" + self._trace())
+        if rotate and (done or failure == "after"):
             self.leaked_signers.append((dev.vault.db.get_meta("user_id"), old_signer))
-        proof[:] = b"\x00" * len(proof)
-        self.salt_password[dev.vault.db.get_meta("argon2_salt")] = new
-        dev.password = new
-        # The keypair may be new; the CLI builds its client after the change.
         dev.client = self._new_client(dev.vault)
-        self.log.append(f"{device}: {what}" + ("" if rotate else f" -> {new}"))
-        self._push(device, failure)
+        self._observe(device)
+        self._push(device)
 
     @rule(data=st.data(), failure=st.sampled_from([None, None, "before", "after"]))
     def change_password(self, data, failure):
@@ -1574,13 +1570,8 @@ class SyncMachine(RuleBasedStateMachine):
                 for kind, data in self.devices[device].client.pending_team_changes() if kind == "member.remove"}
 
     def _member_rekey_pending(self) -> list[str]:
-        """Devices with a pending member re-key (an identity rotation waits the same
-        way, but its way out is 'sezam abandon-pending-change')."""
-        return sorted(
-            name for name, dev in self.devices.items()
-            if (pending := (pending_store.rekey_batch(dev.vault.db) or None))
-            and not pending.get("identity_rotation")
-        )
+        """Devices with a pending member re-key."""
+        return sorted(name for name, dev in self.devices.items() if pending_store.rekey_batch(dev.vault.db))
 
     @precondition(lambda self: self._member_rekey_pending())
     @rule(data=st.data())
@@ -1618,7 +1609,7 @@ class SyncMachine(RuleBasedStateMachine):
                 # R16-N9: another device rotated the account keys; as for
                 # 'sezam abandon-rekey', the user takes them over, then drops.
                 self.log.append(f"{device}: abandon re-key says the account keys changed")
-                self._take_over_account_keys(device, abandon=False)
+                self._take_over_account_keys(device)
                 if device not in self._member_rekey_pending():
                     self.log.append(f"{device}: the take-over closed the re-key")
                     self._observe(device)
@@ -1840,15 +1831,20 @@ class SyncMachine(RuleBasedStateMachine):
         device = self._device(data)
         dev = self.devices[device]
         try:
-            setup = org_recovery_server.setup_and_register(dev.vault, dev.password, 2, 3)
+            try:
+                setup = org_recovery_server.setup_and_register(dev.vault, dev.password, 2, 3)
+            except KeyEpochStale:
+                # The command names 'sezam pull', which asks for the password.
+                self.log.append(f"{device}: org recovery setup says the account keys changed")
+                self._pull(device)
+                setup = org_recovery_server.setup_and_register(dev.vault, dev.password, 2, 3)
         except RuntimeError as exc:
             self.log.append(f"{device}: org recovery setup refused: {exc}")
             return
         secret = reconstruct_secret(setup.shares[:2])
         signing_pk = bytes(org_recovery_signing_key(secret).verify_key)
         self.org = (device, list(setup.shares), signing_pk)
-        self.log.append(f"{device}: org recovery set up (registered: {setup.registered}"
-                        + (f", {setup.error}" if setup.error else "") + ")")
+        self.log.append(f"{device}: org recovery set up")
 
     def _org_recovery_usable(self) -> bool:
         """The server checks the reset proof against the recovery key it holds:
@@ -1886,7 +1882,9 @@ class SyncMachine(RuleBasedStateMachine):
         )
 
     def _org_recovery(self, failure: str | None) -> None:
-        """'sezam org-recovery' with two of the three shares, then its push."""
+        """'sezam org-recovery' with two of the three shares. Not confirmed (or
+        refused for what another admin allows): the user asks again, with the
+        same shares and the same new password."""
         device, shares, _pk = self.org
         dev = self.devices[device]
         new = self._token("pw-") + "-Sezam!"
@@ -1897,18 +1895,25 @@ class SyncMachine(RuleBasedStateMachine):
         self.log.append(f"{device}: org recovery -> {new}"
                         + (" (member re-key pending)" if rekey_pending else ""))
         dev.vault.lock()
-        try:
-            dev.vault.org_recovery(shares[:2], new)
-        except Exception as exc:
-            self.log.append(f"{device}: org recovery raised {type(exc).__name__}: {exc}")
-            raise AssertionError(
-                f"{device}: org recovery raised {exc!r}; the old password is forgotten\n" + self._trace()
-            ) from exc
+        for cut in (failure, None, None):
+            try:
+                with self._cut_with_the_change(cut, new):
+                    org_recovery_server.reset_with_shares(dev.vault, shares[:2], new, take_server_state=True)
+                break
+            except NotConfirmed as exc:
+                assert cut, f"{device}: org recovery not confirmed by a server that answers: {exc}\n" + self._trace()
+                coverage_event(f"an org recovery cut {cut} the server has it")
+                self.log.append(f"{device}: org recovery not confirmed ({cut})")
+            except Exception as exc:
+                self.log.append(f"{device}: org recovery raised {type(exc).__name__}: {exc}")
+                raise AssertionError(
+                    f"{device}: org recovery raised {exc!r}; the old password is forgotten\n" + self._trace()
+                ) from exc
         self.salt_password[dev.vault.db.get_meta("argon2_salt")] = new
         dev.password = new
         dev.client = self._new_client(dev.vault)
         self._observe(device)
-        self._push(device, failure)
+        self._push(device)
 
     @precondition(lambda self: self._org_recovery_usable())
     @rule(failure=st.sampled_from([None, None, "before", "after"]))
@@ -3742,16 +3747,6 @@ class SyncMachine(RuleBasedStateMachine):
             row["id"]: row["version"] for row in db.fetchall("SELECT id, encrypted_dek, version FROM deks")
             if dev.vault.dek_mgr.can_unwrap(row["id"], bytes(row["encrypted_dek"]), row["version"])
         }
-        went_back: dict[str, int] = {}
-        if client.has_pending_key_change():
-            # R16-N11 (manual CI 45767729679): a waiting key change re-wraps the
-            # server's copy into itself at the server's version + 1. Two
-            # unsent password changes had taken the DEK to v3 here, a version
-            # no server or device ever saw; v2 over the acknowledged v1 is that
-            # same change. Never below or at what the server acknowledged.
-            acked = db.get_meta_json("pushed_dek_versions") or {}
-            own = {dek_id: min(version, int(acked.get(dek_id) or 0) + 1) for dek_id, version in own.items()}
-            went_back = self._own_wraps_the_restore_took(own, acked)
         replaced = []
 
         def old(reply):
@@ -3806,10 +3801,6 @@ class SyncMachine(RuleBasedStateMachine):
             # None: a blocker kept it from starting; False: it refused the answer.
             assert done is not False or replaced, (
                 f"{device}: full resync refused though the server answered it honestly\n" + self._trace())
-            if done is False:
-                coverage_event("full resync refuses old DEK wraps under a pending key change")
-            if done and went_back:
-                self._wraps_follow_the_restored_server(device, result, own, went_back)
         elif trigger != "gone":
             return
         if replaced:
@@ -3825,50 +3816,6 @@ class SyncMachine(RuleBasedStateMachine):
                 f"{device}: after a made-up {trigger} it took DEK {dek_id} v{row['version']} (was v{version})"
                 f"{' at a lower version' if opens else ' that its KEK no longer opens'}\n" + self._trace())
 
-    def _own_wraps_the_restore_took(self, own: dict[str, int], acked: dict) -> dict[str, int]:
-        """The device's keys whose acknowledged wrap the server really no
-        longer holds (its own storage, not what a lie serves): key -> the
-        lower version it holds, from a restored backup."""
-        served = {o["id"]: o["version"] for o in self.db._storage["vault_objects"] if o["id"] in own}
-        return {dek_id: version for dek_id, version in served.items() if version < int(acked.get(dek_id) or 0)}
-
-    def _wraps_follow_the_restored_server(self, device: str, told: dict, own: dict, went_back: dict) -> None:
-        """Oracle narrowed (INV-4, R13 i14): a DEK wrap ends below the version
-        this device had when all of this holds: the server was restored to a
-        backup with an older wrap, the device's own key change waits (mostly
-        the identity rotation the restore took, made again), and the user,
-        told of the restore, confirmed the full resync. The change re-wraps
-        the server's copy at the server's version + 1 (R16-N11 in the caller,
-        with the version a restored server holds), never lower and always
-        under its own KEK (the caller's assert). The version it leaves was
-        never sent, or went with the restore. The settle walks the way out the
-        user is told of (push) and checks it ended
-        (_check_the_wraps_the_restore_took)."""
-        notice = str(told.get("rollback_warning") or told.get("refused") or "")
-        assert "restored from a backup" in notice and "sezam pull --full-resync" in notice, (
-            f"{device}: its full resync goes back to the restored server's DEK versions untold: {notice}\n"
-            + self._trace())
-        for dek_id, version in went_back.items():
-            own[dek_id] = min(own[dek_id], version + 1)
-        self.wraps_restore_took.setdefault(device, set()).update(went_back)
-        coverage_event("a waiting key change re-wraps the DEKs of a restored server")
-
-    def _check_the_wraps_the_restore_took(self) -> None:
-        """After the settle: the change that waited is on the server, and what
-        the server holds is the wrap the device opens."""
-        for device, keys in self.wraps_restore_took.items():
-            if device not in self.devices:
-                continue
-            vault = self.devices[device].vault
-            assert not self.devices[device].client.has_pending_key_change(), (
-                f"{device}: its key change still waits after the settle\n" + self._trace())
-            for obj in self.db._storage["vault_objects"]:
-                assert obj["id"] not in keys or vault.dek_mgr.can_unwrap(
-                    obj["id"], bytes(obj["payload"]), obj["version"]), (
-                    f"{device}: the server's DEK {obj['id']} v{obj['version']} does not open after the settle\n"
-                    + self._trace())
-        self.wraps_restore_took.clear()
-
     def _retired_signers(self) -> list[tuple[str, SigningKey]]:
         """Leaked keys the server no longer serves as their account's current one."""
         def raw(value) -> bytes:
@@ -3876,6 +3823,18 @@ class SyncMachine(RuleBasedStateMachine):
         current = {u.get("id"): raw(u.get("signing_pk")) for u in self.db._storage.get("users", [])}
         return [(uid, key) for uid, key in self.leaked_signers
                 if uid in current and bytes(key.verify_key) != current[uid]]
+
+    def _server_commit(self) -> int:
+        """The next commit number, listed as every commit is: a server whose
+        counter is past its list of pushes does not start (whole.py), and
+        without its token no device can tell that a restore gave the number
+        to something else."""
+        storage = self.db._storage
+        counter = storage["commit_counter"][0]
+        seq = counter["next_seq"]
+        counter["next_seq"] += 1
+        storage["commit_log"].append({"last_seq": seq, "first_seq": seq, "token": os.urandom(16).hex()})
+        return seq
 
     # Hypothesis picks a rule by its place in the rules sorted by name: a new
     # rule named to sort last keeps the saved counterexamples
@@ -3908,9 +3867,7 @@ class SyncMachine(RuleBasedStateMachine):
         # can refuse it.
         payload_hash = target["payload_hash"]
         version = target["version"] + 1
-        counter = storage["commit_counter"][0]
-        commit_seq = counter["next_seq"]
-        counter["next_seq"] += 1
+        commit_seq = self._server_commit()
         canonical = SyncClient._build_signature_payload(
             id=target["id"], object_type="entry", parent_ref=target.get("parent_ref"),
             target_user_id=target.get("target_user_id"), is_deleted=0, version=version,
@@ -4042,9 +3999,7 @@ class SyncMachine(RuleBasedStateMachine):
         if before is not None and before["queued"]:
             return  # its own change meets the copy in decide_pulled
         original = copy.deepcopy(target)
-        counter = storage["commit_counter"][0]
-        commit_seq = counter["next_seq"]
-        counter["next_seq"] += 1
+        commit_seq = self._server_commit()
         forged = {**target, **changed}
         canonical = SyncClient._build_signature_payload(
             id=picked, object_type="entry", parent_ref=forged.get("parent_ref"),
@@ -4634,7 +4589,6 @@ class SyncMachine(RuleBasedStateMachine):
         self._check_devices_unlock()
         self._check_org_recovery_told()
         self._check_served_blobs_have_served_keys()
-        self._check_the_wraps_the_restore_took()
 
     def _check_served_blobs_have_served_keys(self) -> None:
         """Plan WP4, critique C3: after every settle, every folder and item
@@ -5247,7 +5201,7 @@ class TeamLogMachine(SyncMachine):
             # R18 #513 (deep 46488037634): another device changed the account
             # keys; as the CLI does, the password takes them over, then it retries.
             self.log.append(f"{device}: team-log add-member says the account keys changed")
-            self._take_over_account_keys(device, abandon=False)
+            self._take_over_account_keys(device)
             add()
         except RuntimeError as exc:
             # Manual stateful-deep 46992891479 (TeamLogMachine@71): tombstone
@@ -6662,12 +6616,11 @@ def test_sync_state_machine_gc_floor_lie_over_a_tombstone(loopback_server, monke
         machine.teardown()
 
 
-def test_sync_state_machine_lying_full_resync_under_a_pending_key_change(loopback_server, monkeypatch):
+def test_sync_state_machine_lying_full_resync_after_an_org_recovery_with_a_lost_reply(loopback_server, monkeypatch):
     """Review a159e97 (state machine, seed 949494): A's org recovery reached the
-    server but A never heard back, so A still holds it as pending. The server
-    makes up a rollback and answers A's full resync with the DEK wraps from
-    before. A refuses (nothing opens them under the new KEK) and rolls back;
-    the harness took that refusal for a crash. The settle then converges."""
+    server but A never heard back; the user's second try finishes it. The
+    server makes up a rollback and answers A's full resync with the DEK wraps
+    from before. Nothing opens them under the new KEK: A keeps its own."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -6677,9 +6630,8 @@ def test_sync_state_machine_lying_full_resync_under_a_pending_key_change(loopbac
         machine.setup_org_recovery(_Scripted(device="A"))
         machine.push(_Scripted(device="A"), None)
         machine.org_recovery("after")
-        assert machine.devices["A"].client.has_pending_key_change(), machine._trace()
+        assert any("not confirmed (after)" in line for line in machine.log), machine._trace()
         machine.server_lies_into_full_resync(_Scripted(device="A"), "check_token", True)
-        assert any("refused the lie" in line for line in machine.log), machine._trace()
         machine._settle(lambda _obj: "server")
         unreadable = {obj: state for obj, state in snapshot(machine.devices["A"].vault).items()
                       if state[1].startswith("<unreadable")}
@@ -6690,31 +6642,26 @@ def test_sync_state_machine_lying_full_resync_under_a_pending_key_change(loopbac
 
 def test_sync_state_machine_server_lies_about_org_recovery(loopback_server, monkeypatch):
     """Review e443cbc #428 (INV-3): the status names another recovery key of
-    the admin while A's setup still waits for the log. A stopped sending it and
-    deleted its recovery key; the shares handed out opened nothing. A keeps the
-    key now (the rule checks), and after the settle tells the admin the server
-    lacks it."""
+    the admin than the one A set up. A once deleted its recovery key on that
+    word, and the shares handed out opened nothing. A keeps the key (the rule
+    checks), and the shares still work on the server afterwards."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
     try:
-        with monkeypatch.context() as lost:  # the registration's answer is lost: it waits
-            lost.setattr(SyncClient, "store_org_recovery", lambda *_a: (_ for _ in ()).throw(
-                ConnectionResetError("connection reset by peer")))
-            machine.setup_org_recovery(_Scripted(device="A"))
+        machine.setup_org_recovery(_Scripted(device="A"))
         machine.server_lies_about_org_recovery()
         machine._settle(lambda _obj: "server")
-        # Withheld: the server never took it, and A says so.
-        assert org_recovery_server.registration_issue(machine.devices["A"].vault) == "withheld", machine._trace()
+        assert machine._org_recovery_usable(), machine._trace()
     finally:
         machine.teardown()
 
 
-def test_sync_state_machine_rotation_reply_lost_then_pushed_again(loopback_server, monkeypatch):
-    """Goal #443, default run on the #443 branch: B's identity rotation landed
-    and its reply was lost. The next push carries the rotation again; its key
-    vouchers needed the key the rotation retires, which the server no longer
-    serves as the account's, and every push of B stopped there."""
+def test_sync_state_machine_rotation_reply_lost_then_pushed(loopback_server, monkeypatch):
+    """Goal #443, default run on the #443 branch: B's new own keys landed and
+    the reply was lost. Every push of B stopped at the key vouchers, which
+    needed the key the change retires. B's next push asks for the password and
+    takes the keys the server has."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -6850,11 +6797,12 @@ def test_sync_state_machine_restore_loses_a_password_change_and_the_rotation_on_
         machine.change_password(_Scripted(device="A"), None)
         machine.rotate_identity(_Scripted(device="A"), "after")
         machine.server_restore()
+        machine._push("A")
+        assert not [line for line in machine.log if "authenticated anchor" in line], machine._trace()
+        machine._settle(lambda _obj: "server")
         before = set(machine.names)
         machine.create_entry(_Scripted(device="A", folder=sorted(machine._folders("A"))[0]))
         (entry,) = set(machine.names) - before
-        machine._push("A")
-        assert not [line for line in machine.log if "authenticated anchor" in line], machine._trace()
         machine._settle(lambda _obj: "server")
         vault = machine.devices["A"].vault
         assert vault.keypair.confirmed_genesis is not None, machine._trace()
@@ -7334,13 +7282,11 @@ def test_sync_state_machine_swapped_member_key(loopback_server, monkeypatch, pin
 
 
 @pytest.mark.parametrize("rekey_failure", [None, "after"])
-def test_sync_state_machine_pending_rotation_meets_a_member_rekey(loopback_server, monkeypatch, rekey_failure):
-    """Review 1141a20 (R9-E, state machine seed 737373, second admin): B's
-    identity rotation does not reach the server; A revokes a member and
-    re-keys the folder shared with them. B's rotation carried a re-sealed
-    envelope on the folder's old key, now re-wrapped without its folder, and
-    the server refused the whole batch ('envelope references unknown DEK')
-    on every push of B's."""
+def test_sync_state_machine_rotation_with_a_lost_reply_meets_a_member_rekey(loopback_server, monkeypatch, rekey_failure):
+    """Review 1141a20 (R9-E, state machine seed 737373, second admin): B's new
+    own keys landed, B never heard back; A revokes a member and re-keys the
+    folder shared with them. B once sent its change again, with an envelope on
+    the folder's old key, and the server refused it on every push."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -7352,9 +7298,8 @@ def test_sync_state_machine_pending_rotation_meets_a_member_rekey(loopback_serve
         machine.rotate_identity(_Scripted(device="A"), "after")
         machine.track_member_keys()  # an invariant: Hypothesis runs it after every step
         machine._settle(lambda _obj: "server")
-        machine.rotate_identity(_Scripted(device="B"), "before")
+        machine.rotate_identity(_Scripted(device="B"), "after")
         machine.track_member_keys()
-        assert machine.devices["B"].client.has_pending_key_change(), machine._trace()
         machine.pull(_Scripted(device="A"), None)
         machine.revoke(_Scripted(device="A", member=member), rekey_failure)
         machine.track_member_keys()
@@ -7450,11 +7395,11 @@ def test_sync_state_machine_withdrawal_pulled_without_the_archive_keeps_own_key(
 
 
 @pytest.mark.parametrize("revoker", ["A", "second admin"])
-def test_sync_state_machine_pending_rotation_meets_a_logged_member_remove(loopback_server, monkeypatch, revoker):
-    """Review 4acfdde R11 #3 (reviewer's seed, second admin): B's identity
-    rotation does not reach the server; a member is removed (a signed
-    member.remove) and the folder shared with them re-keyed. B's push of the
-    rotation was refused with 409 'envelope references unknown DEK'."""
+def test_sync_state_machine_rotation_with_a_lost_reply_meets_a_logged_member_remove(loopback_server, monkeypatch, revoker):
+    """Review 4acfdde R11 #3 (reviewer's seed, second admin): B's new own keys
+    landed, B never heard back; a member is removed (a signed member.remove)
+    and the folder shared with them re-keyed. B's next push was refused with
+    409 'envelope references unknown DEK'."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)  # outside a Hypothesis run
     SecondAdminMachine.server = loopback_server
     machine = SecondAdminMachine()
@@ -7465,10 +7410,10 @@ def test_sync_state_machine_pending_rotation_meets_a_logged_member_remove(loopba
         (admin,) = machine._second_admins()
         member = next(u for u in machine._active_members() if u not in machine.admins)
         assert machine.granted[member], machine._trace()
-        machine.rotate_identity(_Scripted(device="B"), "before")
+        machine.rotate_identity(_Scripted(device="B"), "after")
         machine.track_member_keys()
-        assert machine.devices["B"].client.has_pending_key_change(), machine._trace()
         if revoker == "A":
+            machine._pull("A")  # it learns the keys B made; the removal is signed with them
             machine.revoke(_Scripted(device="A", member=member), None)
         else:
             machine.second_admin_revokes(_Scripted(admin=admin, member=member), None)
@@ -8084,7 +8029,7 @@ def test_sync_state_machine_team_log_pinned_by_the_account_keys(loopback_server,
             machine.rename_folder(_Scripted(device="B", folder=machine._folders("B")[0]))
             machine._push("B")
         else:
-            machine._take_over_account_keys("B", abandon=False)
+            machine._take_over_account_keys("B")
             machine._invite_member("B")
         machine._settle(lambda _obj: "server")
     finally:
@@ -8208,8 +8153,8 @@ def test_sync_state_machine_team_restore_from_before_two_rotations(loopback_serv
     """Review e443cbc R15, goal #429 (TeamLogMachine, randomized run): the
     admin's desktop B rotated the account's identity, A took the keys over and
     rotated again, then the server went back to a backup from before both.
-    Until A sends its rotation again, the server signs the account in with
-    the backup's key, which the put-back log retired: B and the page are
+    Until A puts the log back and takes the keys over, the server signs the
+    account in with the backup's key, which the put-back log retired: B and the page are
     refused (identity_key_retired) and a member cannot check the admin's
     earlier objects ('invalid signature'). That is fail-closed, not a
     lock-out: the machine took it for a failure; they wait for A
@@ -8221,9 +8166,8 @@ def test_sync_state_machine_team_restore_from_before_two_rotations(loopback_serv
         machine._settle(lambda _obj: "server")
         machine.track_member_keys()
         machine._appoint(machine._member_desktops()[0])
-        machine.rotate_identity(_Scripted(device="B"), "before")
         machine.server_backup()
-        machine._push("B")
+        machine.rotate_identity(_Scripted(device="B"), None)
         machine.track_member_keys()
         for user_id in machine._member_desktops():
             machine._member_sync(user_id)
@@ -8281,8 +8225,8 @@ def test_sync_state_machine_team_founder_takes_over_an_org_recovery_without_the_
     loopback_server, monkeypatch,
 ):
     """Review e443cbc R15, goal #429 (TeamLogMachine, randomized run): the
-    founder's desktop A rotates its identity and the push fails before it is
-    sent. The admin's second desktop B runs the org recovery with two shares;
+    founder's desktop A asks for new own keys and the network fails before
+    they are sent. The admin's second desktop B runs the org recovery with two shares;
     the account keys it sends carry no team anchor (the recovered password
     never had one). A took the change over and refused it ('missing this
     device's authenticated anchor'): every push of A wanted a full resync.
@@ -8309,14 +8253,13 @@ def test_sync_state_machine_team_founder_takes_over_an_org_recovery_without_the_
         machine.teardown()
 
 
-def test_sync_state_machine_team_founder_takes_over_a_rotation_while_its_own_waits(
+def test_sync_state_machine_team_founder_takes_over_a_rotation_after_its_own_failed(
     loopback_server, monkeypatch,
 ):
-    """R16-Z SM23d (gate 20, team_log): the founder's desktop A rotated its
-    identity and the push failed before it was sent; B's rotation landed and
-    its reply was lost; the server then lost the log. A took B's keys over
-    holding the old ones only in its pending rotation, so it kept no link:
-    the log it put back named keys the account no longer signs in with
+    """R16-Z SM23d (gate 20, team_log): the founder's desktop A asked for new
+    own keys and the network failed before they were sent; B's landed and
+    their reply was lost; the server then lost the log. A took B's keys over
+    and kept no link from its old ones: the log it put back named keys the account no longer signs in with
     (refused), and every pull and full resync of A stopped with 'differs from
     the independently confirmed genesis', which offers to forget the pin."""
     from sezam.vault.team_log_local import local_team_state
@@ -8427,13 +8370,12 @@ def test_sync_state_machine_team_change_queued_before_a_rotation_taken_over(loop
         machine.teardown()
 
 
-def test_sync_state_machine_team_grant_while_own_rotation_waits(loopback_server, monkeypatch):
+def test_sync_state_machine_team_grant_after_own_rotation_with_a_lost_reply(loopback_server, monkeypatch):
     """Review e443cbc R15, goal #429 (TeamLogMachine, randomized run): the
-    admin's desktop B rotates its identity and the push fails before it is
-    sent. A grant on B then signed its log record with the new key while the
-    log still named the old one (member.keys goes last): B's own replay
-    refused it (bad_signature) and the grant crashed. It is signed with the
-    key the log names, and the rotation follows it."""
+    admin's desktop B asks for new own keys; they land and the reply is lost.
+    A grant on B once signed its log record with a key the log did not name:
+    B's own replay refused it (bad_signature) and the grant crashed. B takes
+    the keys over first, then the grant is signed with them."""
     from sezam.vault.team_log_local import local_team_state
 
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
@@ -8442,7 +8384,7 @@ def test_sync_state_machine_team_grant_while_own_rotation_waits(loopback_server,
     try:
         member = machine._active_members()[0]
         machine._member_sync(member)
-        machine.rotate_identity(_Scripted(device="B"), "before")
+        machine.rotate_identity(_Scripted(device="B"), "after")
         machine.track_member_keys()
         folder = machine._folders("B")[0]
         machine._grant("B", member, folder, "read")
@@ -8458,25 +8400,20 @@ def test_sync_state_machine_team_grant_while_own_rotation_waits(loopback_server,
 
 @pytest.mark.parametrize("rotated", [("A",), ("A", "B")])
 def test_sync_state_machine_team_log_member_confirms_a_rotating_founder(loopback_server, monkeypatch, rotated):
-    """Deep run (goal #429): a member invited while the founder's rotation had
-    not reached the server confirmed the founder's new key, which the log did
-    not hold, and stayed 'founder is not confirmed' for good after the other
-    device's rotation won. As 'sezam team-log confirm-founder' does, the member
-    trusts only a fingerprint linked to the genesis identity and asks again."""
+    """Deep run (goal #429): a member invited while the founder's devices did
+    not know which own keys the server has confirmed a key the log did not
+    hold, and stayed 'founder is not confirmed' for good. A device shows only
+    keys the server took (key_change.py), so the member confirms them."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
     try:
-        machine.rotate_identity(_Scripted(device="A"), "before")
-        if rotated == ("A", "B"):
-            machine.rotate_identity(_Scripted(device="B"), "before")
+        for device in rotated:
+            machine.rotate_identity(_Scripted(device=device), "after")
         machine.invite_member(_Scripted(device="A"))
         member = next(reversed(machine.members))
         if rotated == ("A",):
-            machine.rotate_identity(_Scripted(device="B"), "before")
-        else:
-            # Neither device shows a key the log holds: refused, not trusted.
-            assert member in machine.unconfirmed, machine._trace()
+            machine.rotate_identity(_Scripted(device="B"), "after")
         machine._settle(lambda _obj: "server")
         assert member not in machine.unconfirmed and member not in machine.waiting, machine._trace()
         assert any(line.startswith(f"{machine.members[member].name}: sync ->") for line in machine.log), machine._trace()
@@ -9099,9 +9036,10 @@ def test_sync_state_machine_saved_program(loopback_server, monkeypatch, program)
 def test_sync_state_machine_org_recovery_on_a_device_behind_a_rotation(loopback_server, monkeypatch):
     """#513 (manual stateful-phone 46488037634 on 2670dc1, TeamLogMachine):
     A rotates the account identity, then B, not yet synced, sets up org
-    recovery. Asking the server whether that recovery is usable crashed the
-    run with KeyEpochStale instead of waiting for B to take the keys over;
-    after settle the server holds the recovery or B says it does not."""
+    recovery: B takes the keys over first. A rotates once more: asking the
+    server whether that recovery is usable crashed the run with KeyEpochStale
+    instead of waiting for B to take the keys over; after settle the server
+    holds the recovery or B says it does not."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
@@ -9109,6 +9047,8 @@ def test_sync_state_machine_org_recovery_on_a_device_behind_a_rotation(loopback_
         machine.rotate_identity(_Scripted(device="A"), None)
         machine.setup_org_recovery(_Scripted(device="B"))
         assert machine.org is not None and machine.org[0] == "B", machine._trace()
+        assert machine._org_recovery_usable(), machine._trace()
+        machine.rotate_identity(_Scripted(device="A"), None)
         assert not machine._org_recovery_usable(), machine._trace()
         machine._settle(lambda _obj: "server")
     finally:
@@ -9189,6 +9129,38 @@ def test_sync_state_machine_reseed_by_a_device_behind_a_rotation(loopback_server
         machine.teardown()
 
 
+def resync_cut_before_the_keys(full_resync, device: str) -> None:
+    """``device``'s full resync puts the log back, which names the keys it
+    changed; the network drops before those keys go out again. Until its next
+    full resync the account's other devices, pages and phones are refused as
+    retired by the log."""
+    from sezam.vault.sync_client import SyncClient
+
+    real = SyncClient._request
+
+    def cut(self, method, path, data=None, *args, **kwargs):
+        if (data or {}).get("key_rotation"):
+            raise OSError("network down")
+        return real(self, method, path, data, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SyncClient, "_request", cut)
+        with pytest.raises(AssertionError, match="NotConfirmed"):
+            full_resync(device)
+
+
+def reseed_behind_a_key_change(machine) -> None:
+    """B changed the account's keys, the database is lost and A, which never saw
+    the change, rebuilds the server; B is cut off before its keys go out again."""
+    machine.rotate_identity(_Scripted(device="B"), None)
+    with pytest.MonkeyPatch.context() as patch:
+        full_resync = machine._full_resync
+        patch.setattr(machine, "_full_resync", lambda device, lie=None: (
+            resync_cut_before_the_keys(full_resync, device) if device == "B" else full_resync(device, lie)))
+        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
+    assert machine._rotation_the_log_waits_for() == "B", machine._trace()
+
+
 def test_a_member_pull_holds_back_only_what_a_retired_key_signed(loopback_server, monkeypatch):
     """#513 capability run 792: in the test above, until B sends its rotation
     again, A's objects on the reseeded server carry a key the log retired.
@@ -9203,10 +9175,7 @@ def test_a_member_pull_holds_back_only_what_a_retired_key_signed(loopback_server
     machine = TeamLogMachine()
     try:
         machine.connect_another_device()
-        machine.rotate_identity(_Scripted(device="B"), None)
-        machine._push("B")
-        machine.operator_loses_the_server_and_a_device_reseeds(_Scripted(reseeder="A"))
-        assert machine._rotation_the_log_waits_for() == "B", machine._trace()
+        reseed_behind_a_key_change(machine)
         members = [u for u, m in machine.members.items() if m.vault is not None]
         assert members, machine._trace()
         held_somewhere = False
@@ -9282,16 +9251,16 @@ def test_cli_team_log_add_member_on_a_device_behind_a_key_change(loopback_server
         machine.teardown()
 
 
-def test_sync_state_machine_ai_off_anchors_while_a_rotation_waits(loopback_server, monkeypatch):
-    """#513 (manual stateful-deep 46488037634 on 2670dc1, TeamLogMachine): A
-    rotated its identity and the push did not reach the server, so the
-    server still knows the old key. 'sezam ai off' then logged in with the
-    new key only and the 'off' stayed unanchored on a plain 401."""
+def test_sync_state_machine_ai_off_after_a_rotation_with_a_lost_reply(loopback_server, monkeypatch):
+    """#513 (manual stateful-deep 46488037634 on 2670dc1, TeamLogMachine): A's
+    new own keys landed and the reply was lost, so A signs in with keys the
+    server retired. 'sezam ai off' stops AI here at once and is anchored once
+    A took the keys over."""
     monkeypatch.setattr(sys.modules[__name__], "coverage_event", lambda _name: None)
     TeamLogMachine.server = loopback_server
     machine = TeamLogMachine()
     try:
-        machine.rotate_identity(_Scripted(device="A"), "before")
+        machine.rotate_identity(_Scripted(device="A"), "after")
         assert ai_access.anchor_expected(machine.devices["A"].vault), machine._trace()
         machine.ai_off(_Scripted(device="A"), held=False, down=False)
         machine._settle(lambda _obj: "server")

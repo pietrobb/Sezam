@@ -14,6 +14,7 @@ import pytest
 from sezam.crypto.kdf import Argon2Params
 from sezam.vault.crud import Vault
 from sezam.vault.snapshots import discard_staged, list_snapshots, stage_snapshot, take_snapshot
+from tests.key_changes import change_keys
 
 OLD = "old-password-1"
 NEW = "new-password-2"
@@ -43,8 +44,7 @@ def test_no_snapshot_opens_with_the_old_password_after_the_change(tmp_path):
         take_snapshot(vault.db, "rekey")
     assert all(_opens_with(vault_dir, s.name, OLD) for s in list_snapshots(vault_dir))
 
-    proof = vault.change_password(OLD, NEW)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(vault, OLD, NEW)
     left = list_snapshots(vault_dir)
     # Only the change's own snapshot, as a way back from a mistyped password.
     assert [s.reason for s in left] == ["change-password"]

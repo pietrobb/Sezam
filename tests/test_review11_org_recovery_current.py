@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 from sezam.vault.key_rotation import org_recovery_server_wrap, org_recovery_signing_key
 from sezam.vault.sync_common import server_error
+from tests.key_changes import page_stores_recovery
 from tests.server_admin_lie import users_row_deciding
 from tests.test_integration_client_server import PASSWORD, _client
 from tests.test_integration_client_server import server  # noqa: F401  (fixture)
@@ -38,7 +39,7 @@ def _store(vault, client, *, anchor: bool, replace: bool = False) -> bytes:
     }
     if replace:
         body["replace_other_admin"] = True
-    client.store_org_recovery(body, vault.current_auth_proof(PASSWORD))
+    page_stores_recovery(client, body, vault.current_auth_proof(PASSWORD))
     if anchor:
         client.append_team_log([("org.recovery", {"recovery_pk": pk})])
     return secret

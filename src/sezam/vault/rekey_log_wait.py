@@ -92,7 +92,7 @@ def push_outside_waiting_rekey(client: "SyncClient") -> dict:
     db = client._db
     batch = pending_states.rekey_batch(db)
     resp: dict = {"accepted": [], "conflicts": []}
-    if client.has_pending_key_change() or batch.get("identity_rotation") or not batch.get("dek_map"):
+    if not batch.get("dek_map"):
         return resp
     held = held_back_ids(db, batch, client._user_id) | set(getattr(client, "_reseal_waits", None) or ())
     objects = [obj for obj in client._collect_dirty_objects() if obj["id"] not in held]
@@ -102,7 +102,7 @@ def push_outside_waiting_rekey(client: "SyncClient") -> dict:
     ]
     key_epoch = int(db.get_meta("key_epoch") or "0")
     for chunk in split_for_push([obj for obj in objects if obj["id"] not in too_large]):
-        part = client._send_push(chunk, False, key_epoch, {}, False, set())
+        part = client._send_push(chunk, False, key_epoch, {}, set())
         resp = {
             **part,
             "accepted": resp["accepted"] + list(part.get("accepted", [])),

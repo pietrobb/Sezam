@@ -55,7 +55,7 @@ def superseded_rekey(client: "SyncClient") -> bool:
     """
     pending = pending_states.rekey_batch(client._db)
     dek_map = pending.get("dek_map") or {}
-    if not dek_map or pending.get("identity_rotation"):
+    if not dek_map:
         return False
     return any(
         client._db.fetchone("SELECT 1 FROM nodes WHERE dek_id = ?", (new,)) is None

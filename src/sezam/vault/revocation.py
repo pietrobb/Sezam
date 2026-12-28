@@ -18,8 +18,7 @@ from .sync_client import CONFIRMED_MEMBER_KEYS_META
 from .sync_limits import SyncUnitTooLarge
 from .sync_writers import LOG_REFUSED_ENVELOPES_META, UNKNOWN_KEY_ENVELOPES_META
 from .sync_common import (
-    ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, ServerError,
-    queued_for_removal, server_error,
+    ADMIN_WAITS_FOR_LOG, NO_LOG_ADMIN_WAITS, SERVER_ROLLBACK_META, TEAM_LOG_REQUIRED, queued_for_removal,
 )
 from .team_log_local import (
     TeamLogMismatch,
@@ -327,18 +326,7 @@ def queue_revoked_holders(vault: Vault, client: SyncClient) -> None:
         # this account's any more, and asking for it failed every push.
         if not teamlog.is_admin(local_team_state(vault.db), me):
             return
-    try:
-        users = client.list_users()
-    except ServerError as exc:
-        if not (vault.key_change_unpushed() and server_error(exc, 403)):
-            raise
-        # Review e443cbc R15 (goal #442): a rotation the server lost gives a
-        # session that may only send it again, not list the users; the push
-        # after it queues them. Only then: a rotation that merely failed to
-        # go out still has a session that lists them, and a member another
-        # admin revoked meanwhile must be withheld from a full resync's
-        # re-seal (test_a_full_resync_does_not_reseal_a_member_queued_for_removal).
-        return
+    users = client.list_users()
     # R13 lost grant (A): and those the log holds as removed, though it never
     # named them before, whatever the server's list says.
     revoked = {u.get("id") for u in users if u.get("status") == "revoked"} | unnamed_removal.unnamed(vault.db)
@@ -453,8 +441,6 @@ def finish_queued_revocations(vault: Vault, client: SyncClient) -> dict[str, int
     while True:
         queue = queued_revocations(vault)
         pending = pending_states.rekey_batch(vault.db)
-        if not pending and vault.key_change_unpushed():
-            break  # review 526419e V4: re-keyed after the password change landed
         waiting = [u for u in queue if u not in blocked and u not in too_large]
         user_id = pending.get("revoked_user_id") if pending else (waiting[0] if waiting else None)
         if user_id is None or user_id not in queue or user_id in too_large:
@@ -550,8 +536,8 @@ def finish_queued_into(
 
 def _rekey_and_push(vault: Vault, client: SyncClient, user_id: str, rekey, done: dict[str, int]) -> bool:
     """One re-key after a handover, or over a lost key; False: the next has to wait."""
-    if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
-        return False  # one batch at a time; after a password change lands
+    if pending_states.rekey_batch(vault.db):
+        return False  # one batch at a time
     try:
         count = rekey()
     except (RekeyBlockedByConflicts, RemovedMemberIsBack, SyncUnitTooLarge) as exc:
@@ -680,19 +666,11 @@ def rekeys_this_device_cannot_make(vault: Vault) -> dict[str, dict]:
     return waiting
 
 
-ORG_RECOVERY_REWRAP_WARNING = (
-    "Warning: the server still holds the org recovery blob of the old password, so "
-    "the shares do not work there (web) yet. The next 'sezam push' sends the new one; "
-    "'sezam status' shows it while it waits."
-)
-
-
 def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     """What ``push_with_queued_revocations`` did and what waits, as
     (is_warning, line): one list for 'sezam push' and the GUI's Finish
     Re-keys (review 9 E3: the GUI dropped the handover re-keys, the re-key
     waits, the rollback and org recovery warnings 'sezam push' shows)."""
-    from .org_recovery_server import SUPERSEDED_NOTE
     from .personal_root import PERSONAL_ROOTS_WAITING_META
     from .sync_client import pull_warnings
 
@@ -700,10 +678,6 @@ def push_report(vault: Vault, result: dict) -> list[tuple[bool, str]]:
     if result.get("rollback_warning"):
         # Review 7c10379 Y7: nothing was sent and the push said only that.
         lines += [(True, w) for w in pull_warnings({"rollback_warning": result["rollback_warning"]})]
-    if result.get("org_recovery_rewrap_pending"):
-        lines.append((True, ORG_RECOVERY_REWRAP_WARNING))
-    if result.get("org_recovery_superseded"):
-        lines.append((True, f"Warning: {SUPERSEDED_NOTE}"))
     if vault.db.get_meta_json(PERSONAL_ROOTS_WAITING_META):
         # Review 4acfdde R11 (low): a server older than this app.
         lines.append((True,
@@ -785,12 +759,12 @@ def _handover_rekey_before_removal(vault: Vault, client: SyncClient, team, user_
         team = local_team_state(vault.db) or team
         if not any(user_id in users for users in team.former_admins.values()):
             return
-        if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
+        if pending_states.rekey_batch(vault.db):
             try:
-                client.push()  # the password change or the earlier batch goes first
+                client.push()  # the earlier batch goes first
             except (RekeyBlockedByConflicts, SyncUnitTooLarge, RuntimeError, OSError) as exc:
                 logger.warning("The push before removing %s did not land: %s", user_id, exc)
-        if pending_states.rekey_batch(vault.db) or vault.key_change_unpushed():
+        if pending_states.rekey_batch(vault.db):
             team = local_team_state(vault.db) or team
             if teamlog.is_admin(team, vault.db.get_meta("user_id")) and vault._handover_rekey_rows(team, user_id):
                 raise RekeyPending(
@@ -865,16 +839,6 @@ def revoke_member(vault: Vault, client: Optional[SyncClient], user_id: str) -> i
         _queue_refused_grants(vault, client, user_id)
     pending = pending_states.rekey_batch(vault.db)
     queue = queued_revocations(vault)
-    if not pending and vault.key_change_unpushed():
-        # Review 526419e V4: pushed with the password change, the re-key was
-        # refused for good. It is queued and follows the push that sends it.
-        if user_id not in queue:
-            pending_states.set_revocation_queue(vault.db, queue + [user_id])
-        raise RekeyPending(
-            "The user is revoked on the server, but their folders are not re-keyed "
-            "yet: this device's password change has to reach the server first. "
-            "'sezam push' sends it and then re-keys the folders."
-        )
     if (pending and pending.get("revoked_user_id") != user_id) or queue:
         if client is None:
             raise RuntimeError(

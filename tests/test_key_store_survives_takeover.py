@@ -22,6 +22,7 @@ from sezam import cli
 from sezam.vault import revocation
 from sezam.vault.crud import Vault
 from sezam.vault.sync_client import KeyEpochStale
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_web_queued_change_after_rekey_sm70 import _member
 
@@ -68,11 +69,9 @@ def test_a_takeover_of_rotated_keys_keeps_the_folder_key_the_old_identity_opened
 
     # The member's first device rotates the account identity.
     mine.prepare_key_change()
-    proof = member.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(member, PASSWORD, PASSWORD, rotate_identity=True)
     mine = _client(member, url)
     mine.push()
-    assert not mine.has_pending_key_change()
 
     # The phone takes it over; the admin's devices are away.
     try:
@@ -124,8 +123,7 @@ def test_a_takeover_keeps_first_what_no_pull_kept(server, tmp_path, monkeypatch)
     monkeypatch.setattr(key_store, "keep_all_openable", real)
 
     mine.prepare_key_change()
-    proof = member.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(member, PASSWORD, PASSWORD, rotate_identity=True)
     _client(member, url).push()
     try:
         phone_client.pull()

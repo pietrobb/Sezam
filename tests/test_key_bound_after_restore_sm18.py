@@ -20,14 +20,14 @@ import copy
 import pytest
 
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _add, _names, _restore, _two_devices, sees_rollback
 
 
 def _rotate(vault, url) -> None:
     _client(vault, url).authenticate()
-    proof = vault.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-    proof[:] = b"\x00" * len(proof)
+    change_keys(vault, PASSWORD, PASSWORD, rotate_identity=True)
     assert not _client(vault, url).push()["conflicts"]
 
 

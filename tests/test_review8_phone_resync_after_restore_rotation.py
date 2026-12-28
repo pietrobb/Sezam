@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 
 from sezam import cli
+from tests.key_changes import change_keys
 from tests.test_cross_client_password_change import _phone
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
@@ -41,8 +42,7 @@ def test_phone_resync_after_a_restore_and_a_rotation_keeps_its_entry(server, tmp
     def restored_and_rotated():
         _restore(db, backup)
         _client(laptop, url).prepare_key_change()
-        proof = laptop.change_password(PASSWORD, PASSWORD, rotate_identity=True)
-        proof[:] = b"\x00" * len(proof)
+        change_keys(laptop, PASSWORD, PASSWORD, rotate_identity=True)
         laptop.unlock(PASSWORD)
         _client(laptop, url).push()
         assert laptop.keypair.signing_pk != old_pk

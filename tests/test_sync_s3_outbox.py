@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from sezam import cli
 from sezam.vault import oplock, outbox, pending_states
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import (  # noqa: F401  (fixture)
     PASSWORD,
     _client,
@@ -111,19 +112,15 @@ def test_a_pulled_server_copy_drops_nothing_it_did_not_replace(server, tmp_path)
     laptop.lock()
 
 
-def test_a_key_change_waits_as_an_outbox_row_until_its_push(server, tmp_path):  # noqa: F811
+def test_a_key_change_waits_in_no_outbox_row(server, tmp_path):  # noqa: F811
     url, _db = server
     laptop = _vault(tmp_path / "laptop", "admin")
     cli._server_connect_flow(url, laptop, PASSWORD)
     _client(laptop, url).push()
 
-    laptop.change_password(PASSWORD, "another-password!")
-    assert outbox.has(laptop.db, outbox.KEY_CHANGE)
-    assert pending_states.key_change_pending(laptop.db)
-    assert laptop.db.get_meta("pending_key_rotation") is None
-    _client(laptop, url).push()
-    assert not outbox.has(laptop.db, outbox.KEY_CHANGE)
+    change_keys(laptop, PASSWORD, "another-password!")
     assert laptop.db.fetchall("SELECT kind FROM outbox") == []
+    assert laptop.db.get_meta("last_pushed_key_epoch") == laptop.db.get_meta("key_epoch") == "1"
     laptop.lock()
 
 

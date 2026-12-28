@@ -17,6 +17,7 @@ import time
 import pytest
 from nacl.exceptions import CryptoError
 
+from sezam import cli
 from sezam.crypto.aead import (
     BlobKind,
     HEADER_SIZE,
@@ -39,6 +40,8 @@ from sezam.password import estimate_strength, generate_passphrase, generate_pass
 from sezam.totp import generate_totp, time_remaining
 from sezam.vault.audit import AuditLog
 from sezam.vault.crud import Vault, VaultLocked
+from tests.key_changes import change_keys
+from tests.test_integration_client_server import PARAMS, server  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Shared constants — use extremely fast Argon2 params for testing speed
@@ -336,7 +339,7 @@ class TestScenario3_ChangePassword:
         ])
         original_fp = v.keypair.fingerprint
 
-        v.change_password(PASSWORD_A, PASSWORD_B)
+        change_keys(v, PASSWORD_A, PASSWORD_B)
         v.lock()
 
         # Old password MUST fail
@@ -374,7 +377,7 @@ class TestScenario3_ChangePassword:
         ]
 
         with pytest.raises(ValueError, match="Wrong master password"):
-            v.change_password("definitely-wrong", PASSWORD_B)
+            change_keys(v, "definitely-wrong", PASSWORD_B)
 
         assert v.db.get_meta("argon2_salt") == salt_before
         assert v.dek_mgr.kek_dek_id == kek_id_before
@@ -421,7 +424,7 @@ class TestScenario3_ChangePassword:
 
         monkeypatch.setattr(aead, "encrypt_keypair_wrap", fail_keypair_wrap)
         with pytest.raises(RuntimeError, match="injected post-rewrap failure"):
-            v.change_password(PASSWORD_A, PASSWORD_B)
+            change_keys(v, PASSWORD_A, PASSWORD_B)
 
         assert v.db.get_meta("argon2_salt") == salt_before
         assert v.dek_mgr.kek_dek_id == kek_id_before
@@ -1325,22 +1328,26 @@ class TestVaultTree:
 
 
 class TestKeyEpoch:
-    """Verify key_epoch increments on password change."""
+    """The epoch counts the changes the server took; every own key gets a new version."""
 
-    def test_key_epoch_increments(self, vault_dir):
-        v = Vault.create(str(vault_dir), PASSWORD_A, FAST_PARAMS)
+    @pytest.mark.parametrize("connected", [True, False])
+    def test_key_epoch_increments(self, server, vault_dir, connected):  # noqa: F811
+        v = Vault.create(str(vault_dir), PASSWORD_A, PARAMS if connected else FAST_PARAMS)
+        if connected:
+            v.db.set_meta("username", "owner")
+            cli._server_connect_flow(server[0], v, PASSWORD_A)
         epoch_before = int(v.db.get_meta("key_epoch"))
         versions_before = {
             row["id"]: row["version"]
             for row in v.db.fetchall("SELECT id, version FROM deks")
         }
-        v.change_password(PASSWORD_A, PASSWORD_B)
+        change_keys(v, PASSWORD_A, PASSWORD_B)
         epoch_after = int(v.db.get_meta("key_epoch"))
         versions_after = {
             row["id"]: row["version"]
             for row in v.db.fetchall("SELECT id, version FROM deks")
         }
-        assert epoch_after == epoch_before + 1
+        assert epoch_after == epoch_before + (1 if connected else 0)
         assert versions_after == {
             dek_id: version + 1 for dek_id, version in versions_before.items()
         }

@@ -45,5 +45,5 @@ def test_names_callers_import_still_come_from_sync_client():
                  "pull_warnings", "key_rotation_message", "compute_state_hash",
                  "unsent_envelope_count",
                  "CONFIRMED_MEMBER_KEYS_META", "SERVER_ROLLBACK_META", "COMMIT_ANCHOR_META",
-                 "RESEED_ARCHIVES_META", "_CHECKPOINT_META_KEY", "open_current_auth_proof"):
+                 "RESEED_ARCHIVES_META", "_CHECKPOINT_META_KEY"):
         assert hasattr(sync_client, name), name

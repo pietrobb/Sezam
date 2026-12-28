@@ -25,7 +25,9 @@ from sezam import cli
 from sezam.crypto.envelope_crypto import create_envelope
 from sezam.models import new_ulid
 from sezam.vault import oplock, pending_states, revocation
+from sezam.vault.key_change import NotChanged
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
+from tests.key_changes import change_keys
 from tests.test_integration_client_server import PASSWORD, _client, _vault, server  # noqa: F401
 from tests.test_rollback_commit_token_sm7 import _folder, _two_devices
 from tests.test_team_log_desktop import _forget_server_cache
@@ -69,8 +71,7 @@ def _the_phone_cannot_make_the_re_key_again(monkeypatch) -> None:
 
 
 def _rotate(vault, client, url) -> SyncClient:
-    client.prepare_key_change()
-    vault.change_password(PASSWORD, PASSWORD, rotate_identity=True)
+    change_keys(vault, PASSWORD, PASSWORD, rotate_identity=True)
     return _client(vault, url)
 
 
@@ -104,7 +105,6 @@ def _envelopes(db, user_id: str) -> list[tuple[str, int, bool]]:
 
 
 def _settled(vault, client) -> None:
-    assert not client.has_pending_key_change()
     assert not (pending_states.rekey_batch(vault.db) or None)
     assert client.dirty_object_count() == 0
 
@@ -205,17 +205,14 @@ def test_a_rotation_keeps_out_an_envelope_on_a_rekey_the_put_back_log_lacks(
     assert phone.db.fetchone("SELECT node_id FROM deks WHERE id = ?", (key,))["node_id"] == folder
     assert phone.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"] == first
 
+    # The entry the lost re-key sealed again was not applied here (its key is
+    # not in the log), so the rotation cannot vouch for it: the way out it
+    # names, which works.
+    with pytest.raises(NotChanged, match="does not hold that object as the server does.*full-resync"):
+        _rotate(phone, phone_client, url)
+    phone_client.full_resync(confirmed=True)
     phone_client = _rotate(phone, phone_client, url)
-    try:
-        phone_client.push()  # refused for good before: 409 team_log_envelope
-    except RuntimeError as exc:
-        # The entry the lost re-key sealed again was not applied here (its
-        # key is not in the log), so the rotation cannot vouch for it: the
-        # way out it names, which works.
-        assert "key_vouchers_incomplete" in str(exc) and "full-resync" in str(exc), exc
-        phone_client.full_resync(confirmed=True)
-        phone_client = _client(phone, url)
-        phone_client.push()
+    phone_client.push()  # refused for good before: 409 team_log_envelope
     _settled(phone, phone_client)
     assert on_the_rekey[0] in _envelopes(db, bob_id), "the envelope stays as the server holds it"
 
@@ -246,8 +243,7 @@ def test_this_accounts_own_envelope_on_such_a_key_stays_out_too(server, tmp_path
     phone_client.pull()
     assert key not in _log_keys(db)
 
-    phone_client = _rotate(phone, phone_client, url)
-    # As the rotation seals a key this account holds by an envelope to itself.
+    # As a change of the keys seals a key this account holds by an envelope to itself.
     me, own = phone.db.get_meta("user_id"), new_ulid()
     with oplock.exclusive(phone.db.path):  # INV-6
         phone.db.execute(
@@ -257,12 +253,9 @@ def test_this_accounts_own_envelope_on_such_a_key_stays_out_too(server, tmp_path
                 phone.dek_mgr.unlock_dek(key), phone.keypair.to_nacl_private_key().encode(),
                 bytes(phone.keypair.encryption_pk))),
         )
-        batch = pending_states.rekey_batch(phone.db)
-        pending_states.set_rekey_batch(phone.db, {**batch, "object_ids": [*batch["object_ids"], own]})
-
+    phone_client = _rotate(phone, phone_client, url)
     phone_client.push()  # refused for good before: 409 team_log_envelope
     _settled(phone, phone_client)
-    assert not phone.db.fetchone("SELECT 1 FROM access_envelopes WHERE id = ?", (own,))
     assert not [o for o in db._storage["vault_objects"] if o["id"] == own]
     for vault in (laptop, phone, bob, carol):
         vault.lock()

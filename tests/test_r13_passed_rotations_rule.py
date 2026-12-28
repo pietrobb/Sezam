@@ -97,16 +97,25 @@ def _outcome(case: dict, follow) -> None:
 
 
 @pytest.mark.parametrize("case", [c for c in CASES if c["held_keys"]], ids=lambda c: c["name"])
-def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
+def test_a_desktops_pull_follows_or_refuses(tmp_path, monkeypatch, case):
+    asked = []
+
+    def call(name, **given):
+        if name == "team_log_fork_split":
+            asked.append(given["held_keys"])
+        return sync_core.call(name, **given)
+
+    monkeypatch.setattr(team_log_fork, "sync_core", SimpleNamespace(call=call))
     device = _device(tmp_path, _keys_of(case), case["local"], case["served"])
     try:
         team_log_withdrawn.withdraw(device._db, case["withdrawn"])
         again = _made_again(case)
-        if "member.keys" in again:  # only by the device that holds the keys the server is on, too
-            end = tl.replay(case["served"]).members[case["user_id"]].signing_pk
+        if "member.keys" in again:  # only for the change that signs in with the keys the server is on
+            end, held_keys = tl.replay(case["served"]).members[case["user_id"]].signing_pk, device._keypair
             for old in (None, K5.spk, end):
-                device._pending_old_keypair = lambda old=old: old and SimpleNamespace(
-                    signing_pk=bytes.fromhex(old), zeroize=lambda: None)
+                device._linked_to = old and held_keys
+                device._keypair = held_keys if old is None else SimpleNamespace(
+                    signing_pk=bytes.fromhex(old), encryption_pk=held_keys.encryption_pk)
                 if old != end:
                     with pytest.raises(TeamLogMismatch):
                         device._sync_team_log(_head(case["served"]))
@@ -114,8 +123,10 @@ def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
         held = [row["hash"] for row in device._db.fetchall("SELECT hash FROM team_log ORDER BY seq")]
         kept = "local" if "refusal" in case["then"] else "served"
         assert held == [tl.record_hash(r) for r in case[kept]]
-        # The rotation is not in the queue: the push signs it (add_identity_team_record).
+        # The rotation is not in the queue: the change signs it (identity_record).
         assert [kind for kind, _ in device.pending_team_changes()] == [k for k in again if k != "member.keys"]
+        # The core is asked with the keys the rule gives, as the page and the phone ask it.
+        assert asked[-1] == case["expect"]["held_keys"]
     finally:
         device._db.close()
 

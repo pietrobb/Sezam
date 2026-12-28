@@ -26,6 +26,7 @@ import pytest
 
 from sezam import teamlog
 from sezam.vault import revocation
+from sezam.vault.key_change import ServerWentBack
 from sezam.vault.reseed import rejoin_server, reseed_server
 from sezam.vault.sync_client import KeyEpochStale, SyncClient
 from sezam.vault.team_log_local import TeamLogMismatch
@@ -70,14 +71,14 @@ def _rotated_twice(story) -> None:  # noqa: F811
     story.backup = copy.deepcopy(story.db._storage)
 
 
-def _the_laptop_puts_the_lost_log_back(story, current: str | None = None) -> None:  # noqa: F811
+def _the_laptop_puts_the_lost_log_back(story) -> None:  # noqa: F811
     story.db._storage["team_log"] = []
     _forget_server_cache()
     with pytest.raises(KeyEpochStale):
         story.laptop_client.pull()
     story.laptop_client.adopt_rotated_key_material(story.laptop, PASSWORD)
     story.sync(story.laptop)
-    assert _rotations(_served(story)) == [current or story.desktop.keypair.signing_pk.hex()]
+    assert _rotations(_served(story)) == [story.desktop.keypair.signing_pk.hex()]
     assert _rotations(_copy_of(story.laptop)) == _rotations(_served(story))
 
 
@@ -117,8 +118,7 @@ def test_every_desktop_follows_the_log_with_the_rotations_in_between(story, loss
     _the_desktops_log_is_back(story, loss)
 
     for vault in (story.laptop, story.desktop, story.bob):
-        story.resync(vault)
-    story.sync(story.laptop, story.desktop, story.bob)
+        _comes_back(story, vault)
     _everybody_goes_on(story)
 
 
@@ -141,33 +141,6 @@ def test_what_the_laptop_changed_on_its_own_log_is_made_again(story):  # noqa: F
     story.sync(story.laptop)
     log = teamlog.replay([{"body": r["body"], "sig": r["sig"]} for r in _served(story)])
     assert log.access[story.folder][story.bob_id] == "read"
-
-
-def test_a_rotation_not_sent_yet_does_not_stand_in_the_way(story):  # noqa: F811
-    """The laptop rotates once more (K3 -> K4) and has not sent it: it holds
-    K4, and both logs end on K3."""
-    _rotated_twice(story)
-    _the_laptop_puts_the_lost_log_back(story)
-    _rotate(story.laptop, story.client(story.laptop), story.url)
-    _the_desktops_log_is_back(story, LOSSES[1])
-
-    story.client(story.laptop)._refresh_team_log()
-    assert len(_rotations(_copy_of(story.laptop))) == 2
-    story.resync(story.laptop)
-    story.sync(story.laptop)
-    assert _rotations(_served(story))[2:] == [story.laptop.keypair.signing_pk.hex()]
-
-
-def test_nor_on_the_desktop_that_meets_the_one_link(story):  # noqa: F811
-    _rotated_twice(story)
-    third = story.desktop.keypair.signing_pk.hex()
-    _rotate(story.desktop, story.client(story.desktop), story.url)  # K4, not sent
-    _the_laptop_puts_the_lost_log_back(story, third)
-
-    story.client(story.desktop)._refresh_team_log()
-    assert _rotations(_copy_of(story.desktop)) == [third]
-    story.sync(story.desktop)
-    assert _rotations(_served(story)) == [third, story.desktop.keypair.signing_pk.hex()]
 
 
 def _shown(names) -> None:
@@ -229,7 +202,8 @@ def test_the_phone_follows_the_log_with_the_rotations_in_between(story, loss):  
 
 def _comes_back(story, vault) -> None:  # noqa: F811
     """What the CLI leads the user through: a sync, the password where the
-    server signs the account in with other keys, one full resync where told."""
+    server signs the account in with other keys, one full resync where told
+    ('sezam pull --full-resync' asks for that password itself)."""
     told = resynced = False
     for _ in range(6):
         try:
@@ -244,7 +218,12 @@ def _comes_back(story, vault) -> None:  # noqa: F811
             if isinstance(exc, KeyEpochStale) or "401" in str(exc):
                 client = SyncClient(vault.db, story.url, vault.keypair, vault.db.get_meta("user_id"))
                 client.set_dek_manager(vault.dek_mgr)
-                client.adopt_rotated_key_material(vault, PASSWORD)
+                try:
+                    client.adopt_rotated_key_material(vault, PASSWORD)
+                except ServerWentBack:
+                    assert not resynced, "told to resync again"
+                    client.adopt_rotated_key_material(vault, PASSWORD, resync={"confirmed": True})
+                    told, resynced = False, True
             elif "went back" in str(exc):
                 told = True
             else:

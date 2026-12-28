@@ -1,7 +1,7 @@
 """INV-6 structurally (docs/ROOT_CAUSE_PLAN.md, R15-P5, review e443cbc).
 
-Only four outbox kinds (outbox.LOCKED: key_change, rekey, revoke,
-org_recovery) and the pending-state keys checked the vault lock where they
+Only some outbox kinds (outbox.LOCKED: the member re-key and its queue) and
+the pending-state keys checked the vault lock where they
 were written (they still require it held across their whole operation). Every other outbox row (a queued write, an envelope, an audit
 record, a team change, a team grant, a reseed, a bootstrap, a withdrawal) and
 every other vault_meta key was written by whatever process came, while a push
@@ -332,12 +332,13 @@ LOCK_SITES = {
     ("sezam/vault/crud.py", "Vault.adopt_account_kek", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.change_password", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.grant_folder_access", "@oplock.held"),
+    ("sezam/vault/crud.py", "Vault.keep_org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.move_entry", "@oplock.writes"),  # R16-M1
     ("sezam/vault/crud.py", "Vault.move_node", "@oplock.writes"),  # R16-M1
-    ("sezam/vault/crud.py", "Vault.org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.rename_node", "@oplock.writes"),  # R16-M1
     ("sezam/vault/crud.py", "Vault.rekey_after_handover", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.rekey_after_revocation", "@oplock.held"),
+    ("sezam/vault/crud.py", "Vault.rebind_server_identity", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.setup_org_recovery", "@oplock.held"),
     ("sezam/vault/crud.py", "Vault.update_entry", "@oplock.writes"),  # R16-M1
     # R17-R9c E3: the unlock pins and folds under the sync lock, never refused
@@ -349,11 +350,13 @@ LOCK_SITES = {
     # resync, which 'sezam pull --full-resync' calls outside SyncClient's
     # hold; test_r13_stale_reseeder_keeps_removals.py.
     ("sezam/vault/log_put_back.py", "put_back_lost_team_log", "oplock.exclusive"),
+    # Step 3.1: the request and the local half after it under one hold.
+    ("sezam/vault/org_recovery_server.py", "_register_held", "oplock.exclusive"),
+    ("sezam/vault/org_recovery_server.py", "reset_with_shares", "oplock.exclusive"),
     ("sezam/vault/org_recovery_server.py", "setup_and_register", "oplock.exclusive"),
-    ("sezam/vault/org_recovery_server.py", "withhold_superseded_setup", "oplock.exclusive"),
     ("sezam/vault/outbox.py", "_write", "oplock.require"),
+    ("sezam/vault/pending_states.py", "drop_old_change", "oplock.require"),
     ("sezam/vault/pending_states.py", "set_last_pushed_key_epoch", "oplock.require"),
-    ("sezam/vault/pre_proof_change.py", "finish_pending_change", "@oplock.held"),
     ("sezam/vault/rekey_abandon.py", "abandon_pending_rekey", "@oplock.held"),
     ("sezam/vault/reseed.py", "rejoin_server", "@oplock.held"),
     ("sezam/vault/reseed.py", "reseed_server", "@oplock.held"),
@@ -364,12 +367,11 @@ LOCK_SITES = {
     ("sezam/vault/revocation.py", "push_with_queued_revocations", "@oplock.held"),
     ("sezam/vault/revocation.py", "queue_revoked_holders", "@oplock.held"),
     ("sezam/vault/revocation.py", "revoke_member", "@oplock.held"),
-    ("sezam/vault/sync_client.py", "SyncClient.abandon_pending_change", "@oplock.held"),
     ("sezam/vault/sync_client.py", "SyncClient.adopt_rotated_key_material", "@oplock.held"),
-    ("sezam/vault/sync_client.py", "SyncClient.finish_pending_change", "@oplock.held"),
+    ("sezam/vault/sync_client.py", "SyncClient.change_password", "@oplock.held"),
     # R16-M3: the one place a sync holder gives the write lock up (a request).
     ("sezam/vault/sync_client.py", "SyncClient._request", "oplock.network"),
-    ("sezam/vault/sync_org_recovery.py", "OrgRecoveryMixin.register_org_recovery", "oplock.exclusive"),
+    ("sezam/vault/sync_client.py", "SyncClient.take_over", "@oplock.held"),
     ("sezam/vault/sync_pull.py", "PullMixin.pull", "@oplock.held"),
     ("sezam/vault/sync_push.py", "PushMixin.push", "@oplock.held"),
     ("sezam/vault/sync_rekey.py", "RekeyMixin.close_rekey_if_landed", "@oplock.held"),
