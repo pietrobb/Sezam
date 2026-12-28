@@ -442,7 +442,7 @@ index 0000000..b2e757a
 +  }
 +}
 diff --git a/scripts/mutants.py b/scripts/mutants.py
-index 50008bb..07edef3 100644
+index 50008bb..056a15b 100644
 --- a/scripts/mutants.py
 +++ b/scripts/mutants.py
 @@ -60,6 +60,9 @@ KCV = "tests/test_key_change_in_one_request_server.py::"
@@ -679,7 +679,7 @@ index 50008bb..07edef3 100644
          "a member's edit whose reply was lost comes back with a pull, and his device sends nothing any more",
      ),
      Mutant(
-@@ -14094,10 +14094,954 @@ MUTANTS += (
+@@ -14094,10 +14094,943 @@ MUTANTS += (
          "after a try nobody answered, the next one's refusal says on the phone that another device changed the "
          "password and nothing was changed here",
      ),
@@ -1098,9 +1098,7 @@ index 50008bb..07edef3 100644
 +        "                or _form(row) not in self._tried\n"
 +        "                and (row",
 +        "                or (row",
-+        (OPT + "test_an_edit_with_an_open_question_stays_and_is_named",
-+         "tests/test_only_the_sender_gives_the_key.py",
-+         "tests/test_a_cut_at_every_step.py"),
++        (OPT + "test_what_the_server_refuses_for_good_is_asked_once",),
 +        "the same request goes out three times to the same refusal",
 +    ),
 +    Mutant(
@@ -1175,15 +1173,6 @@ index 50008bb..07edef3 100644
 +        "        queued_base.follow(self._db, object_id, question",
 +        (OPT + "test_keep_mine_seals_nothing_and_the_push_numbers_it",),
 +        "'keep mine' fails while the folder's new key is not here",
-+    ),
-+    Mutant(
-+        "PE20", "open", "src/sezam/vault/sync_pull.py",
-+        "        if server_hash is not None:  # else it was never in step with the server: still a new object\n",
-+        "        if True:\n",
-+        ("tests/test_r13_x2_push_conflict_no_pull_explains.py",
-+         "tests/test_rekey_rebase_keeps_local_edit.py",
-+         "tests/test_rekey_rebase_waits_for_missing_key.py"),
-+        "an item the server never had gets a base without a hash and is refused on every push",
 +    ),
 +    Mutant(
 +        "PE21", "revert", "src/sezam/vault/crud.py",
@@ -2620,7 +2609,7 @@ index 6979236..73a046c 100644
          "UPDATE nodes SET parent_id = ?, encrypted_meta = ?, version = ? WHERE id = ?",
 diff --git a/src/sezam/vault/own_text.py b/src/sezam/vault/own_text.py
 new file mode 100644
-index 0000000..54b3f73
+index 0000000..770a217
 --- /dev/null
 +++ b/src/sezam/vault/own_text.py
 @@ -0,0 +1,115 @@
@@ -2702,14 +2691,14 @@ index 0000000..54b3f73
 +
 +
 +def for_the_sender(db, dek_mgr) -> set[str]:
-+    """The unsent folders and items no place but the sender gives another key
-+    or folder (sync_send.py): what carries something typed, and every delete,
-+    which goes with the copy it was made on. Without what a waiting re-key
-+    names, which goes out with it."""
++    """The unsent folders and items that carry something typed (a delete goes
++    with the copy it was made on): no place but the sender gives them another
++    key or folder (sync_send.py). Without what a waiting re-key names, which
++    goes out with it."""
 +    batch = pending_states.rekey_batch(db).get("object_ids") or []
 +    return {row["id"] for table in ("nodes", "entries") for row in db.fetchall(
-+        f"SELECT id, is_deleted FROM {table} t WHERE {outbox.queued('t')}")
-+        if row["id"] not in batch and (row["is_deleted"] or typed(dek_mgr, row["id"])[0])}
++        f"SELECT id FROM {table} t WHERE {outbox.queued('t')}")
++        if row["id"] not in batch and typed(dek_mgr, row["id"])[0]}
 +
 +
 +def unsent_row(db, object_id: str):
@@ -2979,7 +2968,7 @@ index efeb65f..fb74b15 100644
      resp["conflicts"] = [
          {"id": obj_id, "error": "exceeds the server's 1 MiB limit per object"} for obj_id in sorted(too_large)
 diff --git a/src/sezam/vault/reseal_plan.py b/src/sezam/vault/reseal_plan.py
-index 851de25..42e5559 100644
+index 851de25..b7bdc46 100644
 --- a/src/sezam/vault/reseal_plan.py
 +++ b/src/sezam/vault/reseal_plan.py
 @@ -22,24 +22,22 @@ Here the log decides (INV-1, INV-9):
@@ -3013,20 +3002,25 @@ index 851de25..42e5559 100644
  from .team_log_local import local_team_state
  
  
-@@ -179,9 +177,9 @@ def may_reseal(*, mine: bool, owner: bool, folder_deleted: bool, trashed: bool,
+@@ -178,11 +176,12 @@ def may_reseal(*, mine: bool, owner: bool, folder_deleted: bool, trashed: bool,
+       as live (R15 #441: its re-seal revived the folder), unless this device
        deleted the folder and the item goes to the trash with it (``trashed``).
      - A foreign target (another account's folder) is never sealed here.
-     - A tombstone is sealed again only while it is this device's own unsent
+-    - A tombstone is sealed again only while it is this device's own unsent
 -      delete (``unsent``: it goes out anyway, and goes out on the current key,
 -      not readable with the key a removed member holds), and only when the
 -      folder's current key is held here (``current_held``). Otherwise it
-+      delete (``unsent``) that a waiting re-key names, and only when the
-+      folder's current key is held here (``current_held``). Any other unsent
-+      delete goes out with the copy the server has (sync_collect._carries),
-       stays on its key (R18-H3) and nothing waits for it. A delete the server
+-      stays on its key (R18-H3) and nothing waits for it. A delete the server
++    - A tombstone is sealed again only while this device's own delete is
++      queued (``unsent``) because a waiting re-key names it or the server lost
++      it, and only when the folder's current key is held here
++      (``current_held``); else it stays on its key (R18-H3) and nothing waits
++      for it. A delete just made here never comes this far: it goes out with
++      the copy the server has (sync_collect._carries). A delete the server
        already holds is not written again by anyone: sealed again it was a new
        write that raced another device's revival of the folder, and the
-@@ -224,86 +222,3 @@ def held_now(dek_mgr, ids: Iterable[str]) -> set[str]:
+       settle's 'keep local' deleted the folder over the revival (pinned
+@@ -224,86 +223,3 @@ def held_now(dek_mgr, ids: Iterable[str]) -> set[str]:
              continue
          held.add(dek_id)
      return held
@@ -3397,10 +3391,10 @@ index a621360..1a35a57 100644
          self._served_older: list[dict] = []  # copies older than held, no write queued
          # The server's tombstone GC floor as of the pull being applied.
 diff --git a/src/sezam/vault/sync_collect.py b/src/sezam/vault/sync_collect.py
-index d70445a..011d54e 100644
+index d70445a..2754892 100644
 --- a/src/sezam/vault/sync_collect.py
 +++ b/src/sezam/vault/sync_collect.py
-@@ -6,13 +6,13 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
+@@ -6,13 +6,14 @@ change of behaviour (review d615826 R6-H: no sync module past its limit).
  
  from __future__ import annotations
  
@@ -3413,12 +3407,13 @@ index d70445a..011d54e 100644
  from .personal_root import dek_parent_ref, personal_root_ids
 -from .schema import row_payload
 -from .sealed import open_sealed
++from .own_text import typed
 +from .queued_base import carried_by_delete
 +from .schema import row_payload, row_payload_hash
  from .sync_common import DETACHED_DEKS_META, RESEED_ARCHIVES_META, logger
  from .sync_limits import payload_too_large
  
-@@ -20,90 +20,49 @@ from .sync_limits import payload_too_large
+@@ -20,90 +21,52 @@ from .sync_limits import payload_too_large
  class CollectMixin:
      """SyncClient methods: collect the vault objects a push sends."""
  
@@ -3447,8 +3442,11 @@ index d70445a..011d54e 100644
 +        (package 3.2, section 5): nobody gets a text he did not have already,
 +        nothing has to be opened or sealed for it, and nothing in it is over
 +        the server's limit (review d150605 N5). What was typed stays in the row,
-+        for a restore on this device. A re-key's rows go as it sealed them."""
++        for a restore on this device. A re-key's rows go as it sealed them, and so
++        does a delete only sent again, after the server lost it."""
 +        carried = carried_by_delete(self._db, row)
++        if carried is not None and carried["is_deleted"] and not typed(self._dek_mgr, row["id"])[0]:
++            carried = None
 +        if carried is None or not payload_too_large(len(row_payload(row["encrypted_meta"], row["encrypted_data"]))) and (
 +                row["id"] in (pending_states.rekey_batch(self._db).get("object_ids") or [])):
 +            return {key: row[key] for key in ("encrypted_meta", "encrypted_data", "parent")}
@@ -3611,7 +3609,7 @@ index 8614487..64a7ae0 100644
      def _restore_held_edits(self, held: dict, resp: dict) -> None:
          """Bring back the local edits a rebased re-key held, as conflicts (M1).
 diff --git a/src/sezam/vault/sync_pull.py b/src/sezam/vault/sync_pull.py
-index 1ccc6f1..ba2741e 100644
+index 1ccc6f1..b4f2912 100644
 --- a/src/sezam/vault/sync_pull.py
 +++ b/src/sezam/vault/sync_pull.py
 @@ -22,6 +22,7 @@ from .personal_root import (
@@ -3733,16 +3731,6 @@ index 1ccc6f1..ba2741e 100644
          self._push_cache.pop(object_id, None)
  
      def _rebase_local(
-@@ -773,7 +778,8 @@ class PullMixin:
-                     new_version, object_id,
-                 ),
-             )
--        self._set_base(object_id, server_version, server_hash, parent=server_parent)
-+        if server_hash is not None:  # else it was never in step with the server: still a new object
-+            self._set_base(object_id, server_version, server_hash, parent=server_parent)
-         self._push_cache.pop(object_id, None)
- 
-     def _record_pull_conflict(
 diff --git a/src/sezam/vault/sync_push.py b/src/sezam/vault/sync_push.py
 index 3155d23..aa946f3 100644
 --- a/src/sezam/vault/sync_push.py
@@ -5142,10 +5130,10 @@ index 0000000..7e2f8d5
 +    assert (t.own, row["version"]) in {(i, v) for i, v, _digest in t.client._held_entries()}
 diff --git a/tests/test_a_needless_question_goes.py b/tests/test_a_needless_question_goes.py
 new file mode 100644
-index 0000000..876cb2e
+index 0000000..64e1d6e
 --- /dev/null
 +++ b/tests/test_a_needless_question_goes.py
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,208 @@
 +"""The second look at open questions (package 3.2; vault/second_pass.py).
 +
 +The pull decides by number and hash, and only the texts show that nothing is to
@@ -5322,6 +5310,17 @@ index 0000000..876cb2e
 +    key_id, key = t.key(t.admin, folder)
 +    question.looked_at(question.copy(question.before.text, key_id=key_id, key=key))
 +    assert question.asked is asked and question.unsent and _value(t.admin, t.x) == "typed here"
++
++
++@pytest.mark.parametrize("of, asked", [("mine", False), ("another account's", True)])
++def test_between_private_keys_only_my_own_are_one_place(q, of, asked):
++    """The fourth condition where no shared folder is: my own private keys count as one."""
++    folder = q.vault.create_node("Another of mine")
++    key_id = q.db.fetchone("SELECT dek_id FROM nodes WHERE id = ?", (folder,))["dek_id"]
++    if of != "mine":
++        q.db.set_meta_json("foreign_dek_ids", [key_id])
++    q.looked_at(q.copy(q.before.text, key_id=key_id, key=q.vault.dek_mgr.unlock_dek(key_id)))
++    assert q.asked is asked and q.unsent
 +
 +
 +@pytest.mark.parametrize("says", ["mine", "before"])
@@ -5699,10 +5698,10 @@ index fa68125..91a4f3e 100644
      assert _entry_value(phone, "Ops", "vpn", "password") == "v2-laptop"
 diff --git a/tests/test_only_a_pull_ends_an_unsent_edit.py b/tests/test_only_a_pull_ends_an_unsent_edit.py
 new file mode 100644
-index 0000000..9216a19
+index 0000000..c5e4151
 --- /dev/null
 +++ b/tests/test_only_a_pull_ends_an_unsent_edit.py
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,339 @@
 +"""Only a pull ends or moves an unsent edit (package 3.2, part B1).
 +
 +"The server took it, no pull yet", "the answer was lost" and "the request was
@@ -5999,6 +5998,21 @@ index 0000000..9216a19
 +    assert len(rounds) == 3 and _unsent(laptop) == {entry} and _value(laptop, entry) == "typed 3"
 +
 +
++def test_what_the_server_refuses_for_good_is_asked_once(two, monkeypatch):
++    """A round more is for an edit the pull made ready; the same request gets the same answer."""
++    url, laptop, _phone, entry = two
++    client, sent = _client(laptop, url), []
++    _set(laptop, entry, "typed")
++
++    def refuses(objects, *_args, **_kwargs):
++        sent.extend(obj["id"] for obj in objects)
++        return {"accepted": [], "conflicts": [{"id": entry, "error": "write_acl denied"}]}
++
++    monkeypatch.setattr(client, "_send_push", refuses)
++    assert [c["id"] for c in client.push()["conflicts"]] == [entry] and sent.count(entry) == 1
++    assert _unsent(laptop) == {entry} and _value(laptop, entry) == "typed"
++
++
 +def test_what_the_closing_pulls_had_to_say_is_passed_on(two, monkeypatch):
 +    """What one pull tells once is not lost with the round, and 'sezam push' shows it."""
 +    from sezam.vault.revocation import push_report
@@ -6029,10 +6043,10 @@ index 0000000..9216a19
 +               for warning, line in push_report(laptop, result) if warning)
 diff --git a/tests/test_only_the_sender_gives_the_key.py b/tests/test_only_the_sender_gives_the_key.py
 new file mode 100644
-index 0000000..33ad973
+index 0000000..f76224d
 --- /dev/null
 +++ b/tests/test_only_the_sender_gives_the_key.py
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,338 @@
 +"""The sender alone gives an unsent edit its number, its key and its place
 +(package 3.2, part B2; vault/sync_send.py, vault/sync_collect.py).
 +
@@ -6349,7 +6363,7 @@ index 0000000..33ad973
 +    assert _row(t.bob, t.x) == before and _value(t.bob, t.x) == "for the team"
 +
 +
-+def test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over(team):
++def test_the_key_change_after_keep_mine_goes_above_the_copy_kept_over(team, requests):
 +    """'Keep mine' leaves the number as it is. The new key of the folder, which
 +    numbers what it seals itself, takes one above the copy the change builds on."""
 +    t = team
@@ -6363,7 +6377,9 @@ index 0000000..33ad973
 +    for item, table in ((t.x, "entries"), (t.sub, "nodes")):
 +        t.client.resolve_conflict(item, "local")
 +        assert (_row(t.admin, item, table)["version"], _row(t.admin, item, table)["base_version"]) == (2, 3)
++    requests.clear()
 +    revocation.revoke_member(t.admin, t.client, t.carol_id)
++    assert {o["version"] for o in requests if o["id"] in (t.x, t.sub)} == {4}
 +    assert t.client.push()["conflicts"] == [] and t.client.get_pull_conflicts() == []
 +    assert _held(t.admin, t.url, t.x)["version"] == _held(t.admin, t.url, t.sub)["version"] == 4
 +    t.bobs.pull()
@@ -7432,10 +7448,10 @@ index db13511..aad0330 100644
  
  def test_a_delete_the_server_holds_stays_on_its_key_for_its_writer_and_the_owner(scene):
 diff --git a/tests/test_reseed_sends_every_named_key.py b/tests/test_reseed_sends_every_named_key.py
-index 3fefae5..6ff1c64 100644
+index 3fefae5..cdaff67 100644
 --- a/tests/test_reseed_sends_every_named_key.py
 +++ b/tests/test_reseed_sends_every_named_key.py
-@@ -21,30 +21,21 @@ object it signs may have), while the confirmed log lets it open the key;
+@@ -21,12 +21,10 @@ object it signs may have), while the confirmed log lets it open the key;
  with the archive under it. Nothing is sealed again, no envelope is made, and
  the password change afterwards wraps it again with the rest.
  
@@ -7445,57 +7461,14 @@ index 3fefae5..6ff1c64 100644
 -member would otherwise read the deleted item's last content), which is
 -asserted here too. The sent delete the re-key missed is what still reaches
 -the reseed on the member's key. The reseed queues it again, so its push
--seals it again on the folder's current key too (this device's unsent delete
--now) whenever this device holds that key ('reseal-at-reseed': the member's
--key is sent all the same). Only where it does not, the reseal's fallback
--(plan section 5, R18-H3) sends the tombstone as it is, on the member's key
--('reseal-falls-back', simulated as the missing target of a device without
--the folder's current key): there the key this module sends is what keeps
--the trash readable on a new device.
-+Since package 3.2 no delete is sealed again after a pull or at a reseed: its
-+request carries the copy the server had last, so no removed member reads what
-+was deleted unsent, and the row here stays under the key it was deleted under.
-+So the unsent deletes of the first device reach the reseeded server on the
-+folder's current key (the re-key's copies of them), and the sent one on the
-+member's key: there the key this module sends is what keeps the trash readable
-+on a new device.
- """
- 
- from __future__ import annotations
- 
--import pytest
--
- from sezam import cli, teamlog
- from sezam.crypto.aead import parse_envelope
- from sezam.models import bytes_to_ulid
- from sezam.vault import revocation, trash
--from sezam.vault.sync_client import SyncClient
- from sezam.vault.reseed import reseed_server
- from sezam.vault.team_migration import hand_over_admin
- from tests.key_changes import change_keys
-@@ -91,20 +82,7 @@ def _no_pull(*_a, **_k):
-     raise RuntimeError("Network error: the pull did not get through")
- 
- 
--def _without_targets_for(key: str):
--    """SyncClient._successor_targets as on a device that does not hold the
--    folder's current key to seal ``key``'s copies again on (its
--    get_dek_for_node raises KeyError: no target, the copy goes as it is)."""
--    original = SyncClient._successor_targets
--
--    def targets(self, wanted):
--        return original(self, [(dek_id, folder) for dek_id, folder in wanted if bytes_to_ulid(dek_id) != key])
--
--    return targets
--
--
--@pytest.mark.parametrize("current_key_held", [True, False], ids=["reseal-at-reseed", "reseal-falls-back"])
--def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, monkeypatch, current_key_held):  # noqa: F811
-+def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path):  # noqa: F811
-     url, db = server
-     _db, admin, admin_client, bob, bob_client = team
-     _found_with_bob(admin_client, bob)
-@@ -160,24 +138,18 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
++The unsent deletes of the first device stay here under the key they were
++deleted under, and reach the server with the copy it had last, on the folder's
++current key (package 3.2): a removed member reads nothing in them. The sent
++delete the re-key missed is what still reaches the reseed on the member's key. The reseed queues it again, so its push
+ seals it again on the folder's current key too (this device's unsent delete
+ now) whenever this device holds that key ('reseal-at-reseed': the member's
+ key is sent all the same). Only where it does not, the reseal's fallback
+@@ -160,11 +158,11 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
          own_key = teamlog.current_key(second_client.team_state(), folder)
          admin_client.pull()
          before = {i: _row(admin, i) for i in (item, earlier, kept, gone)}
@@ -7510,20 +7483,7 @@ index 3fefae5..6ff1c64 100644
          assert len({bobs_key, earlier_key, own_key}) == 3
          assert bobs_key in set(admin.db.get_meta_json("foreign_dek_ids") or [])
          assert _trash_names(admin) == {item: "db", earlier: "old", gone: "gone"}
- 
-         _wipe(db)
-         _forget_server_cache()
--        if not current_key_held:
--            # The reseal's fallback (plan section 5, R18-H3): a tombstone
--            # whose folder's current key this device does not hold to seal it
--            # on stays on its key, here through the reseed's push.
--            monkeypatch.setattr(SyncClient, "_successor_targets", _without_targets_for(bobs_key))
-         assert reseed_server(admin, url, PASSWORD)["conflicts"] == []
--        monkeypatch.undo()
- 
-         # The reseeded server serves the key of every copy it serves.
-         served = _served_keys(db)
-@@ -189,18 +161,17 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
+@@ -189,15 +187,20 @@ def test_a_reseed_sends_the_key_of_every_copy_it_sends(team, server, tmp_path, m
          assert not [o for o in db._storage["vault_objects"] if o["object_type"] == "envelope"
                      and o.get("target_user_id") == bob_id and not o["is_deleted"]]
          assert {o["owner_id"] for o in db._storage["vault_objects"]} == {admin_id}
@@ -7533,25 +7493,25 @@ index 3fefae5..6ff1c64 100644
 -        # delete now: plan WP3, mutant RL9), unless the fallback kept it.
 +        # The unsent deletes went with the copies the server had last, on the
 +        # folder's current key, whatever the rows here lie under; the unsent
-+        # edit got that key when it was sent (package 3.2). The delete sent
-+        # before goes as it was, on the member's key.
++        # edit got that key when it was sent (package 3.2). Only the delete the
++        # reseed queued again on a replaced key was sealed again by the reseal
++        # before the push (mutant RL9), unless the fallback kept it.
          after = {i: _row(admin, i) for i in (item, earlier, kept, gone)}
 -        for untouched in (item, earlier, kept, gone) if not current_key_held else (item, earlier, kept):
 -            assert bytes(after[untouched]["encrypted_meta"]) == bytes(before[untouched]["encrypted_meta"])
 -            assert after[untouched]["version"] == before[untouched]["version"]
 -        if current_key_held:
--            assert after[gone]["is_deleted"] and after[gone]["version"] == before[gone]["version"] + 1
--            assert _sealed_with(after[gone]["encrypted_meta"]) == own_key
--        assert _served_copies_keys(db)[gone] == (own_key if current_key_held else bobs_key)
 +        for deleted in (item, earlier):
 +            assert _sealed_with(after[deleted]["encrypted_meta"]) == _sealed_with(before[deleted]["encrypted_meta"])
 +            assert after[deleted]["is_deleted"] and _served_copies_keys(db)[deleted] == own_key
 +        assert _served_copies_keys(db)[kept] == _sealed_with(after[kept]["encrypted_meta"]) == own_key
-+        assert bytes(after[gone]["encrypted_meta"]) == bytes(before[gone]["encrypted_meta"])
-+        assert after[gone]["version"] == before[gone]["version"] and _served_copies_keys(db)[gone] == bobs_key
-         assert _trash_names(admin) == {item: "db", earlier: "old", gone: "gone"}
- 
-         # A new device of the account reads the whole trash and restores it.
++        if not current_key_held:
++            assert bytes(after[gone]["encrypted_meta"]) == bytes(before[gone]["encrypted_meta"])
++            assert after[gone]["version"] == before[gone]["version"]
++        else:
+             assert after[gone]["is_deleted"] and after[gone]["version"] == before[gone]["version"] + 1
+             assert _sealed_with(after[gone]["encrypted_meta"]) == own_key
+         assert _served_copies_keys(db)[gone] == (own_key if current_key_held else bobs_key)
 diff --git a/tests/test_revive_above_own_sent_version_sm18.py b/tests/test_revive_above_own_sent_version_sm18.py
 index 3bd9c48..d9f15e3 100644
 --- a/tests/test_revive_above_own_sent_version_sm18.py
