@@ -27,7 +27,8 @@ AREA_NAMES = {F: "Finance", G: "Office"}
 # ---------------------------------------------------------------- the world
 
 DEFAULT_RULES = dict(
-    # first value = the rule of the specification
+    # first value = the rule of the specification. The four at the end marked PROPOSED are not in its text of
+    # 27 December: word for word it breaks there (MODEL.md, section 3)
     numbers="time",               # a number is the time, or one more than the last | "one more": only one more
     start_rights="own log",       # people, keys and rights in a start: from this device's own log, held back by every other
                                   # | "handed-in logs": also given by a longer log somebody handed in
@@ -50,6 +51,18 @@ DEFAULT_RULES = dict(
     no_admin_left="a member",     # with the code any member may make a start; all others ask the admin | "stuck"
     base="any",                   # a start continues any known log that names this person as admin | "own only"
     loss_proof="continuation",    # | "any record": every record it lacks, also one from before a start
+    own_copy="counts",            # in a start the copy the admin's device holds is valid | "by the new log": the old sentence
+                                  # of section 3, step 4: only if its writer may write there by the log now being signed
+    # PROPOSED
+    folder_keys="checked",        # the server takes a login record only with every folder key of the one it replaces: the
+                                  # device opens that one and takes them along | "as the record has them": SPEC.md word for
+                                  # word: the newer record wins with what is in it
+    more_keys="newer",            # of two login records with the same number, the one with more folder keys is the newer: the
+                                  # information file and the server take it, and a device gives it back | "same record": they
+                                  # count as the same | "new number": a key added gives the record a new number
+    late_numbers="taken",         # a number far ahead, from an hour when the server's clock was wrong | "refused": the server
+                                  # takes no number later than tomorrow, except one more than the last it has for that thing
+    late_ticks="never",           # a copy with such a number is not ticked in advance over another | "like others"
     # mistakes put in on purpose (default = no mistake)
     mistake="")
 
@@ -117,18 +130,21 @@ class Log(NamedTuple):
 
 
 class Login(NamedTuple):
-    """Login record: opens with the password, holds all own keys."""
+    """Login record: opens with the password, holds all own keys, and with them the
+    keys of the person's own private folders (one piece). On a device: what it holds."""
     __repr__ = tuple.__repr__
     number: int                   # higher = newer
     pw: int
     keys: tuple
     shares: int                   # 1: made here with the printed shares, which prove it to the server
+    own: int                      # bit per item: the key of the private folder it lies in (each has a folder of its own)
 
 
 class Account(NamedTuple):
     __repr__ = tuple.__repr__
     status: int                   # 0 none, 1 active, 2 blocked
     login: Login                  # or 0
+    seal: int = 0                 # only with a mistake: the older password under which his folder keys are still sealed
 
 
 class Db(NamedTuple):
@@ -186,15 +202,16 @@ class State(NamedTuple):
     left: tuple                   # how many events of each kind may still happen
     fresh: int                    # next unused id (not part of the state's identity)
     forgot: int                   # a password its person has forgotten
+    ahead: int = 0                # the server's clock is wrong now, far ahead (1 + number of starts made meanwhile)
 
 
 KINDS = ("edit", "delete", "team", "keys", "password", "backup", "loss", "file", "spoil", "lost", "command", "stale",
-         "move", "seize", "forge", "forget", "again")
+         "move", "seize", "forge", "forget", "again", "clock")
 # "command": the operator starts a new start without need. "stale": somebody who is
 # no longer the admin makes the start on a device that does not know it. "seize":
 # another member makes himself admin with the operator's code. "forge": a former
 # admin signs, on the log from before the handover, a right and the handover again.
-# "again": "download again" from Settings.
+# "again": "download again" from Settings. "clock": the server's clock is far ahead for a while.
 
 
 def put(t, i, v):
@@ -361,14 +378,49 @@ def record(log, kind, p, arg, new_keys, uid):
     return log._replace(recs=log.recs + ((kind, p, arg, new_keys, uid),))
 
 
+LATER, LATER_START = 40, 50       # numbers from an hour when the clock was ahead; only in worlds where that can happen
+
+
+def clocked():
+    return bool(W.budget.get("clock"))
+
+
+def the_time(s, numbers):
+    """A number the clock gives now: far (2) above all it gave before. A clock that is
+    right again gives numbers below those of the wrong hour."""
+    if s.ahead:
+        return max(int(max(numbers)), LATER - 2) + 2
+    return int(max((x for x in numbers if x < LATER), default=0)) + 2
+
+
+def refused(s, number, last, later=LATER):
+    """The old sentence of G6."""
+    return rule("late_numbers") == "refused" and not s.ahead and number >= later and number > last + 1
+
+
+def squeezed(numbers):
+    """Only the order matters, whether a number is from the wrong hour, and whether it
+    is one more than another."""
+    new, before = {}, None
+    for x in sorted({int(v) for v in numbers}):
+        if x >= LATER and (before is None or before < LATER):
+            new[x] = LATER
+        else:
+            new[x] = 1 if before is None else new[before] + (1 if x == before + 1 else 2)
+        before = x
+    return {v: new[int(v)] + (v - int(v)) for v in numbers}
+
+
 def newer_login(a, b):
-    """Of two login records: is a newer? One rule for everything: higher number."""
-    return bool(a) and (not b or a.number > b.number)
+    """Of two login records: is a newer? One rule for everything: higher number. The key
+    of a new private folder is added under the same number: then more keys are newer."""
+    return bool(a) and (not b or a.number > b.number or rule("more_keys") != "same record" and a.number == b.number
+                        and a.pw == b.pw and bool(a.own & ~b.own) and not b.own & ~a.own)
 
 
 def write_file(s):
-    """The information file, after each team, key or password change: the whole
-    log and the newest login record of each account. It never takes an older one, and
+    """The information file, after each team, key or password change and each new
+    private folder: the whole log and the newest login record of each account. It never takes an older one, and
     it only grows: a log with another first record stands beside the one before."""
     if mistake("no file") or W.lying:
         return s
@@ -388,26 +440,80 @@ def with_logins_of_file(db, file):
     if not db.log:
         t = team(file[0])
         db = db._replace(log=file[0], wait=1, code=1, acc=tuple(
-            Account(1 if t.members[p] else 2 if L or t.removed & bit(p) else 0, L) for p, L in enumerate(file[1])))
+            stored(Account(1 if t.members[p] else 2 if L or t.removed & bit(p) else 0, 0), L) if L else
+            Account(1 if t.members[p] else 2 if t.removed & bit(p) else 0, 0) for p, L in enumerate(file[1])))
     for p, f in enumerate(file[1]):
         if newer_login(f, db.acc[p].login):
             db = with_login(db, p, f)
     return db
 
 
-def with_login(db, p, login):
-    """The server takes a login record. It ends an open request of that person: the
-    request was made on the record before (else the old password comes back)."""
+def with_login(db, p, login, sealed_again=False):
+    """The server takes a login record, with the folder keys in it. It ends an open
+    request of that person: the request was made on the record before (else the old
+    password comes back)."""
     asks = db.asks if mistake("the request stays") else put(db.asks, p, 0)
-    return db._replace(acc=put(db.acc, p, db.acc[p]._replace(login=login)), asks=asks)
+    return db._replace(acc=put(db.acc, p, stored(db.acc[p], login, sealed_again)), asks=asks)
 
 
-def next_login_number(s, p):
+def stored(a, login, sealed_again=False):
+    """The account with this login record. With the mistake "login record alone" the
+    folder keys are rows of the database that stay as they are, except where the
+    request itself seals them again (password change, new keys)."""
+    if not mistake("login record alone") or sealed_again:
+        return a._replace(login=login, seal=0)
+    if not a.login:
+        return a._replace(login=login._replace(own=0), seal=0)
+    seal = a.seal or a.login.pw
+    return a._replace(login=login._replace(own=a.login.own), seal=0 if seal == login.pw else seal)
+
+
+def grown(s, p, login, before):
+    """The number of a login record with the keys of more private folders than before."""
+    if login.own == before or rule("more_keys") != "new number":
+        return login
+    return login._replace(number=next_login_number(s, p, login))
+
+
+def folder_keys(db, p):
+    """The folder keys that open with the login record of this account."""
+    a = db.acc[p]
+    return a.login.own if a.login and not a.seal else 0
+
+
+def joined(D, db, p):
+    """The login record of the device, with the folder keys of the server's record it
+    can open besides its own. Opened once, a key is never deleted."""
+    return D.login._replace(own=D.login.own | folder_keys(db, p))
+
+
+def taken_along(login, db, p, can_open=True):
+    """The record that replaces the one of this account, with every folder key the
+    server has: the device can open that one (same password, or it was just typed)."""
+    L = db.acc[p].login
+    if rule("folder_keys") == "checked" and (can_open or L and L.pw == login.pw):
+        return login._replace(own=login.own | folder_keys(db, p))
+    return login
+
+
+def has_key(D, i):
+    """Can this device open item i? In a shared folder right and key go together (G3)."""
+    return shared(i) or bool(D.login and D.login.own >> i & 1)
+
+
+def opens_here(D, r, i):
+    return bool(r) and not r[2] and has_key(D, i)
+
+
+def next_login_number(s, p, mine=0):
     """The time, or one more than the last number known."""
     known = [s.db.acc[p].login, s.db.asks[p] and s.db.asks[p][1]] + ([s.file[1][p]] if s.file else [])
+    last = max([L.number for L in known + [mine] if L], default=0)
     if rule("numbers") == "time":
         known += [b[0].acc[p].login for b in s.backups] + [b[1][1][p] for b in s.backups if b[1]]
         known += [D.login for d, D in enumerate(s.devs) if person(d) == p]
+    if clocked():
+        return max(the_time(s, [L.number for L in known if L]), last + 1)
     return 1 + max((L.number for L in known if L), default=0)
 
 
@@ -572,7 +678,9 @@ def give_number(s, c, after):
     sent = any(e[0] == c and not e[2] & 16 for e in s.typed)
     if sent and rule("numbers") == "time" and number(s, c) > max(number(s, x) for x in after):
         return s
-    if W.lying or rule("numbers") != "time":
+    if clocked():
+        v = max(the_time(s, [e[1] for e in s.typed]), int(max(number(s, x) for x in after)) + 1)
+    elif W.lying or rule("numbers") != "time":
         v = int(max(number(s, x) for x in after)) + 1
         v = max(v, int(number(s, c) + 0.5))
     else:
@@ -624,7 +732,7 @@ def in_conflict(s, d, i):
     if not D.unsent[i]:
         return False
     now, r = current(s, d, i), s.db.rows[i]
-    if now == D.unsent[i][0] and not (r and r[2] if page(d) else D.shut[i]):
+    if now == D.unsent[i][0] and not (r and not opens_here(D, r, i) if page(d) else D.shut[i]):
         return False                                        # it is my own edit, sent and not confirmed yet
     return now != D.unsent[i][1]
 
@@ -651,11 +759,13 @@ def edit(s, d, i, delete=0):
     p = person(d)
     if not D.login or not D.log or locked(s, d) or not may_change(D.log, p, i, s.db.rows[i] if s.db.log else 0):
         return None
+    if shared(i) and not team(D.log).keys[AREA[i]]:
+        return None                                         # no such shared folder yet
     if page(d):                                             # keeps no rows: it must be open and in step
         if state_of(s, d) != STEP or D.unsent[i]:
             return None
         base = current(s, d, i)
-        shut = base if base and s.db.rows[i][2] else 0
+        shut = base if base and not opens_here(D, s.db.rows[i], i) else 0
         view = 0 if shut else base
     else:
         base = D.unsent[i][1] if D.unsent[i] else current(s, d, i)
@@ -669,6 +779,11 @@ def edit(s, d, i, delete=0):
     if mistake("sealed when typed") and shared(i):
         D = D._replace(aside=put(D.aside or (0,) * len(W.items), i, team(D.log).keys[AREA[i]]))
     return with_dev(s, d, D)
+
+
+def with_key(D, i):
+    """A new private folder, or one whose key is not here: the device makes a key."""
+    return D if has_key(D, i) else D._replace(login=D.login._replace(own=D.login.own | bit(i)))
 
 
 def type_text(s, d, i, base, over, delete=0, copy=0):
@@ -712,7 +827,8 @@ def move(s, d, i, j):
 
 
 def push(s, d, i):
-    """Item edit: sealed now, with the current key of the area it was typed in."""
+    """Item edit: sealed now, with the current key of the area it was typed in. The
+    key of a new private folder goes out with it, into the login record the server has."""
     D, db = s.devs[d], s.db
     if not D.unsent[i] or locked(s, d):
         return None
@@ -724,13 +840,25 @@ def push(s, d, i):
     both = (i,)
     if j >= 0 and D.unsent[j] and D.unsent[j][2] == i:      # a move goes in one request
         both = (i, j)
-    rows = db.rows
+    rows, new_folder = db.rows, False
     for k in both:
         s = seal(s, d, k)
         if s is None:
             return None
         rows, s = s[0], s[1]._replace(db=s[1].db._replace(rows=s[0]))
-    return commit(s._replace(db=db), db._replace(rows=rows))
+        if not shared(k):
+            a = db.acc[person(d)]
+            if not (a.login and a.login.own >> k & 1):
+                if not same_login(D.login, a.login):
+                    return None                             # it belongs to the login record: that one goes first
+                new_folder = True
+            s = with_dev(s, d, with_key(s.devs[d], k))
+            login = grown(s, person(d), a.login._replace(own=a.login.own | bit(k)), a.login.own)
+            if login.number != a.login.number:
+                s = with_dev(s, d, s.devs[d]._replace(login=s.devs[d].login._replace(number=login.number)))
+            db = db._replace(acc=put(db.acc, person(d), a._replace(login=login)))
+    s = commit(s._replace(db=db), db._replace(rows=rows))
+    return write_file(s) if new_folder and rule("more_keys") != "same record" else s
 
 
 def seal(s, d, i):
@@ -753,6 +881,8 @@ def seal(s, d, i):
             return None                                     # key moved on: pull, seal again
         if not may_change(db.log, p, i, r):
             return None
+    if refused(s, number(s, c), number(s, now)):
+        return None
     if now != base:
         return None                                         # row changed meanwhile: pull first
     creator = r[4] if r else CREATOR[i] if rule("keep_creator") == "yes" or CREATOR[i] < 0 else p
@@ -768,7 +898,7 @@ def contact(s, d):
         return None
     L = db.acc[p].login
     if newer_login(L, D.login) and L.pw == D.login.pw:      # it opens with the password in use
-        return with_dev(s, d, D._replace(login=L, keys=join_keys(D.keys, L.keys)))
+        return with_dev(s, d, take_login(D, db, p))
     st = state_of(s, d)
     if st == LOST or (st == START and questions(s, d)):
         if st == LOST and db.log and db.log.n == D.log.n and continues(db.log, D.log) and D.seen in db.toks \
@@ -778,6 +908,8 @@ def contact(s, d):
     if st != STEP:
         return None
     if newer_login(D.login, L) and may_give_login(D, L):
+        if refused(s, D.login.number, L.number if L else 0):
+            return None
         return give_login(s, d)
     if D.aside and D.aside[0] == "queue":
         return send_queue(s, d)
@@ -790,15 +922,32 @@ def banned(log):
     return tuple((t.removed | t.lowered[a]) & ~readers(log, a) for a in range(len(W.areas)))
 
 
+def take_login(D, db, p):
+    """The server's login record becomes the device's; no key is ever deleted."""
+    L = db.acc[p].login
+    return open_shut(D._replace(login=L._replace(own=D.login.own | folder_keys(db, p)), keys=join_keys(D.keys, L.keys)), db, p)
+
+
+def open_shut(D, db, p):
+    """More folder keys came: a private row that did not open here may open now."""
+    for i, r in enumerate(db.rows):
+        if OWNER[i] == p and r and r[0] == D.shut[i] and opens_here(D, r, i):
+            D = D._replace(rows=put(D.rows, i, r[0]), shut=put(D.shut, i, 0),
+                           unsent=put(D.unsent, i, 0) if D.unsent[i] and D.unsent[i][0] == r[0] else D.unsent)
+    return D
+
+
 def pull(s, d):
     """The only way a device learns anything (G2)."""
     D, db, p = s.devs[d], s.db, person(d)
     if D.login.shares and same_login(D.login, db.acc[p].login):
         D = D._replace(login=D.login._replace(shares=0))    # the new password is there
+    if db.acc[p].login and db.acc[p].login.pw == D.login.pw:
+        D = D._replace(login=joined(D, db, p))              # the keys of folders made on his other devices
     rows, unsent, shut = [], [], []
     for i in range(len(W.items)):
         mine, r = D.rows[i], db.rows[i]
-        opens = r and not r[2] and writer_ok(db.log, r, i)
+        opens = opens_here(D, r, i) and writer_ok(db.log, r, i)
         if page(d):
             new = 0
         elif not may_read(db.log, p, i):
@@ -834,7 +983,7 @@ def hand_in(s, d):
     can hand one in, also when the server knows no accounts (empty database)."""
     D, db = s.devs[d], s.db
     ends = add_end(db, D.log)
-    wait = db.wait or int(shows_loss(db.log, D.log))
+    wait = db.wait or int(shows_loss(db.log, D.log) and not refused(s, D.log.n, db.log.n, LATER_START))
     if (ends, wait) == (db.ends, db.wait):
         return None
     return s._replace(db=db._replace(ends=ends, wait=wait))
@@ -848,10 +997,12 @@ def add_end(db, log):
 
 
 def give_login(s, d):
+    """The device's newer record replaces the server's. The device can open that one:
+    it has the password in use, or the person has just typed the server's."""
     D, db, p = s.devs[d], s.db, person(d)
-    login = D.login._replace(shares=0)
+    login = grown(s, p, taken_along(D.login, db, p), D.login.own)._replace(shares=0)
     s = write_file(commit(s, with_login(db, p, login)))
-    return with_dev(s, d, D._replace(login=login))
+    return with_dev(s, d, open_shut(D._replace(login=login), db, p))
 
 
 def type_password(s, d):
@@ -863,7 +1014,7 @@ def type_password(s, d):
     if state_of(s, d) != PASSWORD or L.pw == s.forgot:
         return None
     if newer_login(L, D.login):
-        return with_dev(s, d, D._replace(login=L, keys=join_keys(D.keys, L.keys)))
+        return with_dev(s, d, take_login(D, s.db, p))
     return give_login(s, d)
 
 
@@ -874,13 +1025,19 @@ def join_keys(held, given):
     return tuple(k for k in held if k not in given) + given
 
 
+def has_all_own(D, db, p):
+    """The server's check: the request starts from the login record it has, and every
+    own key on the server is there."""
+    return same_login(D.login, db.acc[p].login) and not folder_keys(db, p) & ~D.login.own
+
+
 def change_password(s, d):
     D, db, p = s.devs[d], s.db, person(d)
-    if state_of(s, d) != STEP or not same_login(D.login, db.acc[p].login) or locked(s, d):
+    if state_of(s, d) != STEP or not has_all_own(D, db, p) or locked(s, d):
         return None
     pw = s.fresh
-    login = Login(next_login_number(s, p), pw, D.keys, 0)
-    s = commit(s._replace(fresh=pw + 1), with_login(db, p, login))
+    login = Login(next_login_number(s, p, D.login), pw, D.keys, 0, D.login.own)
+    s = commit(s._replace(fresh=pw + 1), with_login(db, p, login, True))
     return write_file(s._replace(truth=s.truth._replace(pws=put(s.truth.pws, p, pw))))
 
 
@@ -903,9 +1060,9 @@ def use_shares(s, d):
     if newer_login(L, D.login):                             # they open the newest record there is
         if L.pw != s.forgot:
             return None
-        D = D._replace(keys=join_keys(D.keys, L.keys))
+        D = take_login(D, db, p)
     pw = s.fresh
-    D = D._replace(login=Login(next_login_number(s, p), pw, D.keys, 1))
+    D = D._replace(login=Login(next_login_number(s, p, D.login), pw, D.keys, 1, D.login.own))
     truth = s.truth._replace(pws=put(s.truth.pws, p, pw))
     return with_dev(s._replace(fresh=pw + 1, truth=truth), d, D)
 
@@ -918,7 +1075,7 @@ def entitled(s, d, p=None, areas=()):
     if state_of(s, d) != STEP or D.log != s.db.log or locked(s, d):
         return False
     if p is not None:
-        return me == p and same_login(D.login, s.db.acc[me].login)
+        return me == p and has_all_own(D, s.db, me)
     if team(D.log).admin != me:
         return False
     return rule("team_change_on") != "last pull" or all(
@@ -931,8 +1088,8 @@ def new_keys(s, d):
     if not entitled(s, d, p):
         return None
     g, uid = s.fresh, s.fresh + 1
-    login = Login(next_login_number(s, p), D.login.pw, D.keys + (g,), 0)
-    s = commit(s._replace(fresh=uid + 1), with_login(db, p, login)._replace(log=record(db.log, "keys", p, g, (), uid)))
+    login = Login(next_login_number(s, p, D.login), D.login.pw, D.keys + (g,), 0, D.login.own)
+    s = commit(s._replace(fresh=uid + 1), with_login(db, p, login, True)._replace(log=record(db.log, "keys", p, g, (), uid)))
     s = s._replace(truth=s.truth._replace(keys=put(s.truth.keys, p, g)))
     if mistake("old own key deleted"):
         s = with_dev(s, d, D._replace(keys=(g,), login=login))
@@ -1081,7 +1238,7 @@ def join(s, d):
     if D.login or db.wait or not db.invited & bit(p):
         return None
     g, pw = s.fresh, s.fresh + 1
-    login = Login(next_login_number(s, p), pw, (g,), 0)
+    login = Login(next_login_number(s, p, D.login), pw, (g,), 0, 0)
     D = D._replace(login=login, keys=(g,), log=db.log._replace(recs=()), seen=db.head)
     s = with_dev(s._replace(fresh=pw + 1), d, D)
     truth = s.truth._replace(keys=put(s.truth.keys, p, g), pws=put(s.truth.pws, p, pw))
@@ -1100,7 +1257,7 @@ def ask(s, d):
         g = s.fresh
         D = D._replace(keys=D.keys + (g,))
         s = with_dev(s._replace(fresh=g + 1), d, D)
-    login = D.login if D.login.keys == D.keys else Login(next_login_number(s, p), D.login.pw, D.keys, 0)
+    login = D.login if D.login.keys == D.keys else Login(next_login_number(s, p, D.login), D.login.pw, D.keys, 0, D.login.own)
     return s._replace(db=db._replace(asks=put(db.asks, p, (D.keys[-1], login))))
 
 
@@ -1114,11 +1271,9 @@ def admit(s, d, p):
     before = s.truth.right[p]
     if team(db.log).members[p]:                             # named with other keys: first out, then in
         s = team_change(s, d, "remove", p, 0, opened_areas(db.log, p), blocked=True)
-    acc, rows = s.db.acc[p], s.db.rows
-    if acc.login and not set(login.keys) & set(acc.login.keys):
-        # he comes with nothing but new keys: his old private rows open for nobody
-        rows = tuple(r[:2] + (1,) + r[3:] if r and OWNER[i] == p else r for i, r in enumerate(rows))
-    s = s._replace(db=s.db._replace(acc=put(s.db.acc, p, acc._replace(login=login)), rows=rows))
+    # if he comes with nothing but new keys, his old private rows open for nobody
+    login = grown(s, p, taken_along(login, s.db, p, can_open=False), login.own)
+    s = s._replace(db=s.db._replace(acc=put(s.db.acc, p, stored(s.db.acc[p], login))))
     rights = before if before != -1 else tuple(2 if k else 0 for k in team(s.db.log).keys)
     s = team_change(s, d, "add", p, (key, rights), blocked=False, asks=put(db.asks, p, 0))
     for a, k in enumerate(team(s.db.log).keys):
@@ -1127,17 +1282,17 @@ def admit(s, d, p):
     return s._replace(truth=s.truth._replace(right=put(s.truth.right, p, rights), keys=put(s.truth.keys, p, key)))
 
 
-def unreadable(db, p):
+def unreadable(D, db, p):
     if rule("unreadable") != "conflict":
         return (0,) * len(W.items)
-    return tuple(r[0] if r and (r[2] or not writer_ok(db.log, r, i)) and may_read(db.log, p, i) else 0
+    return tuple(r[0] if r and (not opens_here(D, r, i) or not writer_ok(db.log, r, i)) and may_read(db.log, p, i) else 0
                  for i, r in enumerate(db.rows))
 
 
-def readable(db, p, i):
+def readable(D, db, p, i):
     """The content of a row that opens for p and was signed by who may write there."""
     r = db.rows[i]
-    return r[0] if r and not r[2] and may_read(db.log, p, i) and writer_ok(db.log, r, i) else 0
+    return r[0] if opens_here(D, r, i) and may_read(db.log, p, i) and writer_ok(db.log, r, i) else 0
 
 
 def sign_in(s, d):
@@ -1148,9 +1303,9 @@ def sign_in(s, d):
         return None
     if a.login.pw == s.forgot and team(db.log).admin != p:  # the printed shares sign the admin in, too
         return None
-    rows = tuple(0 if page(d) else readable(db, p, i) for i in range(len(W.items)))
-    return with_dev(s, d, D._replace(login=a.login, keys=a.login.keys, log=db.log, seen=db.head, rows=rows,
-                                     shut=unreadable(db, p), ban=banned(db.log)))
+    D = D._replace(login=a.login._replace(own=folder_keys(db, p)), keys=a.login.keys, log=db.log, seen=db.head)
+    rows = tuple(0 if page(d) else readable(D, db, p, i) for i in range(len(W.items)))
+    return with_dev(s, d, D._replace(rows=rows, shut=unreadable(D, db, p), ban=banned(db.log)))
 
 
 # ------------------------------------------------- section 3: after a loss
@@ -1195,7 +1350,7 @@ def may_tick(s, d, q, ends=None):
     if rule("start_rights") == "handed-in logs":
         mine = max([mine] + [k for k in elsewhere(s, d, ends) if continues(k, mine)], key=lambda k: (k.n, size(k)))
     m = team(mine).members[q]
-    if not m:
+    if not m or mistake("changed keys are not ticked") and m[0] != first_keys()[q]:
         return None
     rights = m[1]
     for k in elsewhere(s, d, ends):
@@ -1215,6 +1370,14 @@ def command(s):
     return s._replace(db=s.db._replace(wait=1, code=1, invited=0, opened=0))
 
 
+def with_newest_login(s, d):
+    """A newer login record of the server that opens with the password in use is taken
+    before anything else."""
+    p, D = person(d), s.devs[d]
+    L = s.db.acc[p].login
+    return with_dev(s, d, take_login(D, s.db, p)) if newer_login(L, D.login) and L.pw == D.login.pw else s
+
+
 def open_start(s, d):
     """The code opens a start on one device. It hands in its own log end first.
     Another device's half-made start is thrown away."""
@@ -1226,6 +1389,7 @@ def open_start(s, d):
         return None
     if not may_start(s, d) or state_of(s, d) == PASSWORD:   # first the newer password, else the start brings the old one
         return None
+    s = with_newest_login(s, d)
     ends = add_end(db, s.devs[d].log)
     if s.file:                                              # what the file knows is kept with the handed-in ends
         for k in (s.file[0], *s.file[2]):
@@ -1250,7 +1414,9 @@ def start_choices(s, d, new):
         there = r[0] if r and not r[2] else 0
         good = there and writer_ok(new if rule("writers") == "checked" else db.log or new, r, i)
         mine = D.rows[i]
-        if mine == there:
+        if rule("own_copy") != "counts" and mine == there and there and not good:
+            out.append((0, there))
+        elif mine == there:
             out.append((there, 0))
         elif not good:
             out.append((mine, there))
@@ -1270,6 +1436,9 @@ def new_log(s, d, ticked):
     base = base_log(s, d)
     logs = [D.log] + elsewhere(s, d)
     n = s.clock + 1
+    if clocked():
+        last = max(k.n for k in logs)                       # one more than the last number known, or the time
+        n = max(LATER_START + 10 * (s.ahead - 1) if s.ahead else n, last + 1 if last >= LATER_START else 0)
     if mistake("no start number"):
         n = 1
     first = [0, 0, 0]
@@ -1294,7 +1463,12 @@ def finish_start(s, d, ticked, usual, by_force=False):
     if mistake("the shared folder hangs in the founder's folder") and any(
             OWNER[i] == ANNA and not db.rows[i] and p != ANNA for i in range(len(W.items))):
         return None
+    s = with_newest_login(s, d)
+    D = s.devs[d]
     log, fresh = new_log(s, d, ticked)
+    if refused(s, log.n, max([k.n for k in (db.log, *db.ends) if k], default=0), LATER_START) or refused(
+            s, D.login.number, db.acc[p].login.number if db.acc[p].login else 0):
+        return None
     choices_ = start_choices(s, d, log)
     s = s._replace(fresh=fresh)
     rows, decided, closed = [], set(), {r[0] for r in db.rows if r and r[2]}
@@ -1308,6 +1482,8 @@ def finish_start(s, d, ticked, usual, by_force=False):
             decided |= {pick, other}
             s, pick = same_text_again(s, d, i, other, pick, in_start=True)
             s = readable_from_now(give_number(s, pick, (pick, other)), pick, i)
+        if pick and refused(s, number(s, pick), number(s, r[0]) if r else 0):
+            return None
         if r and not r[2] and r[0] != pick:
             decided.add(r[0])                               # shown to the admin, and he signed without it
         creator = r[4] if r else CREATOR[i] if rule("keep_creator") == "yes" or CREATOR[i] < 0 else p
@@ -1324,11 +1500,14 @@ def finish_start(s, d, ticked, usual, by_force=False):
         elif q in named or a.status:
             a = a._replace(status=2)
         acc.append(a)
-    acc[p] = acc[p]._replace(login=D.login._replace(shares=0))
+    if acc[p].login:                                        # if it has another password of his, he types that one, too
+        D = D._replace(login=grown(s, p, taken_along(
+            D.login, s.db, p, acc[p].login.pw != s.forgot or D.login.shares), D.login.own))
+    acc[p] = stored(acc[p], D.login._replace(shares=0))
     db = db._replace(log=log, acc=tuple(acc), rows=tuple(rows), wait=0, code=0, ends=(), asks=(0, 0, 0),
                      invited=0, opened=0)
     holders = s.holders + tuple((k, readers(log, a)) for a, k in enumerate(log.keys) if k)
-    s = s._replace(clock=max(log.n, s.clock), holders=holders)
+    s = s._replace(clock=max(log.n, s.clock) if log.n < LATER_START else s.clock, holders=holders, ahead=s.ahead and s.ahead + 1)
     if not log.prev and not by_force:
         s = s._replace(truth=s.truth._replace(admin=p, right=put(s.truth.right, p, ALL)))   # the people agreed on him
     s = with_dev(s, d, D._replace(login=D.login._replace(shares=0)))
@@ -1482,9 +1661,11 @@ def download_again(s, d):
     keys and login record stay, everything else comes from the server. Then one
     list of what is here and not (or differently) on the server."""
     D, db, p = s.devs[d], s.db, person(d)
+    if db.acc[p].login and db.acc[p].login.pw == D.login.pw:
+        D = D._replace(login=joined(D, db, p))
     rows, old = [], []
     for i in range(len(W.items)):
-        there = readable(db, p, i)
+        there = readable(D, db, p, i)
         rows.append(0 if page(d) else there)
         mine = [] if rule("old_copies") == "one" else list(D.old[i])
         closed = db.rows[i][0] if db.rows[i] and not there and may_read(db.log, p, i) else 0
@@ -1496,7 +1677,7 @@ def download_again(s, d):
     for q in known_better(s, d):
         ban = tuple(b | bit(q) if s.truth.right[q] == -1 or s.truth.right[q][a] < 1 else b for a, b in enumerate(ban))
     return with_dev(s, d, D._replace(
-        log=db.log, seen=db.head, rows=tuple(rows), shut=unreadable(db, p), unsent=(0,) * len(W.items),
+        log=db.log, seen=db.head, rows=tuple(rows), shut=unreadable(D, db, p), unsent=(0,) * len(W.items),
         old=tuple(old), aside=(),
         keys=D.keys[-1:] if mistake("old own key deleted") else D.keys, ban=ban))
 
@@ -1528,6 +1709,9 @@ def look(s, d, i, tick, advance=False):
     now = current(s, d, i)
     if advance:                                             # the person only pressed OK
         tick = OWNER[i] == p and newer_here(s, c, now, not D.shut[i])
+        if clocked() and now and not s.ahead and number(s, c) >= LATER and number(s, c) != number(s, now) \
+                and rule("late_ticks") == "never":
+            tick = False                                    # later than tomorrow: nobody can tell which one is newer
         if rule("pretick") == "own":
             tick = OWNER[i] == p and not is_deleted(s, now)
         elif rule("pretick") == "lacking":
@@ -1639,14 +1823,20 @@ def blank_dev():
     return Dev(0, (), (), 0, none, none, none, ((),) * len(W.items), NO_KEYS, ())
 
 
+def first_keys():
+    """Per person the own key at the beginning, 0 if not in the team."""
+    return tuple(110 + p if x is not None else 0 for p, x in enumerate(W.joined))
+
+
 def first_state():
     keys, pws = (110, 111, 112), (120, 121, 122)
     rights = [None if x is None else x if isinstance(x, tuple) else (x,) * len(W.areas) for x in W.joined]
     members = tuple((keys[p], rights[p]) if rights[p] is not None else 0 for p in range(3))
     used = {AREA[i] for i in range(len(W.items)) if shared(i) and (i not in W.empty or "share private" not in W.team)}
-    folder_keys = tuple(140 + a if a in used else 0 for a in range(len(W.areas)))
-    log = Log((), 0, ANNA, 130, members, folder_keys, ())
-    login = [Login(1, pws[p], (keys[p],), 0) if members[p] else 0 for p in range(3)]
+    shared_keys = tuple(140 + a if a in used else 0 for a in range(len(W.areas)))
+    log = Log((), 0, ANNA, 130, members, shared_keys, ())
+    own = [sum(bit(i) for i in range(len(W.items)) if OWNER[i] == p and i not in W.empty) for p in range(3)]
+    login = [Login(1, pws[p], (keys[p],), 0, own[p]) if members[p] else 0 for p in range(3)]
     typed, rows = [], []
     for i in range(len(W.items)):
         if i in W.empty:
@@ -1655,7 +1845,7 @@ def first_state():
         out = sum(bit(p) for p in range(3) if shared(i) and (not members[p] or members[p][1][AREA[i]] < 1))
         typed.append((150 + i, 1, 0, out, (), 0))
         writer = OWNER[i] if not shared(i) else ANNA
-        rows.append((150 + i, folder_keys[AREA[i]] if shared(i) else 0, 0, writer, CREATOR[i]))
+        rows.append((150 + i, shared_keys[AREA[i]] if shared(i) else 0, 0, writer, CREATOR[i]))
     acc = tuple(Account(1, login[p]) if members[p] else Account(0, 0) for p in range(3))
     db = Db(log, acc, tuple(rows), (170,), 170, 0, 0, (), (0, 0, 0), 0, 0)
     devs = []
@@ -1668,7 +1858,7 @@ def first_state():
         devs.append(blank_dev()._replace(login=login[p], keys=(keys[p],), log=log, seen=170, rows=mine))
     truth = Truth(ANNA, tuple(m[1] if m else -1 for m in members), tuple(k if m else 0 for k, m in zip(keys, members)),
                   tuple(k if m else 0 for k, m in zip(pws, members)))
-    s = State(db, 0, (), tuple(devs), tuple(typed), tuple((k, readers(log, a)) for a, k in enumerate(folder_keys) if k),
+    s = State(db, 0, (), tuple(devs), tuple(typed), tuple((k, readers(log, a)) for a, k in enumerate(shared_keys) if k),
               truth, 0, tuple(W.budget.get(k, 0) for k in KINDS), 200, 0)
     return write_file(s)
 
@@ -1780,6 +1970,10 @@ def steps(s):
                 for usual in ((True, False) if differs else (True,)):
                     add(("finish start", d, ticked, usual), finish_start(s, d, ticked, usual), "stale" if stale else None)
     # the operator and the failures
+    if left["clock"] and not s.ahead:
+        add(("clock ahead",), s._replace(ahead=1), "clock")
+    if s.ahead:
+        add(("clock right",), s._replace(ahead=0))
     if s.db.wait and not s.db.code:
         add(("command",), command(s))
     elif not s.db.wait:
@@ -1892,6 +2086,8 @@ def asks_for_start(s):
         if s.truth.right[person(d)] == -1:
             continue
         st = state_of(s, d)
+        if clocked() and add_end(s.db, s.devs[d].log) != s.db.ends:
+            continue                                        # first it hands in its log end: perhaps with a number from the wrong hour
         if st == LOST or st in (START, OUT) and not s.db.wait and s.db.log.n > s.devs[d].log.n and not_my_admins(
                 s, d) and not hands_over_again(s):
             return True
@@ -2001,7 +2197,7 @@ def tidy(s):
         ranks = {}
         for e in typed:
             ranks.setdefault(place[e[0]], set()).add(e[1])
-        ranks = {i: {v: n for n, v in enumerate(sorted(vs), 1)} for i, vs in ranks.items()}
+        ranks = {i: squeezed(vs) if clocked() else {v: n for n, v in enumerate(sorted(vs), 1)} for i, vs in ranks.items()}
         new = tuple((e[0], ranks[place[e[0]]][e[1]]) + e[2:] for e in typed)
         typed = new if new != typed else typed
         s = tidy_logins(s)
@@ -2034,7 +2230,8 @@ def tidy_logins(s):
     for d, D in enumerate(s.devs):
         if D.login:
             seen[person(d)].add(D.login.number)
-    if all(not x or max(x) == len(x) for x in seen):        # they are whole numbers from 1 on
+    ranks = [squeezed(x) if clocked() else {v: n for n, v in enumerate(sorted(x), 1)} for x in seen]
+    if all(v == n for x in ranks for v, n in x.items()):
         return s
 
     def each(change):
@@ -2050,7 +2247,6 @@ def tidy_logins(s):
         devs = tuple(D._replace(login=change(person(d), D.login)) if D.login else D for d, D in enumerate(s.devs))
         return s._replace(db=base(s.db), file=file(s.file), backups=tuple((base(b[0]), file(b[1])) for b in s.backups), devs=devs)
 
-    ranks = [{v: n for n, v in enumerate(sorted(x), 1)} for x in seen]
     return each(lambda p, L: L._replace(number=ranks[p][L.number]))
 
 
@@ -2136,8 +2332,10 @@ def finished(s):
             return False
         for i, r in enumerate(db.rows):
             if not page(d) and may_read(db.log, person(d), i) and D.rows[i] != (r[0] if r else 0) and not (
-                    r and (r[2] or not writer_ok(db.log, r, i))):
+                    r and (not opens_here(D, r, i) or not writer_ok(db.log, r, i))):
                 return False
+            if OWNER[i] == person(d) and opens_here(D, r, i) and not folder_keys(db, person(d)) >> i & 1:
+                return False                                # his next new device could not open it
     return True
 
 
@@ -2164,7 +2362,7 @@ def same_state(s, d):
     D = s.devs[d]
     for i, r in enumerate(s.db.rows):
         if may_read(s.db.log, person(d), i):
-            if r and (r[2] or not writer_ok(s.db.log, r, i)):
+            if r and (not opens_here(D, r, i) or not writer_ok(s.db.log, r, i)):
                 if D.shut[i] != r[0] and rule("unreadable") == "conflict":
                     return False
             elif D.shut[i] or r and D.rows[i] != r[0]:
@@ -2219,7 +2417,7 @@ def next_way_out(s):
                 yield ("sign in", d, None), sign_in(s, d)
             if state[d] == STEP:
                 D = s.devs[d]
-                if D.seen != s.db.head or not same_state(s, d) or D.aside or D.log != s.db.log or not same_login(
+                if D.seen != s.db.head or not same_state(s, d) or newer_login(D.login, s.db.acc[person(d)].login) or D.aside or D.log != s.db.log or not same_login(
                         D.login, s.db.acc[person(d)].login) or D.login.shares:
                     yield ("contact", d, None), contact(s, d)
                 for i in n_items:

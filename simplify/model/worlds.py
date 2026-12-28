@@ -9,6 +9,7 @@ WEBROWS = ("Boris's browser", BORIS, "page with rows")
 
 X, BP, AP = ("the shared item", F), ("Boris's private item", BORIS), ("Anna's private item", ANNA)
 Y = ("the item in Office", G)
+BN, AN = ("Boris's new private folder", BORIS), ("Anna's new private folder", ANNA)
 CX = ("Carol's item in Finance", F, CAROL)      # only its creator (or the admin) may edit it
 
 
@@ -116,6 +117,46 @@ WORLDS = {x.name: x for x in [
     w("a member seizes the role", [A1, B1, C1], [X], ["remove"], ALL_LOSSES, removable=(CAROL,), team=1, backup=1, loss=1, seize=1),
     w("forgotten password", [A1, A2, B1], [X], [], ALL_LOSSES, joined=TWO_B, backup=1, loss=1, password=1, forget=1, file=1),
     w("download again from Settings", [A1, B1], [X], [], ALL_LOSSES, joined=TWO_B, edit=2, backup=1, loss=1, again=1),
+    # the keys of private folders, one of them made while the other things happen
+    w("new folder, password", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=1, password=1, file=1),
+    w("new folder, one device", [A1, B1], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=1, password=1, file=1,
+      lost=1),
+    w("new folder, keys", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=1, keys=1, file=1),
+    w("new folder, admin", [A1, A2], [AN], [], ALL_LOSSES, joined=(2, None, None), empty=(0,), edit=1, backup=1, loss=1, password=1,
+      keys=1, file=1),
+    w("new folder, browser", [A1, B1, WEB], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=1, password=1, file=1),
+    w("new folder, two losses", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=2, password=1),
+    w("new folder, two devices, one lost", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=1,
+      password=1, file=1, lost=1),
+    w("new folder, two backups", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=2, loss=2, password=1),
+    w("new folder, two backups, file lost", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=2, loss=2,
+      password=1, file=1),
+    w("new folder, admin, two backups", [A1, A2], [AN], [], ALL_LOSSES, joined=(2, None, None), empty=(0,), edit=1, backup=2, loss=2,
+      password=1, file=1),
+    w("new folder, two backups, one lost", [A1, B1, B2], [BN], [], ["restore", "put back", "wipe"], joined=TWO_B, empty=(0,), edit=1,
+      backup=2, loss=2, password=1, lost=1),                # the information file stays
+    w("new folder, two backups, file and one lost", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=2,
+      loss=2, password=1, lost=1, file=1),
+    w("new folder, two losses, one lost", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=2,
+      password=1, lost=1),
+    w("new folder, keys and password", [A1, B1, B2], [BN], [], ALL_LOSSES, joined=TWO_B, empty=(0,), edit=1, backup=1, loss=1, keys=1,
+      password=1, file=1),
+    w("new folder, forgotten password", [A1, A2], [AN], [], ALL_LOSSES, joined=(2, None, None), empty=(0,), edit=1, backup=1, loss=1,
+      password=1, forget=1, file=1),
+    w("new folder, no loss", [A1, B1, B2], [BN], [], [], joined=TWO_B, empty=(0,), edit=1, password=2, keys=1, lost=1),
+    # two backups, so that the second loss can bring back a later moment than the first
+    w("two backups, removal", [A1, A2], [X], ["remove"], ALL_LOSSES, joined=TWO_C, team=1, backup=2, loss=2, file=1),
+    w("two backups, handover", [A1, B1], [X], ["hand over"], ALL_LOSSES, joined=TWO_B, team=1, backup=2, loss=2, file=1),
+    w("two backups, edits", [A1, B1], [X], [], ALL_LOSSES, joined=TWO_B, edit=1, backup=2, loss=2),
+    w("two backups, keys", [A1, B1], [BP], [], ALL_LOSSES, joined=TWO_B, keys=1, backup=2, loss=2, file=1),
+    w("two backups, password", [A1, B1], [BP], [], ALL_LOSSES, joined=TWO_B, password=1, backup=2, loss=2, file=1),
+    # the server's clock is far ahead for a while
+    w("clock, edits", [A1, B1], [X], [], ALL_LOSSES, joined=TWO_B, edit=2, backup=1, loss=1, clock=1),
+    w("clock, private edits", [A1, B1, B2], [BP], [], ALL_LOSSES, joined=TWO_B, edit=2, backup=1, loss=1, clock=1, typed_on=(1, 2)),
+    w("clock, password", [A1, B1, B2], [BP], [], ALL_LOSSES, joined=TWO_B, backup=1, loss=1, password=2, file=1, clock=1),
+    w("clock, two starts", [A1, A2], [X], [], ALL_LOSSES, joined=(2, None, None), backup=1, loss=2, file=1, clock=1),
+    w("clock, handover", [A1, B1], [X], ["hand over"], ALL_LOSSES, joined=TWO_B, team=1, backup=1, loss=2, file=1, clock=1),
+    w("clock, no loss", [A1, B1, B2], [X, BP], [], [], joined=TWO_B, edit=2, password=1, clock=1),
     # no loss at all
     w("ordinary", [A1, A2, B1, C1], [X], ["remove", "hand over", "take right", "share", "read only", "new key", "admit"], [],
       edit=1, team=2),

@@ -6522,7 +6522,7 @@ index 21ad187..aa32504 100644
          self, obj_id: str, dek_id: Optional[str],
          payload: bytes, is_deleted: int, obj: dict,
 diff --git a/src/sezam/vault/sync_client.py b/src/sezam/vault/sync_client.py
-index fd4f68a..62b41c9 100644
+index fd4f68a..a621360 100644
 --- a/src/sezam/vault/sync_client.py
 +++ b/src/sezam/vault/sync_client.py
 @@ -20,19 +20,15 @@ import urllib.error
@@ -6568,20 +6568,17 @@ index fd4f68a..62b41c9 100644
 -from .team_log_local import TeamLogMixin, settle_lost_rotation_keys
 -from .team_log_state import TeamLogMismatch
 +from .team_log_local import TeamLogMixin
-+from .team_log_state import TeamLogMismatch, anchor_pin, record_account_anchor
++from .team_log_state import TeamLogMismatch, anchor_pin, keep_identity_continuation, record_account_anchor
  
  # Re-exported: callers import these from sync_client.
  __all__ = [
-@@ -132,14 +128,17 @@ class SyncClient(
+@@ -132,14 +128,14 @@ class SyncClient(
          self._voucher_keys: dict[str, bytes] = {}
          self._held_index: dict[tuple[str, int], frozenset] = {}
          self._reset_vouchers()  # the per-pull voucher state (sync_vouchers)
 -        # The server's key for this account that signed the pending identity rotation.
 -        self._rotation_authorizer: Optional[bytes] = None
 -        self._signs_in_rotated = False
-+        # The log's current key, at a sign-in with one it retired (_send_lost_rotation_again).
-+        # Own keys a restored server lost, while they go there again (KeyPair).
-+        self._linked_to = None
          self._pulled_dek_ids: list[str] = []
          self._pulled_moves: list[str] = []  # folders a pull moved (sync_apply)
          self._judged_team = None  # the log the pull judged by (sync_writers)
@@ -6593,7 +6590,7 @@ index fd4f68a..62b41c9 100644
  
      @property
      def token(self) -> Optional[str]:
-@@ -163,73 +162,42 @@ class SyncClient(
+@@ -163,73 +159,42 @@ class SyncClient(
          if self._dek_mgr is not None:
              self._dek_mgr._wrapping_kek_id()
          self._db.require_generation()
@@ -6697,7 +6694,7 @@ index fd4f68a..62b41c9 100644
          # Review e4cd15a (low): the server's name migration may have moved
          # this account off the stored name; the answer carries the current one.
          # The name is unsigned (INV-3, review e443cbc #428): it is kept only
-@@ -254,43 +222,12 @@ class SyncClient(
+@@ -254,43 +219,12 @@ class SyncClient(
          self._token = resp["token"]
          return True
  
@@ -6747,7 +6744,7 @@ index fd4f68a..62b41c9 100644
  
      def _report_legacy_kdf_params(self) -> None:
          """Hand the server the KDF params of an account kept without them.
-@@ -361,14 +298,10 @@ class SyncClient(
+@@ -361,14 +295,10 @@ class SyncClient(
          try:
              response = self._request("POST", "/api/users/invite", auth=True)
          except ServerError as exc:
@@ -6765,7 +6762,7 @@ index fd4f68a..62b41c9 100644
              response = self._request("POST", "/api/users/invite", auth=True)
          return {**response, "genesis_hash": state.genesis_hash}
  
-@@ -597,7 +530,9 @@ class SyncClient(
+@@ -597,7 +527,9 @@ class SyncClient(
          server_keypair.confirmed_genesis = anchor
  
      @oplock.held
@@ -6776,7 +6773,7 @@ index fd4f68a..62b41c9 100644
          """Take over a password change made on another device (review 2052248 #1).
  
          The server's DEKs are wrapped under the KEK of the current account
-@@ -645,9 +580,7 @@ class SyncClient(
+@@ -645,9 +577,7 @@ class SyncClient(
              if username == candidate and candidate != stored:
                  self._db.set_meta("username", candidate)
              self._db.set_meta(ROTATED_USERNAME_META, "")
@@ -6787,7 +6784,7 @@ index fd4f68a..62b41c9 100644
          try:
              if bytes.fromhex(resp.get("argon2_salt") or "") != salt:
                  raise RuntimeError("Server changed the account salt during recovery")
-@@ -656,92 +589,150 @@ class SyncClient(
+@@ -656,92 +586,159 @@ class SyncClient(
                  raise RuntimeError("Server holds no account keypair")
              self._carry_own_anchor(vault, server_keypair, kek)
              key_epoch = int(resp.get("key_epoch") or 0)
@@ -6871,6 +6868,14 @@ index fd4f68a..62b41c9 100644
 +        sender = type(self)(self._db, self._server_url, server_keypair, self._user_id)
 +        sender.set_dek_manager(self._dek_mgr)
 +        sender._linked_to = vault.keypair
++
++        def remember() -> None:
++            # The server's log is followed below and may name the server's keys
++            # again: cut from there on, this says they are the older ones.
++            keep_identity_continuation(
++                self._db, vault.dek_mgr._kek, self._user_id, bytes(server_keypair.serialize_private()))
++
++        remember()
 +        with key_change.online():
 +            # The backup's log is older too; it names these keys once this device's is back.
 +            sender._refresh_team_log()
@@ -6924,6 +6929,7 @@ index fd4f68a..62b41c9 100644
 +                # refused; it comes back to this function (KeyEpochStale).
 +                pending_states.set_last_pushed_key_epoch(self._db, key_epoch + 1)
 +                self._db.set_meta(SERVER_KEY_MATERIAL_META, "")
++                remember()  # under the KEK the vault has now
 +
 +            # What it wrote opens with the server's password, which this vault takes now.
 +            vault.adopt_account_kek(kek, salt, params, key_epoch=key_epoch, before_commit=still_ahead)
@@ -7016,7 +7022,7 @@ index fd4f68a..62b41c9 100644
          self._token = None
          # Cached push objects hold DEK wraps under the superseded KEK at the
          # same version (the re-wrap keeps versions); resending one would put
-@@ -757,7 +748,16 @@ class SyncClient(
+@@ -757,7 +754,16 @@ class SyncClient(
                  logger.warning("Member keys not pinned: %s", exc)
              finally:
                  former_sk[:] = b"\x00" * len(former_sk)
@@ -7034,7 +7040,7 @@ index fd4f68a..62b41c9 100644
  
      def prepare_key_change(self) -> None:
          """Log in and pull before a password, KDF or identity change.
-@@ -770,144 +770,40 @@ class SyncClient(
+@@ -770,144 +776,40 @@ class SyncClient(
          local change when the device cannot log in or pull.
          """
          self.authenticate()
@@ -7196,7 +7202,7 @@ index fd4f68a..62b41c9 100644
      def _signer_id(self, obj: dict) -> str:
          """The account whose key ``_verify_object_signature`` checks.
  
-@@ -1015,29 +911,6 @@ class SyncClient(
+@@ -1015,29 +917,6 @@ class SyncClient(
  
      _key_ring_from_response = staticmethod(key_ring)
  
@@ -7226,7 +7232,7 @@ index fd4f68a..62b41c9 100644
      def _get_signing_pks(self, user_id: str) -> tuple[bytes, ...]:
          cached = self._signing_key_rings.get(user_id)
          if cached is not None:
-@@ -1056,20 +929,14 @@ class SyncClient(
+@@ -1056,20 +935,14 @@ class SyncClient(
                      signing_pk != self._keypair.signing_pk
                      or encryption_pk != self._keypair.encryption_pk
                  ):
@@ -8964,7 +8970,7 @@ index 99ed85c..66edac0 100644
          # An unreadable list is replaced (INV-7, capability run 411).
          db.set_meta_json(FORGOTTEN_GENESIS_META, sorted(set(readable_forgotten_genesis(db) or []) | pins))
 diff --git a/src/sezam/vault/team_log_fork.py b/src/sezam/vault/team_log_fork.py
-index 0e9be31..8102e5f 100644
+index 0e9be31..ede315c 100644
 --- a/src/sezam/vault/team_log_fork.py
 +++ b/src/sezam/vault/team_log_fork.py
 @@ -245,7 +245,11 @@ def follow_fork(client, local: teamlog.TeamState, server_head: dict):
@@ -8974,7 +8980,7 @@ index 0e9be31..8102e5f 100644
 -    keypair = getattr(client, "_keypair", None)
 +    # The own keys a restored server lost are linked again on its log by the
 +    # change that brings them back (SyncClient._send_lost_rotation_again).
-+    signs, keypair = getattr(client, "_keypair", None), getattr(client, "_linked_to", None)
++    signs, keypair = getattr(client, "_keypair", None), client._linked_to
 +    old_pk = None if keypair is None else signs.signing_pk.hex()
 +    keypair = keypair or signs
      held = None if keypair is None else [keypair.signing_pk.hex(), keypair.encryption_pk.hex()]
@@ -9002,7 +9008,7 @@ index 0e9be31..8102e5f 100644
      batch = new_ulid()  # set aside together or not at all, as they were made
      lost, there = ([teamlog.parse_body(record["body"]) for record in log[fork:]] for log in (whole, records))
 diff --git a/src/sezam/vault/team_log_local.py b/src/sezam/vault/team_log_local.py
-index 007daa7..00710cd 100644
+index 007daa7..b6f3e90 100644
 --- a/src/sezam/vault/team_log_local.py
 +++ b/src/sezam/vault/team_log_local.py
 @@ -23,7 +23,6 @@ from . import oplock, outbox, pending_states, sync_core, team_log_fork, team_log
@@ -9022,7 +9028,17 @@ index 007daa7..00710cd 100644
      member_keys_record,
      import_account_anchor,
      log_admins,
-@@ -142,11 +139,7 @@ class TeamLogMixin:
+@@ -93,6 +90,9 @@ class TeamLogMixin:
+     # Set by team_migration.found_team_log around its pull: the user founding
+     # the team's new log is the one who left the old one.
+     _founding_team_log = False
++    # SyncClient._send_lost_rotation_again: the keys held here (KeyPair), which
++    # the server lost, while this client signs in with the older ones it has.
++    _linked_to = None
+ 
+     # ── Local copy ──────────────────────────────────────────────────
+ 
+@@ -142,11 +142,7 @@ class TeamLogMixin:
          """The local log retired ``signing_pk`` although the server calls it current.
  
          A server restored from before the rotation (or lying) still serves the
@@ -9035,7 +9051,7 @@ index 007daa7..00710cd 100644
          """
          if not teamlog.signing_key_retired(self.team_state(), user_id, bytes(signing_pk).hex()):
              return False
-@@ -156,11 +149,7 @@ class TeamLogMixin:
+@@ -156,14 +152,16 @@ class TeamLogMixin:
              # rotation: the server takes nothing else from a retired key) to
              # rotate to fresh keys on an admin's grant; others still refuse it.
              return False
@@ -9047,8 +9063,18 @@ index 007daa7..00710cd 100644
 +        return True
  
      def _server_lost_own_rotation(self, server_keypair, local) -> bool:
-         """The local team log retired the server's keypair for the one held here."""
-@@ -174,65 +163,19 @@ class TeamLogMixin:
+-        """The local team log retired the server's keypair for the one held here."""
++        """The local team log retired the server's keypair for the one held here,
++        or did before it followed the server's (_send_lost_rotation_again)."""
++        kept = self._continuation_old_keypair()
++        if kept is not None:
++            kept.zeroize()
++            if (kept.signing_pk, kept.encryption_pk) == (server_keypair.signing_pk, server_keypair.encryption_pk):
++                return True
+         state = self.team_state()
+         member = state.members.get(self._user_id) if state is not None else None
+         server_pks = (server_keypair.signing_pk.hex(), server_keypair.encryption_pk.hex())
+@@ -174,65 +172,19 @@ class TeamLogMixin:
              and all(state.seen_keys.get(pk) == self._user_id for pk in server_pks)
          )
  
@@ -9122,18 +9148,22 @@ index 007daa7..00710cd 100644
  
      def _continuation_old_keypair(self):
          dek_mgr = getattr(self, "_dek_mgr", None)
-@@ -271,10 +214,6 @@ class TeamLogMixin:
+@@ -269,12 +221,8 @@ class TeamLogMixin:
+ 
+     def _identity_link(self, state: Optional[teamlog.TeamState]) -> Optional[dict]:
          """member.keys from the kept keys onto ``state``, or None (dropped once moot)."""
-         if self._db.get_meta(IDENTITY_CONTINUATION_META) is None:
-             return None
+-        if self._db.get_meta(IDENTITY_CONTINUATION_META) is None:
+-            return None
 -        if self._pending_identity() is not None:
 -            # R16-N12: the server takes the link only with the rotation to the
 -            # held keys; it goes in that push (add_identity_team_record).
 -            return None
++        if self._db.get_meta(IDENTITY_CONTINUATION_META) is None or self._linked_to is not None:
++            return None  # none kept, or the change this client sends carries the link
          old = self._continuation_old_keypair()
          if old is None:
              drop_identity_continuation(self._db)
-@@ -292,27 +231,6 @@ class TeamLogMixin:
+@@ -292,27 +240,6 @@ class TeamLogMixin:
          finally:
              old.zeroize()
  
@@ -9161,7 +9191,7 @@ index 007daa7..00710cd 100644
      def require_trusted_team_log(self) -> None:
          if self.team_state() is None and self._db.get_meta(CONFIRMED_GENESIS_META) is not None:
              # Review e443cbc R15 (goal #429): a pin without its log (the anchor
-@@ -577,7 +495,7 @@ class TeamLogMixin:
+@@ -577,7 +504,7 @@ class TeamLogMixin:
          head = server_head
          # The server takes back no log naming keys this account does not sign
          # in with: the link to the ones taken over goes with it (R15, #429).
@@ -9170,7 +9200,7 @@ index 007daa7..00710cd 100644
          bodies = [teamlog.parse_body(r["body"]) for r in rows]
          start = 0
          # R13 i10: onto no log at all, the server takes another account's founding
-@@ -657,19 +575,12 @@ class TeamLogMixin:
+@@ -657,19 +584,12 @@ class TeamLogMixin:
          return records
  
      def _log_signing_key(self, state: teamlog.TeamState):
@@ -9194,7 +9224,7 @@ index 007daa7..00710cd 100644
                  try:
                      if old.signing_pk.hex() == member.signing_pk:
                          return old.to_nacl_signing_key()
-@@ -677,48 +588,22 @@ class TeamLogMixin:
+@@ -677,48 +597,22 @@ class TeamLogMixin:
                      old.zeroize()
          return self._keypair.to_nacl_signing_key()
  
@@ -9258,7 +9288,7 @@ index 007daa7..00710cd 100644
  
      def pending_team_changes(self) -> list[list]:
          return queued_changes(self._db)
-@@ -743,11 +628,8 @@ class TeamLogMixin:
+@@ -743,11 +637,8 @@ class TeamLogMixin:
          """Index -> reason of each change the rules refuse on the local head."""
          state = self.team_state() or teamlog.TeamState()
          # R13 (d9-sa91): judged with the key the records are built with
@@ -9272,7 +9302,7 @@ index 007daa7..00710cd 100644
          signing_key = self._log_signing_key(state)
          own = state.members.get(self._user_id)
          if own is not None and own.signing_pk != signing_key.verify_key.encode().hex():
-@@ -951,8 +833,6 @@ class TeamLogMixin:
+@@ -951,8 +842,6 @@ class TeamLogMixin:
          grants = self.pending_team_grants()
          if not grants:
              return []
@@ -9281,7 +9311,7 @@ index 007daa7..00710cd 100644
          refused = []
          key_epoch = int(self._db.get_meta("key_epoch") or "0")
          # Manual stateful-deep 46855934415 (R19, TeamLogMachine@55): a grant on
-@@ -989,7 +869,7 @@ class TeamLogMixin:
+@@ -989,7 +878,7 @@ class TeamLogMixin:
                      self.drop_team_grant(envelope_id)
                      continue
                  result = self._send_push(
@@ -9290,7 +9320,7 @@ index 007daa7..00710cd 100644
                      team_changes=changes,
                  )
                  if result.get("rollback_warning"):
-@@ -1062,7 +942,7 @@ class TeamLogMixin:
+@@ -1062,7 +951,7 @@ class TeamLogMixin:
          ]
          key_epoch = int(self._db.get_meta("key_epoch") or "0")
          result = self._send_push(
@@ -9299,7 +9329,7 @@ index 007daa7..00710cd 100644
              team_changes=changes,
          )
          if result.get("rollback_warning"):
-@@ -1191,11 +1071,6 @@ class TeamLogMixin:
+@@ -1191,11 +1080,6 @@ class TeamLogMixin:
              except teamlog.TeamLogError:
                  continue  # the log moved on (pulled on 409): what it no longer takes goes aside
              except RuntimeError as exc:
@@ -14186,10 +14216,10 @@ index 39345ca..dff9e0a 100644
          assert not user.get("key_reset_until")
 diff --git a/tests/test_lost_key_change_goes_out_again.py b/tests/test_lost_key_change_goes_out_again.py
 new file mode 100644
-index 0000000..7d4f4f7
+index 0000000..45f9e68
 --- /dev/null
 +++ b/tests/test_lost_key_change_goes_out_again.py
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,308 @@
 +"""A server restored to before a change of the own keys, while another device
 +of the account wrote there since (docs/ROOT_CAUSE_PLAN.md step 3.1).
 +
@@ -14216,7 +14246,7 @@ index 0000000..7d4f4f7
 +from sezam.vault.rekey_abandon import abandon_pending_rekey
 +from sezam.vault.revocation import push_with_queued_revocations
 +from sezam.vault.sync_client import KeyEpochStale, SyncClient
-+from tests.key_changes import change_keys, server_has_the_keys_of
++from tests.key_changes import change_keys, print_shares, server_has_the_keys_of
 +from tests.test_integration_client_server import (  # noqa: F401  (fixture)
 +    _client,
 +    _entry_value,
@@ -14261,9 +14291,10 @@ index 0000000..7d4f4f7
 +
 +
 +@pytest.fixture
-+def lost(pair, tmp_path):  # noqa: F811
++def lost(pair, tmp_path, request):  # noqa: F811
 +    """The laptop changed the password and the own keys; the server is back at
-+    the state before, where the desktop made a folder since."""
++    the state before, where the desktop made a folder since (``param``: and
++    changed the team log, so the laptop's forks from it)."""
 +    url, db, laptop, desktop = pair
 +    _client(laptop, url).create_invitation()  # founds the team log
 +    _client(laptop, url).push()
@@ -14276,6 +14307,8 @@ index 0000000..7d4f4f7
 +    _forget_server_cache()
 +    folder = desktop.create_node("Since the backup")
 +    desktop.create_entry(folder, "since", [{"key": "password", "value": "later", "sensitive": True}])
++    if getattr(request, "param", False):
++        print_shares(desktop, PASSWORD)
 +    assert _client(desktop, url).push()["conflicts"] == []
 +    laptop.lock()
 +    return url, db, tmp_path / "laptop", changed
@@ -14382,6 +14415,7 @@ index 0000000..7d4f4f7
 +    vault.lock()
 +
 +
++@pytest.mark.parametrize("lost", [False, True], indirect=True, ids=["the same log", "another log"])
 +@pytest.mark.parametrize("after", [False, True], ids=["request lost", "reply lost"])
 +def test_cut_at_every_request_one_password_opens_it(lost, monkeypatch, tmp_path, after):
 +    import shutil
@@ -16351,6 +16385,37 @@ index 3990c32..f096ff2 100644
      vault.lock()
  
      assert copy.exists(), "a password change deleted a copy it could not seal again"
+diff --git a/tests/test_r12_seed120504_ai_off_after_a_reseed.py b/tests/test_r12_seed120504_ai_off_after_a_reseed.py
+index 2754ab2..0244141 100644
+--- a/tests/test_r12_seed120504_ai_off_after_a_reseed.py
++++ b/tests/test_r12_seed120504_ai_off_after_a_reseed.py
+@@ -15,7 +15,7 @@ from __future__ import annotations
+ import pytest
+ 
+ from sezam.mcp import remote_policy
+-from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, server_error
++from sezam.vault.sync_common import IDENTITY_KEY_RETIRED, KeyEpochStale, server_error
+ from tests.test_integration_client_server import server  # noqa: F401  (fixture)
+ from tests.test_review9_retired_key_after_restore import _steal_then_restore
+ from tests.test_team_log_desktop import team  # noqa: F401  (fixture)
+@@ -31,8 +31,14 @@ def test_the_rotated_device_anchors_its_off_before_the_rotation_is_sent_again(te
+     assert anchor._held(client, home.anchor) == 7
+ 
+ 
+-def test_the_retired_key_alone_anchors_nothing(team, server, tmp_path):  # noqa: F811
+-    _, _, thief, _, _, _ = _steal_then_restore(team, server, tmp_path, "admin")
++@pytest.mark.parametrize("who", ["admin", "member"])
++def test_the_retired_key_alone_anchors_nothing(team, server, tmp_path, who):  # noqa: F811
++    """The member's own row still has it, only the log retired it; the admin's
++    device put its new keys back in the row at once (ROOT_CAUSE_PLAN step 3.1)."""
++    _, _, thief, _, _, _ = _steal_then_restore(team, server, tmp_path, who)
+     with pytest.raises(RuntimeError) as refused:
+         remote_policy.ServerAnchor(thief, {}).anchor_off(7)
+-    assert server_error(refused.value, 403, IDENTITY_KEY_RETIRED), refused.value
++    if who == "admin":
++        assert isinstance(refused.value, KeyEpochStale), refused.value
++    else:
++        assert server_error(refused.value, 403, IDENTITY_KEY_RETIRED), refused.value
 diff --git a/tests/test_r12_seed120504_invite_sends_the_rotation_first.py b/tests/test_r12_seed120504_invite_after_a_rotation.py
 similarity index 70%
 rename from tests/test_r12_seed120504_invite_sends_the_rotation_first.py
@@ -16537,6 +16602,103 @@ index 661b1d4..c815e7d 100644
      _sync(dave, team.url)
      # The server's copies, from the laptop: his device opens the keys without the archives too.
      dave.db.execute("DELETE FROM dek_archive")
+diff --git a/tests/test_r13_fork_over_passed_rotations.py b/tests/test_r13_fork_over_passed_rotations.py
+index 0ff2f7c..bf3f7dc 100644
+--- a/tests/test_r13_fork_over_passed_rotations.py
++++ b/tests/test_r13_fork_over_passed_rotations.py
+@@ -26,6 +26,7 @@ import pytest
+ 
+ from sezam import teamlog
+ from sezam.vault import revocation
++from sezam.vault.key_change import ServerWentBack
+ from sezam.vault.reseed import rejoin_server, reseed_server
+ from sezam.vault.sync_client import KeyEpochStale, SyncClient
+ from sezam.vault.team_log_local import TeamLogMismatch
+@@ -70,14 +71,14 @@ def _rotated_twice(story) -> None:  # noqa: F811
+     story.backup = copy.deepcopy(story.db._storage)
+ 
+ 
+-def _the_laptop_puts_the_lost_log_back(story, current: str | None = None) -> None:  # noqa: F811
++def _the_laptop_puts_the_lost_log_back(story) -> None:  # noqa: F811
+     story.db._storage["team_log"] = []
+     _forget_server_cache()
+     with pytest.raises(KeyEpochStale):
+         story.laptop_client.pull()
+     story.laptop_client.adopt_rotated_key_material(story.laptop, PASSWORD)
+     story.sync(story.laptop)
+-    assert _rotations(_served(story)) == [current or story.desktop.keypair.signing_pk.hex()]
++    assert _rotations(_served(story)) == [story.desktop.keypair.signing_pk.hex()]
+     assert _rotations(_copy_of(story.laptop)) == _rotations(_served(story))
+ 
+ 
+@@ -117,8 +118,7 @@ def test_every_desktop_follows_the_log_with_the_rotations_in_between(story, loss
+     _the_desktops_log_is_back(story, loss)
+ 
+     for vault in (story.laptop, story.desktop, story.bob):
+-        story.resync(vault)
+-    story.sync(story.laptop, story.desktop, story.bob)
++        _comes_back(story, vault)
+     _everybody_goes_on(story)
+ 
+ 
+@@ -143,33 +143,6 @@ def test_what_the_laptop_changed_on_its_own_log_is_made_again(story):  # noqa: F
+     assert log.access[story.folder][story.bob_id] == "read"
+ 
+ 
+-def test_a_rotation_not_sent_yet_does_not_stand_in_the_way(story):  # noqa: F811
+-    """The laptop rotates once more (K3 -> K4) and has not sent it: it holds
+-    K4, and both logs end on K3."""
+-    _rotated_twice(story)
+-    _the_laptop_puts_the_lost_log_back(story)
+-    _rotate(story.laptop, story.client(story.laptop), story.url)
+-    _the_desktops_log_is_back(story, LOSSES[1])
+-
+-    story.client(story.laptop)._refresh_team_log()
+-    assert len(_rotations(_copy_of(story.laptop))) == 2
+-    story.resync(story.laptop)
+-    story.sync(story.laptop)
+-    assert _rotations(_served(story))[2:] == [story.laptop.keypair.signing_pk.hex()]
+-
+-
+-def test_nor_on_the_desktop_that_meets_the_one_link(story):  # noqa: F811
+-    _rotated_twice(story)
+-    third = story.desktop.keypair.signing_pk.hex()
+-    _rotate(story.desktop, story.client(story.desktop), story.url)  # K4, not sent
+-    _the_laptop_puts_the_lost_log_back(story, third)
+-
+-    story.client(story.desktop)._refresh_team_log()
+-    assert _rotations(_copy_of(story.desktop)) == [third]
+-    story.sync(story.desktop)
+-    assert _rotations(_served(story)) == [third, story.desktop.keypair.signing_pk.hex()]
+-
+-
+ def _shown(names) -> None:
+     assert SHARED <= set(names), names
+ 
+@@ -229,7 +202,8 @@ def test_the_phone_follows_the_log_with_the_rotations_in_between(story, loss):
+ 
+ def _comes_back(story, vault) -> None:  # noqa: F811
+     """What the CLI leads the user through: a sync, the password where the
+-    server signs the account in with other keys, one full resync where told."""
++    server signs the account in with other keys, one full resync where told
++    ('sezam pull --full-resync' asks for that password itself)."""
+     told = resynced = False
+     for _ in range(6):
+         try:
+@@ -244,7 +218,12 @@ def _comes_back(story, vault) -> None:  # noqa: F811
+             if isinstance(exc, KeyEpochStale) or "401" in str(exc):
+                 client = SyncClient(vault.db, story.url, vault.keypair, vault.db.get_meta("user_id"))
+                 client.set_dek_manager(vault.dek_mgr)
+-                client.adopt_rotated_key_material(vault, PASSWORD)
++                try:
++                    client.adopt_rotated_key_material(vault, PASSWORD)
++                except ServerWentBack:
++                    assert not resynced, "told to resync again"
++                    client.adopt_rotated_key_material(vault, PASSWORD, resync={"confirmed": True})
++                    told, resynced = False, True
+             elif "went back" in str(exc):
+                 told = True
+             else:
 diff --git a/tests/test_r13_full_resync_drops_the_unsent_root.py b/tests/test_r13_full_resync_drops_the_unsent_root.py
 index d290d8e..789444d 100644
 --- a/tests/test_r13_full_resync_drops_the_unsent_root.py
@@ -16569,6 +16731,20 @@ index d290d8e..789444d 100644
      desk = _client(laptop, url)
      desk.push()
      db._storage["team_log"] = []
+diff --git a/tests/test_r13_grant_key.py b/tests/test_r13_grant_key.py
+index 39b46c7..b2ad6b8 100644
+--- a/tests/test_r13_grant_key.py
++++ b/tests/test_r13_grant_key.py
+@@ -306,7 +306,8 @@ def test_nor_does_it_a_rotated_members(server, tmp_path, monkeypatch):  # noqa:
+         sealed = _envelopes(run, "bob")
+         for _ in range(2):  # the refused one is tried again, his is not
+             page.pull()
+-        assert _envelopes(run, "bob") == sealed == ["read", "read"]
++        # The admin's from before, his own device's for his new keys, the page's.
++        assert _envelopes(run, "bob") == sealed == ["read", "read", "read"]
+     finally:
+         page.close()
+     assert lg.reads(lg.fresh_device(run, "bob-new", "bob"), run) == {"x": "v1"}
 diff --git a/tests/test_r13_i12_rekey_a_dead_desktop_left.py b/tests/test_r13_i12_rekey_a_dead_desktop_left.py
 index 7e74b2e..9e91e47 100644
 --- a/tests/test_r13_i12_rekey_a_dead_desktop_left.py
@@ -16821,6 +16997,36 @@ index e5182ce..5a22ac9 100644
      for _ in range(2):
          machine._member_sync(story.user_id)
      assert not _held(story.vault) and not any(machine._has_live(story.vault, i) for i in story.deletes)
+diff --git a/tests/test_r13_passed_rotations_rule.py b/tests/test_r13_passed_rotations_rule.py
+index 144e5f9..12b7830 100644
+--- a/tests/test_r13_passed_rotations_rule.py
++++ b/tests/test_r13_passed_rotations_rule.py
+@@ -102,11 +102,12 @@ def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
+     try:
+         team_log_withdrawn.withdraw(device._db, case["withdrawn"])
+         again = _made_again(case)
+-        if "member.keys" in again:  # only by the device that holds the keys the server is on, too
+-            end = tl.replay(case["served"]).members[case["user_id"]].signing_pk
++        if "member.keys" in again:  # only for the change that signs in with the keys the server is on
++            end, held_keys = tl.replay(case["served"]).members[case["user_id"]].signing_pk, device._keypair
+             for old in (None, K5.spk, end):
+-                device._pending_old_keypair = lambda old=old: old and SimpleNamespace(
+-                    signing_pk=bytes.fromhex(old), zeroize=lambda: None)
++                device._linked_to = old and held_keys
++                device._keypair = held_keys if old is None else SimpleNamespace(
++                    signing_pk=bytes.fromhex(old), encryption_pk=held_keys.encryption_pk)
+                 if old != end:
+                     with pytest.raises(TeamLogMismatch):
+                         device._sync_team_log(_head(case["served"]))
+@@ -114,7 +115,7 @@ def test_a_desktops_pull_follows_or_refuses(tmp_path, case):
+         held = [row["hash"] for row in device._db.fetchall("SELECT hash FROM team_log ORDER BY seq")]
+         kept = "local" if "refusal" in case["then"] else "served"
+         assert held == [tl.record_hash(r) for r in case[kept]]
+-        # The rotation is not in the queue: the push signs it (add_identity_team_record).
++        # The rotation is not in the queue: the change signs it (identity_record).
+         assert [kind for kind, _ in device.pending_team_changes()] == [k for k in again if k != "member.keys"]
+     finally:
+         device._db.close()
 diff --git a/tests/test_r13_phone_key_store.py b/tests/test_r13_phone_key_store.py
 index bc290c5..0292a88 100644
 --- a/tests/test_r13_phone_key_store.py

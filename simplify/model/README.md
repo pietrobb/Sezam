@@ -9,6 +9,7 @@ Python standard library and touches nothing of Sezam. Results: `../MODEL.md`.
     python run.py "removal" limit=200000                 # stop at so many states
     python run.py "private edits" "pretick=own"          # another rule in one place
     python run.py "tiny" "mistake=no file"               # a mistake put in on purpose
+    python run.py "new folder, admin" "folder_keys=as the record has them" "more_keys=same record"   # SPEC.md word for word
     ./batch.sh OUTDIR "tiny" "keys;limit=300000" ...     # many runs, two at a time
     ./all.sh OUTDIR                                      # every world (absolute path)
     ./readings_and_mistakes.sh OUTDIR                    # every other rule and every mistake
@@ -22,6 +23,10 @@ Python standard library and touches nothing of Sezam. Results: `../MODEL.md`.
 | `results/` | the final runs of MODEL.md, one JSON line per run with all shortest stories |
 | `summary.py`, `coverage.py` | table and shortest stories of many runs; which pairs and triples of failures were searched to the end |
 
+**The program does not follow the text of SPEC.md of 27 December in four places**, because word for word the text breaks there. The
+default is the sentence proposed in MODEL.md, section 3; the switches `folder_keys`, `more_keys`, `late_numbers` and `late_ticks`
+bring the text back.
+
 ## How to read it
 
 - A state holds: the server's database, the information file, the backups, each device, and three things only the reader may
@@ -32,6 +37,11 @@ Python standard library and touches nothing of Sezam. Results: `../MODEL.md`.
 - There is no event "the reply was lost": a device learns only by pulling (G2), so a lost reply or a crash after sending is the
   message without the pull after it. A refused or lost request changes nothing (G1). A start given up half way is "opened"
   without "finished", or opened again on another device.
+- Each private item lies in a private folder of its own. The key of that folder is in the login record (`Login.own`, one bit per item)
+  and nowhere else; a private row opens only with it. A folder made later (worlds "new folder ...") sends its key with its row, into
+  the login record the server has, under the same number. A device keeps every folder key it once opened.
+- In the worlds "clock ..." the server's clock is far ahead for a while. Numbers given then are 40 and more (starts: 50 and more);
+  afterwards the clock gives lower ones again. What "one more than the last number" means is kept exactly.
 - Keys, tokens and texts are numbers from 100 to 999. Two states are the same if they differ only in these numbers, in which of
   two like devices of one person is which, or in the numbers of G6 while their order is the same. Of the log before a start that
   everybody knows, only its result is kept. States are stored as 8 byte hashes; with a few million states, the chance that two
@@ -43,8 +53,8 @@ Python standard library and touches nothing of Sezam. Results: `../MODEL.md`.
 | Nr | At | Broken if |
 |---|---|---|
 | 1 | each step | a row is sealed with a key held by somebody the sealing device knows as removed or lowered; a removed person can read something new although nothing was lost, or although a device had told the server; a start gives somebody a text he was never to have; the admin signs, or a device takes over, a row of somebody who by its own log may not write there; a device follows somebody who made himself admin; the server takes a change while it waits; the admin's device is in step and a removal is refused; an older login record replaces a newer one |
-| 2 | each step | a text is no longer on the server, on a device, in a list, and nobody replaced or dropped it with it in view; "OK" puts an older text over a newer one, or leaves one's own newer one in the file; the creator of an item may not edit it |
-| 3 | each state | no more failures, everybody does what his device says (`next_way_out`): it ends in a circle, or a device has no step, or more than one start or more than one "accept" per device is needed |
+| 2 | each step | a text is no longer on the server, on a device, in a list, and nobody replaced or dropped it with it in view; "OK" puts an older text over a newer one, or leaves one's own newer one in the file; the creator of an item may not edit it; the admin pressed OK in a start, and an item his own device holds is gone; a private item on the server opens for nobody |
+| 3 | each state | no more failures, everybody does what his device says (`next_way_out`): it ends in a circle, or a device has no step, or more than one start or more than one "accept" per device is needed, or somebody must ask to be admitted who is not one of the kinds of person counted below, or asks more than once; or at the end his next new device could not open a private item |
 | 4, 5 | each state | `state_of` gives one of six names for every device and `SENTENCE` has a text for each |
 | 6 | each state | a device says "in step" and has other rows than the server |
 | 7 | each state | nothing was lost, and a device says "Server lost data", "Start to accept" or, for a member, "Not in the team" |
@@ -54,9 +64,16 @@ A text a person has dropped or replaced with it in view no longer counts for num
 "Counted" findings are no breach of the specification: they are the known limits of SPEC.md, section 10. MODEL.md, section 4,
 explains them.
 
+**Who asks to be admitted** (`more_steps` in `run.py`). Allowed once, and counted with the reason: his personal keys changed (three
+cases); he joined later than the admin's device or the running log knows; the admin forgot to tick him (only in the worlds with "any
+ticks"); he has neither a device nor a login record left (then by invitation). If every log known to the maker of the start names
+him with the key he has, asking is a breach. "Asks twice" is allowed only if his own second device gave a newer login record in
+between.
+
 ## Switches
 
-`rule=value` on the command line. The first value is the rule of the specification.
+`rule=value` on the command line. The first value is the rule of the specification, or, where it says **proposed**, the sentence that
+should replace one there.
 
 | Switch | Values |
 |---|---|
@@ -80,11 +97,16 @@ explains them.
 | `no_admin_left` | the only admin has no device: `a member` starts and everybody asks the admin; `stuck` |
 | `base` | a start continues `any` known log that names this person as admin; `own only` |
 | `loss_proof` | what makes the server wait: `continuation`; `any record` it lacks |
+| `own_copy` | in a start, the copy the admin's own device holds `counts` as valid; `by the new log`: the old sentence of section 3, step 4 |
+| `folder_keys` | the server takes a login record only with every folder key of the one it replaces: `checked` (**proposed**); `as the record has them`: SPEC.md word for word |
+| `more_keys` | of two login records with the same number, the one with more folder keys is the `newer` (**proposed**); they count as the `same record`: SPEC.md word for word; a key added gives the record a `new number`: then an old password can win |
+| `late_numbers` | a number from the hour when the clock was ahead is `taken` (**proposed**); `refused`: SPEC.md word for word (G6) |
+| `late_ticks` | a copy with such a number is `never` ticked in advance over another (**proposed**); `like others`: SPEC.md word for word |
 
 Mistakes (`mistake=...`): no start number, no operator code, removal waits, queue of team changes, token of own commits only, no
 token check, old own key deleted, writes while waiting, sealed when typed, newer information ignored, no file, no R8, conflict
 stops a removal, old login wins, missing means deleted, envelopes not checked, the tree decides, the shared folder hangs in the
-founder's folder, the request stays.
+founder's folder, the request stays, login record alone (without the keys of the private folders), changed keys are not ticked.
 
 ## The lying server
 
@@ -102,6 +124,8 @@ lying, on the state it then has.
 - Joining another team with an old vault; sign-ins, links, AI switch, audit.
 - Parts of a large change beyond "opened" and "finished"; the 24 hours of the code; no sign-in during a long removal.
 - The hash of the whole state: a device whose rows differ although the last commit is the same simply pulls again.
-- Attempts and time: "asked twice", "three tries"; a clock that is wrong.
+- Attempts and time: "asked twice", "three tries"; a clock that is behind, or wrong a second time.
+- A lying server together with a new private folder. A person who moves an item between private folders.
+- `own_copy=by the new log` looks only at a copy that is also on the server, because a device's copy does not say who signed it.
 - People: they remember their passwords (except in "forgotten password") and press what the sentence says. Wrong ticks are tried
   only in the worlds that say so.

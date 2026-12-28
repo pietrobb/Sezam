@@ -31,7 +31,7 @@ def twins():
 
 
 def rank(D):
-    return (M.size(D.log) if D.log else -1, D.log.n if D.log else -1, D.seen, D.rows,
+    return (M.size(D.log) if D.log else -1, D.log.n if D.log else -1, D.seen, D.login.own if D.login else -1, D.rows,
             tuple(e[0] if e else 0 for e in D.unsent), tuple(map(len, D.old)), D.keys, len(D.aside))
 
 
@@ -51,7 +51,7 @@ def key_of(s, groups):
                            else s.backups)
     db = s.db
     skeleton, ids = [], []
-    for thing in (db.log, db.acc, db.rows, db[3:], s.file, *s.backups, *s.devs, s.typed, s.holders, s.truth, (s.clock, s.left, s.forgot)):
+    for thing in (db.log, db.acc, db.rows, db[3:], s.file, *s.backups, *s.devs, s.typed, s.holders, s.truth, (s.clock, s.left, s.forgot, s.ahead)):
         known = PARTS.get(id(thing))
         if known is None or known[0] is not thing:
             if len(PARTS) > 200000:
@@ -76,7 +76,8 @@ def live(s):
     out = set()
     if not M.W.lying:
         for i, r in enumerate(s.db.rows):
-            if r and not r[2]:
+            if r and not r[2] and (M.shared(i) or M.folder_keys(s.db, M.OWNER[i]) >> i & 1 or any(
+                    person(d) == M.OWNER[i] and M.has_key(D, i) for d, D in enumerate(s.devs))):
                 out.add(r[0])
     for D in s.devs:
         out.update(D.rows)
@@ -170,6 +171,7 @@ def check(s, label, new, decided, before):
         out.append("1 THE SERVER TOOK A CHANGE WHILE IT WAITS FOR A START")
     if label[0] == "finish start":
         out += wrong_tick(s, label)
+        out += left_out(s, label, new)
     out += signed_for_others(s, label, new)
     out += check_logins(s, label, new)
     # what "OK" does with the ticks it finds
@@ -177,9 +179,12 @@ def check(s, label, new, decided, before):
         d, i = label[1], label[2]
         c, now = s.devs[d].old[i][0], M.current(s, d, i)
         if new.devs[d].unsent[i] and now and M.replaces(s, now, c):
-            out.append("2 \"OK\" PUTS AN OLDER TEXT OVER A NEWER ONE")
+            out.append("2 counted: \"OK\" puts an older text over a newer one, because it has a number from the hour when the server's "
+                       "clock was ahead" if wrong_hour(M.number(s, c)) else "2 \"OK\" PUTS AN OLDER TEXT OVER A NEWER ONE")
         if not new.devs[d].unsent[i] and now and now != c and M.OWNER[i] == person(d) and M.replaces(s, c, now):
-            out.append("2 \"OK\" LEAVES ONE'S OWN NEWER TEXT IN THE FILE")
+            out.append("2 counted: \"OK\" leaves one's own newer text in the file, because one of the two has a number from the hour "
+                       "when the server's clock was ahead" if wrong_hour(M.number(s, now)) or wrong_hour(M.number(s, c)) else
+                       "2 \"OK\" LEAVES ONE'S OWN NEWER TEXT IN THE FILE")
     if label[0] == "accept" and not W.lying:
         old, now = s.devs[label[1]].log, new.devs[label[1]].log
         if M.root(old) != M.root(now) and team(now).admin not in (s.truth.admin, person(label[1])):
@@ -199,6 +204,10 @@ def check(s, label, new, decided, before):
                         and M.replaces(new, e[0], D.rows[i]):
                     out.append("3 minor: a conflict with one's own earlier edit")
     return out
+
+
+def wrong_hour(number):
+    return M.clocked() and number >= M.LATER
 
 
 def signed_for_others(s, label, new):
@@ -225,7 +234,9 @@ def check_logins(s, label, new):
         a, b = s.db.acc[p].login, new.db.acc[p].login
         if a and b and a.pw == s.truth.pws[p] and b.pw != a.pw and new.truth.pws[p] == a.pw and label[0] in (
                 "contact", "admit", "admit back", "finish start", "type password"):
-            out.append("1 PASSWORD: an older login record replaces the newest one")
+            out.append("1 counted: an older login record replaces the newest one, because it has a number from the hour when the "
+                       "server's clock was ahead" if wrong_hour(b.number) else
+                       "1 PASSWORD: an older login record replaces the newest one")
         if b and b.pw != new.truth.pws[p] and new.db.acc[p].status == 1 and label[0] != "use shares":
             if not (a and a.pw != s.truth.pws[p] and s.db.acc[p].status == 1):
                 if new.file and new.file[1][p] and new.file[1][p].number > b.number:
@@ -252,8 +263,17 @@ def check_state(s, states):
         if st == STEP and D.seen == s.db.head and not M.page(d) and D.log == s.db.log and not W.lying:
             for i, r in enumerate(s.db.rows):
                 if M.may_read(s.db.log, p, i) and D.rows[i] != (r[0] if r else 0) and not (
-                        r and (r[2] or not M.writer_ok(s.db.log, r, i))):
+                        r and (not M.opens_here(D, r, i) or not M.writer_ok(s.db.log, r, i))):
                     out.append("6 \"In step\" but not the same rows as the server")
+    for i, r in enumerate(s.db.rows):
+        if r and not r[2] and not M.shared(i) and s.db.acc[M.OWNER[i]].login and not (
+                M.folder_keys(s.db, M.OWNER[i]) >> i & 1 or any(
+                    person(d) == M.OWNER[i] and M.has_key(D, i) for d, D in enumerate(s.devs))):
+            lost = [W.budget.get(k, 0) - s.left[M.KINDS.index(k)] for k in ("loss", "lost", "file")]
+            out.append("2 counted: a private item on the server opens for nobody: a second loss brought it back from another backup, the "
+                       "information file was lost or went back in between, and the only device that had the key is lost"
+                       if lost[0] > 1 and lost[1] and (lost[2] or "put back all" in W.losses) else
+                       "2 A PRIVATE ITEM ON THE SERVER OPENS FOR NOBODY")
     if s.db.log and not W.lying:
         for i, r in enumerate(s.db.rows):
             if r and M.CREATOR[i] >= 0 and r[4] != M.CREATOR[i]:
@@ -285,6 +305,17 @@ def why_lost(s, label, new, c):
     if M.W.lying and kind == "accept" and label[-1] and label[-1][0] in ("knows", "hides", "mixes"):
         return "a liar falsely says that it knows the device's last commit, so its newer text counts as news"
     return "at the step \"" + kind + "\""
+
+
+def left_out(s, label, new):
+    """A start whose maker only pressed OK: which shared items are gone, and who could
+    not be ticked?"""
+    out, D = [], s.devs[label[1]]
+    for i, (r, n) in enumerate(zip(s.db.rows, new.db.rows)):
+        if label[3] and r and M.shared(i) and not r[2] and not n and not M.is_deleted(s, r[0]):
+            out.append("2 THE ADMIN PRESSED OK AND AN ITEM HIS OWN DEVICE HOLDS IS GONE FROM THE FOLDER" if D.rows[i] == r[0] else
+                       "2 counted: the start leaves out an item his device did not have, written by somebody who is not ticked")
+    return out
 
 
 def wrong_tick(s, label):
@@ -355,12 +386,14 @@ class WayOut:
         self.known = {}
 
     def calm(self, s):
-        return M.tidy(s._replace(left=(0,) * len(s.left), backups=()))
+        return M.tidy(s._replace(left=(0,) * len(s.left), backups=(), ahead=0))
 
     def __call__(self, s, story=False):
-        """(starts, most clicks "accept" on one device, broken) or a text."""
+        """(starts, clicks "accept" per device, requests to be admitted per person, invitations
+        opened per person, bits: who asks although the start could name him; who asks with a
+        device that lacks his newest key while his other device has it) or a text."""
         s = self.calm(s)
-        path, seen, steps = [], {}, []
+        path, seen, steps, s_at = [], {}, [], {}
         while True:
             k = key_of(s, ())
             if k in self.known and not story:
@@ -370,12 +403,13 @@ class WayOut:
                 end = "goes round in a circle"
                 break
             seen[k] = 1
+            s_at[k] = s
             path.append((k, None))
             if len(path) > 70:
                 end = "goes round in a circle"
                 break
             if finished(s):
-                end = (0, (0,) * len(M.W.devices))
+                end = (0, (0,) * len(M.W.devices), (0, 0, 0), (0, 0, 0), 0)
                 break
             try:
                 label, new, decided = next_way_out(s)
@@ -387,14 +421,70 @@ class WayOut:
             s = M.tidy(new)
         for k, label in reversed(path):
             if not isinstance(end, str) and label:
-                starts, clicks = end
-                if label[0] == "finish start":
-                    starts += 1
-                elif label[0] == "accept":
-                    clicks = M.put(clicks, label[1], clicks[label[1]] + 1)
-                end = (starts, clicks)
+                end = count_step(end, label, s_at[k])
             self.known[k] = end
         return (end, steps) if story else end
+
+
+def count_step(end, label, s):
+    """One step of the way out, counted from the end backwards."""
+    starts, clicks, asks, joins, odd = end
+    kind, p = label[0], person(label[1]) if len(label) > 1 else None
+    if kind == "finish start":
+        starts += 1
+        known = [s.devs[label[1]].log] + M.elsewhere(s, label[1])
+        for q in range(3):                                  # every known log names him with his newest key, which he has
+            if asks[q] and not odd & bit(q + 3) and q != person(label[1]) and has_own_key(s, q) and all(
+                    is_member(k, q) and team(k).members[q][0] == s.truth.keys[q] for k in known):
+                odd |= bit(q)
+    elif kind == "accept":
+        clicks = M.put(clicks, label[1], clicks[label[1]] + 1)
+    elif kind == "ask":
+        asks = M.put(asks, p, asks[p] + 1)
+        if s.truth.keys[p] not in s.devs[label[1]].keys and any(
+                person(e) == p and s.truth.keys[p] in D.keys for e, D in enumerate(s.devs)):
+            odd |= bit(p + 3)                               # his other device brings the newest key, then the request ends
+    elif kind == "join":
+        joins = M.put(joins, p, joins[p] + 1)
+    return starts, clicks, asks, joins, odd
+
+
+def has_own_key(s, q):
+    """Does a device of this person, or a login record, hold his newest key?"""
+    k = s.truth.keys[q]
+    return any(person(d) == q and k in D.keys for d, D in enumerate(s.devs)) or any(
+        L and k in L.keys for L in [s.db.acc[q].login] + ([s.file[1][q]] if s.file else []))
+
+
+def more_steps(s, end):
+    """Promise 3: one start, one click per device. Who needs more? Only these kinds
+    of person may, once, and each is counted; anybody else is a breach."""
+    out = []
+    first = M.first_keys()
+    for q in range(3):
+        if end[3][q]:
+            out.append("3 counted: has neither a device nor a login record any more: he joins by invitation")
+        if not end[2][q]:
+            continue
+        log = s.db.log
+        if end[4] & bit(q) and M.W.ticks != "any":
+            out.append("3 ASKS TO BE ADMITTED although the admin's device knew the keys he has")
+        elif end[2][q] > 1 or log and s.db.asks[q] and not end[0]:
+            two = s.truth.keys[q] != first[q] and sum(person(d) == q for d in range(len(s.devs))) > 1
+            out.append("3 counted: asks twice, because a newer login record of his other device ended his first request"
+                       if two and end[2][q] + bool(s.db.asks[q]) == 2 else "3 ASKS MORE THAN ONCE TO BE ADMITTED")
+        elif not first[q]:
+            out.append("3 counted: joined later than the admin's device or the running log knows: he asks to be admitted")
+        elif s.truth.keys[q] != first[q]:
+            out.append("3 counted: his personal keys changed: he asks to be admitted (" + (
+                "for nothing: his other device brings the new ones, and the request ends)" if end[4] & bit(q + 3) else
+                "the admin's device or the running log knows only the old ones)" if has_own_key(s, q) else
+                "the new ones were only on the server that was lost)"))
+        elif M.W.ticks == "any":
+            out.append("3 counted: the admin had not ticked him: he asks to be admitted")
+        else:
+            out.append("3 ASKS TO BE ADMITTED although nothing about him changed")
+    return out
 
 
 # ------------------------------------------------------------ the exploration
@@ -440,6 +530,8 @@ def explore(world, rules, limit=10 ** 9, depth=10 ** 9, quiet=False, stop_at_fir
                     extra = bool(s.db.log and s.db.log.n and not s.db.wait and s.db.log.admin != s.truth.admin)
                     if any(n > 1 + (extra and st == START) for n, st in zip(end[1], states)):
                         note("3 more than one \"accept\" on a device", index)
+                    for what in more_steps(s, end):
+                        note(what, index)
             if s.left[2] and "remove" in world.team:
                 for d in range(len(world.devices)):
                     if M.entitled(s, d) and s.devs[d].seen == s.db.head and M.same_state(s, d):
@@ -488,7 +580,7 @@ def explore(world, rules, limit=10 ** 9, depth=10 ** 9, quiet=False, stop_at_fir
         path.reverse()
         if last:
             path.append(last)
-        result["stories"][what] = tell(world, path, way if what.startswith("3 STUCK") or what.startswith("3 more") else None)
+        result["stories"][what] = tell(world, path, way if what[0] == "3" and "minor" not in what else None)
     return result
 
 
@@ -603,6 +695,7 @@ def sentence(label, s, new):
         "put back": "An older disk image of the database is put back without the command." if kind == "put back" else "",
         "put back all": "An older disk image is put back, with the files beside the database." if kind == "put back all" else "",
         "wipe": "The database is lost, the server starts empty.",
+        "clock ahead": "The server's clock is wrong now: far ahead.", "clock right": "The server's clock is right again.",
         "lose file": "The information file is lost.", "spoil": f"{item(label[1])} on the server is damaged and opens for nobody."
         if kind == "spoil" else "",
     }[kind]
